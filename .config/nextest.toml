@@ -30,3 +30,8 @@ failure-output = "immediate-final"
 
 [profile.pr.junit]
 path = "junit.xml"
+
+[profile.default.env]
+TMP = { value = "tmp", relative-to = "target" }
+TEMP = { value = "tmp", relative-to = "target" }
+TMPDIR = { value = "tmp", relative-to = "target" }

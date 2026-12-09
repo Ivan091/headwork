@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -18,13 +20,13 @@ struct Gate {
 
 impl Gate {
     fn new(config: Option<&str>) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = common::tempdir();
         if let Some(config) = config {
             std::fs::write(home.path().join("config.toml"), config).unwrap();
         }
         Self {
             home,
-            slots: tempfile::tempdir().unwrap(),
+            slots: common::tempdir(),
         }
     }
 

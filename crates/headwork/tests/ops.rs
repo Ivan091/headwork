@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,34 +37,14 @@ struct World {
     shape: TaskShape<headwork_store::TaskId>,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world(worktree_new: &str) -> World {
     world_with(worktree_new, "")
 }
 
 fn world_with(worktree_new: &str, extra: &str) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         r#"[machine]

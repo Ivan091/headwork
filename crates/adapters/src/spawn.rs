@@ -17,10 +17,7 @@ pub fn line(program: &Path, first: Option<&str>) -> String {
     let name = program
         .file_stem()
         .map_or_else(|| program.to_string_lossy(), |stem| stem.to_string_lossy());
-    match first {
-        Some(first) => format!("{name} {first}\n"),
-        None => format!("{name}\n"),
-    }
+    first.map_or_else(|| format!("{name}\n"), |first| format!("{name} {first}\n"))
 }
 
 /// Appends the line for `command` to the spawn log when the log is set; failing to write it never fails the spawn.

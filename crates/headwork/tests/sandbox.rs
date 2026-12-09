@@ -6,6 +6,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -19,7 +21,7 @@ struct Checkout {
 
 impl Checkout {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir();
         let ran = Command::new("git")
             .args(["init", "-q"])
             .current_dir(dir.path())
@@ -307,7 +309,7 @@ fn a_recorded_orchestrator_session_gives_no_rights_over_a_sandbox_home() {
 fn a_sandbox_path_that_links_to_another_home_is_refused() {
     let checkout = Checkout::new();
     checkout.init(&["demo"]);
-    let other = tempfile::tempdir().unwrap();
+    let other = common::tempdir();
     std::fs::write(other.path().join("config.toml"), "[machine]\n").unwrap();
     let link = checkout.root().join("target/headwork-dev/evil");
     std::os::unix::fs::symlink(other.path(), &link).unwrap();
@@ -334,7 +336,7 @@ fn a_sandbox_path_that_links_to_another_home_is_refused() {
 #[test]
 fn a_sandbox_home_with_a_linked_file_inside_is_refused() {
     let checkout = Checkout::new();
-    let other = tempfile::tempdir().unwrap();
+    let other = common::tempdir();
     let real = other.path().join("state.db");
     std::fs::write(&real, "the user's store").unwrap();
     let symlinked = checkout.init(&["symlinked", "--empty"]);

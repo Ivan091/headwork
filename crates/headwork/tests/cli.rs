@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -34,7 +36,7 @@ fn stderr(output: &Output) -> String {
 }
 
 fn home_with_fixture() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
     home
 }
@@ -142,7 +144,7 @@ fn log_of_an_unknown_task_fails() {
 
 #[test]
 fn a_missing_config_is_explained() {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let output = headwork(home.path(), &["board"]);
     assert!(!output.status.success(), "no config must fail");
     assert!(
@@ -154,8 +156,8 @@ fn a_missing_config_is_explained() {
 
 #[test]
 fn a_widening_overlay_is_refused() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
+    let project = common::tempdir();
     std::fs::write(
         project.path().join(".headwork.toml"),
         fixture("widening.headwork.toml"),
@@ -264,7 +266,7 @@ fn rule_test_decides_a_command_without_a_task() {
 
 #[test]
 fn tick_runs_in_shadow_mode_on_an_empty_store() {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let config = fixture("config.toml")
         .replace(
             "[machine]",
@@ -299,7 +301,7 @@ fn spawn_rejects_an_unknown_effort() {
 
 #[test]
 fn spawn_with_review_and_merge_auto_stores_the_mode_and_logs_it() {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let config = fixture("config.toml").replace(
         "[machine]",
         "[machine]
@@ -373,7 +375,7 @@ fn reap_dry_run_ends_nothing_and_reports_its_plan() {
 #[test]
 fn update_with_updates_off_skips_and_changes_nothing() {
     let home = home_with_fixture();
-    let bin = tempfile::tempdir().unwrap();
+    let bin = common::tempdir();
     let installed = bin
         .path()
         .join(format!("headwork{}", std::env::consts::EXE_SUFFIX));
@@ -1545,7 +1547,7 @@ fn review_show_prints_a_findings_history_from_open_to_fix_accepted() {
 
 #[test]
 fn spawn_names_the_replacement_of_a_removed_flag() {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
     std::fs::write(home.path().join("brief.md"), "# Task\n\nDo it.\n").unwrap();
     let brief = home.path().join("brief.md").display().to_string();

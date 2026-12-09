@@ -8,10 +8,11 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
-use headwork_adapters::spawn::Logged;
+mod common;
+
+use common::git;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -202,7 +203,7 @@ impl Rig {
     }
 
     fn with(installed: &str, enabled: bool) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir();
         let root = dir.path().join("home");
         let bin = dir.path().join("bin");
         let main = dir.path().join("main");
@@ -888,30 +889,6 @@ fn after_starts_no_second_update_when_none_is_needed() {
     .unwrap();
     assert!(report.again.is_some(), "a newer release appeared meanwhile");
     assert!(rig.main.is_dir(), "the main folder is untouched");
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.test",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 fn commit_file(dir: &Path, name: &str, text: &str) -> String {

@@ -6,7 +6,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
-use headwork_adapters::spawn::Logged;
+mod common;
+
+use common::git;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -52,38 +54,20 @@ impl Drop for World {
     }
 }
 
-fn git_in(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world() -> World {
     world_with("")
 }
 
 fn world_with(extra: &str) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
-    git_in(&main, &["init", "-q", "-b", "master"]);
-    git_in(&main, &["config", "user.name", "t"]);
-    git_in(&main, &["config", "user.email", "t@t"]);
+    git(&main, &["init", "-q", "-b", "master"]);
+    git(&main, &["config", "user.name", "t"]);
+    git(&main, &["config", "user.email", "t@t"]);
     std::fs::write(main.join("tracked.txt"), "one\n").unwrap();
-    git_in(&main, &["add", "."]);
-    git_in(&main, &["commit", "-q", "-m", "init"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
@@ -2566,12 +2550,12 @@ fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
     park(&mut w.store, &env, quick(200)).unwrap();
     lose_worktree(&w, "tar");
     let main = w.dir.path().join("demo");
-    git_in(&main, &["checkout", "-q", "-b", "tar-2"]);
-    git_in(
+    git(&main, &["checkout", "-q", "-b", "tar-2"]);
+    git(
         &main,
         &["commit", "-q", "--allow-empty", "-m", "in the way"],
     );
-    git_in(&main, &["checkout", "-q", "master"]);
+    git(&main, &["checkout", "-q", "master"]);
     let report = resume_report(&mut w, &[&session]);
     assert_eq!(
         w.store.backlog_respawns(item).unwrap(),

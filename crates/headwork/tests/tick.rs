@@ -5,6 +5,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
 use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -91,24 +94,6 @@ impl UpdateStarter for FakeStarter {
     }
 }
 
-fn git_in(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 const fn roomy_limits() -> Limits {
     Limits {
         disk_warn: 15 * GIB,
@@ -132,11 +117,9 @@ fn world_with(enforce: bool) -> World {
 }
 
 fn world_extra(enforce: bool, extra: &str) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git_in(&main, &["init", "-q", "-b", "master"]);
-    git_in(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[epics]\nintegration = false\n\n[hooks]\nenforce = {enforce}\n\n\
@@ -770,7 +753,7 @@ fn a_renamed_branch_is_found_by_its_checked_out_name() {
     let mut w = world();
     let (task, _) = working(&mut w, "sand");
     let dir = w.store.worktree_of(task.id).unwrap().unwrap().path;
-    git_in(Path::new(&dir), &["checkout", "-q", "-b", "portal-pistons"]);
+    git(Path::new(&dir), &["checkout", "-q", "-b", "portal-pistons"]);
     w.git.set("portal-pistons", pr(PrState::Open));
     run_tick(&mut w);
     assert_eq!(
@@ -1316,27 +1299,9 @@ fn dropped_dirty_asked(w: &mut World, slug: &str) -> (Task, PathBuf) {
     (task, dir)
 }
 
-fn git_ok(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
 fn tag_exists(w: &World, task: &Task, prefix: &str) -> bool {
     let main = w.dir.path().join("demo");
-    let tags = git_ok(&main, &["tag", "--list", &format!("{prefix}*")]);
+    let tags = git(&main, &["tag", "--list", &format!("{prefix}*")]);
     tags.lines().any(|t| t.contains(task.slug().as_str()))
 }
 
@@ -1390,8 +1355,8 @@ fn an_unmerged_worktree_is_kept_with_a_backup_tag_and_a_finding() {
     let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
     let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
     std::fs::write(dir.join("work.txt"), "work").unwrap();
-    git_ok(&dir, &["add", "."]);
-    git_ok(&dir, &["commit", "-m", "work"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "work"]);
     seed_lasting_failures(&mut w, &task);
     run_tick(&mut w);
     assert!(dir.exists(), "never deleted");
@@ -3797,20 +3762,20 @@ fn a_merged_grace_close_leaves_a_reused_pid_alone() {
 fn origin_with_note(w: &World) {
     let origin = w.dir.path().join("origin");
     std::fs::create_dir_all(origin.join("migrations")).unwrap();
-    git_in(&origin, &["init", "-q", "-b", "master"]);
+    git(&origin, &["init", "-q", "-b", "master"]);
     std::fs::write(
         origin.join("migrations/n.toml"),
         "id = \"n\"\ntitle = \"Note\"\ncheck = \"false\"\npull = false\n\n[[step]]\nkind = \"agent\"\nrun = \"true\"\n",
     )
     .unwrap();
-    git_in(&origin, &["add", "."]);
-    git_in(&origin, &["commit", "-q", "-m", "note"]);
+    git(&origin, &["add", "."]);
+    git(&origin, &["commit", "-q", "-m", "note"]);
     let main = w.dir.path().join("demo");
-    git_in(
+    git(
         &main,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
-    git_in(&main, &["fetch", "-q", "origin", "master"]);
+    git(&main, &["fetch", "-q", "origin", "master"]);
 }
 
 #[test]
@@ -3863,8 +3828,8 @@ fn a_repository_that_cannot_be_read_keeps_its_findings_and_raises_a_tick_error()
     origin_with_note(&w);
     run_tick(&mut w);
     let main = w.dir.path().join("demo");
-    git_in(&main, &["remote", "set-url", "origin", "/no/such/origin"]);
-    git_in(&main, &["update-ref", "-d", "refs/remotes/origin/master"]);
+    git(&main, &["remote", "set-url", "origin", "/no/such/origin"]);
+    git(&main, &["update-ref", "-d", "refs/remotes/origin/master"]);
     let report = run_tick(&mut w);
     assert!(
         rules(&report).contains(&(FindingId::TickError, Status::Standing)),
@@ -3970,7 +3935,7 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
 
 #[test]
 fn the_tick_writes_no_backlog_file_even_where_a_retired_key_names_one() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = common::tempdir();
     let file = folder.path().join("backlog.md");
     let slashed = file.display().to_string().replace('\\', "/");
     let mut w = world_extra(false, &format!("\n[backlog]\nfile = \"{slashed}\"\n"));
@@ -6261,7 +6226,7 @@ unsettled_timeout_min = 0
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
         let head = review.head_sha.unwrap();
-        git_in(&main, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "later"]);
         let other = rev(&main);
         assert_ne!(other, head, "a second commit");
         sql(

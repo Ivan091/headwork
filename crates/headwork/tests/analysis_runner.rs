@@ -9,9 +9,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
-use headwork_adapters::spawn::Logged;
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
@@ -35,31 +35,12 @@ struct World {
     host: FakeHost,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world(extra: &str) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let origin = dir.path().join("origin.git");
-    std::fs::create_dir(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
-    let origin_text = origin.display().to_string().replace('\\', "/");
-    git(&main, &["remote", "add", "origin", &origin_text]);
-    git(&main, &["push", "-q", "origin", "master"]);
-    git(&main, &["fetch", "-q", "origin"]);
+    common::new_repo_with_origin(&main, &origin);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n\

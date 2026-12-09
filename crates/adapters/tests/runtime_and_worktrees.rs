@@ -2,6 +2,8 @@
 
 #![expect(clippy::unwrap_used, reason = "tests fail loudly when git fails")]
 
+mod common;
+
 use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
@@ -139,7 +141,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn repo() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("main");
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);

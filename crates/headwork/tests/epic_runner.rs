@@ -7,6 +7,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
 use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
@@ -37,17 +40,6 @@ struct World {
     git_host: FakeGit,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 /// The config lines that let a planned review start, so the flag table plans one.
 const REVIEWS_RUN: &str = "[leads]
 enabled = true
@@ -61,19 +53,11 @@ fn world() -> World {
 }
 
 fn world_with(epics: &str, extra: &str) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let origin = dir.path().join("origin.git");
-    std::fs::create_dir(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
-    let origin_text = origin.display().to_string().replace('\\', "/");
-    git(&main, &["remote", "add", "origin", &origin_text]);
-    git(&main, &["push", "-q", "origin", "master"]);
-    git(&main, &["fetch", "-q", "origin"]);
+    common::new_repo_with_origin(&main, &origin);
     let epics = if epics.contains("integration") {
         epics.to_owned()
     } else {

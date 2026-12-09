@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -34,7 +36,7 @@ fn stderr(output: &Output) -> String {
 }
 
 fn home_with_fixture() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
     home
 }

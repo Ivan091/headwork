@@ -2,6 +2,8 @@
 
 #![expect(clippy::unwrap_used, reason = "tests fail loudly when git fails")]
 
+mod common;
+
 use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
@@ -32,7 +34,7 @@ fn commit_file(dir: &Path, file: &str, message: &str) {
 
 #[test]
 fn the_files_a_branch_adds_are_read_against_the_fetched_base() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let origin = dir.path().join("origin.git");
     let main = dir.path().join("main");
     std::fs::create_dir(&origin).unwrap();
@@ -104,7 +106,7 @@ fn the_files_a_branch_adds_are_read_against_the_fetched_base() {
 
 #[test]
 fn a_fetch_that_cannot_reach_origin_fails() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("main");
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);
@@ -122,7 +124,7 @@ fn a_fetch_that_cannot_reach_origin_fails() {
 
 #[test]
 fn an_unknown_default_branch_is_an_error_not_an_empty_set() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let origin = dir.path().join("origin.git");
     let main = dir.path().join("main");
     std::fs::create_dir(&origin).unwrap();
@@ -164,7 +166,7 @@ fn an_unknown_default_branch_is_an_error_not_an_empty_set() {
 
 #[test]
 fn a_file_the_default_branch_gained_is_filtered_once_fetched() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let origin = dir.path().join("origin.git");
     let main = dir.path().join("main");
     let other = dir.path().join("other");

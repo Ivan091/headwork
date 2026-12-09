@@ -6,6 +6,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
 use headwork_adapters::spawn::Logged;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -101,17 +104,6 @@ struct World {
     slots: FakeSlots,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(dir)
-        .output_logged()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world(hooks: &str, keep: bool) -> World {
     world_in(hooks, "", keep)
 }
@@ -142,7 +134,7 @@ fn world_flagged(
     close: CloseMode,
     review: Option<Level>,
 ) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let hooks = hooks.replace("@DIR@", &dir_text);
     let hooks = if hooks.contains("mcp_probe") {
@@ -152,9 +144,7 @@ fn world_flagged(
     };
     let project = project.replace("@DIR@", &dir_text);
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nplugin_dir = \"S:/plugin\"\npush_settle_ms = 0\n{hooks}\n\n\
