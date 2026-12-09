@@ -715,6 +715,8 @@ text_enum!(
         StopUnfinished => "stop-unfinished",
         /// A worker stops while waiting on its pull request, review or job with no `headwork wait` running.
         StopWaitUnwatched => "stop-wait-unwatched",
+        /// A worker stops although its pull request merged and its task has nothing left open, without calling `done`.
+        StopMergedNotDone => "stop-merged-not-done",
         /// A session ends its turn with a plain-text question.
         StopPlainQuestion => "stop-plain-question",
         /// A reviewer lead (a part of kind `review`) edits a file outside the scratchpad, or runs a git write or a build.
@@ -778,6 +780,7 @@ impl RuleId {
             | Self::WorkerGitOutside
             | Self::AskPush
             | Self::StopWaitUnwatched
+            | Self::StopMergedNotDone
             | Self::ReviewerWrite
             | Self::ExploreWrite
             | Self::ExploreQuestionsUnasked

@@ -4,7 +4,9 @@
 //! Recording what happened is bookkeeping and always runs: a spawn that timed out, a pane that vanished, a pull
 //! request that merged, the queue, answers to the tick's own asks. Ending things (processes, merged tasks past their
 //! grace, runaway writers) is enforcement and runs only with `hooks.enforce`; in shadow mode the tick reports each as
-//! a `shadow` finding and acts on none. A finding that stands is logged once and cleared when it ends.
+//! a `shadow` finding and acts on none. The exceptions are the stages of [`TickStage`], fixed in code: the checked
+//! close of a merged task past its grace and the ending of a closing task's own session act whatever `hooks.enforce`
+//! says. A finding that stands is logged once and cleared when it ends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,7 +26,7 @@ use headwork_core::ladder::{self, LadderFacts, Rung};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
 use headwork_core::slots::WaitFacts;
 use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFacts, StuckVerdict};
-use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
+use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck, TickStage};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
     TaskState, Trigger, UnsettledFallback,
@@ -54,6 +56,20 @@ const HELD_LONG_HOURS: u32 = 24;
 const RETIRED_FINDINGS: [&str; 2] = ["config-stale", "config-drift"];
 
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
+
+/// Why a merged task is still open: the guard's `refusal`, or, when the guard passes, that the close has not run yet
+/// or that the merged-grace stage is in shadow and will not run.
+#[must_use]
+pub fn merged_idle_reason(stage_acts: bool, refusal: Option<String>) -> String {
+    refusal.unwrap_or_else(|| {
+        if stage_acts {
+            "the close has not run yet".to_owned()
+        } else {
+            "shadow: the tick's merged-grace close is off, close it with `headwork close`"
+                .to_owned()
+        }
+    })
+}
 
 /// Seconds a launch failure must stand before the tick retries it, so a host that is only slow can settle.
 const LAUNCH_RETRY_AFTER_S: u64 = 60;
@@ -1684,9 +1700,9 @@ impl<'b> Run<'_, 'b> {
             if task.keep || !watch::merged_grace_over(age, session, &self.limits) {
                 continue;
             }
-            let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
+            let mut facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
             let key = format!("merged-grace:{}", task.name);
-            if !self.enforce {
+            if !TickStage::MergedGrace.acts(self.enforce) {
                 let ready = headwork_core::apply(&task.snapshot(), &Trigger::Close(facts)).is_ok();
                 if ready {
                     self.standing(
@@ -1699,6 +1715,26 @@ impl<'b> Run<'_, 'b> {
                     )?;
                 }
                 continue;
+            }
+            let only_report_missing = !facts.report_sent
+                && headwork_core::apply(
+                    &task.snapshot(),
+                    &Trigger::Close(CloseFacts {
+                        report_sent: true,
+                        ..facts
+                    }),
+                )
+                .is_ok();
+            if only_report_missing {
+                if let Err(error) = self.report_from_pr(&task) {
+                    self.error(
+                        &format!("merged-grace-report:{}", task.name),
+                        Some(id),
+                        &format!("{error:#}"),
+                    )?;
+                    continue;
+                }
+                facts.report_sent = true;
             }
             let actor = self.actor();
             if self
@@ -1735,6 +1771,41 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::MergedGrace)
     }
 
+    /// Stores the merged pull request's title, body and commit messages as the ticket's `report` output of a task that
+    /// merged without reporting, so the grace close has an outcome to keep.
+    fn report_from_pr(&mut self, task: &Task) -> Result<()> {
+        let merged = PullState::Merged.as_str();
+        let pr = self
+            .store
+            .recorded_prs(task.id)?
+            .into_iter()
+            .rev()
+            .find(|pr| pr.state == merged)
+            .ok_or_else(|| anyhow::anyhow!("no merged pull request is recorded for the task"))?;
+        let text = self.t.git.pr_text_by_url(&pr.url)?;
+        let item = super::outputs::item_of(self.store, task, None)?;
+        let title = format!("Merged pull request #{} (written by the tick)", pr.number);
+        let body = format!("{}\n\n{text}", pr.url);
+        let created_by = self.actor().to_string();
+        super::outputs::add(
+            self.store,
+            self.env(),
+            &super::outputs::OutputRequest {
+                item_id: item,
+                task_id: Some(task.id.0),
+                kind: headwork_core::backlog::OutputKind::Report,
+                title: &title,
+                body: Some(&body),
+                path: None,
+                url: Some(&pr.url),
+                meta: None,
+                created_by: &created_by,
+                replaces: headwork_store::Replaces::ByKind,
+            },
+        )?;
+        Ok(())
+    }
+
     /// Raises the standing finding `merged-idle` for each task whose pull request merged more than `[watch]
     /// merged_idle_min` minutes ago and that is still open, with the reasons the merged-grace close did not take it.
     fn merged_idle(&mut self) -> Result<()> {
@@ -1748,12 +1819,12 @@ impl<'b> Run<'_, 'b> {
             let reasons = if task.keep {
                 "keep".to_owned()
             } else {
-                headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
-                    .err()
-                    .map_or_else(
-                        || "the close has not run yet".to_owned(),
-                        |refusal| refusal.to_string(),
-                    )
+                merged_idle_reason(
+                    TickStage::MergedGrace.acts(self.enforce),
+                    headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
+                        .err()
+                        .map(|refusal| refusal.to_string()),
+                )
             };
             let text = format!(
                 "{} merged {} min ago and is still open ({reasons})",
@@ -1811,7 +1882,8 @@ impl<'b> Run<'_, 'b> {
             if age < self.limits.closing_grace {
                 return Ok(());
             }
-            if let Some(session) = session.filter(|_| self.enforce) {
+            if let Some(session) = session.filter(|_| TickStage::ClosingSession.acts(self.enforce))
+            {
                 let exited = self.exit_claude(id, &session)?;
                 if exited && let Some(launcher) = session.launcher() {
                     super::close::wait_until(LAUNCHER_AFTER_EXIT, || {
