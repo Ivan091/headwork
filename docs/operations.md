@@ -143,6 +143,26 @@ the tailnet (`docs/dashboard.md`, sections 8a to 8c); the tick's notifications a
   warning; migration note `migrations/2026-12-08-remove-orchestrator.toml` asks the user to delete them and the orphaned
   `~/.headwork/rules/orchestrator.md`.
 
+## The console
+
+`headwork console [--model M] [--effort E] [--here] [--continue]` opens a Claude session for steering headwork when the
+dashboard is out of reach or a change takes many steps (`docs/decisions/2026-12-09-console-session.md`). It acts only on
+the user's words, through the dashboard's own ops, logged as actor `console`; its rules are `rules/console.md` (override
+in `<home>/rules/console.md`).
+
+- By default it opens a pane in the host, in the workspace `headwork console`, running `headwork console --here` there;
+  `--here` runs it in the current terminal. The session is `claude --remote-control` (the phone reaches it in the Claude
+  app), Sonnet at effort medium unless named, in `<home>/console/`, with the role `console` in its environment.
+- One console at a time: asked again, headwork focuses the live one (with `--here`, names its session) and starts none.
+  The dashboard's Machine panel has the same Open console button (`POST /api/console`).
+- `--continue` resumes the last console conversation; without it every console starts fresh. Close it with `/exit`.
+- It has read tools, the backlog's tools and the task actions (close, drop, cancel, queue, answer, clean, reap, review
+  reopen), and no spawn: work starts from a backlog item. Park, resume, restart, update, `tick --install`, publishing and
+  logins stay the user's: type them in its pane as `! headwork park`.
+- Park and resume leave it out; it holds no task folder, so `restart` does not wait on it. `reap` and `leftovers` treat
+  it as any managed session. `headwork doctor` lists a live console (check `console`, information only) and `headwork
+  board` shows it under "sessions without a task".
+
 ## Restart: park, then resume
 
 `headwork restart` (below) does all of this in one go. Before restarting the computer, press Park in the dashboard's Machine panel (`docs/dashboard.md`, section 8c; Resume there after the restart), or run `headwork park` by hand; a finished park sends a notification saying whether it is safe to restart. It waits
