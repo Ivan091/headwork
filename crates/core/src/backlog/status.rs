@@ -251,12 +251,12 @@ impl Serialize for BacklogStatus {
 }
 
 impl BacklogActor {
-    /// Who moves an item for an event's actor: the user as themselves, a worker as an explorer when
+    /// Who moves an item for an event's actor: the user as themselves (and the console, on their words), a worker as an explorer when
     /// it acts as the exploration adding its picks (`explorer`) and else as a worker, the tick and hooks as headwork.
     #[must_use]
     pub const fn from_actor(actor: crate::Actor, explorer: bool) -> Self {
         match actor {
-            crate::Actor::User => Self::User,
+            crate::Actor::User | crate::Actor::Console => Self::User,
             crate::Actor::Worker if explorer => Self::Explorer,
             crate::Actor::Worker => Self::Worker,
             crate::Actor::Tick | crate::Actor::Hook => Self::Headwork,

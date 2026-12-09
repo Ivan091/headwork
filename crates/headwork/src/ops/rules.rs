@@ -29,6 +29,8 @@ pub const WORKER_RULES: &str = include_str!("../../../../rules/worker.md");
 pub const LEAD_RULES: &str = include_str!("../../../../rules/lead.md");
 /// The built-in `explorer.md`, added to the rules of a task of kind `explore`.
 pub const EXPLORER_RULES: &str = include_str!("../../../../rules/explorer.md");
+/// The built-in `console.md`, the rules of the console session (`headwork console`).
+pub const CONSOLE_RULES: &str = include_str!("../../../../rules/console.md");
 
 /// What the rules of a part of a lead gain: where it sends its report.
 pub const PART_RULES: &str = "## You are a part of a lead
@@ -91,6 +93,7 @@ pub struct RuleFiles {
     lead: String,
     reviewer: String,
     explorer: String,
+    console: String,
     projects: Vec<(String, String)>,
     managed: BTreeMap<String, String>,
     legacy_worker: Option<String>,
@@ -137,6 +140,7 @@ impl RuleFiles {
         let lead = own("lead.md")?.unwrap_or_else(|| LEAD_RULES.to_owned());
         let reviewer = own("reviewer.md")?.unwrap_or_else(|| REVIEWER_RULES.to_owned());
         let explorer = own("explorer.md")?.unwrap_or_else(|| EXPLORER_RULES.to_owned());
+        let console = own("console.md")?.unwrap_or_else(|| CONSOLE_RULES.to_owned());
         let mut projects = Vec::new();
         for name in config.projects.keys() {
             if let Some(text) = read(&format!("{name}.md"))? {
@@ -144,7 +148,7 @@ impl RuleFiles {
             }
         }
         let mut all = format!(
-            "{}\u{0}{worker}\u{0}{lead}\u{0}{reviewer}\u{0}{explorer}\u{0}{PART_RULES}",
+            "{}\u{0}{worker}\u{0}{lead}\u{0}{reviewer}\u{0}{explorer}\u{0}{PART_RULES}\u{0}{console}",
             global.as_deref().unwrap_or_default()
         );
         for (name, text) in &projects {
@@ -157,6 +161,7 @@ impl RuleFiles {
             lead,
             reviewer,
             explorer,
+            console,
             projects,
             managed,
             legacy_worker,
@@ -321,6 +326,7 @@ impl RuleFiles {
             ("lead.md", LEAD_RULES.to_owned(), true),
             ("reviewer.md", REVIEWER_RULES.to_owned(), true),
             ("explorer.md", EXPLORER_RULES.to_owned(), true),
+            ("console.md", CONSOLE_RULES.to_owned(), true),
         ]
     }
 
@@ -351,6 +357,7 @@ impl RuleFiles {
             parts.push(global.clone());
         }
         match role {
+            Role::Console => parts.push(self.console.clone()),
             Role::Worker => {
                 let keep = card.is_some_and(|card| card.task.keep);
                 let shape = card.map_or(TaskShape::Plain, |card| card.task.shape);

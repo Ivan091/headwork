@@ -296,6 +296,8 @@ text_enum!(
         Tick => "tick",
         /// A Claude Code hook.
         Hook => "hook",
+        /// The console session, acting on the user's words in its pane (`headwork console`).
+        Console => "console",
     }
 );
 
@@ -658,6 +660,8 @@ text_enum!(
     Role, "role" {
         /// A task session; sessions stored by the retired orchestrator read as workers.
         Worker => "worker" | "child" | "orchestrator" | "root",
+        /// The console: an on-demand session the user opens to steer headwork, with no task (`headwork console`).
+        Console => "console",
     }
 );
 
@@ -701,6 +705,16 @@ text_enum!(
         WorkerAdmin => "worker-admin" | "child-admin",
         /// A worker runs a git write (commit, push, reset...) against a folder outside its writable folders.
         WorkerGitOutside => "worker-git-outside",
+        /// The console edits a file outside the scratchpad and the headwork `config.toml`.
+        ConsoleEdit => "console-edit",
+        /// The console commits, pushes, merges or rebases, or merges or opens a pull request.
+        ConsoleGit => "console-git",
+        /// The console runs a build tool or a heavy command.
+        ConsoleBuild => "console-build",
+        /// The console runs a project's delivery or worktree script.
+        ConsoleDelivery => "console-delivery",
+        /// The console runs an admin command of the headwork CLI instead of its matching tool.
+        ConsoleAdmin => "console-admin",
         /// A question has fewer than two or more than four options.
         AskOptionCount => "ask-option-count",
         /// An option means "needs changes"; the user types changes instead.
@@ -769,7 +783,12 @@ impl RuleId {
             | Self::StopUnfinished
             | Self::WorkerAdmin
             | Self::HeavyUngated
-            | Self::WorkerHookCli => RuleMode::Enforce,
+            | Self::WorkerHookCli
+            | Self::ConsoleEdit
+            | Self::ConsoleGit
+            | Self::ConsoleBuild
+            | Self::ConsoleDelivery
+            | Self::ConsoleAdmin => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
@@ -955,6 +974,8 @@ text_enum!(
         Helper => "helper",
         /// A Claude session headwork did not start.
         Unmanaged => "unmanaged" | "orchestrator",
+        /// The console session.
+        Console => "console",
     }
 );
 
@@ -1105,6 +1126,13 @@ mod tests {
             "rule id"
         );
         assert_eq!(Role::Worker.as_str(), "worker", "role written");
+        assert_eq!("console".parse::<Role>(), Ok(Role::Console), "console role");
+        assert_eq!("console".parse::<Actor>(), Ok(Actor::Console), "console actor");
+        assert_eq!(
+            "console".parse::<UsageRole>(),
+            Ok(UsageRole::Console),
+            "console usage"
+        );
         for rule in RuleId::ALL {
             assert_eq!(rule.as_str().parse::<RuleId>(), Ok(*rule), "{rule}");
         }

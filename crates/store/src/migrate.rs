@@ -61,13 +61,14 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0053_drop_ask_batched.sql"),
     include_str!("../migrations/0054_item_touches.sql"),
     include_str!("../migrations/0055_drop_groomed.sql"),
+    include_str!("../migrations/0056_console_role.sql"),
 ];
 
 /// The migrations (by index in [`MIGRATIONS`]) that rebuild a table other tables reference. SQLite refuses to commit the
 /// drop of such a table while foreign keys are on, deferred or not, so these run with foreign keys off, as SQLite's
 /// "other kinds of table schema changes" procedure says, and check the rebuilt table's own references before the commit.
 /// The value is the rebuilt table.
-const REBUILDS: &[(usize, &str)] = &[(47, "backlog_items")];
+const REBUILDS: &[(usize, &str)] = &[(47, "backlog_items"), (55, "sessions")];
 
 /// Applies the migrations the database lacks, each in its own immediate transaction.
 ///

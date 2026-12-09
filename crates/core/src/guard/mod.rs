@@ -6,6 +6,7 @@
 
 pub mod ask;
 mod backlog_cli;
+pub mod console;
 pub mod dash_write;
 mod epic_merge;
 pub mod grants;
@@ -36,7 +37,7 @@ pub const CLOSE_HEADER: &str = "Close";
 /// The global skills that deliver a change; a project with its own delivery command forbids them.
 pub const DELIVERY_SKILLS: &[&str] = &["commit", "push", "create-pr", "contribute", "ship"];
 
-/// Build tools a worker runs only through `headwork gate run` or `heavy.sh`.
+/// Build tools a worker runs only through `headwork gate run` or `heavy.sh`, and the console never runs.
 pub const BUILD_TOOLS: &[&str] = &[
     "cargo", "mvnd", "mvn", "npm", "pnpm", "yarn", "gradle", "gradlew", "make", "rustc", "dotnet",
     "go",
@@ -248,6 +249,8 @@ pub struct Scope {
     /// Files and folders outside its folder a worker may write, and commit in the repository that holds them: its
     /// project's `extra_writable` for its task kind and the files its brief lists on a `Writes:` line (see [`grants`]).
     pub extra_writable: Vec<GuardPath>,
+    /// Delivery and worktree scripts the console may not run, such as `scripts/ship.sh`.
+    pub scripts: Vec<String>,
     /// Commands only the user runs.
     pub user_only: Vec<String>,
     /// Commands that must run as registered jobs, never in the background.
@@ -386,6 +389,9 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
 
 fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
     let target = scope.places.resolve(&scope.cwd, path);
+    if role == Role::Console {
+        return console::check_write(scope, tool, path, &target);
+    }
     if role == Role::Worker && scope.reviewer {
         let scratch = scope
             .places
@@ -448,7 +454,7 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
                 scope.cwd
             ),
         ),
-        Role::Worker => Decision::Allow,
+        Role::Worker | Role::Console => Decision::Allow,
     }
 }
 
@@ -504,6 +510,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 substituted,
                 home,
             ),
+            Role::Console => console::check_command(scope, command),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -1561,6 +1568,9 @@ fn check_git_shape(line: &GitLine, substituted: bool) -> Option<Decision> {
 
 fn check_skill(scope: &Scope, role: Role, name: &str) -> Decision {
     let base = name.rsplit(':').next().unwrap_or(name);
+    if role == Role::Console {
+        return console::check_skill(base);
+    }
     if role == Role::Worker && scope.own_delivery && DELIVERY_SKILLS.contains(&base) {
         return Decision::deny(
             RuleId::WorkerGlobalSkill,

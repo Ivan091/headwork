@@ -20,6 +20,7 @@ fn worker(branch: &str) -> Scope {
         writable: vec![GuardPath::new(WORKTREE), GuardPath::new(TEMP)],
         read_only: vec![GuardPath::new("S:/Code/me-studio")],
         extra_writable: Vec::new(),
+        scripts: Vec::new(),
         user_only: vec!["scripts/publish-now.sh".to_owned()],
         long_jobs: vec![
             "scripts/rl-run.sh".to_owned(),
@@ -53,6 +54,162 @@ fn worker(branch: &str) -> Scope {
 }
 
 const MAIN: &str = "S:/Code/me-sim/me-sim";
+
+const HEADWORK_HOME: &str = "C:/Users/User/.headwork";
+
+fn console() -> Scope {
+    Scope {
+        role: Some(Role::Console),
+        cwd: format!("{HEADWORK_HOME}/console"),
+        writable: vec![
+            GuardPath::new(TEMP),
+            GuardPath::new(&format!("{HEADWORK_HOME}/config.toml")),
+        ],
+        read_only: Vec::new(),
+        extra_writable: Vec::new(),
+        scripts: vec!["scripts/ship.sh".to_owned(), "scripts/new-worktree.sh".to_owned()],
+        user_only: vec!["scripts/publish-now.sh".to_owned()],
+        long_jobs: Vec::new(),
+        own_delivery: false,
+        allowed_repos: Vec::new(),
+        branch: None,
+        task_branch: None,
+        default_branches: DEFAULT_BRANCHES.iter().map(|b| (*b).to_owned()).collect(),
+        remotes: Vec::new(),
+        fable_allowed: false,
+        task_name: None,
+        places: Places {
+            home: Some(USER.to_owned()),
+            temp: Some(TEMP.to_owned()),
+        },
+        allowed_user_only: Vec::new(),
+        main_checkout: None,
+        may_install: false,
+        reviewer: false,
+        explorer: false,
+        epic_pr: EpicPr::NotEpic,
+        merge_ask: MergeAsk::Clear,
+        enforced: RuleId::ALL.to_vec(),
+    }
+}
+
+#[test]
+fn console_bash_table() {
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("git log --oneline -5", None),
+        ("git -C S:/Code/me-sim/me-sim status", None),
+        ("gh pr view 12", None),
+        ("gh pr checks 12", None),
+        ("headwork board", None),
+        ("headwork log headwork-x", None),
+        ("headwork graph --json", None),
+        ("headwork backlog show 90", None),
+        ("headwork backlog list", None),
+        ("headwork backlog output list 90", None),
+        ("headwork backlog refine", None),
+        ("headwork backlog refine --apply", Some(RuleId::ConsoleAdmin)),
+        ("headwork status --all", None),
+        ("headwork config check", None),
+        ("headwork reap --dry-run", None),
+        ("headwork clean --dry-run", None),
+        ("headwork spawn --help", None),
+        ("cat ~/.headwork/config.toml", None),
+        ("git commit -m x", Some(RuleId::ConsoleGit)),
+        ("git -C S:/Code/me-sim/me-sim push", Some(RuleId::ConsoleGit)),
+        ("git rebase master", Some(RuleId::ConsoleGit)),
+        ("gh pr create --fill", Some(RuleId::ConsoleGit)),
+        ("gh pr merge 12 --squash", Some(RuleId::ConsoleGit)),
+        ("cargo build", Some(RuleId::ConsoleBuild)),
+        ("cargo check", Some(RuleId::ConsoleBuild)),
+        ("npm test", Some(RuleId::ConsoleBuild)),
+        ("bash scripts/check.sh --quick", Some(RuleId::ConsoleBuild)),
+        (
+            "headwork gate run cpu -- cargo test",
+            Some(RuleId::ConsoleBuild),
+        ),
+        ("bash scripts/ship.sh", Some(RuleId::ConsoleDelivery)),
+        (
+            "scripts/new-worktree.sh sand",
+            Some(RuleId::ConsoleDelivery),
+        ),
+        ("headwork spawn headwork x brief", Some(RuleId::ConsoleAdmin)),
+        ("headwork queue", Some(RuleId::ConsoleAdmin)),
+        ("headwork drop headwork-x", Some(RuleId::ConsoleAdmin)),
+        ("headwork close headwork-x --force", Some(RuleId::ConsoleAdmin)),
+        ("headwork park", Some(RuleId::ConsoleAdmin)),
+        ("headwork update", Some(RuleId::ConsoleAdmin)),
+        ("headwork tick --install", Some(RuleId::ConsoleAdmin)),
+        ("headwork reap", Some(RuleId::ConsoleAdmin)),
+        ("headwork clean", Some(RuleId::ConsoleAdmin)),
+        ("headwork answer 3 1", Some(RuleId::ConsoleAdmin)),
+        ("headwork backlog done 4", Some(RuleId::ConsoleAdmin)),
+        ("headwork review reopen 7", Some(RuleId::ConsoleAdmin)),
+        ("bash scripts/publish-now.sh", Some(RuleId::UserOnly)),
+    ];
+    let scope = console();
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn console_admin_refusals_name_the_tool() {
+    let scope = console();
+    for (command, hint) in [
+        ("headwork close headwork-x", "`task_close`"),
+        ("headwork drop headwork-x", "`task_drop`"),
+        ("headwork spawn headwork x b", "`backlog_start`"),
+        ("headwork park", "! headwork"),
+    ] {
+        let decision = check_tool(&scope, &bash(command));
+        let reason = decision.verdict().map(|verdict| verdict.reason.clone());
+        assert!(
+            reason.as_deref().is_some_and(|reason| reason.contains(hint)),
+            "{command}: {reason:?}"
+        );
+    }
+}
+
+#[test]
+fn console_write_table() {
+    let config = format!("{HEADWORK_HOME}/config.toml");
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\pad\\a.txt",
+            None,
+        ),
+        (&config, None),
+        ("../config.toml", None),
+        ("S:/Code/me-sim/me-sim/src/lib.rs", Some(RuleId::ConsoleEdit)),
+        ("C:/Users/User/.headwork/state.db", Some(RuleId::ConsoleEdit)),
+        ("C:/Users/User/.headwork/console/notes.md", Some(RuleId::ConsoleEdit)),
+        ("C:/Users/User/.claude/CLAUDE.md", Some(RuleId::ConsoleEdit)),
+    ];
+    let scope = console();
+    for (path, expected) in table {
+        let call = ToolCall::Write { tool: "Edit", path };
+        assert_eq!(rule(&check_tool(&scope, &call)), *expected, "{path}");
+    }
+}
+
+#[test]
+fn console_uses_no_delivery_skill() {
+    let scope = console();
+    assert_eq!(
+        rule(&check_tool(&scope, &ToolCall::Skill { name: "ship" })),
+        Some(RuleId::ConsoleGit),
+        "ship"
+    );
+    assert_eq!(
+        rule(&check_tool(&scope, &ToolCall::Skill { name: "todo" })),
+        None,
+        "todo"
+    );
+}
 
 #[test]
 fn a_worker_may_add_and_prune_worktrees_in_its_main_checkout_and_nothing_more() {
@@ -1098,6 +1255,7 @@ fn reading_a_script_is_not_running_it() {
     for (role, command, expected) in table {
         let scope = match role {
             Role::Worker => worker("sand"),
+            Role::Console => console(),
         };
         assert_eq!(
             rule(&check_tool(&scope, &bash(command))),
@@ -1141,6 +1299,7 @@ fn write_table() {
     for (role, path, expected) in table {
         let scope = match role {
             Role::Worker => worker("sand"),
+            Role::Console => console(),
         };
         let call = ToolCall::Write { tool: "Edit", path };
         assert_eq!(rule(&check_tool(&scope, &call)), *expected, "{role} {path}");
@@ -2536,6 +2695,9 @@ fn a_worker_or_an_explorer_never_runs_a_hook_from_its_shell() {
         ("headwork hook --help", None),
         ("headwork board", None),
         ("headwork backlog list", None),
+        ("headwork backlog output list 90", None),
+        ("headwork backlog refine", None),
+        ("headwork backlog refine --apply", Some(RuleId::ConsoleAdmin)),
         ("echo headwork hook post-tool-use", None),
         ("grep hook docs/backlog.md", None),
     ];

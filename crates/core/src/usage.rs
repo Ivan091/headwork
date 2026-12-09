@@ -284,6 +284,7 @@ pub const fn usage_role(session: Role, lead: bool, part: bool) -> UsageRole {
         Role::Worker if lead => UsageRole::Lead,
         Role::Worker if part => UsageRole::Part,
         Role::Worker => UsageRole::Worker,
+        Role::Console => UsageRole::Console,
     }
 }
 

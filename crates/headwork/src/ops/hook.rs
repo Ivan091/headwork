@@ -20,6 +20,7 @@ use headwork_core::MergeMode;
 use headwork_core::backlog::MergeChecks;
 use headwork_core::config::{
     Delivery, EXPLORE_KIND, PUSH_SETTLE_MS_MAX, ProjectConfig, PushMode, REVIEW_KIND,
+    WorktreeCommand,
 };
 use headwork_core::guard::ask::is_review_header;
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
@@ -822,6 +823,13 @@ pub fn scope_for(
         ..Scope::default()
     };
     match role {
+        Role::Console => {
+            writable = vec![
+                GuardPath::new(&slashed(env.temp)),
+                GuardPath::new(&slashed(&env.home.config_path())),
+            ];
+            scope.scripts = console_scripts(config);
+        }
         Role::Worker => {
             if let Some(task) = task {
                 if let Some(dir) = task_dir(store, env, task)? {
@@ -888,6 +896,31 @@ fn names_program(command: &str, program: &str) -> bool {
             let name = name.strip_suffix(".exe").unwrap_or(name);
             name.eq_ignore_ascii_case(program)
         })
+}
+
+/// The delivery and worktree scripts of every project, by their first word, which the console may not run.
+fn console_scripts(config: &Config) -> Vec<String> {
+    let mut scripts: Vec<String> = config
+        .projects
+        .values()
+        .flat_map(|project| {
+            let deliver = match &project.deliver {
+                Delivery::Command(command) => Some(command.as_str()),
+                Delivery::Pr => None,
+            };
+            let worktrees = [&project.worktree_new, &project.worktree_remove]
+                .into_iter()
+                .filter_map(|worktree| match worktree {
+                    WorktreeCommand::Command(command) => Some(command.as_str()),
+                    WorktreeCommand::Builtin => None,
+                });
+            deliver.into_iter().chain(worktrees).collect::<Vec<_>>()
+        })
+        .filter_map(|command| command.split_whitespace().next().map(str::to_owned))
+        .collect();
+    scripts.sort();
+    scripts.dedup();
+    scripts
 }
 
 /// The rules whose denies block under `config`.
@@ -1212,7 +1245,84 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         open_ask(store, call, tool_input)?;
         free_slot_while_asking(store, call)?;
     }
+    if reply.exit == 0
+        && call.session.role == Role::Console
+        && let ToolCall::Write { path, .. } = tool_call(tool, tool_input)
+    {
+        keep_config_copy(store, call, path)?;
+    }
+    if tool == "SendMessage"
+        && reply.exit == 0
+        && let Some(unsent) = unsent_to_console(store, call, tool_input)?
+    {
+        return Ok(unsent);
+    }
     Ok(reply)
+}
+
+/// The copy of `config.toml` the hook keeps before each console edit of it, beside it.
+pub const CONSOLE_CONFIG_BACKUP: &str = "config.toml.console-backup";
+
+/// Before the console edits `<home>/config.toml`, copies it to [`CONSOLE_CONFIG_BACKUP`], so a failing `config check`
+/// can be undone. A copy that fails is noted and never stops the edit.
+fn keep_config_copy(store: &mut Store, call: &Call<'_>, path: &str) -> Result<()> {
+    let config = call.env.home.config_path();
+    let places = Places {
+        home: Some(slashed(&call.env.home.expand("~"))),
+        temp: Some(slashed(call.env.temp)),
+    };
+    let target = places.resolve(&call.cwd(), path);
+    if target != GuardPath::new(&slashed(&config)) || !config.is_file() {
+        return Ok(());
+    }
+    let backup = config.with_file_name(CONSOLE_CONFIG_BACKUP);
+    if let Err(error) = std::fs::copy(&config, &backup) {
+        note(
+            store,
+            call,
+            &json!({ "console-config-backup": error.to_string() }),
+        )?;
+    }
+    Ok(())
+}
+
+/// The event of a session message to the console or to `headwork` that was stopped, with its `to` and `message`.
+pub const EVENT_UNSENT: &str = "message-unsent";
+
+/// Why such a message is stopped: what the session does instead.
+pub const UNSENT_REASON: &str = "headwork: no session takes this message (the console is the user's tool, not a \
+     channel); it is kept in the event log and was not sent. Your report on the ticket (`item_output_add`, kind \
+     `report`) and the `report` tool reach the user through the dashboard and the notifier. A lead proposes other work \
+     with `backlog_add`; any other worker names it in its report.";
+
+/// The addresses no session takes messages at.
+const UNSENT_ADDRESSES: &[&str] = &["console", "headwork"];
+
+/// Stops a worker's session message to `console` or `headwork`: the console is not a channel and no session is
+/// `headwork`. The message is logged as [`EVENT_UNSENT`] and the call is refused with [`UNSENT_REASON`].
+fn unsent_to_console(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<Option<HookReply>> {
+    if call.session.role != Role::Worker {
+        return Ok(None);
+    }
+    let Some(to) = tool_input.get("to").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let bare = headwork_core::names::bare_address(to);
+    if !UNSENT_ADDRESSES.contains(&bare) {
+        return Ok(None);
+    }
+    store.append_event(
+        Actor::Hook,
+        call.session.task_id,
+        Some(&call.session.id),
+        EVENT_UNSENT,
+        &json!({ "to": to, "message": tool_input.get("message") }),
+    )?;
+    Ok(Some(HookReply {
+        stdout: None,
+        stderr: Some(UNSENT_REASON.to_owned()),
+        exit: 2,
+    }))
 }
 
 /// How old a `PushNotification` of the current turn may be and still count for an ask, in seconds.
