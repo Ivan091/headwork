@@ -65,6 +65,10 @@ or run `{close}`. Both take the checked path and close the task only when:
 
 Otherwise it is refused with the reason: finish what is missing, or, when stuck, `report` status `blocked` with the reason. Run nothing after it; never close another task.
 
+## PR comments
+
+A comment headwork delivers (refused stop, wait exit 3, typed `headwork: PR #` line) is the user asking: fix what it points at, push, answer with `pr_reply`. Never resolve a thread or post with `gh`.
+
 ## When your brief makes you a lead
 
 - You own one large feature end to end. Split it, hand the pieces to `Agent` subagents on Sonnet (`isolation:

@@ -1486,6 +1486,10 @@ mod tests {
             Err(down())
         }
 
+        fn post_pr_reply(&self, _: &str, _: Option<&str>, _: &str) -> Result<String, GitHostError> {
+            Err(down())
+        }
+
         fn current_user(&self) -> Result<String, GitHostError> {
             Err(down())
         }

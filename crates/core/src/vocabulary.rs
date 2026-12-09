@@ -736,6 +736,13 @@ text_enum!(
         /// A task on `merge: auto` runs `gh pr merge` on a pull request that deletes files before the user answered its
         /// `Review` ask.
         MergeAutoDeletes => "merge-auto-deletes",
+        /// A task on `merge: auto` runs `gh pr merge` while a comment of the user's on its pull requests is unanswered.
+        MergeAutoComment => "merge-auto-comment",
+        /// A worker stops while a comment of the user's on its pull request is not yet delivered to it; the refusal
+        /// delivers it.
+        StopPrComment => "stop-pr-comment",
+        /// A worker posts a comment, a review or a thread resolution on a pull request with raw `gh` instead of `pr_reply`.
+        PrCommentRaw => "pr-comment-raw",
     }
 );
 
@@ -766,7 +773,8 @@ impl RuleId {
             | Self::StopUnfinished
             | Self::WorkerAdmin
             | Self::HeavyUngated
-            | Self::WorkerHookCli => RuleMode::Enforce,
+            | Self::WorkerHookCli
+            | Self::StopPrComment => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
@@ -785,7 +793,9 @@ impl RuleId {
             | Self::ReviewUnfinished
             | Self::EpicMergeHold
             | Self::MergeAskUnanswered
-            | Self::MergeAutoDeletes => RuleMode::Log,
+            | Self::MergeAutoDeletes
+            | Self::MergeAutoComment
+            | Self::PrCommentRaw => RuleMode::Log,
         }
     }
 }

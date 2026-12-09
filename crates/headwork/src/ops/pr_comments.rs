@@ -5,10 +5,14 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use headwork_adapters::git::{GitHost, PrComment};
-use headwork_core::Actor;
+use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::config::PrCommentsConfig;
-use headwork_core::pr_comments::counting;
-use headwork_store::{SeenComment, Store, TaskId};
+use headwork_core::pr_comments::{Delivered, counting};
+use headwork_core::watch;
+use headwork_core::{Actor, REVIEW_KIND, TaskState};
+use headwork_store::{PrCommentRow, SeenComment, Store, TaskId};
+
+use super::{Env, park};
 
 /// What the stage could not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,4 +129,94 @@ pub fn poll(
         }
     }
     Ok(polled)
+}
+
+/// A stored comment as it is handed to the agent.
+#[must_use]
+pub fn delivery(row: &PrCommentRow) -> Delivered<'_> {
+    Delivered {
+        id: row.id,
+        pr: row.pr_number,
+        author: &row.author,
+        body: &row.body,
+        path: row.path.as_deref(),
+        line: row.line,
+        thread: row.thread_id.as_deref(),
+    }
+}
+
+/// The comments over as blocks, separated by blank lines, for a refusal or a wait's output.
+#[must_use]
+pub fn describe(rows: &[PrCommentRow]) -> String {
+    rows.iter()
+        .map(|row| delivery(row).block())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The most lines one tick types into one pane.
+const MAX_LINES: usize = 5;
+
+/// Types each new counting comment of a task whose session is idle at its prompt.
+///
+/// One line each, `headwork: PR #N comment from <user>: <body> (pr_reply <id>)`; the comment is marked delivered and
+/// `pr-comment-delivered` is logged.
+///
+/// A task whose session is not live, shows no idle prompt or has no surface keeps its comments for the Stop hook, a wait or
+/// a later tick. Returns how many comments were typed. A task that cannot be reached is skipped; the others are still tried.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<usize> {
+    let mut typed = 0;
+    for id in store.tasks_with_new_pr_comments()? {
+        let task = store.task(id)?;
+        if !matches!(
+            task.state,
+            TaskState::Working | TaskState::InReview | TaskState::Merged
+        ) || task.kind == REVIEW_KIND
+        {
+            continue;
+        }
+        let Some(session) = store
+            .session_of(id)?
+            .filter(|session| park::session_alive(env.home, session))
+        else {
+            continue;
+        };
+        let Some(surface) = session
+            .host_surface
+            .as_deref()
+            .map(|s| SurfaceId(s.to_owned()))
+        else {
+            continue;
+        };
+        if !env
+            .host
+            .read_screen(&surface, 60)
+            .is_ok_and(|screen| watch::idle_prompt(&screen))
+        {
+            continue;
+        }
+        let mut comments = store.new_pr_comments(id)?;
+        comments.truncate(MAX_LINES);
+        for comment in comments {
+            let line = delivery(&comment).typed_line();
+            if env.host.send_text(&surface, &line).is_err() {
+                break;
+            }
+            store.mark_pr_comments_delivered(
+                std::slice::from_ref(&comment),
+                "line",
+                Some(&session.id),
+                actor,
+            )?;
+            typed += 1;
+            if env.host.send_key(&surface, Key::Enter).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(typed)
 }

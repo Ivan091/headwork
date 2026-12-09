@@ -156,6 +156,19 @@ pub trait GitHost: fmt::Debug {
     /// Returns [`GitHostError`] when the host cannot answer, including when it cannot resolve the URL.
     fn pr_comments(&self, url: &str) -> Result<Vec<PrComment>, GitHostError>;
 
+    /// Posts `body` on the pull request at `url` and returns the host's global id of the new comment: a reply in the review
+    /// thread `thread` when one is given, else a comment in the pull request's conversation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer or refuses the post.
+    fn post_pr_reply(
+        &self,
+        url: &str,
+        thread: Option<&str>,
+        body: &str,
+    ) -> Result<String, GitHostError>;
+
     /// The login of the account the host is signed in as.
     ///
     /// # Errors
@@ -519,6 +532,47 @@ impl GitHost for Gh {
         })
     }
 
+    fn post_pr_reply(
+        &self,
+        url: &str,
+        thread: Option<&str>,
+        body: &str,
+    ) -> Result<String, GitHostError> {
+        let (host, owner, name, number) =
+            split_pr_url(url).ok_or_else(|| GitHostError::Failed {
+                command: "api".to_owned(),
+                message: format!("`{url}` is not a pull request URL"),
+            })?;
+        let mut args = vec!["api".to_owned()];
+        if host != "github.com" {
+            args.push("--hostname".to_owned());
+            args.push(host);
+        }
+        let shown = format!("api reply {owner}/{name}#{number}");
+        if let Some(thread) = thread {
+            args.extend([
+                "graphql".to_owned(),
+                "-f".to_owned(),
+                format!("query={REPLY_MUTATION}"),
+                "-f".to_owned(),
+                format!("thread={thread}"),
+                "-f".to_owned(),
+                format!("body={body}"),
+            ]);
+        } else {
+            args.extend([
+                format!("repos/{owner}/{name}/issues/{number}/comments"),
+                "-f".to_owned(),
+                format!("body={body}"),
+            ]);
+        }
+        let text = self.run_gh(&args, &shown)?;
+        parse_reply_id(&text, thread.is_some()).map_err(|source| GitHostError::Parse {
+            command: shown,
+            source,
+        })
+    }
+
     fn current_user(&self) -> Result<String, GitHostError> {
         let args = ["api", "user", "--jq", ".login"].map(str::to_owned);
         let text = self.run_gh(&args, "api user")?;
@@ -545,6 +599,27 @@ impl Gh {
         }
         Ok(ran.stdout)
     }
+}
+
+const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
+addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }";
+
+/// Reads the id of the comment a post made: `data.addPullRequestReviewThreadReply.comment.id` of a thread reply, the
+/// `node_id` of a conversation comment.
+///
+/// # Errors
+///
+/// Returns the parser's error, including for an answer without the id.
+pub fn parse_reply_id(text: &str, thread: bool) -> Result<String, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let id = if thread {
+        value.pointer("/data/addPullRequestReviewThreadReply/comment/id")
+    } else {
+        value.get("node_id")
+    };
+    id.and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| serde::de::Error::custom("the answer holds no comment id"))
 }
 
 const COMMENTS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
@@ -834,6 +909,19 @@ pub fn repo_of_url(url: &str) -> String {
         .join("/")
 }
 
+/// A reply the fake host was asked to post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostedReply {
+    /// The pull request it went to.
+    pub url: String,
+    /// The review thread it replies in; none for a conversation comment.
+    pub thread: Option<String>,
+    /// The text, marker included.
+    pub body: String,
+    /// The id the host gave it.
+    pub id: String,
+}
+
 /// A git host in memory.
 #[derive(Debug, Default)]
 pub struct FakeGit {
@@ -844,6 +932,7 @@ pub struct FakeGit {
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
     comments: RefCell<HashMap<String, Vec<PrComment>>>,
     comments_down: std::cell::Cell<bool>,
+    posts: RefCell<Vec<PostedReply>>,
     user: RefCell<Option<String>>,
     reads: RefCell<Vec<String>>,
 }
@@ -896,6 +985,12 @@ impl FakeGit {
     /// Sets the login the host is signed in as; `me` until then.
     pub fn set_user(&self, login: &str) {
         *self.user.borrow_mut() = Some(login.to_owned());
+    }
+
+    /// The replies posted so far, oldest first.
+    #[must_use]
+    pub fn posted(&self) -> Vec<PostedReply> {
+        self.posts.borrow().clone()
     }
 
     /// How many times the comments of the pull request at `url` were read.
@@ -983,6 +1078,29 @@ impl GitHost for FakeGit {
             });
         }
         Ok(self.comments.borrow().get(url).cloned().unwrap_or_default())
+    }
+
+    fn post_pr_reply(
+        &self,
+        url: &str,
+        thread: Option<&str>,
+        body: &str,
+    ) -> Result<String, GitHostError> {
+        if self.comments_down.get() {
+            return Err(GitHostError::Failed {
+                command: "api reply".to_owned(),
+                message: "post refused".to_owned(),
+            });
+        }
+        let mut posts = self.posts.borrow_mut();
+        let id = format!("reply-{}", posts.len() + 1);
+        posts.push(PostedReply {
+            url: url.to_owned(),
+            thread: thread.map(str::to_owned),
+            body: body.to_owned(),
+            id: id.clone(),
+        });
+        Ok(id)
     }
 
     fn current_user(&self) -> Result<String, GitHostError> {
@@ -1300,6 +1418,41 @@ M #2"
             pr.created_at.as_deref(),
             Some("2026-11-22T11:32:32Z"),
             "given"
+        );
+    }
+
+    #[test]
+    fn the_id_of_a_posted_reply_is_read_from_either_answer() {
+        let thread = r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"PRRC_9"}}}}"#;
+        let issue = r#"{"id":5,"node_id":"IC_9","body":"x"}"#;
+        assert_eq!(parse_reply_id(thread, true).unwrap(), "PRRC_9");
+        assert_eq!(parse_reply_id(issue, false).unwrap(), "IC_9");
+        assert!(
+            parse_reply_id(issue, true).is_err(),
+            "a thread answer has its own shape"
+        );
+        assert!(parse_reply_id(r#"{"errors":[{"message":"no"}]}"#, true).is_err());
+        assert!(parse_reply_id("not json", false).is_err());
+    }
+
+    #[test]
+    fn the_fake_host_numbers_its_replies_and_keeps_what_was_posted() {
+        let git = FakeGit::new();
+        let first = git
+            .post_pr_reply("https://github.com/o/r/pull/1", Some("T"), "a")
+            .unwrap();
+        let second = git
+            .post_pr_reply("https://github.com/o/r/pull/1", None, "b")
+            .unwrap();
+        assert_ne!(first, second);
+        let posted = git.posted();
+        assert_eq!(posted.len(), 2);
+        assert_eq!(posted[0].thread.as_deref(), Some("T"));
+        assert_eq!(posted[1].thread, None);
+        git.set_comments_down(true);
+        assert!(
+            git.post_pr_reply("https://github.com/o/r/pull/1", None, "c")
+                .is_err()
         );
     }
 }

@@ -49,6 +49,11 @@ pub struct StopFacts<'a> {
     pub waiting_on: Option<WaitTarget<'a>>,
     /// Some `headwork wait` of the task is registered and its process still runs, whatever it waits on.
     pub wait_running: bool,
+    /// The comments of the user's on the task's pull requests that were not delivered yet, as the refusal lists them;
+    /// the stop that reads them delivers them.
+    pub new_comments: Option<&'a str>,
+    /// How many comments of the user's the task has delivered and not answered.
+    pub unanswered_comments: u32,
     /// The last assistant message of the turn.
     pub last_message: Option<&'a str>,
 }
@@ -70,6 +75,31 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             RuleId::StopPlainQuestion,
             "your turn ends with a question in plain text, which notifies nobody: ask it with AskUserQuestion \
              (concrete numbered options, recommendation first)",
+        );
+    }
+    let working = facts.role == Role::Worker
+        && !facts.keep
+        && matches!(
+            facts.task,
+            Some(TaskState::Working | TaskState::InReview | TaskState::Merged)
+        );
+    if working && let Some(comments) = facts.new_comments {
+        return Decision::deny(
+            RuleId::StopPrComment,
+            format!(
+                "the user commented on your pull request; answer each with the headwork `pr_reply` tool (fix what it points \
+                 at and push first when it asks for a change), never resolve a thread:\n{comments}"
+            ),
+        );
+    }
+    if working && facts.unanswered_comments > 0 && !facts.asked {
+        return Decision::deny(
+            RuleId::StopUnfinished,
+            format!(
+                "{} comment(s) of the user on your pull request are not answered: answer each with the headwork `pr_reply` \
+                 tool before you stop",
+                facts.unanswered_comments
+            ),
         );
     }
     if facts.review_requested {

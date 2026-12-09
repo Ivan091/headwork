@@ -13,6 +13,15 @@ pub const AGENT_MARKER: &str = "<!-- headwork:agent -->";
 /// The event that records a counting comment was first seen.
 pub const EVENT_PR_COMMENT_SEEN: &str = "pr-comment-seen";
 
+/// The event that records a counting comment was delivered to the task's agent.
+pub const EVENT_PR_COMMENT_DELIVERED: &str = "pr-comment-delivered";
+
+/// The event that records the agent answered a counting comment.
+pub const EVENT_PR_COMMENT_ANSWERED: &str = "pr-comment-answered";
+
+/// The start of the line the tick types into an idle pane to deliver a comment; `hook::prompt` knows it.
+pub const TYPED_LINE_PREFIX: &str = "headwork: PR #";
+
 /// Where on the pull request a comment sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -158,9 +167,127 @@ pub fn counting(author: &str, body: &str, users: &[String], own: bool) -> Counti
     }
 }
 
+/// The longest body, in characters, the line typed into a pane carries.
+const TYPED_BODY_CHARS: usize = 600;
+
+/// A counting comment as it is handed to the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delivered<'a> {
+    /// The row of the comment, the id `pr_reply` takes.
+    pub id: i64,
+    /// The number of its pull request.
+    pub pr: i64,
+    /// The login of its author.
+    pub author: &'a str,
+    /// What it says.
+    pub body: &'a str,
+    /// The file it is on.
+    pub path: Option<&'a str>,
+    /// The line it is on.
+    pub line: Option<i64>,
+    /// The review thread it belongs to.
+    pub thread: Option<&'a str>,
+}
+
+impl Delivered<'_> {
+    fn place(&self) -> String {
+        match (self.path, self.line) {
+            (Some(path), Some(line)) => format!(" on {path}:{line}"),
+            (Some(path), None) => format!(" on {path}"),
+            (None, _) => String::new(),
+        }
+    }
+
+    /// The comment over as many lines as it has: author, pull request, place, body, comment id and thread id.
+    #[must_use]
+    pub fn block(&self) -> String {
+        let thread = self
+            .thread
+            .map_or_else(String::new, |thread| format!(", thread {thread}"));
+        format!(
+            "PR #{} comment from {}{} (pr_reply {}{thread}):\n{}",
+            self.pr,
+            self.author,
+            self.place(),
+            self.id,
+            self.body.trim()
+        )
+    }
+
+    /// The comment as one line for a pane: `headwork: PR #N comment from <user>: <body> (pr_reply <id>)`, the body on one
+    /// line and cut at 600 characters.
+    #[must_use]
+    pub fn typed_line(&self) -> String {
+        let flat = self.body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = if flat.chars().count() > TYPED_BODY_CHARS {
+            let cut: String = flat.chars().take(TYPED_BODY_CHARS).collect();
+            format!("{cut}...")
+        } else {
+            flat
+        };
+        let place = self.place().replacen(" on ", "[", 1);
+        let place = if place.is_empty() {
+            place
+        } else {
+            format!("{place}] ")
+        };
+        format!(
+            "{TYPED_LINE_PREFIX}{} comment from {}: {place}{body} (pr_reply {})",
+            self.pr, self.author, self.id
+        )
+    }
+}
+
+/// Whether a prompt is a line the tick typed to deliver a comment, not the user's own words.
+#[must_use]
+pub fn is_typed_line(prompt: &str) -> bool {
+    prompt.trim_start().starts_with(TYPED_LINE_PREFIX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn comment() -> Delivered<'static> {
+        Delivered {
+            id: 7,
+            pr: 12,
+            author: "Ivan091",
+            body: "rename this\nand that",
+            path: Some("src/a.rs"),
+            line: Some(4),
+            thread: Some("PRRT_x"),
+        }
+    }
+
+    #[test]
+    fn a_delivery_names_who_where_and_how_to_answer() {
+        let block = comment().block();
+        for part in [
+            "PR #12",
+            "Ivan091",
+            "src/a.rs:4",
+            "rename this\nand that",
+            "pr_reply 7",
+            "PRRT_x",
+        ] {
+            assert!(block.contains(part), "{part}: {block}");
+        }
+    }
+
+    #[test]
+    fn the_typed_line_is_one_line_with_the_recognised_prefix() {
+        let line = comment().typed_line();
+        assert!(!line.contains('\n'), "{line}");
+        assert!(line.ends_with("(pr_reply 7)"), "{line}");
+        assert!(is_typed_line(&line), "{line}");
+        assert!(!is_typed_line("please rename this"));
+        let long = Delivered {
+            body: &"x ".repeat(2000),
+            ..comment()
+        };
+        assert!(long.typed_line().chars().count() < 900);
+    }
 
     fn users() -> Vec<String> {
         vec!["Ivan091".to_owned()]

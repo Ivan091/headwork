@@ -15,6 +15,8 @@ is `Log`. The config warning lists the entries that are now redundant, so they c
 `worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question`, `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
+`stop-pr-comment` is enforced from the start: it is not a prohibition but the delivery of a comment of the user's on the task's pull request through the Stop hook's refusal; shadowed, the comment would never arrive (`docs/decisions/2026-12-09-pr-comment-delivery.md`).
+
 `heavy-ungated` joined them with backlog #178 (`docs/decisions/2026-12-07-promote-heavy-ungated.md`).
 
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
@@ -40,5 +42,7 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `worker-backlog-cli`, `worker-dash-write` | `worker-backlog-cli` does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. `worker-dash-write` lets a `headwork dash` (also `cargo run` with or without `--`) through only when a throwaway `HEADWORK_HOME` reaches that command: in front of it or a launcher of it, or set earlier in its own shell or an enclosing one; an assignment in front of another command, after the dash, in a pipeline, subshell or child shell, or undone by `unset`, `export -n`, `env -u` or `env -i` does not count (backlog #467, `docs/decisions/2026-12-07-dash-home-reach.md`) |
 | `stop-wait-unwatched`, `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `epic-merge-hold`, `merge-ask-unanswered` | |
 | `merge-auto-deletes` | open decision: backlog #243 (level-3 auto-merge guard); level 3 stays `ask` until it is enforced |
+| `merge-auto-comment` | `gh pr merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Review` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
+| `pr-comment-raw` | a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
 | `ask-push` | open decision: backlog #178 |
 | `worker-git-outside` | open decision: backlog #354 |
