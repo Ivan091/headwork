@@ -745,7 +745,6 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
     );
     assert_eq!(config.gates.count(GateClass::Cpu).get(), 3, "cpu");
     assert_eq!(config.gates.count(GateClass::Gpu).get(), 2, "gpu");
-    assert_eq!(config.items.max_running, 3, "items");
     assert_eq!(config.usage.keep_days, 90, "usage");
     assert_eq!(config.update.poll_min, 15, "update");
     assert_eq!(config.update.project, project("headwork"), "update project");
@@ -780,7 +779,7 @@ fn a_tuning_key_in_a_config_is_ignored_and_named_as_retired() {
         "epics",
         "digest",
         "gates.held_long_min",
-        "items.max_running",
+        "items",
         "leads.part_title",
         "update.poll_min",
         "usage.keep_days",
@@ -814,8 +813,7 @@ until_hour = 6
 max_running = 0
 "
     );
-    let (config, hits) = Config::parse_reporting(&text, "n").unwrap();
-    assert_eq!(config.items.max_running, 3, "the default stays");
+    let (_, hits) = Config::parse_reporting(&text, "n").unwrap();
     let keys: Vec<_> = hits.iter().map(|hit| hit.key.as_str()).collect();
     assert!(keys.contains(&"night"), "{keys:?}");
 }

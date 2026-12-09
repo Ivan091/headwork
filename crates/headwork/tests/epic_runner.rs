@@ -2874,3 +2874,41 @@ fn the_cli_opts_an_epic_into_an_integration_branch_until_its_first_part_starts()
     );
     assert!(String::from_utf8_lossy(&refused.stderr).contains("not an epic"));
 }
+
+#[test]
+fn the_in_progress_limit_holds_the_children_and_raising_it_starts_the_next() {
+    use headwork_core::wip::ColumnKey;
+    let mut rig = world_with("max_parallel = 0\n", "");
+    let epic = rig.add(
+        "Limited epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[]);
+    rig.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            std::num::NonZeroU32::MIN,
+            Actor::User,
+        )
+        .unwrap();
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    rig.store.move_backlog_item(epic, &start).unwrap();
+    assert_eq!(started(&rig.pump()).len(), 1, "one child fills the column");
+    assert_eq!(rig.status(a), BacklogStatus::InProgress);
+    assert_eq!(rig.status(b), BacklogStatus::Backlog);
+    assert!(started(&rig.pump()).is_empty(), "no pull at the limit");
+    rig.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            std::num::NonZeroU32::new(2).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
+    assert_eq!(started(&rig.pump()).len(), 1, "room again");
+    assert_eq!(rig.status(b), BacklogStatus::InProgress);
+}

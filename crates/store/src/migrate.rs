@@ -64,6 +64,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0056_console_role.sql"),
     include_str!("../migrations/0057_dispatch_pause.sql"),
     include_str!("../migrations/0058_epic_integration_flag.sql"),
+    include_str!("../migrations/0059_column_limits.sql"),
 ];
 
 /// The migrations (by index in [`MIGRATIONS`]) that rebuild a table other tables reference. SQLite refuses to commit the

@@ -29,6 +29,7 @@ use headwork_core::config::Config;
 use headwork_store::{AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store};
 
 use super::backlog::{Started, analyze, planned_item_project};
+use super::kanban;
 use super::spawn::Pumped;
 use crate::ops::Env;
 
@@ -119,14 +120,19 @@ fn pass(
         .unwrap_or(usize::MAX)
         .saturating_sub(live);
     let mut started = 0_usize;
+    let mut wip = kanban::wip(store)?;
     for item in store.analysis_candidates()? {
-        if (limit != 0 && started >= room) || store.analyzers_holding()? >= max {
+        if (limit != 0 && started >= room)
+            || store.analyzers_holding()? >= max
+            || !wip.pull_allowed()
+        {
             return Ok(false);
         }
         match candidate(store, env, git, &item, failed) {
             Ok(Some(queue)) => {
                 started += 1;
                 out.extend(queue);
+                wip = kanban::wip(store)?;
             }
             Ok(None) => {}
             Err(error) => log_error(
