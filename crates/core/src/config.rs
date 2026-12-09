@@ -67,6 +67,9 @@ pub enum ConfigError {
     /// `[update]` is on but its project has no repository to take releases from.
     #[error("update.project `{0}` has no allowed_repos entry to take releases from")]
     UpdateRepo(ProjectName),
+    /// `[tick] every_s` is outside the range a loop can keep.
+    #[error("tick.every_s {0} is not between {min} and {max} seconds", min = TickConfig::MIN_EVERY_S, max = TickConfig::MAX_EVERY_S)]
+    TickEvery(u32),
 }
 
 /// What is wrong with a template.
@@ -359,6 +362,9 @@ pub struct Config {
     /// The agent-graph page the tick starts (`docs/dashboard.md`).
     #[serde(default)]
     pub dash: DashConfig,
+    /// The long-lived tick (`headwork tick --loop`).
+    #[serde(default)]
+    pub tick: TickConfig,
     /// Token usage: how long per-response rows stay and the price table for the estimate (`docs/usage.md`).
     #[serde(default)]
     pub usage: crate::usage::UsageConfig,
@@ -1855,6 +1861,27 @@ impl Default for GatesConfig {
     }
 }
 
+/// `[tick]`: the long-lived tick that `headwork tick --loop` runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TickConfig {
+    /// Seconds between two runs of the loop, from the end of one run to the start of the next.
+    pub every_s: u32,
+}
+
+impl TickConfig {
+    /// The shortest interval a config may set.
+    pub const MIN_EVERY_S: u32 = 10;
+    /// The longest interval a config may set: one day.
+    pub const MAX_EVERY_S: u32 = 86_400;
+}
+
+impl Default for TickConfig {
+    fn default() -> Self {
+        Self { every_s: 300 }
+    }
+}
+
 /// `[dash]`: the agent-graph page (`docs/dashboard.md`) the tick starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -1954,6 +1981,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
+        if !(TickConfig::MIN_EVERY_S..=TickConfig::MAX_EVERY_S).contains(&self.tick.every_s) {
+            return Err(ConfigError::TickEvery(self.tick.every_s));
+        }
         if self.update.enabled {
             let project = &self.update.project;
             if self.project(project).is_none() {

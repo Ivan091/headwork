@@ -1052,3 +1052,19 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .count();
     assert_eq!(enforced, 13, "the rules the machine already enforced");
 }
+
+#[test]
+fn the_tick_interval_defaults_to_five_minutes_and_stays_in_range() {
+    let config = Config::parse(ONLY_MACHINE, "t").unwrap();
+    assert_eq!(config.tick.every_s, 300, "default");
+    let set = Config::parse(&format!("{ONLY_MACHINE}[tick]\nevery_s = 60\n"), "t").unwrap();
+    assert_eq!(set.tick.every_s, 60, "set");
+    for bad in [0, 9, 86_401] {
+        let text = format!("{ONLY_MACHINE}[tick]\nevery_s = {bad}\n");
+        assert!(Config::parse(&text, "t").is_err(), "{bad} is refused");
+    }
+    assert!(
+        Config::parse(&format!("{ONLY_MACHINE}[tick]\nevery = 60\n"), "t").is_err(),
+        "an unknown key is refused"
+    );
+}
