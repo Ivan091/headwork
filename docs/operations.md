@@ -14,6 +14,15 @@ no admin, running the installed `~/.local/bin/headwork.exe tick`; `headwork tick
 terminal"), and `headwork doctor` (check `tick-agent`) says whether it is loaded. Sessions run either only after the
 user's `Allow` tap naming that command; nothing installs it silently.
 
+`headwork tick --loop` runs the same tick over and over in one long-lived process (`ops/tick_loop.rs`,
+`docs/decisions/2026-12-09-tick-loop.md`); nothing schedules it yet, so start it by hand. It holds `<home>/tick-loop.lock`
+for its life (a second `--loop` prints "a tick loop is running" and exits 0), takes `tick.lock` and writes `tick.started` for each
+run like a single tick, runs every `[tick] every_s` seconds (300) counted from the end of the last run, sleeps in slices of at most
+10 s against the wall clock so a suspend ends the wait (a gap over twice the interval records `tick-woke` and runs at once), reads
+`config.toml` again before each run, keeps one store open (opened again after an error) and empties `tick.log` past 1 MiB. Each
+run is a `tick-loop-run` event in `headwork log`. When the installed program is not the build the loop started from, or the store's
+schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build.
+
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh`, wmux and
 cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never

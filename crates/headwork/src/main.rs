@@ -41,6 +41,7 @@ use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
 use headwork::ops::tick::{TickEnv, tick};
 use headwork::ops::tick_lock::{self, Acquired};
+use headwork::ops::tick_loop::{self, LoopOptions};
 use headwork::ops::update::{
     LOCK_WAIT, SystemBuilds, SystemClock, ThisBuild, UpdateEnv, UpdateLock, UpdateOptions, after,
     update,
@@ -177,6 +178,16 @@ enum Command {
         install: bool,
         #[arg(long, help = Platform::current().tick_uninstall_help())]
         uninstall: bool,
+        /// Keep running the tick in this process, every `[tick] every_s` seconds, until stopped. Exits 75 when a newer
+        /// build is installed or the store's schema is newer than this build knows.
+        #[arg(long = "loop", conflicts_with_all = ["install", "uninstall", "json"])]
+        looping: bool,
+        /// Stop the loop after this many runs.
+        #[arg(long, requires = "looping", hide = true)]
+        runs: Option<u64>,
+        /// Seconds between loop runs instead of `[tick] every_s`.
+        #[arg(long, requires = "looping", hide = true)]
+        every_s: Option<u64>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1554,7 +1565,14 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             install,
             uninstall,
             json,
+            ..
         } if install || uninstall => return schedule_command(install, json, out),
+        Command::Tick {
+            looping: true,
+            runs,
+            every_s,
+            ..
+        } => return tick_loop_command(LoopOptions { runs, every_s }, out),
         Command::Rule {
             action:
                 RuleAction::Test {
@@ -3717,6 +3735,27 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
     })
 }
 
+fn tick_loop_command(options: LoopOptions, out: &mut impl Write) -> Result<ExitCode> {
+    let home = Home::locate()?;
+    let exe = std::env::current_exe().context("finding the headwork program")?;
+    tick_loop::run(
+        &home,
+        options,
+        |store, config, out| {
+            store
+                .sync_projects(config)
+                .context("recording the configured projects")?;
+            let ctx = Ctx {
+                home: &home,
+                config,
+                exe: &exe,
+            };
+            tick_command(store, &ctx, false, out).map(|_| ())
+        },
+        out,
+    )
+}
+
 /// Runs one tick under a lock file, so two overlapping scheduler runs never act at once.
 fn tick_command(
     store: &mut Store,
@@ -3727,28 +3766,38 @@ fn tick_command(
     let now = tick_lock::now_s();
     let _lock = match tick_lock::acquire(ctx.home.root(), now)? {
         Acquired::Held(lock) => lock,
-        Acquired::Busy(stamp) => {
-            if let Some(stamp) = stamp.filter(|stamp| stamp.hung(now)) {
-                let held_min = now.saturating_sub(stamp.started_s) / 60;
-                let detail = serde_json::json!({ "pid": stamp.pid, "held_min": held_min });
-                store.raise_finding(
-                    "tick-hung",
-                    FindingId::TickHung,
-                    None,
-                    &detail,
-                    Actor::Tick,
-                )?;
-                writeln!(
-                    out,
-                    "tick-hung: the tick of process {} has held tick.lock for {held_min} min",
-                    stamp.pid
-                )?;
-                return Ok(ExitCode::FAILURE);
-            }
-            writeln!(out, "another tick is running")?;
-            return Ok(ExitCode::SUCCESS);
-        }
+        Acquired::Busy(stamp) => return tick_busy(store, stamp, now, out),
     };
+    tick_run(store, ctx, json, out)
+}
+
+fn tick_busy(
+    store: &mut Store,
+    stamp: Option<headwork_core::watch::TickStamp>,
+    now: u64,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    if let Some(stamp) = stamp.filter(|stamp| stamp.hung(now)) {
+        let held_min = now.saturating_sub(stamp.started_s) / 60;
+        let detail = serde_json::json!({ "pid": stamp.pid, "held_min": held_min });
+        store.raise_finding("tick-hung", FindingId::TickHung, None, &detail, Actor::Tick)?;
+        writeln!(
+            out,
+            "tick-hung: the tick of process {} has held tick.lock for {held_min} min",
+            stamp.pid
+        )?;
+        return Ok(ExitCode::FAILURE);
+    }
+    writeln!(out, "another tick is running")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn tick_run(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
     let temp = std::env::temp_dir();
     let report = if ctx.home.is_sandbox() {
         let git = git_host(ctx.home);
