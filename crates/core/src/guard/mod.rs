@@ -312,6 +312,9 @@ pub enum MergeAsk {
     /// The task is on `merge: auto` and this many comments of the user's on its pull requests are not answered with
     /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until the user answers a `Review` ask.
     Comments(usize),
+    /// The unanswered comments of a task on `merge: auto` could not be read: `gh pr merge` is refused under
+    /// `merge-auto-comment`, with this error.
+    CommentsUnread(String),
 }
 
 /// What the epic integration branch asks of a task's pull requests (rule `epic-merge-hold`).

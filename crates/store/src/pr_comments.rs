@@ -3,8 +3,8 @@
 
 use headwork_core::Actor;
 use headwork_core::pr_comments::{
-    CommentKind, CommentState, Counting, EVENT_PR_COMMENT_ANSWERED, EVENT_PR_COMMENT_DELIVERED,
-    EVENT_PR_COMMENT_SEEN,
+    CommentKind, CommentState, Counting, DeliveredVia, EVENT_PR_COMMENT_ANSWERED,
+    EVENT_PR_COMMENT_DELIVERED, EVENT_PR_COMMENT_SEEN,
 };
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -428,7 +428,7 @@ impl Store {
     }
 
     /// Marks comments as delivered to the task's agent, logging `pr-comment-delivered` for each that was not yet; a
-    /// comment already delivered keeps its first time. `via` names the channel: `stop`, `wait` or `line`.
+    /// comment already delivered keeps its first time. `via` names the channel.
     ///
     /// # Errors
     ///
@@ -436,7 +436,7 @@ impl Store {
     pub fn mark_pr_comments_delivered(
         &mut self,
         comments: &[PrCommentRow],
-        via: &str,
+        via: DeliveredVia,
         session: Option<&str>,
         actor: Actor,
     ) -> Result<usize, StoreError> {
@@ -452,7 +452,7 @@ impl Store {
             }
             marked += 1;
             let data = serde_json::json!({
-                "comment": comment.id, "pr": comment.pr_url, "number": comment.pr_number, "via": via,
+                "comment": comment.id, "pr": comment.pr_url, "number": comment.pr_number, "via": via.as_str(),
             });
             insert_event(
                 &tx,

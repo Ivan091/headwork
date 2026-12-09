@@ -1583,7 +1583,10 @@ impl<'b> Run<'_, 'b> {
         }
         let env = self.env();
         let actor = self.actor();
-        super::pr_comments::type_new(self.store, env, actor)?;
+        let typed = super::pr_comments::type_new(self.store, env, actor)?;
+        for failure in typed.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
         Ok(())
     }
 

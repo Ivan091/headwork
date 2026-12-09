@@ -79,10 +79,9 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
     }
     let working = facts.role == Role::Worker
         && !facts.keep
-        && matches!(
-            facts.task,
-            Some(TaskState::Working | TaskState::InReview | TaskState::Merged)
-        );
+        && facts
+            .task
+            .is_some_and(crate::pr_comments::state_takes_comments);
     if working && let Some(comments) = facts.new_comments {
         return Decision::deny(
             RuleId::StopPrComment,

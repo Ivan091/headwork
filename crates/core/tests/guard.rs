@@ -4019,6 +4019,27 @@ fn raw_pull_request_comments_are_refused_for_pr_reply() {
             "gh api graphql -f query='mutation { addPullRequestReviewComment(input: {}) { clientMutationId } }'",
             refused,
         ),
+        ("gh api repos/o/r/issues/5/comments -fbody=hi", refused),
+        (
+            "gh api repos/o/r/issues/5/comments --raw-field=body=hi",
+            refused,
+        ),
+        (
+            "gh api repos/o/r/issues/5/comments --field body=hi",
+            refused,
+        ),
+        (
+            "gh api -H 'Accept: x' -f body=hi repos/o/r/issues/5/comments",
+            refused,
+        ),
+        ("gh api -XPOST repos/o/r/issues/5/comments", refused),
+        ("gh api --method=POST repos/o/r/issues/5/comments", refused),
+        ("gh issue comment 5 --body hi", refused),
+        ("gh pr close 5 --comment bye", refused),
+        ("gh pr close 5 -c bye", refused),
+        ("gh pr close 5", None),
+        ("gh pr view 5 -c", None),
+        ("gh issue view 5", None),
         ("gh api repos/o/r/issues/5/comments", None),
         (
             "gh api -X GET repos/o/r/pulls/5/comments -f per_page=100",

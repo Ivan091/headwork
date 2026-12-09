@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use headwork_adapters::git::{GitHost, PrComment};
 use headwork_adapters::host::{Key, SurfaceId};
+use headwork_core::Actor;
 use headwork_core::config::PrCommentsConfig;
 use headwork_core::pr_comments::{Delivered, counting};
+use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::watch;
-use headwork_core::{Actor, REVIEW_KIND, TaskState};
 use headwork_store::{PrCommentRow, SeenComment, Store, TaskId};
 
 use super::{Env, park};
@@ -157,26 +158,33 @@ pub fn describe(rows: &[PrCommentRow]) -> String {
 /// The most lines one tick types into one pane.
 const MAX_LINES: usize = 5;
 
+/// What one run of [`type_new`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Typed {
+    /// How many comments were typed and marked delivered.
+    pub typed: usize,
+    /// The reads and sends that failed.
+    pub failures: Vec<Failure>,
+}
+
 /// Types each new counting comment of a task whose session is idle at its prompt.
 ///
-/// One line each, `headwork: PR #N comment from <user>: <body> (pr_reply <id>)`; the comment is marked delivered and
-/// `pr-comment-delivered` is logged.
+/// One line each, `headwork: PR #N comment from <user>: <body> (pr_reply <id>)`; the comment is marked delivered once
+/// the line is in the pane (also when Enter then fails, so it is never typed twice) and `pr-comment-delivered` is
+/// logged.
 ///
-/// A task whose session is not live, shows no idle prompt or has no surface keeps its comments for the Stop hook, a wait or
-/// a later tick. Returns how many comments were typed. A task that cannot be reached is skipped; the others are still tried.
+/// A task that takes no comments, has no live session or surface, or shows no idle prompt keeps its comments for the
+/// Stop hook, a wait or a later tick. A pane that cannot be read or typed into is a [`Failure`] and the others are still
+/// tried.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<usize> {
-    let mut typed = 0;
+pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Typed> {
+    let mut done = Typed::default();
     for id in store.tasks_with_new_pr_comments()? {
         let task = store.task(id)?;
-        if !matches!(
-            task.state,
-            TaskState::Working | TaskState::InReview | TaskState::Merged
-        ) || task.kind == REVIEW_KIND
-        {
+        if !takes_comments(task.state, &task.kind) {
             continue;
         }
         let Some(session) = store
@@ -192,31 +200,44 @@ pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<usize>
         else {
             continue;
         };
-        if !env
-            .host
-            .read_screen(&surface, 60)
-            .is_ok_and(|screen| watch::idle_prompt(&screen))
-        {
-            continue;
+        let failed = |message: String| Failure {
+            key: format!("pr-comment-line:{}", session.id),
+            task: Some(id),
+            message,
+        };
+        match env.host.read_screen(&surface, 60) {
+            Ok(screen) if watch::idle_prompt(&screen) => {}
+            Ok(_) => continue,
+            Err(error) => {
+                done.failures.push(failed(error.to_string()));
+                continue;
+            }
         }
         let mut comments = store.new_pr_comments(id)?;
         comments.truncate(MAX_LINES);
         for comment in comments {
-            let line = delivery(&comment).typed_line();
-            if env.host.send_text(&surface, &line).is_err() {
+            if let Err(error) = env
+                .host
+                .send_text(&surface, &delivery(&comment).typed_line())
+            {
+                done.failures.push(failed(error.to_string()));
                 break;
             }
+            let entered = env.host.send_key(&surface, Key::Enter);
             store.mark_pr_comments_delivered(
                 std::slice::from_ref(&comment),
-                "line",
+                DeliveredVia::Line,
                 Some(&session.id),
                 actor,
             )?;
-            typed += 1;
-            if env.host.send_key(&surface, Key::Enter).is_err() {
+            done.typed += 1;
+            if let Err(error) = entered {
+                done.failures.push(failed(format!(
+                    "the comment line was typed but Enter failed: {error}"
+                )));
                 break;
             }
         }
     }
-    Ok(typed)
+    Ok(done)
 }

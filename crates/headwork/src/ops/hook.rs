@@ -29,6 +29,7 @@ use headwork_core::guard::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
+use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{CheckFact, WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
@@ -951,7 +952,8 @@ fn merge_ask_facts(
         .map_err(|error| error.to_string());
     let comments = store
         .unanswered_pr_comments(task.id)
-        .map_or(0, |rows| rows.len());
+        .map(|rows| rows.len())
+        .map_err(|error| error.to_string());
     headwork_core::guard::merge_ask(task.merge, answered, comments, || {
         merging.map(|(git, dir, merge)| git.pr_deleted_files(dir, merge))
     })
@@ -1812,7 +1814,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     };
     let targets = waited.as_ref().map(Waited::targets).unwrap_or_default();
     let (fresh, unanswered) = match call.task {
-        Some(task) if task.kind != REVIEW_KIND => (
+        Some(task) if takes_comments(task.state, &task.kind) => (
             store.new_pr_comments(task.id)?,
             store.unanswered_pr_comments(task.id)?.len(),
         ),
@@ -1874,7 +1876,12 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let tail = last_message.map(|message| tail_chars(message, 200));
     let reply = decide(store, call, HookEvent::Stop, "", tail.as_deref(), &decision)?;
     if delivers && reply.exit == 2 {
-        store.mark_pr_comments_delivered(&fresh, "stop", Some(&call.session.id), Actor::Hook)?;
+        store.mark_pr_comments_delivered(
+            &fresh,
+            DeliveredVia::Stop,
+            Some(&call.session.id),
+            Actor::Hook,
+        )?;
     }
     Ok(reply)
 }

@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use headwork_core::pr_comments::{CommentKind, CommentState, Counting};
+use headwork_core::pr_comments::{CommentKind, CommentState, Counting, DeliveredVia};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, PrFacts, ProjectName, Slug, TaskRequest,
 };
@@ -318,13 +318,13 @@ fn a_comment_is_delivered_once_then_answered_and_the_reply_is_our_own() {
     let fresh = store.new_pr_comments(task.id).unwrap();
     assert_eq!(
         store
-            .mark_pr_comments_delivered(&fresh, "stop", Some("s"), Actor::Hook)
+            .mark_pr_comments_delivered(&fresh, DeliveredVia::Stop, Some("s"), Actor::Hook)
             .unwrap(),
         1
     );
     assert_eq!(
         store
-            .mark_pr_comments_delivered(&fresh, "wait", None, Actor::Hook)
+            .mark_pr_comments_delivered(&fresh, DeliveredVia::Wait, None, Actor::Hook)
             .unwrap(),
         0,
         "a delivery is first-come: the second channel marks nothing"

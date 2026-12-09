@@ -11,6 +11,7 @@ use anyhow::Result;
 use headwork_adapters::git::{GitHost, PrInfo};
 use headwork_adapters::proc;
 use headwork_adapters::runtime::{ENV_SESSION, ENV_TASK};
+use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::wait::{
     Backoff, FAILURE_WINDOW, FailureRun, GH_CAP, JobFacts, Outcome, PrRef, STORE_CAP, TaskFacts,
     WaitedOn, checks_settled, job_over, pr_merged, review_settled, task_merged,
@@ -190,32 +191,37 @@ fn pr_checks(
     })
 }
 
-/// The counting comments the wait's target has that were not delivered yet: those of a pull request waited on (by URL, or
-/// by number among the task's recorded ones) or of the task waited on.
+/// The counting comments of the calling task that the wait's target has and that were not delivered yet: those of the
+/// pull request waited on (by URL, or by number among the task's recorded ones) or of the task waited on when it is the
+/// caller's own. A wait with no registered task, or whose task takes no comments, has none: the comments of another
+/// task are not the caller's to answer.
 fn new_comments(
     store: &Store,
     target: &Target,
     task: Option<TaskId>,
 ) -> Result<Vec<headwork_store::PrCommentRow>> {
+    let Some(task) = task else {
+        return Ok(Vec::new());
+    };
+    let own = store.task(task)?;
+    if !takes_comments(own.state, &own.kind) {
+        return Ok(Vec::new());
+    }
     match target {
         Target::PrMerged(PrRef::Url(url)) | Target::Checks(PrRef::Url(url)) => {
-            Ok(store.new_pr_comments_on(url, task)?)
+            Ok(store.new_pr_comments_on(url, Some(task))?)
         }
         Target::PrMerged(PrRef::Number(number)) | Target::Checks(PrRef::Number(number)) => {
-            let Some(task) = task else {
-                return Ok(Vec::new());
-            };
             Ok(store
                 .new_pr_comments(task)?
                 .into_iter()
                 .filter(|row| row.pr_number == *number)
                 .collect())
         }
-        Target::TaskMerged(name) => match store.find_task(name)? {
-            Some(found) => Ok(store.new_pr_comments(found.id)?),
-            None => Ok(Vec::new()),
-        },
-        Target::Review(_) | Target::Job(_) => Ok(Vec::new()),
+        Target::TaskMerged(name) if own.name.to_string() == *name => {
+            Ok(store.new_pr_comments(task)?)
+        }
+        Target::TaskMerged(_) | Target::Review(_) | Target::Job(_) => Ok(Vec::new()),
     }
 }
 
@@ -369,13 +375,13 @@ fn poll_with(
     loop {
         let fresh = new_comments(store, &options.target, task)?;
         if !fresh.is_empty() {
-            store.mark_pr_comments_delivered(&fresh, "wait", None, Actor::Worker)?;
             writeln!(
                 out,
                 "headwork wait: the user commented on your pull request; answer each with the `pr_reply` tool (fix and push \
                  first when it asks for a change), then run this wait again:\n{}",
                 super::pr_comments::describe(&fresh)
             )?;
+            store.mark_pr_comments_delivered(&fresh, DeliveredVia::Wait, None, Actor::Worker)?;
             return Ok(EXIT_COMMENT);
         }
         match look(store, git, dir, &options.target, task, err) {

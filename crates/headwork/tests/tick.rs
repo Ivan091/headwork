@@ -8830,6 +8830,37 @@ mod comment_lines {
     }
 
     #[test]
+    fn at_most_five_lines_are_typed_a_tick_and_the_rest_wait() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        let many = (0..7)
+            .map(|n| remark(&format!("IC_{n}"), "Ivan091", &format!("note {n}")))
+            .collect();
+        w.git.set_comments(PR_URL, many);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 5);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_task_without_a_live_session_gets_no_line() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.store
+            .set_session_state(
+                &w.store.session_of(task.id).unwrap().unwrap().id,
+                SessionState::Ended,
+                Actor::Tick,
+            )
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 0);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_comment_that_does_not_count_is_never_typed() {
         let (mut w, _, surface) = comment_world();
         w.host.set_screen(&surface, IDLE_SCREEN);

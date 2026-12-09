@@ -18,21 +18,27 @@ pub type DeletedFiles = Option<Result<Vec<String>, String>>;
 /// Whether a task's `gh pr merge` waits on the user's `Review` answer.
 ///
 /// `answered` is whether a `Review` ask of the task has the user's answer; `unanswered_comments` is how many comments
-/// of the user's on the task's pull requests have no `pr_reply` yet, which turn `merge: auto` into a `Review` ask;
-/// `deleted` reads the files the merged pull request deletes. An answered ask releases every merge, and `deleted` is
-/// read only for an `auto` task whose ask is not known to be answered, so a failed read never outlasts the user's
-/// answer.
+/// of the user's on the task's pull requests have no `pr_reply` yet; they hold an `auto` task whatever a `Review` answer
+/// said before, and a failed read of them holds it too. `deleted` reads the files the merged pull request deletes. An
+/// answered ask releases every other merge, and `deleted` is read only for an `auto` task whose ask is not known to be
+/// answered, so a failed read never outlasts the user's answer.
 pub fn merge_ask(
     mode: MergeMode,
     answered: Result<bool, String>,
-    unanswered_comments: usize,
+    unanswered_comments: Result<usize, String>,
     deleted: impl FnOnce() -> DeletedFiles,
 ) -> MergeAsk {
+    if mode == MergeMode::Auto {
+        match unanswered_comments {
+            Err(error) => return MergeAsk::CommentsUnread(error),
+            Ok(count) if count > 0 => return MergeAsk::Comments(count),
+            Ok(_) => {}
+        }
+    }
     match (mode, answered) {
         (_, Ok(true)) => MergeAsk::Clear,
         (MergeMode::Ask, Ok(false)) => MergeAsk::Unanswered,
         (MergeMode::Ask, Err(error)) => MergeAsk::Unread(error),
-        (MergeMode::Auto, _) if unanswered_comments > 0 => MergeAsk::Comments(unanswered_comments),
         (MergeMode::Auto, answered) => match (deleted(), answered) {
             (None, _) => MergeAsk::Clear,
             (Some(Ok(files)), _) if files.is_empty() => MergeAsk::Clear,
@@ -71,8 +77,14 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
         MergeAsk::Comments(count) => Some(Decision::deny(
             RuleId::MergeAutoComment,
             format!(
-                "{count} comment(s) of the user on this task's pull requests are not answered: answer each with `pr_reply`, \
-                 then ask the user with a `Review` question and merge only after they answer"
+                "{count} comment(s) of the user on this task's pull requests are not answered: answer each with `pr_reply` before you merge"
+            ),
+        )),
+        MergeAsk::CommentsUnread(error) => Some(Decision::deny(
+            RuleId::MergeAutoComment,
+            format!(
+                "could not read whether comments of the user's are unanswered: {error}; read them with `item_show` and \
+                 answer each with `pr_reply`"
             ),
         )),
         MergeAsk::Unread(error) => Some(Decision::deny(
@@ -135,42 +147,52 @@ mod tests {
         ];
         for (mode, answered, diff, want) in table {
             let label = format!("{mode} {answered:?} {diff:?}");
-            assert_eq!(merge_ask(mode, answered, 0, || diff), want, "{label}");
+            assert_eq!(merge_ask(mode, answered, Ok(0), || diff), want, "{label}");
         }
         assert!(
-            matches!(merge_ask(Auto, Ok(false), 0, broken), MergeAsk::DeletionsUnread(text) if text.contains("406")),
+            matches!(merge_ask(Auto, Ok(false), Ok(0), broken), MergeAsk::DeletionsUnread(text) if text.contains("406")),
             "an unread diff is the deletion rule's"
         );
         assert!(
-            matches!(merge_ask(Auto, locked(), 0, gone), MergeAsk::DeletionsUnread(text) if text.contains("locked")),
+            matches!(merge_ask(Auto, locked(), Ok(0), gone), MergeAsk::DeletionsUnread(text) if text.contains("locked")),
             "deletions with an unread answer stay held"
         );
         let mut asked = false;
-        let held = merge_ask(Ask, Ok(false), 0, || {
+        let held = merge_ask(Ask, Ok(false), Ok(0), || {
             asked = true;
             gone()
         });
         assert_eq!(held, MergeAsk::Unanswered, "an ask task waits");
         assert!(!asked, "an ask task never reads the diff");
-        let released = merge_ask(Auto, Ok(true), 0, || {
+        let released = merge_ask(Auto, Ok(true), Ok(0), || {
             asked = true;
             gone()
         });
         assert_eq!(released, MergeAsk::Clear, "an answer releases");
         assert!(!asked, "an answered ask releases without reading the diff");
-        let commented = merge_ask(Auto, Ok(false), 2, gone);
+        let commented = merge_ask(Auto, Ok(false), Ok(2), gone);
         assert_eq!(
             commented,
             MergeAsk::Comments(2),
             "unanswered comments hold auto"
         );
         assert_eq!(
-            merge_ask(Auto, Ok(true), 2, gone),
-            MergeAsk::Clear,
-            "the answer releases them"
+            merge_ask(Auto, Ok(true), Ok(2), gone),
+            MergeAsk::Comments(2),
+            "a Review answer does not release them"
         );
         assert_eq!(
-            merge_ask(Ask, Ok(false), 2, gone),
+            merge_ask(Auto, Ok(false), Err("locked".to_owned()), gone),
+            MergeAsk::CommentsUnread("locked".to_owned()),
+            "an unread count holds"
+        );
+        assert_eq!(
+            merge_ask(Auto, locked(), Ok(2), || Some(Ok(files(&["a.rs"])))),
+            MergeAsk::Comments(2),
+            "comments come before deletions and an unreadable answer"
+        );
+        assert_eq!(
+            merge_ask(Ask, Ok(false), Ok(2), gone),
             MergeAsk::Unanswered,
             "ask stays the ask rule's"
         );

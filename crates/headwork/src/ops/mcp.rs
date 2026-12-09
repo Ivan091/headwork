@@ -2092,10 +2092,15 @@ impl<'a> Server<'a> {
             .pr_comment(id)?
             .filter(|comment| comment.task == task.id && comment.counts())
             .ok_or_else(|| anyhow!("no comment {id} of the user's on this task's pull requests"))?;
-        let thread = comment
-            .thread_id
-            .as_deref()
-            .filter(|_| comment.kind == headwork_core::pr_comments::CommentKind::Thread);
+        let thread = match (comment.kind, comment.thread_id.as_deref()) {
+            (headwork_core::pr_comments::CommentKind::Thread, None) => {
+                bail!(
+                    "comment {id} is a review thread comment whose thread id is unknown: it cannot be answered in its thread"
+                )
+            }
+            (headwork_core::pr_comments::CommentKind::Thread, thread) => thread,
+            (_, _) => None,
+        };
         let posted = format!(
             "{}\n\n{}",
             body.trim_end(),
@@ -2103,7 +2108,14 @@ impl<'a> Server<'a> {
         );
         let reply = self.git.post_pr_reply(&comment.pr_url, thread, &posted)?;
         self.store
-            .answer_pr_comment(&comment, &reply, Some(session), self.env.actor)?;
+            .answer_pr_comment(&comment, &reply, Some(session), self.env.actor)
+            .map_err(|error| {
+                anyhow!(
+                    "the reply was posted on {} (comment {reply}) but recording it failed: {error}; do not post it again, \
+                     `pr_reply` again only after the store works, with a body that adds something",
+                    comment.pr_url
+                )
+            })?;
         to_text(&json!({
             "answered": comment.id,
             "pr": comment.pr_url,

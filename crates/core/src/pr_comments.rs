@@ -7,6 +7,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::TaskState;
+
 /// The hidden marker every comment an agent posts through headwork ends with.
 pub const AGENT_MARKER: &str = "<!-- headwork:agent -->";
 
@@ -165,6 +167,48 @@ pub fn counting(author: &str, body: &str, users: &[String], own: bool) -> Counti
     } else {
         Counting::Stranger
     }
+}
+
+/// The channel that delivered a comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveredVia {
+    /// The Stop hook refused a stop with it.
+    Stop,
+    /// A `headwork wait` ended with exit 3 on it.
+    Wait,
+    /// The tick typed it as a line into the pane.
+    Line,
+}
+
+impl DeliveredVia {
+    /// The word the event log uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Wait => "wait",
+            Self::Line => "line",
+        }
+    }
+}
+
+/// Whether a task in `state` has comments delivered to its session.
+#[must_use]
+pub const fn state_takes_comments(state: TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Working | TaskState::InReview | TaskState::Merged
+    )
+}
+
+/// Whether a task of `kind` in `state` has comments delivered to its session.
+///
+/// A working, in-review or merged task that is no review does. Every channel (the Stop hook, the wait, the typed line)
+/// asks here.
+#[must_use]
+pub fn takes_comments(state: TaskState, kind: &str) -> bool {
+    state_takes_comments(state) && kind != crate::REVIEW_KIND
 }
 
 /// The longest body, in characters, the line typed into a pane carries.

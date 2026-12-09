@@ -8709,3 +8709,74 @@ fn a_wait_on_the_pull_request_ends_with_exit_3_and_prints_a_new_comment_once() {
         assert_eq!(delivered[0].data["via"], "wait");
     }
 }
+
+#[test]
+fn a_wait_hands_over_only_the_comments_of_the_calling_task() {
+    use headwork::ops::wait::{EXIT_COMMENT, Options, Target, run};
+    use headwork_core::wait::PrRef;
+    let mut w = world("", false);
+    w.start();
+    w.prs.set(
+        "sand",
+        PrInfo {
+            repo: "Ivan091/demo".to_owned(),
+            number: 5,
+            url: COMMENT_PR.to_owned(),
+            state: PrState::Open,
+            created_at: None,
+            facts: headwork_core::PrFacts::default(),
+        },
+    );
+    let id = user_comment(&mut w, "IC_1", None);
+    let options = Options {
+        poll: Some(std::time::Duration::from_millis(5)),
+        ..Options::new(
+            Target::PrMerged(PrRef::Url(COMMENT_PR.to_owned())),
+            std::time::Duration::from_millis(60),
+        )
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(
+        &mut w.store,
+        &w.prs,
+        Path::new("."),
+        &options,
+        None,
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    assert_ne!(code, EXIT_COMMENT, "an unregistered wait takes nothing");
+    assert!(
+        w.store
+            .pr_comment(id)
+            .unwrap()
+            .unwrap()
+            .delivered_at
+            .is_none()
+    );
+    let (code, _) = wait_on(&mut w, Target::TaskMerged("demo-other".to_owned()));
+    assert_ne!(code, EXIT_COMMENT, "another task's comments are not ours");
+    assert!(
+        w.store
+            .pr_comment(id)
+            .unwrap()
+            .unwrap()
+            .delivered_at
+            .is_none()
+    );
+}
+
+#[test]
+fn a_review_task_gets_no_comments_by_the_stop_hook() {
+    let mut w = world_of("", "", false, "review");
+    w.start();
+    user_comment(&mut w, "IC_1", None);
+    w.reported();
+    let reply = w.hook(HookEvent::Stop, &json!({ "last_assistant_message": "ok" }));
+    assert!(
+        !reply.stderr.unwrap_or_default().contains("stop-pr-comment"),
+        "no delivery to a review"
+    );
+    assert_eq!(w.store.new_pr_comments(w.task.id).unwrap().len(), 1);
+}
