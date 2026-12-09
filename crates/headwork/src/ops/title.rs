@@ -102,8 +102,9 @@ pub fn set(store: &Store, env: &Env<'_>, task: &Task, surface: &SurfaceId) -> Re
 
 /// The tick's re-assertion of every live session's titles.
 ///
-/// A surface keeps its title when headwork already gave it exactly that one, so a tick renames only what changed. A surface that is no longer live is forgotten. A title the user changed by hand
-/// stays until `headwork retitle` sets it again.
+/// A surface keeps its title when headwork already gave it exactly that one, so a tick renames only what changed.
+/// A surface that is no longer live is forgotten. A title the user changed by hand stays until `headwork retitle`
+/// sets it again.
 ///
 /// # Errors
 ///
