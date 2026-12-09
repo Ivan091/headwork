@@ -1671,6 +1671,9 @@ impl<'b> Run<'_, 'b> {
         for failure in typed.failures {
             self.error(&failure.key, failure.task, &failure.message)?;
         }
+        if self.over_sandbox() || !self.report.host_up {
+            return Ok(());
+        }
         let config = &env.config.pr_comments;
         let relaunched = super::pr_comments::relaunch_ended(self.store, env, config, actor)?;
         for failure in relaunched.failures {

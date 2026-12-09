@@ -660,7 +660,9 @@ impl Store {
                     CAST((julianday('now') - julianday(MIN(c.seen_at))) * 86400 AS INTEGER)
              FROM pr_comments c JOIN prs p ON p.id = c.pr_id
              JOIN tasks t ON t.id = COALESCE(c.routed_task, p.task_id)
-             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL AND t.state != 'dropped'
+             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM events d WHERE d.task_id = t.id AND d.type = 'transition' AND json_valid(d.data)
+                               AND json_extract(d.data, '$.to') = 'dropped')
                AND julianday('now') - julianday(c.seen_at) > ?1 / 1440.0
              GROUP BY t.id ORDER BY MIN(c.seen_at), t.id",
         )?;

@@ -9669,4 +9669,148 @@ mod comment_sessions {
         let facts = w.store.digest_pr_comments(1_000_000).unwrap();
         assert!(facts.is_empty(), "too young for a long delay");
     }
+
+    #[test]
+    fn a_relaunch_waits_for_a_normal_machine_and_for_the_session_to_be_the_users_to_end() {
+        let (mut w, task) = interrupted_from_review("");
+        w.store
+            .set_machine_mode(MachineMode::Parking, Actor::User)
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0, "not while parking");
+        assert_eq!(state(&w, &task), TaskState::Interrupted, "left as it was");
+        w.store
+            .set_machine_mode(MachineMode::Normal, Actor::User)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(
+            count(&w, "pr-comment-relaunch"),
+            1,
+            "once the machine is normal"
+        );
+    }
+
+    #[test]
+    fn a_dropped_task_has_no_digest_line_either() {
+        let (mut w, task) = interrupted_from_review("");
+        w.store
+            .transition(task.id, &Trigger::Drop, Actor::User)
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(w.store.digest_pr_comments(0).unwrap().len(), 0, "dropped");
+    }
+
+    #[test]
+    fn the_launch_command_of_a_resumed_task_carries_its_comments() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Open));
+        w.git.set_user("Ivan091");
+        run_tick(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename this")]);
+        run_tick(&mut w);
+        let rows = w.store.new_pr_comments(task.id).unwrap();
+        let row = w.store.session(&session).unwrap().unwrap().0;
+        let command = headwork::ops::launch::claude_command_with(
+            &w.home,
+            &w.config,
+            &task,
+            &row,
+            (Path::new("S:/x"), Path::new("S:/bin/headwork.exe")),
+            (StartMode::Fresh { crash: false }, &rows),
+        )
+        .unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("rename this") && arg.contains("pr_reply")),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_routed_comment_belongs_to_the_follow_up_task_in_every_view() {
+        let mut w = world();
+        let old = closed_with_merged_pr(&mut w);
+        w.git.set_comments(
+            PR_URL,
+            vec![remark("IC_1", "Ivan091", "the retry is wrong")],
+        );
+        run_tick(&mut w);
+        let linked = items(&w)[0].task.clone().unwrap();
+        let new = TaskId(linked.id);
+        assert_eq!(w.store.new_pr_comments(new).unwrap().len(), 1, "new");
+        assert_eq!(
+            w.store.unanswered_pr_comments(new).unwrap().len(),
+            1,
+            "unanswered"
+        );
+        assert_eq!(
+            w.store.new_pr_comments_on(PR_URL, Some(new)).unwrap().len(),
+            1,
+            "by url"
+        );
+        assert_eq!(
+            w.store
+                .new_pr_comments_on(PR_URL, Some(old.id))
+                .unwrap()
+                .len(),
+            0,
+            "not the old"
+        );
+        assert_eq!(
+            w.store.pr_comment_counts().unwrap().get(&new).unwrap().new,
+            1,
+            "counts"
+        );
+        assert_eq!(
+            w.store.tasks_with_new_pr_comments().unwrap(),
+            vec![new],
+            "tasks"
+        );
+        let facts = w.store.digest_pr_comments(0).unwrap();
+        assert_eq!(facts.len(), 1, "digest");
+        assert_eq!(facts[0].task, linked.name, "digest names the new task");
+        let row = w.store.new_pr_comments(new).unwrap().remove(0);
+        assert_eq!(row.task, new, "the row's task is the routed one");
+    }
+
+    #[test]
+    fn a_cancelled_follow_up_lets_a_later_comment_file_a_new_one() {
+        let mut w = world();
+        closed_with_merged_pr(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "first")]);
+        run_tick(&mut w);
+        let first = items(&w)[0].id;
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::User,
+        };
+        headwork::ops::backlog::cancel(&mut w.store, &env, first, Some("not needed")).unwrap();
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "Ivan091", "first"),
+                remark("IC_2", "Ivan091", "second"),
+            ],
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            count(&w, "pr-comment-followup"),
+            2,
+            "a new item for the new comment"
+        );
+    }
 }

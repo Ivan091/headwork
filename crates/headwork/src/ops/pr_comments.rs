@@ -454,15 +454,25 @@ fn follow_up_one(
     if let Some(item) = store.pr_followup_item(url)? {
         let item = store.backlog_item(item)?;
         if item.draft.status.is_open() {
-            return Ok(item
-                .task
-                .filter(headwork_core::backlog::LinkedTask::is_live)
-                .map(|task| {
-                    store
-                        .route_pr_comments(rows, TaskId(task.id), actor)
-                        .map(|()| Handled::Routed(rows.len()))
-                })
-                .transpose()?);
+            return match &item.task {
+                Some(task) if task.is_live() => {
+                    store.route_pr_comments(rows, TaskId(task.id), actor)?;
+                    Ok(Some(Handled::Routed(rows.len())))
+                }
+                Some(task) => anyhow::bail!(
+                    "the follow-up item #{} has no live task (task {} is {}); start it again or cancel it",
+                    item.id,
+                    task.name,
+                    task.state
+                ),
+                None => {
+                    let plan = store.backlog_plan(item.id)?;
+                    let brief = plan.brief.clone().unwrap_or_default();
+                    let spawned = spawn_followup(store, env, git, &item, &plan, &brief)?;
+                    store.route_pr_comments(rows, spawned.task.id, actor)?;
+                    Ok(Some(Handled::Routed(rows.len())))
+                }
+            };
         }
     }
     let first = rows.first().context("a pull request with no comments")?;
@@ -507,15 +517,26 @@ fn follow_up_one(
         &serde_json::json!({ "pr": url, "item": item.id, "comments": ids }),
     )?;
     let plan = store.backlog_plan(item.id)?;
-    let task = planned_item_request(store, env, &item, &plan)?;
-    let spawned = spawn_with_brief(
+    let spawned = spawn_followup(store, env, git, &item, &plan, &brief)?;
+    store.route_pr_comments(rows, spawned.task.id, actor)?;
+    Ok(Some(Handled::Filed(item.id, rows.len())))
+}
+
+fn spawn_followup(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    item: &headwork_core::backlog::BacklogItem,
+    plan: &ItemPlan,
+    brief: &str,
+) -> Result<super::backlog::LinkedSpawn> {
+    let task = planned_item_request(store, env, item, plan)?;
+    spawn_with_brief(
         store,
         env,
         git,
         task,
-        &brief,
+        brief,
         (item.id, None, MoveVia::Spawn),
-    )?;
-    store.route_pr_comments(rows, spawned.task.id, actor)?;
-    Ok(Some(Handled::Filed(item.id, rows.len())))
+    )
 }
