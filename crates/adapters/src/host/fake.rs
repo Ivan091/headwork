@@ -601,6 +601,12 @@ impl TerminalHost for FakeHost {
         Ok(())
     }
 
+    fn focus(&self, workspace: Option<&WorkspaceId>, surface: &SurfaceId) -> Result<(), HostError> {
+        let workspace = workspace.map_or("-", WorkspaceId::as_str);
+        self.record(format!("focus {workspace} {surface}"));
+        Ok(())
+    }
+
     fn notify(&self, text: &str) -> Result<(), HostError> {
         self.record(format!("notify {text}"));
         if let Some(message) = self.state.borrow().notify_error {

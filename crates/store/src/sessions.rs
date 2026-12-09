@@ -234,6 +234,39 @@ impl Store {
             .transpose()
     }
 
+    /// The console's newest session that has not ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn live_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
+        self.console_session_where("state IN ('starting', 'live')")
+    }
+
+    /// The console's newest session in any state: the conversation `headwork console --continue` resumes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
+        self.console_session_where("1")
+    }
+
+    fn console_session_where(&self, filter: &str) -> Result<Option<SessionRow>, StoreError> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {SESSION_COLUMNS} FROM sessions WHERE role = 'console' AND {filter}
+                     ORDER BY started_at DESC, rowid DESC LIMIT 1"
+                ),
+                [],
+                read_session,
+            )
+            .optional()?
+            .map(into_row)
+            .transpose()
+    }
+
     /// The processes of every session that has not ended: `(session id, claude pid, launcher pid)`.
     ///
     /// # Errors

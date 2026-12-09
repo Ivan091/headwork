@@ -309,7 +309,7 @@ fn start(
 
 /// Records both processes of a session with their identities, read right after `claude` started, so that every later
 /// kill can tell them from programs that take their pids over.
-fn record_launch(store: &mut Store, session: &str, child: &OwnedChild, tree: &str) -> Result<()> {
+pub(super) fn record_launch(store: &mut Store, session: &str, child: &OwnedChild, tree: &str) -> Result<()> {
     let launcher = std::process::id();
     let launcher_identity = proc::identify(launcher);
     let claude_identity = proc::identify(child.pid());

@@ -612,6 +612,13 @@ impl<R: Runner> TerminalHost for Wmux<R> {
         self.quiet(&["agent", "kill", agent.as_str()])
     }
 
+    fn focus(&self, workspace: Option<&WorkspaceId>, surface: &SurfaceId) -> Result<(), HostError> {
+        if let Some(workspace) = workspace {
+            self.quiet(&["select-workspace", workspace.as_str()])?;
+        }
+        self.quiet(&["focus-surface", surface.as_str()])
+    }
+
     fn show_blocked(
         &self,
         surface: &SurfaceId,

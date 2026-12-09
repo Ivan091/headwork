@@ -9,6 +9,7 @@ pub mod build_watch;
 pub mod clean;
 pub mod close;
 pub mod config_file;
+pub mod console;
 pub mod dash;
 pub mod dash_actions;
 pub mod dash_analysis;
