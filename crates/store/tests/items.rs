@@ -8,11 +8,13 @@
 )]
 
 mod common;
+use std::num::NonZeroU32;
 
 use headwork_core::Actor;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogStatus, BlockReason, MoveVia, Target, parse,
 };
+use headwork_core::wip::ColumnKey;
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, EventFilter, ITEM_CLAIM_REASON, ItemClaim, ItemShape,
     Store,
@@ -160,13 +162,7 @@ fn candidates_are_flagged_top_level_agent_items_ready_in_backlog_or_review_in_id
         [ready, review],
         "plain {plain}, user {user}, later {later}"
     );
-    assert_eq!(
-        store.go_running().unwrap(),
-        1,
-        "only the flagged item in progress"
-    );
     move_to(&mut store, ready, Target::InProgress);
-    assert_eq!(store.go_running().unwrap(), 2);
 }
 
 fn analyzed(store: &Store, id: i64) {
@@ -186,8 +182,11 @@ const fn mover(target: Target) -> BacklogMove<'static> {
 }
 
 #[test]
-fn a_claim_moves_a_ready_item_once_and_never_past_max_running_or_an_unanalyzed_one() {
+fn a_claim_moves_a_ready_item_once_and_never_past_the_in_progress_limit_or_an_unanalyzed_one() {
     let mut store = Store::open_in_memory().unwrap();
+    store
+        .set_column_limit(ColumnKey::InProgress, NonZeroU32::MIN, Actor::User)
+        .unwrap();
     let first = add(&mut store, "First claim");
     let second = add(&mut store, "Second claim");
     let raw = add(&mut store, "Never analyzed");
@@ -196,7 +195,7 @@ fn a_claim_moves_a_ready_item_once_and_never_past_max_running_or_an_unanalyzed_o
     }
     analyzed(&store, first);
     analyzed(&store, second);
-    let claim = store.claim_item(first, 1, Actor::Tick).unwrap();
+    let claim = store.claim_item(first, Actor::Tick).unwrap();
     let ItemClaim::Claimed(item) = claim else {
         panic!("claimed: {claim:?}");
     };
@@ -204,21 +203,21 @@ fn a_claim_moves_a_ready_item_once_and_never_past_max_running_or_an_unanalyzed_o
     assert!(item.task.is_none(), "no task yet");
     assert!(item.go_at.is_some(), "a claim keeps the flag");
     assert!(matches!(
-        store.claim_item(first, 0, Actor::Tick).unwrap(),
+        store.claim_item(first, Actor::Tick).unwrap(),
         ItemClaim::Skipped(_)
     ));
     assert!(matches!(
-        store.claim_item(second, 1, Actor::Tick).unwrap(),
+        store.claim_item(second, Actor::Tick).unwrap(),
         ItemClaim::Skipped(_)
     ));
     assert!(matches!(
-        store.claim_item(raw, 0, Actor::Tick).unwrap(),
+        store.claim_item(raw, Actor::Tick).unwrap(),
         ItemClaim::Skipped(_)
     ));
     flag(&mut store, second, false);
     assert!(
         matches!(
-            store.claim_item(second, 0, Actor::Tick).unwrap(),
+            store.claim_item(second, Actor::Tick).unwrap(),
             ItemClaim::Skipped(_)
         ),
         "a flag turned off is read again"
@@ -258,10 +257,10 @@ fn a_claim_only_approves_a_block_its_analysis_made() {
         )
         .unwrap();
     assert!(matches!(
-        store.claim_item(decided, 0, Actor::Tick).unwrap(),
+        store.claim_item(decided, Actor::Tick).unwrap(),
         ItemClaim::Skipped(_)
     ));
-    let claim = store.claim_item(review, 0, Actor::Tick).unwrap();
+    let claim = store.claim_item(review, Actor::Tick).unwrap();
     assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     assert_eq!(
         store.backlog_item(review).unwrap().draft.status,
@@ -374,7 +373,7 @@ fn a_stale_claim_is_one_headwork_made_with_no_task_past_the_grace() {
         analyzed(&store, id);
     }
     assert!(matches!(
-        store.claim_item(claimed, 0, Actor::Tick).unwrap(),
+        store.claim_item(claimed, Actor::Tick).unwrap(),
         ItemClaim::Claimed(_)
     ));
     move_to(&mut store, by_hand, Target::InProgress);
@@ -418,7 +417,7 @@ fn a_stale_claim_is_found_by_its_move_whatever_its_flag_and_another_headwork_mov
     }
     assert!(
         matches!(
-            store.claim_item(cleared, 0, Actor::Tick).unwrap(),
+            store.claim_item(cleared, Actor::Tick).unwrap(),
             ItemClaim::Claimed(_)
         ),
         "claimed"

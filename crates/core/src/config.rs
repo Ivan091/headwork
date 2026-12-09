@@ -383,9 +383,6 @@ pub struct Config {
     /// Which tick findings push to the phone.
     #[serde(default)]
     pub notify: NotifyConfig,
-    /// The item runner (`docs/backlog.md`, section 17); only tests set it.
-    #[serde(default, skip_serializing)]
-    pub items: ItemsConfig,
     /// The machine-wide CPU and GPU gates (`docs/decisions/2026-11-26-gates-in-headwork.md`).
     #[serde(default)]
     pub gates: GatesConfig,
@@ -727,6 +724,11 @@ pub struct RetiredKey {
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
+        path: "items",
+        since: "2026-12-10",
+        replacement: None,
+    },
+    RetiredKey {
         path: "machine.remote_control",
         since: "2026-12-04",
         replacement: None,
@@ -1059,11 +1061,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     RetiredKey {
         path: "usage.nudge_context_k",
         since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "items.max_running",
-        since: "2026-12-08",
         replacement: None,
     },
     RetiredKey {
@@ -1678,20 +1675,6 @@ impl Default for DigestConfig {
             push: true,
             push_hour: 9,
         }
-    }
-}
-
-/// `[items]`: the item runner (`docs/backlog.md`, section 17). A tuning knob ([`TUNING_KEYS`]): only tests set it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct ItemsConfig {
-    /// Items with the user's go in progress at once; 0 is no limit.
-    pub max_running: u32,
-}
-
-impl Default for ItemsConfig {
-    fn default() -> Self {
-        Self { max_running: 3 }
     }
 }
 
