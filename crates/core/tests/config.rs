@@ -991,13 +991,23 @@ fn a_renamed_key_moves_its_value_to_the_new_key() {
     let hits = headwork_core::config::strip_entries(&mut table, &[rename_entry()]);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(!table.contains_key("old_section"), "the old key is gone");
-    assert_eq!(table["backlog"]["file"].as_str(), Some("x"), "the value moved");
+    assert_eq!(
+        table["backlog"]["file"].as_str(),
+        Some("x"),
+        "the value moved"
+    );
 }
 
 #[test]
 fn a_renamed_key_never_overrides_the_current_one() {
-    let mut table: toml::Table = "[old_section]\nfile = \"old\"\n[backlog]\nfile = \"new\"\n".parse().unwrap();
+    let mut table: toml::Table = "[old_section]\nfile = \"old\"\n[backlog]\nfile = \"new\"\n"
+        .parse()
+        .unwrap();
     headwork_core::config::strip_entries(&mut table, &[rename_entry()]);
     assert!(!table.contains_key("old_section"), "the old key is gone");
-    assert_eq!(table["backlog"]["file"].as_str(), Some("new"), "the current value wins");
+    assert_eq!(
+        table["backlog"]["file"].as_str(),
+        Some("new"),
+        "the current value wins"
+    );
 }

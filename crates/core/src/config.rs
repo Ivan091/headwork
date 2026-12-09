@@ -1126,7 +1126,10 @@ pub fn strip_retired_keys(table: &mut toml::Table) -> Vec<RetiredHit> {
 
 /// Removes the given entries from a config table like [`strip_retired_keys`] does for the built-in ones.
 pub fn strip_entries(table: &mut toml::Table, entries: &[RetiredKey]) -> Vec<RetiredHit> {
-    entries.iter().flat_map(|entry| strip_entry(table, entry)).collect()
+    entries
+        .iter()
+        .flat_map(|entry| strip_entry(table, entry))
+        .collect()
 }
 
 fn strip_entry(table: &mut toml::Table, entry: &RetiredKey) -> Vec<RetiredHit> {
