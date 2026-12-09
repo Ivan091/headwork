@@ -365,7 +365,7 @@ event) and never fails the hook.
 and `reviews.unsettled_fallback`), each with the date it
 was retired. The 2026-11-25 entries (`project.*.heavy_slots`, `project.*.heavy_gate`, `hooks.root_writable`, the `max_children` caps, the `[todo]` section) are dropped: those keys are plain unknown-key errors again. `Config::parse` strips them from the merged table before
 checking it, so a config that still holds one keeps loading; a
-renamed key moves its value to the new key unless that is set. A list entry stays for one release window, then goes
+renamed key (none today) moves its value to the new key unless that is set. A list entry stays for one release window, then goes
 (backlog B15), after which the key is a plain unknown-key error.
 
 Each use is reported once per config hash: one `config-retired-key` event per key, one line on stderr for the command

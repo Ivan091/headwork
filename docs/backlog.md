@@ -235,7 +235,7 @@ what remains is listed below.
 | Was | Is | Until removed |
 |---|---|---|
 | Tables `todos`, `todo_files`, index `todos_by_task` | `backlog_items`, `backlog_files` (with the new `configured_at`), `backlog_items_by_task` | nothing to keep: migration 0027 moves the rows and rewrites the event types `todo-*` to `backlog-*` |
-| Config `[todo]` | `[backlog]` | a retired key (`RETIRED_KEYS`): the section is ignored with one warning, its keys move to `[backlog]` when that is not set. `headwork doctor` (check `config-keys`) names it |
+| Config `[todo]` | `[backlog]` | no longer read: an unknown-key error since the 2026-11-25 entry was dropped |
 | The folder `<home>/todo-backups` | `<home>/backlog-backups` | left in place: never listed, pruned, moved or deleted; new copies go to the new folder |
 | Item state `open`, `done`, `dropped` (migration 0031) | status `backlog`, `in_progress`, `blocked`, `done`, `cancelled` | `/api/backlog` still reads `state` with `open` (backlog, in progress, blocked), `done`, `dropped` (cancelled) and `all`; the CLI `--state` and the `state` argument of `backlog_list` are gone |
 | Event `backlog-moved` for a move of the generated file | `backlog-file-moved` | events written before keep the old name |
