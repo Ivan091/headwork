@@ -21,6 +21,7 @@ pub mod lifecycle;
 pub mod migrate;
 pub mod names;
 pub mod platform;
+pub mod pr_comments;
 pub mod process;
 pub mod reap;
 pub mod removal;

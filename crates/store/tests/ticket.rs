@@ -622,3 +622,60 @@ fn every_stored_pull_request_fact_reaches_the_ticket_page_and_changes_with_the_n
         "replaced"
     );
 }
+
+#[test]
+fn the_ticket_lists_the_counting_comments_of_its_pull_requests_with_their_state() {
+    use headwork_core::pr_comments::{CommentKind, Counting};
+    use headwork_store::SeenComment;
+    let (mut store, config) = store();
+    let id = plain(&mut store, "Ticket under test");
+    let worker = task(&mut store, &config, "work");
+    store
+        .move_backlog_item(id, &start(MoveVia::Spawn, Some(worker.id)))
+        .unwrap();
+    let url = "https://github.com/Ivan091/headwork/pull/7";
+    store
+        .record_pr(
+            worker.id,
+            &PrSeen {
+                repo: "Ivan091/headwork",
+                number: 7,
+                url,
+                state: "open",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    let pr_id = store.prs_to_poll(14).unwrap()[0].pr_id;
+    let seen = |gh_id, counting| SeenComment {
+        gh_id,
+        database_id: None,
+        kind: CommentKind::Thread,
+        thread_id: Some("T"),
+        resolved: false,
+        author: "Ivan091",
+        body: "rename this\nand that",
+        path: Some("src/a.rs"),
+        line: Some(4),
+        created_at: "2026-12-01T10:00:00Z",
+        counting,
+    };
+    store
+        .record_pr_comment(pr_id, &seen("C_1", Counting::Counts), Actor::Tick)
+        .unwrap();
+    store
+        .record_pr_comment(pr_id, &seen("C_2", Counting::Bot), Actor::Tick)
+        .unwrap();
+    let comments = store.item_view(id).unwrap().comments;
+    assert_eq!(comments.len(), 1, "the bot's comment is not listed");
+    assert_eq!(
+        (
+            comments[0].pr_number,
+            comments[0].state.as_str(),
+            comments[0].path.as_deref(),
+            comments[0].line,
+            comments[0].task.as_str()
+        ),
+        (7, "new", Some("src/a.rs"), Some(4), "me-sim-work")
+    );
+}

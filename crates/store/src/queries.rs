@@ -1278,6 +1278,7 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let asks = self.waiting_asks()?;
         let tokens = self.usage_task_tokens()?;
+        let comment_counts = self.pr_comment_counts()?;
         let mut board_tasks = Vec::with_capacity(tasks.len());
         for raw in tasks {
             let task = raw.into_task()?;
@@ -1296,6 +1297,7 @@ impl Store {
                 models,
                 session: self.session_of(task.id)?,
                 pr: self.latest_pr(task.id)?,
+                pr_comments: comment_counts.get(&task.id).copied().unwrap_or_default(),
                 review: self.review_summary(task.id)?,
                 asks: task_asks,
                 dead_dependency: if task.state == TaskState::Queued {

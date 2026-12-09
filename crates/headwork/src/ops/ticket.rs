@@ -329,6 +329,23 @@ pub fn render(view: &ItemView, viewer: Viewer) -> String {
         })
         .collect();
     section(&mut text, "Pull requests", &prs);
+    let comments: Vec<String> = view
+        .comments
+        .iter()
+        .map(|comment| {
+            let place = match (&comment.path, comment.line) {
+                (Some(path), Some(line)) => format!(" {path}:{line}"),
+                (Some(path), None) => format!(" {path}"),
+                _ => String::new(),
+            };
+            let first = comment.body.lines().next().unwrap_or_default();
+            format!(
+                "#{} {} {}{} ({}): {first}",
+                comment.pr_number, comment.state, comment.author, place, comment.kind
+            )
+        })
+        .collect();
+    section(&mut text, "PR comments", &comments);
     section(&mut text, "Activity", &activity(view));
     text.push_str(&render_outputs(&view.outputs, viewer));
     let _ = writeln!(text, "\npanel: {}", viewer.panel(view.id));
@@ -521,6 +538,7 @@ mod tests {
             children: Vec::new(),
             tasks: Vec::new(),
             prs: Vec::new(),
+            comments: Vec::new(),
             reviews: Vec::new(),
             asks: Vec::new(),
             recaps: Vec::new(),
