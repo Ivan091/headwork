@@ -22,7 +22,7 @@ use serde::Serialize;
 use crate::{Role, RuleId};
 pub use epic_merge::{MergeTarget, merge_pr_arg, merge_target};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
-pub use merge_ask::{DeletedFiles, merge_ask};
+pub use merge_ask::{merge_ask, runs_delivery_merge};
 pub use paths::{GuardPath, Places};
 pub use shell::{SimpleCommand, Unreadable, commands, powershell_commands};
 pub use worktree_add::{WorktreeAdd, worktree_adds};
@@ -254,6 +254,9 @@ pub struct Scope {
     pub long_jobs: Vec<String>,
     /// The worker's project names its own delivery command.
     pub own_delivery: bool,
+    /// The worker's project's own delivery command (`scripts/ship.sh`), whose run without `--no-merge` is a merge for
+    /// `merge-ask-unanswered`.
+    pub deliver_command: Option<String>,
     /// Repositories a worker may push to, `owner/name`; empty allows any.
     pub allowed_repos: Vec<String>,
     /// The branch checked out in the session's folder.
@@ -283,15 +286,14 @@ pub struct Scope {
     pub explorer: bool,
     /// What the epic integration branch asks of this task's pull requests (`epic-merge-hold`).
     pub epic_pr: EpicPr,
-    /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`, `merge-auto-deletes`).
+    /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`).
     pub merge_ask: MergeAsk,
     /// The rules whose denies block (their `RuleId::mode`, or the retired `[hooks] enforce` and `enforce_rules`). Where two
     /// rules refuse one command, the blocking one is reported, so a shadow rule never hides an enforced one.
     pub enforced: Vec<RuleId>,
 }
 
-/// Whether a task's `gh pr merge` waits on the user's answer to its `Review` ask (rules `merge-ask-unanswered` and
-/// `merge-auto-deletes`).
+/// Whether a task's merge waits on the user's answer to its `Review` ask (rule `merge-ask-unanswered`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MergeAsk {
     /// The task merges without asking, or its `Review` ask is answered, or the facts were not asked for.
@@ -299,15 +301,9 @@ pub enum MergeAsk {
     Clear,
     /// The task's merge mode is `ask` and the user has not answered a `Review` ask of it.
     Unanswered,
-    /// The task is on `merge: auto`, but the pull request it merges deletes these files and the user has not answered a
-    /// `Review` ask of it: deletion work keeps the ask.
-    Deletes(Vec<String>),
-    /// The facts of a task's merge could not be read: `gh pr merge` is refused under `merge-ask-unanswered`, with this
+    /// The facts of a task's merge could not be read: the merge is refused under `merge-ask-unanswered`, with this
     /// error.
     Unread(String),
-    /// The task is on `merge: auto` and the files its pull request deletes could not be read: `gh pr merge` is refused
-    /// under `merge-auto-deletes`, with this error, until the user answers a `Review` ask.
-    DeletionsUnread(String),
 }
 
 /// What the epic integration branch asks of a task's pull requests (rule `epic-merge-hold`).

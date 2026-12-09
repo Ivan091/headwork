@@ -47,6 +47,7 @@ fn worker(branch: &str) -> Scope {
         explorer: false,
         epic_pr: EpicPr::NotEpic,
         merge_ask: MergeAsk::Clear,
+        deliver_command: None,
         enforced: Vec::new(),
     }
 }
@@ -3355,67 +3356,79 @@ fn a_merge_ask_task_may_not_merge_before_the_review_answer() {
 }
 
 #[test]
-fn an_auto_task_may_not_merge_a_deleting_pull_request_before_the_review_answer() {
-    let verdict_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
-        Decision::Allow => (None, String::new()),
-        Decision::Deny(verdict) => (Some(verdict.rule), verdict.reason),
+fn an_ask_task_may_not_run_the_delivery_command_without_no_merge() {
+    let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
+        Decision::Allow => None,
+        Decision::Deny(verdict) => Some(verdict.rule),
     };
-    let mut deleting = worker("sand");
-    deleting.merge_ask = MergeAsk::Deletes(vec!["a.rs".to_owned(), "b.rs".to_owned()]);
-    let (rule, reason) = verdict_of(&deleting, "gh pr merge 5 --squash");
+    let refused = Some(RuleId::MergeAskUnanswered);
+    let mut waiting = worker("sand");
+    waiting.deliver_command = Some("scripts/ship.sh".to_owned());
+    waiting.merge_ask = MergeAsk::Unanswered;
+    let table = [
+        ("scripts/ship.sh \"feat: x\"", refused),
+        ("bash scripts/ship.sh \"feat: x\"", refused),
+        ("bash ./scripts/ship.sh", refused),
+        ("cd x && scripts/ship.sh msg", refused),
+        ("scripts/ship.sh --no-merge \"feat: x\"", None),
+        ("bash scripts/ship.sh --no-merge msg", None),
+        ("bash scripts/other.sh", None),
+        ("echo scripts/ship.sh", None),
+    ];
+    for (command, expected) in table {
+        assert_eq!(rule_of(&waiting, command), expected, "{command}");
+    }
+    let mut unread = waiting;
+    unread.merge_ask = MergeAsk::Unread("database is locked".to_owned());
+    assert_eq!(rule_of(&unread, "scripts/ship.sh msg"), refused);
+    let mut auto = worker("sand");
+    auto.deliver_command = Some("scripts/ship.sh".to_owned());
     assert_eq!(
-        rule,
-        Some(RuleId::MergeAutoDeletes),
-        "the deletion rule refuses"
-    );
-    assert!(reason.contains("`a.rs`, `b.rs`"), "{reason}");
-    assert_eq!(
-        verdict_of(&deleting, "gh pr view 5").0,
+        rule_of(&auto, "scripts/ship.sh msg"),
         None,
-        "reading is allowed"
-    );
-    let mut many = worker("sand");
-    many.merge_ask = MergeAsk::Deletes((0..8).map(|n| format!("f{n}")).collect());
-    let (_, reason) = verdict_of(&many, "gh pr merge 5");
-    assert!(reason.contains("`f4` and 3 more"), "{reason}");
-    assert!(!reason.contains("`f5`"), "{reason}");
-}
-
-#[test]
-fn an_unread_diff_is_refused_under_the_deletion_rule() {
-    let mut unread = worker("sand");
-    unread.merge_ask = MergeAsk::DeletionsUnread("HTTP 406".to_owned());
-    let decision = check_tool(&unread, &bash("gh pr merge 5"));
-    assert!(
-        matches!(&decision, Decision::Deny(verdict)
-            if verdict.rule == RuleId::MergeAutoDeletes && verdict.reason.contains("406")),
-        "an unread diff refuses under its own rule id: {decision:?}"
+        "an auto task merges"
     );
     assert_eq!(
-        check_tool(&unread, &bash("gh pr view 5")),
-        Decision::Allow,
-        "reading is allowed"
+        rule_of(&worker("sand"), "scripts/ship.sh msg"),
+        None,
+        "a project with no delivery command has no such merge"
     );
 }
 
 #[test]
-fn a_shadow_epic_hold_does_not_hide_an_enforced_deletion_refusal() {
+fn the_retired_deletion_rule_still_parses_and_nothing_produces_it() {
+    assert_eq!(
+        "merge-auto-deletes".parse::<RuleId>(),
+        Ok(RuleId::MergeAutoDeletes),
+        "an enforce_rules list that names it still reads"
+    );
+    let mut waiting = worker("sand");
+    waiting.merge_ask = MergeAsk::Unanswered;
+    waiting.enforced = vec![RuleId::MergeAutoDeletes];
+    assert!(
+        matches!(check_tool(&waiting, &bash("gh pr merge 5")), Decision::Deny(verdict)
+            if verdict.rule == RuleId::MergeAskUnanswered)
+    );
+}
+
+#[test]
+fn a_shadow_epic_hold_does_not_hide_an_enforced_merge_ask_refusal() {
     let rule_of = |scope: &Scope| match check_tool(scope, &bash("gh pr merge 5")) {
         Decision::Allow => None,
         Decision::Deny(verdict) => Some(verdict.rule),
     };
     let mut both = worker("sand");
     both.epic_pr = EpicPr::Unread("database is locked".to_owned());
-    both.merge_ask = MergeAsk::Deletes(vec!["a.rs".to_owned()]);
+    both.merge_ask = MergeAsk::Unanswered;
     assert_eq!(
         rule_of(&both),
         Some(RuleId::EpicMergeHold),
         "nothing enforced: the first refusal"
     );
-    both.enforced = vec![RuleId::MergeAutoDeletes];
+    both.enforced = vec![RuleId::MergeAskUnanswered];
     assert_eq!(
         rule_of(&both),
-        Some(RuleId::MergeAutoDeletes),
+        Some(RuleId::MergeAskUnanswered),
         "the enforced rule is reported"
     );
     both.enforced = vec![RuleId::EpicMergeHold];

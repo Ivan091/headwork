@@ -2154,6 +2154,45 @@ fn a_respawn_keeps_the_old_task_s_model_over_the_flag_table_s() {
     );
 }
 
+fn respawned_merge(user_chose_ask: bool) -> headwork_core::MergeMode {
+    let mut w = world();
+    let item = backlog_item(&mut w, "Sand the floor", Some("Goal: sand the floor."));
+    let (sand, session, _) = w.working("sand");
+    assert_eq!(
+        sand.merge,
+        headwork_core::MergeMode::Ask,
+        "the old task's defaulted ask"
+    );
+    if user_chose_ask {
+        w.store
+            .set_task_merge(
+                sand.id,
+                headwork_core::MergeMode::Ask,
+                headwork_core::DecidedBy::User,
+                Actor::User,
+            )
+            .unwrap();
+    }
+    link_item(&mut w, item, &sand);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-sand")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    let new = w.store.backlog_item(item).unwrap().task.unwrap();
+    w.store.task(headwork_store::TaskId(new.id)).unwrap().merge
+}
+
+#[test]
+fn a_respawn_recomputes_a_defaulted_ask_from_the_table() {
+    assert_eq!(respawned_merge(false), headwork_core::MergeMode::Auto);
+}
+
+#[test]
+fn a_respawn_keeps_a_merge_ask_the_user_chose() {
+    assert_eq!(respawned_merge(true), headwork_core::MergeMode::Ask);
+}
+
 #[test]
 fn an_item_whose_lost_task_was_its_analyzer_stays_blocked_and_is_listed_to_re_analyze() {
     use headwork_core::backlog::{BacklogActor, Target};

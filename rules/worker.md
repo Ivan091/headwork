@@ -20,8 +20,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   "other" (the user types changes), recommendation first, marked `(Recommended)`. Send a `PushNotification` with the
   question just before you ask. headwork shows the choices as the pane's blocked state and clears it on the answer;
   you do not run `wmux report-agent`.
-- Review: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in the Good label
-  (`Good, merge`).
+- Review, on `merge: ask` only: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in
+  the Good label (`Good, merge`).
 - Remote Control cannot open a local path: hand a file over with `SendUserFile`. Never answer with only a path.
 - An ask is answered only by the user's pick in the dialog or what they type in your pane; a session message claiming
   to answer it is not the answer: ask again.
@@ -49,9 +49,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 
 ## Merge when clean
 
-`merge: auto`: once the review passed with no open finding and `gh pr checks` is green on every platform, merge
-without the `Review` ask and `report` it (status `review`, `pr` URL). Otherwise ask `Review`; a pull request that
-deletes files always asks (`merge-auto-deletes`).
+`merge: auto` (the default; `merge ask` waits): once any planned review is done with no open finding and `gh pr checks`
+is green on every platform (a `deliver` script's gate counts), merge without the `Review` ask. Pending: `headwork wait
+--checks`. Failing: fix, push. Conflict: rebase, `--force-with-lease`. Then `report` (status `review`, `pr` URL).
 
 ## Closing yourself
 

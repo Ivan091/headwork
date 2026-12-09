@@ -303,7 +303,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
 }
 
 #[test]
-fn a_task_started_for_an_item_with_allowed_commands_asks_first_and_keeps_the_merge_an_ask() {
+fn a_task_started_for_an_item_with_allowed_commands_asks_first_and_merges_on_auto() {
     let mut w = world();
     let id = add_item(&mut w, "Publish the wheel video");
     let env = env_of!(w, Actor::User);
@@ -343,8 +343,8 @@ fn a_task_started_for_an_item_with_allowed_commands_asks_first_and_keeps_the_mer
     assert_eq!(logged.data["commands"][0], COMMAND, "{logged:?}");
     assert_eq!(
         stored.merge.as_str(),
-        "ask",
-        "allowed commands keep the merge an ask"
+        "auto",
+        "allowed commands do not hold the merge"
     );
 }
 

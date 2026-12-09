@@ -876,8 +876,8 @@ fn the_flag_table_plans_no_review_for_a_main_only_kind_and_level_one_for_code() 
     );
     assert_eq!(
         (release.review_plan, release.merge),
-        (None, headwork_core::MergeMode::Ask),
-        "a main-only kind: no review, ask"
+        (None, headwork_core::MergeMode::Auto),
+        "a main-only kind: no review, auto"
     );
     let code = start(&mut w, "Fix the bug", "code");
     assert_eq!(
@@ -3426,7 +3426,7 @@ fn spawn_as_user(
         None,
         None,
         None,
-        headwork::ops::flags::merge_facts(env.config, &project, &kind, false),
+        headwork::ops::flags::merge_facts(env.config, &project, &kind),
     )?;
     let incoming = env.home.root().join("incoming");
     std::fs::create_dir_all(&incoming)?;

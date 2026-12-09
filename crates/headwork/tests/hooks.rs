@@ -47,8 +47,6 @@ struct FixedGit {
     branch: &'static str,
     checks: Result<Vec<headwork_core::wait::CheckFact>, String>,
     asked: std::cell::RefCell<Vec<Option<String>>>,
-    deleted: Result<Vec<String>, String>,
-    diffs: std::cell::RefCell<Vec<headwork_core::guard::MergeTarget>>,
     probed: std::cell::Cell<usize>,
     merged_urls: std::cell::RefCell<Vec<String>>,
     merged_down: bool,
@@ -60,8 +58,6 @@ impl FixedGit {
             branch,
             checks: Ok(Vec::new()),
             asked: std::cell::RefCell::new(Vec::new()),
-            deleted: Ok(Vec::new()),
-            diffs: std::cell::RefCell::new(Vec::new()),
             probed: std::cell::Cell::new(0),
             merged_urls: std::cell::RefCell::new(Vec::new()),
             merged_down: false,
@@ -86,15 +82,6 @@ impl GitProbe for FixedGit {
     ) -> Result<Vec<headwork_core::wait::CheckFact>, String> {
         self.asked.borrow_mut().push(pr.map(str::to_owned));
         self.checks.clone()
-    }
-
-    fn pr_deleted_files(
-        &self,
-        _dir: &str,
-        merge: &headwork_core::guard::MergeTarget,
-    ) -> Result<Vec<String>, String> {
-        self.diffs.borrow_mut().push(merge.clone());
-        self.deleted.clone()
     }
 
     fn pr_merged(&self, url: &str) -> Result<bool, String> {
@@ -5197,7 +5184,7 @@ fn the_merge_section_reaches_only_tasks_set_to_merge_auto() {
     let default_rules = context(&w.start());
     assert!(
         !default_rules.contains(MERGE_WHEN_CLEAN_HEADING),
-        "a default task keeps the Review ask: {default_rules}"
+        "a task on merge ask keeps the Review ask: {default_rules}"
     );
     w.store
         .set_task_merge(
@@ -5276,69 +5263,40 @@ fn the_user_s_merge_words_set_the_merge_mode_and_carry_the_section() {
 }
 
 #[test]
-fn merge_auto_in_a_prompt_runs_the_spawn_check() {
-    let mut none = merge_world(None);
-    none.start();
-    let text = merge_prompt(&mut none, "merge auto");
-    assert!(text.contains("needs a planned review"), "{text}");
-    assert!(text.contains("stays on `merge ask`"), "{text}");
-    assert_eq!(merge_of(&none), MergeMode::Ask);
-    let logged = refusals(&none);
-    assert_eq!(logged.len(), 1, "the refusal leaves a trace");
-    assert_eq!(logged[0].data["words"], "merge auto");
-    assert!(
-        logged[0].data["reason"]
-            .as_str()
-            .unwrap()
-            .contains("planned review"),
-        "{}",
-        logged[0].data
-    );
-
-    let mut strict = merge_world(Some(Level::Strict));
-    strict.start();
-    let text = merge_prompt(&mut strict, "merge auto");
-    assert!(text.contains("level-3"), "{text}");
-    assert_eq!(merge_of(&strict), MergeMode::Ask);
-
-    let mut standard = merge_world(Some(Level::Standard));
-    standard.start();
-    let text = merge_prompt(&mut standard, "merge auto");
-    assert!(
-        text.contains("the user set this task to merge auto"),
-        "{text}"
-    );
-    assert_eq!(merge_of(&standard), MergeMode::Auto);
-    assert_eq!(
-        refusals(&standard).len(),
-        0,
-        "an accepted merge words logs no refusal"
-    );
-
-    let mut running = world(REVIEWS, false);
-    started_review(&mut running, 2);
-    assert_eq!(
-        running.store.task(running.task.id).unwrap().review_plan,
+fn merge_auto_in_a_prompt_stands_at_every_review_level() {
+    for level in [
         None,
-        "no plan stands while the review runs"
-    );
+        Some(Level::Light),
+        Some(Level::Standard),
+        Some(Level::Strict),
+    ] {
+        let mut w = merge_world(level);
+        w.start();
+        let text = merge_prompt(&mut w, "merge auto");
+        assert!(
+            text.contains("the user set this task to merge auto"),
+            "{level:?}: {text}"
+        );
+        assert_eq!(merge_of(&w), MergeMode::Auto, "{level:?}");
+        assert_eq!(
+            refusals(&w).len(),
+            0,
+            "{level:?}: an accepted merge words logs no refusal"
+        );
+    }
+    let mut running = world(REVIEWS, false);
+    started_review(&mut running, 3);
     let text = merge_prompt(&mut running, "merge auto");
     assert!(
         text.contains("the user set this task to merge auto"),
-        "a running level-2 review counts: {text}"
+        "a running level-3 review: {text}"
     );
     assert_eq!(merge_of(&running), MergeMode::Auto);
-
-    let mut strict_running = world(REVIEWS, false);
-    started_review(&mut strict_running, 3);
-    let text = merge_prompt(&mut strict_running, "merge auto");
-    assert!(text.contains("level-3"), "{text}");
-    assert_eq!(merge_of(&strict_running), MergeMode::Ask);
 }
 
 #[test]
-fn merge_auto_in_a_prompt_is_refused_with_allowed_asks_and_leaves_an_auto_task_alone() {
-    let mut w = merge_world(Some(Level::Light));
+fn a_task_with_allowed_asks_merges_on_auto_and_the_review_words_leave_the_mode_alone() {
+    let mut w = merge_world(Some(Level::Standard));
     w.start();
     w.store
         .append_event(
@@ -5349,56 +5307,30 @@ fn merge_auto_in_a_prompt_is_refused_with_allowed_asks_and_leaves_an_auto_task_a
             &json!({ "commands": ["scripts/publish.sh"] }),
         )
         .unwrap();
-    let text = merge_prompt(&mut w, "merge auto");
-    assert!(text.contains("keeps the `Review` ask"), "{text}");
-    assert_eq!(merge_of(&w), MergeMode::Ask);
-    w.store
-        .set_task_merge(
-            w.task.id,
-            MergeMode::Auto,
-            headwork_core::DecidedBy::User,
-            Actor::User,
-        )
-        .unwrap();
-    let text = merge_prompt(&mut w, "merge auto");
-    assert!(text.contains("stays on `merge auto`"), "{text}");
-    assert_eq!(merge_of(&w), MergeMode::Auto, "a refusal changes nothing");
-}
-
-#[test]
-fn changing_the_review_sends_an_auto_task_back_to_ask() {
-    let mut w = merge_world(Some(Level::Standard));
-    w.start();
     merge_prompt(&mut w, "merge auto");
-    assert_eq!(merge_of(&w), MergeMode::Auto);
+    assert_eq!(
+        merge_of(&w),
+        MergeMode::Auto,
+        "allowed asks do not hold the merge"
+    );
     let text = merge_prompt(&mut w, "no review");
-    assert!(
-        text.contains("merge is back to ask") && text.contains("planned review"),
-        "{text}"
-    );
-    assert_eq!(merge_of(&w), MergeMode::Ask);
-    assert_eq!(w.store.task(w.task.id).unwrap().review_plan, None);
-
-    let mut up = merge_world(Some(Level::Standard));
-    up.start();
-    merge_prompt(&mut up, "merge auto");
-    let text = merge_prompt(&mut up, "review 3");
-    assert!(
-        text.contains("merge is back to ask") && text.contains("level-3"),
-        "{text}"
-    );
-    assert_eq!(merge_of(&up), MergeMode::Ask);
-
-    let mut keeps = merge_world(Some(Level::Standard));
-    keeps.start();
-    merge_prompt(&mut keeps, "merge auto");
-    let text = merge_prompt(&mut keeps, "review 2");
     assert!(!text.contains("back to ask"), "{text}");
     assert_eq!(
-        merge_of(&keeps),
+        merge_of(&w),
         MergeMode::Auto,
-        "a level-2 review still vets it"
+        "no review leaves an auto task on auto"
     );
+    assert_eq!(w.store.task(w.task.id).unwrap().review_plan, None);
+    let text = merge_prompt(&mut w, "review 3");
+    assert!(!text.contains("back to ask"), "{text}");
+    assert_eq!(merge_of(&w), MergeMode::Auto, "level 3 leaves it on auto");
+    merge_prompt(&mut w, "merge ask");
+    assert_eq!(
+        merge_of(&w),
+        MergeMode::Ask,
+        "the user's merge ask still holds"
+    );
+    assert!(w.store.merge_chosen_by_user(w.task.id).unwrap());
 }
 
 #[test]
@@ -5417,32 +5349,12 @@ fn a_keep_task_on_merge_auto_gets_the_merge_section() {
 }
 
 #[test]
-fn a_part_that_carries_a_go_cannot_be_spawned_on_merge_auto() {
+fn a_part_is_spawned_on_merge_auto() {
     let mut w = world_of(LEADS, "main_only = [\"publish\"]", false, "publish");
     w.start();
-    for arguments in [
-        json!({
-            "slug": "named", "brief": "Then run `scripts/publish.sh --all`.",
-            "review": 2, "merge": "auto"
-        }),
-        json!({
-            "slug": "allowed", "brief": "Publish the build.",
-            "allow_ask": ["scripts/publish.sh --all"],
-            "review": 2, "merge": "auto"
-        }),
-    ] {
-        let (is_error, text) = part_spawn(&mut w, &arguments);
-        assert!(
-            is_error && text.contains("keeps the `Review` ask"),
-            "{text}"
-        );
-    }
     let (is_error, text) = part_spawn(
         &mut w,
-        &json!({
-            "slug": "plain", "brief": "Fix it.",
-            "review": 2, "merge": "auto"
-        }),
+        &json!({ "slug": "plain", "brief": "Fix it.", "review": 2, "merge": "auto" }),
     );
     assert!(!is_error, "{text}");
     assert_eq!(part_named(&w, "sand-plain").merge, MergeMode::Auto);
@@ -8316,14 +8228,35 @@ fn a_merge_ask_task_may_not_merge_without_a_review_answer_and_an_auto_task_may()
 }
 
 #[test]
-fn an_auto_task_may_not_merge_a_deleting_pull_request_without_a_review_answer() {
+fn an_auto_task_merges_a_deleting_pull_request_without_a_review_answer() {
     let mut w = world("", false);
     w.start();
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::Judged,
+            Actor::Hook,
+        )
+        .unwrap();
     w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
-    assert!(
-        w.git.diffs.borrow().is_empty(),
-        "an ask task never reads the diff"
+    assert!(w.denies().is_empty(), "{:?}", w.denies());
+}
+
+#[test]
+fn an_ask_task_may_not_run_the_delivery_script_without_no_merge() {
+    let mut w = world("", false);
+    w.start();
+    w.pre("Bash", &json!({ "command": "scripts/ship.sh \"feat: x\"" }));
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())]
     );
+    w.pre(
+        "Bash",
+        &json!({ "command": "scripts/ship.sh --no-merge \"feat: x\"" }),
+    );
+    assert_eq!(w.denies().len(), 1, "--no-merge does not merge");
     w.store
         .set_task_merge(
             w.task.id,
@@ -8332,69 +8265,8 @@ fn an_auto_task_may_not_merge_a_deleting_pull_request_without_a_review_answer() 
             Actor::User,
         )
         .unwrap();
-    let before = w.denies().len();
-    w.git.deleted = Ok(vec!["src/old.rs".to_owned()]);
-    w.pre("Bash", &json!({ "command": "gh pr view 5" }));
-    assert_eq!(
-        w.denies().len(),
-        before,
-        "reading a pull request is allowed"
-    );
-    assert!(w.git.diffs.borrow().is_empty(), "nor is its diff read");
-    w.pre(
-        "Bash",
-        &json!({ "command": "gh pr merge 5 -R Ivan091/other --squash" }),
-    );
-    assert_eq!(
-        w.denies().last().unwrap(),
-        &("would-deny".to_owned(), "merge-auto-deletes".to_owned())
-    );
-    assert_eq!(
-        w.git.diffs.borrow().last(),
-        Some(&headwork_core::guard::MergeTarget {
-            pr: Some("5".to_owned()),
-            repo: Some("Ivan091/other".to_owned()),
-        }),
-        "the diff of the merged pull request in the named repository"
-    );
-    w.git.deleted = Err("HTTP 406".to_owned());
-    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
-    assert_eq!(
-        w.denies().last().unwrap().1,
-        "merge-auto-deletes",
-        "an unread diff refuses under the deletion rule"
-    );
-    w.git.deleted = Ok(Vec::new());
-    let held = w.denies().len();
-    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
-    assert_eq!(
-        w.denies().len(),
-        held,
-        "a pull request that deletes nothing merges"
-    );
-    w.git.deleted = Err("HTTP 406".to_owned());
-    let ask = headwork_store::NewAsk {
-        task_id: Some(w.task.id),
-        session_id: None,
-        kind: headwork_core::AskKind::Review,
-        question: "Merge it?".to_owned(),
-        options: vec!["Good, merge".to_owned(), "Drop it".to_owned()],
-        header: Some("Review".to_owned()),
-    };
-    let id = w.store.open_ask(&ask, Actor::Hook).unwrap();
-    w.store.answer_ask(id, "Good, merge", Actor::User).unwrap();
-    let reads = w.git.diffs.borrow().len();
-    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
-    assert_eq!(
-        w.denies().len(),
-        held,
-        "the user's answer releases the merge"
-    );
-    assert_eq!(
-        w.git.diffs.borrow().len(),
-        reads,
-        "an answered ask needs no diff, so a failing read cannot hold it"
-    );
+    w.pre("Bash", &json!({ "command": "scripts/ship.sh \"feat: x\"" }));
+    assert_eq!(w.denies().len(), 1, "an auto task merges");
 }
 
 #[test]

@@ -6,8 +6,6 @@
 use anyhow::Result;
 use headwork_core::wait::CheckFact;
 
-use headwork_core::guard::MergeTarget;
-
 use super::hook::GitProbe;
 use super::refusal::Refusal;
 use crate::home::Home;
@@ -44,10 +42,6 @@ impl GitProbe for OfflineGit {
     }
 
     fn pr_checks(&self, _dir: &str, _pr: Option<&str>) -> Result<Vec<CheckFact>, String> {
-        Err("a sandbox home asks no git host".to_owned())
-    }
-
-    fn pr_deleted_files(&self, _dir: &str, _merge: &MergeTarget) -> Result<Vec<String>, String> {
         Err("a sandbox home asks no git host".to_owned())
     }
 

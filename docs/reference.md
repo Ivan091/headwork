@@ -86,7 +86,7 @@ Create a task and start it in its own pane when a slot is free; otherwise it wai
 - `--kind`: The task kind, `task` when absent; a kind that is main-only for the project runs in its main checkout, and kind `silent` closes silently
 - `--ask-close`: Ask the user before closing, even when the task is clean; otherwise it closes when clean
 - `--review`: The review planned for the task, started at its first pull request or `done`: 0 none, 1 light, 2 standard, 3 strict
-- `--merge` (ask|auto): Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or `auto` (needs a `--review` and no `--allow-ask`; at 3 also an enforced `merge-auto-deletes` and `deliver = "pr"`); absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is no `done_check` kind, else `ask`
+- `--merge` (ask|auto): Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or `auto` (refused only in a project with `merge = "human"`); absent, the flag table's: `auto` at every review level unless the kind is a `done_check` kind, else `ask`
 - `--after`: Start only after this task is merged
 - `--allow-ask`: A user-only command the user asked this worker to run, exactly as the user asked for it; repeatable. The worker's first action is the `Allow` ask for it, and it runs the command only after the user's tap
 - `--migration`: The task adds a numbered store migration: it does not start while another live task of the project plans one

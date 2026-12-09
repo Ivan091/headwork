@@ -317,15 +317,14 @@ Do it.
     )
     .unwrap();
     let brief = home.path().join("brief.md").display().to_string();
-    let refused = headwork(
+    let unreviewed = headwork(
         home.path(),
         &["spawn", "me-sim", "no-review", &brief, "--merge", "auto"],
     );
-    assert!(!refused.status.success(), "auto needs a planned review");
     assert!(
-        stderr(&refused).contains("planned review"),
-        "{}",
-        stderr(&refused)
+        !stderr(&unreviewed).contains("planned review"),
+        "auto needs no planned review: {}",
+        stderr(&unreviewed)
     );
     let output = headwork(
         home.path(),

@@ -50,8 +50,8 @@ const REVIEWED_TOOLS: &[&str] = &["review_start", "review_resolve"];
 
 /// The `merge` parameter of `spawn` and `part_spawn`.
 const SPAWN_MERGE_HELP: &str = concat!(
-    "ask: user merges; auto: worker merges when clean (needs a review, no allow_ask; at level 3 also ",
-    "merge-auto-deletes enforced and deliver = pr); else ask"
+    "ask: user merges; auto: worker merges when clean (the default, except for done_check kinds and ",
+    "projects with merge = human)"
 );
 
 const TITLE_HELP: &str = concat!(
@@ -1875,7 +1875,7 @@ impl<'a> Server<'a> {
             );
         }
         let (kind, in_main, model) = part_kind(lead, carries_go, model, &self.env.config.models);
-        let flags = spawn_flags(args, &kind, &project, carries_go, config)?;
+        let flags = spawn_flags(args, &kind, &project, config)?;
         let holds = holds_arg(args)?;
         let incoming = self.env.home.root().join("incoming");
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
@@ -2233,7 +2233,6 @@ fn spawn_flags(
     args: &Value,
     kind: &str,
     project: &ProjectName,
-    carries_go: bool,
     config: &headwork_core::Config,
 ) -> Result<super::flags::SpawnFlags> {
     let merge: Option<MergeMode> = args
@@ -2256,7 +2255,7 @@ fn spawn_flags(
         close,
         review,
         merge,
-        super::flags::merge_facts(config, project, kind, carries_go),
+        super::flags::merge_facts(config, project, kind),
     )
 }
 

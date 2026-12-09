@@ -358,7 +358,7 @@ fn an_explicit_allow_ask_on_a_kind_that_is_not_main_only_is_still_refused() {
 }
 
 #[test]
-fn the_cli_refuses_merge_auto_for_an_item_with_commands() {
+fn the_cli_accepts_merge_auto_for_an_item_with_commands() {
     let dir = common::tempdir();
     let root = dir.path().join("home");
     std::fs::create_dir(&root).unwrap();
@@ -410,7 +410,9 @@ fn the_cli_refuses_merge_auto_for_an_item_with_commands() {
         "--review",
         "2",
     ]);
-    assert!(!refused.status.success());
     let text = String::from_utf8_lossy(&refused.stderr).into_owned();
-    assert!(text.contains("allow_ask"), "{text}");
+    assert!(
+        !text.contains("allow_ask"),
+        "allowed commands do not refuse merge auto: {text}"
+    );
 }
