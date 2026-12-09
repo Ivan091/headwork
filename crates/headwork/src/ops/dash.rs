@@ -2003,17 +2003,13 @@ mod tests {
             .unwrap();
         assert!(script.content_type.starts_with("text/javascript"), "script");
         for needed in [
-            "sessionStorage",
+            "localStorage",
             "history.replaceState",
             "X-Headwork-Token",
             "credentials: \"omit\"",
         ] {
             assert!(script.body.contains(needed), "{needed}");
         }
-        assert!(
-            !script.body.contains("localStorage"),
-            "the token never outlives the tab"
-        );
     }
 
     #[test]

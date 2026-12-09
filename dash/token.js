@@ -5,6 +5,14 @@
 
   function store() {
     try {
+      return window.localStorage;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function tabStore() {
+    try {
       return window.sessionStorage;
     } catch (error) {
       return null;
@@ -12,16 +20,16 @@
   }
 
   /**
-   * Saves `token` in `tab`; when the storage refuses it (full, or blocked), drops any older token so the page reads as
+   * Saves `token` in `kept`; when the storage refuses it (full, or blocked), drops any older token so the page reads as
    * read only rather than writing with a stale one, and never throws.
    */
-  function remember(tab, token) {
+  function remember(kept, token) {
     try {
-      tab.setItem(KEY, token);
+      kept.setItem(KEY, token);
       return true;
     } catch (error) {
       try {
-        tab.removeItem(KEY);
+        kept.removeItem(KEY);
       } catch (ignored) {
         return false;
       }
@@ -30,8 +38,57 @@
   }
 
   /**
-   * Moves the token from the fragment `#t=<token>` that `headwork dash` opens into this tab's sessionStorage and takes it
-   * out of the address bar, so it is never sent, bookmarked or shown again (docs/dashboard.md, section 8a).
+   * Moves a token an older page left in this tab's sessionStorage into localStorage, so a tab open before the change
+   * keeps its write access.
+   */
+  function migrateTabToken() {
+    const tab = tabStore();
+    const kept = store();
+    if (tab === null || kept === null) {
+      return;
+    }
+    try {
+      const old = tab.getItem(KEY);
+      if (old === null) {
+        return;
+      }
+      if (TOKEN.test(old) && kept.getItem(KEY) === null) {
+        remember(kept, old);
+      }
+      tab.removeItem(KEY);
+    } catch (error) {
+      return;
+    }
+  }
+
+  function announce() {
+    try {
+      if (typeof window.dispatchEvent === "function" && typeof window.Event === "function") {
+        window.dispatchEvent(new window.Event("headwork-token"));
+      }
+    } catch (error) {
+      return;
+    }
+  }
+
+  /** Forgets the stored token after the server refused it, and tells the page so it turns read only. */
+  function forget() {
+    const kept = store();
+    try {
+      if (kept !== null) {
+        kept.removeItem(KEY);
+      }
+    } catch (error) {
+      return;
+    } finally {
+      announce();
+    }
+  }
+
+  /**
+   * Moves the token from the fragment `#t=<token>` that `headwork dash` opens into localStorage, where it survives tabs,
+   * browser and server restarts, and takes it out of the address bar, so it is never sent, bookmarked or shown again
+   * (docs/dashboard.md, section 8a).
    */
   function takeFromFragment() {
     const hash = location.hash.replace(/^#/, "");
@@ -43,9 +100,9 @@
     for (const part of parts) {
       if (part.startsWith("t=")) {
         const token = part.slice(2).toLowerCase();
-        const tab = store();
-        if (TOKEN.test(token) && tab !== null) {
-          remember(tab, token);
+        const where = store();
+        if (TOKEN.test(token) && where !== null) {
+          remember(where, token);
         }
       } else {
         kept.push(part);
@@ -58,22 +115,32 @@
   }
 
   function token() {
-    const tab = store();
-    const saved = tab === null ? null : tab.getItem(KEY);
+    const kept = store();
+    let saved = null;
+    try {
+      saved = kept === null ? null : kept.getItem(KEY);
+    } catch (error) {
+      saved = null;
+    }
     return saved !== null && TOKEN.test(saved) ? saved : null;
+  }
+
+  /** How to get a writable page, worded for the address the page is served on. */
+  function help() {
+    return location.protocol === "https:"
+      ? "on the PC run `headwork dash --tailnet " + location.host + "` and open the address it prints"
+      : "open the page with `headwork dash --open`";
   }
 
   /**
    * Posts `body` as JSON to the write route `path` (e.g. "/api/items/7/start") and resolves to `{status, body}`.
-   * Rejects without a token, so callers hide their buttons when `headworkCanWrite()` is false.
+   * Rejects without a token, so callers hide their buttons when `headworkCanWrite()` is false. A 403 means the token was
+   * rotated: it is forgotten and the page turns read only.
    */
   async function headworkWrite(path, body) {
     const sent = token();
     if (sent === null) {
-      const how = location.protocol === "https:"
-        ? "on the PC run `headwork dash --tailnet " + location.host + "` and open the address it prints"
-        : "open the page with `headwork dash --open`";
-      throw new Error("read only: a write needs the page's token: " + how);
+      throw new Error("read only: a write needs the page's token: " + help());
     }
     const response = await fetch(path, {
       method: "POST",
@@ -88,12 +155,17 @@
     } catch (error) {
       answer = { error: String(error) };
     }
+    if (response.status === 403) {
+      forget();
+    }
     return { status: response.status, body: answer };
   }
 
   window.headworkCanWrite = function () {
     return token() !== null;
   };
+  window.headworkReadOnlyHelp = help;
   window.headworkWrite = headworkWrite;
+  migrateTabToken();
   takeFromFragment();
 })();

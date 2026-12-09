@@ -30,6 +30,17 @@
   };
 
   const byId = (id) => document.getElementById(id);
+
+  /** Shows the banner across every tab while the page holds no write token, and hides it otherwise. */
+  function syncReadOnlyBanner() {
+    const banner = byId("readonly-banner");
+    const canWrite = typeof window.headworkCanWrite === "function" && window.headworkCanWrite();
+    const how = typeof window.headworkReadOnlyHelp === "function" ? window.headworkReadOnlyHelp() : "open the page with `headwork dash --open`";
+    banner.textContent = canWrite ? "" : "READ ONLY: this page has no write token, so every action is off. To write, " + how + ".";
+    banner.hidden = canWrite;
+  }
+  syncReadOnlyBanner();
+  window.addEventListener("headwork-token", syncReadOnlyBanner);
   const scopeSelect = byId("scope");
   const projectSelect = byId("project");
   const layoutSelect = byId("layout");

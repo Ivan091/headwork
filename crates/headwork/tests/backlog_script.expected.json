@@ -4,6 +4,7 @@
     "startButtons": 2,
     "toDoButtons": 4,
     "analyzedBadges": 1,
+    "headingNotes": [0],
     "analyzedOnly": 1,
     "notAnalyzed": 3,
     "textMatch": 1,
