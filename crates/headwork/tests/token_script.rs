@@ -1,4 +1,4 @@
-//! Runs the dashboard token script in node against a fake page: the fragment, sessionStorage and the write helper.
+//! Runs the dashboard token script in node against a fake page: the fragment, localStorage and the write helper.
 
 #![expect(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
@@ -55,6 +55,17 @@ fn the_token_script_takes_the_token_from_the_fragment_and_posts_with_it() {
         "fullStale": false,
         "fullCanWrite": false,
         "fullCleared": ["/?x=1"],
+        "freshCanWrite": true,
+        "freshFetches": 1,
+        "freshToken": true,
+        "rotatedStatus": 403,
+        "rotatedCanWrite": false,
+        "rotatedStored": false,
+        "rotatedDispatched": ["headwork-token"],
+        "migratedCanWrite": true,
+        "migratedTabEmpty": 0,
+        "helpHttp": "open the page with `headwork dash --open`",
+        "helpHttps": "on the PC run `headwork dash --tailnet pc.tail.ts.net` and open the address it prints",
         "fullMessage": "read only: a write needs the page's token: open the page with `headwork dash --open`",
     });
     assert_eq!(got, expected, "the token script");

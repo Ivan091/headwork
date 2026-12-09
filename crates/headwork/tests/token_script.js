@@ -10,7 +10,7 @@ function load(hash, options) {
   const stored = Object.assign({}, settings.seed || {});
   const replaced = [];
   const fetched = [];
-  const sessionStorage = {
+  const localStorage = {
     getItem: (key) => (key in stored ? stored[key] : null),
     setItem: (key, value) => {
       if (settings.throwingSet) {
@@ -22,23 +22,32 @@ function load(hash, options) {
       delete stored[key];
     },
   };
-  const window = {};
+  const window = { dispatched: [], Event: function (name) { this.name = name; }, dispatchEvent(event) { this.dispatched.push(event.name); } };
+  if (settings.tab) {
+    const tab = Object.assign({}, settings.tab);
+    window.sessionStorage = {
+      getItem: (key) => (key in tab ? tab[key] : null),
+      setItem: (key, value) => { tab[key] = value; },
+      removeItem: (key) => { delete tab[key]; },
+      all: tab,
+    };
+  }
   if (settings.throwing) {
-    Object.defineProperty(window, "sessionStorage", {
+    Object.defineProperty(window, "localStorage", {
       get() {
         throw new Error("blocked");
       },
     });
   } else {
-    window.sessionStorage = sessionStorage;
+    window.localStorage = localStorage;
   }
   const sandbox = {
     window,
-    location: { hash, pathname: "/", search: "?x=1" },
+    location: { hash, pathname: "/", search: "?x=1", protocol: settings.protocol || "http:", host: "pc.tail.ts.net" },
     history: { replaceState: (...args) => replaced.push(args) },
     fetch: async (path, init) => {
       fetched.push({ path, init });
-      return { status: 200, json: async () => ({ ok: true }) };
+      return { status: settings.status || 200, json: async () => ({ ok: true }) };
     },
     JSON,
     String,
@@ -118,6 +127,26 @@ async function main() {
     fullMessage = String(error.message);
   }
   out.fullMessage = fullMessage;
+
+  const fresh = load("", { seed: { "headwork-token": HEX } });
+  out.freshCanWrite = fresh.window.headworkCanWrite();
+  await fresh.window.headworkWrite("/api/items/1/start", {});
+  out.freshFetches = fresh.fetched.length;
+  out.freshToken = fresh.fetched[0].init.headers["X-Headwork-Token"] === HEX;
+
+  const rotated = load("", { seed: { "headwork-token": HEX }, status: 403 });
+  const refused = await rotated.window.headworkWrite("/api/items/1/start", {});
+  out.rotatedStatus = refused.status;
+  out.rotatedCanWrite = rotated.window.headworkCanWrite();
+  out.rotatedStored = "headwork-token" in rotated.stored;
+  out.rotatedDispatched = rotated.window.dispatched;
+
+  const migrated = load("", { tab: { "headwork-token": HEX } });
+  out.migratedCanWrite = migrated.window.headworkCanWrite();
+  out.migratedTabEmpty = Object.keys(migrated.window.sessionStorage.all).length;
+
+  out.helpHttp = none.window.headworkReadOnlyHelp();
+  out.helpHttps = load("", { protocol: "https:" }).window.headworkReadOnlyHelp();
 
   process.stdout.write(JSON.stringify(out));
 }

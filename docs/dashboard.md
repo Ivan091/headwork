@@ -524,9 +524,13 @@ write gets 403 naming `headwork dash --open` on loopback, `headwork dash --tailn
 and opens nothing and prints no token: open the page again with `--open` or `--tailnet`. With no server running, the next
 start takes the new token. A server from a build before #465 does not follow the file; the command then fails after the
 wait, with the new token already in the file, and says to restart that server, which then takes it. Rotate when a link
-may have leaked (a screenshot, a shared phone) or a device left the tailnet. The tab keeps the token in `sessionStorage`
-(`dash/token.js`), so "kept across restarts" means an open tab and the printed link keep working; a bookmark of the bare
-page holds no token.
+may have leaked (a screenshot, a shared phone) or a device left the tailnet. The page keeps the token in `localStorage`
+(`headwork-token`, `dash/token.js`), so "kept across restarts" means the browser, the tab and the server (a tick-started one
+opens no page) can all restart and the bare address still writes; a token an older page left in a tab's `sessionStorage`
+is moved over. A write answered 403 (a rotated token) removes the stored token and the page turns read only. Every tab then
+shows a read-only banner naming `headwork dash --open` (`--tailnet <host>` over https). A browser profile that others share
+keeps write access until `--rotate-token`
+(`docs/decisions/2026-12-09-dash-token-localstorage.md`).
 
 What the token adds beyond the origin checks: a request with no `Origin` (any non-browser client, another account on the
 machine) needs it. What it does not stop: the user's own processes, which can read the file, and could open the store
@@ -544,7 +548,7 @@ port, which would print, open, rotate or serve with the user's kept token, are r
 (`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules` or `[hooks] enforce` is on; the
 unmanaged sessions are not covered; a Read of a token file is guarded too, and a PowerShell call gets all
 three checks, `$env:HEADWORK_HOME = '..'` counting as the throwaway home only when it comes before the dash). `dash/token.js` runs first: it
-moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
+moves the token into `localStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
 and `headworkCanWrite()`; a tab opened without it stays read only.
 
 Each admitted write tries the server's write lock (one write at a time, so a double click cannot start two tasks for one

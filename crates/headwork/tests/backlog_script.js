@@ -135,6 +135,7 @@ const checkRow = (index) => {
   results.analyzeButtons = acts("Analyze").length;
   results.startButtons = exact("Start").length;
   results.toDoButtons = acts("To Do").length;
+  results.headingNotes = find((node) => node.className === "bl-head").map((head) => head.children.filter((c) => c.className === "note").length);
   results.analyzedBadges = find((node) => node.className === "chip analyzed").length;
 
   if (readonly) {

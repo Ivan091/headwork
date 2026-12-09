@@ -726,9 +726,6 @@
     const startable = idSet("startable");
     const head = make("div", "bl-head");
     head.append(make("h2", "bl-heading", "Backlog"));
-    if (!writable()) {
-      head.append(make("span", "note", "read only: open the page with headwork dash --open to analyze, start or cancel"));
-    }
     root.append(head);
     if (writable()) {
       root.append(addBox());
@@ -820,6 +817,9 @@
   };
 
   document.addEventListener("dash-view", onView);
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("headwork-token", render);
+  }
   projectSelect.addEventListener("change", () => {
     filter.project = projectSelect.value;
     render();

@@ -35,6 +35,11 @@ fn the_backlog_tab_without_the_token_offers_no_buttons() {
     assert_eq!(got["analyzeButtons"], 0, "no Analyze");
     assert_eq!(got["startButtons"], 0, "no Start");
     assert_eq!(got["toDoButtons"], 0, "no To Do");
+    assert_eq!(
+        got["headingNotes"],
+        serde_json::json!([0]),
+        "the banner, not a note in the heading, says read only"
+    );
 }
 
 #[test]
