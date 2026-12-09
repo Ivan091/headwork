@@ -74,7 +74,7 @@ pub struct SpawnFlags {
 ///
 /// # Errors
 ///
-/// Fails when `review` is above 3 or `merge: auto` is refused for the resolved review plan, the allowed asks or the project's merge policy.
+/// Fails when `review` is above 3 or `merge: auto` is refused by the project's merge policy.
 pub fn resolve(
     kind: &str,
     close: Option<CloseMode>,
