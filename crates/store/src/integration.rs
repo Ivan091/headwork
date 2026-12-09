@@ -723,6 +723,9 @@ impl Store {
                 "epic #{epic} has {others_running} children in progress, max_parallel {max_parallel}"
             )));
         }
+        if let Some(why) = crate::column_limits::in_progress_refusal(&tx)? {
+            return Ok(EpicClaim::Skipped(why));
+        }
         let deps = child_deps(&tx, &item)?;
         let others_done = deps.iter().all(|dep| dep.done || dep.item == dep_item);
         let on_code_done = deps

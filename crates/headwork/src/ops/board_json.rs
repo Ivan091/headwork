@@ -29,6 +29,9 @@ pub fn board_value(
                 Value::String(line.trim_end().to_owned()),
             );
         }
+        if let Ok(wip) = super::kanban::wip(store) {
+            object.insert("limits".to_owned(), super::limits::value(&wip));
+        }
         if let Ok(count) = super::leftovers::count(store, config) {
             object.insert("rc_leftovers".to_owned(), Value::from(count));
         }

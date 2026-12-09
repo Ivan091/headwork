@@ -90,6 +90,7 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, project: &str)
         spawn_failed: None,
         queue: Vec::new(),
         integration: None,
+        wip_over: None,
     })
 }
 

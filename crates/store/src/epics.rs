@@ -377,6 +377,9 @@ impl Store {
                 "epic #{epic} has {others_running} children in progress, max_parallel {max_parallel}"
             )));
         }
+        if let Some(why) = crate::column_limits::in_progress_refusal(&tx)? {
+            return Ok(EpicClaim::Skipped(why));
+        }
         let request = BacklogMove::new(Target::InProgress, BacklogActor::Headwork, by, true);
         let step = match check(&tx, &item, &request) {
             Ok(step) => step,

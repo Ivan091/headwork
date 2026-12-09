@@ -1985,6 +1985,7 @@ impl Aftermath {
 fn changed(change: &Change) -> Result<WriteAnswer> {
     let mut after = Aftermath::default();
     after.problems.extend(change.spawn_failed.iter().cloned());
+    after.warnings.extend(change.wip_over.iter().cloned());
     let own: Vec<&str> = change
         .spawned
         .iter()
@@ -3160,6 +3161,7 @@ mod tests {
             spawn_failed: None,
             queue: Vec::new(),
             integration: None,
+            wip_over: None,
         }
     }
 

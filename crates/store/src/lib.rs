@@ -6,6 +6,7 @@
 mod analyses;
 mod backlog;
 mod backup;
+mod column_limits;
 mod digest;
 mod epics;
 mod error;
@@ -56,6 +57,7 @@ pub use backlog::{
     ItemPlan, ItemShape, LostItem, Proposal,
 };
 pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup};
+pub use column_limits::{EVENT_COLUMN_LIMIT_CLEARED, EVENT_COLUMN_LIMIT_SET, EVENT_WIP_OVER};
 pub use digest::{
     CLOSED_FOR_YOU_HOURS, EVENT_AUTO_CLOSED, EVENT_BACKLOG_REFINED, EVENT_DIGEST_PUSHED,
     EVENT_REFINE_RAN, EVENT_REFINE_REVIEWED, EVENT_REVIEW_UNSETTLED, MERGED_FOR_YOU_HOURS,

@@ -177,6 +177,9 @@ impl Store {
                 "{now} analyzers hold a slot, max_analyzers {max}"
             )));
         }
+        if let Some(why) = crate::column_limits::in_progress_refusal(&tx)? {
+            return Ok(AnalysisClaim::Skipped(why));
+        }
         insert_event(
             &tx,
             by,
@@ -254,4 +257,18 @@ impl Store {
             .optional()?;
         Ok(latest.as_deref() == Some(EVENT_ANALYSIS_RUNNER_ERROR))
     }
+}
+
+/// The fresh analysis claims whose item is still in the backlog: slots held for an analyzer that does not exist yet.
+pub(crate) fn fresh_unstarted_claims(conn: &Connection) -> Result<u32, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM events c JOIN backlog_items t ON t.id = json_extract(c.data, '$.item')
+         WHERE c.type = ?1 AND t.status = 'backlog'
+         AND c.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?2 || ' seconds')
+         AND NOT EXISTS (SELECT 1 FROM events f WHERE f.type = ?3 AND f.id > c.id
+                         AND json_extract(f.data, '$.item') = json_extract(c.data, '$.item'))",
+        params![EVENT_ANALYSIS_CLAIMED, CLAIM_HOLD_S, EVENT_ANALYSIS_START_FAILED],
+        |row| row.get(0),
+    )?;
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }

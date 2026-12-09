@@ -50,6 +50,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Launch { home, .. } => home.as_ref(),
         Command::Board { .. }
         | Command::Status { .. }
+        | Command::Limit { .. }
         | Command::Graph { .. }
         | Command::Log { .. }
         | Command::Spawn(_)
@@ -106,6 +107,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
         Command::Board { .. }
         | Command::Status { .. }
+        | Command::Limit { .. }
         | Command::Graph { .. }
         | Command::Log { .. }
         | Command::Jobs { .. }

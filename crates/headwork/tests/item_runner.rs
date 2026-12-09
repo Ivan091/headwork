@@ -1,5 +1,5 @@
 //! The item runner (`docs/backlog.md`, section 17) against a temporary home, the fake host and an in-process store: a pump
-//! starts the items with the user's go that were analyzed, at any hour, as headwork, up to `[items] max_running` and
+//! starts the items with the user's go that were analyzed, at any hour, as headwork, up to the In progress limit and
 //! `[watch] many_sessions`, each after a claim; a start that fails after its claim (a plan that does not parse included)
 //! blocks the item `task_lost` and keeps the go, a task started without its link counts as started, and a claim no task
 //! took is linked to the live task named for it or blocked by a later pass.
@@ -12,6 +12,7 @@
 
 mod common;
 
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use headwork::home::Home;
@@ -21,6 +22,7 @@ use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
 };
+use headwork_core::wip::ColumnKey;
 use headwork_core::{Actor, Config, MachineMode};
 use headwork_store::{BacklogEdit, BacklogMove, ItemClaim, ItemPlan, ItemShape, Store};
 
@@ -64,6 +66,13 @@ fn world_with(items: &str, plan_folder: bool) -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
+    store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            NonZeroU32::new(2).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
     World {
         _dir: dir,
         home,
@@ -247,7 +256,7 @@ impl World {
     }
 }
 
-const ITEMS: &str = "[items]\nmax_running = 2\n";
+const ITEMS: &str = "";
 
 #[test]
 fn an_item_with_a_go_starts_at_any_hour_without_a_switch() {
@@ -358,13 +367,12 @@ fn the_runner_waits_while_the_machine_is_not_normal() {
 }
 
 #[test]
-fn max_running_bounds_the_flagged_items_in_progress_and_a_done_one_frees_a_slot() {
+fn the_in_progress_limit_bounds_the_items_in_progress_and_a_done_one_frees_a_slot() {
     let mut w = world(ITEMS);
     let ids: Vec<i64> = (1..=3)
         .map(|n| w.flagged(&format!("Item {n}"), true))
         .collect();
     w.pump();
-    assert_eq!(w.store.go_running().unwrap(), 2);
     assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[1]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
@@ -507,19 +515,25 @@ fn an_item_held_by_a_live_task_is_not_claimed_and_logs_item_held_once() {
 }
 
 #[test]
-fn the_claim_refuses_a_second_claim_and_one_past_max_running() {
+fn the_claim_refuses_a_second_claim_and_one_past_the_in_progress_limit() {
     let mut w = world(ITEMS);
+    w.store
+        .set_column_limit(ColumnKey::InProgress, NonZeroU32::MIN, Actor::User)
+        .unwrap();
     let first = w.flagged("Claimed once", true);
     let second = w.flagged("Over the limit", true);
-    let claim = w.store.claim_item(first, 1, Actor::Tick).unwrap();
+    let claim = w.store.claim_item(first, Actor::Tick).unwrap();
     assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     assert_eq!(w.status(first), BacklogStatus::InProgress);
-    let again = w.store.claim_item(first, 0, Actor::Tick).unwrap();
+    let again = w.store.claim_item(first, Actor::Tick).unwrap();
     assert!(matches!(again, ItemClaim::Skipped(_)), "{again:?}");
-    let over = w.store.claim_item(second, 1, Actor::Tick).unwrap();
+    let over = w.store.claim_item(second, Actor::Tick).unwrap();
     assert!(matches!(over, ItemClaim::Skipped(_)), "{over:?}");
     assert_eq!(w.status(second), BacklogStatus::Backlog);
-    let unlimited = w.store.claim_item(second, 0, Actor::Tick).unwrap();
+    w.store
+        .clear_column_limit(ColumnKey::InProgress, Actor::User)
+        .unwrap();
+    let unlimited = w.store.claim_item(second, Actor::Tick).unwrap();
     assert!(matches!(unlimited, ItemClaim::Claimed(_)), "{unlimited:?}");
 }
 
@@ -527,7 +541,7 @@ fn the_claim_refuses_a_second_claim_and_one_past_max_running() {
 fn a_claim_no_task_took_is_blocked_task_lost_by_the_next_pass() {
     let mut w = world(ITEMS);
     let id = w.flagged("Cut off", true);
-    let claim = w.store.claim_item(id, 0, Actor::Tick).unwrap();
+    let claim = w.store.claim_item(id, Actor::Tick).unwrap();
     assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     w.pump();
     assert_eq!(w.status(id), BacklogStatus::InProgress, "inside the grace");
@@ -635,7 +649,7 @@ fn the_reconcile_blocks_a_claim_whose_task_with_its_slug_is_closed_or_dropped() 
 fn a_claim_whose_flag_was_cleared_inside_the_grace_is_still_settled() {
     let mut w = world(ITEMS);
     let id = w.flagged("Unflagged after the claim", true);
-    let claim = w.store.claim_item(id, 0, Actor::Tick).unwrap();
+    let claim = w.store.claim_item(id, Actor::Tick).unwrap();
     assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     w.set_flag(id, false);
     w.backdate_moves(id);
@@ -721,4 +735,152 @@ fn the_go_is_refused_to_anyone_but_the_user() {
         w.store.backlog_item(id).unwrap().go_at.is_none(),
         "{actor:?}: still off"
     );
+}
+
+impl World {
+    fn wait_on_user(&mut self, text: &str) -> i64 {
+        let id = self.flagged(text, true);
+        self.set_flag(id, false);
+        for target in [
+            Target::InProgress,
+            Target::Blocked {
+                reason: BlockReason::Decision,
+                note: Some("which way".to_owned()),
+            },
+        ] {
+            self.store
+                .move_backlog_item(
+                    id,
+                    &BacklogMove::new(target, BacklogActor::User, Actor::User, true)
+                        .with_via(MoveVia::Spawn),
+                )
+                .unwrap();
+        }
+        id
+    }
+}
+
+#[test]
+fn the_needs_you_limit_holds_a_pull_until_the_user_answers() {
+    let mut w = world(ITEMS);
+    let waiting = w.wait_on_user("Waits on the user");
+    let wip = headwork::ops::kanban::wip(&w.store).unwrap();
+    assert_eq!(
+        wip.count(ColumnKey::NeedsYou),
+        1,
+        "the blocked item is in Needs you"
+    );
+    w.store
+        .set_column_limit(ColumnKey::NeedsYou, NonZeroU32::MIN, Actor::User)
+        .unwrap();
+    let id = w.flagged("Ready", true);
+    assert!(
+        w.pump().is_empty(),
+        "no pull with the user's column at its limit"
+    );
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    w.store
+        .move_backlog_item(
+            waiting,
+            &BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    assert_eq!(
+        w.pump().len(),
+        1,
+        "the pull resumes once the column has room"
+    );
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_pull_resumes_when_the_in_progress_limit_is_raised() {
+    let mut w = world(ITEMS);
+    let ids: Vec<i64> = (1..=3)
+        .map(|n| w.flagged(&format!("Item {n}"), true))
+        .collect();
+    w.pump();
+    assert_eq!(
+        w.status(ids[2]),
+        BacklogStatus::Backlog,
+        "the limit of 2 holds it"
+    );
+    w.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            NonZeroU32::new(3).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
+    w.pump();
+    assert_eq!(w.status(ids[2]), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_manual_start_at_the_limit_succeeds_with_a_warning_and_an_event() {
+    let mut w = world(ITEMS);
+    for n in 1..=2 {
+        w.flagged(&format!("Auto {n}"), true);
+    }
+    w.pump();
+    let manual = w.flagged("Started by hand", true);
+    w.set_flag(manual, false);
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let change = headwork::ops::backlog::start(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        manual,
+    )
+    .unwrap();
+    assert_eq!(w.status(manual), BacklogStatus::InProgress, "never refused");
+    let warning = change.wip_over.as_deref().unwrap();
+    assert!(warning.contains("2 of 2"), "{warning}");
+    assert!(change.text().contains(warning), "the output carries it");
+    let over = w.events("wip-over");
+    assert_eq!(over.len(), 1, "{over:?}");
+    assert_eq!(over[0]["via"], "start");
+    assert_eq!(over[0]["item"], serde_json::json!(manual));
+    assert!(
+        headwork::ops::kanban::wip(&w.store)
+            .unwrap()
+            .over(ColumnKey::InProgress),
+        "the column is flagged over its limit"
+    );
+}
+
+#[test]
+fn the_runners_count_matches_the_boards_columns() {
+    let mut w = world(ITEMS);
+    w.wait_on_user("Waits");
+    for n in 1..=3 {
+        w.flagged(&format!("Item {n}"), true);
+    }
+    w.pump();
+    let board = headwork::ops::kanban::kanban(
+        &w.store,
+        &w.config.usage,
+        &[],
+        &headwork_core::kanban::Options::default(),
+    )
+    .unwrap();
+    let wip = headwork::ops::kanban::wip(&w.store).unwrap();
+    for column in &board.columns {
+        let key: ColumnKey = column.key.parse().unwrap();
+        assert_eq!(wip.count(key), column.count, "{}", column.key);
+        assert_eq!(
+            wip.limit(key).map(NonZeroU32::get),
+            column.limit,
+            "{}",
+            column.key
+        );
+        assert_eq!(wip.over(key), column.over, "{}", column.key);
+    }
+    assert!(wip.count(ColumnKey::InProgress) > 0);
 }
