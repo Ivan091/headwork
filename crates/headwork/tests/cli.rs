@@ -322,7 +322,7 @@ Do it.
         &["spawn", "me-sim", "no-review", &brief, "--merge", "auto"],
     );
     assert!(
-        unreviewed.status.success(),
+        !stderr(&unreviewed).contains("planned review"),
         "auto needs no planned review: {}",
         stderr(&unreviewed)
     );

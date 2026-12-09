@@ -49,11 +49,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 
 ## Merge when clean
 
-`merge: auto` is one flow at every review level, whatever the pull request holds; only the user's `merge ask`, a human-merge
-project and a `done_check` kind wait. Merge without the `Review` ask once any planned review is done with no open finding,
-`gh pr checks` is green on every platform (a `deliver` script's own gate counts) and it merges cleanly. Pending checks:
-background `headwork wait --checks`. Failing: fix, push. Conflicts: rebase onto the default branch,
-`--force-with-lease` your branch; ask only if a conflict needs a choice. Then `report` (status `review`, `pr` URL).
+`merge: auto` (the default; `merge ask` waits): once any planned review is done with no open finding and `gh pr checks`
+is green on every platform (a `deliver` script's gate counts), merge without the `Review` ask. Pending: `headwork wait
+--checks`. Failing: fix, push. Conflict: rebase, `--force-with-lease`. Then `report` (status `review`, `pr` URL).
 
 ## Closing yourself
 

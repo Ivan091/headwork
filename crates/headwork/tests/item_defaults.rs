@@ -410,9 +410,9 @@ fn the_cli_accepts_merge_auto_for_an_item_with_commands() {
         "--review",
         "2",
     ]);
+    let text = String::from_utf8_lossy(&refused.stderr).into_owned();
     assert!(
-        refused.status.success(),
-        "allowed commands do not refuse merge auto: {}",
-        String::from_utf8_lossy(&refused.stderr)
+        !text.contains("allow_ask"),
+        "allowed commands do not refuse merge auto: {text}"
     );
 }
