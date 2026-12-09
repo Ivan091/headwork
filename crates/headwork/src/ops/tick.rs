@@ -1671,6 +1671,15 @@ impl<'b> Run<'_, 'b> {
         for failure in typed.failures {
             self.error(&failure.key, failure.task, &failure.message)?;
         }
+        let config = &env.config.pr_comments;
+        let relaunched = super::pr_comments::relaunch_ended(self.store, env, config, actor)?;
+        for failure in relaunched.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
+        let followed = super::pr_comments::follow_up(self.store, env, self.t.git, actor)?;
+        for failure in followed.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
         Ok(())
     }
 

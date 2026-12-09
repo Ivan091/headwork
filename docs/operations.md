@@ -519,3 +519,12 @@ can point it at the machine's slots), the `usage` ingest of transcripts, the `co
 repository and the migration repositories), the `reap` stage (it reads and ends machine processes), the `dash` stage (it
 starts a server), `queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.
+
+## PR comments with no live session
+
+When the user comments on a task's pull request and the task has no session, the tick reacts (`docs/internals.md`, "Comments with no live session"):
+
+- A parked task keeps the comment until `headwork resume`; the resumed session's first prompt names it.
+- A task whose session the user ended while it was in review is resumed by the tick as `launch --fresh` once a comment arrives and its pull request is still open. At most one relaunch per burst of comments and `[pr_comments] relaunch_per_day` (3) per task per day; each is logged as `pr-comment-relaunch`. Set `relaunch_per_day = 0` to turn it off. A parked, dropped or closed task is never relaunched.
+- A comment on a merged or closed pull request of a closed task files a follow-up backlog item and starts it (`pr-comment-followup`); look for it on the board.
+- A comment that has gone undelivered for more than a tick (for example on a parked task) is listed under "Needs you" by `headwork digest`.

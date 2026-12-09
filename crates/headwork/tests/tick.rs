@@ -9413,3 +9413,260 @@ mod comment_lines {
         assert_eq!(typed(&w).len(), 0);
     }
 }
+
+mod comment_sessions {
+    use super::*;
+    use headwork::ops::launch::{StartMode, first_prompt_with};
+    use headwork_store::{BacklogFilter, TaskId};
+
+    fn interrupted_from_review(extra: &str) -> (World, Task) {
+        let mut w = world_extra(false, extra);
+        let (task, session) = working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Open));
+        w.git.set_user("Ivan091");
+        run_tick(&mut w);
+        assert_eq!(state(&w, &task), TaskState::InReview, "in review");
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Tick)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(
+            state(&w, &task),
+            TaskState::Interrupted,
+            "ended by the user"
+        );
+        (w, task)
+    }
+
+    fn end_newest_session(w: &mut World, task: &Task) {
+        let facts = SessionFacts {
+            session_matches: true,
+            launcher_alive: true,
+        };
+        w.store
+            .transition(task.id, &Trigger::SessionStarted(facts), Actor::Worker)
+            .unwrap();
+        assert_eq!(state(w, task), TaskState::InReview, "back in review");
+        let session = w.store.session_of(task.id).unwrap().unwrap().id;
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Tick)
+            .unwrap();
+        run_tick(w);
+        assert_eq!(state(w, task), TaskState::Interrupted, "ended again");
+    }
+
+    fn pause() {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    #[test]
+    fn a_resume_prompt_names_the_undelivered_comments() {
+        let mut w = world();
+        let (task, _) = working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Open));
+        w.git.set_user("Ivan091");
+        run_tick(&mut w);
+        w.git.set_comments(
+            PR_URL,
+            vec![remark("IC_1", "Ivan091", "please\nrename this")],
+        );
+        run_tick(&mut w);
+        let rows = w.store.new_pr_comments(task.id).unwrap();
+        assert_eq!(rows.len(), 1);
+        let mode = StartMode::Fresh { crash: false };
+        let prompt = first_prompt_with(&w.home, &task, mode, &rows);
+        assert!(prompt.contains("PR #7 comment from Ivan091"), "{prompt}");
+        assert!(prompt.contains("please rename this"), "{prompt}");
+        assert!(
+            prompt.contains(&format!("pr_reply {}", rows[0].id)),
+            "{prompt}"
+        );
+        assert!(
+            first_prompt_with(&w.home, &task, mode, &[])
+                == headwork::ops::launch::first_prompt(&w.home, &task, mode),
+            "no comments, no sentence"
+        );
+        assert!(
+            !first_prompt_with(&w.home, &task, StartMode::New, &rows).contains("pr_reply"),
+            "a new task has no comments to name"
+        );
+    }
+
+    #[test]
+    fn an_ended_in_review_session_is_relaunched_once_for_a_burst() {
+        let (mut w, task) = interrupted_from_review("");
+        let before = w.store.session_of(task.id).unwrap().unwrap().id;
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "Ivan091", "rename"),
+                remark("IC_2", "Ivan091", "and again"),
+            ],
+        );
+        let report = run_tick(&mut w);
+        assert!(
+            !rules(&report).contains(&(FindingId::TickError, Status::Standing)),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(count(&w, "pr-comment-relaunch"), 1);
+        let after = w.store.session_of(task.id).unwrap().unwrap();
+        assert_ne!(after.id, before, "a new session");
+        assert_eq!(state(&w, &task), TaskState::Spawning);
+        end_newest_session(&mut w, &task);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 1, "once per burst");
+    }
+
+    #[test]
+    fn a_later_burst_relaunches_again_up_to_the_daily_cap() {
+        let (mut w, task) = interrupted_from_review("[pr_comments]\nrelaunch_per_day = 2\n");
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "one")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 1);
+        for (n, want) in [(2, 2), (3, 2)] {
+            end_newest_session(&mut w, &task);
+            pause();
+            let all: Vec<_> = (1..=n)
+                .map(|k| remark(&format!("IC_{k}"), "Ivan091", &format!("burst {k}")))
+                .collect();
+            w.git.set_comments(PR_URL, all);
+            run_tick(&mut w);
+            assert_eq!(count(&w, "pr-comment-relaunch"), want, "burst {n}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_task_is_not_relaunched() {
+        let (mut w, task) = interrupted_from_review("");
+        w.store
+            .transition(task.id, &Trigger::Drop, Actor::User)
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_live_session_is_not_relaunched() {
+        let mut w = world();
+        let (task, _) = working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Open));
+        w.git.set_user("Ivan091");
+        run_tick(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+    }
+
+    fn closed_with_merged_pr(w: &mut World) -> Task {
+        let task = closing_with(w, "sand", FAKE_PID_BASE);
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 7,
+                    url: PR_URL,
+                    state: "merged",
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        w.git.set_user("Ivan091");
+        run_tick(w);
+        assert_eq!(state(w, &task), TaskState::Closed, "closed");
+        task
+    }
+
+    fn items(w: &World) -> Vec<headwork_core::backlog::BacklogItem> {
+        w.store.backlog_items(&BacklogFilter::default()).unwrap()
+    }
+
+    #[test]
+    fn a_comment_on_a_merged_pr_of_a_closed_task_starts_one_follow_up_and_a_second_goes_to_it() {
+        let mut w = world();
+        let old = closed_with_merged_pr(&mut w);
+        w.git.set_comments(
+            PR_URL,
+            vec![remark("IC_1", "Ivan091", "the retry is wrong")],
+        );
+        let report = run_tick(&mut w);
+        assert!(
+            !rules(&report).contains(&(FindingId::TickError, Status::Standing)),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(count(&w, "pr-comment-followup"), 1);
+        let filed = items(&w);
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        let item = &filed[0];
+        assert!(item.draft.text.contains(PR_URL), "{}", item.draft.text);
+        assert!(
+            item.draft.text.contains("the retry is wrong"),
+            "{}",
+            item.draft.text
+        );
+        let linked = item.task.clone().unwrap();
+        assert_ne!(linked.id, old.id.0, "a new task, not the closed one");
+        assert_eq!(state(&w, &old), TaskState::Closed, "never reopened");
+        let first = w.store.task_pr_comments(TaskId(linked.id), None).unwrap();
+        assert_eq!(first.len(), 1, "the comment belongs to the new task");
+        assert!(
+            w.store.task_pr_comments(old.id, None).unwrap().is_empty(),
+            "and no longer to the old one"
+        );
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "Ivan091", "the retry is wrong"),
+                remark("IC_2", "Ivan091", "also the log line"),
+            ],
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            count(&w, "pr-comment-followup"),
+            1,
+            "one item per pull request"
+        );
+        assert_eq!(items(&w).len(), 1);
+        let both = w.store.task_pr_comments(TaskId(linked.id), None).unwrap();
+        assert_eq!(both.len(), 2, "the second comment goes to the same task");
+    }
+
+    #[test]
+    fn a_comment_on_a_pr_of_a_task_that_is_not_closed_files_nothing() {
+        let mut w = world();
+        let (task, _) = working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Merged));
+        w.git.set_user("Ivan091");
+        run_tick(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "late")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-followup"), 0);
+        assert_eq!(items(&w).len(), 0, "no follow-up item");
+        assert_eq!(w.store.task_pr_comments(task.id, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_comment_waiting_longer_than_a_tick_shows_in_the_digest() {
+        let (mut w, _) = interrupted_from_review("[pr_comments]\nrelaunch_per_day = 0\n");
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        let fresh = headwork::ops::digest::digest(&w.store, &w.config).unwrap();
+        assert!(!fresh.render().contains("pr comment"), "{}", fresh.render());
+        let facts = w.store.digest_pr_comments(0).unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].count, 1);
+        assert_eq!(facts[0].task, "demo-sand");
+        let facts = w.store.digest_pr_comments(1_000_000).unwrap();
+        assert!(facts.is_empty(), "too young for a long delay");
+    }
+}
