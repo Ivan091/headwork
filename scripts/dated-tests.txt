@@ -22,6 +22,7 @@ crates/store/tests/digest.rs 3
 crates/store/tests/graph.rs 19
 crates/store/tests/history.rs 12
 crates/store/tests/integration.rs 1
+crates/store/tests/pr_comments.rs 2
 crates/store/tests/reviews.rs 1
 crates/store/tests/store.rs 23
 crates/store/tests/ticket.rs 19
