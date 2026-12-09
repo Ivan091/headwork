@@ -7,6 +7,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -37,24 +40,6 @@ fn forward(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn config_text(main: &Path) -> String {
     format!(
         "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
@@ -65,11 +50,9 @@ fn config_text(main: &Path) -> String {
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let text = config_text(&main);
     let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
@@ -538,7 +521,7 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         std::fs::create_dir(dir.path().join("demo")).unwrap();
@@ -580,7 +563,7 @@ impl Machine {
                 .env("HEADWORK_ROLE", role.to_string())
                 .env("HEADWORK_SESSION", id);
         }
-        command.output().unwrap()
+        command.output_logged().unwrap()
     }
 
     fn record_session(&self, id: &str, role: Role) {

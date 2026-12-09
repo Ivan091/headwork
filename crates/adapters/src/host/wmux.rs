@@ -4,9 +4,11 @@
 //! no shell, no `cmd` quoting. The program and script come from `WMUX_NODE` and `WMUX_CLI`, which wmux sets in its
 //! panes, else from `node` on `PATH` and the default install folder.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -45,6 +47,9 @@ const RPC_TIMEOUT_VAR: &str = "WMUX_RPC_TIMEOUT_MS";
 /// The reply deadline headwork gives wmux: a busy wmux with many panes takes longer than 5 s to list its workspaces,
 /// and a spawn that fails on that after making the worktree leaves it behind. A value the caller sets wins.
 const RPC_TIMEOUT_MS: &str = "30000";
+
+/// How long a read-only answer is reused.
+const READ_TTL: Duration = Duration::from_secs(10);
 
 /// The real wmux command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,16 +132,46 @@ fn reports_timeout(message: &str) -> bool {
 #[derive(Debug)]
 pub struct Wmux<R> {
     runner: R,
+    reads: Mutex<BTreeMap<String, (Instant, String)>>,
 }
 
 impl<R: Runner> Wmux<R> {
     /// A host that runs commands through `runner`.
     pub const fn new(runner: R) -> Self {
-        Self { runner }
+        Self {
+            runner,
+            reads: Mutex::new(BTreeMap::new()),
+        }
     }
 
     fn quiet(&self, args: &[&str]) -> Result<(), HostError> {
-        self.runner.run(args).map(drop)
+        let ran = self.runner.run(args).map(drop);
+        self.forget();
+        ran
+    }
+
+    /// Drops every remembered answer: something the answers describe may have changed.
+    fn forget(&self) {
+        if let Ok(mut reads) = self.reads.lock() {
+            reads.clear();
+        }
+    }
+
+    /// What a read-only command printed, reusing the answer of the same command for [`READ_TTL`], so one tick asks
+    /// `agent list` once. Any command that changes wmux forgets every answer.
+    fn read(&self, args: &[&str]) -> Result<String, HostError> {
+        let key = args.join(" ");
+        if let Ok(reads) = self.reads.lock()
+            && let Some((at, text)) = reads.get(&key)
+            && at.elapsed() < READ_TTL
+        {
+            return Ok(text.clone());
+        }
+        let text = self.runner.run(args)?;
+        if let Ok(mut reads) = self.reads.lock() {
+            reads.insert(key, (Instant::now(), text.clone()));
+        }
+        Ok(text)
     }
 }
 
@@ -371,7 +406,7 @@ impl<R: Runner> TerminalHost for Wmux<R> {
     }
 
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError> {
-        let text = self.runner.run(&["list-workspaces"])?;
+        let text = self.read(&["list-workspaces"])?;
         parse_workspaces(&text).map_err(|source| HostError::Parse {
             command: "list-workspaces".to_owned(),
             source,
@@ -414,6 +449,7 @@ impl<R: Runner> TerminalHost for Wmux<R> {
         argv: &[String],
         target: &Target,
     ) -> Result<Pane, HostError> {
+        self.forget();
         let before: Vec<AgentId> = self.panes()?.into_iter().map(|pane| pane.agent).collect();
         let cwd = cwd.display().to_string();
         let cmd = command_line(argv);
@@ -458,7 +494,9 @@ impl<R: Runner> TerminalHost for Wmux<R> {
         } else {
             &["split"]
         };
-        let text = self.runner.run_as(Some(beside.as_str()), args)?;
+        let ran = self.runner.run_as(Some(beside.as_str()), args);
+        self.forget();
+        let text = ran?;
         let answer: SplitAnswer =
             serde_json::from_str(&text).map_err(|source| HostError::Parse {
                 command: args.join(" "),
@@ -484,7 +522,9 @@ impl<R: Runner> TerminalHost for Wmux<R> {
             "--workspace",
             workspace.as_str(),
         ];
-        let text = self.runner.run(&args)?;
+        let ran = self.runner.run(&args);
+        self.forget();
+        let text = ran?;
         let answer: LayoutAnswer =
             serde_json::from_str(&text).map_err(|source| HostError::Parse {
                 command: args.join(" "),
@@ -503,7 +543,7 @@ impl<R: Runner> TerminalHost for Wmux<R> {
     }
 
     fn panes(&self) -> Result<Vec<Pane>, HostError> {
-        let text = self.runner.run(&["agent", "list"])?;
+        let text = self.read(&["agent", "list"])?;
         parse_agents(&text).map_err(|source| HostError::Parse {
             command: "agent list".to_owned(),
             source,
@@ -512,7 +552,7 @@ impl<R: Runner> TerminalHost for Wmux<R> {
 
     fn surfaces(&self, workspace: &WorkspaceId) -> Result<Vec<SurfaceId>, HostError> {
         let args = ["list-panes", "--workspace", workspace.as_str()];
-        let text = self.runner.run(&args)?;
+        let text = self.read(&args)?;
         parse_surfaces(&text).map_err(|source| HostError::Parse {
             command: args.join(" "),
             source,

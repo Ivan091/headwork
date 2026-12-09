@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork::home::Home;
@@ -31,7 +33,7 @@ struct World {
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir
         .path()
         .join("demo")

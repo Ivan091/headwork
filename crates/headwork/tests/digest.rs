@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -18,7 +20,7 @@ struct Machine {
 
 impl Machine {
     fn new(extra: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         std::fs::write(

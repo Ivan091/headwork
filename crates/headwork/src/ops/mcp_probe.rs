@@ -3,6 +3,7 @@
 //! A session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles. The probe starts the same
 //! command the plugin's `.mcp.json` runs, asks it for its tools over stdio and reports whether any came back.
 
+use headwork_adapters::spawn::Logged;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -83,7 +84,7 @@ fn probe_once(command: &mut Command, timeout: Duration) -> Result<Vec<String>, S
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_logged()
         .map_err(|error| format!("could not start the server: {error}"))?;
     let outcome = converse(&mut child, timeout);
     end(&mut child);

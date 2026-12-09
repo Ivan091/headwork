@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork::ops::graph::{GraphQuery, Which, graph};
@@ -80,7 +82,7 @@ fn response(id: &str, at: &str) -> String {
 #[test]
 fn a_subagent_transcript_and_its_meta_become_a_node_in_its_callers_box() {
     let (mut store, task) = store_with_task();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let subagents = dir.path().join("projects/S--w/0a/subagents");
     std::fs::create_dir_all(&subagents).unwrap();
     let transcript = subagents.join("agent-x1.jsonl");
@@ -308,7 +310,7 @@ fn a_job_parked_and_started_again_is_running_after_its_restart() {
 #[test]
 fn a_meta_file_missing_at_the_first_read_is_read_once_it_is_there() {
     let (mut store, _task) = store_with_task();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let subagents = dir.path().join("projects/S--w/0a/subagents");
     std::fs::create_dir_all(&subagents).unwrap();
     let transcript = subagents.join("agent-x2.jsonl");

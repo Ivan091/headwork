@@ -5,6 +5,7 @@
 //! With the plugin configured (`hooks.plugin_dir`), its `SessionStart` hook reports the session as started; without
 //! it, the launcher does so itself once `claude` runs.
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -202,7 +203,7 @@ fn hand_exit(home: &Home, session: &str, task: Option<TaskId>, code: Option<i32>
     if let Some(code) = code {
         command.args(["--code", &code.to_string()]);
     }
-    match command.status() {
+    match command.status_logged() {
         Ok(status) if status.code() == Some(USAGE_ERROR) => {}
         Ok(status) if status.success() => return Ok(()),
         Ok(status) => anyhow::bail!("`headwork exited` failed with {status}"),

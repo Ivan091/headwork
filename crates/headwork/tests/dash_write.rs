@@ -6,6 +6,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use headwork_adapters::spawn::Logged;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -43,30 +46,10 @@ fn forward(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn analysis_world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let notes = forward(&dir.path().join("notes"));
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
@@ -1699,7 +1682,7 @@ fn dash_cli(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(std::env!("CARGO_BIN_EXE_headwork"))
         .args(args)
         .env("HEADWORK_HOME", home)
-        .output()
+        .output_logged()
         .unwrap()
 }
 
@@ -1762,7 +1745,7 @@ fn dash_tailnet_prints_the_phone_address_only_with_a_token_the_server_accepts() 
     );
     assert!(!idle.status.success(), "nothing serves the port");
     assert!(String::from_utf8_lossy(&idle.stderr).contains("nothing serves port"));
-    let other = tempfile::tempdir().unwrap();
+    let other = common::tempdir();
     let other_home = other.path().to_path_buf();
     std::fs::write(dash_write::token_file(&other_home, port), "0".repeat(64)).unwrap();
     let stale = dash_cli(
@@ -2161,7 +2144,7 @@ fn a_server_whose_token_file_cannot_be_followed_says_so_logs_it_and_opens_read_o
 
 #[test]
 fn nothing_listening_means_no_token_is_accepted_and_the_page_is_read_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let port = free_port();
     let token = Token::random();
     dash_write::save_token(dir.path(), port, &token).unwrap();
@@ -2601,7 +2584,7 @@ fn dash_rotate_token_replaces_the_saved_token_and_the_running_server_takes_it() 
         ],
     );
     assert!(!with_open.status.success(), "--rotate-token opens nothing");
-    let idle_home = tempfile::tempdir().unwrap();
+    let idle_home = common::tempdir();
     let free = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
@@ -2669,7 +2652,7 @@ fn serve_world_rotated_before_bind(held: Token, port: u16) -> (World, u16, Token
 
 #[test]
 fn dash_rotate_token_refuses_every_flag_it_conflicts_with_and_keep_token_still_parses() {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let port = free_port().to_string();
     for extra in [
         &["--bind", "127.0.0.1"][..],
@@ -2710,7 +2693,7 @@ fn dash_rotate_token_refuses_every_flag_it_conflicts_with_and_keep_token_still_p
 #[test]
 fn dash_rotate_token_replaces_a_stale_file_and_fails_without_deleting_it_or_when_nothing_takes_it()
 {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let port = free_port();
     let stale = Token::random();
     dash_write::save_token(home.path(), port, &stale).unwrap();
@@ -2766,7 +2749,7 @@ fn dash_rotate_token_replaces_a_stale_file_and_fails_without_deleting_it_or_when
 
 #[test]
 fn dash_refuses_to_start_when_the_token_file_exists_but_cannot_be_read() {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let port = free_port();
     std::fs::create_dir(dash_write::token_file(home.path(), port)).unwrap();
     let refused = dash_cli(home.path(), &["dash", "--port", &port.to_string()]);

@@ -5,7 +5,9 @@
 //! holding it, ends every descendant, except a detached program started with breakaway (`spawn_detached`). On unix
 //! the child leads its own process group, and ending the group ends the tree.
 
+use crate::spawn::Logged;
 use std::io;
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 
 pub use headwork_core::process::{Liveness, ProcessIdentity, RecordedPid};
@@ -76,7 +78,7 @@ impl OwnedChild {
     /// reported by [`OwnedChild::ownership`].
     pub fn spawn(command: &mut Command) -> Result<Self, ProcError> {
         imp::prepare(command);
-        let child = command.spawn().map_err(|source| ProcError::Spawn {
+        let child = command.spawn_logged().map_err(|source| ProcError::Spawn {
             program: command.get_program().to_string_lossy().into_owned(),
             source,
         })?;
@@ -220,15 +222,19 @@ pub fn end_recorded_tree(record: &RecordedPid) -> Result<Liveness, ProcError> {
 #[must_use]
 pub fn snapshot() -> (Vec<headwork_core::reap::Proc>, bool) {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let shells = git_bash_parents();
     let mut system = System::new();
     let kind = ProcessRefreshKind::nothing().with_cpu();
     let kind = if cfg!(unix) {
         kind.with_cwd(UpdateKind::Always)
     } else {
-        kind
+        kind.with_exe(UpdateKind::OnlyIfNotSet)
     };
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    let shells = if has_orphaned_msys_shell(&system) {
+        git_bash_parents()
+    } else {
+        Some(std::collections::HashMap::new())
+    };
     let procs = system
         .processes()
         .values()
@@ -249,6 +255,26 @@ pub fn snapshot() -> (Vec<headwork_core::reap::Proc>, bool) {
         })
         .collect();
     (procs, shells.is_some())
+}
+
+/// Whether a Git Bash (MSYS) process runs whose recorded parent is gone: the case Git Bash's own process table repairs
+/// (see [`git_bash_parents`]). Only Windows has such processes.
+fn has_orphaned_msys_shell(system: &sysinfo::System) -> bool {
+    cfg!(windows)
+        && system.processes().values().any(|process| {
+            let orphaned = process
+                .parent()
+                .is_none_or(|parent| system.process(parent).is_none());
+            orphaned && process.exe().is_some_and(is_msys_exe)
+        })
+}
+
+/// Whether `exe` is a program of Git for Windows' MSYS tree (`usr/bin`, `bin`).
+fn is_msys_exe(exe: &Path) -> bool {
+    let text = exe.to_string_lossy().to_lowercase().replace('\\', "/");
+    ["/git/usr/bin/", "/git/bin/", "/msys64/usr/bin/"]
+        .iter()
+        .any(|part| text.contains(part))
 }
 
 /// Every running process with its arguments and working folder, as `headwork restart` judges them.
@@ -299,7 +325,7 @@ pub fn git_bash_parents() -> Option<std::collections::HashMap<u32, Option<u32>>>
         return Some(std::collections::HashMap::new());
     }
     GIT_BASH_PS.iter().find_map(|program| {
-        let output = Command::new(program).arg("-el").output().ok()?;
+        let output = Command::new(program).arg("-el").output_logged().ok()?;
         output
             .status
             .success()
@@ -319,7 +345,7 @@ pub fn git_bash_pids() -> Option<std::collections::HashSet<u32>> {
             .arg("-el")
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .output()
+            .output_logged()
             .ok()?;
         output
             .status
@@ -407,15 +433,14 @@ mod imp {
     use std::os::windows::io::AsRawHandle;
     use std::process::{Child, Command};
 
+    use crate::spawn::Logged;
+
     use win32job::{ExtendedLimitInfo, Job};
 
     use super::{Ownership, ProcError};
 
     /// The job holding the tree; closing it ends every process in it.
     pub(super) type Tree = Option<Job>;
-
-    /// Taskkill's exit code when no process matched.
-    const TASKKILL_NOT_FOUND: i32 = 128;
 
     pub(super) const fn prepare(_command: &mut Command) {}
 
@@ -461,12 +486,12 @@ mod imp {
         command.creation_flags(
             CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
         );
-        match command.spawn() {
+        match command.spawn_logged() {
             Ok(child) => Ok((child.id(), None)),
             Err(breakaway) => {
                 command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
                 let child = command
-                    .spawn()
+                    .spawn_logged()
                     .map_err(|source| ProcError::Spawn { program, source })?;
                 Ok((
                     child.id(),
@@ -476,54 +501,90 @@ mod imp {
         }
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the unix module"
+    )]
     pub(super) fn kill_tree(pid: u32) -> Result<bool, ProcError> {
-        let status = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output()
-            .map_err(|source| ProcError::Tool {
-                tool: "taskkill",
-                source,
-            })?
-            .status;
-        Ok(status.code() != Some(TASKKILL_NOT_FOUND) && status.success())
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let root = Pid::from_u32(pid);
+        if system.process(root).is_none() {
+            return Ok(false);
+        }
+        let mut order = vec![root];
+        let mut next = 0;
+        while let Some(parent) = order.get(next).copied() {
+            next += 1;
+            for process in system.processes().values() {
+                if process.parent() == Some(parent) && !order.contains(&process.pid()) {
+                    order.push(process.pid());
+                }
+            }
+        }
+        let mut ended = false;
+        for victim in order.iter().rev() {
+            if let Some(process) = system.process(*victim) {
+                ended |= process.kill();
+            }
+        }
+        Ok(ended)
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the unix module"
+    )]
     pub(super) fn kill_one(pid: u32) -> Result<bool, ProcError> {
-        let status = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .output()
-            .map_err(|source| ProcError::Tool {
-                tool: "taskkill",
-                source,
-            })?
-            .status;
-        Ok(status.code() != Some(TASKKILL_NOT_FOUND) && status.success())
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Ok(system.process(pid).is_some_and(sysinfo::Process::kill))
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the unix module"
+    )]
     pub(super) fn is_alive(pid: u32) -> Result<bool, ProcError> {
-        let output = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .output()
-            .map_err(|source| ProcError::Tool {
-                tool: "tasklist",
-                source,
-            })?;
-        let needle = format!("\"{pid}\"");
-        Ok(String::from_utf8_lossy(&output.stdout).contains(&needle))
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Ok(system.process(pid).is_some())
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the unix module"
+    )]
     pub(super) fn pids_named(image: &str) -> Result<Vec<u32>, ProcError> {
-        let output = Command::new("tasklist")
-            .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"])
-            .output()
-            .map_err(|source| ProcError::Tool {
-                tool: "tasklist",
-                source,
-            })?;
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.split(',').nth(1))
-            .filter_map(|field| field.trim_matches('"').parse().ok())
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Ok(system
+            .processes()
+            .values()
+            .filter(|process| process.name().to_string_lossy().eq_ignore_ascii_case(image))
+            .map(|process| process.pid().as_u32())
             .collect())
     }
 }
@@ -533,6 +594,8 @@ mod imp {
     use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
+
+    use crate::spawn::Logged;
 
     use rustix::io::Errno;
     use rustix::process::{Pid, Signal};
@@ -594,7 +657,7 @@ mod imp {
             .stderr(stderr)
             .process_group(0);
         let child = command
-            .spawn()
+            .spawn_logged()
             .map_err(|source| ProcError::Spawn { program, source })?;
         Ok((child.id(), None))
     }
@@ -661,7 +724,7 @@ mod imp {
     pub(super) fn pids_named(image: &str) -> Result<Vec<u32>, ProcError> {
         let output = Command::new("pgrep")
             .args(["-x", image])
-            .output()
+            .output_logged()
             .map_err(|source| ProcError::Tool {
                 tool: "pgrep",
                 source,

@@ -7,6 +7,9 @@
     reason = "tests fail loudly on an unexpected error, and the host factory has a fixed signature"
 )]
 
+mod common;
+
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 
 use headwork::home::Home;
@@ -93,7 +96,7 @@ const ALL_EVENTS: &[(&str, &str)] = &[
 ];
 
 fn install() -> Install {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let root = dir.path().join("headwork-home");
     let home = Home::at(Some(root.clone()))
         .unwrap()
@@ -719,7 +722,7 @@ fn install_with_note() -> Install {
             ])
             .args(args)
             .current_dir(dir)
-            .output()
+            .output_logged()
             .unwrap();
         assert!(done.status.success(), "git {args:?}: {done:?}");
     };

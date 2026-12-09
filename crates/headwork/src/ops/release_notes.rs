@@ -7,6 +7,7 @@
 //! tied to an item through the store, and without the store through an `item-<id>-` branch name. The store only adds the
 //! item's title and its epic, so the same range gives the same lines on a machine without one, such as the release runner.
 
+use headwork_adapters::spawn::Logged;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -183,7 +184,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .output()
+        .output_logged()
         .context("cannot run git")?;
     if !output.status.success() {
         bail!(

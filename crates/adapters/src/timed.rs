@@ -3,6 +3,7 @@
 //! A program that outlives its deadline is ended with its whole tree, so a hung `git` or `curl` never holds up the
 //! caller.
 
+use crate::spawn::Logged;
 use std::io::{Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -101,7 +102,7 @@ fn run_fed(
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_logged()
         .map_err(start_error)?;
     if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
         std::thread::spawn(move || drop(pipe.write_all(&input)));

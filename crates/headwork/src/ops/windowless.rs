@@ -11,6 +11,7 @@
 //! `headwork` sits beside it, so hot reload and `headwork update` need no new launcher. Why not `conhost --headless`:
 //! `docs/decisions.md`, 2026-11-20 and 2026-11-22.
 
+use headwork_adapters::spawn::Logged;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -192,7 +193,7 @@ pub fn forward(launcher: &Path, args: &[OsString], home_root: &Path) -> Result<E
         .stderr(log);
     hide(&mut command);
     let status = command
-        .status()
+        .status_logged()
         .with_context(|| format!("running {}", program.display()))?;
     Ok(status
         .code()

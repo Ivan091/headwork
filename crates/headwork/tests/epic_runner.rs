@@ -7,6 +7,10 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
+use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
 
@@ -36,17 +40,6 @@ struct World {
     git_host: FakeGit,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 /// The config lines that let a planned review start, so the flag table plans one.
 const REVIEWS_RUN: &str = "[leads]
 enabled = true
@@ -60,19 +53,11 @@ fn world() -> World {
 }
 
 fn world_with(epics: &str, extra: &str) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let origin = dir.path().join("origin.git");
-    std::fs::create_dir(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
-    let origin_text = origin.display().to_string().replace('\\', "/");
-    git(&main, &["remote", "add", "origin", &origin_text]);
-    git(&main, &["push", "-q", "origin", "master"]);
-    git(&main, &["fetch", "-q", "origin"]);
+    common::new_repo_with_origin(&main, &origin);
     let epics = if epics.contains("integration") {
         epics.to_owned()
     } else {
@@ -1294,7 +1279,7 @@ impl World {
             .args(["rev-parse", "--verify", "--quiet"])
             .arg(format!("refs/heads/{branch}"))
             .current_dir(self.dir.path().join("origin.git"))
-            .output()
+            .output_logged()
             .unwrap()
             .status
             .success()
@@ -1740,7 +1725,7 @@ fn origin_git(rig: &World, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(rig.dir.path().join("origin.git"))
-        .output()
+        .output_logged()
         .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
@@ -1749,7 +1734,7 @@ fn out_of(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
@@ -1967,6 +1952,7 @@ fn a_failed_sync_logs_the_epic_error_once_holds_only_the_part_that_needs_it_and_
     let free = rig.child(epic, "Free piece", &[]);
     master_commit(&rig, "from_master.txt", "master moved");
     let hook = rig.dir.path().join("origin.git/hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     std::fs::write(
         &hook,
         "#!/bin/sh
@@ -2378,7 +2364,7 @@ fn cli(rig: &World, args: &[&str]) -> std::process::Output {
         .env("HEADWORK_CLAUDE_DIR", rig.dir.path().join(".claude"))
         .env_remove("HEADWORK_ROLE")
         .env_remove("HEADWORK_SESSION")
-        .output()
+        .output_logged()
         .unwrap()
 }
 

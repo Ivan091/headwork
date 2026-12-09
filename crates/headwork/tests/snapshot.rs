@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -19,7 +21,7 @@ fn headwork(home: &Path, args: &[&str]) -> Output {
 }
 
 fn home_with_fixture() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     std::fs::copy(fixture, home.path().join("config.toml")).unwrap();
     home
@@ -54,7 +56,7 @@ fn the_default_path_is_a_stamped_file_in_the_snapshots_folder() {
 #[test]
 fn out_takes_a_file_or_a_folder() {
     let home = home_with_fixture();
-    let out = tempfile::tempdir().unwrap();
+    let out = common::tempdir();
     let file = out.path().join("deep").join("board.md");
     ok(home.path(), &["snapshot", "--out", file.to_str().unwrap()]);
     assert!(

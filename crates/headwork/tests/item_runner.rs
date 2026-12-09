@@ -10,8 +10,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
@@ -33,35 +34,16 @@ struct World {
     host: FakeHost,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world(items: &str) -> World {
     world_with(items, true)
 }
 
 fn world_with(items: &str, plan_folder: bool) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let origin = dir.path().join("origin.git");
-    std::fs::create_dir(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
-    let origin_text = origin.display().to_string().replace('\\', "/");
-    git(&main, &["remote", "add", "origin", &origin_text]);
-    git(&main, &["push", "-q", "origin", "master"]);
-    git(&main, &["fetch", "-q", "origin"]);
+    common::new_repo_with_origin(&main, &origin);
     let main_text = main.display().to_string().replace('\\', "/");
     let hooks = if plan_folder {
         format!("[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n")

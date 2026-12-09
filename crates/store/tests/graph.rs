@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::config::ParkPolicy;
@@ -646,7 +648,7 @@ fn an_agents_times_are_each_normalised_before_the_first_and_last_are_taken() {
 
 #[test]
 fn a_read_only_open_reads_and_never_writes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     drop(Store::open(&path).unwrap());
     let store = Store::open_read_only(&path).unwrap();
@@ -661,7 +663,7 @@ fn a_read_only_open_reads_and_never_writes() {
 
 #[test]
 fn a_read_only_open_refuses_an_older_schema() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("old.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.pragma_update(None, "user_version", 3).unwrap();

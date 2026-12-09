@@ -5,6 +5,7 @@
 //! no agent and fails with "Permission denied (publickey)". So the non-interactive command keeps the program git would
 //! have used and only adds options.
 
+use crate::spawn::Logged;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -37,7 +38,7 @@ pub fn batch_command_in(dir: &Path) -> String {
         .current_dir(dir)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .output_logged()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());

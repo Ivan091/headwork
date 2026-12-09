@@ -4,6 +4,7 @@
 //! A session writes its own with the MCP `recap` tool. When it cannot (a park deadline, a crash, a close), the tool
 //! writes a mechanical one from the store and the worktree.
 
+use headwork_adapters::spawn::Logged;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -55,7 +56,7 @@ pub fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .ok()
         .filter(|output| output.status.success())?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -85,7 +86,10 @@ pub fn mechanical(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Re
     let _ = writeln!(text, "- brief: {}", task.brief_path);
     let _ = writeln!(text, "- folder: {}", super::slashed(&dir));
     if dir.is_dir() {
-        if let Some(branch) = git_text(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+        if let Some(branch) = headwork_adapters::gitfiles::dirs(&dir)
+            .and_then(|dirs| dirs.abbrev_head())
+            .or_else(|| git_text(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]))
+        {
             let _ = writeln!(text, "- branch: {branch}");
         }
         if let Some(head) = git_text(&dir, &["log", "-1", "--format=%h %s"]) {

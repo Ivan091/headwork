@@ -39,6 +39,10 @@ if [[ -z "${CI:-}" && "${HEADWORK_GATE_OFF:-0}" != 1 && "${HEADWORK_HEAVY_HELD:-
   printf 'no headwork on PATH that knows gate: running without a cpu slot\n' >&2
 fi
 
+mkdir -p target/tmp
+tests_tmp=$(cd target/tmp && { pwd -W 2>/dev/null || pwd; })
+export TMP="$tests_tmp" TEMP="$tests_tmp" TMPDIR="$tests_tmp"
+
 step() { printf '\n== %s\n' "$1"; }
 
 step "cargo fmt --check"

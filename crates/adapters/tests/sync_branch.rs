@@ -3,6 +3,9 @@
 
 #![expect(clippy::unwrap_used, reason = "tests fail loudly when git fails")]
 
+mod common;
+
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -79,7 +82,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(
         output.status.success(),
@@ -92,7 +95,7 @@ fn out(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(output.status.success(), "git {args:?}");
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
@@ -100,7 +103,7 @@ fn out(dir: &Path, args: &[&str]) -> String {
 
 fn rig() -> Rig {
     let rig = Rig {
-        dir: tempfile::tempdir().unwrap(),
+        dir: common::tempdir(),
     };
     std::fs::create_dir(rig.origin()).unwrap();
     git(&rig.origin(), &["init", "-q", "--bare", "-b", "master"]);

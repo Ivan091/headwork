@@ -7,6 +7,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use headwork_core::Actor;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogStatus, BlockReason, MoveVia, Target, parse,
@@ -362,7 +364,7 @@ fn a_finish_a_cancel_a_reopen_a_later_and_an_analyze_clear_the_flag_and_a_block_
 
 #[test]
 fn a_stale_claim_is_one_headwork_made_with_no_task_past_the_grace() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut store = Store::open(&path).unwrap();
     let claimed = add(&mut store, "Claimed");
@@ -405,7 +407,7 @@ fn backdate(path: &std::path::Path) {
 
 #[test]
 fn a_stale_claim_is_found_by_its_move_whatever_its_flag_and_another_headwork_move_is_not_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut store = Store::open(&path).unwrap();
     let cleared = add(&mut store, "Claimed then unflagged");

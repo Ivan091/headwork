@@ -5,6 +5,10 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
+use headwork_adapters::spawn::Logged;
 use std::path::Path;
 
 use headwork_core::migrate::MACHINE_PLACEHOLDER as PLACEHOLDER;
@@ -20,22 +24,6 @@ const STEPS: &str = "id = \"steps\"\ntitle = \"Three kinds\"\ncheck = \"false\"\
 const BROKEN: &str =
     "id = \"broken\"\ntitle = \"Bad\"\n\n[[step]]\nkind = \"agent\"\nrun = \"sudo ls\"\n";
 
-fn git(dir: &Path, args: &[&str]) {
-    let done = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        .args([
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(done.status.success(), "git {args:?}: {done:?}");
-}
-
 fn forward(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
@@ -49,7 +37,7 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = common::tempdir();
         let origin = root.path().join("origin");
         std::fs::create_dir_all(origin.join("migrations")).unwrap();
         git(&origin, &["init", "-q", "-b", "main"]);
@@ -79,7 +67,7 @@ impl Machine {
             .unwrap()
             .replace("host = \"wmux\"", &format!("host = \"{host}\""))
             .replace("S:/Code/me-sim/me-sim", &forward(&clone));
-        let home = tempfile::tempdir().unwrap();
+        let home = common::tempdir();
         std::fs::write(home.path().join("config.toml"), config).unwrap();
         Self {
             home,
@@ -98,7 +86,7 @@ impl Machine {
                 self.home.path().join(".claude.json"),
             )
             .env("HEADWORK_CLAUDE_DIR", self.home.path().join(".claude"))
-            .output()
+            .output_logged()
             .unwrap()
     }
 
@@ -258,7 +246,7 @@ fn head(machine: &Machine) -> String {
     let output = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&machine.clone)
-        .output()
+        .output_logged()
         .unwrap();
     String::from_utf8(output.stdout).unwrap()
 }
@@ -439,7 +427,7 @@ fn show_tells_how_a_settled_note_was_settled() {
 fn two_projects_on_one_checkout_are_one_source() {
     use headwork::home::Home;
     use headwork::ops::migrate::sources;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let home = Home::at(Some(dir.path().join("home"))).unwrap();
     let main = format!("{}/p/notes", forward(dir.path()));
     let project = |name: &str| {
@@ -463,4 +451,71 @@ fn two_projects_on_one_checkout_are_one_source() {
         .map(|source| source.repo)
         .collect();
     assert_eq!(keys, ["demo"], "{keys:?}");
+}
+
+fn spawn_lines(machine: &Machine, log: &Path) -> Vec<String> {
+    std::fs::remove_file(log).ok();
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["migrate", "list", "--no-fetch"])
+        .env("HEADWORK_HOME", machine.home.path())
+        .env(
+            "HEADWORK_CLAUDE_JSON",
+            machine.home.path().join(".claude.json"),
+        )
+        .env("HEADWORK_CLAUDE_DIR", machine.home.path().join(".claude"))
+        .env(headwork_adapters::spawn::LOG_VARIABLE, log)
+        .output_logged()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn batch_reads(lines: &[String]) -> usize {
+    lines
+        .iter()
+        .filter(|line| line.starts_with("git cat-file"))
+        .count()
+}
+
+#[test]
+fn an_unchanged_default_ref_is_not_read_again() {
+    let machine = Machine::new();
+    let log = machine.home.path().join("spawns.log");
+    let first = spawn_lines(&machine, &log);
+    assert!(
+        batch_reads(&first) >= 1,
+        "one batch reads a repository's notes: {first:?}"
+    );
+    assert!(
+        first
+            .iter()
+            .all(|line| !line.starts_with("git show") && !line.starts_with("git ls-tree")),
+        "{first:?}"
+    );
+    let second = spawn_lines(&machine, &log);
+    assert!(
+        second.is_empty(),
+        "the second read starts nothing: {second:?}"
+    );
+    assert!(machine.list().contains("pending         me-sim/steps"));
+
+    std::fs::write(
+        machine.origin.join("migrations/later.toml"),
+        CHECKED.replace("checked", "later"),
+    )
+    .unwrap();
+    git(&machine.origin, &["add", "."]);
+    git(&machine.origin, &["commit", "-q", "-m", "later"]);
+    git(&machine.clone, &["fetch", "-q", "origin"]);
+    let third = spawn_lines(&machine, &log);
+    assert_eq!(
+        batch_reads(&third),
+        1,
+        "a moved default ref is read again: {third:?}"
+    );
+    assert!(machine.list().contains("me-sim/later"));
 }

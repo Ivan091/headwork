@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -60,7 +62,7 @@ fn a_command_that_exits_without_answering_fails() {
 
 #[test]
 fn the_built_binary_lists_its_tools() {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     std::fs::write(
         home.path().join("config.toml"),

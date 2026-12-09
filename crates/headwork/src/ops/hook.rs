@@ -5,6 +5,7 @@
 //! (`hooks.enforce = false`) the call still goes ahead; enforced, the hook exits 2 with the reason on stderr, the
 //! form that blocks in every permission mode.
 
+use headwork_adapters::spawn::Logged;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::{Gh, GitHost, HOOK_GH_TIMEOUT};
+use headwork_adapters::gitfiles;
 use headwork_adapters::host::{Choice, SurfaceId, TerminalHost};
 use headwork_core::MergeMode;
 use headwork_core::backlog::MergeChecks;
@@ -161,7 +163,7 @@ impl Git {
             .arg("-C")
             .arg(dir)
             .args(args)
-            .output()
+            .output_logged()
             .ok()?;
         output
             .status
@@ -172,10 +174,19 @@ impl Git {
 
 impl GitProbe for Git {
     fn branch(&self, dir: &str) -> Option<String> {
+        if let Some(branch) = gitfiles::dirs(Path::new(dir)).and_then(|dirs| dirs.abbrev_head()) {
+            return Some(branch);
+        }
         Self::run(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|branch| !branch.is_empty())
     }
 
     fn remotes(&self, dir: &str) -> Vec<(String, String)> {
+        if let Some(Ok(remotes)) = gitfiles::dirs(Path::new(dir)).map(|dirs| dirs.remotes()) {
+            return remotes
+                .into_iter()
+                .filter_map(|(name, url)| Some((name, repo_from_url(&url)?)))
+                .collect();
+        }
         Self::run(dir, &["remote", "-v"])
             .unwrap_or_default()
             .lines()
@@ -885,7 +896,7 @@ pub fn scope_for(
                 }
             }
             if let Some(command) = command
-                && command.contains("git")
+                && names_program(command, "git")
             {
                 scope.branch = env.git.branch(cwd);
                 scope.task_branch = task
@@ -904,6 +915,20 @@ pub fn scope_for(
     scope.enforced = enforced_rules(config);
     scope.writable = writable;
     Ok(scope)
+}
+
+/// Whether `command` has `program` as a word of its own: the program itself or a path ending in it (`git`, `/usr/bin/git`,
+/// `git.exe`), not a longer word that contains it (`github`, `digit`). Words end at white space, quotes and shell operators, so
+/// `bash -c "git status"` and `$(gh pr list)` name them.
+fn names_program(command: &str, program: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || ";&|()<>`\"'$={}".contains(c))
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+            let name = name.strip_suffix(".exe").unwrap_or(name);
+            name.eq_ignore_ascii_case(program)
+        })
 }
 
 /// The rules whose denies block under `config`.
@@ -930,7 +955,7 @@ fn task_facts(
     scope.task_name = Some(task.name.to_string());
     scope.reviewer = task.kind == REVIEW_KIND;
     scope.explorer = task.kind == EXPLORE_KIND;
-    if command.is_some_and(|command| command.contains("gh")) {
+    if command.is_some_and(|command| names_program(command, "gh")) {
         let merging = command.and_then(headwork_core::guard::merge_target);
         scope.merge_ask = merge_ask_facts(
             store,
@@ -2058,4 +2083,35 @@ pub fn parse_input(text: &str) -> Result<Value> {
         return Ok(Value::Null);
     }
     serde_json::from_str(text).context("reading the hook's JSON input")
+}
+
+#[cfg(test)]
+mod program_word_tests {
+    use super::names_program;
+
+    #[test]
+    fn a_program_is_named_only_as_a_word_of_its_own() {
+        let cases = [
+            ("git status", "git", true),
+            ("cd x && git push", "git", true),
+            ("bash -c \"git log\"", "git", true),
+            ("echo $(gh pr list)", "gh", true),
+            ("/usr/bin/git commit", "git", true),
+            ("C:\\Program Files\\Git\\bin\\git.exe log", "git", true),
+            ("FOO=1 gh pr view", "gh", true),
+            ("cat github.md", "git", false),
+            ("echo digit high through", "git", false),
+            ("echo digit high through", "gh", false),
+            ("ls .git/config", "git", false),
+            ("cargo test", "git", false),
+            ("", "gh", false),
+        ];
+        for (command, program, named) in cases {
+            assert_eq!(
+                names_program(command, program),
+                named,
+                "{program} in {command}"
+            );
+        }
+    }
 }

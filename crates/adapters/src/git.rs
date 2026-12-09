@@ -2,10 +2,11 @@
 //! [`FakeGit`] answers from memory for tests.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -121,10 +122,25 @@ pub trait GitHost: fmt::Debug {
     fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError>;
 }
 
+/// How many pull requests of a repository one `gh pr list` of a snapshot reads.
+const LIST_LIMIT: usize = 100;
+
+const PR_FIELDS: &str = "number,state,url,createdAt,title,headRefName,headRefOid,statusCheckRollup,reviewDecision,mergeable,mergedAt";
+
+/// What one `gh pr list` of a repository found.
+#[derive(Debug, Clone)]
+struct Listed {
+    prs: Vec<PrInfo>,
+    complete: bool,
+}
+
+type Snapshot = Arc<Mutex<BTreeMap<String, Option<Listed>>>>;
+
 /// The `gh` CLI.
 #[derive(Debug, Clone)]
 pub struct Gh {
     program: String,
+    snapshot: Option<Snapshot>,
 }
 
 impl Gh {
@@ -133,7 +149,61 @@ impl Gh {
     pub fn new(program: impl Into<String>) -> Self {
         Self {
             program: program.into(),
+            snapshot: None,
         }
+    }
+
+    /// Like [`Gh::default`], but answering [`GitHost::pr_for_branch`] and [`GitHost::pr_by_url`] from one `gh pr list` per
+    /// github.com repository, kept as long as this value lives: for a program that makes many lookups at one moment, such as
+    /// a tick. A pull request the list does not show (a list cut at its limit, a host other than github.com) is asked for
+    /// with `gh pr view` as before.
+    #[must_use]
+    pub fn snapshotting() -> Self {
+        Self {
+            snapshot: Some(Arc::new(Mutex::new(BTreeMap::new()))),
+            ..Self::default()
+        }
+    }
+
+    fn listed(&self, repo: &str) -> Option<Listed> {
+        let snapshot = self.snapshot.as_ref()?;
+        let key = repo.to_ascii_lowercase();
+        if let Ok(known) = snapshot.lock()
+            && let Some(listed) = known.get(&key)
+        {
+            return listed.clone();
+        }
+        let listed = self.list(repo);
+        if let Ok(mut known) = snapshot.lock() {
+            known.insert(key, listed.clone());
+        }
+        listed
+    }
+
+    fn list(&self, repo: &str) -> Option<Listed> {
+        let limit = LIST_LIMIT.to_string();
+        let mut command = Command::new(&self.program);
+        command.args([
+            "pr", "list", "--repo", repo, "--state", "all", "--limit", &limit, "--json", PR_FIELDS,
+        ]);
+        let ran = timed::run(&mut command, GH_TIMEOUT).ok()?;
+        if !ran.success() {
+            return None;
+        }
+        let prs = parse_pr_list(&ran.stdout).ok()?;
+        Some(Listed {
+            complete: prs.len() < LIST_LIMIT,
+            prs,
+        })
+    }
+
+    fn listed_for_dir(&self, dir: &Path) -> Option<Listed> {
+        self.snapshot.as_ref()?;
+        let url = crate::gitfiles::dirs(dir)?.remote_url("origin").ok()??;
+        if !url.contains("github.com") {
+            return None;
+        }
+        self.listed(&headwork_core::guard::repo_from_url(&url)?)
     }
 }
 
@@ -403,10 +473,33 @@ fn deleted_path(header: &str) -> String {
 
 impl GitHost for Gh {
     fn pr_for_branch(&self, dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
+        if let Some(listed) = self.listed_for_dir(dir) {
+            let mut named = listed
+                .prs
+                .iter()
+                .filter(|pr| pr.facts.branch.as_deref() == Some(branch));
+            let all: Vec<&PrInfo> = named.by_ref().collect();
+            let chosen = all
+                .iter()
+                .find(|pr| pr.state == PrState::Open)
+                .or_else(|| all.first());
+            if let Some(pr) = chosen {
+                return Ok(Some((*pr).clone()));
+            }
+            if listed.complete {
+                return Ok(None);
+            }
+        }
         self.view(Some(dir), branch)
     }
 
     fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError> {
+        if url.contains("//github.com/")
+            && let Some(listed) = self.listed(&repo_of_url(url))
+            && let Some(pr) = listed.prs.iter().find(|pr| pr.url == url)
+        {
+            return Ok(Some(pr.clone()));
+        }
         self.view(None, url)
     }
 
@@ -551,6 +644,20 @@ pub fn means_no_pr(stderr: &str) -> bool {
 /// Returns the parser's error.
 pub fn parse_pr(text: &str) -> Result<PrInfo, serde_json::Error> {
     let raw: RawPr = serde_json::from_str(text)?;
+    Ok(pr_of(raw))
+}
+
+/// Parses the JSON array of `gh pr list --json` with the fields [`parse_pr`] reads.
+///
+/// # Errors
+///
+/// Returns the parser's error.
+pub fn parse_pr_list(text: &str) -> Result<Vec<PrInfo>, serde_json::Error> {
+    let raw: Vec<RawPr> = serde_json::from_str(text)?;
+    Ok(raw.into_iter().map(pr_of).collect())
+}
+
+fn pr_of(raw: RawPr) -> PrInfo {
     let state = match raw.state.as_str() {
         "MERGED" => PrState::Merged,
         "CLOSED" => PrState::Closed,
@@ -579,14 +686,14 @@ pub fn parse_pr(text: &str) -> Result<PrInfo, serde_json::Error> {
         },
         merged_at: raw.merged_at.filter(|at| !at.starts_with("0001")),
     };
-    Ok(PrInfo {
+    PrInfo {
         repo: repo_of_url(&raw.url),
         number: raw.number,
         url: raw.url,
         state,
         created_at: raw.created_at,
         facts,
-    })
+    }
 }
 
 /// `owner/name` of a pull request URL on any host, such as `https://github.com/owner/name/pull/7` or a GitHub

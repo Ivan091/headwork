@@ -7,11 +7,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use headwork_adapters::notes::{NOTES_DIR, NoteRepo};
+use headwork_adapters::notes::{NOTES_DIR, NoteFile, NoteRepo};
 use headwork_core::migrate::{self, Machine, Note, Settled, Standing, StepKind, standings};
 use headwork_core::{Actor, Config};
 use headwork_store::Store;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use super::slashed;
 use crate::home::Home;
@@ -209,6 +210,8 @@ pub fn report(store: &Store, home: &Home, config: &Config, fetch: bool) -> Resul
     let here = machine(config);
     let mut entries = Vec::new();
     let mut errors = Vec::new();
+    let mut cache = ReadCache::load(home);
+    let loaded = cache.clone();
     for source in sources(home, config) {
         let repo = NoteRepo::new(&source.dir);
         if !repo.exists() || !repo.has_origin() {
@@ -221,7 +224,7 @@ pub fn report(store: &Store, home: &Home, config: &Config, fetch: bool) -> Resul
                 unread: false,
             });
         }
-        match read_source(&source, &repo) {
+        match read_source(&source, &repo, &mut cache) {
             Ok(mut parsed) => {
                 let notes: Vec<Note> = parsed.iter().filter_map(|p| p.note.clone()).collect();
                 let recorded = store.settled_migrations(&source.repo)?;
@@ -243,20 +246,99 @@ pub fn report(store: &Store, home: &Home, config: &Config, fetch: bool) -> Resul
             }),
         }
     }
+    if cache != loaded {
+        cache.save(home);
+    }
     Ok(Report { entries, errors })
 }
 
-fn read_source(source: &Source, repo: &NoteRepo) -> Result<Vec<Entry>> {
+/// The file in the headwork home that keeps what the last read of each repository's notes found.
+pub const CACHE_FILE: &str = "migrations-cache.json";
+
+/// The notes of one repository as the last tick read them, with the commits they were read at.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct CachedRepo {
+    dir: String,
+    default_sha: String,
+    head_sha: String,
+    files: Vec<(String, String, bool)>,
+}
+
+/// What the last read found, per repository key; a repository whose default ref and `HEAD` are unchanged and whose notes all
+/// read is not read again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ReadCache {
+    repos: BTreeMap<String, CachedRepo>,
+}
+
+impl ReadCache {
+    fn load(home: &Home) -> Self {
+        std::fs::read_to_string(home.root().join(CACHE_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, home: &Home) {
+        if let Ok(text) = serde_json::to_string(self) {
+            drop(std::fs::write(home.root().join(CACHE_FILE), text));
+        }
+    }
+
+    fn hit(&self, source: &Source, default_sha: &str, head_sha: &str) -> Option<Vec<NoteFile>> {
+        let cached = self.repos.get(&source.repo)?;
+        (cached.dir == slashed(&source.dir)
+            && cached.default_sha == default_sha
+            && cached.head_sha == head_sha)
+            .then(|| {
+                cached
+                    .files
+                    .iter()
+                    .map(|(path, text, in_head)| NoteFile {
+                        path: path.clone(),
+                        text: Ok(text.clone()),
+                        in_head: *in_head,
+                    })
+                    .collect()
+            })
+    }
+
+    fn keep(&mut self, source: &Source, stamp: Option<(String, String)>, files: &[NoteFile]) {
+        let cached = stamp.and_then(|(default_sha, head_sha)| {
+            let files = files
+                .iter()
+                .map(|file| Some((file.path.clone(), file.text.clone().ok()?, file.in_head)))
+                .collect::<Option<Vec<_>>>()?;
+            Some(CachedRepo {
+                dir: slashed(&source.dir),
+                default_sha,
+                head_sha,
+                files,
+            })
+        });
+        match cached {
+            Some(cached) => self.repos.insert(source.repo.clone(), cached),
+            None => self.repos.remove(&source.repo),
+        };
+    }
+}
+
+fn read_source(source: &Source, repo: &NoteRepo, cache: &mut ReadCache) -> Result<Vec<Entry>> {
     let reference = repo.default_ref()?;
-    let files = repo.list(&reference)?;
+    let stamp = repo.sha_of(&reference).zip(repo.head_sha());
+    let cached = stamp
+        .as_ref()
+        .and_then(|(default_sha, head_sha)| cache.hit(source, default_sha, head_sha));
+    let files = if let Some(files) = cached {
+        files
+    } else {
+        let files = repo.read_all(&reference)?;
+        cache.keep(source, stamp, &files);
+        files
+    };
     let texts: Vec<(String, Result<String, String>)> = files
         .iter()
-        .map(|file| {
-            let text = repo
-                .show(&reference, file)
-                .map_err(|error| error.to_string());
-            (stem_of(Path::new(file)), text)
-        })
+        .map(|file| (stem_of(Path::new(&file.path)), file.text.clone()))
         .collect();
     Ok(files
         .into_iter()
@@ -266,8 +348,8 @@ fn read_source(source: &Source, repo: &NoteRepo) -> Result<Vec<Entry>> {
             id: parsed.stem,
             title: parsed.title,
             standing: Standing::Invalid,
-            in_head: repo.in_head(&file),
-            file,
+            in_head: file.in_head,
+            file: file.path,
             problems: parsed.problems,
             note: parsed.note,
             dir: source.dir.clone(),

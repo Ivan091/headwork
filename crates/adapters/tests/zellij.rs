@@ -7,6 +7,8 @@
     reason = "tests fail loudly on a bad fixture"
 )]
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -307,7 +309,7 @@ fn panes_no_line_separates_fall_back_to_equal_parts_side_by_side() {
 
 #[test]
 fn an_existing_session_is_not_created_again_and_a_new_one_is_made_in_the_folder() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let existing = Recorder::answering(&["hw [Created 1m ago]\nother\n"]);
     let (id, created) = host(&existing, labels.path())
         .ensure_workspace("hw", Path::new("C:/Code"))
@@ -352,7 +354,7 @@ fn an_existing_session_is_not_created_again_and_a_new_one_is_made_in_the_folder(
 
 #[test]
 fn spawn_runs_the_program_directly_with_the_label_and_keeps_the_label_in_a_file() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let recorder = Recorder::answering(&["terminal_7\n"]);
     let argv = vec![
         "claude".to_owned(),
@@ -390,7 +392,7 @@ fn spawn_runs_the_program_directly_with_the_label_and_keeps_the_label_in_a_file(
 
 #[test]
 fn spawn_in_a_pane_stacks_or_replaces_through_the_pane_variable() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     std::fs::create_dir_all(labels.path().join("hw")).unwrap();
     std::fs::write(labels.path().join("hw").join("0.label"), "shell").unwrap();
     let recorder = Recorder::answering(&["terminal_3\n", "terminal_4\n"]);
@@ -455,7 +457,7 @@ fn spawn_in_a_pane_stacks_or_replaces_through_the_pane_variable() {
 
 #[test]
 fn panes_read_the_label_file_else_the_title_and_prune_files_of_gone_panes() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let dir = labels.path().join("hw");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("1.label"), "demo/sand\n").unwrap();
@@ -507,7 +509,7 @@ fn panes_read_the_label_file_else_the_title_and_prune_files_of_gone_panes() {
 
 #[test]
 fn surface_states_map_attention_and_read_the_claude_session_id() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let mut blocked = json_pane(
         3,
         "c",
@@ -558,7 +560,7 @@ fn surface_states_map_attention_and_read_the_claude_session_id() {
 
 #[test]
 fn keys_and_text_map_to_zellij_actions() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let recorder = Recorder::default();
     let zellij = host(&recorder, labels.path());
     let target = surface(4);
@@ -588,7 +590,7 @@ fn keys_and_text_map_to_zellij_actions() {
 
 #[test]
 fn the_screen_is_the_last_lines_without_trailing_blanks() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let recorder = Recorder::answering(&["one\ntwo  \nthree\n\n   \n\n"]);
     let screen = host(&recorder, labels.path())
         .read_screen(&surface(2), 2)
@@ -603,7 +605,7 @@ fn the_screen_is_the_last_lines_without_trailing_blanks() {
 
 #[test]
 fn a_blocked_title_round_trips_and_a_gone_pane_is_fine() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let choices = [
         Choice {
             id: "good".to_owned(),
@@ -681,7 +683,7 @@ fn a_blocked_title_round_trips_and_a_gone_pane_is_fine() {
 
 #[test]
 fn closing_ends_the_pane_and_the_workspace_and_tolerates_what_is_gone() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let dir = labels.path().join("hw");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("5.label"), "x").unwrap();
@@ -721,7 +723,7 @@ fn closing_ends_the_pane_and_the_workspace_and_tolerates_what_is_gone() {
 
 #[test]
 fn a_split_goes_beside_the_first_pane_of_the_layout_in_its_working_folder() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let listing = listing(&[
         plugin(),
         json_pane(1, "right", Some("x"), (25, 1, 25, 48), "Idle"),
@@ -754,7 +756,7 @@ fn a_split_goes_beside_the_first_pane_of_the_layout_in_its_working_folder() {
 
 #[test]
 fn surfaces_and_the_layout_come_from_list_panes() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let listing = listing(&[
         plugin(),
         json_pane(0, "a", None, (0, 1, 25, 48), "Idle"),
@@ -780,7 +782,7 @@ fn surfaces_and_the_layout_come_from_list_panes() {
 
 #[test]
 fn ping_needs_the_program_and_notify_without_a_session_is_fine() {
-    let labels = tempfile::tempdir().unwrap();
+    let labels = common::tempdir();
     let up = Recorder::answering(&["zellij 0.46.1\n"]);
     host(&up, labels.path()).ping().unwrap();
     assert_eq!(up.calls(), ["--version"], "version");
