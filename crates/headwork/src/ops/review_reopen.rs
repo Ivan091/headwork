@@ -65,7 +65,9 @@ struct Plan {
 fn target(row: &FindingRow) -> Result<Resolution> {
     match row.resolution {
         Some(Resolution::ReviewerKept | Resolution::UserKept) => Ok(Resolution::UserDropped),
-        Some(Resolution::DisputeAccepted | Resolution::CitedAccepted) => Ok(Resolution::UserKept),
+        Some(Resolution::DisputeAccepted | Resolution::CitedAccepted | Resolution::UserDropped) => {
+            Ok(Resolution::UserKept)
+        }
         None => refuse!("finding {} was never delivered: nothing to reopen", row.id),
         Some(Resolution::Open | Resolution::FixRejected) => {
             refuse!("finding {} is open: nothing to reopen", row.id)
@@ -78,9 +80,6 @@ fn target(row: &FindingRow) -> Result<Resolution> {
             "finding {} waits on a verdict: nothing is decided yet",
             row.id
         ),
-        Some(Resolution::UserDropped) => {
-            refuse!("finding {} is already dropped by the user", row.id)
-        }
     }
 }
 
@@ -295,7 +294,7 @@ fn route_review(store: &mut Store, env: &Env<'_>, review: i64, group: &[&Plan]) 
 
 /// Moves an open review on after findings changed under it: a delivered review with nothing left for the lead goes to its
 /// re-check; a re-check with nothing left to verify and a finding waiting on the lead goes back to the lead.
-fn settle_open(store: &mut Store, env: &Env<'_>, review: i64) -> Result<()> {
+pub(super) fn settle_open(store: &mut Store, env: &Env<'_>, review: i64) -> Result<()> {
     let Some(row) = store.review(review)? else {
         return Ok(());
     };
@@ -319,7 +318,7 @@ fn settle_open(store: &mut Store, env: &Env<'_>, review: i64) -> Result<()> {
     Ok(())
 }
 
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if words.chars().count() <= SUMMARY_LIMIT {
         return words;

@@ -20,6 +20,7 @@
   A citation that does not check out is an ordinary dispute. Re-run only for missing verdicts. Record them with one
   `review_verdict`; headwork applies the level's dispute rule and says what comes next: tell `{parent}` what is left or
   run the next round. A dispute you keep stays a finding the lead must fix; nobody asks the user.
+  If the lead will not fix it, it reports `blocked` naming `headwork review drop <id>` for the user; you do not settle it yourself.
 - You may not stop while nodes are ready or answers wait on your verdict (`review-unfinished`), unless you wait on
   node or re-check subagents you started in the background. When nothing is left,
   call `review_finish`, send `{parent}` the one-line outcome it gives you, report `done`, and close yourself.

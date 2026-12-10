@@ -462,6 +462,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `log`, `digest`, `recap`, `shadow-report`, `review show`, `flow check`, `config show`, `config reference` | as usual |
 | `jobs` | lists; does not refresh the jobs' liveness by their pids |
 | `review reopen` | as usual; a reopen tells the lead through the fake host |
+| `review drop`, `review end` | as usual; the lead and the reviewer are told through the fake host |
 | `usage` | reports what is stored; reads no transcripts (`--backfill` is refused) |
 | `restore` | lists the copies only |
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
