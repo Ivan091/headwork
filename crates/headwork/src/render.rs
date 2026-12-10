@@ -162,6 +162,9 @@ pub(crate) fn board_with(
         board.machine,
         if asks == 1 { "ask" } else { "asks" },
     );
+    if let Some(line) = board.dispatch.line() {
+        let _ = writeln!(text, "{line}");
+    }
     if let Some(gates) = gates {
         text.push_str(gates);
     }
@@ -696,6 +699,9 @@ pub(crate) fn resumed(report: &ResumeReport) -> String {
     }
     if report.queue_started > 0 {
         let _ = writeln!(text, "  {} queued task(s) started", report.queue_started);
+    }
+    if let Some(left) = &report.left_by_pause {
+        let _ = writeln!(text, "  {left}");
     }
     if !report.backlog.is_empty() {
         text.push_str(&headwork_core::backlog::render_backlog_section(

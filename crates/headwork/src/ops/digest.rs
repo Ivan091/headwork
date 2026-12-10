@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use headwork_core::backlog::ItemStatus;
-use headwork_core::digest::{Digest, Facts, build};
+use headwork_core::digest::{Digest, DispatchFact, Facts, build};
 use headwork_core::{Actor, Config};
 use headwork_store::{BacklogFilter, EVENT_DIGEST_PUSHED, Store};
 
@@ -43,6 +43,20 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         refine_due_days: refine_due.then_some(config.backlog.refine_days),
         unread: store.digest_unread()?,
         finding_hours: config.digest.finding_hours,
+        dispatch: dispatch_fact(store)?,
+    }))
+}
+
+fn dispatch_fact(store: &Store) -> Result<Option<DispatchFact>> {
+    let dispatch = store.dispatch()?;
+    let Some(line) = dispatch.line() else {
+        return Ok(None);
+    };
+    let waiting = store.dispatch_waiting()?;
+    Ok(Some(DispatchFact {
+        line,
+        queued: waiting.queued,
+        go_marked: waiting.go_marked,
     }))
 }
 

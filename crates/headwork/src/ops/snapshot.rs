@@ -121,6 +121,7 @@ fn gather(store: &Store, home: &Home, config: &Config, all: bool) -> Result<Snap
         generated_at: local_time_now().unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         machine: board.machine.to_string(),
+        dispatch: board.dispatch.line(),
         live_workers: board.live_workers,
         waiting_workers: board.waiting_workers,
         gates: super::gate::board_line(home, &config.gates)

@@ -172,6 +172,8 @@ pub struct SnapshotInput {
     pub version: String,
     /// The machine mode.
     pub machine: String,
+    /// The dispatch pause line, when dispatch is paused.
+    pub dispatch: Option<String>,
     /// Tasks whose sessions work.
     pub live_workers: u32,
     /// Tasks whose sessions wait on the user.
@@ -215,6 +217,9 @@ fn header(text: &mut String, input: &SnapshotInput) {
     let _ = writeln!(text, "- generated: {}", input.generated_at);
     let _ = writeln!(text, "- headwork: {}", input.version);
     let _ = writeln!(text, "- machine: {}", input.machine);
+    if let Some(dispatch) = &input.dispatch {
+        let _ = writeln!(text, "- dispatch: {dispatch}");
+    }
     let _ = writeln!(
         text,
         "- workers: {} live, {} waiting",
@@ -526,6 +531,7 @@ mod tests {
             generated_at: "2026-12-09 10:00:00".to_owned(),
             version: "1.2.3".to_owned(),
             machine: "normal".to_owned(),
+            dispatch: None,
             live_workers: 2,
             waiting_workers: 1,
             gates: Some("cpu 1/3".to_owned()),

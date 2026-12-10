@@ -9014,3 +9014,101 @@ fn answer_refuses_a_live_sessions_ask_and_takes_a_gone_ones() {
         "says gone"
     );
 }
+
+#[test]
+fn a_pause_marks_a_lost_task_interrupted_but_does_not_resume_it_until_dispatch_resumes() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    w.store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
+    close_pane(&w, &task);
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Interrupted,
+        "lost sessions are still marked"
+    );
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Interrupted,
+        "not resumed while paused"
+    );
+    assert_eq!(count(&w, "auto-resume"), 0, "nothing logged");
+    w.store.resume_dispatch(Actor::User).unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Spawning,
+        "resumed once dispatch runs"
+    );
+}
+
+#[test]
+fn a_pause_older_than_seven_days_stands_as_a_finding_until_dispatch_resumes() {
+    let mut w = world();
+    w.store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::DispatchPausedLong),
+        "a fresh pause raises nothing"
+    );
+    sql_for(
+        &w,
+        "UPDATE machine SET dispatch_paused_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-8 days')",
+    );
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::DispatchPausedLong, Status::Standing)),
+        "{:?}",
+        report.lines
+    );
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::DispatchPausedLong)
+            .unwrap(),
+        ["dispatch-paused-long"]
+    );
+    w.store.resume_dispatch(Actor::User).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::DispatchPausedLong)
+            .unwrap()
+            .is_empty(),
+        "resolved"
+    );
+}
+
+#[test]
+fn a_restart_rung_is_not_resumed_by_the_ladder_while_dispatch_is_paused() {
+    let mut w = world();
+    let task = lost_task(&mut w, "sand");
+    w.store
+        .append_event(
+            Actor::Tick,
+            Some(task.id),
+            None,
+            "ladder",
+            &serde_json::json!({ "rung": "restart" }),
+        )
+        .unwrap();
+    w.store.pause_dispatch(None, Actor::User).unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Interrupted,
+        "held by the pause"
+    );
+    w.store.resume_dispatch(Actor::User).unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Spawning,
+        "the ladder resumes it"
+    );
+}

@@ -26,6 +26,8 @@ pub struct MachineView {
     /// A park runs or is starting ([`super::park_lock::running`]); Park would be refused. A park started from `normal`
     /// shows here before its process begins it and the mode moves to `parking`.
     pub park_running: bool,
+    /// Whether dispatch runs or is paused, with the count of what the pause holds back.
+    pub dispatch: DispatchView,
     /// The newest park, when the machine was ever parked.
     pub park: Option<ParkView>,
     /// The asks the tick raised that wait on an answer, oldest first.
@@ -41,6 +43,17 @@ pub struct ConsoleView {
     pub session: String,
     /// The host surface it runs in; none for a console started with `--here` outside the host.
     pub surface: Option<String>,
+}
+
+/// The dispatch pause as the Machine panel shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DispatchView {
+    /// Whether dispatch is paused.
+    pub paused: bool,
+    /// The pause line: since, by, the note.
+    pub line: Option<String>,
+    /// Queued tasks and go-marked items the pause holds back.
+    pub waiting: headwork_store::DispatchWaiting,
 }
 
 /// One park and what its resume left.
@@ -137,9 +150,16 @@ pub fn machine(db: &Path) -> Result<MachineView> {
             session: row.id,
             surface: row.host_surface,
         });
+    let dispatch = store.dispatch()?;
+    let dispatch = DispatchView {
+        paused: !dispatch.is_running(),
+        line: dispatch.line(),
+        waiting: store.dispatch_waiting()?,
+    };
     Ok(MachineView {
         mode: mode.to_string(),
         park_running,
+        dispatch,
         park,
         asks,
         console,

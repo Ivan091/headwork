@@ -13,11 +13,11 @@
 
 use anyhow::{Result, anyhow};
 use headwork_adapters::git::GitHost;
+use headwork_core::Actor;
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BlockReason, ItemKind, ItemStatus, Target, block_note_from_error,
     item_slug,
 };
-use headwork_core::{Actor, MachineMode};
 use headwork_store::{BacklogMove, ItemClaim, Store, TaskId};
 
 use super::backlog::{planned_item_project, start_item};
@@ -96,7 +96,7 @@ fn pass(
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
-    if store.machine_mode()? != MachineMode::Normal {
+    if !super::dispatch::may_dispatch(store)? {
         return Ok(false);
     }
     reconcile(store, env, failed)?;

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 13d01d1cfa8cf0cb4aa89881c29b87c3390ff36eeab2c31cf7b94b463de98022 # shrinks to keep = false, triggers = [Start(StartFacts { slot: Worker, main_only_kind_busy: false, dependency: None, fable: NotNeeded, machine: Resuming, dispatch: Paused })]

@@ -700,6 +700,7 @@ fn the_dashboard_route_reopens_a_finding_like_the_cli_and_refuses_what_the_op_re
     let hex = token.hex();
     let writes = Writes::new(token, w.home.path().to_path_buf());
     let headers = WriteHeaders {
+        despite_pause: false,
         origin: Some("http://127.0.0.1:8740"),
         fetch_site: Some("same-origin"),
         content_type: Some("application/json"),
@@ -844,6 +845,7 @@ fn the_dashboard_route_reopens_an_accepted_finding_of_a_done_review_through_the_
     let hex = token.hex();
     let writes = Writes::new(token, w.home.path().to_path_buf());
     let headers = WriteHeaders {
+        despite_pause: false,
         origin: None,
         fetch_site: None,
         content_type: Some("application/json"),

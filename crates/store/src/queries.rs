@@ -263,8 +263,10 @@ fn log_refusal(
     let data = serde_json::json!({
         "trigger": trigger.name(), "state": task.state, "reason": refusal.to_string(),
     });
-    if !(matches!(refusal, Refusal::DependencyGone | Refusal::Held(_))
-        && last_refusal_is(conn, task.id, &data)?)
+    if !(matches!(
+        refusal,
+        Refusal::DependencyGone | Refusal::Held(_) | Refusal::DispatchPaused
+    ) && last_refusal_is(conn, task.id, &data)?)
     {
         insert_event(conn, actor, Some(task.id), None, "refused", &data)?;
     }
@@ -501,7 +503,10 @@ impl Store {
             params![request.project.as_str(), request.slug.as_str()],
             |row| row.get(0),
         )?;
-        let admitted = admit(config, request, name_taken, machine_mode(&tx)?)?;
+        let despite_pause = self.despite_pause;
+        let parent = new.shape.parent();
+        let dispatch = crate::dispatch::gate_for_new(&tx, parent, despite_pause)?;
+        let admitted = admit(config, request, name_taken, machine_mode(&tx)?, dispatch)?;
         if let TaskShape::Part { parent } = new.shape {
             check_lead(&tx, parent, &request.project)?;
         }
@@ -560,6 +565,9 @@ impl Store {
             "reason": request.decision.as_ref().map(|decision| decision.reason.as_str()),
         });
         insert_event(&tx, actor, Some(id), None, EVENT_TASK_CREATED, &data)?;
+        if dispatch == headwork_core::DispatchGate::Overridden {
+            crate::dispatch::override_in(&tx, id, actor)?;
+        }
         tx.commit()?;
         load_task(&self.conn, id)
     }
@@ -812,6 +820,7 @@ impl Store {
             dependency: self.dependency(task.depends_on)?,
             fable: self.fable_gate(&task)?,
             machine: machine_mode(&self.conn)?,
+            dispatch: crate::dispatch::gate_in(&self.conn, id)?,
         })
     }
 
@@ -1352,6 +1361,7 @@ impl Store {
         let live = live_tasks(&self.conn)?;
         Ok(Board {
             machine: machine_mode(&self.conn)?,
+            dispatch: crate::dispatch::dispatch_in(&self.conn)?,
             live_workers: count(live.iter().filter(|task| task.works()).count())?,
             waiting_workers: count(live.iter().filter(|task| task.waits()).count())?,
             projects: self.projects()?,

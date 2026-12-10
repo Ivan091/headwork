@@ -2705,6 +2705,7 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
         dependency: headwork_core::lifecycle::Dependency::Merged,
         fable: headwork_core::lifecycle::FableGate::NotNeeded,
         machine: headwork_core::MachineMode::Normal,
+        dispatch: headwork_core::DispatchGate::Open,
     };
     w.store
         .transition(created.id, &Trigger::Start(free), Actor::User)
@@ -3507,4 +3508,49 @@ fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
         })
         .collect();
     assert!(over.is_empty(), "tools/list over its budget: {over:?}");
+}
+
+#[test]
+fn an_analyzers_go_during_a_dispatch_pause_records_the_go_and_spawns_nothing_until_the_resume() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Paused voice ideas");
+    let path = format!("{}/ideas/{id}-paused-voice-ideas.md", w.home_dir());
+    std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    std::fs::write(&path, "# Paused voice ideas\n\n## What and why\n\nText.\n").unwrap();
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: add `headwork idea <text>`\n" }),
+    );
+    w.answered(
+        &analyzer,
+        &[("Project", "Which project gets it?", &["headwork", "me-sim"])],
+        &json!({ "Which project gets it?": "headwork" }),
+    );
+    w.go(&analyzer);
+    w.store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({
+            "summary": "Voice text arrives already.",
+            "verdict": "single",
+            "estimate": "M",
+            "questions": ["Name the project?"],
+        }),
+    );
+    assert_eq!(finished["pick"], json!("go"));
+    assert!(finished.get("spawn_failed").is_none(), "{finished}");
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("dispatch is paused"),
+        "{finished}"
+    );
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(item.go_at.is_some(), "the go is recorded");
+    let tasks = w.store.board(true).unwrap().tasks;
+    assert_eq!(tasks.len(), 1, "only the analyzer exists: {tasks:?}");
+    assert_ne!(w.status(id), BacklogStatus::InProgress, "not started");
 }

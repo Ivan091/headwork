@@ -54,7 +54,7 @@ pub use guard::{Decision, Verdict};
 pub use lead::{
     QueueEntry, QueueKey, ShapeError, StatusFacts, TaskShape, TaskStatus, queue_order, status,
 };
-pub use lifecycle::{Refusal, SlotClaim, Step, TaskSnapshot, Trigger, apply};
+pub use lifecycle::{DispatchGate, Refusal, SlotClaim, Step, TaskSnapshot, Trigger, apply};
 pub use names::{NameError, ProjectName, Slug, TaskName};
 pub use platform::Platform;
 pub use vocabulary::{

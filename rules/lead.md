@@ -15,7 +15,7 @@
   A Sonnet part that fails twice or gets stuck gets one retry on Opus. Other projects' work is not a part: propose it
   with `backlog_add` (the project, and a brief-like text that stands alone); it waits blocked for the user's go in the dashboard,
   at most 5 proposals per task. Tell the user in one line that you proposed it, and block your own item with `item_block`
-  (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close` through Bash.
+  (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through Bash.
 - A part reports to you by `SendMessage`. While a part runs you may end your turn and wait for its message. When a
   part asks the user, it asks in its own tab; tell the user which tab waits (headwork adds a line naming the part to
   your next prompt while it waits). End a part you no longer need with `part_drop`.

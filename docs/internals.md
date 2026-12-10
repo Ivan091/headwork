@@ -419,3 +419,27 @@ backups); the snapshot is the view.
   escaped.
 - The dashboard serves the same text at `GET /api/snapshot.md` (`docs/dashboard.md`); the header's "snapshot" link
   downloads it.
+
+## The dispatch pause
+
+`headwork dispatch [status] [--json] | pause [--note N] | resume` (user only; the guard rule `worker-admin` refuses it
+in a worker session) stores a switch on the `machine` row: `dispatch_paused_at`, `dispatch_paused_by`,
+`dispatch_pause_note` (migration 0057, `docs/decisions/2026-12-10-dispatch-pause.md`). `Store::dispatch()` is
+`Dispatch::Running` or `Paused { since, by, note }`; pausing a paused switch keeps `since` and updates the note;
+resuming a running one does nothing. Events: `dispatch-paused`, `dispatch-resumed`, `dispatch-override`.
+
+What it stops: the start guard (`check_start`, `Refusal::DispatchPaused`, after the machine mode and before holds,
+dependencies and caps) and the admission guard (`AdmissionRefusal::DispatchPaused`) refuse top-level work; the item,
+epic and analysis runners and the tick's `auto_resumes` and `ladder_resume` stop on `ops::dispatch::may_dispatch`
+(machine normal and dispatch running); `resume` restores Parked tasks and their jobs and skips Interrupted tasks and the
+backlog settle; an analyzer's Go records the go and spawns nothing. What goes on: live tasks, parts of live tasks
+(`DispatchGate::PausedButPart`), reviewers, jobs, `lost_sessions` and the launch re-queue.
+
+User starts (`spawn`, `backlog start|analyze|start-deps|integrate|unblock|retry`, the dashboard's start actions) are
+refused with `dispatch is paused (since, by: note); headwork dispatch resume` unless the global `--despite-pause` flag
+(dashboard: a confirm, then the `X-Headwork-Despite-Pause` header) sets the override of that one task. The pause stays.
+`dispatch resume` clears the pause and the overrides and runs the pump once.
+
+Shown in `board`, `status` and `digest` (with the counts of queued tasks and go-marked items waiting), `snapshot`, the
+dashboard's header banner and toggle (`/api/dispatch/pause`, `/api/dispatch/resume`) and `/api/machine`. The tick raises
+the finding `dispatch-paused-long` after 7 days.

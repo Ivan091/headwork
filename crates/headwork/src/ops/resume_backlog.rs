@@ -567,3 +567,18 @@ fn before_the_restart(store: &Store, env: &Env<'_>, old: Option<&Task>) -> Strin
     }
     out
 }
+
+/// The part of [`settle`] a dispatch pause allows: it lists what came back and blocks what has no live task, but
+/// respawns nothing and runs neither the queue nor the epic runner.
+pub fn settle_paused(store: &mut Store, env: &Env<'_>, tasks: &[ResumedTask]) -> ResumeBacklog {
+    let mut out = ResumeBacklog {
+        section: BacklogSection::default(),
+        pumped: Vec::new(),
+    };
+    if let Err(error) = in_progress(store, env, tasks, &mut out.section) {
+        out.section
+            .errors
+            .push(format!("listing the items in progress: {error:#}"));
+    }
+    out
+}

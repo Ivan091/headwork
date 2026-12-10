@@ -7,6 +7,7 @@ mod analyses;
 mod backlog;
 mod backup;
 mod digest;
+mod dispatch;
 mod epics;
 mod error;
 mod graph;
@@ -60,6 +61,10 @@ pub use digest::{
     CLOSED_FOR_YOU_HOURS, EVENT_AUTO_CLOSED, EVENT_BACKLOG_REFINED, EVENT_DIGEST_PUSHED,
     EVENT_REFINE_RAN, EVENT_REFINE_REVIEWED, EVENT_REVIEW_UNSETTLED, MERGED_FOR_YOU_HOURS,
     REFINED_FOR_YOU_HOURS,
+};
+pub use dispatch::{
+    Dispatch, DispatchChange, DispatchWaiting, EVENT_DISPATCH_OVERRIDE, EVENT_DISPATCH_PAUSED,
+    EVENT_DISPATCH_RESUMED,
 };
 pub use epics::{
     EVENT_EPIC_CHURN, EVENT_EPIC_REPLAN, EVENT_EPIC_REPLAN_REFUSED, EVENT_EPIC_RUNNER_ERROR,
@@ -161,6 +166,7 @@ fn enter_wal(conn: &Connection) -> Result<(), StoreError> {
 pub struct Store {
     conn: Connection,
     backup: Option<Backup>,
+    despite_pause: bool,
 }
 
 impl Store {
@@ -212,7 +218,11 @@ impl Store {
         if applied < known {
             return Err(StoreError::SchemaBehind { found, known });
         }
-        Ok(Self { conn, backup: None })
+        Ok(Self {
+            conn,
+            backup: None,
+            despite_pause: false,
+        })
     }
 
     /// The schema version of the store file at `path`, read without migrating or writing it; a copy taken before a
@@ -250,7 +260,11 @@ impl Store {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         migrate(&mut conn)?;
-        Ok(Self { conn, backup: None })
+        Ok(Self {
+            conn,
+            backup: None,
+            despite_pause: false,
+        })
     }
 
     /// The copy [`Store::open`] took before migrating, or why it could not; `None` when nothing was migrated.

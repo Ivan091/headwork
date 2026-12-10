@@ -137,16 +137,20 @@
    * Rejects without a token, so callers hide their buttons when `headworkCanWrite()` is false. A 403 means the token was
    * rotated: it is forgotten and the page turns read only.
    */
-  async function headworkWrite(path, body) {
+  async function send(path, body, despite) {
     const sent = token();
     if (sent === null) {
       throw new Error("read only: a write needs the page's token: " + help());
+    }
+    const headers = { "Content-Type": "application/json", "X-Headwork-Token": sent };
+    if (despite) {
+      headers["X-Headwork-Despite-Pause"] = "1";
     }
     const response = await fetch(path, {
       method: "POST",
       cache: "no-store",
       credentials: "omit",
-      headers: { "Content-Type": "application/json", "X-Headwork-Token": sent },
+      headers: headers,
       body: JSON.stringify(body === undefined ? {} : body),
     });
     let answer = null;
@@ -159,6 +163,22 @@
       forget();
     }
     return { status: response.status, body: answer };
+  }
+
+  /**
+   * [`send`], and when dispatch is paused and the write starts work, asks whether to start this one despite the pause; on
+   * a yes it sends the write again with the override. The pause itself stays.
+   */
+  async function headworkWrite(path, body) {
+    const reply = await send(path, body, false);
+    const reason = reply.body && typeof reply.body.error === "string" ? reply.body.error : "";
+    if (reply.status === 409 && reason.startsWith("dispatch is paused") && typeof window.confirm === "function") {
+      const asked = reason.split("; headwork dispatch resume")[0];
+      if (window.confirm("Start this one despite the pause? " + asked)) {
+        return send(path, body, true);
+      }
+    }
+    return reply;
   }
 
   window.headworkCanWrite = function () {

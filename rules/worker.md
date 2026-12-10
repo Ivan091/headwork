@@ -75,7 +75,7 @@ Otherwise it is refused with the reason: finish what is missing, or, when stuck,
   add` is taken as one too, once the command succeeds). After a merge you may fast-forward the main checkout with `git
   -C <main> pull --ff-only` or `git -C <main> merge --ff-only origin/<branch>`; `git worktree add` and `prune` are the only other git writes there.
 - When a part truly needs its own session (a long render, a separate review, another project), do not spawn it and never
-  run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close` of another task through Bash. Say in your
+  run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` of another task through Bash. Say in your
   `report` that it is needed and which must follow which; the user starts it.
 - Your subagents live in your process tree: a park ends them and they do not resume. Your `recap` names where each part
   stands, and long work runs as `job_start` jobs, which do resume.

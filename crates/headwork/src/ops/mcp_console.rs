@@ -432,7 +432,10 @@ pub const fn parity(path: WritePath) -> Parity {
             ActionPath::Drop { .. } => Parity::Tool("task_drop"),
             ActionPath::Clean => Parity::Tool("clean"),
             ActionPath::Reap => Parity::Tool("reap"),
-            ActionPath::Park | ActionPath::Resume => Parity::Excluded(USER_OWN),
+            ActionPath::Park
+            | ActionPath::Resume
+            | ActionPath::DispatchPause
+            | ActionPath::DispatchResume => Parity::Excluded(USER_OWN),
             ActionPath::Console => Parity::Excluded("opens the console itself"),
         },
     }

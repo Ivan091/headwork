@@ -1021,6 +1021,12 @@ fn worker_admin_table() {
             Some(RuleId::WorkerAdmin),
         ),
         ("headwork queue", Some(RuleId::WorkerAdmin)),
+        ("headwork dispatch resume", Some(RuleId::WorkerAdmin)),
+        ("headwork dispatch", Some(RuleId::WorkerAdmin)),
+        (
+            "headwork dispatch pause --note x",
+            Some(RuleId::WorkerAdmin),
+        ),
         ("headwork park", Some(RuleId::WorkerAdmin)),
         ("headwork console", Some(RuleId::WorkerAdmin)),
         ("headwork resume", Some(RuleId::WorkerAdmin)),

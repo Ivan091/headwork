@@ -10,8 +10,8 @@ use anyhow::{Result, bail};
 use headwork::home::Home;
 
 use super::{
-    BacklogAction, BacklogArgs, Command, ConfigAction, FlowAction, JobAction, OutputAction,
-    ReviewAction, RuleAction,
+    BacklogAction, BacklogArgs, Command, ConfigAction, DispatchAction, FlowAction, JobAction,
+    OutputAction, ReviewAction, RuleAction,
 };
 
 /// Refuses `command` when it would run over a sandbox home (`HEADWORK_HOME`, or its own `--home`) and acts outside the
@@ -55,6 +55,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Log { .. }
         | Command::Spawn(_)
         | Command::Queue { .. }
+        | Command::Dispatch { .. }
         | Command::Close { .. }
         | Command::Answer { .. }
         | Command::Import { .. }
@@ -105,7 +106,12 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 #[must_use]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
-        Command::Board { .. }
+        Command::Dispatch {
+            action: Some(DispatchAction::Resume),
+            ..
+        } => Some("dispatch resume"),
+        Command::Dispatch { .. }
+        | Command::Board { .. }
         | Command::Status { .. }
         | Command::Graph { .. }
         | Command::Log { .. }

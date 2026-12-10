@@ -53,6 +53,7 @@ cargo run -p headwork -- dash --tailnet <machine>.<tailnet>.ts.net   # the runni
 cargo run -p headwork -- dash [--port P] --rotate-token   # replace the dashboard's kept token; old pages and phone links turn read only (section 8a)
 cargo run -p headwork -- spawn <project> <slug> <brief> [--main] [--model M] [--close confirm|silent] [--review N --decided-by user|judged --reason "..."] [--allow-ask "<cmd>"]... [--backlog ID] [--migration] [--scene ID]   # a task in its own pane, or queued
 cargo run -p headwork -- queue [--order a,b]   # order the queue, start every queued task that fits
+cargo run -p headwork -- dispatch [status] [--json] | pause [--note N] | resume   # the dispatch pause: nothing new starts and nothing stopped comes back; `--despite-pause` on a start by hand overrides it for that one task (docs/internals.md)
 cargo run -p headwork -- close <name> [--force]   # close a task, verified; --force: stuck in closing, PRs merged (or dropped, none), no job
 cargo run -p headwork -- answer <ask-id> <choice>  # answer an ask the tick raised (e.g. keep or delete a worktree) by option number or text
 cargo run -p headwork -- retitle [<name>]   # set the pane titles (name, model, effort) of live sessions

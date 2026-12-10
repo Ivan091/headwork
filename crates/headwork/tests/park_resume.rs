@@ -3425,3 +3425,123 @@ fn park_leaves_the_console_running_and_its_pane_untouched() {
     assert_eq!(row.id, "console-1", "the row stays live");
     assert!(report.sessions.is_empty(), "{report:?}");
 }
+
+#[test]
+fn a_resume_under_a_dispatch_pause_restores_parked_tasks_and_leaves_interrupted_ones_and_the_queue()
+{
+    let mut w = world();
+    let (sand, sand_session, _pid) = w.working("sand");
+    let (mist, mist_session, mist_pid) = w.working("mist");
+    w.store
+        .transition(
+            mist.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(headwork_adapters::proc::kill_tree(mist_pid).unwrap());
+    w.store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
+    let env = env!(w);
+    park(&mut w.store, &env, quick(400)).unwrap();
+    assert_eq!(w.state(&sand), TaskState::Parked);
+    assert_eq!(w.state(&mist), TaskState::Interrupted);
+    let claude_dir = claude_dir_with(&w, &[&sand_session, &mist_session]);
+    std::fs::write(w.home.claude_json(), "{}").unwrap();
+    let opts = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir,
+    };
+    let env = env!(w);
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
+    let outcome = |name: &str| {
+        &report
+            .tasks
+            .iter()
+            .find(|task| task.name == name)
+            .unwrap()
+            .outcome
+    };
+    assert!(
+        matches!(outcome("demo-sand"), TaskOutcome::Fresh { .. }),
+        "{report:?}"
+    );
+    assert!(
+        matches!(outcome("demo-mist"), TaskOutcome::Skipped { reason } if reason.contains("dispatch is paused")),
+        "{report:?}"
+    );
+    assert_eq!(w.state(&mist), TaskState::Interrupted, "stays stopped");
+    assert_eq!(report.queue_started, 0);
+    assert!(
+        report
+            .left_by_pause
+            .as_deref()
+            .is_some_and(|left| left.contains("dispatch is paused")),
+        "{report:?}"
+    );
+    assert!(matches!(
+        w.store.dispatch().unwrap(),
+        headwork_store::Dispatch::Paused { .. }
+    ));
+}
+
+#[test]
+fn a_resume_by_hand_under_a_pause_brings_an_interrupted_task_back_only_with_the_override() {
+    let mut w = world();
+    let (sand, session, pid) = w.working("sand");
+    w.store
+        .transition(
+            sand.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    w.store.pause_dispatch(None, Actor::User).unwrap();
+    let claude_dir = claude_dir_with(&w, &[&session]);
+    let by_hand = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir,
+    };
+    let env = env!(w);
+    let refused = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &by_hand,
+    )
+    .unwrap();
+    assert!(
+        matches!(&refused.tasks[0].outcome, TaskOutcome::Skipped { reason } if reason.contains("--despite-pause")),
+        "{refused:?}"
+    );
+    assert_eq!(w.state(&sand), TaskState::Interrupted);
+    w.store.allow_despite_pause();
+    let env = env!(w);
+    let allowed = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &by_hand,
+    )
+    .unwrap();
+    assert!(
+        matches!(allowed.tasks[0].outcome, TaskOutcome::Fresh { .. }),
+        "{allowed:?}"
+    );
+    assert!(matches!(
+        w.store.dispatch().unwrap(),
+        headwork_store::Dispatch::Paused { .. }
+    ));
+}

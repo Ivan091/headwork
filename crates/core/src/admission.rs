@@ -2,6 +2,7 @@
 
 use crate::config::Config;
 use crate::flags::FlagDecision;
+use crate::lifecycle::DispatchGate;
 use crate::names::{ProjectName, Slug};
 use crate::review::Level;
 use crate::user_go::quoted_list;
@@ -79,6 +80,9 @@ pub enum AdmissionRefusal {
     /// The machine is not in normal mode.
     #[error("the machine is `{0}`; new tasks wait until it is normal")]
     MachineMode(MachineMode),
+    /// Dispatch is paused and the task would be new top-level work.
+    #[error("dispatch is paused; new top-level tasks wait until `headwork dispatch resume`")]
+    DispatchPaused,
 }
 
 /// The main-only kinds a refusal offers instead.
@@ -101,9 +105,13 @@ pub fn admit(
     request: &TaskRequest,
     name_taken: bool,
     machine: MachineMode,
+    dispatch: DispatchGate,
 ) -> Result<Admitted, AdmissionRefusal> {
     if machine != MachineMode::Normal {
         return Err(AdmissionRefusal::MachineMode(machine));
+    }
+    if !dispatch.lets_start() {
+        return Err(AdmissionRefusal::DispatchPaused);
     }
     let project = config
         .project(&request.project)
