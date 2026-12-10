@@ -12,7 +12,9 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ItemKind,
     ItemStatus, MoveVia, ReturnTo, Target, parse,
 };
-use headwork_core::lifecycle::{CleanupFacts, MergePolicy, MergeSource, SessionFacts, WorktreeEnd};
+use headwork_core::lifecycle::{
+    CleanupFacts, CloseGo, FinishFacts, MergePolicy, MergeSource, PrEnd, SessionFacts, WorktreeEnd,
+};
 use headwork_core::{
     Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest, TaskState, Trigger,
 };
@@ -501,21 +503,92 @@ fn a_closed_task_finishes_its_item_with_its_name_and_merged_pull_requests() {
 }
 
 #[test]
-fn a_closed_task_with_no_pull_request_says_so() {
+fn a_forced_close_with_no_pull_request_and_no_done_report_blocks_the_item_as_task_lost() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "plain", "Do it");
     close(&mut store, &worker, &[Trigger::ForceClose]);
+    let blocked = store.backlog_item(id).unwrap();
+    assert_eq!(
+        (blocked.draft.status.clone(), blocked.task),
+        (lost("task me-sim-plain closed, no pull request"), None)
+    );
+}
+
+fn report(store: &mut Store, worker: &Task, status: &str, summary: &str) {
+    store
+        .record_report(worker.id, "s", status, summary, &[], None)
+        .unwrap();
+}
+
+#[test]
+fn a_forced_close_after_a_done_report_finishes_the_item() {
+    let (mut store, config) = store();
+    let (worker, id) = linked(&mut store, &config, "reported", "Do it");
+    report(&mut store, &worker, "done", "all done");
+    close(&mut store, &worker, &[Trigger::ForceClose]);
     let done = store.backlog_item(id).unwrap();
     assert_eq!(
-        (
-            done.draft.status,
-            done.draft.done_note.as_deref(),
-            done.task
-        ),
+        (done.draft.status, done.draft.done_note.as_deref()),
         (
             BacklogStatus::Done,
-            Some("task me-sim-plain, no pull request"),
-            None
+            Some("task me-sim-reported, no pull request")
+        )
+    );
+}
+
+#[test]
+fn a_forced_close_after_a_blocked_report_puts_its_summary_in_the_block_note() {
+    let (mut store, config) = store();
+    let (worker, id) = linked(&mut store, &config, "waiting", "Do it");
+    report(&mut store, &worker, "done", "earlier");
+    report(
+        &mut store,
+        &worker,
+        "blocked",
+        "wait for [epic 572]\nto reach master",
+    );
+    close(&mut store, &worker, &[Trigger::ForceClose]);
+    let blocked = store.backlog_item(id).unwrap();
+    assert_eq!(
+        blocked.draft.status,
+        lost("task me-sim-waiting closed, no pull request: wait for epic 572 to reach master")
+    );
+}
+
+#[test]
+fn a_task_that_finishes_itself_with_no_pull_request_still_finishes_its_item() {
+    let (mut store, config) = store();
+    let (worker, id) = linked(&mut store, &config, "own", "Do it");
+    store.start_task(worker.id, Actor::Tick).unwrap();
+    store
+        .transition(
+            worker.id,
+            &Trigger::SessionStarted(SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    close(
+        &mut store,
+        &worker,
+        &[Trigger::Finish(FinishFacts {
+            open_ask: false,
+            running_job: false,
+            report_sent: true,
+            live_parts: 0,
+            analysis_unfinished: false,
+            go: CloseGo::Clear,
+            pr: PrEnd::None,
+        })],
+    );
+    let done = store.backlog_item(id).unwrap();
+    assert_eq!(
+        (done.draft.status, done.draft.done_note.as_deref()),
+        (
+            BacklogStatus::Done,
+            Some("task me-sim-own, no pull request")
         )
     );
 }
@@ -689,6 +762,7 @@ fn every_item_linked_to_an_ending_task_moves() {
         None,
     )
     .unwrap();
+    report(&mut store, &worker, "done", "finished");
     close(&mut store, &worker, &[Trigger::ForceClose]);
     for id in ids {
         assert_eq!(

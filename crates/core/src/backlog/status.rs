@@ -1489,12 +1489,27 @@ impl TaskEndEffect {
     }
 }
 
+/// Who ended a task that reached `closed`: the task itself, or the user's force-close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedBy {
+    /// The task closed itself: a worker's `done`, or the close that follows a merge.
+    Checked,
+    /// The user closed it by hand (`force-close`).
+    Forced {
+        /// The worker's newest report was `done`, or it stored a report output on the item.
+        done_reported: bool,
+    },
+}
+
 /// What a task that moves to `state` does to each in-progress item linked to it (`docs/backlog.md`, section 10).
 ///
 /// `merged` finishes it; `closed` (an item still in progress, so it never saw `merged`) finishes it, naming the merged
 /// pull requests or saying there was none; `dropped` and `failed` block it as `task_lost`, unless the task already merged
 /// work (an item a merged task took back when it opened another pull request), which finishes it; any other state leaves
 /// it alone. `merged_urls` are the task's merged pull requests, oldest first.
+///
+/// A `closed` task the user force-closed (`ended_by`) with no merged pull request and no done report blocks the item as
+/// `task_lost` instead of finishing it.
 ///
 /// An epic (`kind`) is never finished by its explorer's end, only by `plan_finish` or the user: merged or closed, whatever
 /// the outcome, it is released (in progress, link ended); dropped or failed, it is blocked as `task_lost`.
@@ -1505,6 +1520,7 @@ pub fn on_task_end(
     kind: ItemKind,
     merged_urls: &[String],
     task_name: &str,
+    ended_by: EndedBy,
 ) -> Option<TaskEndEffect> {
     if kind == ItemKind::Epic {
         return epic_task_end(state, task_name);
@@ -1523,6 +1539,17 @@ pub fn on_task_end(
             })
         }
         (TaskState::Merged, TaskOutcome::Done) => Some(TaskEndEffect::Finish { note: merged() }),
+        (TaskState::Closed, TaskOutcome::Done)
+            if merged_urls.is_empty()
+                && ended_by
+                    == (EndedBy::Forced {
+                        done_reported: false,
+                    }) =>
+        {
+            Some(TaskEndEffect::Lost {
+                note: format!("task {task_name} closed, no pull request"),
+            })
+        }
         (TaskState::Closed, TaskOutcome::Done) => Some(TaskEndEffect::Finish {
             note: if merged_urls.is_empty() {
                 format!("task {task_name}, no pull request")

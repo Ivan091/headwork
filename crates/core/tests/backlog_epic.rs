@@ -3,7 +3,7 @@
 
 use headwork_core::TaskState;
 use headwork_core::backlog::{
-    AnalysisBrief, BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect,
+    AnalysisBrief, BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, EndedBy,
     ItemBrief, ItemKind, ItemStatus, LinkEffect, MoveFacts, MoveKind, MoveRefusal, MoveVia,
     ReturnTo, Target, TaskEndEffect, TaskOutcome, analysis_brief, analysis_slug, goal_line,
     item_brief, item_slug, on_task_end, plan_file_name, short_slug, transition,
@@ -262,7 +262,14 @@ fn the_task_end_table_of_an_epic() {
     ];
     for (state, outcome, merged, want) in cases {
         assert_eq!(
-            on_task_end(state, outcome, ItemKind::Epic, merged, "t"),
+            on_task_end(
+                state,
+                outcome,
+                ItemKind::Epic,
+                merged,
+                "t",
+                EndedBy::Checked
+            ),
             want,
             "{state} {outcome:?}"
         );
@@ -273,7 +280,8 @@ fn the_task_end_table_of_an_epic() {
             TaskOutcome::Done,
             ItemKind::Item,
             &[],
-            "t"
+            "t",
+            EndedBy::Checked
         ),
         Some(TaskEndEffect::Finish {
             note: "task t, no pull request".to_owned()

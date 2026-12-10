@@ -2,8 +2,8 @@
 
 use headwork_core::TaskState;
 use headwork_core::backlog::{
-    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, ItemKind, ItemStatus,
-    LinkEffect, LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
+    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, EndedBy, ItemKind,
+    ItemStatus, LinkEffect, LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
     TaskEndEffect, TaskOutcome, on_linked_end, on_task_end, transition,
 };
 
@@ -1201,7 +1201,14 @@ fn the_task_end_table() {
     ];
     for (state, merged, want) in cases {
         assert_eq!(
-            on_task_end(state, TaskOutcome::Done, ItemKind::Item, merged, "t"),
+            on_task_end(
+                state,
+                TaskOutcome::Done,
+                ItemKind::Item,
+                merged,
+                "t",
+                EndedBy::Checked
+            ),
             want,
             "{state}"
         );
@@ -1525,7 +1532,14 @@ fn a_generated_unlink_note_is_paren_checked_like_a_done_note() {
 fn a_partial_outcome_blocks_the_item_whether_the_task_merged_or_closed() {
     for state in [TaskState::Merged, TaskState::Closed] {
         assert_eq!(
-            on_task_end(state, TaskOutcome::Partial, ItemKind::Item, &[], "t"),
+            on_task_end(
+                state,
+                TaskOutcome::Partial,
+                ItemKind::Item,
+                &[],
+                "t",
+                EndedBy::Checked
+            ),
             Some(TaskEndEffect::Partial {
                 note: "task t partial".to_owned()
             }),
@@ -1534,7 +1548,14 @@ fn a_partial_outcome_blocks_the_item_whether_the_task_merged_or_closed() {
     }
     for state in [TaskState::Working, TaskState::InReview] {
         assert_eq!(
-            on_task_end(state, TaskOutcome::Partial, ItemKind::Item, &[], "t"),
+            on_task_end(
+                state,
+                TaskOutcome::Partial,
+                ItemKind::Item,
+                &[],
+                "t",
+                EndedBy::Checked
+            ),
             None,
             "{state}"
         );
@@ -2092,4 +2113,75 @@ fn the_pause_words_read_back_as_pauses() {
     assert!(!blocked(R::Depends, ReturnTo::Backlog).is_paused());
     assert!(R::DepPaused.is_dependency());
     assert!(!R::Paused.is_dependency());
+}
+
+#[test]
+fn a_forced_close_without_a_pull_request_or_a_done_report_loses_the_item() {
+    let urls = vec!["u/1".to_owned()];
+    let none: Vec<String> = Vec::new();
+    let finish_no_pr = Some(TaskEndEffect::Finish {
+        note: "task t, no pull request".to_owned(),
+    });
+    let finish_merged = Some(TaskEndEffect::Finish {
+        note: "task t merged u/1".to_owned(),
+    });
+    let lost = Some(TaskEndEffect::Lost {
+        note: "task t closed, no pull request".to_owned(),
+    });
+    let forced = |done_reported| EndedBy::Forced { done_reported };
+    let cases = [
+        (EndedBy::Checked, &none, finish_no_pr.clone()),
+        (EndedBy::Checked, &urls, finish_merged.clone()),
+        (forced(false), &none, lost),
+        (forced(false), &urls, finish_merged.clone()),
+        (forced(true), &none, finish_no_pr),
+        (forced(true), &urls, finish_merged),
+    ];
+    for (ended_by, merged, want) in cases {
+        assert_eq!(
+            on_task_end(
+                TaskState::Closed,
+                TaskOutcome::Done,
+                ItemKind::Item,
+                merged,
+                "t",
+                ended_by
+            ),
+            want,
+            "{ended_by:?} {merged:?}"
+        );
+    }
+}
+
+#[test]
+fn a_forced_end_in_any_other_state_is_what_a_checked_end_is() {
+    for state in [
+        TaskState::Merged,
+        TaskState::Dropped,
+        TaskState::Failed,
+        TaskState::Working,
+        TaskState::Closing,
+    ] {
+        for done_reported in [false, true] {
+            assert_eq!(
+                on_task_end(
+                    state,
+                    TaskOutcome::Done,
+                    ItemKind::Item,
+                    &[],
+                    "t",
+                    EndedBy::Forced { done_reported }
+                ),
+                on_task_end(
+                    state,
+                    TaskOutcome::Done,
+                    ItemKind::Item,
+                    &[],
+                    "t",
+                    EndedBy::Checked
+                ),
+                "{state}"
+            );
+        }
+    }
 }
