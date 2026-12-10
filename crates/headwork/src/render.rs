@@ -202,16 +202,20 @@ pub(crate) fn board_with(
             task_line(&mut text, task, width, depth, prices, stages);
         }
     }
-    if let Some(console) = &board.console {
-        let _ = writeln!(
-            text,
-            "\nsessions without a task\n  console  {}  {}",
-            console.state,
-            console.host_surface.as_deref().map_or_else(
-                || "in a terminal".to_owned(),
-                |surface| format!("surface {surface}")
-            )
-        );
+    if !board.console.is_empty() {
+        text.push_str("\nsessions without a task\n");
+        for console in &board.console {
+            let _ = writeln!(
+                text,
+                "  {}  {}  {}",
+                console.rc_name,
+                console.state,
+                console.host_surface.as_deref().map_or_else(
+                    || "in a terminal".to_owned(),
+                    |surface| format!("surface {surface}")
+                )
+            );
+        }
     }
     if !board.other_asks.is_empty() {
         text.push_str("\nasks without a task\n");

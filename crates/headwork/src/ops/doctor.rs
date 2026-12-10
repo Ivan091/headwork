@@ -354,22 +354,35 @@ fn trust_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check 
 
 /// Says whether a console runs (`headwork console`): information only, never a problem.
 fn console_check(store: &Store) -> Check {
-    match store.live_console_session() {
-        Ok(Some(row)) if super::console::launcher_alive(&row) => Check::ok(
-            "console",
-            format!(
-                "a console runs (session {}{})",
-                row.id,
-                row.host_surface.as_deref().map_or_else(
-                    || ", in a terminal".to_owned(),
-                    |surface| format!(", surface {surface}")
+    match store.live_console_sessions() {
+        Ok(rows) => {
+            let alive: Vec<String> = rows
+                .iter()
+                .filter(|row| super::console::launcher_alive(row))
+                .map(|row| {
+                    format!(
+                        "{} (session {}{})",
+                        row.rc_name,
+                        row.id,
+                        row.host_surface.as_deref().map_or_else(
+                            || ", in a terminal".to_owned(),
+                            |surface| format!(", surface {surface}")
+                        )
+                    )
+                })
+                .collect();
+            if alive.is_empty() {
+                Check::ok(
+                    "console",
+                    "no console runs; open one with `headwork console`",
                 )
-            ),
-        ),
-        Ok(_) => Check::ok(
-            "console",
-            "no console runs; open one with `headwork console`",
-        ),
+            } else {
+                Check::ok(
+                    "console",
+                    format!("{} run: {}", alive.len(), alive.join("; ")),
+                )
+            }
+        }
         Err(error) => Check::warn("console", format!("{error}"), "check the store"),
     }
 }

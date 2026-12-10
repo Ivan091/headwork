@@ -1,7 +1,8 @@
-//! `console::open` and `live_console` against the fake host and a temporary home.
+//! `console::open` and `live_consoles` against the fake host and a temporary home.
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "tests fail loudly on an unexpected error"
 )]
 
@@ -9,11 +10,13 @@ use std::path::Path;
 use std::process::Command;
 
 use headwork::home::Home;
-use headwork::ops::console::{CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, live_console, open};
+use headwork::ops::console::{
+    CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, focus_session, live_consoles, open, project_of,
+};
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::{Actor, Role};
-use headwork_store::{Launched, NewSession, Place, Store};
+use headwork_store::{Launched, NewSession, Place, ProjectRow, Store};
 
 const EXE: &str = "S:/bin/headwork.exe";
 
@@ -41,24 +44,32 @@ fn world() -> World {
 
 impl World {
     fn open(&mut self) -> ConsoleOpened {
+        self.open_with(&ConsoleStart::default())
+    }
+
+    fn open_with(&mut self, start: &ConsoleStart) -> ConsoleOpened {
         open(
             &self.home,
             &mut self.store,
             &self.host,
             Path::new(EXE),
-            ConsoleStart::default(),
+            start,
         )
         .unwrap()
     }
 
     fn console_row(&mut self, id: &str, surface: Option<&str>) {
+        self.console_row_named(id, "console", surface);
+    }
+
+    fn console_row_named(&mut self, id: &str, title: &str, surface: Option<&str>) {
         self.store
             .record_session(
                 &NewSession {
                     id: id.to_owned(),
                     task_id: None,
                     role: Role::Console,
-                    rc_name: "console".to_owned(),
+                    rc_name: title.to_owned(),
                     host: "wmux".to_owned(),
                     host_workspace: None,
                     host_surface: None,
@@ -124,7 +135,7 @@ fn with_no_console_open_starts_one_in_its_own_workspace() {
     );
     let spawns = w.spawns();
     assert_eq!(spawns.len(), 1, "{calls:?}");
-    assert!(spawns[0].contains(CONSOLE_WORKSPACE), "{spawns:?}");
+    assert!(spawns[0].contains(" console in "), "{spawns:?}");
     assert!(
         w.home.root().join("console").is_dir(),
         "the console folder exists"
@@ -195,9 +206,9 @@ fn a_console_whose_launcher_is_gone_is_ended_and_replaced() {
     w.store
         .session_launched("console-1", pid, pid, "process-group")
         .unwrap();
-    assert!(live_console(&mut w.store).unwrap().is_none(), "ended");
+    assert!(live_consoles(&mut w.store).unwrap().is_empty(), "ended");
     assert!(
-        w.store.live_console_session().unwrap().is_none(),
+        w.store.live_console_sessions().unwrap().is_empty(),
         "row ended"
     );
     let opened = w.open();
@@ -213,16 +224,16 @@ fn a_console_whose_launcher_runs_stays_live() {
     w.store
         .session_launched("console-1", pid, pid, "process-group")
         .unwrap();
-    let row = live_console(&mut w.store).unwrap().unwrap();
+    let row = live_consoles(&mut w.store).unwrap().remove(0);
     assert_eq!(row.id, "console-1");
 }
 
 #[test]
 fn the_board_names_the_live_console() {
     let mut w = world();
-    assert!(w.store.board(false).unwrap().console.is_none());
+    assert_eq!(w.store.board(false).unwrap().console.len(), 0);
     w.console_row("console-1", Some("surf-7"));
-    let console = w.store.board(false).unwrap().console.unwrap();
+    let console = w.store.board(false).unwrap().console.remove(0);
     assert_eq!(console.id, "console-1");
     assert_eq!(console.host_surface.as_deref(), Some("surf-7"));
 }
@@ -244,8 +255,221 @@ fn a_console_row_with_no_launcher_is_dead() {
             Actor::User,
         )
         .unwrap();
-    assert!(live_console(&mut w.store).unwrap().is_none());
-    assert!(w.store.live_console_session().unwrap().is_none());
+    assert_eq!(live_consoles(&mut w.store).unwrap().len(), 0);
+    assert_eq!(w.store.live_console_sessions().unwrap().len(), 0);
+}
+
+fn with_project(w: &World) -> String {
+    let main = w.home.root().parent().unwrap().join("demo-main");
+    std::fs::create_dir_all(&main).unwrap();
+    let main = main.display().to_string().replace('\\', "/");
+    std::fs::write(
+        w.home.config_path(),
+        format!(
+            "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+             worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
+             allowed_repos = [\"acme/demo\"]\n"
+        ),
+    )
+    .unwrap();
+    main
+}
+
+fn new_console() -> ConsoleStart {
+    ConsoleStart {
+        new: true,
+        ..ConsoleStart::default()
+    }
+}
+
+#[test]
+fn new_starts_a_second_console_while_one_runs_and_titles_it_by_the_lowest_free_number() {
+    let mut w = world();
+    w.console_row("console-1", Some("surf-7"));
+    let opened = w.open_with(&new_console());
+    let ConsoleOpened::Opened { title, .. } = opened else {
+        panic!("a second console opens: {opened:?}");
+    };
+    assert_eq!(title, "console-2");
+    let spawns = w.spawns();
+    assert_eq!(spawns.len(), 1, "{:?}", w.host.calls());
+    assert!(spawns[0].contains(" console-2 in "), "{spawns:?}");
+    let argv = w.host.panes().unwrap().last().unwrap().command.clone();
+    assert!(argv.contains("--new"), "{argv}");
+    assert!(argv.contains("--name console-2"), "{argv}");
+}
+
+#[test]
+fn a_freed_number_is_taken_again() {
+    let mut w = world();
+    w.console_row_named("console-1", "console", Some("surf-1"));
+    w.console_row_named("console-3", "console-3", Some("surf-3"));
+    let ConsoleOpened::Opened { title, .. } = w.open_with(&new_console()) else {
+        panic!("opens");
+    };
+    assert_eq!(title, "console-2");
+    let live = live_consoles(&mut w.store).unwrap();
+    assert_eq!(headwork::ops::console::next_title(&live), "console-2");
+}
+
+#[test]
+fn without_new_the_newest_live_console_is_focused() {
+    let mut w = world();
+    w.console_row_named("console-1", "console", Some("surf-1"));
+    w.console_row_named("console-2", "console-2", Some("surf-2"));
+    let opened = w.open();
+    assert_eq!(
+        opened,
+        ConsoleOpened::Focused {
+            session: "console-2".to_owned()
+        }
+    );
+    assert!(w.spawns().is_empty(), "{:?}", w.host.calls());
+    assert!(
+        w.host
+            .calls()
+            .contains(&"focus ws-console surf-2".to_owned()),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn project_runs_the_console_in_that_projects_main_checkout() {
+    let mut w = world();
+    let main = with_project(&w);
+    let opened = w.open_with(&ConsoleStart {
+        project: Some("demo".to_owned()),
+        ..ConsoleStart::default()
+    });
+    assert!(matches!(opened, ConsoleOpened::Opened { .. }), "{opened:?}");
+    let spawns = w.spawns();
+    assert!(spawns[0].contains(&format!(" in {main} ")), "{spawns:?}");
+    let argv = w.host.panes().unwrap().last().unwrap().command.clone();
+    assert!(argv.contains("--project demo"), "{argv}");
+}
+
+#[test]
+fn an_unknown_project_is_an_error_naming_the_known_ones() {
+    let mut w = world();
+    with_project(&w);
+    let error = open(
+        &w.home,
+        &mut w.store,
+        &w.host,
+        Path::new(EXE),
+        &ConsoleStart {
+            project: Some("nope".to_owned()),
+            ..ConsoleStart::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("unknown project `nope`"), "{error}");
+    assert!(error.contains("known projects: demo"), "{error}");
+    assert!(w.spawns().is_empty(), "{:?}", w.host.calls());
+}
+
+#[test]
+fn focus_session_focuses_the_named_console_not_the_newest_and_refuses_a_stale_id() {
+    let mut w = world();
+    w.console_row_named("console-1", "console", Some("surf-1"));
+    w.console_row_named("console-2", "console-2", Some("surf-2"));
+    let opened = focus_session(&mut w.store, &w.host, "console-1").unwrap();
+    assert_eq!(
+        opened,
+        ConsoleOpened::Focused {
+            session: "console-1".to_owned()
+        }
+    );
+    assert!(
+        w.host
+            .calls()
+            .contains(&"focus ws-console surf-1".to_owned()),
+        "{:?}",
+        w.host.calls()
+    );
+    let error = focus_session(&mut w.store, &w.host, "gone-9")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("no console runs as session gone-9"),
+        "{error}"
+    );
+}
+
+#[test]
+fn project_of_names_the_project_whose_main_checkout_is_the_folder() {
+    let w = world();
+    let projects = [
+        ProjectRow {
+            name: "demo".parse().unwrap(),
+            main_path: "S:/Code/demo".to_owned(),
+            enabled: true,
+        },
+        ProjectRow {
+            name: "other".parse().unwrap(),
+            main_path: "S:/Code/other".to_owned(),
+            enabled: true,
+        },
+    ];
+    assert_eq!(
+        project_of(&w.home, &projects, "S:/Code/demo/"),
+        Some("demo".to_owned())
+    );
+    assert_eq!(project_of(&w.home, &projects, "S:/Code/else"), None);
+    assert_eq!(
+        project_of(
+            &w.home,
+            &projects,
+            &w.home.root().join("console").display().to_string()
+        ),
+        None
+    );
+}
+
+#[test]
+fn project_without_new_starts_one_unless_a_console_already_runs_in_that_checkout() {
+    let mut w = world();
+    let main = with_project(&w);
+    w.console_row_named("console-1", "console", Some("surf-1"));
+    let start = ConsoleStart {
+        project: Some("demo".to_owned()),
+        ..ConsoleStart::default()
+    };
+    let opened = w.open_with(&start);
+    assert!(matches!(opened, ConsoleOpened::Opened { .. }), "{opened:?}");
+    w.console_row_named("console-2", "console-2", Some("surf-2"));
+    w.store.set_session_dir("console-2", &main).unwrap();
+    let focused = w.open_with(&start);
+    assert_eq!(
+        focused,
+        ConsoleOpened::Focused {
+            session: "console-2".to_owned()
+        }
+    );
+    assert_eq!(w.spawns().len(), 1, "{:?}", w.host.calls());
+}
+
+#[test]
+fn an_unknown_project_is_refused_even_while_a_console_runs() {
+    let mut w = world();
+    with_project(&w);
+    w.console_row("console-1", Some("surf-1"));
+    let error = open(
+        &w.home,
+        &mut w.store,
+        &w.host,
+        Path::new(EXE),
+        &ConsoleStart {
+            project: Some("nope".to_owned()),
+            ..ConsoleStart::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("unknown project `nope`"), "{error}");
+    assert!(w.spawns().is_empty(), "{:?}", w.host.calls());
 }
 
 #[cfg(unix)]
@@ -323,7 +547,7 @@ mod run_here {
         assert_eq!(row.exit_code, Some(3));
         let dir = store.session_dir(&row.id).unwrap().unwrap();
         assert!(dir.ends_with("/home/console"), "{dir}");
-        assert!(super::live_console(&mut store).unwrap().is_none());
+        assert_eq!(super::live_consoles(&mut store).unwrap().len(), 0);
     }
 
     #[test]
@@ -386,7 +610,116 @@ mod run_here {
         let mut store = here.store();
         let row = store.last_console_session().unwrap().unwrap();
         assert_eq!(row.state, SessionState::Ended);
-        assert!(store.live_console_session().unwrap().is_none());
-        assert!(super::live_console(&mut store).unwrap().is_none());
+        assert_eq!(store.live_console_sessions().unwrap().len(), 0);
+        assert_eq!(super::live_consoles(&mut store).unwrap().len(), 0);
+    }
+
+    impl Here {
+        fn with_project(&self) -> String {
+            let main = self.dir.path().join("demo-main");
+            std::fs::create_dir_all(&main).unwrap();
+            let main = main.display().to_string();
+            std::fs::write(
+                self.home_dir().join("config.toml"),
+                format!(
+                    "[machine]\nhost = \"cmux\"\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+                     worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\n\
+                     merge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
+                ),
+            )
+            .unwrap();
+            main
+        }
+
+        fn live_row(&self, id: &str, title: &str) {
+            let mut store = self.store();
+            store
+                .record_session(
+                    &super::NewSession {
+                        id: id.to_owned(),
+                        task_id: None,
+                        role: super::Role::Console,
+                        rc_name: title.to_owned(),
+                        host: "cmux".to_owned(),
+                        host_workspace: None,
+                        host_surface: None,
+                    },
+                    super::Actor::User,
+                )
+                .unwrap();
+            let pid = std::process::id();
+            store
+                .session_launcher_recorded(
+                    id,
+                    super::Launched {
+                        pid,
+                        identity: headwork_adapters::proc::identify(pid).as_ref(),
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn run_here_with_new_records_a_second_row_under_the_given_name() {
+        let here = Here::new(Some(EXIT_THREE));
+        here.live_row("console-live", "console");
+        let output = here.run(&["--new", "--name", "console-2"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let mut store = here.store();
+        let row = store.last_ended_console_session().unwrap().unwrap();
+        assert_eq!(row.rc_name, "console-2");
+        assert_ne!(row.id, "console-live");
+        assert_eq!(store.live_console_sessions().unwrap().len(), 1);
+        assert_eq!(super::live_consoles(&mut store).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn run_here_takes_the_lowest_free_title_when_the_given_one_is_taken() {
+        let here = Here::new(Some(EXIT_THREE));
+        here.live_row("console-live", "console");
+        here.live_row("console-live-2", "console-2");
+        let output = here.run(&["--new", "--name", "console-2"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let row = here.store().last_ended_console_session().unwrap().unwrap();
+        assert_eq!(row.rc_name, "console-3");
+    }
+
+    #[test]
+    fn run_here_with_project_runs_and_records_the_projects_main_checkout() {
+        let here = Here::new(Some(EXIT_THREE));
+        let main = here.with_project();
+        let output = here.run(&["--project", "demo"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let store = here.store();
+        let row = store.last_console_session().unwrap().unwrap();
+        assert_eq!(store.session_dir(&row.id).unwrap().unwrap(), main);
+    }
+
+    #[test]
+    fn continue_resumes_in_the_folder_the_console_ran_in_and_refuses_to_move_it() {
+        let here = Here::new(Some(EXIT_THREE));
+        let main = here.with_project();
+        here.run(&["--project", "demo"]);
+        let first = here.store().last_console_session().unwrap().unwrap().id;
+        let output = here.run(&["--continue"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let store = here.store();
+        let row = store.last_console_session().unwrap().unwrap();
+        assert_eq!(row.id, first);
+        assert_eq!(store.session_dir(&first).unwrap().unwrap(), main);
+        drop(store);
+        here.run(&[]);
+        let plain = here.store().last_console_session().unwrap().unwrap().id;
+        let moved = here.run(&["--continue", "--project", "demo"]);
+        assert_ne!(moved.status.code(), Some(3), "{moved:?}");
+        assert!(
+            String::from_utf8_lossy(&moved.stderr).contains("cannot move it"),
+            "{moved:?}"
+        );
+        assert_eq!(
+            here.store().last_console_session().unwrap().unwrap().id,
+            plain
+        );
     }
 }

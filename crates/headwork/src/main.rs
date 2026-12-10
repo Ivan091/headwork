@@ -524,7 +524,7 @@ enum Command {
         json: bool,
     },
     /// Open the console, a Claude session for steering headwork through its tools, in a host pane (`headwork console`
-    /// workspace); a live console is focused instead of a second one started (docs/operations.md, "The console").
+    /// workspace, one tab each); a live console is focused unless `--new` starts another (docs/operations.md, "The console").
     Console {
         /// The model.
         #[arg(long, default_value = "sonnet", value_parser = one_of::<Model>())]
@@ -535,9 +535,15 @@ enum Command {
         /// Run the console in this terminal instead of a host pane; with a live console, name it and start none.
         #[arg(long)]
         here: bool,
-        /// Continue the last console conversation instead of starting a new one.
+        /// Continue the newest ended console conversation instead of starting a new one.
         #[arg(long = "continue")]
         resume: bool,
+        /// Start another console in its own tab even while one runs, instead of focusing the newest.
+        #[arg(long = "new")]
+        new: bool,
+        /// Run the console in this project's main checkout instead of `<home>/console/`.
+        #[arg(long)]
+        project: Option<String>,
         /// Print JSON instead of text (not with --here).
         #[arg(long, conflicts_with = "here")]
         json: bool,
@@ -547,6 +553,9 @@ enum Command {
         /// The host workspace the pane was opened in, for the console to record.
         #[arg(long, hide = true, requires = "here")]
         workspace: Option<String>,
+        /// The tab title the pane was opened with, for the console to record.
+        #[arg(long, hide = true, requires = "here")]
+        name: Option<String>,
     },
     /// Check the install: binary, config, store, host, gh, claude, plugin, hooks, disk. Exits 1 on a problem.
     Doctor {
@@ -1655,21 +1664,26 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             effort,
             here,
             resume,
+            new,
+            project,
             json,
             home,
             workspace,
+            name,
         } => {
             let start = ConsoleStart {
                 model,
                 effort,
                 resume,
+                new,
+                project,
             };
             return console_command(
                 &Home::at(home)?,
-                start,
+                &start,
                 here,
                 json,
-                workspace.as_deref(),
+                (workspace.as_deref(), name.as_deref()),
                 out,
             );
         }
@@ -4204,18 +4218,18 @@ fn restore_command(copy: Option<PathBuf>, json: bool, out: &mut impl Write) -> R
 
 fn console_command(
     home: &Home,
-    start: ConsoleStart,
+    start: &ConsoleStart,
     here: bool,
     json: bool,
-    workspace: Option<&str>,
+    (workspace, name): (Option<&str>, Option<&str>),
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     if here {
-        return match headwork::ops::console::run_here(home, start, workspace)? {
+        return match headwork::ops::console::run_here(home, start, workspace, name)? {
             ConsoleHere::Running(row) => {
                 writeln!(
                     out,
-                    "a console runs already (session {}); use it, or end it with /exit first",
+                    "a console runs already (session {}); use it, end it with /exit first, or start another with --new",
                     row.id
                 )?;
                 Ok(ExitCode::SUCCESS)
@@ -4237,9 +4251,13 @@ fn console_command(
         ConsoleOpened::Running { session } => format!(
             "a console runs already (session {session}) in a terminal headwork cannot focus; switch to it there"
         ),
-        ConsoleOpened::Opened { workspace, surface } => {
+        ConsoleOpened::Opened {
+            workspace,
+            surface,
+            title,
+        } => {
             format!(
-                "opened the console in workspace `headwork console` ({workspace}, surface {surface})"
+                "opened {title} in workspace `headwork console` ({workspace}, surface {surface})"
             )
         }
     };

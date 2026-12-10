@@ -32,15 +32,23 @@ pub struct MachineView {
     pub park: Option<ParkView>,
     /// The asks the tick raised that wait on an answer, oldest first.
     pub asks: Vec<TickAsk>,
-    /// The console's session while one runs (`headwork console`); "Open console" focuses it instead of a second one.
-    pub console: Option<ConsoleView>,
+    /// The live consoles (`headwork console`), newest first; "Open console" focuses the newest, "New console" adds one.
+    pub console: Vec<ConsoleView>,
+    /// The configured projects, for the New console pick.
+    pub projects: Vec<String>,
 }
 
-/// The live console, as the Machine panel shows it.
+/// A live console, as the Machine panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConsoleView {
     /// Its session id.
     pub session: String,
+    /// Its tab title: `console`, `console-2`, ...
+    pub title: String,
+    /// The project whose main checkout it runs in; none for `<home>/console/`.
+    pub project: Option<String>,
+    /// Seconds since it started.
+    pub age_s: u64,
     /// The host surface it runs in; none for a console started with `--here` outside the host.
     pub surface: Option<String>,
 }
@@ -143,13 +151,29 @@ pub fn machine(db: &Path) -> Result<MachineView> {
             options: ask.options,
         });
     }
-    let console = store
-        .live_console_session()?
+    let project_rows = store.projects()?;
+    let mut console = Vec::new();
+    for row in store
+        .live_console_sessions()?
+        .into_iter()
         .filter(super::console::launcher_alive)
-        .map(|row| ConsoleView {
-            session: row.id,
+    {
+        let dir = store.session_dir(&row.id)?;
+        console.push(ConsoleView {
+            project: dir
+                .as_deref()
+                .and_then(|dir| super::console::project_of(&home, &project_rows, dir)),
+            age_s: store.session_age_s(&row.id)?,
+            title: row.rc_name,
             surface: row.host_surface,
+            session: row.id,
         });
+    }
+    let projects = project_rows
+        .into_iter()
+        .filter(|project| project.enabled)
+        .map(|project| project.name.to_string())
+        .collect();
     let dispatch = store.dispatch()?;
     let dispatch = DispatchView {
         paused: !dispatch.is_running(),
@@ -163,6 +187,7 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         park,
         asks,
         console,
+        projects,
     })
 }
 
@@ -190,7 +215,7 @@ fn summary_text(recaps: &Path, path: &Path) -> Option<(String, bool)> {
 }
 
 /// Whether two paths name the same folder, with `/` and `\` alike and, on Windows, without regard to case.
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(super) fn same_path(a: &Path, b: &Path) -> bool {
     let norm = |path: &Path| {
         let text = path.to_string_lossy().replace('\\', "/");
         let text = text.trim_end_matches('/').to_owned();

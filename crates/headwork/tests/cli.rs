@@ -1597,3 +1597,51 @@ fn spawn_names_the_replacement_of_a_removed_flag() {
         );
     }
 }
+
+#[test]
+fn board_lists_every_live_console_under_sessions_without_a_task() {
+    use headwork_core::{Actor, Role};
+    use headwork_store::{Launched, NewSession};
+
+    let home = home_with_fixture();
+    let mut store = headwork::home::Home::at(Some(home.path().to_path_buf()))
+        .unwrap()
+        .open_store()
+        .unwrap();
+    for (id, title) in [("console-1", "console"), ("console-2", "console-2")] {
+        store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role: Role::Console,
+                    rc_name: title.to_owned(),
+                    host: "wmux".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+        let pid = std::process::id();
+        store
+            .session_launcher_recorded(
+                id,
+                Launched {
+                    pid,
+                    identity: headwork_adapters::proc::identify(pid).as_ref(),
+                },
+            )
+            .unwrap();
+    }
+    drop(store);
+    let output = headwork(home.path(), &["board"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("sessions without a task"), "{text}");
+    assert!(text.contains("\n  console  "), "{text}");
+    assert!(text.contains("\n  console-2  "), "{text}");
+    let json = headwork(home.path(), &["board", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["console"].as_array().unwrap().len(), 2, "{value}");
+}

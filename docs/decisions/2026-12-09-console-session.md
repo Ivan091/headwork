@@ -1,5 +1,7 @@
 # 2026-12-09: The console, an on-demand session for steering headwork
 
+Superseded in part by `2026-12-10-several-consoles.md`: consoles are no longer one at a time, and `--project` can run one in a main checkout.
+
 Backlog #90. With the orchestrator gone (`2026-12-08-remove-orchestrator.md`), the user steers headwork from the
 dashboard or by typing CLI commands. Two gaps remained: the dashboard can be unreachable (tick down, port taken, phone off
 the tailnet), and a change of many steps takes many clicks. `headwork console` opens a Claude session with the headwork
