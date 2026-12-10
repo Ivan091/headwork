@@ -111,6 +111,9 @@ fn console_bash_table() {
         ("headwork backlog list", None),
         ("headwork backlog output list 90", None),
         ("headwork backlog refine", None),
+        ("headwork backlog refine --apply", Some(RuleId::ConsoleAdmin)),
+        ("headwork backlog output list 90", None),
+        ("headwork backlog refine", None),
         (
             "headwork backlog refine --apply",
             Some(RuleId::ConsoleAdmin),
@@ -2723,12 +2726,6 @@ fn a_worker_or_an_explorer_never_runs_a_hook_from_its_shell() {
         ("headwork hook --help", None),
         ("headwork board", None),
         ("headwork backlog list", None),
-        ("headwork backlog output list 90", None),
-        ("headwork backlog refine", None),
-        (
-            "headwork backlog refine --apply",
-            Some(RuleId::ConsoleAdmin),
-        ),
         ("echo headwork hook post-tool-use", None),
         ("grep hook docs/backlog.md", None),
     ];

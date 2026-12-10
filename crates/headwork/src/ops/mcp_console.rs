@@ -134,7 +134,8 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_edit",
-        description: "Change an item's fields. A null clears `section`, `not_before`, `due` and `parent`. Never sets allowed commands or go.",
+        description: "Change an item's fields. A null clears `section`, `not_before`, `due` and `parent`. \
+                      Never sets allowed commands or go.",
         schema: || {
             object(
                 json!({

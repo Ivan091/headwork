@@ -8,7 +8,7 @@ and it acts only on the user's words.
 
 - **Name.** `console`: a session you type in to steer headwork. The word was free (no subcommand, role or actor) and does
   not clash with the retired `orchestrator` and `root`, which keep parsing as before.
-- **Store.** A `sessions` row with role `console` and no task. Migration 0055 rebuilds `sessions`, `usage` and
+- **Store.** A `sessions` row with role `console` and no task. Migration 0056 rebuilds `sessions`, `usage` and
   `usage_daily` so their role CHECK lists allow `console`; `orchestrator` and every older word stay allowed, so stored
   rows read as before. The `sessions` rebuild runs with foreign keys off (`REBUILDS`), as `asks` and `screen_samples`
   point at it. New words: `Role::Console`, `Actor::Console`, `UsageRole::Console`; the console's backlog moves count as
