@@ -9,7 +9,6 @@
 
 mod common;
 
-use common::git;
 use std::path::Path;
 
 use headwork::home::Home;
@@ -158,14 +157,13 @@ impl World {
                     .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
                     .unwrap_or_default();
                 let note = args.get("note").and_then(Value::as_str);
-                ops::analyze(&mut self.store, &env, &self.prs, &ids, note)
+                ops::analyze(&mut self.store, &env, &ids, note)
                     .and_then(|done| Ok(serde_json::to_string_pretty(&done)?))
             }
             "backlog_start" => id("id").ok_or_else(missing).and_then(|id| {
                 Ok(serde_json::to_string_pretty(&ops::start(
                     &mut self.store,
                     &env,
-                    &self.prs,
                     id,
                 )?)?)
             }),
@@ -173,7 +171,6 @@ impl World {
                 Ok(serde_json::to_string_pretty(&ops::unblock(
                     &mut self.store,
                     &env,
-                    &self.prs,
                     id,
                 )?)?)
             }),
@@ -192,11 +189,6 @@ impl World {
                     id,
                     note,
                 )?)?)
-            }),
-            "backlog_integrate" => id("epic").ok_or_else(missing).and_then(|id| {
-                Ok(serde_json::to_string_pretty(
-                    &headwork::ops::epic::integrate_now(&mut self.store, &env, id)?,
-                )?)
             }),
             "backlog_edit" => id("id").ok_or_else(missing).and_then(|item| {
                 let mut edit = headwork_store::BacklogEdit {
@@ -245,7 +237,7 @@ impl World {
                 ops::add(&mut self.store, &env, &request)
                     .and_then(|change| Ok(serde_json::to_string_pretty(&change)?))
             }
-            "spawn" => spawn_as_user(&mut self.store, &env, &self.prs, args),
+            "spawn" => spawn_as_user(&mut self.store, &env, args),
             _ => return None,
         };
         Some(result)
@@ -1998,7 +1990,7 @@ fn an_analyzer_s_item_block_is_refused_and_an_epic_verdict_needs_children() {
         exe: Path::new(EXE),
         actor: Actor::Tick,
     };
-    headwork::ops::spawn::pump(&mut w.store, &env, &w.prs).unwrap();
+    headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
     assert!(
         open(&w) > 0,
         "the pump after the analyzer's close starts a ready child"
@@ -2268,50 +2260,6 @@ fn analysis_finish_writes_the_plan_file_headwork_named_even_when_a_note_starts_w
 }
 
 #[test]
-fn plan_add_with_a_lost_integration_child_adds_the_child_and_no_edge() {
-    use headwork_core::Actor;
-    use headwork_core::backlog::{BacklogActor, Target};
-    use headwork_store::{BacklogMove, EpicClaim};
-    let mut w = world();
-    let (epic, explorer) = w.spin_up("Lost integration");
-    w.worker_ok(
-        &explorer,
-        "plan_add",
-        &json!({ "text": "Integrate", "brief": "Goal: integrate\n" }),
-    );
-    let integration = w.last_item();
-    w.store.record_epic_branch(epic, "demo", "epic-x").unwrap();
-    w.store.set_integration_item(epic, integration).unwrap();
-    let claim = w
-        .store
-        .claim_epic_child(integration, 0, Actor::Tick)
-        .unwrap();
-    assert!(matches!(claim, EpicClaim::Claimed(_)), "{claim:?}");
-    let lost = BacklogMove::new(
-        Target::Blocked {
-            reason: BlockReason::TaskLost,
-            note: Some("task failed".to_owned()),
-        },
-        BacklogActor::Headwork,
-        Actor::Tick,
-        true,
-    );
-    w.store.move_backlog_item(integration, &lost).unwrap();
-    w.worker_ok(
-        &explorer,
-        "plan_add",
-        &json!({ "text": "Late piece", "brief": "Goal: late\n" }),
-    );
-    let late = w.last_item();
-    assert_ne!(late, integration);
-    assert_eq!(
-        w.store.backlog_item(integration).unwrap().deps,
-        Vec::<i64>::new()
-    );
-    assert_eq!(w.status(late), BacklogStatus::Backlog);
-}
-
-#[test]
 fn backlog_edit_moves_an_item_into_an_epic_and_zero_takes_it_out() {
     let mut w = world();
     let epic = w.add_epic("Holder");
@@ -2326,67 +2274,6 @@ fn backlog_edit_moves_an_item_into_an_epic_and_zero_takes_it_out() {
     w.ok("backlog_edit", &json!({ "id": item, "parent": 0 }));
     assert_eq!(w.store.backlog_item(item).unwrap().parent, None);
     let (is_error, text) = w.tool("backlog_edit", &json!({ "id": item, "parent": item }));
-    assert!(is_error, "{text}");
-}
-
-#[test]
-fn backlog_integrate_refuses_an_epic_without_a_branch_and_moves_its_open_children_after_one() {
-    use headwork_core::backlog::{BacklogActor, ItemKind, Target};
-    use headwork_store::BacklogMove;
-    let mut w = world();
-    let origin = w.dir.path().join("origin.git");
-    git(
-        w.dir.path(),
-        &["init", "-q", "--bare", "-b", "master", "origin.git"],
-    );
-    let main = w.dir.path().join("demo");
-    git(
-        &main,
-        &["remote", "add", "origin", &origin.display().to_string()],
-    );
-    git(&main, &["push", "-q", "origin", "master"]);
-    git(&main, &["remote", "set-head", "origin", "master"]);
-    let (epic, explorer) = w.spin_up("Shipped in parts");
-    let mut children = Vec::new();
-    for text in ["A piece", "B piece"] {
-        w.worker_ok(
-            &explorer,
-            "plan_add",
-            &json!({ "text": text, "brief": format!("Goal: {text}\n") }),
-        );
-        children.push(w.last_item());
-    }
-    let (a, b) = (children[0], children[1]);
-    w.worker_ok(&explorer, "plan_depend", &json!({ "id": b, "on": [a] }));
-    let task = w.store.find_task(&explorer).unwrap().unwrap();
-    w.store
-        .record_partial_outcome(&task, "session", Some("planned"), Actor::Worker)
-        .unwrap();
-    w.store.drop_task(task.id, Actor::User).unwrap();
-    w.store
-        .move_backlog_item(
-            epic,
-            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
-        )
-        .unwrap();
-    let (is_error, text) = w.tool("backlog_integrate", &json!({ "epic": epic }));
-    assert!(is_error && text.contains("no integration branch"), "{text}");
-    w.store
-        .record_epic_branch(epic, "demo", "epic-1-shipped-in-parts")
-        .unwrap();
-    let step = |target| BacklogMove::new(target, BacklogActor::Headwork, Actor::Tick, true);
-    w.store
-        .move_backlog_item(a, &step(Target::InProgress))
-        .unwrap();
-    w.store.move_backlog_item(a, &step(Target::Done)).unwrap();
-    let (is_error, text) = w.tool("backlog_integrate", &json!({ "epic": epic }));
-    assert!(!is_error, "{text}");
-    assert!(text.contains("follow-up epic"), "{text}");
-    let moved = w.store.backlog_item(b).unwrap();
-    let follow = w.store.backlog_item(moved.parent.unwrap()).unwrap();
-    assert_ne!(follow.id, epic);
-    assert_eq!(follow.kind, ItemKind::Epic);
-    let (is_error, text) = w.tool("backlog_integrate", &json!({}));
     assert!(is_error, "{text}");
 }
 
@@ -3407,12 +3294,7 @@ fn a_go_whose_spawn_fails_still_finishes_the_analysis_and_says_so() {
     assert!(!is_error, "the analyzer may close: {text}");
 }
 
-fn spawn_as_user(
-    store: &mut Store,
-    env: &Env<'_>,
-    git: &FakeGit,
-    args: &Value,
-) -> anyhow::Result<String> {
+fn spawn_as_user(store: &mut Store, env: &Env<'_>, args: &Value) -> anyhow::Result<String> {
     use headwork_core::{PermissionMode, ProjectName, Slug, TaskRequest};
     let text = |key: &str| args.get(key).and_then(Value::as_str);
     let project = ProjectName::new(text("project").unwrap_or_default().to_owned())?;
@@ -3435,7 +3317,6 @@ fn spawn_as_user(
     std::fs::write(&file, text("brief").unwrap_or_default())?;
     let request = headwork::ops::spawn::SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
-        base: None,
         request: TaskRequest {
             project,
             slug,
@@ -3459,7 +3340,6 @@ fn spawn_as_user(
     let result = headwork::ops::backlog::spawn_linked(
         store,
         env,
-        git,
         &request,
         args.get("backlog").and_then(Value::as_i64),
         headwork_core::backlog::MoveVia::Spawn,
@@ -3553,31 +3433,4 @@ fn an_analyzers_go_during_a_dispatch_pause_records_the_go_and_spawns_nothing_unt
     let tasks = w.store.board(true).unwrap().tasks;
     assert_eq!(tasks.len(), 1, "only the analyzer exists: {tasks:?}");
     assert_ne!(w.status(id), BacklogStatus::InProgress, "not started");
-}
-
-#[test]
-fn analysis_split_and_plan_integration_opt_an_epic_into_an_integration_branch() {
-    let mut w = world();
-    let (plain, analyzer) = w.analyze_plain("Plain split");
-    w.worker_ok(&analyzer, "analysis_split", &json!({}));
-    assert!(
-        !w.store.epic_integration(plain).unwrap(),
-        "plain unless the analyzer opts in"
-    );
-    assert!(
-        w.tool_names(&analyzer)
-            .contains(&"plan_integration".to_owned())
-    );
-    let (is_error, text) = w.worker(&analyzer, "plan_integration", &json!({ "on": true }));
-    assert!(!is_error, "{text}");
-    assert!(w.store.epic_integration(plain).unwrap());
-    let (is_error, text) = w.worker(&analyzer, "plan_integration", &json!({ "on": false }));
-    assert!(!is_error, "{text}");
-    assert!(!w.store.epic_integration(plain).unwrap());
-
-    let (opted, second) = w.analyze_plain("Opted-in split");
-    w.worker_ok(&second, "analysis_split", &json!({ "integration": true }));
-    assert!(w.store.epic_integration(opted).unwrap());
-    let (is_error, text) = w.worker(&second, "analysis_split", &json!({ "integration": true }));
-    assert!(is_error && text.contains("epic already"), "{text}");
 }

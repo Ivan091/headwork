@@ -1,3 +1,5 @@
+Superseded by `2026-12-10-drop-epic-integration-branches.md`.
+
 # Epics merge to master by default; the integration branch is a per-epic opt-in
 
 Date: 2026-12-10. Backlog item #567. Replaces point 1 of `2026-11-29-epic-integration-branch.md` (every epic of a project that

@@ -157,7 +157,6 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "close": { "type": "string" },
                     "effort": { "type": "string" },
                     "migration": { "type": "boolean" },
-                    "integration": { "type": "boolean", "description": "An epic only, until its first part starts." },
                     "scene": { "type": "string" },
                 }),
                 &["id"],
@@ -681,7 +680,7 @@ impl Server<'_> {
         }
         super::close::reap(self.store, &self.env)?;
         super::prs::refresh_dependencies(self.store, &self.env, self.git)?;
-        to_text(&pump(self.store, &self.env, self.git)?)
+        to_text(&pump(self.store, &self.env)?)
     }
 }
 

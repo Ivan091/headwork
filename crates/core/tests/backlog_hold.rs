@@ -14,7 +14,6 @@ fn facts(id: i64, project: &str, migration: bool, scene: Option<&str>) -> HoldFa
         name: format!("{project}-t{id}"),
         project: project.to_owned(),
         holds: TaskHolds::new(migration, scene),
-        integration_epic: None,
     }
 }
 
@@ -44,39 +43,6 @@ fn migrations_hold_within_a_project_only() {
         kind(&facts(1, "p", false, None), &[facts(2, "p", true, None)]),
         None,
         "candidate plans none"
-    );
-}
-
-#[test]
-fn children_of_one_integration_epic_do_not_hold_each_other() {
-    let mut candidate = facts(1, "p", true, None);
-    candidate.integration_epic = Some(7);
-    let mut same = facts(2, "p", true, None);
-    same.integration_epic = Some(7);
-    let mut other = facts(3, "p", true, None);
-    other.integration_epic = Some(8);
-    assert_eq!(kind(&candidate, &[same]), None, "same epic");
-    assert_eq!(
-        kind(&candidate, &[other]),
-        Some(HoldKind::Migration),
-        "other epic"
-    );
-    assert_eq!(
-        kind(&candidate, &[facts(4, "p", true, None)]),
-        Some(HoldKind::Migration),
-        "holder outside an epic"
-    );
-    assert_eq!(
-        kind(
-            &facts(1, "p", true, None),
-            &[{
-                let mut inside = facts(2, "p", true, None);
-                inside.integration_epic = Some(7);
-                inside
-            }]
-        ),
-        Some(HoldKind::Migration),
-        "candidate outside an epic"
     );
 }
 
@@ -174,7 +140,6 @@ fn a_planned_item_is_held_by_a_live_task_and_never_confused_with_task_zero() {
         parent: None,
         project: "p".to_owned(),
         holds: TaskHolds::new(true, None),
-        integration_epic: None,
     };
     let mut zero = facts(0, "p", true, None);
     assert_eq!(

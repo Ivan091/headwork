@@ -927,7 +927,6 @@ struct EditBody {
     #[serde(default)]
     parent: Patch<i64>,
     go: Option<bool>,
-    integration: Option<bool>,
     brief: Option<String>,
     task_kind: Option<String>,
     model: Option<Model>,
@@ -1466,7 +1465,6 @@ impl EditBody {
             },
             go: self.go,
             parent: self.parent.into_edit(|parent| parent),
-            integration: self.integration,
         })
     }
 }
@@ -1734,8 +1732,6 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::NameTaken(_)
         | StoreError::UnknownRule(_)
         | StoreError::NotALead { .. }
-        | StoreError::NoEpicBranch(_)
-        | StoreError::NoTaskBase(_)
         | StoreError::UnknownOutput(_)
         | StoreError::OutputRefused(_)
         | StoreError::InvalidBacklogItem(_) => 409,
@@ -1793,12 +1789,12 @@ fn act(
             };
             done(&backlog::add(store, env, &request)?)
         }
-        WriteAction::Groom { project } => changed(&super::groom::start(store, env, git, project)?),
+        WriteAction::Groom { project } => changed(&super::groom::start(store, env, project)?),
         WriteAction::Analyze { ids, note } => {
-            analyzed(&backlog::analyze(store, env, git, ids, note.as_deref())?)
+            analyzed(&backlog::analyze(store, env, ids, note.as_deref())?)
         }
         WriteAction::Reanalyze { id, note } => {
-            analyzed(&backlog::analyze(store, env, git, &[*id], note.as_deref())?)
+            analyzed(&backlog::analyze(store, env, &[*id], note.as_deref())?)
         }
         WriteAction::Cancel { ids, reason } => {
             let outcomes: Vec<ItemOutcome> = ids
@@ -1879,7 +1875,7 @@ fn act(
                 "parts": report.parts,
                 "dropped": report.dropped,
             });
-            Ok(acted(Acted::of(&body)?.pumped(pump(store, env, git))))
+            Ok(acted(Acted::of(&body)?.pumped(pump(store, env))))
         }
         WriteAction::ReopenFinding { id, note } => {
             let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;
@@ -1893,19 +1889,19 @@ fn act(
             *output,
         )?),
         WriteAction::StartDeps { id, ids } => {
-            let results = backlog::start_deps(store, env, git, *id, ids.as_deref())?;
+            let results = backlog::start_deps(store, env, *id, ids.as_deref())?;
             started_deps(&results)
         }
         WriteAction::Item { id, verb } => {
             let id = *id;
             let change = match verb {
-                ItemVerb::Start => backlog::start_or_approve(store, env, git, id)?,
-                ItemVerb::StartNow => backlog::start_now(store, env, git, id)?,
+                ItemVerb::Start => backlog::start_or_approve(store, env, id)?,
+                ItemVerb::StartNow => backlog::start_now(store, env, id)?,
                 ItemVerb::Later => backlog::later(store, env, id)?,
-                ItemVerb::Unblock => backlog::unblock(store, env, git, id)?,
+                ItemVerb::Unblock => backlog::unblock(store, env, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
                 ItemVerb::DropCancelledDeps => drop_cancelled_dependencies(store, env, id)?,
-                ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, git, id)?),
+                ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, id)?),
                 ItemVerb::Read | ItemVerb::Unread => return mark_results(store, env, id, *verb),
                 ItemVerb::StartDeps => {
                     return Err(Refusal::bad_input("start-deps takes its own action").into());

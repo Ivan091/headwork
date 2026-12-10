@@ -2,7 +2,6 @@
 //! refusal of a user start, and the `headwork dispatch` commands.
 
 use anyhow::Result;
-use headwork_adapters::git::GitHost;
 use headwork_core::{Actor, MachineMode};
 use headwork_store::{DispatchChange, Store};
 use serde_json::json;
@@ -92,14 +91,14 @@ pub struct Resumed {
 /// # Errors
 ///
 /// Returns the store's error when the switch cannot be cleared; a failed pump after it is reported in the text.
-pub fn resume(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Resumed> {
+pub fn resume(store: &mut Store, env: &Env<'_>) -> Result<Resumed> {
     match store.resume_dispatch(env.actor)? {
         DispatchChange::Unchanged => Ok(Resumed {
             text: "dispatch is running; nothing to resume\n".to_owned(),
             pumped: Vec::new(),
         }),
         DispatchChange::Changed | DispatchChange::NoteUpdated => {
-            let (text, pumped) = match pump(store, env, git) {
+            let (text, pumped) = match pump(store, env) {
                 Ok(pumped) => ("dispatch resumed\n".to_owned(), pumped),
                 Err(error) => (
                     format!(

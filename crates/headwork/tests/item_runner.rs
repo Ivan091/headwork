@@ -111,12 +111,7 @@ impl World {
             exe: Path::new(EXE),
             actor,
         };
-        pump(
-            &mut self.store,
-            &env,
-            &headwork_adapters::git::FakeGit::new(),
-        )
-        .unwrap()
+        pump(&mut self.store, &env).unwrap()
     }
 
     fn flagged(&mut self, text: &str, analyzed: bool) -> i64 {
@@ -832,13 +827,7 @@ fn a_manual_start_at_the_limit_succeeds_with_a_warning_and_an_event() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let change = headwork::ops::backlog::start(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        manual,
-    )
-    .unwrap();
+    let change = headwork::ops::backlog::start(&mut w.store, &env, manual).unwrap();
     assert_eq!(w.status(manual), BacklogStatus::InProgress, "never refused");
     let warning = change.wip_over.as_deref().unwrap();
     assert!(warning.contains("2 of 2"), "{warning}");

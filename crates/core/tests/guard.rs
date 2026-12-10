@@ -3,7 +3,7 @@
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::stop::{MAX_BLOCKS, StopFacts, check_stop};
 use headwork_core::guard::{
-    DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool,
+    DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool,
     repo_from_url,
 };
 use headwork_core::wait::WaitTarget;
@@ -46,7 +46,6 @@ fn worker(branch: &str) -> Scope {
         may_install: false,
         reviewer: false,
         explorer: false,
-        epic_pr: EpicPr::NotEpic,
         merge_ask: MergeAsk::Clear,
         deliver_command: None,
         enforced: Vec::new(),
@@ -91,7 +90,6 @@ fn console() -> Scope {
         may_install: false,
         reviewer: false,
         explorer: false,
-        epic_pr: EpicPr::NotEpic,
         merge_ask: MergeAsk::Clear,
         enforced: RuleId::ALL.to_vec(),
     }
@@ -3558,41 +3556,6 @@ fn the_retired_ask_recommended_first_id_still_parses() {
 }
 
 #[test]
-fn a_held_part_may_not_merge_and_must_open_its_pull_request_against_the_epic_branch() {
-    let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
-        Decision::Allow => None,
-        Decision::Deny(verdict) => Some(verdict.rule),
-    };
-    let mut part = worker("sand");
-    part.epic_pr = EpicPr::Part {
-        base: Some("epic-7-x".to_owned()),
-        hold: Some("#3 waits on its dependency #2, not done yet".to_owned()),
-    };
-    let held = Some(RuleId::EpicMergeHold);
-    let table = [
-        ("gh pr merge 5 --squash", held),
-        ("gh pr view 5", None),
-        ("gh pr create --title t", held),
-        ("gh pr create --base master --title t", held),
-        ("gh pr create --base epic-7-xy", held),
-        ("gh pr create --base epic-7-x --title t", None),
-        ("gh pr create --base=epic-7-x", None),
-        ("gh pr create -B epic-7-x", None),
-    ];
-    for (command, expected) in table {
-        assert_eq!(rule_of(&part, command), expected, "{command}");
-    }
-    let mut unread = worker("sand");
-    unread.epic_pr = EpicPr::Unread("database is locked".to_owned());
-    assert_eq!(rule_of(&unread, "gh pr merge 5 --squash"), held);
-    assert_eq!(rule_of(&unread, "gh pr create --title t"), held);
-    assert_eq!(rule_of(&unread, "gh pr view 5"), None);
-    let free = worker("sand");
-    assert_eq!(rule_of(&free, "gh pr merge 5 --squash"), None);
-    assert_eq!(rule_of(&free, "gh pr create --title t"), None);
-}
-
-#[test]
 fn a_merge_ask_task_may_not_merge_before_the_review_answer() {
     let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
         Decision::Allow => None,
@@ -3672,34 +3635,6 @@ fn the_retired_deletion_rule_still_parses_and_nothing_produces_it() {
     assert!(
         matches!(check_tool(&waiting, &bash("gh pr merge 5")), Decision::Deny(verdict)
             if verdict.rule == RuleId::MergeAskUnanswered)
-    );
-}
-
-#[test]
-fn a_shadow_epic_hold_does_not_hide_an_enforced_merge_ask_refusal() {
-    let rule_of = |scope: &Scope| match check_tool(scope, &bash("gh pr merge 5")) {
-        Decision::Allow => None,
-        Decision::Deny(verdict) => Some(verdict.rule),
-    };
-    let mut both = worker("sand");
-    both.epic_pr = EpicPr::Unread("database is locked".to_owned());
-    both.merge_ask = MergeAsk::Unanswered;
-    assert_eq!(
-        rule_of(&both),
-        Some(RuleId::EpicMergeHold),
-        "nothing enforced: the first refusal"
-    );
-    both.enforced = vec![RuleId::MergeAskUnanswered];
-    assert_eq!(
-        rule_of(&both),
-        Some(RuleId::MergeAskUnanswered),
-        "the enforced rule is reported"
-    );
-    both.enforced = vec![RuleId::EpicMergeHold];
-    assert_eq!(
-        rule_of(&both),
-        Some(RuleId::EpicMergeHold),
-        "and the other way round"
     );
 }
 

@@ -8,7 +8,6 @@ use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
 
-use headwork_adapters::branches::EnsuredBranch;
 use headwork_adapters::runtime::ClaudeLaunch;
 use headwork_adapters::shell::default_shell;
 use headwork_adapters::worktree::{WorktreeError, Worktrees, parse_porcelain, same_path};
@@ -350,32 +349,12 @@ fn a_template_gets_the_base_and_a_fetch() {
 }
 
 #[test]
-fn a_remote_branch_is_created_from_the_default_branch_once_and_never_forced() {
+fn the_default_branch_is_read_from_origin_after_a_fetch() {
     let dir = repo_with_origin();
     let main = dir.path().join("main");
-    let origin = dir.path().join("origin.git");
     let worktrees = Worktrees::new("bash", &main);
+    worktrees.fetch_origin().unwrap();
     assert_eq!(worktrees.default_branch().unwrap(), "master");
-    assert_eq!(
-        worktrees.ensure_remote_branch("epic-3-sand").unwrap(),
-        EnsuredBranch::Created
-    );
-    assert_eq!(
-        head_of(&origin, "refs/heads/epic-3-sand"),
-        head_of(&origin, "refs/heads/master")
-    );
-    assert!(worktrees.remote_branch_exists("epic-3-sand").unwrap());
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
-    git(&main, &["push", "-q", "origin", "master"]);
-    assert_eq!(
-        worktrees.ensure_remote_branch("epic-3-sand").unwrap(),
-        EnsuredBranch::Existing
-    );
-    assert_ne!(
-        head_of(&origin, "refs/heads/epic-3-sand"),
-        head_of(&origin, "refs/heads/master"),
-        "an existing branch is left alone"
-    );
 }
 
 #[test]
@@ -384,7 +363,6 @@ fn the_default_branch_falls_back_to_main_and_a_missing_origin_fails() {
     let main = dir.path().join("main");
     let worktrees = Worktrees::new("bash", &main);
     assert!(worktrees.fetch_origin().is_err(), "no origin");
-    assert!(worktrees.ensure_remote_branch("epic-4").is_err());
     let origin = dir.path().join("origin.git");
     std::fs::create_dir(&origin).unwrap();
     git(&origin, &["init", "-q", "--bare", "-b", "main"]);

@@ -278,15 +278,6 @@ CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any
 target. A pull request recorded merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker that stops with a merged pull request and nothing else open gets the `Log` rule `stop-merged-not-done` ("call `done`"), checked after the enforced `stop-unfinished`. It starts
 as a `Log` rule in `RuleId::mode`; promoting it is a reviewed change
 (`docs/decisions/2026-11-30-headwork-wait.md`).
-
-## An integration epic on this machine
-
-An epic of a project that takes it (`docs/backlog.md`, section 16) leaves branches on origin named `epic-<id>-<words>`, one per
-epic, that nobody commits on. Its parts open pull requests into that branch, so master and the release workflow do not move
-while the parts merge. The epic's last child opens one pull request into master; its merge runs the full CI and ships one
-release. If that release misbehaves, roll back with `headwork update --to <tag>` (the tag of the release before it). After the
-epic is done its branch can be deleted on origin. A park keeps the branches and the store rows (`epic_branches`, `task_bases`).
-
 ## Migration on this machine (step 0)
 
 Milestone 7 installed headwork for real, with `hooks.enforce = false` (shadow mode). `headwork doctor` checks all of it
@@ -474,8 +465,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `import`, `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
-`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` and
-`integrate` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
+`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
 the default port, with `--open` or with `--takeover`.
 
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
@@ -499,7 +489,7 @@ a test that walks the tool table, so a new tool has to be placed:
 - Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,
   `drop`, `answer`, `clean`, `reap`, `update`, `migrate_list`, `migrate_mark`, `park`, `resume`,
   `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,
-  `backlog_unblock`, `backlog_retry`, `backlog_integrate`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
+  `backlog_unblock`, `backlog_retry`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
   close it would start, which refuses, as does the done check's command.
 - `git_host` gives the server `FakeGit`, so nothing asks GitHub.
 

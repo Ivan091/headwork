@@ -6,8 +6,8 @@
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, ChildBrief, EpicChild,
     EpicFacts, EpicLimits, EpicStep, MoveFacts, MoveRefusal, MoveVia, ReplanBrief, ReplanCause,
-    ReplanTrigger, ReturnTo, Start, Target, child_brief, child_slug, epic_step, goal_line,
-    replan_brief, transition,
+    ReplanTrigger, ReturnTo, Target, child_brief, child_slug, epic_step, goal_line, replan_brief,
+    transition,
 };
 
 fn date(text: &str) -> BacklogDate {
@@ -23,11 +23,9 @@ fn child(id: i64, status: BacklogStatus) -> EpicChild {
         agent: true,
         not_before: None,
         skip: None,
-        foreign: false,
         block_event: None,
         block_replanned: false,
         replan_counted: false,
-        deps: Vec::new(),
     }
 }
 
@@ -54,10 +52,6 @@ fn facts(children: Vec<EpicChild>) -> EpicFacts {
         replans: 0,
         replan_refusal: None,
         today: date("2026-11-28"),
-        integration: false,
-        branch: None,
-        integration_item: None,
-        plan_confirmed: false,
     }
 }
 
@@ -69,7 +63,7 @@ const LIMITS: EpicLimits = EpicLimits {
 
 fn run(starts: &[i64]) -> EpicStep {
     EpicStep::Run {
-        starts: starts.iter().copied().map(Start::ready).collect(),
+        starts: starts.to_vec(),
         skipped: Vec::new(),
         held: false,
     }
@@ -170,7 +164,7 @@ fn not_before_owner_and_project_decide_which_backlog_children_are_ready() {
     assert_eq!(
         epic_step(&facts(vec![later, today, users, elsewhere]), &LIMITS),
         EpicStep::Run {
-            starts: vec![Start::ready(3)],
+            starts: vec![3],
             skipped: vec![(5, "project elsewhere".to_owned())],
             held: false,
         }
@@ -194,7 +188,7 @@ fn the_session_room_caps_the_starts_and_says_when_it_held_one() {
         assert_eq!(
             epic_step(&facts(children.clone()), &limits),
             EpicStep::Run {
-                starts: starts.into_iter().map(Start::ready).collect(),
+                starts: starts.into_iter().collect(),
                 skipped: Vec::new(),
                 held
             },

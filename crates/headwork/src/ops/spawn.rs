@@ -9,7 +9,6 @@
 //! exists (`headwork_core::user_go`). A brief of kind `explore` without a `Writes:` path under `[hooks] brief_writable` is
 //! refused as `explore-no-report`, unless the task is a part of an exploration.
 
-use headwork_adapters::git::GitHost;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -43,8 +42,6 @@ pub struct SpawnRequest<'a> {
     /// The item an explorer is spawned for, recorded on the task: an epic it plans (`docs/backlog.md`, section 12) or an
     /// item it analyzes (section 15).
     pub epic: Option<Explored>,
-    /// The base of a part of an integration epic, recorded before the task's worktree is made.
-    pub base: Option<PartBase<'a>>,
     /// What the task plans that can collide with another task: a store migration, a me-sim scene (start holds).
     pub holds: TaskHolds,
 }
@@ -67,17 +64,6 @@ impl Explored {
             Self::Epic(id) | Self::Analysis(id) => id,
         }
     }
-}
-
-/// The start point of a part of an integration epic (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PartBase<'a> {
-    /// The epic.
-    pub epic: i64,
-    /// The branch the part starts from: the epic branch, or the branch of the dependency it starts on early.
-    pub branch: &'a str,
-    /// The dependency it starts on early.
-    pub dep_item: Option<i64>,
 }
 
 /// What happened to one queued task when the queue was run.
@@ -315,7 +301,7 @@ fn spawn_checked(
     Ok((store.task(task.id)?, pumped))
 }
 
-/// Records what a task is for: the epic an explorer plans and the base a part of an integration epic starts from.
+/// Records what a task is for: the epic an explorer plans.
 fn record_origin(
     store: &mut Store,
     env: &Env<'_>,
@@ -324,9 +310,6 @@ fn record_origin(
 ) -> Result<()> {
     if let Some(explored) = new.epic {
         store.set_task_epic(task, explored.item(), env.actor)?;
-    }
-    if let Some(base) = new.base {
-        store.record_task_base(task, base.epic, base.branch, base.dep_item)?;
     }
     Ok(())
 }
@@ -356,12 +339,12 @@ fn keeps_brief(path: &Path, brief: &str) -> Result<()> {
 /// # Errors
 ///
 /// Fails only when the store fails.
-pub fn pump(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Vec<Pumped>> {
+pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
     super::sandbox::refuse_outside(env.home, "starting queued tasks")?;
     let mut out = pump_queue(store, env)?;
-    out.extend(super::items::run(store, env, git));
-    out.extend(super::epic::run(store, env, git));
-    out.extend(super::analysis_runner::run(store, env, git));
+    out.extend(super::items::run(store, env));
+    out.extend(super::epic::run(store, env));
+    out.extend(super::analysis_runner::run(store, env));
     Ok(out)
 }
 
@@ -413,9 +396,6 @@ fn open_pane(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<String> {
     let main = env.main_path(task)?;
     let dir = env.task_dir(task)?;
     let slug = task.slug().as_str();
-    let base_ref = store
-        .task_base(task.id)?
-        .map(|base| format!("origin/{}", base.base_branch));
     if !task.in_main {
         if !dir.exists() {
             let (main_text, dir_text) = (slashed(&main), slashed(&dir));
@@ -424,7 +404,7 @@ fn open_pane(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<String> {
                 branch: slug,
                 main: &main_text,
                 worktree: &dir_text,
-                base: base_ref.as_deref(),
+                base: None,
             };
             env.worktrees(task)?.create(&project.worktree_new, &vars)?;
             ensure!(

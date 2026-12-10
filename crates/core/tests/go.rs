@@ -7,7 +7,6 @@ fn only_an_end_a_return_to_the_backlog_or_a_new_analysis_ends_the_go() {
     let cases = [
         (MoveKind::Add, false),
         (MoveKind::Start, false),
-        (MoveKind::EarlyStart, false),
         (MoveKind::Relink, false),
         (MoveKind::Respawn, false),
         (MoveKind::Finish, true),

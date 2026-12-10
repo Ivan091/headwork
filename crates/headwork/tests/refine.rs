@@ -200,7 +200,7 @@ fn a_change_the_user_undid_is_not_made_again() {
     let env = env!(w);
     let git = FakeGit::new();
     refine::run(&mut w.store, &env, &git, true).unwrap();
-    backlog::unblock(&mut w.store, &user_env!(w), &git, waiting).unwrap();
+    backlog::unblock(&mut w.store, &user_env!(w), waiting).unwrap();
     let again = refine::run(&mut w.store, &env, &git, true).unwrap();
     assert!(again.applied.is_empty(), "{again:?}");
     assert_eq!(
