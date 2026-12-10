@@ -215,14 +215,15 @@ impl Env<'_> {
     }
 }
 
-/// The terminal host the config names; over a sandbox home the fake host in memory, whatever the config says, so no pane
-/// is touched.
+/// The terminal host the config names; the fake one over a sandbox home or a test scratch home.
+///
+/// A test scratch home is one in `target/tmp` whose config names no `host_bin`: no pane is touched and no Claude session starts.
 ///
 /// # Errors
 ///
 /// Never fails today; a host this build cannot drive would.
 pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
-    if home.is_sandbox() {
+    if home.is_sandbox() || (home.is_test_scratch() && config.machine.host_bin.is_none()) {
         return Ok(Box::new(FakeHost::new()));
     }
     build_host(config, || Ok(home.root().to_path_buf()))
