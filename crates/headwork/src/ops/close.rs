@@ -261,10 +261,11 @@ pub fn close_forced(
     env: &Env<'_>,
     git: &dyn GitHost,
     id: TaskId,
+    caller_session: Option<&str>,
 ) -> Result<CloseReport> {
     super::sandbox::refuse_outside(env.home, "closing a task")?;
     if env.actor == Actor::Worker {
-        return Err(Refusal::guard("a worker does not force-close a task: ask the user").into());
+        return Err(Refusal::user_only("force-close a task", caller_session).into());
     }
     let task = store.task(id)?;
     if task.state != TaskState::Closing {

@@ -31,12 +31,17 @@ const BASE_CANDIDATES: &[&str] = &[
 
 /// What the implementing lead does once its review runs; `review_start` returns it, since the lead's rules have no room
 /// left under the hook's context limit.
-pub const LEAD_NEXT: &str = "The reviewer lead runs now as the part `review`; you may stop and wait for its findings. \
-     Fix or dispute every finding it sends: a dispute gives its reason (at level 2 and 3, evidence: a test, a code \
-     reference, a doc line). Commit the fixes, then record every answer with `review_resolve` (each finding by its \
-     number, `fixed` with the commit or `disputed` with the reason) and tell the reviewer lead with `SendMessage`; never \
-     argue outside that answer. Your `done` waits until the review finishes; then tell the user its outcome in one \
-     line.";
+fn lead_next(reviewer: &str) -> String {
+    format!(
+        "The reviewer lead runs now as the part `{reviewer}`; you may stop and wait for its findings. Address it with \
+         `SendMessage` to exactly `{reviewer}`, never a bare `review` or `reviewer`: with two reviews live a bare name \
+         is ambiguous. Fix or dispute every finding it sends: a dispute gives its reason (at level 2 and 3, evidence: \
+         a test, a code reference, a doc line). Commit the fixes, then record every answer with `review_resolve` (each \
+         finding by its number, `fixed` with the commit or `disputed` with the reason) and tell the reviewer lead with \
+         `SendMessage`; never argue outside that answer. Your `done` waits until the review finishes; then tell the \
+         user its outcome in one line."
+    )
+}
 
 /// How a review starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +64,10 @@ pub struct Started {
     pub worktree: String,
     /// What the queue did; the part may wait there for a slot.
     pub queue: Vec<Pumped>,
+    /// The exact `SendMessage` address of the reviewer lead.
+    pub reviewer: String,
     /// What the implementing lead does next.
-    pub next: &'static str,
+    pub next: String,
 }
 
 /// Starts the review the user asked for in `lead`'s tab.
@@ -140,7 +147,8 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
         part: part.name.to_string(),
         worktree: path_text,
         queue,
-        next: LEAD_NEXT,
+        next: lead_next(&part.name.to_string()),
+        reviewer: part.name.to_string(),
     })
 }
 

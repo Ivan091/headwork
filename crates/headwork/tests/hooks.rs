@@ -4159,7 +4159,9 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
 
     let (is_error, text) = w.tool(worker_identity(&w), "review_start", &json!({}));
     assert!(
-        !is_error && text.contains("Fix or dispute every finding"),
+        !is_error
+            && text.contains("Fix or dispute every finding")
+            && text.contains("exactly `demo-sand-review`"),
         "{text}"
     );
     let review = w.store.open_review(w.task.id).unwrap().unwrap();

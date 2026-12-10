@@ -3344,7 +3344,13 @@ fn close_command(
     };
     let report: CloseReport = ctx.with_actor(actor, |env| {
         let report = if force {
-            close_forced(store, env, &*git_host(env.home), task.id)?
+            close_forced(
+                store,
+                env,
+                &*git_host(env.home),
+                task.id,
+                identity.session(),
+            )?
         } else if actor == Actor::Worker && own_task {
             close_own(
                 store,
