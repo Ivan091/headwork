@@ -193,6 +193,14 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
   struck-through title and a `✕ cancelled` badge, so the two never rest on colour alone; at most 12, newest first) with a
   link "all in History". In an epic lane the done and cancelled children are no cards either: the lane header counts them
   and links to the History tab filtered by the epic. Held items (a future `not_before`) are dimmed and sorted last.
+- **Column limits.** A column header shows its count; when the column has a limit it shows `n / max` (`4 / 5`), and the tooltip says
+  `of max`. A column over its limit (`over`) gets the class `kb-over` on its header: the count turns red and bold, and the
+  tooltip adds `(over the WIP limit)`. On a writable page (a token; the page is read only without one) each header also has a small
+  `limit` button (`edit` when a limit is set) that swaps the count for a number input: Enter saves through `POST /api/limit`
+  (`{column, max}`), an empty value or the `clear` button removes the limit (`max: null`), Escape cancels, and a value that is not a
+  whole number of 1 or more is refused in the input's tooltip without a request. The 30 s reload waits while an input is open, and
+  a render in between keeps the typed value. A save re-reads `/api/kanban`, so a reload shows the same limit that
+  `headwork limit show` prints.
   `core::kanban::stage_of` puts a card in its column from its stored status, its go (`go_at`) and its task's status
   (`docs/decisions/2026-12-05-board-five-columns.md`, which replaces the eight columns of `2026-12-01-board-stages-columns.md`).
   A planned card that waits shows `waits for #12 (in progress)`, or `waits for 3 (1 working, 2 idea)` for several, built from each dependency's `DepLabel` (`label`, `action`, `skip`); its tooltip has one line per dependency with its title. There is no card button: starting dependencies is the ticket's (section 7e).
@@ -452,6 +460,7 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/groom` | `{project}` | adds a groom ticket in the project and starts its read-only explorer (`docs/backlog.md`, section 21); 200 with the ticket and its task |
 | `/api/items/go` | `{ids: [..], on}` | the go of each id on its own (the multi-select's Go and Clear go), `results` per item as for cancel: 200 when one was set, a refused id (never analyzed) says why |
 | `/api/items/order` | `{id, before?}` | `ops::backlog::order`: puts `id` right before `before`, or last, in `position` (section 7d, `docs/backlog.md`); an unknown id or `before == id` is 409 |
+| `/api/limit` | `{column, max}` | `Store::set_column_limit`, or `clear_column_limit` when `max` is `null` (section 7a, "Column limits"); `column` is one of the six column keys, `max` a whole number of 1 or more, `null`, or a 400; 200 with `{column, max, changed}`; the store logs `column-limit-set` or `column-limit-cleared` as the user |
 | `/api/items/<id>/start` | `{}` | `ops::backlog::start_or_approve`: `backlog unblock` of an analysis under review, else `backlog start` (refused for an idea never analyzed) |
 | `/api/items/<id>/reanalyze` | `{note?, answers?: [{n, answer}]}` | `backlog analyze` with the note and answers as one note line (its guard takes an idea or a blocked item) |
 | `/api/items/<id>/later` | `{}` | `backlog later` |

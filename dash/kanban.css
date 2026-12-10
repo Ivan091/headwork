@@ -127,6 +127,36 @@ body[data-view="board"] #board {
   font-weight: 400;
 }
 
+.kb-head.kb-over .kb-count {
+  color: var(--red, #d33);
+  font-weight: 600;
+}
+
+.kb-limit-btn {
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 0.75em;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.kb-limit-edit {
+  display: inline-flex;
+  align-items: center;
+}
+
+.kb-limit-input {
+  width: 4.5em;
+  font: inherit;
+}
+
+.kb-limit-input.bad {
+  border-color: var(--red, #d33);
+}
+
 .kb-lane {
   margin: 14px 0;
   padding-top: 6px;

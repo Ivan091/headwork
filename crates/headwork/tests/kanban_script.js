@@ -566,6 +566,62 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   fire("click", blank);
   find((node) => node.className.startsWith("kb-card"))[2].click();
   results.outlineMovesToClickedCard = outlineState();
+  const limitBoard = {
+    ...staged,
+    columns: [
+      { key: "todo", count: 2, cards: [], limit: null, over: false },
+      { key: "in_progress", count: 4, cards: [], limit: 5, over: false },
+      { key: "needs_you", count: 6, cards: [], limit: 5, over: true },
+    ],
+  };
+  const headTexts = () => find((node) => node.className.startsWith("kb-head ")).map((node) => node.children.map((child) => child.textContent).join(""));
+  const limitButtons = () => find((node) => node.className === "kb-limit-btn");
+  const limitCalls = [];
+  sandbox.window.headworkCanWrite = () => false;
+  probe.setBoard(limitBoard);
+  probe.render();
+  results.limitHeadsReadOnly = headTexts();
+  results.limitHeadClasses = find((node) => node.className.startsWith("kb-head ")).map((node) => node.className);
+  results.limitHeadTitles = find((node) => node.className.startsWith("kb-head ")).map((node) => node.title);
+  results.limitControlsReadOnly = limitButtons().length;
+  sandbox.window.headworkCanWrite = () => true;
+  sandbox.window.headworkWrite = async (path, body) => {
+    limitCalls.push([path, body]);
+    return { status: 200, body: {} };
+  };
+  probe.render();
+  results.limitControlsWritable = limitButtons().map((node) => node.textContent);
+  limitButtons()[0].click();
+  const inputs = () => find((node) => node.className.startsWith("kb-limit-input"));
+  results.limitInputOpened = inputs().length;
+  results.limitInputValueEmpty = inputs()[0].value;
+  inputs()[0].value = "3";
+  inputs()[0].handlers.input();
+  probe.render();
+  results.limitInputKeepsTypedValue = inputs()[0].value;
+  inputs()[0].handlers.keydown({ key: "Enter" });
+  await settle();
+  results.limitSetCalls = limitCalls.splice(0);
+  results.limitInputAfterSave = inputs().length;
+  limitButtons()[1].click();
+  results.limitEditValue = inputs()[0].value;
+  results.limitClearOffered = limitButtons().map((node) => node.textContent);
+  inputs()[0].handlers.keydown({ key: "Escape" });
+  results.limitInputAfterEscape = inputs().length;
+  results.limitCallsAfterEscape = limitCalls.length;
+  limitButtons()[1].click();
+  limitButtons().filter((node) => node.textContent === "clear")[0].click();
+  await settle();
+  results.limitClearCalls = limitCalls.splice(0);
+  limitButtons()[0].click();
+  inputs()[0].value = "0";
+  inputs()[0].handlers.input();
+  inputs()[0].handlers.keydown({ key: "Enter" });
+  await settle();
+  results.limitZeroCalls = limitCalls.length;
+  results.limitZeroStillEditing = inputs().length;
+  inputs()[0].handlers.keydown({ key: "Escape" });
+  sandbox.window.headworkCanWrite = () => false;
   sandbox.location.hash = "";
   process.stdout.write(JSON.stringify(results));
 })();

@@ -854,6 +854,82 @@
     return cell;
   }
 
+  let limitEdit = null;
+
+  function limitButton(column, limited) {
+    const button = make("button", "kb-limit-btn", limited ? "edit" : "limit");
+    button.type = "button";
+    button.title = limited ? "Change or clear the WIP limit" : "Set a WIP limit";
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      limitEdit = { column: column.key, value: typeof column.limit === "number" ? String(column.limit) : "", error: "" };
+      render();
+    });
+    return button;
+  }
+
+  async function saveLimit(column, text) {
+    const trimmed = text.trim();
+    if (trimmed !== "" && (!/^[0-9]+$/.test(trimmed) || Number(trimmed) < 1)) {
+      limitEdit.error = "a whole number of 1 or more, or empty to clear";
+      render();
+      return;
+    }
+    try {
+      const reply = await window.headworkWrite("/api/limit", { column: column.key, max: trimmed === "" ? null : Number(trimmed) });
+      if (reply.status >= 200 && reply.status < 300) {
+        limitEdit = null;
+        render();
+        load();
+      } else {
+        limitEdit.error = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
+        render();
+      }
+    } catch (error) {
+      limitEdit.error = error.message;
+      render();
+    }
+  }
+
+  function limitEditor(column) {
+    const box = make("span", "kb-limit-edit");
+    const input = make("input", "kb-limit-input");
+    input.type = "number";
+    input.min = "1";
+    input.step = "1";
+    input.value = limitEdit.value;
+    input.title = limitEdit.error || "Enter saves, empty clears, Escape cancels";
+    if (limitEdit.error) {
+      input.className += " bad";
+    }
+    input.addEventListener("input", () => {
+      limitEdit.value = input.value;
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        saveLimit(column, input.value);
+      } else if (event.key === "Escape") {
+        limitEdit = null;
+        render();
+      }
+    });
+    box.append(input);
+    if (typeof column.limit === "number") {
+      const clear = make("button", "kb-limit-btn", "clear");
+      clear.type = "button";
+      clear.title = "Remove the WIP limit";
+      clear.addEventListener("click", (event) => {
+        event.stopPropagation();
+        saveLimit(column, "");
+      });
+      box.append(clear);
+    }
+    if (typeof input.focus === "function") {
+      setTimeout(() => input.focus(), 0);
+    }
+    return box;
+  }
+
   function render() {
     if (!board) {
       return;
@@ -883,11 +959,29 @@
       if (set.hidden) {
         notes.push(set.hidden + " hidden");
       }
-      head.append(make("span", "kb-name", COLUMNS[column.key] + " "), make("span", "kb-count", String(column.count)));
+      const limited = typeof column.limit === "number";
+      head.append(make("span", "kb-name", COLUMNS[column.key] + " "));
+      if (limitEdit && limitEdit.column === column.key) {
+        head.append(limitEditor(column));
+      } else {
+        head.append(make("span", "kb-count", limited ? column.count + " / " + column.limit : String(column.count)));
+        if (writable()) {
+          head.append(limitButton(column, limited));
+        }
+      }
       if (notes.length) {
         head.append(make("span", "kb-count", " · " + notes.join(" · ")));
       }
-      head.title = COLUMNS[column.key] + ": " + column.count + (notes.length ? " · " + notes.join(" · ") : "");
+      if (column.over) {
+        head.className += " kb-over";
+      }
+      head.title =
+        COLUMNS[column.key] +
+        ": " +
+        column.count +
+        (limited ? " of " + column.limit : "") +
+        (column.over ? " (over the WIP limit)" : "") +
+        (notes.length ? " · " + notes.join(" · ") : "");
       titles.append(head);
       caprow.append(capCell(column, set));
     }
@@ -918,6 +1012,10 @@
   }
 
   async function load() {
+    if (limitEdit) {
+      schedule();
+      return;
+    }
     if (loading) {
       again = true;
       return;

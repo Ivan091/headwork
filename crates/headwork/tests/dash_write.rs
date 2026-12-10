@@ -1399,8 +1399,120 @@ fn a_groom_ticket_whose_explorer_cannot_start_is_cancelled_not_left_open() {
 }
 
 #[test]
+fn limit_sets_changes_and_clears_a_column_limit_and_logs_it() {
+    let mut w = analysis_world();
+    let set = write(
+        &mut w,
+        &post("/api/limit", r#"{"column":"in_progress","max":5}"#),
+    );
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(set.body["max"], 5, "{}", set.body);
+    let limits = w.store.column_limits().unwrap();
+    assert_eq!(
+        limits
+            .iter()
+            .map(|(column, max)| (column.key(), max.get()))
+            .collect::<Vec<_>>(),
+        vec![("in_progress", 5)]
+    );
+    let changed = write(
+        &mut w,
+        &post("/api/limit", r#"{"column":"in_progress","max":2}"#),
+    );
+    assert_eq!(changed.status, 200, "{}", changed.body);
+    assert_eq!(w.store.column_limits().unwrap()[0].1.get(), 2);
+    let cleared = write(
+        &mut w,
+        &post("/api/limit", r#"{"column":"in_progress","max":null}"#),
+    );
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert_eq!(cleared.body["changed"], true, "{}", cleared.body);
+    assert_eq!(w.store.column_limits().unwrap().len(), 0, "cleared");
+    let again = write(
+        &mut w,
+        &post("/api/limit", r#"{"column":"in_progress","max":null}"#),
+    );
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(again.body["changed"], false, "{}", again.body);
+    let events = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap();
+    for kind in [
+        headwork_store::EVENT_COLUMN_LIMIT_SET,
+        headwork_store::EVENT_COLUMN_LIMIT_CLEARED,
+        EVENT_DASH_WRITE,
+    ] {
+        assert!(events.iter().any(|event| event.kind == kind), "{kind}");
+    }
+}
+
+#[test]
+fn limit_refuses_an_unknown_column_zero_and_a_bad_number() {
+    for body in [
+        r#"{"column":"backlog","max":3}"#,
+        r#"{"column":"todo","max":0}"#,
+        r#"{"column":"todo","max":-1}"#,
+        r#"{"column":"todo","max":1.5}"#,
+        r#"{"column":"todo","max":"3"}"#,
+        r#"{"column":"todo","max":99999999999}"#,
+        r#"{"column":"todo"}"#,
+        r#"{"max":3}"#,
+        r#"{"column":"todo","max":3,"extra":1}"#,
+    ] {
+        assert_eq!(refused_body("/api/limit", body), 400, "{body}");
+    }
+}
+
+#[test]
+fn the_limit_route_needs_the_token_like_every_write() {
+    let (w, port, token, _db) = serve_world();
+    let hex = token.hex();
+    let json = r#"{"column":"todo","max":4}"#;
+    let refused = send(
+        port,
+        &request(
+            "POST",
+            "/api/limit",
+            port,
+            &without(good(port, &hex), "X-Headwork-Token"),
+            json,
+        ),
+    );
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let before = Store::open_read_only(&w.home.store_path())
+        .unwrap()
+        .column_limits()
+        .unwrap();
+    assert!(
+        before.iter().all(|(column, _)| column.key() != "todo"),
+        "{before:?}"
+    );
+    let admitted = send(
+        port,
+        &request("POST", "/api/limit", port, &good(port, &hex), json),
+    );
+    assert_eq!(admitted.status, 200, "{}", admitted.body);
+    let limits = Store::open_read_only(&w.home.store_path())
+        .unwrap()
+        .column_limits()
+        .unwrap();
+    assert_eq!(limits.len(), before.len() + 1);
+    assert!(
+        limits
+            .iter()
+            .any(|(column, max)| column.key() == "todo" && max.get() == 4)
+    );
+}
+
+#[test]
 fn the_new_paths_name_their_writes() {
     for (path, ok) in [
+        ("/api/limit", true),
+        ("/api/limit/x", false),
         ("/api/items/go", true),
         ("/api/groom", true),
         ("/api/items/order", true),

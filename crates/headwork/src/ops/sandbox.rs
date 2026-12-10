@@ -113,6 +113,13 @@ mod tests {
             (WriteAction::CancelTask { id: 1 }, true),
             (WriteAction::ReopenFinding { id: 1, note: None }, false),
             (WriteAction::RereadOutput { item: 1, output: 2 }, false),
+            (
+                WriteAction::Limit {
+                    column: headwork_core::wip::ColumnKey::Todo,
+                    max: None,
+                },
+                false,
+            ),
         ];
         for (action, spawns) in table {
             assert_eq!(action.spawns(), spawns, "{action:?}");
