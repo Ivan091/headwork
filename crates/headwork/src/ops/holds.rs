@@ -16,8 +16,7 @@ pub fn plan_holds(plan: &ItemPlan) -> TaskHolds {
 
 /// The hold a live task puts on `item`'s start, from its plan, when there is one.
 ///
-/// The item's epic counts as an integration epic only while it has an integration branch: a plain epic's children never reach
-/// the epic exception. Logs `item-held` once per item and holder.
+/// Logs `item-held` once per item and holder.
 ///
 /// # Errors
 ///
@@ -28,11 +27,7 @@ pub fn item_held(
     item: &BacklogItem,
 ) -> Result<Option<StartHold>> {
     let holds = plan_holds(&store.backlog_plan(item.id)?);
-    let integration_epic = match item.parent {
-        Some(epic) if store.epic_has_branch(epic)? => Some(epic),
-        _ => None,
-    };
-    let hold = store.item_hold(&item.draft.project, &holds, integration_epic)?;
+    let hold = store.item_hold(&item.draft.project, &holds)?;
     if let Some(hold) = &hold {
         store.log_item_held(env.actor, item.id, hold)?;
     }

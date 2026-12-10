@@ -88,7 +88,6 @@ main_only = ["probe"]
 fn request<'a>(brief: &'a Path, slug: &str, in_main: bool) -> SpawnRequest<'a> {
     SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
-        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),
@@ -1173,12 +1172,7 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::User,
         };
-        pump(
-            &mut self.store,
-            &env,
-            &headwork_adapters::git::FakeGit::new(),
-        )
-        .unwrap();
+        pump(&mut self.store, &env).unwrap();
         self.store.task(task.id).unwrap()
     }
 }

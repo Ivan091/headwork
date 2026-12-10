@@ -140,10 +140,6 @@ const ABSENT_DEFAULTS: &[(&str, &str)] = &[
     ),
     ("project.<name>.push", "none (`machine.push` applies)"),
     (
-        "project.<name>.migrations",
-        "none (detected from the checkout)",
-    ),
-    (
         "project.<name>.done_check.kinds",
         "required with `done_check`",
     ),

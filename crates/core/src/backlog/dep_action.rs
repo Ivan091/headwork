@@ -398,7 +398,6 @@ mod tests {
             deps: deps.to_vec(),
             go_at: None,
             results_read_at: None,
-            integration: false,
             title: String::new(),
             draft: BacklogDraft {
                 project: "p".to_owned(),

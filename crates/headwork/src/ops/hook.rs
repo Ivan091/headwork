@@ -13,11 +13,10 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use headwork_adapters::git::{Gh, GitHost, HOOK_GH_TIMEOUT};
+use headwork_adapters::git::{Gh, GitHost};
 use headwork_adapters::gitfiles;
 use headwork_adapters::host::{Choice, SurfaceId, TerminalHost};
 use headwork_core::MergeMode;
-use headwork_core::backlog::MergeChecks;
 use headwork_core::config::{
     Delivery, EXPLORE_KIND, PUSH_SETTLE_MS_MAX, ProjectConfig, PushMode, REVIEW_KIND,
     WorktreeCommand,
@@ -27,14 +26,14 @@ use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop};
 use headwork_core::guard::{
-    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk, Places,
-    Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
+    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope,
+    SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
-use headwork_core::wait::{CheckFact, WaitTarget, WaitedOn, first_unwatched};
+use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
     TaskState,
@@ -135,12 +134,6 @@ pub trait GitProbe: std::fmt::Debug {
     fn branch(&self, dir: &str) -> Option<String>;
     /// The remotes of `dir`: name and `owner/name`.
     fn remotes(&self, dir: &str) -> Vec<(String, String)>;
-    /// The checks of pull request `pr` (the pull request of the checked out branch when `None`) seen from `dir`.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the checks could not be read.
-    fn pr_checks(&self, dir: &str, pr: Option<&str>) -> Result<Vec<CheckFact>, String>;
     /// Whether the pull request at `url` is merged now, as the git host says.
     ///
     /// # Errors
@@ -193,12 +186,6 @@ impl GitProbe for Git {
                 Some((name.to_owned(), repo))
             })
             .collect()
-    }
-
-    fn pr_checks(&self, dir: &str, pr: Option<&str>) -> Result<Vec<CheckFact>, String> {
-        Gh::default()
-            .checks_within(Some(Path::new(dir)), pr, HOOK_GH_TIMEOUT)
-            .map_err(|error| error.to_string())
     }
 
     fn pr_merged(&self, url: &str) -> Result<bool, String> {
@@ -844,7 +831,7 @@ pub fn scope_for(
                         .iter()
                         .map(|helper| GuardPath::new(&slashed(Path::new(&helper.path)))),
                 );
-                task_facts(&mut scope, store, env, task, command, cwd)?;
+                task_facts(&mut scope, store, env, task, command)?;
                 if let Some(project) = config.project(task.project()) {
                     let main = env.home.expand(&project.main);
                     writable.push(GuardPath::new(&slashed(&main.join(SUBAGENT_WORKTREES))));
@@ -935,15 +922,13 @@ fn enforced_rules(config: &Config) -> Vec<RuleId> {
         .collect()
 }
 
-/// The facts of a worker's task: its Fable allowance, allowed user-only commands, name, kind flags and, for a part of an
-/// integration epic, its pull request base and merge hold.
+/// The facts of a worker's task: its Fable allowance, allowed user-only commands, name and kind flags.
 fn task_facts(
     scope: &mut Scope,
     store: &Store,
     env: &HookEnv<'_>,
     task: &Task,
     command: Option<&str>,
-    dir: &str,
 ) -> Result<()> {
     scope.fable_allowed = store.fable_allowed(task.id)?;
     scope.allowed_user_only = store.user_only_allowed(task.id)?;
@@ -964,17 +949,6 @@ fn task_facts(
     let mentions_gh = command.is_some_and(|command| names_program(command, "gh"));
     if mentions_gh || mentions_delivery {
         scope.merge_ask = merge_ask_facts(store, task);
-    }
-    if mentions_gh {
-        let merging = command.and_then(headwork_core::guard::merge_target);
-        scope.epic_pr = epic_merge_facts(
-            store,
-            task,
-            merging
-                .as_ref()
-                .map(|merge| (env.git, dir, merge.pr.as_deref())),
-        )
-        .unwrap_or_else(|error| EpicPr::Unread(error.to_string()));
     }
     Ok(())
 }
@@ -999,78 +973,6 @@ fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
         .map(|rows| rows.len())
         .map_err(|error| error.to_string());
     headwork_core::guard::merge_ask(task.merge, answered, comments)
-}
-
-/// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or [`EpicPr::NotEpic`] for a
-/// task that is neither a part nor the epic's integration child. A plain epic has no branch row, so its tasks never reach
-/// the hold: they merge into the default branch as any other.
-fn epic_merge_facts(
-    store: &Store,
-    task: &Task,
-    merging: Option<(&dyn GitProbe, &str, Option<&str>)>,
-) -> Result<EpicPr, StoreError> {
-    let Some(item) = store
-        .backlog_items_of_task(task.id)?
-        .into_iter()
-        .find(|item| item.kind == headwork_core::backlog::ItemKind::Item)
-    else {
-        return Ok(EpicPr::NotEpic);
-    };
-    let base = store.task_base(task.id)?;
-    let Some(epic) = base.as_ref().map(|base| base.epic).or(item.parent) else {
-        return Ok(EpicPr::NotEpic);
-    };
-    let Some(branch) = store.epic_branch(epic)? else {
-        return Ok(EpicPr::NotEpic);
-    };
-    let integration = branch.integration_item == Some(item.id);
-    if base.is_none() && !integration {
-        return Ok(EpicPr::NotEpic);
-    }
-    let mut deps_not_done = Vec::new();
-    for dep in &item.deps {
-        if store.backlog_item(*dep)?.draft.status.kind() != headwork_core::backlog::ItemStatus::Done
-        {
-            deps_not_done.push(*dep);
-        }
-    }
-    let facts = headwork_core::backlog::MergeFacts {
-        item: item.id,
-        deps_not_done,
-        adds_migration: base.as_ref().is_some_and(|base| base.adds_migration),
-        migration_holder: branch.migration_item,
-        integration,
-        open_children: store.backlog_open_children_except(epic, task.id)?.len(),
-        open_important_findings: store.epic_tasks_open_important_findings(epic)?,
-        checks: merging.map_or(MergeChecks::NotRead, |(git, dir, pr)| {
-            git.pr_checks(dir, pr)
-                .map_or_else(MergeChecks::Unknown, |checks| MergeChecks::Read {
-                    checks,
-                    expects_ci: has_ci_workflows(Path::new(dir)),
-                })
-        }),
-    };
-    let pr_base = (!integration && base.is_some()).then_some(branch.branch);
-    Ok(EpicPr::Part {
-        base: pr_base,
-        hold: headwork_core::backlog::merge_hold(&facts),
-    })
-}
-
-/// Whether the checkout `dir` is in has CI workflows: a `*.yml` or `*.yaml` file in `.github/workflows` of the nearest folder up
-/// that holds a `.git`.
-fn has_ci_workflows(dir: &Path) -> bool {
-    let Some(root) = dir.ancestors().find(|folder| folder.join(".git").exists()) else {
-        return false;
-    };
-    std::fs::read_dir(root.join(".github").join("workflows")).is_ok_and(|entries| {
-        entries.filter_map(std::result::Result::ok).any(|entry| {
-            matches!(
-                entry.path().extension().and_then(|ext| ext.to_str()),
-                Some("yml" | "yaml")
-            )
-        })
-    })
 }
 
 /// The paths outside its folder a task may write: its project's `extra_writable` for its kind, and the files its brief

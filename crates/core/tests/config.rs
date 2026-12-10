@@ -6,7 +6,7 @@ use std::path::Path;
 
 use headwork_core::config::{
     ConfigError, Delivery, HostKind, ParkPolicy, PushMode, TaskVars, TemplateProblem,
-    WorktreeCommand, check_template, expand_home, takes_integration,
+    WorktreeCommand, check_template, expand_home,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -649,38 +649,6 @@ host = \"cmux\"
 }
 
 #[test]
-fn a_project_takes_integration_with_the_builtin_command_or_a_base_template() {
-    let mut me_sim = machine().project(&project("me-sim")).unwrap().clone();
-    me_sim.worktree_new = WorktreeCommand::Builtin;
-    assert!(takes_integration(&me_sim), "builtin");
-    me_sim.worktree_new =
-        WorktreeCommand::Command("scripts/worktree.sh new {slug} {base}".to_owned());
-    assert!(takes_integration(&me_sim), "a template with base");
-    me_sim.worktree_new = WorktreeCommand::Command("scripts/worktree.sh new {slug}".to_owned());
-    assert!(!takes_integration(&me_sim), "a template without base");
-}
-
-#[test]
-fn the_migrations_folder_is_a_project_key_an_overlay_fills_only_when_unset() {
-    let mut me_sim = machine().project(&project("me-sim")).unwrap().clone();
-    assert_eq!(me_sim.migrations, None, "unset by default");
-    let overlay =
-        ProjectOverlay::parse("migrations = \"crates/store/migrations\"\n", "overlay").unwrap();
-    let filled = me_sim.clone().with_overlay(overlay.clone());
-    assert_eq!(
-        filled.migrations.as_deref(),
-        Some("crates/store/migrations"),
-        "the overlay fills an unset folder"
-    );
-    me_sim.migrations = Some("db/migrations".to_owned());
-    assert_eq!(
-        me_sim.with_overlay(overlay).migrations.as_deref(),
-        Some("db/migrations"),
-        "the machine's folder stays"
-    );
-}
-
-#[test]
 fn base_expands_to_the_task_base_or_head() {
     let vars = TaskVars {
         slug: "sand",
@@ -733,10 +701,6 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
             .iter()
             .any(|kind| kind == headwork_core::config::EXPLORE_KIND),
         "epics start explore"
-    );
-    assert!(
-        matches!(config.epics.integration_review, 1 | 2),
-        "integration review"
     );
     assert_eq!(
         (config.digest.finding_hours, config.digest.push_hour),
@@ -892,7 +856,6 @@ fn a_project_with_only_main_takes_the_rest_from_the_repository() {
         worktree_script: true,
         origin: Repo::from_remote("git@github.com:Ivan091/demo.git"),
         is_headwork: true,
-        migrations: Some("db/migrations".to_owned()),
     });
     assert_eq!(droppable, Vec::<&str>::new());
     assert_eq!(
@@ -913,7 +876,6 @@ fn a_project_with_only_main_takes_the_rest_from_the_repository() {
         ["Ivan091/demo"]
     );
     assert!(demo.install);
-    assert_eq!(demo.migrations.as_deref(), Some("db/migrations"));
 }
 
 #[test]

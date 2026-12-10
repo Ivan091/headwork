@@ -308,13 +308,7 @@ fn a_task_started_for_an_item_with_allowed_commands_asks_first_and_merges_on_aut
     let id = add_item(&mut w, "Publish the wheel video");
     let env = env_of!(w, Actor::User);
     backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
-    backlog::start_now(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        id,
-    )
-    .unwrap();
+    backlog::start_now(&mut w.store, &env, id).unwrap();
     let task = w
         .store
         .backlog_item(id)
@@ -354,13 +348,7 @@ fn a_respawn_of_a_lost_task_carries_the_items_allowed_commands() {
     let id = add_item(&mut w, "Publish the wheel video");
     let env = env_of!(w, Actor::User);
     backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
-    backlog::start_now(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        id,
-    )
-    .unwrap();
+    backlog::start_now(&mut w.store, &env, id).unwrap();
     let first = w.store.backlog_item(id).unwrap().task.unwrap().name;
     let lost = BacklogMove::new(
         Target::Blocked {
@@ -429,13 +417,7 @@ fn a_start_of_an_item_whose_kind_is_not_main_only_leaves_the_commands_out() {
     w.store
         .set_item_allow_ask(id, &allow(&[COMMAND]), Actor::User)
         .unwrap();
-    backlog::start_now(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        id,
-    )
-    .unwrap();
+    backlog::start_now(&mut w.store, &env, id).unwrap();
     let task = w.store.backlog_item(id).unwrap().task.unwrap();
     let stored = w.store.find_task(&task.name).unwrap().unwrap();
     let brief = std::fs::read_to_string(&stored.brief_path).unwrap();
@@ -676,7 +658,6 @@ fn spawn_for_item(
     std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
     let request = headwork::ops::spawn::SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
-        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),
@@ -700,7 +681,6 @@ fn spawn_for_item(
     let spawned = backlog::spawn_linked(
         &mut w.store,
         &env,
-        &headwork_adapters::git::FakeGit::new(),
         &request,
         Some(item),
         headwork_core::backlog::MoveVia::Spawn,

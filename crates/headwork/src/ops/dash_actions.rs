@@ -493,7 +493,7 @@ pub fn act(
     match action {
         Action::Answer { ask, choice } => {
             let report = super::answer::answer(store, env, AskId(*ask), choice)?;
-            Ok(Acted::of(&report)?.pumped(pump(store, env, git)))
+            Ok(Acted::of(&report)?.pumped(pump(store, env)))
         }
         Action::Close { task, force } => {
             let id = TaskId(*task);
@@ -508,12 +508,12 @@ pub fn act(
                     .warnings
                     .push(format!("dependencies were not refreshed: {error:#}"));
             }
-            Ok(acted.pumped(pump(store, env, git)))
+            Ok(acted.pumped(pump(store, env)))
         }
         Action::Drop { task, reason } => {
             let words = reason.as_deref().unwrap_or("dropped from the dashboard");
             let report = super::close::drop_and_close(store, env, TaskId(*task), words)?;
-            Ok(Acted::of(&report)?.pumped(pump(store, env, git)))
+            Ok(Acted::of(&report)?.pumped(pump(store, env)))
         }
         Action::Clean { dry_run, gc } => {
             let report = clean::clean(
@@ -549,7 +549,7 @@ pub fn act(
             )?)
         }
         Action::DispatchResume => {
-            let resumed = super::dispatch::resume(store, env, git)?;
+            let resumed = super::dispatch::resume(store, env)?;
             Ok(Acted::of(
                 &serde_json::json!({ "dispatch": store.dispatch()?, "text": resumed.text }),
             )?

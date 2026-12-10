@@ -34,14 +34,6 @@ impl GitProbe for NoGit {
         Vec::new()
     }
 
-    fn pr_checks(
-        &self,
-        _dir: &str,
-        _pr: Option<&str>,
-    ) -> Result<Vec<headwork_core::wait::CheckFact>, String> {
-        Ok(Vec::new())
-    }
-
     fn pr_merged(&self, _url: &str) -> Result<bool, String> {
         Ok(false)
     }

@@ -4,7 +4,6 @@
 //! the operations that would start or end something outside the store if a path to them was missed.
 
 use anyhow::Result;
-use headwork_core::wait::CheckFact;
 
 use super::hook::GitProbe;
 use super::refusal::Refusal;
@@ -27,7 +26,7 @@ pub fn refuse_outside(home: &Home, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// The git facts of a sandbox home's `rule test`: no branch, no remotes, no checks, and no `git` or `gh` run to learn
+/// The git facts of a sandbox home's `rule test`: no branch, no remotes, and no `git` or `gh` run to learn
 /// them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OfflineGit;
@@ -39,10 +38,6 @@ impl GitProbe for OfflineGit {
 
     fn remotes(&self, _dir: &str) -> Vec<(String, String)> {
         Vec::new()
-    }
-
-    fn pr_checks(&self, _dir: &str, _pr: Option<&str>) -> Result<Vec<CheckFact>, String> {
-        Err("a sandbox home asks no git host".to_owned())
     }
 
     fn pr_merged(&self, _url: &str) -> Result<bool, String> {

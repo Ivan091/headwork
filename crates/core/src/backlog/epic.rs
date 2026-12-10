@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use crate::backlog::{BacklogDate, BacklogStatus, Block, BlockReason, ReturnTo};
+use crate::backlog::{BacklogDate, BacklogStatus, BlockReason};
 use crate::guard::grants::brief_writes;
 
 /// How many characters of the epic's text the short slug keeps.
@@ -470,9 +470,6 @@ pub struct EpicChild {
     /// Why the runner may not start it, when it may not: its project is not one headwork runs, or its task kind is not one
     /// the runner starts ([`child_kind_refusal`]).
     pub skip: Option<String>,
-    /// Whether it is of a project other than the epic's: it runs on its own repository's default branch, outside the epic's
-    /// integration branch and its merge hold.
-    pub foreign: bool,
     /// The id of the `backlog-moved` event into its current block, when blocked.
     pub block_event: Option<i64>,
     /// Whether its current block already caused a re-plan.
@@ -480,42 +477,6 @@ pub struct EpicChild {
     /// Whether it is already counted toward `max_replans`: a re-plan a trigger added, or an explore child already
     /// claimed once.
     pub replan_counted: bool,
-    /// The items it depends on, with how far each got.
-    pub deps: Vec<ChildDep>,
-}
-
-/// One dependency of an epic's child, as the runner sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildDep {
-    /// The item depended on.
-    pub item: i64,
-    /// Whether it is done.
-    pub done: bool,
-    /// Whether it is a child of the same epic as the item that depends on it.
-    pub in_epic: bool,
-    /// Whether its code is on the default branch, when it is a dependency outside the epic: it is not a child of another
-    /// epic that has an integration branch and is not done yet. Not read for a dependency in the epic.
-    pub on_default: bool,
-    /// Its task's branch when its code is done but the item is not: in progress, its live task in review with an open
-    /// pull request and no failed gate run as its newest (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4).
-    pub code_done: Option<String>,
-}
-
-impl ChildDep {
-    /// Whether it is a done dependency outside the epic whose code is on the default branch: the epic branch must take the
-    /// default branch before a part that depends on it starts. The only place that decides "outside the epic" and "on the
-    /// default branch" for a dependency.
-    #[must_use]
-    pub const fn reached_default(&self) -> bool {
-        self.done && !self.in_epic && self.on_default
-    }
-
-    /// Whether it is a done dependency outside the epic whose code is not on the default branch yet: it is a child of
-    /// another epic's integration branch that has not merged. A part that depends on it waits.
-    #[must_use]
-    pub const fn waits_for_default(&self) -> bool {
-        self.done && !self.in_epic && !self.on_default
-    }
 }
 
 /// What the runner knows about one epic in progress.
@@ -534,70 +495,6 @@ pub struct EpicFacts {
     pub replan_refusal: Option<String>,
     /// Today.
     pub today: BacklogDate,
-    /// Whether the epic may run on an integration branch: `[epics] integration` is on and its project takes it
-    /// ([`crate::config::takes_integration`]).
-    pub integration: bool,
-    /// The epic's integration branch, once created.
-    pub branch: Option<String>,
-    /// The integration child, once added with the epic's branch.
-    pub integration_item: Option<i64>,
-    /// Whether the newest child that is not the integration child is a done `explore` child that was a "plan complete?"
-    /// re-plan (it answered no block): the plan was checked after its last stage.
-    pub plan_confirmed: bool,
-}
-
-/// What the look for a pull request from an epic branch found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrLookup {
-    /// No look was made: a live task already holds the child back, or the project's `origin` is not on GitHub, so there is
-    /// no pull request to find.
-    Skipped,
-    /// The host answered: no open pull request has the branch as its head.
-    NoPr,
-    /// The host answered: this open pull request (its URL) has the branch as its head.
-    Open(String),
-    /// The host could not answer (no `gh`, not signed in, no network): what it said.
-    Failed(String),
-}
-
-/// What decides whether the integration child of an epic may start now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IntegrationStartFacts {
-    /// The epic's integration branch.
-    pub branch: String,
-    /// The live tasks working on the branch (a worktree on it, or a base for the epic), each by name.
-    pub live_tasks: Vec<String>,
-    /// What the look for an open pull request whose head is the branch found.
-    pub pr: PrLookup,
-}
-
-/// Why the integration child of an epic may not start now, when it may not: another integrator is already at work, or
-/// nobody can tell.
-///
-/// A live task works on the epic branch, an open pull request has it as its head, or the host could not say whether one
-/// does (the start fails closed); `None` when the way is clear. The one rule the runner and a hand start share
-/// (`docs/decisions/2026-11-30-integration-child-from-the-start.md`).
-#[must_use]
-pub fn integration_start_hold(facts: &IntegrationStartFacts) -> Option<String> {
-    if !facts.live_tasks.is_empty() {
-        return Some(format!(
-            "task {} is live on the epic branch `{}`: a second integrator would merge it twice",
-            facts.live_tasks.join(", "),
-            facts.branch
-        ));
-    }
-    match &facts.pr {
-        PrLookup::Skipped | PrLookup::NoPr => None,
-        PrLookup::Open(url) => Some(format!(
-            "pull request {url} is open from the epic branch `{}`: a second integrator would merge it twice",
-            facts.branch
-        )),
-        PrLookup::Failed(why) => Some(format!(
-            "could not tell whether a pull request is open from the epic branch `{}`: {why}; the integration child starts \
-             once the host answers",
-            facts.branch
-        )),
-    }
 }
 
 /// Whether the remote URL `url` is on GitHub.
@@ -635,8 +532,8 @@ pub enum EpicStep {
     Hold,
     /// Start children, in order.
     Run {
-        /// The children to start: the ready ones first, then the early ones.
-        starts: Vec<Start>,
+        /// The children to start, in order.
+        starts: Vec<i64>,
         /// Ready children the runner may not start, each with why.
         skipped: Vec<(i64, String)>,
         /// Whether a ready child waits for room under `[watch] many_sessions`.
@@ -655,29 +552,6 @@ pub enum EpicStep {
         /// The counted re-plans.
         replans: u32,
     },
-    /// The integration child is done and no other child is open: the epic is merged into the default branch, and the
-    /// runner finishes it instead of asking for a re-plan.
-    Finish,
-}
-
-/// One child the runner starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Start {
-    /// The child.
-    pub child: i64,
-    /// For an early start, the dependency it starts on and that dependency's branch, its base.
-    pub early_on: Option<(i64, String)>,
-}
-
-impl Start {
-    /// A start of a child whose dependencies are all done.
-    #[must_use]
-    pub const fn ready(child: i64) -> Self {
-        Self {
-            child,
-            early_on: None,
-        }
-    }
 }
 
 /// The block note of an epic whose due re-plan could never start: `re-plan cannot start: <reason>`, one line.
@@ -773,68 +647,6 @@ fn ready(child: &EpicChild, today: &BacklogDate) -> bool {
         && child.not_before.as_ref().is_none_or(|from| from <= today)
 }
 
-/// The dependency child `child` may start on early, with its branch, if it may
-/// (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4).
-///
-/// The epic takes an integration branch; the child is neither `explore` nor the integration child, an agent's, past
-/// `not_before`, with no refusal, blocked `depends` from the backlog; and every dependency is done but exactly one, which
-/// is code-done. A child with any dependency outside its epic never starts early: it starts from the epic branch once its
-/// in-epic dependencies are done.
-#[must_use]
-pub fn early_ready(child: &EpicChild, facts: &EpicFacts) -> Option<(i64, String)> {
-    let blocked_on_deps = matches!(
-        child.status,
-        BacklogStatus::Blocked(Block {
-            reason: BlockReason::Depends,
-            before: ReturnTo::Backlog,
-            ..
-        })
-    );
-    let eligible = facts.integration
-        && !child.explore
-        && facts.integration_item != Some(child.id)
-        && child.agent
-        && !child.foreign
-        && child.skip.is_none()
-        && child
-            .not_before
-            .as_ref()
-            .is_none_or(|from| from <= &facts.today)
-        && blocked_on_deps
-        && child.deps.iter().all(|dep| dep.in_epic);
-    if !eligible {
-        return None;
-    }
-    let mut waiting = child.deps.iter().filter(|dep| !dep.done);
-    let only = waiting.next()?;
-    if waiting.next().is_some() {
-        return None;
-    }
-    only.code_done
-        .as_ref()
-        .map(|branch| (only.item, branch.clone()))
-}
-
-/// Whether the integration child is done and no other child is open: the epic is merged and done.
-#[must_use]
-fn integrated(facts: &EpicFacts) -> bool {
-    let Some(item) = facts.integration_item else {
-        return false;
-    };
-    let mut found = false;
-    for child in &facts.children {
-        if child.id == item {
-            if child.status != BacklogStatus::Done {
-                return false;
-            }
-            found = true;
-        } else if child.status.is_open() {
-            return false;
-        }
-    }
-    found
-}
-
 #[must_use]
 fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
     let held = facts
@@ -866,63 +678,10 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
     if !causes.is_empty() {
         return Some(ReplanTrigger::Blocked(causes));
     }
-    let unstarted = unstarted_integration(facts);
-    let open = facts
-        .children
-        .iter()
-        .filter(|child| Some(child.id) != unstarted)
-        .any(|child| child.status.is_open());
-    if open || (unstarted.is_some() && plan_checked(facts)) {
+    if facts.children.iter().any(|child| child.status.is_open()) {
         return None;
     }
     Some(ReplanTrigger::PlanComplete)
-}
-
-/// The integration child while it has not started: in the backlog, or blocked for its dependencies. It waits for the end of
-/// the plan, so it does not count as an open child for the "plan complete?" re-plan.
-#[must_use]
-fn unstarted_integration(facts: &EpicFacts) -> Option<i64> {
-    let item = facts.integration_item?;
-    facts
-        .children
-        .iter()
-        .find(|child| child.id == item)
-        .filter(|child| {
-            matches!(
-                child.status,
-                BacklogStatus::Backlog
-                    | BacklogStatus::Blocked(Block {
-                        reason: BlockReason::Depends,
-                        ..
-                    })
-            )
-        })
-        .map(|child| child.id)
-}
-
-/// Whether the plan was checked after its last stage ([`EpicFacts::plan_confirmed`]): a block re-plan that is done does not
-/// confirm it, and a stage added after the "plan complete?" re-plan makes it stale.
-#[must_use]
-const fn plan_checked(facts: &EpicFacts) -> bool {
-    facts.plan_confirmed
-}
-
-/// Why a ready part of an integration epic waits: a dependency of it outside the epic is done but its code is not on the
-/// default branch yet ([`ChildDep::waits_for_default`]).
-#[must_use]
-pub fn waits_reason(child: &EpicChild, facts: &EpicFacts) -> Option<String> {
-    if !facts.integration
-        || child.explore
-        || child.foreign
-        || facts.integration_item == Some(child.id)
-    {
-        return None;
-    }
-    child
-        .deps
-        .iter()
-        .find(|dep| dep.waits_for_default())
-        .map(|dep| format!("waits for #{} to reach the default branch", dep.item))
 }
 
 /// The runner's decision for one epic in progress (`docs/backlog.md`, section 13).
@@ -934,16 +693,11 @@ pub fn waits_reason(child: &EpicChild, facts: &EpicFacts) -> Option<String> {
 /// backlog (so every dependency is done), owned by an agent, past `not_before`, with no refusal (`skip`). A ready
 /// explore child starts alone, unless it is not counted yet and `max_replans` re-plans are: then the epic churns
 /// instead, so a chain of planned explorers is capped too; other children start while fewer than `max_parallel` non-explore children are in
-/// progress, and never more than `room`. In an integration epic, children ready early ([`early_ready`]) start after the
-/// ready ones under the same counts, and a done integration child with no other child open finishes the epic
-/// ([`EpicStep::Finish`]) before any trigger is looked at.
+/// progress, and never more than `room`.
 #[must_use]
 pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
     if facts.explorer_live || facts.children.iter().any(holds_epic) {
         return EpicStep::Hold;
-    }
-    if integrated(facts) {
-        return EpicStep::Finish;
     }
     if let Some(trigger) = trigger(facts) {
         if let Some(reason) = &facts.replan_refusal {
@@ -966,7 +720,7 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
             .iter()
             .filter(|child| ready(child, &facts.today))
         {
-            match child.skip.clone().or_else(|| waits_reason(child, facts)) {
+            match child.skip.clone() {
                 Some(reason) => skipped.push((child.id, reason)),
                 None => starting.push(child),
             }
@@ -984,7 +738,7 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
         let starts = if room == 0 {
             Vec::new()
         } else {
-            vec![Start::ready(explore.id)]
+            vec![explore.id]
         };
         return EpicStep::Run {
             starts,
@@ -1004,22 +758,10 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
             .unwrap_or(usize::MAX)
             .saturating_sub(running)
     };
-    let early: Vec<Start> = facts
-        .children
+    let wanted = ready.len().min(free);
+    let starts: Vec<i64> = ready
         .iter()
-        .filter(|_| limits.max_parallel != 1)
-        .filter_map(|child| {
-            early_ready(child, facts).map(|on| Start {
-                child: child.id,
-                early_on: Some(on),
-            })
-        })
-        .collect();
-    let wanted = (ready.len() + early.len()).min(free);
-    let starts: Vec<Start> = ready
-        .iter()
-        .map(|child| Start::ready(child.id))
-        .chain(early)
+        .map(|child| child.id)
         .take(wanted.min(room))
         .collect();
     EpicStep::Run {

@@ -265,8 +265,6 @@ pub struct ItemView {
     pub done_note: Option<String>,
     /// `item` or `epic`.
     pub kind: String,
-    /// Whether an epic runs on an integration branch.
-    pub integration: bool,
     /// The epic it belongs to.
     pub parent_id: Option<i64>,
     /// The stored plan.
@@ -655,7 +653,7 @@ impl Store {
             .query_row(
                 "SELECT i.id, i.project, i.section, i.text, i.notes, i.status, i.blocked_reason, i.blocked_note, i.owner,
                         i.not_before, i.due, i.done_on, i.done_note, i.kind, i.parent_id, i.brief, i.task_kind, i.model,
-                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added, i.results_read_at, i.integration
+                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added, i.results_read_at
                  FROM backlog_items i LEFT JOIN tasks k ON k.id = i.task_id WHERE i.id = ?1",
                 params![id],
                 |row| {
@@ -697,7 +695,6 @@ impl Store {
                         reports: Vec::new(),
                         outputs: ItemOutputs::default(),
                         results_read_at: row.get(25)?,
-                        integration: row.get(26)?,
                         unread: 0,
                         allow_ask: Vec::new(),
                         stalled: None,

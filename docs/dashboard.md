@@ -702,6 +702,6 @@ D1 first; D2 and D3 in order; D4 last. Each milestone is usable on its own: D1 g
 
 ### Starts during a dispatch pause
 
-While dispatch is paused, a start action (analyze, start, start now, unblock, retry, start deps, integrate, groom) answers 409
+While dispatch is paused, a start action (analyze, start, start now, unblock, retry, start deps, groom) answers 409
 `dispatch is paused (since, by: note); headwork dispatch resume`. The page (`dash/token.js`, `headworkWrite`) asks the user to
 confirm and repeats the request with the header `X-Headwork-Despite-Pause: 1`, which overrides the pause for that one task.

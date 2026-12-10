@@ -104,7 +104,6 @@ macro_rules! env {
 fn spawn_task(w: &mut World, slug: &str, in_main: bool, keep: bool) -> (Task, Vec<Pumped>) {
     let request = SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
-        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),
@@ -899,7 +898,7 @@ fn closing_a_queued_task_closes_it_at_once_and_the_queue_moves() {
     );
     let env = env!(w);
     close(&mut w.store, &env, running.id, None).unwrap();
-    let pumped = pump(&mut w.store, &env, &headwork_adapters::git::FakeGit::new()).unwrap();
+    let pumped = pump(&mut w.store, &env).unwrap();
     assert!(
         matches!(
             pumped.first().map(|p| &p.outcome),

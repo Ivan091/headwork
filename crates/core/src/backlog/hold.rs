@@ -83,8 +83,6 @@ pub struct HoldFacts {
     pub project: String,
     /// What it plans.
     pub holds: TaskHolds,
-    /// The epic it is a child of while that epic runs on an integration branch.
-    pub integration_epic: Option<i64>,
 }
 
 /// What wants to start: a task that is queued or just spawned, or a planned item that is no task yet.
@@ -98,8 +96,6 @@ pub struct HoldCandidate {
     pub project: String,
     /// What it plans.
     pub holds: TaskHolds,
-    /// The epic it is a child of while that epic runs on an integration branch.
-    pub integration_epic: Option<i64>,
 }
 
 impl From<&HoldFacts> for HoldCandidate {
@@ -109,7 +105,6 @@ impl From<&HoldFacts> for HoldCandidate {
             parent: facts.parent,
             project: facts.project.clone(),
             holds: facts.holds.clone(),
-            integration_epic: facts.integration_epic,
         }
     }
 }
@@ -154,8 +149,7 @@ impl fmt::Display for StartHold {
 /// The hold that keeps `candidate` from starting, if any: the first of `live` (the tasks neither queued nor closed) that
 /// plans a store migration or works on a scene the candidate does too.
 ///
-/// The candidate itself, its lead and its parts never hold it. Two tasks that are children of one integration epic do not
-/// hold each other's migration: that epic keeps its one migration on its integration branch.
+/// The candidate itself, its lead and its parts never hold it.
 #[must_use]
 pub fn start_hold(candidate: &HoldCandidate, live: &[HoldFacts]) -> Option<StartHold> {
     live.iter()
@@ -174,11 +168,7 @@ pub fn start_hold(candidate: &HoldCandidate, live: &[HoldFacts]) -> Option<Start
 }
 
 fn hold_kind(candidate: &HoldCandidate, other: &HoldFacts) -> Option<HoldKind> {
-    let same_epic = matches!(
-        (candidate.integration_epic, other.integration_epic),
-        (Some(a), Some(b)) if a == b
-    );
-    if candidate.holds.migration && other.holds.migration && !same_epic {
+    if candidate.holds.migration && other.holds.migration {
         return Some(HoldKind::Migration);
     }
     match (&candidate.holds.scene, &other.holds.scene) {

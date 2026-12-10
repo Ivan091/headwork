@@ -103,3 +103,52 @@ fn each_settlement_is_logged() {
         "events in order"
     );
 }
+
+#[test]
+fn migration_0061_drops_the_integration_tables_and_column_of_a_database_that_has_rows_in_them() {
+    use headwork_store::{MIGRATIONS, migrate};
+    use rusqlite::Connection;
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    for sql in &MIGRATIONS[..60] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 60).unwrap();
+    conn.pragma_update(None, "foreign_keys", false).unwrap();
+    conn.execute_batch(
+        "INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at, integration)
+             VALUES (1, 'demo', 'an epic', 'backlog', 'agent', 1, 'long ago', 'long ago', 1);
+         INSERT INTO epic_branches (epic_id, project, branch, created_at)
+             VALUES (1, 'demo', 'epic-1-an-epic', 'long ago');
+         INSERT INTO task_bases (task_id, epic_id, base_branch, created_at)
+             VALUES (7, 1, 'epic-1-an-epic', 'long ago');",
+    )
+    .unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    assert_eq!(
+        migrate(&mut conn).unwrap(),
+        i64::try_from(MIGRATIONS.len()).unwrap()
+    );
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('epic_branches', 'task_bases', 'task_bases_by_epic')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "the tables and the index are gone");
+    let column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('backlog_items') WHERE name = 'integration'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(column, 0, "the column is gone");
+    let text: String = conn
+        .query_row("SELECT text FROM backlog_items WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(text, "an epic", "the item itself stays");
+}

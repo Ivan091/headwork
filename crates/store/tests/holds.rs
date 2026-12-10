@@ -178,7 +178,7 @@ fn a_planned_item_meets_the_hold_of_a_live_task() {
     );
     store.start_task(first.id, Actor::Tick).unwrap();
     let hold = store
-        .item_hold("me-sim", &TaskHolds::new(false, Some("sand")), None)
+        .item_hold("me-sim", &TaskHolds::new(false, Some("sand")))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -187,14 +187,14 @@ fn a_planned_item_meets_the_hold_of_a_live_task() {
     );
     assert!(
         store
-            .item_hold("me-sim", &TaskHolds::new(false, Some("water")), None)
+            .item_hold("me-sim", &TaskHolds::new(false, Some("water")))
             .unwrap()
             .is_none(),
         "another scene"
     );
     assert!(
         store
-            .item_hold("other", &TaskHolds::new(true, None), None)
+            .item_hold("other", &TaskHolds::new(true, None))
             .unwrap()
             .is_none(),
         "another project"
@@ -224,28 +224,6 @@ fn epic(store: &mut Store, text: &str) -> i64 {
         )
         .unwrap()
         .id
-}
-
-#[test]
-fn children_of_one_integration_epic_do_not_hold_each_other_but_other_epics_do() {
-    let (mut store, config) = store();
-    let migration = TaskHolds::new(true, None);
-    let (one, two) = (epic(&mut store, "Epic one"), epic(&mut store, "Epic two"));
-    let first = create(&mut store, &config, "first", &migration);
-    let sibling = create(&mut store, &config, "sibling", &migration);
-    let stranger = create(&mut store, &config, "stranger", &migration);
-    store
-        .record_task_base(first.id, one, "epic-one", None)
-        .unwrap();
-    store
-        .record_task_base(sibling.id, one, "epic-one", None)
-        .unwrap();
-    store
-        .record_task_base(stranger.id, two, "epic-two", None)
-        .unwrap();
-    store.start_task(first.id, Actor::Tick).unwrap();
-    store.start_task(sibling.id, Actor::Tick).unwrap();
-    assert_held(&mut store, &stranger, &first);
 }
 
 #[test]

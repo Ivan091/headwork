@@ -1016,7 +1016,6 @@ mod tests {
             deps: Vec::new(),
             go_at: None,
             results_read_at: None,
-            integration: false,
             title: String::new(),
             draft: BacklogDraft {
                 project: project.to_owned(),
