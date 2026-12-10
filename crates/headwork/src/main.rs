@@ -2739,10 +2739,6 @@ fn item_spawn_commands(
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the spawn flags resolved, the spawn made and its outcome printed in one command"
-)]
 fn spawn_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
