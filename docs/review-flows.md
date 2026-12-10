@@ -1,3 +1,4 @@
+| `user-dropped` | `user-kept` | the lead fixes it after all (a drop of section 20 reversed) |
 # Review flows: reviews on the user's word, run by a reviewer lead with many small reviewers
 
 Status: plan of 2026-11-22. R1 (core, store, `flow check`, the `code` flow), R2 (the trigger, `review_start`, the
@@ -270,7 +271,7 @@ from; a review never delivers with a ready node).
 
 | Tool | Who | What |
 |---|---|---|
-| `review_start {}` | implementing lead | takes the `requested` review: refuses with uncommitted changes (`review-dirty`), pins `head_sha` (HEAD) and `base_sha` (merge base with the default branch), makes the review worktree, spawns the part `review` (`review-2` for a later review) of kind `review` with the generated brief |
+| `review_start {}` | implementing lead | takes the `requested` review: refuses with uncommitted changes (`review-dirty`), pins `head_sha` (HEAD) and `base_sha` (merge base with the default branch after a quiet `git fetch origin`, raised to the commit the task's branch was created at, read from its reflog, when that commit lies between the merge base and `head`, so a stale `origin/master` or a local default branch ahead of it adds no foreign commits), makes the review worktree, spawns the part `review` (`review-2` for a later review) of kind `review` with the generated brief |
 | `review_next {}` | reviewer lead | the ready nodes with their full prompts and models, marked `running`; each with its `item` (0 for a plain node, the smallest finding id of an `each` instance's group) and, for an `each` instance, `checks` (the finding ids it verifies); empty when the round waits on nothing |
 | `review_node_done {node, item?, findings[] or verdict or verdicts[]}` | reviewer lead | stores a plain node's findings, or a verify instance's `verdict` (one finding) or `verdicts` (`[{id, verdict}]`, every finding of its `checks` once, none outside, never both); a malformed one is refused with the shape, and so is a plain node a narrowed round leaves out or an `each` item (also a failed one) that names no group |
 | `review_deliver {summary}` | reviewer lead | refused while a node is ready or running (`review-nodes-open`); returns the findings numbered (confirmed and plausible only after a verify stage, within the floor and the caps of section 13), the `listed` ones (below the floor or over a cap, with the reason) to pass on for information only, and the implementing lead's address, for the reviewer lead to send with `SendMessage` |
@@ -575,7 +576,7 @@ for the user (a lead or reviewer is refused). The moves reuse existing resolutio
 | `dispute-accepted`, `cited-accepted` | `user-kept` | the lead fixes it and cannot dispute it again |
 
 Anything else is refused with its reason: an open or fix-rejected finding has nothing to reopen, a fixed or fix-accepted one is
-fixed (a revert is not a reopen), a disputed one waits on a verdict, a user-dropped one is already dropped. Every finding is
+fixed (a revert is not a reopen), a disputed one waits on a verdict, a user-dropped one moves back to user-kept (`review drop` made it, section 20). Every finding is
 checked first, so one refusal changes nothing. Each move is a `review-finding` event by `user` with the `--note`.
 
 Where the review stands decides the rest:
@@ -599,6 +600,25 @@ Where the review stands decides the rest:
 
 Table tests: `ReviewTrigger::Reopen` in `crates/core/tests/review.rs` (every state); CLI tests in
 `crates/headwork/tests/review_reopen.rs`. The choice is in `docs/decisions/2026-12-02-review-reopen.md`.
+
+## 20. Drop and end (2026-12-10, #578)
+
+A kept dispute at level 2 or 3 leaves the finding `reviewer-kept` and the lead may not dispute it again (section 16). A lead that
+will not fix it used to leave the review open and nobody was asked. Two commands, for the user alone (a worker caller is
+refused as a guard refusal), settle it (`ops/review_settle.rs`, `docs/decisions/2026-12-10-review-drop-end.md`):
+
+- `headwork review drop <finding>... --note N [--json]`: each finding of an open review that still needs an answer (`open`,
+  `fix-rejected`, `user-kept`, `reviewer-kept`, `disputed`, `asked`, `fixed`) becomes `user-dropped` through `resolve_finding`,
+  a `review-finding` event by `user` with the note, which `review show` lists. All findings are checked first. A review with
+  nothing left for the lead then moves on as after any last resolution (`delivered` to `rechecking`, trigger `resolve`), and
+  the lead's and reviewer's panes get one line. A finding of a finished review is refused; `review reopen` (section 19) takes a
+  `user-dropped` finding back to `user-kept`.
+- `headwork review end <review> --note N [--json]`: an open review drops every such finding as above and finishes: `delivered`
+  and `rechecking` take the trigger `finish` (`done`), the other open states `cancel`. The pull request's gate is then as for
+  a review with no open finding. A finished review is refused.
+
+The lead rule: a lead that will not fix a kept finding reports `blocked` naming `headwork review drop <id>` (`rules/lead.md`).
+The dashboard has no button for these yet: the writes need the console tool parity of `ops/mcp_console.rs`, a follow-up.
 
 ## Deferred
 

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::REVIEW_KIND;
 use headwork_core::review::{
     DisputeRule, Each, Flow, Level, ReviewTarget, ReviewTrigger, Unsettled,
@@ -30,12 +31,17 @@ const BASE_CANDIDATES: &[&str] = &[
 
 /// What the implementing lead does once its review runs; `review_start` returns it, since the lead's rules have no room
 /// left under the hook's context limit.
-pub const LEAD_NEXT: &str = "The reviewer lead runs now as the part `review`; you may stop and wait for its findings. \
-     Fix or dispute every finding it sends: a dispute gives its reason (at level 2 and 3, evidence: a test, a code \
-     reference, a doc line). Commit the fixes, then record every answer with `review_resolve` (each finding by its \
-     number, `fixed` with the commit or `disputed` with the reason) and tell the reviewer lead with `SendMessage`; never \
-     argue outside that answer. Your `done` waits until the review finishes; then tell the user its outcome in one \
-     line.";
+fn lead_next(reviewer: &str) -> String {
+    format!(
+        "The reviewer lead runs now as the part `{reviewer}`; you may stop and wait for its findings. Address it with \
+         `SendMessage` to exactly `{reviewer}`, never a bare `review` or `reviewer`: with two reviews live a bare name \
+         is ambiguous. Fix or dispute every finding it sends: a dispute gives its reason (at level 2 and 3, evidence: \
+         a test, a code reference, a doc line). Commit the fixes, then record every answer with `review_resolve` (each \
+         finding by its number, `fixed` with the commit or `disputed` with the reason) and tell the reviewer lead with \
+         `SendMessage`; never argue outside that answer. Your `done` waits until the review finishes; then tell the \
+         user its outcome in one line."
+    )
+}
 
 /// How a review starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +64,10 @@ pub struct Started {
     pub worktree: String,
     /// What the queue did; the part may wait there for a slot.
     pub queue: Vec<Pumped>,
+    /// The exact `SendMessage` address of the reviewer lead.
+    pub reviewer: String,
     /// What the implementing lead does next.
-    pub next: &'static str,
+    pub next: String,
 }
 
 /// Starts the review the user asked for in `lead`'s tab.
@@ -139,12 +147,14 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
         part: part.name.to_string(),
         worktree: path_text,
         queue,
-        next: LEAD_NEXT,
+        next: lead_next(&part.name.to_string()),
+        reviewer: part.name.to_string(),
     })
 }
 
 fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) -> Result<String> {
     let worktrees = env.worktrees(lead)?;
+    worktrees.fetch_origin().ok();
     let part_base = if store.is_integration_task(lead.id)? {
         None
     } else {
@@ -161,7 +171,7 @@ fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) ->
             && let Ok(base) = worktrees.merge_base(dir, candidate, head)
         {
             if base != head {
-                return Ok(base);
+                return Ok(floored_at_start(&worktrees, dir, head, base));
             }
             let merge = worktrees.first_parent_merge_of(dir, head, candidate)?;
             let fork = merge
@@ -177,6 +187,27 @@ fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) ->
         "no default branch to diff against: tried {}",
         BASE_CANDIDATES.join(", ")
     )
+}
+
+/// Raises `base` to the commit the task's branch was created at when that commit lies between `base` and `head`, so a
+/// stale remote-tracking ref or a local default branch ahead of it never pulls foreign commits into the range.
+fn floored_at_start(worktrees: &Worktrees, dir: &Path, head: &str, base: String) -> String {
+    let start = worktrees
+        .current_branch(dir)
+        .ok()
+        .flatten()
+        .and_then(|branch| worktrees.branch_start(dir, &branch));
+    match start {
+        Some(start)
+            if start != head
+                && start != base
+                && worktrees.is_ancestor(dir, &base, &start)
+                && worktrees.is_ancestor(dir, &start, head) =>
+        {
+            start
+        }
+        Some(_) | None => base,
+    }
 }
 
 /// `<lead slug>-review` for the first review of a lead, `-review-2` and on for later ones whose name is free.

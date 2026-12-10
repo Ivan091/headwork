@@ -498,7 +498,7 @@ pub fn act(
         Action::Close { task, force } => {
             let id = TaskId(*task);
             let report = if *force {
-                super::close::close_forced(store, env, git, id)?
+                super::close::close_forced(store, env, git, id, None)?
             } else {
                 super::close::close(store, env, id, None)?
             };

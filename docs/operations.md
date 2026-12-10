@@ -444,6 +444,17 @@ and backlog operations the real flows use: a lead with two parts, tasks working,
 request, queued and failed, sessions, an open ask, a review with two findings, a recap, an epic with three children (one
 waiting on another), a blocked item, an item for the user and a few events.
 
+**Why a dev build needs one.** Only the installed headwork (`~/.local/bin/headwork`, from `headwork update` or from
+`target/release/headwork.exe install`) migrates the default home's store, `~/.headwork/state.db`
+(`docs/decisions/2026-12-10-installed-only-migrates.md`). Any other build, a cargo build or a release run from another
+folder, that opens a store behind its schema is refused before it copies or writes anything, with a message naming the
+installed program; a store at its schema still opens, and a newer one still fails with `SchemaTooNew`. There is no
+override: a build that needs a newer store runs over a sandbox home (`headwork dev init`) or is installed first. Homes
+that are not the default one (a sandbox, a home under `target/tmp`, any other `HEADWORK_HOME`) are migrated by any build;
+`install` migrates the store as the installed copy when it installs into the default folder.
+`headwork doctor` never migrates: on a store behind it fails the `store` check and names the program that can open it. The one
+exception is the smoke run `headwork update` makes over a scratch copy of the home, which migrates that copy to test the new build.
+
 **How the home is told.** `Home::at` takes `HEADWORK_HOME` (or a command's `--home`) as written and as it resolves through
 symbolic links. Either one being a sandbox path makes a sandbox, and the home is then the resolved path; a path written as
 a sandbox that resolves to a folder that is not one (`target/headwork-dev/evil -> ~/.headwork`) is refused for every
@@ -462,6 +473,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `log`, `digest`, `recap`, `shadow-report`, `review show`, `flow check`, `config show`, `config reference` | as usual |
 | `jobs` | lists; does not refresh the jobs' liveness by their pids |
 | `review reopen` | as usual; a reopen tells the lead through the fake host |
+| `review drop`, `review end` | as usual; the lead and the reviewer are told through the fake host |
 | `usage` | reports what is stored; reads no transcripts (`--backfill` is refused) |
 | `restore` | lists the copies only |
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |

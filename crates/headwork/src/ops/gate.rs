@@ -344,7 +344,7 @@ fn existing_store(home: &Home) -> Option<Store> {
     if !path.is_file() {
         return None;
     }
-    Store::open(&path).ok()
+    home.open_store().ok()
 }
 
 fn task_name(home: &Home, id: i64) -> Option<String> {
@@ -579,4 +579,44 @@ fn last_part(path: &str) -> &str {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use super::*;
+
+    #[test]
+    fn a_gate_never_migrates_the_store_of_a_home_this_build_may_not_migrate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".headwork");
+        std::fs::create_dir_all(&root).unwrap();
+        let version = headwork_store::MIGRATIONS.len() - 1;
+        let conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
+        for sql in &headwork_store::MIGRATIONS[..version] {
+            conn.execute_batch(sql).unwrap();
+        }
+        let version = i64::try_from(version).unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        drop(conn);
+        let home = Home::at(Some(root.clone()))
+            .unwrap()
+            .with_whereabouts(
+                root.clone(),
+                dir.path().join("installed-headwork"),
+                Some(dir.path().join("other")),
+            )
+            .counting_scratch();
+        assert!(existing_store(&home).is_none(), "no store is taken");
+        assert_eq!(task_name(&home, 1), None, "so no task name is found");
+        let conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
+        let after: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, version, "the store was not migrated");
+    }
 }

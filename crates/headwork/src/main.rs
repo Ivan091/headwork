@@ -730,6 +730,29 @@ enum ReviewAction {
         #[arg(long)]
         json: bool,
     },
+    /// Drop findings that still need an answer (open, rejected fix, kept, disputed, asked) of open reviews, as the user.
+    Drop {
+        /// The findings' numbers (see `review show`).
+        #[arg(required = true)]
+        findings: Vec<i64>,
+        /// Why; stored on the history of each finding.
+        #[arg(long)]
+        note: String,
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// End an open review as the user: its unanswered findings are dropped and the review finishes.
+    End {
+        /// The review's id.
+        review: i64,
+        /// Why; stored on the history of each dropped finding.
+        #[arg(long)]
+        note: String,
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// What `leftovers` does besides listing.
@@ -1867,6 +1890,17 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                     json,
                 },
         } => reopen_command(&mut store, &ctx, &findings, note.as_deref(), json, out),
+        Command::Review {
+            action:
+                ReviewAction::Drop {
+                    findings,
+                    note,
+                    json,
+                },
+        } => drop_command(&mut store, &ctx, &findings, &note, json, out),
+        Command::Review {
+            action: ReviewAction::End { review, note, json },
+        } => end_command(&mut store, &ctx, review, &note, json, out),
         Command::Recap {
             write: Some(text), ..
         } => {
@@ -3310,7 +3344,13 @@ fn close_command(
     };
     let report: CloseReport = ctx.with_actor(actor, |env| {
         let report = if force {
-            close_forced(store, env, &*git_host(env.home), task.id)?
+            close_forced(
+                store,
+                env,
+                &*git_host(env.home),
+                task.id,
+                identity.session(),
+            )?
         } else if actor == Actor::Worker && own_task {
             close_own(
                 store,
@@ -3427,6 +3467,68 @@ fn reopen_command(
             None => writeln!(out)?,
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn drop_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    findings: &[i64],
+    note: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let actor = Identity::resolve(ctx.home, store)?.actor();
+    let dropped = ctx.with_actor(actor, |env| {
+        headwork::ops::review_settle::drop_findings(store, env, findings, Some(note))
+    })?;
+    if json {
+        json_out(out, &dropped)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    for item in &dropped {
+        writeln!(
+            out,
+            "finding {} of review {}: {} -> user-dropped",
+            item.finding, item.review, item.from
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn end_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    review: i64,
+    note: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let actor = Identity::resolve(ctx.home, store)?.actor();
+    let ended = ctx.with_actor(actor, |env| {
+        headwork::ops::review_settle::end_review(store, env, review, Some(note))
+    })?;
+    if json {
+        json_out(out, &ended)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(
+        out,
+        "review {}: {} -> {}; dropped findings: {}",
+        ended.review,
+        ended.from,
+        ended.to,
+        if ended.dropped.is_empty() {
+            "none".to_owned()
+        } else {
+            ended
+                .dropped
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -3672,7 +3774,7 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
     };
     let report = install(&source, &home.expand(dir), verify_installed)?;
     let (sessions, backup) = if home.root().join("state.db").exists() {
-        let store = home.open_store()?;
+        let store = home.open_store_after_install(&report.target)?;
         let sessions = reload::classify(
             &store.live_sessions_with_event(reload::EVENT_BUILD)?,
             |exe| Stamp::of(exe).ok(),
@@ -4016,10 +4118,7 @@ fn schedule_command(install: bool, json: bool, out: &mut impl Write) -> Result<E
     let user_home = home.expand("~");
     let windows = platform == Platform::Windows;
     let report = if install {
-        let installed = home.expand(&format!(
-            "~/.local/bin/headwork{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let installed = headwork::ops::install::installed_program(&home.expand("~"));
         let current = std::env::current_exe().context("finding the headwork program")?;
         let exe = schedule::program(&installed, &current);
         if windows {

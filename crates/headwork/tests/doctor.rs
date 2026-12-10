@@ -1110,3 +1110,163 @@ fn a_live_console_is_reported_as_an_ok_check_and_its_absence_too() {
     assert_eq!(check.status, Status::Ok, "{}", check.detail);
     assert!(check.detail.contains("console-1"), "{}", check.detail);
 }
+
+#[test]
+fn a_store_behind_this_build_is_reported_and_never_migrated() {
+    let install = install();
+    let path = install.home.root().join("state.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let behind = i64::try_from(headwork_store::MIGRATIONS.len() - 1).unwrap();
+    conn.pragma_update(None, "user_version", behind).unwrap();
+    drop(conn);
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "store"), Status::Fail);
+    let text = detail(&report, "store");
+    assert!(text.contains("does not migrate"), "{text}");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let after: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(after, behind, "doctor left the schema alone");
+    assert!(
+        !install.home.root().join("backups").exists(),
+        "and took no backup"
+    );
+}
+
+fn run_over(home: &Home, install: &Install, smoke: bool) -> DoctorReport {
+    let exe = std::env::current_exe().unwrap();
+    doctor(&Doctor {
+        home,
+        exe: &exe,
+        claude_dir: &install.claude,
+        probe: &FakeProbe::default(),
+        disks: &install.disks,
+        host: fake_host,
+        platform: Platform::Windows,
+        dash: DashProbe { smoke, ..NO_DASH },
+    })
+}
+
+fn user_version(install: &Install) -> i64 {
+    let conn = rusqlite::Connection::open(install.home.root().join("state.db")).unwrap();
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
+}
+
+fn replace_with_old_store(install: &Install, tables: bool) -> i64 {
+    let root = install.home.root();
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        drop(std::fs::remove_file(root.join(name)));
+    }
+    let version = headwork_store::MIGRATIONS.len() - 1;
+    let conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    if tables {
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        for sql in &headwork_store::MIGRATIONS[..version] {
+            conn.execute_batch(sql).unwrap();
+        }
+    }
+    let version = i64::try_from(version).unwrap();
+    conn.pragma_update(None, "user_version", version).unwrap();
+    version
+}
+
+fn default_style(install: &Install) -> Home {
+    install
+        .home
+        .clone()
+        .with_whereabouts(
+            install.home.root().to_path_buf(),
+            install.dir.path().join("installed-headwork"),
+            Some(std::env::current_exe().unwrap()),
+        )
+        .counting_scratch()
+}
+
+fn fix(report: &DoctorReport, id: &str) -> String {
+    report
+        .checks
+        .iter()
+        .find(|check| check.id == id)
+        .unwrap()
+        .fix
+        .clone()
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_smoke_run_migrates_its_scratch_copy_of_a_store_behind() {
+    let install = install();
+    replace_with_old_store(&install, true);
+    let report = run_over(&install.home, &install, true);
+    assert_eq!(status(&report, "store"), Status::Ok, "{report:?}");
+    assert_eq!(
+        user_version(&install),
+        i64::try_from(headwork_store::MIGRATIONS.len()).unwrap()
+    );
+}
+
+#[test]
+fn the_smoke_run_over_a_home_a_build_may_not_migrate_leaves_the_store_behind() {
+    let install = install();
+    let behind = replace_with_old_store(&install, true);
+    let home = default_style(&install);
+    let report = run_over(&home, &install, true);
+    assert_eq!(status(&report, "store"), Status::Fail);
+    assert_eq!(user_version(&install), behind, "nothing was migrated");
+    let text = fix(&report, "store");
+    assert!(
+        text.contains("installed-headwork"),
+        "names the installed program: {text}"
+    );
+}
+
+#[test]
+fn a_failed_migration_in_the_smoke_run_is_the_reason_the_check_gives() {
+    let install = install();
+    replace_with_old_store(&install, false);
+    let report = run_over(&install.home, &install, true);
+    assert_eq!(status(&report, "store"), Status::Fail);
+    let text = detail(&report, "store");
+    assert!(text.contains("migrating it failed"), "{text}");
+}
+
+#[test]
+fn a_store_ahead_of_this_build_points_to_a_newer_headwork() {
+    let install = install();
+    let conn = rusqlite::Connection::open(install.home.root().join("state.db")).unwrap();
+    conn.pragma_update(None, "user_version", 9999).unwrap();
+    drop(conn);
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "store"), Status::Fail);
+    assert!(
+        detail(&report, "store").contains("newer"),
+        "{}",
+        detail(&report, "store")
+    );
+    assert!(
+        fix(&report, "store").contains("headwork update"),
+        "{}",
+        fix(&report, "store")
+    );
+}
+
+#[test]
+fn a_file_that_is_not_a_store_is_not_called_ahead() {
+    let install = install();
+    let root = install.home.root();
+    for name in ["state.db-wal", "state.db-shm"] {
+        drop(std::fs::remove_file(root.join(name)));
+    }
+    std::fs::write(
+        root.join("state.db"),
+        "this is not a database, just text, long enough to be read as a header",
+    )
+    .unwrap();
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "store"), Status::Fail);
+    let text = fix(&report, "store");
+    assert!(text.contains("restore state.db"), "{text}");
+    assert!(!text.contains("headwork update"), "{text}");
+}

@@ -53,6 +53,17 @@ impl Serialize for Stamp {
     }
 }
 
+/// The installed program: `headwork` in [`super::update::DEFAULT_DIR`] under the user's folder `user_dir`.
+///
+/// The tick, the hooks, the MCP server and the plugin all run this one, so it alone migrates the default home's store.
+#[must_use]
+pub fn installed_program(user_dir: &Path) -> PathBuf {
+    let dir = super::update::DEFAULT_DIR;
+    user_dir
+        .join(dir.strip_prefix("~/").unwrap_or(dir))
+        .join(program_name())
+}
+
 /// The installed program's file name in its folder.
 #[must_use]
 pub fn program_name() -> String {
@@ -181,7 +192,8 @@ fn is_old_copy(path: &Path) -> bool {
         })
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+/// Whether two paths name the same file, as `canonicalize` resolves them; `false` when either cannot be resolved.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,

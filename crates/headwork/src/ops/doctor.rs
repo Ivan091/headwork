@@ -590,35 +590,76 @@ fn store_check(d: &Doctor<'_>, checks: &mut Vec<Check>) -> Option<Store> {
         ));
         return None;
     }
-    match d.home.open_store() {
-        Ok(store) => {
-            let latest = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
-            match store.schema_version() {
-                Ok(found) if found == latest => checks.push(Check::ok(
+    let latest = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
+    let mut schema = Store::schema_of(&path);
+    let mut migration_error = None;
+    let behind = matches!(schema, Ok(found) if found < latest);
+    if behind && d.dash.smoke && d.home.migrate_policy() == headwork_store::Migrate::Allow {
+        migration_error = d.home.open_store().err();
+        schema = Store::schema_of(&path);
+    }
+    match schema {
+        Ok(found) if found == latest => match d.home.open_store() {
+            Ok(store) => {
+                checks.push(Check::ok(
                     "store",
                     format!("{} at schema {found}", slashed(&path)),
-                )),
-                Ok(found) => checks.push(Check::fail(
-                    "store",
-                    format!("schema {found}, this build knows {latest}"),
-                    "open it with a headwork build at least as new as the one that wrote it",
-                )),
-                Err(error) => checks.push(Check::fail(
-                    "store",
-                    format!("{error}"),
-                    "restore state.db from a copy, or move it away to start a new store",
-                )),
+                ));
+                Some(store)
             }
-            Some(store)
+            Err(error) => {
+                checks.push(Check::fail(
+                    "store",
+                    format!("{error:#}"),
+                    "restore state.db from a copy, or move it away to start a new store",
+                ));
+                None
+            }
+        },
+        Ok(found) => {
+            let detail = migration_error.map_or_else(
+                || format!("schema {found}, this build knows {latest}; doctor does not migrate it"),
+                |error| {
+                    format!(
+                        "schema {found}, this build knows {latest}; migrating it failed: {error:#}"
+                    )
+                },
+            );
+            checks.push(Check::fail("store", detail, behind_fix(d.home)));
+            None
+        }
+        Err(error @ headwork_store::StoreError::SchemaTooNew { .. }) => {
+            checks.push(Check::fail(
+                "store",
+                format!("{error}"),
+                format!(
+                    "the store is ahead of this build: use a headwork at least as new as the one that wrote it, such as the \
+                     installed {}, or `headwork update`",
+                    slashed(d.home.installed_program())
+                ),
+            ));
+            None
         }
         Err(error) => {
             checks.push(Check::fail(
                 "store",
-                format!("{error:#}"),
-                "if the schema is newer than this build, use a newer headwork; otherwise move state.db away to start a new store",
+                format!("{error}"),
+                "restore state.db from a copy, or move it away to start a new store",
             ));
             None
         }
+    }
+}
+
+/// How a store behind this build gets migrated: by any build over a home this one may migrate, else by the installed one.
+fn behind_fix(home: &Home) -> String {
+    if home.migrate_policy() == headwork_store::Migrate::Allow {
+        "run any headwork command, such as `headwork board`, to migrate it".to_owned()
+    } else {
+        format!(
+            "the installed {} migrates it: run any command with it, or install this build with `headwork install`",
+            slashed(home.installed_program())
+        )
     }
 }
 

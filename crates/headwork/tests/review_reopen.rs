@@ -360,7 +360,7 @@ fn reopen_refuses_what_is_not_decided_without_the_user() {
         &[
             Resolution::Open,
             Resolution::FixAccepted,
-            Resolution::UserDropped,
+            Resolution::Fixed,
             Resolution::Disputed,
         ],
         ReviewTrigger::Start,
@@ -368,7 +368,7 @@ fn reopen_refuses_what_is_not_decided_without_the_user() {
     for (finding, reason) in [
         (w.findings[0], "nothing to reopen"),
         (w.findings[1], "already fixed"),
-        (w.findings[2], "already dropped"),
+        (w.findings[2], "already fixed"),
         (w.findings[3], "waits on a verdict"),
         (999, "no finding 999"),
     ] {
@@ -827,10 +827,11 @@ fn annotate_names_the_move_or_the_refusal_of_each_decided_finding() {
         Reopen::To("user-kept".to_owned()),
         "accepted is kept"
     );
-    let Reopen::Refused(why) = &moves[2] else {
-        unreachable!("a dropped finding offers a move: {:?}", moves[2]);
-    };
-    assert!(why.contains("already dropped"), "{why}");
+    assert_eq!(
+        moves[2],
+        Reopen::To("user-kept".to_owned()),
+        "dropped by the user can be reopened"
+    );
 }
 
 #[test]
@@ -863,4 +864,131 @@ fn the_dashboard_route_reopens_an_accepted_finding_of_a_done_review_through_the_
     assert_eq!(answer.body[0]["route"], "backlog");
     assert!(answer.body[0]["backlog_item"].is_i64(), "{}", answer.body);
     assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserKept));
+}
+
+impl World {
+    fn run(&self, args: &[&str]) -> Output {
+        headwork(self.home.path(), args)
+    }
+}
+
+#[test]
+fn the_user_drops_a_reviewer_kept_finding_and_the_review_moves_on() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::ReviewerKept],
+        ReviewTrigger::Start,
+    );
+    let id = w.findings[0].to_string();
+    let output = w.run(&["review", "drop", &id, "--note", "not worth a round"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserDropped));
+    assert_eq!(w.state(), ReviewState::Rechecking);
+    let events = w.store().review_finding_events(w.review).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(
+        (last.to.as_str(), last.by.as_str(), last.note.as_deref()),
+        ("user-dropped", "user", Some("not worth a round"))
+    );
+    let again = w.run(&["review", "drop", &id, "--note", "again"]);
+    assert!(!again.status.success(), "{}", stdout(&again));
+}
+
+#[test]
+fn a_worker_cannot_drop_or_end() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::ReviewerKept],
+        ReviewTrigger::Start,
+    );
+    let id = w.findings[0].to_string();
+    let review = w.review.to_string();
+    for args in [
+        ["review", "drop", id.as_str(), "--note", "n"],
+        ["review", "end", review.as_str(), "--note", "n"],
+    ] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_headwork"))
+            .args(args)
+            .env("HEADWORK_HOME", w.home.path())
+            .env("HEADWORK_ROLE", "orchestrator")
+            .env("HEADWORK_SESSION", "no-such-session")
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{}", stdout(&refused));
+    }
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::ReviewerKept));
+    assert_eq!(w.state(), ReviewState::Delivered);
+}
+
+#[test]
+fn ending_a_review_with_open_findings_drops_them_and_finishes_it() {
+    let w = world(
+        MergeMode::Ask,
+        &[
+            Resolution::ReviewerKept,
+            Resolution::Open,
+            Resolution::FixAccepted,
+        ],
+        ReviewTrigger::Start,
+    );
+    let review = w.review.to_string();
+    let output = w.run(&["review", "end", &review, "--note", "stuck", "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(value["to"], "done", "{value}");
+    assert_eq!(value["dropped"].as_array().unwrap().len(), 2, "{value}");
+    assert_eq!(w.state(), ReviewState::Done);
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserDropped));
+    assert_eq!(w.resolution(w.findings[1]), Some(Resolution::UserDropped));
+    assert_eq!(w.resolution(w.findings[2]), Some(Resolution::FixAccepted));
+    assert!(w.store().open_review(w.lead).unwrap().is_none());
+    let again = w.run(&["review", "end", &review, "--note", "again"]);
+    assert!(!again.status.success(), "{}", stdout(&again));
+}
+
+#[test]
+fn a_dropped_finding_can_be_reopened_while_the_review_is_open() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::ReviewerKept, Resolution::ReviewerKept],
+        ReviewTrigger::Start,
+    );
+    let first = w.findings[0].to_string();
+    let output = w.run(&["review", "drop", &first, "--note", "skip"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserDropped));
+    let again = w.reopen(&w.findings[..1], &[]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserKept));
+}
+
+#[test]
+fn reopening_after_the_last_drop_sends_the_review_back_to_the_lead_and_after_an_end_too() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::ReviewerKept],
+        ReviewTrigger::Start,
+    );
+    let id = w.findings[0].to_string();
+    assert!(
+        w.run(&["review", "drop", &id, "--note", "skip"])
+            .status
+            .success()
+    );
+    assert_eq!(w.state(), ReviewState::Rechecking);
+    let output = w.reopen(&w.findings, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserKept));
+    assert_eq!(w.state(), ReviewState::Delivered);
+    let review = w.review.to_string();
+    assert!(
+        w.run(&["review", "end", &review, "--note", "stop"])
+            .status
+            .success()
+    );
+    assert_eq!(w.state(), ReviewState::Done);
+    let output = w.reopen(&w.findings, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserKept));
+    assert_eq!(w.state(), ReviewState::Delivered);
 }
