@@ -1546,12 +1546,18 @@ fn notified(w: &World, needle: &str) -> bool {
 #[test]
 fn low_disk_space_warns_once_and_clears_when_space_returns() {
     let mut w = world();
-    let volumes = [volume_of(w.dir.path()), volume_of(&home_dir())]
+    let claude = w.home.expand("~/.claude");
+    let watched = [w.dir.path().to_path_buf(), claude.clone()]
         .into_iter()
+        .filter(|p| p.exists())
+        .collect::<Vec<_>>();
+    let volumes = watched
+        .iter()
+        .map(|p| volume_of(p))
         .collect::<std::collections::BTreeSet<_>>()
         .len();
     w.disks.set(w.dir.path(), 10 * GIB);
-    w.disks.set(&home_dir(), 10 * GIB);
+    w.disks.set(&claude, 10 * GIB);
     let report = run_tick(&mut w);
     assert!(
         rules(&report).contains(&(FindingId::DiskWarn, Status::Standing)),
@@ -1563,7 +1569,7 @@ fn low_disk_space_warns_once_and_clears_when_space_returns() {
     run_tick(&mut w);
     assert_eq!(count(&w, "finding"), volumes, "logged once per volume");
     w.disks.set(w.dir.path(), 100 * GIB);
-    w.disks.set(&home_dir(), 100 * GIB);
+    w.disks.set(&claude, 100 * GIB);
     run_tick(&mut w);
     assert_eq!(count(&w, "finding-cleared"), volumes, "cleared per volume");
 }
