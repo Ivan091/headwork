@@ -106,7 +106,12 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 #[must_use]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
-        Command::Board { .. }
+        Command::Dispatch {
+            action: Some(DispatchAction::Resume),
+            ..
+        } => Some("dispatch resume"),
+        Command::Dispatch { .. }
+        | Command::Board { .. }
         | Command::Status { .. }
         | Command::Graph { .. }
         | Command::Log { .. }
@@ -166,11 +171,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         } => Some("job forget"),
         Command::Spawn(_) => Some("spawn"),
         Command::Queue { .. } => Some("queue"),
-        Command::Dispatch {
-            action: Some(DispatchAction::Resume),
-            ..
-        } => Some("dispatch resume"),
-        Command::Dispatch { .. } => None,
         Command::Close { .. } => Some("close"),
         Command::Answer { .. } => Some("answer"),
         Command::Import { .. } => Some("import"),

@@ -3980,3 +3980,66 @@ fn the_machine_view_shows_the_console_only_while_one_runs() {
     assert!(format!("{console:?}").contains(&id), "{console:?}");
     assert!(format!("{console:?}").contains("surf-9"), "{console:?}");
 }
+
+#[test]
+fn a_dispatch_pause_refuses_the_dashboards_starts_until_confirmed_and_the_routes_toggle_it() {
+    let mut w = analysis_world();
+    let idea = add_item(&mut w, "Weigh me while paused");
+    let detach = RecordDetach::default();
+    let paused = act(
+        &mut w,
+        "/api/dispatch/pause",
+        r#"{"note":"freeze"}"#,
+        &detach,
+    );
+    assert_eq!(paused.status, 200, "{}", paused.body);
+    assert_eq!(
+        paused.body["dispatch"]["state"], "paused",
+        "{}",
+        paused.body
+    );
+    let refused = write(
+        &mut w,
+        &WriteAction::Analyze {
+            ids: vec![idea],
+            note: None,
+        },
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    let text = refused.body["error"].as_str().unwrap();
+    assert!(
+        text.starts_with("dispatch is paused (since") && text.contains("by user: freeze"),
+        "{text}"
+    );
+    assert_eq!(status(&w, idea), BacklogStatus::Backlog, "nothing started");
+    w.store.allow_despite_pause();
+    let confirmed = write(
+        &mut w,
+        &WriteAction::Analyze {
+            ids: vec![idea],
+            note: None,
+        },
+    );
+    assert_eq!(confirmed.status, 200, "{}", confirmed.body);
+    assert_eq!(status(&w, idea), BacklogStatus::InProgress);
+    assert!(
+        matches!(
+            w.store.dispatch().unwrap(),
+            headwork_store::Dispatch::Paused { .. }
+        ),
+        "the pause stays"
+    );
+    let resumed = act(&mut w, "/api/dispatch/resume", "{}", &detach);
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+    assert!(w.store.dispatch().unwrap().is_running());
+}
+
+#[test]
+fn the_machine_panel_reports_the_pause() {
+    let w = analysis_world();
+    let mut store = w.home.open_store().unwrap();
+    store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
+    let view = headwork::ops::dash_machine::machine(&w.home.store_path()).unwrap();
+    assert!(view.dispatch.paused);
+    assert!(view.dispatch.line.unwrap().contains("by user: freeze"));
+}

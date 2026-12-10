@@ -1030,7 +1030,7 @@ fn an_auto_resume_is_allowed_unless_resume_after_crash_is_never() {
     }
 }
 
-fn paused(dispatch: DispatchGate) -> StartFacts {
+const fn paused(dispatch: DispatchGate) -> StartFacts {
     StartFacts { dispatch, ..FREE }
 }
 

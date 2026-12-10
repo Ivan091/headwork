@@ -33,12 +33,9 @@ pub fn refuse_while_paused(store: &Store) -> Result<()> {
     if store.despite_pause() {
         return Ok(());
     }
-    match store.dispatch()?.refusal() {
-        Some(text) => {
-            Err(Refusal::guard(format!("{text}, or pass --despite-pause to start this one")).into())
-        }
-        None => Ok(()),
-    }
+    store.dispatch()?.refusal().map_or(Ok(()), |text| {
+        Err(Refusal::guard(format!("{text}, or pass --despite-pause to start this one")).into())
+    })
 }
 
 /// `headwork dispatch [status]`: the switch and what it holds back.

@@ -2743,3 +2743,23 @@ fn an_integration_epic_gives_its_own_part_the_branch_and_its_foreign_child_none_
     assert!(!World::brief_of(&away_task).contains("## Branch"));
     assert_eq!(rig.events("epic-branch-synced").len(), 0, "no sync");
 }
+
+#[test]
+fn nothing_starts_while_dispatch_is_paused_and_the_next_child_starts_after_the_resume() {
+    let mut rig = world();
+    let epic = rig.epic("Paused epic");
+    let piece = rig.child(epic, "Paused piece", &[]);
+    rig.store
+        .pause_dispatch(Some("freeze"), Actor::User)
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(started(&rig.pump()), Vec::<String>::new());
+    }
+    assert_eq!(rig.status(piece), BacklogStatus::Backlog);
+    rig.store.resume_dispatch(Actor::User).unwrap();
+    assert_eq!(
+        started(&rig.pump()).len(),
+        1,
+        "it starts once dispatch runs again"
+    );
+}

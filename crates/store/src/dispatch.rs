@@ -44,10 +44,10 @@ impl Dispatch {
     pub fn line(&self) -> Option<String> {
         match self {
             Self::Running => None,
-            Self::Paused { since, by, note } => Some(match note {
-                Some(note) => format!("dispatch paused since {since} by {by}: {note}"),
-                None => format!("dispatch paused since {since} by {by}"),
-            }),
+            Self::Paused { since, by, note } => Some(note.as_ref().map_or_else(
+                || format!("dispatch paused since {since} by {by}"),
+                |note| format!("dispatch paused since {since} by {by}: {note}"),
+            )),
         }
     }
 
@@ -56,16 +56,14 @@ impl Dispatch {
     pub fn refusal(&self) -> Option<String> {
         match self {
             Self::Running => None,
-            Self::Paused { since, by, note } => Some(match note {
-                Some(note) => {
-                    format!(
-                        "dispatch is paused (since {since}, by {by}: {note}); headwork dispatch resume"
-                    )
-                }
-                None => {
-                    format!("dispatch is paused (since {since}, by {by}); headwork dispatch resume")
-                }
-            }),
+            Self::Paused { since, by, note } => {
+                let who = note
+                    .as_ref()
+                    .map_or_else(|| by.clone(), |note| format!("{by}: {note}"));
+                Some(format!(
+                    "dispatch is paused (since {since}, by {who}); headwork dispatch resume"
+                ))
+            }
         }
     }
 }

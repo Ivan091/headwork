@@ -302,34 +302,21 @@ pub fn finish(
     items.extend(finished.cancelled);
     let mut change = changed(&items);
     if paused {
-        store.edit_backlog_item(
-            item.id,
-            &BacklogEdit {
-                go: Some(true),
-                ..BacklogEdit::default()
-            },
-            Actor::Hook,
-        )?;
+        record_go(store, item.id)?;
     } else if pick == GrillPick::Go {
         start_on_go(store, env, git, item.id, &mut change)?;
     }
-    let mut next = next_after(
-        pick,
-        item.kind,
-        (cancelled, left_open),
-        change.spawn_failed.is_some(),
-        exported,
-    );
-    if paused {
-        next = format!(
-            "dispatch is paused: the go is recorded and nothing was spawned; the item starts when `headwork dispatch resume` runs: {}",
-            if exported {
-                NEXT_AFTER_FINISH
-            } else {
-                NEXT_AFTER_FINISH_HOME
-            }
-        );
-    }
+    let next = if paused {
+        paused_next(exported)
+    } else {
+        next_after(
+            pick,
+            item.kind,
+            (cancelled, left_open),
+            change.spawn_failed.is_some(),
+            exported,
+        )
+    };
     Ok(Finished {
         item: item.id,
         verdict: line,
@@ -339,6 +326,31 @@ pub fn finish(
         change,
         next,
     })
+}
+
+/// Records the user's go on item `id` while dispatch is paused, as headwork, so the item runner starts it after the resume.
+fn record_go(store: &mut Store, id: i64) -> Result<()> {
+    store.edit_backlog_item(
+        id,
+        &BacklogEdit {
+            go: Some(true),
+            ..BacklogEdit::default()
+        },
+        Actor::Hook,
+    )?;
+    Ok(())
+}
+
+/// What the analyzer does after a Go recorded under a dispatch pause.
+fn paused_next(exported: bool) -> String {
+    let after = if exported {
+        NEXT_AFTER_FINISH
+    } else {
+        NEXT_AFTER_FINISH_HOME
+    };
+    format!(
+        "dispatch is paused: the go is recorded and nothing was spawned; the item starts when `headwork dispatch resume` runs: {after}"
+    )
 }
 
 /// The item's children and how many are not cancelled, after `verdict` is checked against the item ([`check_verdict`]).

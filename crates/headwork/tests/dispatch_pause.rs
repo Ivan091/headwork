@@ -1,9 +1,10 @@
-//! The dispatch pause (`docs/decisions/2026-12-10-dispatch-pause.md`) against a temporary home, the fake host and an
+//! The dispatch pause against a temporary home, the fake host and an
 //! in-process store: while paused nothing moves new work to in progress, live work and its parts go on, and a resume
 //! starts what waited, in order and under the caps.
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "tests fail loudly on an unexpected error"
 )]
 
@@ -245,9 +246,8 @@ fn a_held_task_stays_queued_when_its_holder_closes_during_a_pause_and_starts_aft
     let pumped = w.pump();
     assert_eq!(waiting(&pumped), ["demo-held"], "{pumped:?}");
     assert_eq!(w.state("held"), TaskState::Queued);
-    let text = match &pumped[0].outcome {
-        Outcome::Waiting { reason } => reason.clone(),
-        other => panic!("{other:?}"),
+    let Outcome::Waiting { reason: text } = &pumped[0].outcome else {
+        panic!("{pumped:?}");
     };
     assert!(text.contains("dispatch is paused"), "{text}");
     let resumed = w.resume();
@@ -342,7 +342,7 @@ fn a_go_marked_item_gets_no_task_during_a_pause_and_starts_after_the_resume() {
     let id = w.item("Analyzed idea", true);
     w.pause();
     for _ in 0..3 {
-        assert!(w.pump().is_empty());
+        assert_eq!(w.pump().len(), 0);
     }
     assert_eq!(w.status(id), BacklogStatus::Backlog);
     assert!(w.store.backlog_item(id).unwrap().task.is_none());
@@ -358,7 +358,7 @@ fn an_agent_idea_gets_no_analyzer_during_a_pause_and_one_after_the_resume() {
     w.sql("DELETE FROM events WHERE type = 'backlog-moved'");
     w.pause();
     for _ in 0..3 {
-        assert!(w.pump().is_empty());
+        assert_eq!(w.pump().len(), 0);
     }
     assert_eq!(w.status(id), BacklogStatus::Backlog);
     let resumed = w.resume();
@@ -373,7 +373,7 @@ fn a_resume_starts_the_waiting_items_in_order_under_the_cap() {
         .map(|n| w.item(&format!("Item {n}"), true))
         .collect();
     w.pause();
-    assert!(w.pump().is_empty());
+    assert_eq!(w.pump().len(), 0);
     let resumed = w.resume();
     assert_eq!(started(&resumed).len(), 2, "{resumed:?}");
     assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
@@ -403,7 +403,7 @@ fn a_launch_retry_requeues_the_task_and_the_pause_keeps_it_queued() {
         )
         .unwrap();
     assert_eq!(w.state("flaky"), TaskState::Queued);
-    assert!(started(&w.pump()).is_empty());
+    assert_eq!(started(&w.pump()).len(), 0);
     assert_eq!(w.state("flaky"), TaskState::Queued);
     assert_eq!(started(&w.resume()), ["demo-flaky"]);
 }

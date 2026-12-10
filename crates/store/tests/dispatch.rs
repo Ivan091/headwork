@@ -2,6 +2,7 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "tests fail loudly on an unexpected error"
 )]
 
@@ -10,7 +11,7 @@ use std::path::Path;
 use headwork_core::backlog::TaskHolds;
 use headwork_core::{
     Actor, Config, DispatchGate, PermissionMode, ProjectName, Refusal, Slug, TaskRequest,
-    TaskShape, TaskState, Trigger,
+    TaskShape, TaskState,
 };
 use headwork_store::{
     Dispatch, DispatchChange, MIGRATIONS, NewTask, Store, StoreError, Task, TaskId, migrate,
@@ -226,7 +227,7 @@ fn the_gate_enum_lets_everything_but_paused_start() {
     assert!(DispatchGate::Overridden.lets_start());
     assert!(!DispatchGate::Paused.lets_start());
     let (store, _config) = store();
-    assert!(store.dispatch_waiting().unwrap().queued == 0);
+    assert_eq!(store.dispatch_waiting().unwrap().queued, 0);
 }
 
 #[test]

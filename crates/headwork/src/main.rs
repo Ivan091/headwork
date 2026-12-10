@@ -4502,7 +4502,11 @@ enum DispatchAction {
     Resume,
 }
 
-fn starts_work(command: &Command) -> bool {
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only the commands that start work are listed; every other command does not"
+)]
+const fn starts_work(command: &Command) -> bool {
     match command {
         Command::Spawn(_) => true,
         Command::Backlog(args) => matches!(
