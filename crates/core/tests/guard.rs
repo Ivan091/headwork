@@ -1821,6 +1821,8 @@ fn stop_after_the_pull_request_merged() {
         reviewer_busy: false,
         waiting_on: None,
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("Merged."),
     };
     let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
@@ -4271,6 +4273,7 @@ fn stop_with_comments_of_the_user() {
         waiting_background: false,
         waiting_part: false,
         user_present: false,
+        merged_pr: false,
         review_requested: false,
         reviewer_busy: false,
         waiting_on: None,

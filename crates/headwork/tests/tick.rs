@@ -9110,6 +9110,9 @@ fn a_restart_rung_is_not_resumed_by_the_ladder_while_dispatch_is_paused() {
         state(&w, &task),
         TaskState::Spawning,
         "the ladder resumes it"
+    );
+}
+
 const PR_URL: &str = "https://github.com/acme/demo/pull/7";
 
 fn remark(id: &str, author: &str, body: &str) -> headwork_adapters::git::PrComment {
