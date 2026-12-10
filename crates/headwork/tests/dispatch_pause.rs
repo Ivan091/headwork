@@ -58,6 +58,13 @@ fn world() -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
+    store
+        .set_column_limit(
+            headwork_core::wip::ColumnKey::InProgress,
+            std::num::NonZeroU32::new(2).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
     let brief = dir.path().join("brief.md");
     std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
     World {

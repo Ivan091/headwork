@@ -404,6 +404,9 @@ pub const fn parity(path: WritePath) -> Parity {
             Parity::Excluded("go is only the user's word: the op refuses any other actor")
         }
         WritePath::Order => Parity::Tool("backlog_order"),
+        WritePath::Limit => Parity::Excluded(
+            "the column limits are the user's: set with `headwork limit` in their terminal",
+        ),
         WritePath::Edit { .. } => Parity::Tool("backlog_edit"),
         WritePath::Depend { .. } => Parity::Tool("backlog_depend"),
         WritePath::Undepend { .. } => Parity::Tool("backlog_undepend"),
