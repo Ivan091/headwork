@@ -6,7 +6,10 @@
 //! `headwork resume` undoes it. After the first process is ended every step runs whatever the one before came to, so
 //! the tick is started and the resume attempted even when a kill failed; what failed is in
 //! [`RestartReport::problems`]. What holds a task folder (the cause of os error 32 on a worktree removal) is named and
-//! never killed. The dashboard is ended but not started again: it runs in the foreground of a terminal.
+//! never killed. The dashboard is ended but not started again: it runs in the foreground of a terminal. The tick is one
+//! long-lived `tick --loop` under the launcher `headworkw`: the scheduled run is ended first (`schtasks /End`), then any
+//! launcher and loop of this home that is left, the launcher before the loop it supervises, and `schtasks /Run` starts
+//! the loop again, which takes its life lock once the old one is gone.
 
 use std::path::Path;
 use std::time::{Duration, Instant};

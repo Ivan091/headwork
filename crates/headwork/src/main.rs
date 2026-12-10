@@ -1510,7 +1510,7 @@ fn forward_if_launcher() -> Option<ExitCode> {
         return None;
     }
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let forwarded = Home::locate().and_then(|home| windowless::forward(&exe, &args, home.root()));
+    let forwarded = Home::locate().and_then(|home| windowless::forward(&exe, &args, &home));
     Some(forwarded.unwrap_or(ExitCode::FAILURE))
 }
 
@@ -3881,7 +3881,7 @@ fn schedule_command(install: bool, json: bool, out: &mut impl Write) -> Result<E
         let exe = schedule::program(&installed, &current);
         if windows {
             let launcher = headwork::ops::windowless::write_launcher(&exe)?;
-            schedule::install(&Schtasks, &launcher)?
+            schedule::install(&Schtasks, &launcher, &schedule::current_user(), home.root())?
         } else {
             let mut programs = vec![exe.clone()];
             programs.extend(

@@ -1,8 +1,10 @@
 //! `tick --install` and `tick --uninstall` on macOS: the one user launch agent that runs `headwork tick`, the
 //! counterpart of the Windows scheduled task in [`super::schedule`].
 //!
-//! The agent is fixed: labelled [`LABEL`], kept at `~/Library/LaunchAgents/<label>.plist`, run every
-//! [`EVERY_MINUTES`] minutes in the user's `gui/<uid>` domain, so loading it needs no admin rights. It runs the
+//! The agent is fixed: labelled [`LABEL`], kept at `~/Library/LaunchAgents/<label>.plist`, run in the user's
+//! `gui/<uid>` domain, so loading it needs no admin rights. It runs `headwork tick --loop` once at load (`RunAtLoad`)
+//! and keeps it running (`KeepAlive`, at most one start per [`THROTTLE_S`] seconds), so a crash or the loop's restart
+//! code starts the program again. It runs the
 //! installed `headwork` (`~/.local/bin`), which hot reload replaces in place, and writes its output to `tick.log` in
 //! headwork's home. launchd starts it with an almost empty environment, so the plist carries `PATH` (git, gh, the cmux
 //! CLI), `HOME` and `HEADWORK_HOME`. A launchd job does not descend from cmux: cmux's socket must be in `automation`
@@ -15,10 +17,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use super::schedule::{Change, EVERY_MINUTES, ScheduleReport};
+use super::schedule::{Change, ScheduleReport};
 
 /// The launch agent's label.
 pub const LABEL: &str = "com.headwork.tick";
+
+/// The least seconds launchd leaves between two starts of the agent.
+pub const THROTTLE_S: u32 = 30;
+
+/// The arguments the agent runs the program with.
+pub const ARGUMENTS: &[&str] = &["tick", "--loop"];
 
 /// The folders the agent's `PATH` ends with, after the folders of the programs the tick runs.
 pub const SYSTEM_PATH: &[&str] = &[
@@ -119,10 +127,10 @@ impl Agent {
         }
     }
 
-    /// The command line the agent runs: the program, quoted, then `tick`.
+    /// The command line the agent runs: the program, quoted, then `tick --loop`.
     #[must_use]
     pub fn command(&self) -> String {
-        format!("\"{}\" tick", self.exe.display())
+        format!("\"{}\" {}", self.exe.display(), ARGUMENTS.join(" "))
     }
 
     /// The plist's text.
@@ -134,15 +142,22 @@ impl Agent {
              <plist version=\"1.0\">\n<dict>\n",
         );
         let _ = writeln!(text, "  <key>Label</key>\n  <string>{LABEL}</string>");
-        let _ = writeln!(
-            text,
-            "  <key>ProgramArguments</key>\n  <array>\n    <string>{}</string>\n    <string>tick</string>\n  </array>",
+        let mut arguments = format!(
+            "    <string>{}</string>\n",
             escape(&self.exe.display().to_string())
         );
+        for argument in ARGUMENTS {
+            let _ = writeln!(arguments, "    <string>{argument}</string>");
+        }
         let _ = writeln!(
             text,
-            "  <key>StartInterval</key>\n  <integer>{}</integer>",
-            EVERY_MINUTES * 60
+            "  <key>ProgramArguments</key>\n  <array>\n{arguments}  </array>"
+        );
+        text.push_str("  <key>RunAtLoad</key>\n  <true/>\n");
+        text.push_str("  <key>KeepAlive</key>\n  <true/>\n");
+        let _ = writeln!(
+            text,
+            "  <key>ThrottleInterval</key>\n  <integer>{THROTTLE_S}</integer>"
         );
         let log = escape(&self.log.display().to_string());
         let _ = writeln!(
@@ -361,13 +376,16 @@ mod tests {
     }
 
     #[test]
-    fn the_plist_runs_the_tick_every_five_minutes_with_its_environment() {
+    fn the_plist_keeps_the_tick_loop_running_with_its_environment() {
         let dir = Path::new("/Users");
         let text = agent(dir).plist_text().replace('\\', "/");
+        assert!(!text.contains("StartInterval"), "not every few minutes");
         for part in [
             "<key>Label</key>\n  <string>com.headwork.tick</string>",
-            "<string>/Users/me/.local/bin/headwork</string>\n    <string>tick</string>",
-            "<key>StartInterval</key>\n  <integer>300</integer>",
+            "<string>/Users/me/.local/bin/headwork</string>\n    <string>tick</string>\n    <string>--loop</string>",
+            "<key>RunAtLoad</key>\n  <true/>",
+            "<key>KeepAlive</key>\n  <true/>",
+            "<key>ThrottleInterval</key>\n  <integer>30</integer>",
             "<key>StandardOutPath</key>\n  <string>/Users/me/.headwork/tick.log</string>",
             "<key>StandardErrorPath</key>\n  <string>/Users/me/.headwork/tick.log</string>",
             "<key>PATH</key>\n    <string>/Users/me/.local/bin:/usr/bin:/bin</string>",
@@ -422,7 +440,7 @@ mod tests {
         assert_eq!(report.task, LABEL, "label");
         assert_eq!(
             report.command.as_deref(),
-            Some("\"/Users/me/.local/bin/headwork\" tick"),
+            Some("\"/Users/me/.local/bin/headwork\" tick --loop"),
             "command"
         );
         assert_eq!(fresh.verbs(), ["print", "bootstrap"], "no bootout");

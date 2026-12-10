@@ -1,0 +1,16 @@
+id = "2026-12-10-tick-loop-task"
+title = "Run the tick as one long-lived loop: reinstall the scheduled task or launch agent"
+since = "2026-12-10"
+requires = ["headwork"]
+why = """The tick now runs as one long-lived `headwork tick --loop` instead of a new process every 5 minutes. On Windows the task \
+"headwork tick" is created from a task XML (a logon trigger, a 5-minute watchdog, no time limit, no stop on battery) and runs \
+`headworkw.exe tick --loop`, which keeps the loop running through a crash or a new build; on macOS the launch agent runs \
+`headwork tick --loop` with RunAtLoad and KeepAlive. A machine still on the old task or agent keeps ticking every 5 minutes \
+and `headwork doctor` (checks tick-task, tick-agent, tick-loop) calls it outdated. After the release with this change is \
+installed (`headwork update`), run `headwork tick --install` once on each machine; it replaces the task or agent. See \
+docs/decisions/2026-12-10-tick-loop-scheduling.md."""
+check = "headwork doctor"
+
+[[step]]
+kind = "user"
+say = "After the Allow ask naming it, run `headwork tick --install` (Windows and macOS); `headwork doctor` then shows tick-loop ok."
