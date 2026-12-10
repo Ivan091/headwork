@@ -81,6 +81,14 @@ pub fn acquire(root: &Path, now_s: u64) -> Result<Acquired> {
     Ok(Acquired::Held(TickLock { file, stamp_path }))
 }
 
+/// The stamp of the run of process `pid` when it is hung at `now_s`.
+///
+/// Only the stamp file is read: the lock is not tried, so a run starting at that moment is not disturbed.
+#[must_use]
+pub fn own_hang(root: &Path, pid: u32, now_s: u64) -> Option<TickStamp> {
+    read_stamp(root).filter(|stamp| stamp.pid == pid && stamp.hung(now_s))
+}
+
 /// The stamp of a tick that has held the lock for longer than the hung threshold at `now_s`, when one has. The lock
 /// is only tried, never taken from a running process.
 ///
@@ -98,5 +106,26 @@ pub fn hung(root: &Path, now_s: u64) -> Result<Option<TickStamp>> {
         Err(TryLockError::Error(error)) => {
             Err(error).with_context(|| format!("locking {}", path.display()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+
+    #[test]
+    fn only_the_own_hung_run_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let hung_at = 10 + headwork_core::watch::TICK_HUNG_AFTER_S + 1;
+        assert!(own_hang(dir.path(), 7, hung_at).is_none(), "no stamp");
+        std::fs::write(dir.path().join(STAMP_FILE), "7 10\n").unwrap();
+        assert!(own_hang(dir.path(), 7, hung_at).is_some(), "own and hung");
+        assert!(
+            own_hang(dir.path(), 8, hung_at).is_none(),
+            "another process"
+        );
+        assert!(own_hang(dir.path(), 7, 20).is_none(), "not yet hung");
     }
 }
