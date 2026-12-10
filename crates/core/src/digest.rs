@@ -535,6 +535,20 @@ fn shows_at_once(kind: &str) -> bool {
     .any(|rule| rule.as_str() == kind)
 }
 
+fn comment_line(fact: &CommentFact) -> String {
+    let noun = if fact.count == 1 {
+        "comment"
+    } else {
+        "comments"
+    };
+    format!(
+        "pr {noun} {}: {} not delivered (waiting {})",
+        fact.task,
+        fact.count,
+        age(fact.waiting_s)
+    )
+}
+
 /// Builds the digest from `facts`.
 ///
 /// Asks come oldest first, then backlog items due or started, blocked items that need a decision or a respawn, migration
@@ -577,19 +591,8 @@ pub fn build(facts: &Facts) -> Digest {
             .iter()
             .map(|pr| format!("pr {}: {}", pr.task, pr.urls.join(" "))),
     );
-    lines.extend(facts.comments.iter().map(|fact| {
-        let noun = if fact.count == 1 {
-            "comment"
-        } else {
-            "comments"
-        };
-        format!(
-            "pr {noun} {}: {} not delivered (waiting {})",
-            fact.task,
-            fact.count,
-            age(fact.waiting_s)
-        )
-    }));
+    lines.extend(facts.comments.iter().map(comment_line));
+
     let threshold = u64::from(facts.finding_hours) * SECONDS_PER_HOUR;
     let mut findings: Vec<&FindingFact> = facts
         .findings
