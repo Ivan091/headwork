@@ -489,6 +489,7 @@ fn resume_task(
         });
     }
     store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
+    store.supersede_dead_session_asks_of(task.id, env.actor)?;
     let mode = parked_mode(opts, store.session_of(task.id)?.as_ref());
     let prepared =
         ensure_handoff(store, env, task, crash).and_then(|()| session_for(store, env, task));

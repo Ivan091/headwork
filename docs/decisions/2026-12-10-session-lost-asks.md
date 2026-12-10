@@ -1,0 +1,3 @@
+# 2026-12-10: an ask of a dead session is superseded, not left to block the close
+
+When a session dies with an ask open, headwork supersedes the ask with the new reason `session-lost` instead of leaving it to block the task. It happens when the loss is marked, again on resume, and in a tick sweep that heals old rows; the question travels in the interrupted recap, so the resumed session asks it again. The readers (stuck finding, digest, `ask-stale`) skip such asks, while the close guard stays strict, and `headwork answer` accepts an ask of an ended or gone session as a safety valve. Ask 899 of task 904 stayed open after the overnight restart and refused every close (item 566).

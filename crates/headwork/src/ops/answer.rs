@@ -8,7 +8,7 @@
 //! recorded with who gave it, and is carried out at once.
 
 use anyhow::{Result, bail};
-use headwork_core::{Actor, TaskState};
+use headwork_core::{Actor, SessionState, TaskState};
 use headwork_store::{AskId, Store, StoredAsk};
 use serde::Serialize;
 
@@ -30,6 +30,8 @@ pub struct AnswerReport {
     pub by: Actor,
     /// The close the answer let finish, when it was a closing task's worktree ask.
     pub close: Option<CloseReport>,
+    /// The session that asked, when it is gone: nobody reads the answer until the resumed session looks.
+    pub session_gone: Option<String>,
 }
 
 /// Answers an ask the tick raised with one of its options and carries the answer out.
@@ -50,13 +52,7 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
     let Some(ask) = store.ask(id)? else {
         return Err(Refusal::not_found(format!("no ask with id {}", id.0)).into());
     };
-    if let Some(session) = &ask.session {
-        return Err(Refusal::wrong_state(format!(
-            "ask {} was asked in session {session}'s own dialog; the user answers it there",
-            id.0
-        ))
-        .into());
-    }
+    let gone_session = gone_session_of(store, &ask)?;
     if !ask.state.is_waiting() {
         return Err(Refusal::wrong_state(format!(
             "ask {} is {}: it no longer waits on an answer",
@@ -91,7 +87,26 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
         answer: option,
         by: env.actor,
         close,
+        session_gone: gone_session,
     })
+}
+
+/// The session that asked `ask` when it is ended or gone; a refusal when the session is live or starting.
+fn gone_session_of(store: &Store, ask: &StoredAsk) -> Result<Option<String>> {
+    let Some(session) = &ask.session else {
+        return Ok(None);
+    };
+    let dead = store
+        .session(session)?
+        .is_none_or(|(row, _)| matches!(row.state, SessionState::Ended | SessionState::Gone));
+    if dead {
+        return Ok(Some(session.clone()));
+    }
+    Err(Refusal::wrong_state(format!(
+        "ask {} was asked in session {session}'s own dialog; the user answers it there",
+        ask.id.0
+    ))
+    .into())
 }
 
 /// The one ask the tick raised that waits on an answer, for an answer that names no id.

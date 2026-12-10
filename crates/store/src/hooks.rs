@@ -33,6 +33,8 @@ pub enum SupersedeReason {
     Parked,
     /// The question went away by itself (a dialog that is gone, a worktree decided another way).
     QuestionGone,
+    /// The session that asked is gone; the resumed session asks again.
+    SessionLost,
 }
 
 impl SupersedeReason {
@@ -45,6 +47,7 @@ impl SupersedeReason {
             Self::TaskClosed => "task-closed",
             Self::Parked => "parked",
             Self::QuestionGone => "question-gone",
+            Self::SessionLost => "session-lost",
         }
     }
 
@@ -408,15 +411,34 @@ impl Store {
         actor: Actor,
         reason: SupersedeReason,
     ) -> Result<usize, StoreError> {
+        Ok(self
+            .supersede_session_asks_listed(session, actor, reason)?
+            .len())
+    }
+
+    /// Like [`Store::supersede_session_asks`], returning what each superseded ask asked: its question and its options.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn supersede_session_asks_listed(
+        &mut self,
+        session: &str,
+        actor: Actor,
+        reason: SupersedeReason,
+    ) -> Result<Vec<(String, String)>, StoreError> {
         let tx = self.conn.transaction()?;
-        let open: Vec<(i64, Option<i64>)> = {
+        let open: Vec<(i64, Option<i64>, String, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT id, task_id FROM asks WHERE session_id = ?1 AND state = 'open' AND topic IS NULL ORDER BY id",
+                "SELECT id, task_id, question, options FROM asks
+                 WHERE session_id = ?1 AND state = 'open' AND topic IS NULL ORDER BY id",
             )?;
-            let rows = stmt.query_map(params![session], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows = stmt.query_map(params![session], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
             rows.collect::<Result<_, _>>()?
         };
-        for (id, task) in &open {
+        for (id, task, _, _) in &open {
             tx.execute(
                 "UPDATE asks SET state = 'superseded' WHERE id = ?1",
                 params![id],
@@ -431,7 +453,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(open.len())
+        Ok(open.into_iter().map(|(_, _, q, o)| (q, o)).collect())
     }
 
     /// What the session did since the user's last prompt (task notifications do not start a turn). Background work

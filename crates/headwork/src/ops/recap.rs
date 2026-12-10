@@ -187,8 +187,28 @@ pub fn in_progress_items(store: &Store) -> Result<Vec<String>> {
 
 /// Records a mechanical recap of a task. A failure is logged as an event and never stops the caller.
 pub fn note(store: &mut Store, env: &Env<'_>, task: &Task, kind: RecapKind, reason: &str) {
+    note_asking(store, env, task, kind, reason, &[]);
+}
+
+/// Like [`note`], with a line per question the task should ask again after the resume, as a park writes them.
+pub fn note_asking(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    kind: RecapKind,
+    reason: &str,
+    asked: &[(String, String)],
+) {
     let session = store.session_of(task.id).ok().flatten().map(|s| s.id);
-    let result = mechanical(store, env, task, reason).and_then(|body| {
+    let result = mechanical(store, env, task, reason).and_then(|mut body| {
+        for (question, options) in asked {
+            let _ = std::fmt::Write::write_fmt(
+                &mut body,
+                format_args!(
+                    "- ask this again after the resume: {question} (options: {options})\n"
+                ),
+            );
+        }
         store
             .add_recap(
                 &NewRecap {

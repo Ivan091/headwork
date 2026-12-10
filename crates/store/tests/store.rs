@@ -2758,3 +2758,33 @@ fn a_park_begins_only_from_normal() {
         "no refused begin left a row"
     );
 }
+
+#[test]
+fn an_ask_superseded_because_its_session_was_lost_is_no_loss_and_returns_what_it_asked() {
+    let (mut store, task, session) = hook_world();
+    store
+        .open_ask(
+            &NewAsk {
+                task_id: Some(task.id),
+                session_id: Some(session.clone()),
+                kind: AskKind::Review,
+                question: "Review it now?".to_owned(),
+                options: vec!["Yes".to_owned(), "No".to_owned()],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let asked = store
+        .supersede_session_asks_listed(&session, Actor::Tick, SupersedeReason::SessionLost)
+        .unwrap();
+    assert_eq!(asked.len(), 1, "one ask");
+    assert_eq!(asked[0].0, "Review it now?", "its question");
+    assert_eq!(
+        SupersedeReason::SessionLost.as_str(),
+        "session-lost",
+        "word"
+    );
+    assert!(store.digest_lost(72).unwrap().is_empty(), "no loss");
+    assert!(!store.has_waiting_ask(task.id).unwrap(), "no longer waits");
+}

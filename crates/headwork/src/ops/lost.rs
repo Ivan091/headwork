@@ -89,7 +89,12 @@ pub fn mark(
         LostCause::SessionEnded => "the session ended",
         LostCause::Launcher | LostCause::Pane => "the session was found gone",
     };
-    super::recap::note(store, env, &task, RecapKind::Interrupted, reason);
+    let asked = store.supersede_session_asks_listed(
+        &session.id,
+        env.actor,
+        headwork_store::SupersedeReason::SessionLost,
+    )?;
+    super::recap::note_asking(store, env, &task, RecapKind::Interrupted, reason, &asked);
     if session.state != SessionState::Ended {
         store.set_session_state(&session.id, SessionState::Gone, env.actor)?;
     }
