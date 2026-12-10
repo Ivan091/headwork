@@ -160,7 +160,17 @@ fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) ->
         if worktrees.resolve(dir, candidate).is_ok()
             && let Ok(base) = worktrees.merge_base(dir, candidate, head)
         {
-            return Ok(base);
+            if base != head {
+                return Ok(base);
+            }
+            let merge = worktrees.first_parent_merge_of(dir, head, candidate)?;
+            let fork = merge
+                .map(|merge| worktrees.merge_base(dir, &format!("{merge}^1"), head))
+                .transpose()?;
+            return match fork {
+                Some(fork) if fork != head => Ok(fork),
+                Some(_) | None => bail!("review-empty: nothing between base and head"),
+            };
         }
     }
     bail!(

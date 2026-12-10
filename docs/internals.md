@@ -24,7 +24,7 @@ keeps accepting it) that waits for the command to be gone, climbs the ladder and
 launcher's hand-off finishes the close as before, and the command exits 0. Its caller runs no queue (the finisher
 does). Events: `exit-asked` (`attempt`, `step`, `mode`), `exit-ignored`, `exit-unasked`, `closer`. A close
 that finds the claim held waits up to two minutes for that finisher and reports how it ended. A closed task's waiting
-asks are superseded, at close and by the tick. A running task whose session ended or whose launcher is gone
+asks are superseded, at close and by the tick. An ask whose session ended or is gone is superseded with the reason `session-lost` (no loss in the digest): by `ops/lost.rs` when it marks the loss (the question goes into the interrupted recap as `- ask this again after the resume: ...`), by `resume_task` before the new session starts, and by a tick sweep (`Store::supersede_dead_session_asks`, dead sessions that are not the task's newest; topic asks stay). `headwork answer` refuses an ask of a live or starting session and takes one of an ended or gone session, saying the session is gone. The stuck finding, the digest and `ask-stale` skip such asks; the close guard `has_waiting_ask` stays strict. A running task whose session ended or whose launcher is gone
 becomes `interrupted` through `ops/lost.rs`, called by the `SessionEnd` hook, `board` and the tick alike.
 Two recoveries need no user (`docs/decisions/2026-11-30-launch-retry-and-night-resume.md`; the resume now runs at any hour, `docs/decisions/2026-12-08-stored-go-item-runner.md`). Tick stage `launch_retries`: a task that
 failed at its first start (no `state_before_park`) on a typed host timeout (`host_timeout: true` in its newest `launch-error`, the one right

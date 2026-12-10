@@ -122,6 +122,12 @@ pub struct StoredAsk {
     pub state: AskState,
 }
 
+/// SQL condition on an `asks a` row: its session ended or is gone and is not the newest session of its task.
+pub(crate) const DEAD_SESSION_ASK: &str = "(a.session_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM sessions s WHERE s.id = a.session_id AND s.state IN ('ended', 'gone')
+          AND s.id <> COALESCE((SELECT c.id FROM sessions c WHERE c.task_id = s.task_id
+                                ORDER BY c.started_at DESC, c.rowid DESC LIMIT 1), '')))";
+
 impl Store {
     /// Whether the task was ever dropped, by the user.
     ///
@@ -552,6 +558,80 @@ impl Store {
         Ok(tasks.len())
     }
 
+    /// Supersedes the session asks whose session ended or is gone and is no longer the task's current session, which
+    /// nobody can answer in that dialog any more. Topic asks stay. Returns how many were superseded.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn supersede_dead_session_asks(&mut self, actor: Actor) -> Result<usize, StoreError> {
+        let dead = self.dead_session_asks(&format!("AND {DEAD_SESSION_ASK}"), None)?;
+        self.supersede_session_lost(&dead, actor)
+    }
+
+    /// Supersedes the task's session asks whose session ended or is gone, including its newest session: a resume
+    /// calls it before the new session starts. Returns how many were superseded.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn supersede_dead_session_asks_of(
+        &mut self,
+        task: TaskId,
+        actor: Actor,
+    ) -> Result<usize, StoreError> {
+        let dead = self.dead_session_asks(
+            "AND a.task_id = ?1 AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = a.session_id AND s.state IN ('ended', 'gone'))",
+            Some(task),
+        )?;
+        self.supersede_session_lost(&dead, actor)
+    }
+
+    fn dead_session_asks(
+        &self,
+        condition: &str,
+        task: Option<TaskId>,
+    ) -> Result<Vec<(i64, Option<i64>, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT a.id, a.task_id, a.session_id FROM asks a
+             WHERE a.state IN ('pending', 'open') AND a.topic IS NULL AND a.session_id IS NOT NULL {condition}
+             ORDER BY a.id"
+        ))?;
+        let map = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        let rows = match task {
+            Some(task) => stmt.query_map(params![task.0], map)?,
+            None => stmt.query_map([], map)?,
+        };
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    fn supersede_session_lost(
+        &mut self,
+        dead: &[(i64, Option<i64>, String)],
+        actor: Actor,
+    ) -> Result<usize, StoreError> {
+        let tx = self.conn.transaction()?;
+        for (id, task, session) in dead {
+            tx.execute(
+                "UPDATE asks SET state = 'superseded' WHERE id = ?1",
+                params![id],
+            )?;
+            insert_event(
+                &tx,
+                actor,
+                task.map(TaskId),
+                Some(session),
+                crate::hooks::EVENT_ASK_SUPERSEDED,
+                &serde_json::json!({
+                    "ask": id,
+                    "reason": crate::hooks::SupersedeReason::SessionLost.as_str()
+                }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(dead.len())
+    }
+
     /// Open asks of running sessions older than `older_than_s`, oldest first, with how long ago the user was
     /// reminded.
     ///
@@ -562,10 +642,11 @@ impl Store {
         let limit = i64::try_from(older_than_s).unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT id, task_id, question, {}, CASE WHEN notified_at IS NULL THEN NULL ELSE {} END
-             FROM asks WHERE state = 'open' AND {} >= ?1 ORDER BY id",
+             FROM asks a WHERE state = 'open' AND {} >= ?1 AND NOT {} ORDER BY id",
             age_of("created_at"),
             age_of("notified_at"),
             age_of("created_at"),
+            DEAD_SESSION_ASK,
         );
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement.query_map(params![limit], |row| {

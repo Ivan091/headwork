@@ -4747,6 +4747,10 @@ fn planned_world(level: Level) -> World {
 #[test]
 fn done_with_a_planned_review_starts_it_and_is_refused() {
     let mut w = planned_world(Level::Standard);
+    let tree = w.worktree();
+    std::fs::write(tree.join("change.txt"), "committed").unwrap();
+    git(&tree, &["add", "change.txt"]);
+    git(&tree, &["commit", "-q", "-m", "change"]);
     assert_eq!(
         w.store.task(w.task.id).unwrap().review_plan,
         Some(Level::Standard)
@@ -8522,4 +8526,78 @@ fn a_workers_message_to_another_session_is_untouched() {
         w.events().iter().all(|event| event.kind != EVENT_UNSENT),
         "nothing logged"
     );
+}
+
+fn requested_review(w: &mut World) -> PathBuf {
+    w.start();
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "review 2" }),
+    );
+    let tree = w.worktree();
+    std::fs::write(tree.join("change.txt"), "new").unwrap();
+    git(&tree, &["add", "change.txt"]);
+    git(&tree, &["commit", "-q", "-m", "change"]);
+    tree
+}
+
+fn rev_of(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("rev-parse")
+        .args(args)
+        .current_dir(dir)
+        .output_logged()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn land_on_master(w: &World, tree: &Path, fast_forward: bool) -> String {
+    let main = w.dir.path().join("demo");
+    let branch = rev_of(tree, &["--abbrev-ref", "HEAD"]);
+    let before = rev_of(&main, &["master"]);
+    let mode = if fast_forward { "--ff-only" } else { "--no-ff" };
+    git(&main, &["merge", "-q", mode, "-m", "merge", &branch]);
+    git(
+        &main,
+        &["update-ref", "refs/remotes/origin/master", "master"],
+    );
+    before
+}
+
+#[test]
+fn a_review_started_after_the_merge_commit_reviews_the_merged_diff() {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n",
+        false,
+    );
+    let tree = requested_review(&mut w);
+    let fork = land_on_master(&w, &tree, false);
+    let (is_error, text) = w.tool(worker_identity(&w), "review_start", &json!({}));
+    assert!(!is_error, "{text}");
+    let review = w.store.open_review(w.task.id).unwrap().unwrap();
+    assert_eq!(
+        review.base_sha.as_deref(),
+        Some(fork.as_str()),
+        "the fork point"
+    );
+    assert_eq!(
+        review.head_sha.as_deref(),
+        Some(rev_of(&tree, &["HEAD"]).as_str()),
+        "head"
+    );
+    assert_ne!(review.base_sha, review.head_sha, "a range with content");
+}
+
+#[test]
+fn a_review_started_after_a_fast_forward_is_refused_as_empty() {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n",
+        false,
+    );
+    let tree = requested_review(&mut w);
+    land_on_master(&w, &tree, true);
+    let (is_error, text) = w.tool(worker_identity(&w), "review_start", &json!({}));
+    assert!(is_error && text.contains("review-empty"), "{text}");
 }

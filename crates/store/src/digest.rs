@@ -91,8 +91,10 @@ impl Store {
             "SELECT a.id, {} FROM asks a
              WHERE a.state IN ('pending', 'open') AND (a.task_id = ?1 OR a.task_id IN (
                  SELECT part_id FROM reviews WHERE task_id = ?1 AND state NOT IN ('done', 'cancelled', 'failed')))
+               AND NOT {}
              ORDER BY a.id LIMIT 1",
-            age_of("a.created_at")
+            age_of("a.created_at"),
+            crate::tick::DEAD_SESSION_ASK
         ))?;
         let mut rows = statement.query_map(params![task.0], |row| {
             Ok((row.get::<_, i64>(0)?, seconds(row.get(1)?)))
@@ -109,9 +111,10 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT a.id, t.project || '-' || t.slug, a.question, {}
              FROM asks a LEFT JOIN tasks t ON t.id = a.task_id
-             WHERE a.state IN ('pending', 'open') AND (t.id IS NULL OR t.state <> 'closed')
+             WHERE a.state IN ('pending', 'open') AND (t.id IS NULL OR t.state <> 'closed') AND NOT {}
              ORDER BY a.id",
-            age_of("a.created_at")
+            age_of("a.created_at"),
+            crate::tick::DEAD_SESSION_ASK
         ))?;
         let rows = statement.query_map([], |row| {
             Ok(AskFact {

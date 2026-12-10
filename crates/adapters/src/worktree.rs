@@ -537,6 +537,38 @@ impl Worktrees {
         Ok(output.trim().to_owned())
     }
 
+    /// The merge commit that brought `rev` into `into`: the oldest first-parent commit of `into` that contains `rev` as
+    /// its second parent's history. None when `rev` is not in `into`, or got there by a fast-forward.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorktreeError`] when git fails.
+    pub fn first_parent_merge_of(
+        &self,
+        dir: &Path,
+        rev: &str,
+        into: &str,
+    ) -> Result<Option<String>, WorktreeError> {
+        let output = self.output(
+            Command::new("git").arg("-C").arg(dir).args([
+                "rev-list",
+                "--first-parent",
+                "--ancestry-path",
+                &format!("{rev}..{into}"),
+            ]),
+            "git rev-list",
+        )?;
+        let Some(oldest) = output.lines().map(str::trim).rfind(|line| !line.is_empty()) else {
+            return Ok(None);
+        };
+        let Ok(second) = self.resolve(dir, &format!("{oldest}^2")) else {
+            return Ok(None);
+        };
+        let shared = self.merge_base(dir, rev, &second)?;
+        let head = self.resolve(dir, rev)?;
+        Ok((shared == head).then(|| oldest.to_owned()))
+    }
+
     /// The files that differ between two revisions in the repository at `dir`.
     ///
     /// # Errors

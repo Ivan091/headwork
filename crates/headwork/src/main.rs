@@ -3327,6 +3327,12 @@ fn answer_command(
     }
     let task = report.task.as_deref().unwrap_or("no task");
     writeln!(out, "ask {} ({task}): {}", report.ask, report.answer)?;
+    if let Some(session) = &report.session_gone {
+        writeln!(
+            out,
+            "session {session} is gone; the resumed session sees the answer when it looks"
+        )?;
+    }
     match &report.close {
         None => {}
         Some(close) => match &close.pending {

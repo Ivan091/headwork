@@ -5426,6 +5426,7 @@ mod review_part_failure {
 
     fn running_review(w: &mut World) -> (Task, ReviewRow, Task) {
         let lead = spawn_task(w, "plan");
+        commit_change(w, &lead);
         let child = sleeper();
         let pid = child.id();
         w.children.push(child);
@@ -6415,8 +6416,16 @@ unsettled_timeout_min = 0
         );
     }
 
+    fn commit_change(w: &World, task: &Task) {
+        let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+        std::fs::write(dir.join("change.txt"), "change").unwrap();
+        git(&dir, &["add", "change.txt"]);
+        git(&dir, &["commit", "-q", "-m", "change"]);
+    }
+
     fn working_lead(w: &mut World) -> Task {
         let lead = spawn_task(w, "plan");
+        commit_change(w, &lead);
         let child = sleeper();
         let pid = child.id();
         w.children.push(child);
@@ -8845,5 +8854,163 @@ fn an_hour_of_fast_and_full_passes_calls_out_no_more_than_an_hour_of_full_ones()
     assert!(
         with_fast_passes <= every_five_minutes,
         "after {with_fast_passes} against before {every_five_minutes}"
+    );
+}
+
+fn session_ask(w: &mut World, task: &Task, session: &str) -> headwork_store::AskId {
+    w.store
+        .open_ask(
+            &headwork_store::NewAsk {
+                task_id: Some(task.id),
+                session_id: Some(session.to_owned()),
+                kind: headwork_core::AskKind::Question,
+                question: "Review it now?".to_owned(),
+                options: vec!["Yes".to_owned(), "No".to_owned()],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap()
+}
+
+fn superseded_reasons(w: &World) -> Vec<String> {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "ask-superseded")
+        .map(|e| e.data["reason"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_lost_session_supersedes_its_ask_and_the_resumed_task_is_not_blocked() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let ask = session_ask(&mut w, &task, &session);
+    assert!(
+        w.store.has_waiting_ask(task.id).unwrap(),
+        "waits while alive"
+    );
+    close_pane(&w, &task);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "interrupted");
+    assert_eq!(
+        w.store.ask(ask).unwrap().unwrap().state,
+        headwork_core::AskState::Superseded,
+        "superseded"
+    );
+    assert_eq!(superseded_reasons(&w), ["session-lost"], "reason");
+    let recap = w.store.latest_recap(task.id).unwrap().unwrap().body;
+    assert!(
+        recap.contains("- ask this again after the resume: Review it now? (options: "),
+        "{recap}"
+    );
+    assert!(
+        !w.store.has_waiting_ask(task.id).unwrap(),
+        "close guard free"
+    );
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "resumed");
+    assert!(!w.store.has_waiting_ask(task.id).unwrap(), "still free");
+}
+
+#[test]
+fn the_tick_heals_an_ask_left_open_on_a_dead_session_but_not_the_current_one_or_a_topic_ask() {
+    let mut w = world();
+    let (task, old) = working(&mut w, "sand");
+    let old_ask = session_ask(&mut w, &task, &old);
+    w.store
+        .set_session_state(&old, SessionState::Gone, Actor::Tick)
+        .unwrap();
+    assert!(
+        w.store.open_ask_for_task(task.id).unwrap().is_some(),
+        "the only session is the current one: the ask counts"
+    );
+    let new = "0b6c1d2e-0000-4000-8000-0000000000bb".to_owned();
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: new.clone(),
+                task_id: Some(task.id),
+                role: headwork_core::Role::Worker,
+                rc_name: "demo-sand".to_owned(),
+                host: "fake".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    let live_ask = session_ask(&mut w, &task, &new);
+    assert_eq!(
+        w.store
+            .open_ask_for_task(task.id)
+            .unwrap()
+            .map(|(id, _)| id),
+        Some(live_ask.0),
+        "the dead ask is skipped by the stuck reader"
+    );
+    assert_eq!(w.store.digest_asks().unwrap().len(), 1, "digest skips it");
+    assert!(w.store.has_waiting_ask(task.id).unwrap(), "strict guard");
+    let topic = w
+        .store
+        .open_topic_ask(
+            task.id,
+            "worktree",
+            "Keep?",
+            &["Keep".to_owned()],
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(
+        w.store.supersede_dead_session_asks(Actor::Tick).unwrap(),
+        1,
+        "one swept"
+    );
+    assert_eq!(
+        w.store.ask(old_ask).unwrap().unwrap().state,
+        headwork_core::AskState::Superseded,
+        "dead one"
+    );
+    assert_eq!(
+        w.store.ask(live_ask).unwrap().unwrap().state,
+        headwork_core::AskState::Open,
+        "current one stays"
+    );
+    assert_eq!(
+        w.store.ask(topic).unwrap().unwrap().state,
+        headwork_core::AskState::Pending,
+        "topic ask stays"
+    );
+    assert_eq!(
+        w.store.supersede_dead_session_asks(Actor::Tick).unwrap(),
+        0,
+        "idempotent"
+    );
+}
+
+#[test]
+fn answer_refuses_a_live_sessions_ask_and_takes_a_gone_ones() {
+    use headwork::ops::answer::answer;
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let ask = session_ask(&mut w, &task, &session);
+    let env = env_as!(w, Actor::User);
+    let refused = answer(&mut w.store, &env, ask, "1").unwrap_err();
+    assert!(refused.to_string().contains("own dialog"), "{refused}");
+    w.store
+        .set_session_state(&session, SessionState::Gone, Actor::Tick)
+        .unwrap();
+    let report = answer(&mut w.store, &env, ask, "2").unwrap();
+    assert_eq!(report.answer, "No", "answered");
+    assert_eq!(
+        report.session_gone.as_deref(),
+        Some(session.as_str()),
+        "says gone"
     );
 }
