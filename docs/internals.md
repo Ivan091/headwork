@@ -309,6 +309,15 @@ matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
 
+## The tick loop
+
+`headwork tick --loop` (`ops/tick_loop.rs`) runs `tick_command` repeatedly. The pure decisions are in `core/src/tick_loop.rs`:
+`Timetable::poll` turns a wall-clock second into `Sleep` (at most `SLICE_S`, 10), `Run` or `Wake { gap_s }`, `restart_reason` names a
+changed build or a newer schema, and `RESTART_EXIT` (75) is the exit code of a loop that hands over. `ops/build_watch.rs` holds the
+installed-program stamp check the dashboard shares. Test knobs `--runs N` and `--every-s S` let `tests/tick_loop.rs` run the loop
+over a sandbox home. Events: `tick-loop-run`, `tick-woke`, `tick-loop-restart`. `[tick] every_s` is the interval
+(`docs/reference.md`).
+
 ## MCP and CLI parity
 
 Not every MCP tool is a subcommand, and the names differ where a flag cannot carry the argument's shape. The rule: a tool and
