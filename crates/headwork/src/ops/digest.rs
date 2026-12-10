@@ -16,6 +16,9 @@ const DECIDED_HOURS: u32 = 48;
 /// How long a `Review` ask that ended unanswered stays in the digest.
 const LOST_HOURS: u32 = 72;
 
+/// How long, in minutes, a pull request comment may go undelivered before the digest lists it: a little over one tick.
+const DELAY_MINUTES: u32 = 6;
+
 /// The digest as the store and the config give it now.
 ///
 /// # Errors
@@ -35,6 +38,7 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         backlog_items,
         notes: store.digest_notes()?,
         prs: store.digest_prs()?,
+        comments: store.digest_pr_comments(DELAY_MINUTES)?,
         findings: store.digest_findings()?,
         decided: store.digest_decided(DECIDED_HOURS)?,
         merged: store.digest_merged()?,

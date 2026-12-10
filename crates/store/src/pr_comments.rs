@@ -2,9 +2,11 @@
 //! the ones that count as the user's are marked by having no skip reason.
 
 use headwork_core::Actor;
+use headwork_core::digest::CommentFact;
 use headwork_core::pr_comments::{
     CommentKind, CommentState, Counting, DeliveredVia, EVENT_PR_COMMENT_ANSWERED,
-    EVENT_PR_COMMENT_DELIVERED, EVENT_PR_COMMENT_SEEN,
+    EVENT_PR_COMMENT_DELIVERED, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_RELAUNCH,
+    EVENT_PR_COMMENT_ROUTED, EVENT_PR_COMMENT_SEEN,
 };
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -127,7 +129,8 @@ impl CommentCounts {
     }
 }
 
-pub(crate) const COLUMNS: &str = "c.id, c.pr_id, p.task_id, p.url, p.number, c.gh_id, c.database_id, c.kind, c.thread_id, c.resolved,
+pub(crate) const COLUMNS: &str = "c.id, c.pr_id, COALESCE(c.routed_task, p.task_id), p.url, p.number, c.gh_id, c.database_id,
+    c.kind, c.thread_id, c.resolved,
     c.author, c.body, c.path, c.line, c.created_at, c.seen_at, c.delivered_at, c.answered_at, c.own, c.skipped";
 
 pub(crate) fn read_row(row: &Row<'_>) -> rusqlite::Result<PrCommentRow> {
@@ -338,7 +341,7 @@ impl Store {
     ) -> Result<Vec<PrCommentRow>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id
-             WHERE p.task_id = ?1 AND c.skipped IS NULL ORDER BY c.created_at, c.id"
+             WHERE COALESCE(c.routed_task, p.task_id) = ?1 AND c.skipped IS NULL ORDER BY c.created_at, c.id"
         ))?;
         let rows = statement.query_map(params![task.0], read_row)?;
         let mut found = Vec::new();
@@ -380,9 +383,9 @@ impl Store {
     /// Returns a read error.
     pub fn tasks_with_new_pr_comments(&self) -> Result<Vec<TaskId>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT p.task_id FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+            "SELECT COALESCE(c.routed_task, p.task_id) FROM pr_comments c JOIN prs p ON p.id = c.pr_id
              WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
-             GROUP BY p.task_id ORDER BY MIN(c.created_at), MIN(c.id)",
+             GROUP BY COALESCE(c.routed_task, p.task_id) ORDER BY MIN(c.created_at), MIN(c.id)",
         )?;
         let rows = statement.query_map([], |row| Ok(TaskId(row.get(0)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -402,7 +405,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id
              WHERE p.url = ?1 AND c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
-               AND (?2 IS NULL OR p.task_id = ?2)
+               AND (?2 IS NULL OR COALESCE(c.routed_task, p.task_id) = ?2)
              ORDER BY c.created_at, c.id"
         ))?;
         let rows = statement.query_map(params![url, task.map(|task| task.0)], read_row)?;
@@ -520,9 +523,9 @@ impl Store {
         &self,
     ) -> Result<std::collections::BTreeMap<TaskId, CommentCounts>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT p.task_id, c.delivered_at IS NOT NULL, c.answered_at IS NOT NULL, COUNT(*)
+            "SELECT COALESCE(c.routed_task, p.task_id), c.delivered_at IS NOT NULL, c.answered_at IS NOT NULL, COUNT(*)
              FROM pr_comments c JOIN prs p ON p.id = c.pr_id WHERE c.skipped IS NULL
-             GROUP BY p.task_id, c.delivered_at IS NOT NULL, c.answered_at IS NOT NULL",
+             GROUP BY COALESCE(c.routed_task, p.task_id), c.delivered_at IS NOT NULL, c.answered_at IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -543,6 +546,136 @@ impl Store {
             }
         }
         Ok(counts)
+    }
+
+    /// The counting comments nobody handles: not delivered, not routed (or routed to a task that is over), on a merged or
+    /// closed pull request whose task is closed and was not dropped. Oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn orphaned_pr_comments(&self) -> Result<Vec<PrCommentRow>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id JOIN tasks t ON t.id = p.task_id
+             LEFT JOIN tasks r ON r.id = c.routed_task
+             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+               AND (c.routed_task IS NULL OR r.state IN ('dropped', 'failed', 'closed'))
+               AND p.state != 'open' AND t.state = 'closed'
+               AND NOT EXISTS (SELECT 1 FROM events d WHERE d.task_id = t.id AND d.type = 'transition' AND json_valid(d.data)
+                               AND json_extract(d.data, '$.to') = 'dropped')
+             ORDER BY c.created_at, c.id"
+        ))?;
+        let rows = statement.query_map([], read_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Hands counting comments to `to`: from now on the comments belong to that task, whichever task the pull request
+    /// belongs to. Logs `pr-comment-routed` once for the whole call.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn route_pr_comments(
+        &mut self,
+        comments: &[PrCommentRow],
+        to: TaskId,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        for comment in comments {
+            tx.execute(
+                "UPDATE pr_comments SET routed_task = ?2 WHERE id = ?1",
+                params![comment.id, to.0],
+            )?;
+        }
+        let ids: Vec<i64> = comments.iter().map(|comment| comment.id).collect();
+        let data = serde_json::json!({ "comments": ids, "to": to.0 });
+        insert_event(&tx, actor, Some(to), None, EVENT_PR_COMMENT_ROUTED, &data)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The backlog item of the newest follow-up filed for the pull request at `url`, if any was.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn pr_followup_item(&self, url: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.item') FROM events
+                 WHERE type = ?1 AND json_extract(data, '$.pr') = ?2 ORDER BY id DESC LIMIT 1",
+                params![EVENT_PR_COMMENT_FOLLOWUP, url],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Whether the task has a pull request that is still open.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_has_open_pr(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM prs WHERE task_id = ?1 AND state = 'open')",
+            params![task.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether the tick may relaunch the task's session for its undelivered comments: fewer than `per_day`
+    /// `pr-comment-relaunch` events in the last day, and none since the newest undelivered comment was seen (one
+    /// relaunch per burst).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn pr_comment_relaunch_allowed(
+        &self,
+        task: TaskId,
+        per_day: u32,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM events WHERE task_id = ?1 AND type = ?2
+                       AND julianday('now') - julianday(at) <= 1.0) < ?3
+                AND NOT EXISTS (
+                    SELECT 1 FROM events e WHERE e.task_id = ?1 AND e.type = ?2
+                      AND e.at >= (SELECT MAX(c.seen_at) FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+                                   WHERE COALESCE(c.routed_task, p.task_id) = ?1 AND c.skipped IS NULL
+                                     AND c.delivered_at IS NULL AND c.answered_at IS NULL))",
+            params![task.0, EVENT_PR_COMMENT_RELAUNCH, per_day],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The tasks with counting comments that were not delivered or answered for more than `minutes`, each with how many
+    /// and how long the oldest has waited. A dropped task is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_pr_comments(&self, minutes: u32) -> Result<Vec<CommentFact>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.project || '-' || t.slug, COUNT(*),
+                    CAST((julianday('now') - julianday(MIN(c.seen_at))) * 86400 AS INTEGER)
+             FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+             JOIN tasks t ON t.id = COALESCE(c.routed_task, p.task_id)
+             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM events d WHERE d.task_id = t.id AND d.type = 'transition' AND json_valid(d.data)
+                               AND json_extract(d.data, '$.to') = 'dropped')
+               AND julianday('now') - julianday(c.seen_at) > ?1 / 1440.0
+             GROUP BY t.id ORDER BY MIN(c.seen_at), t.id",
+        )?;
+        let rows = statement.query_map(params![minutes], |row| {
+            Ok(CommentFact {
+                task: row.get(0)?,
+                count: row.get::<_, i64>(1)?.try_into().unwrap_or(0),
+                waiting_s: row.get::<_, i64>(2)?.try_into().unwrap_or(0),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The GitHub login of the signed-in account, as kept by [`Self::set_gh_login`].

@@ -22,3 +22,5 @@ CREATE TABLE pr_comments (
 CREATE INDEX pr_comments_by_pr ON pr_comments (pr_id);
 
 ALTER TABLE machine ADD COLUMN gh_login TEXT;
+
+ALTER TABLE pr_comments ADD COLUMN routed_task INTEGER REFERENCES tasks(id);

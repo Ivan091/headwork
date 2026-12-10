@@ -21,6 +21,15 @@ pub const EVENT_PR_COMMENT_DELIVERED: &str = "pr-comment-delivered";
 /// The event that records the agent answered a counting comment.
 pub const EVENT_PR_COMMENT_ANSWERED: &str = "pr-comment-answered";
 
+/// The event that records the tick relaunched the session of an in-review task for its undelivered comments.
+pub const EVENT_PR_COMMENT_RELAUNCH: &str = "pr-comment-relaunch";
+
+/// The event that records a follow-up backlog item was filed for comments on a pull request of a closed task.
+pub const EVENT_PR_COMMENT_FOLLOWUP: &str = "pr-comment-followup";
+
+/// The event that records comments were handed to another task than their pull request's.
+pub const EVENT_PR_COMMENT_ROUTED: &str = "pr-comment-routed";
+
 /// The start of the line the tick types into an idle pane to deliver a comment; `hook::prompt` knows it.
 pub const TYPED_LINE_PREFIX: &str = "headwork: PR #";
 

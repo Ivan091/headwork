@@ -9038,3 +9038,66 @@ fn a_review_task_gets_no_comments_by_the_stop_hook() {
     );
     assert_eq!(w.store.new_pr_comments(w.task.id).unwrap().len(), 1);
 }
+
+#[test]
+fn pr_reply_answers_a_routed_comment_only_for_the_task_it_is_routed_to() {
+    let mut w = world("", false);
+    w.start();
+    let id = user_comment(&mut w, "IC_1", None);
+    let brief = w.dir.path().join("second-brief.md");
+    std::fs::write(&brief, "# Task\n\nFollow up.\n").unwrap();
+    let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
+        base: None,
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new("silt").unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: MergeMode::Ask,
+        },
+        brief: &brief,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let (second, _) = spawn_shaped(
+        &mut w.store,
+        &env,
+        &request,
+        headwork_core::TaskShape::Plain,
+    )
+    .unwrap();
+    let second_session = w.store.session_of(second.id).unwrap().unwrap().id;
+    let rows = w.store.task_pr_comments(w.task.id, None).unwrap();
+    w.store
+        .route_pr_comments(&rows, second.id, Actor::Tick)
+        .unwrap();
+    let arguments = json!({ "comment_id": id, "body": "Answer." });
+    let (error, text) = w.tool(worker_identity(&w), "pr_reply", &arguments);
+    assert!(
+        error && text.contains("no comment"),
+        "the old task no longer owns it: {text}"
+    );
+    let (error, text) = w.tool(
+        Identity::recorded(second_session, Role::Worker),
+        "pr_reply",
+        &arguments,
+    );
+    assert!(!error, "{text}");
+    assert_eq!(w.prs.posted().len(), 1, "posted once, for the new task");
+}

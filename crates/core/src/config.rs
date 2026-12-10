@@ -1637,6 +1637,8 @@ pub struct PrCommentsConfig {
     pub users: Vec<String>,
     /// Days after a pull request merged or closed that the tick still reads its comments.
     pub after_merge_days: u32,
+    /// The most times a day the tick relaunches the session of one in-review task for its undelivered comments.
+    pub relaunch_per_day: u32,
 }
 
 impl Default for PrCommentsConfig {
@@ -1644,6 +1646,7 @@ impl Default for PrCommentsConfig {
         Self {
             users: Vec::new(),
             after_merge_days: 14,
+            relaunch_per_day: 3,
         }
     }
 }
