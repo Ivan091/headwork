@@ -348,7 +348,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The five columns, in order ([`COLUMN_KEYS`]).
+    /// The six columns, in order ([`COLUMN_KEYS`]).
     pub columns: Vec<Column>,
     /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
     pub recent: Vec<Finished>,
