@@ -23,9 +23,9 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow};
 use headwork_adapters::git::GitHost;
+use headwork_core::Actor;
 use headwork_core::backlog::{BacklogItem, block_note_from_error};
 use headwork_core::config::Config;
-use headwork_core::{Actor, MachineMode};
 use headwork_store::{AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store};
 
 use super::backlog::{Started, analyze, planned_item_project};
@@ -110,7 +110,7 @@ fn pass(
     failed: &mut bool,
 ) -> Result<bool> {
     let max = env.config.dispatch.max_analyzers;
-    if max == 0 || store.machine_mode()? != MachineMode::Normal {
+    if max == 0 || !super::dispatch::may_dispatch(store)? {
         return Ok(false);
     }
     let limit = env.config.watch.many_sessions;

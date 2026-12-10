@@ -253,6 +253,8 @@ pub struct BoardTask {
 pub struct Board {
     /// The machine mode.
     pub machine: MachineMode,
+    /// Whether dispatch runs or is paused.
+    pub dispatch: crate::Dispatch,
     /// Tasks that take a worker slot: their sessions work.
     pub live_workers: u32,
     /// Tasks whose sessions wait on the user, run nothing else and so gave up their slot.

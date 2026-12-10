@@ -321,6 +321,7 @@ pub fn tick_pass(
     run.stage("config", Run::retired_config_findings)?;
     run.stage("migrations", Run::migrations)?;
     run.stage("epics", Run::epics)?;
+    run.stage("dispatch", Run::dispatch_pause)?;
     run.stage("items", Run::items)?;
     run.stage("store_backup", Run::store_backup)?;
     run.stage("refine", Run::refine)?;
@@ -523,6 +524,28 @@ impl<'b> Run<'_, 'b> {
             self.store.resolve_retired_findings(rule, actor)?;
         }
         Ok(())
+    }
+
+    /// Keeps the standing finding `dispatch-paused-long` while dispatch has stood paused for more than
+    /// [`super::dispatch::PAUSE_FINDING_DAYS`] days, so a pause is not forgotten.
+    fn dispatch_pause(&mut self) -> Result<()> {
+        let limit = super::dispatch::PAUSE_FINDING_DAYS * 86_400;
+        if let Some(paused_s) = self.store.dispatch_paused_s()?
+            && paused_s >= limit
+        {
+            let line = self.store.dispatch()?.line().unwrap_or_default();
+            self.standing(
+                "dispatch-paused-long",
+                FindingId::DispatchPausedLong,
+                None,
+                Status::Standing,
+                &serde_json::json!({ "days": paused_s / 86_400 }),
+                Some(&format!(
+                    "{line}: `headwork dispatch resume` starts what waits"
+                )),
+            )?;
+        }
+        self.sweep(FindingId::DispatchPausedLong)
     }
 
     /// Keeps the standing finding `epic-runner-error` for each epic in progress whose runner step failed last, and
@@ -1297,7 +1320,7 @@ impl<'b> Run<'_, 'b> {
         for task in tasks {
             let id = task.id;
             let machine = self.store.machine_mode()?;
-            if machine != MachineMode::Normal {
+            if !super::dispatch::may_dispatch(self.store)? {
                 break;
             }
             if !self.lost_not_ended(id)? {
@@ -2869,7 +2892,7 @@ impl<'b> Run<'_, 'b> {
     /// Resumes each interrupted task whose newest ladder rung was a restart that no resume followed.
     fn ladder_resume(&mut self) -> Result<()> {
         let machine = self.store.machine_mode()?;
-        if machine != MachineMode::Normal {
+        if !super::dispatch::may_dispatch(self.store)? {
             return Ok(());
         }
         for id in self.store.tasks_by_age(TaskState::Interrupted)? {

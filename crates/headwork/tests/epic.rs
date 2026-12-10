@@ -2705,6 +2705,7 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
         dependency: headwork_core::lifecycle::Dependency::Merged,
         fable: headwork_core::lifecycle::FableGate::NotNeeded,
         machine: headwork_core::MachineMode::Normal,
+        dispatch: headwork_core::DispatchGate::Open,
     };
     w.store
         .transition(created.id, &Trigger::Start(free), Actor::User)

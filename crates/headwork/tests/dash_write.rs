@@ -1930,6 +1930,7 @@ fn refused_writes(port: u16, hex: &str, db: &Path) {
 
 const fn page_headers(hex: &str) -> WriteHeaders<'_> {
     WriteHeaders {
+        despite_pause: false,
         origin: None,
         fetch_site: Some("same-origin"),
         content_type: Some("application/json"),

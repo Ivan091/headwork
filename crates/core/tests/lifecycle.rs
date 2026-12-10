@@ -6,8 +6,9 @@
 )]
 
 use headwork_core::lifecycle::{
-    CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, FableGate, FinishFacts, MergePolicy,
-    MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts, WorktreeEnd,
+    CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, DispatchGate, FableGate,
+    FinishFacts, MergePolicy, MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts,
+    WorktreeEnd,
 };
 use headwork_core::{MachineMode, Refusal, TaskSnapshot, TaskState, Trigger, apply};
 use proptest::prelude::*;
@@ -20,6 +21,7 @@ const FREE: StartFacts = StartFacts {
     dependency: Dependency::Merged,
     fable: FableGate::NotNeeded,
     machine: MachineMode::Normal,
+    dispatch: DispatchGate::Open,
 };
 
 const LIVE: SessionFacts = SessionFacts {
@@ -667,13 +669,20 @@ fn start_facts() -> impl Strategy<Value = StartFacts> {
         Just(FableGate::Allowed),
         Just(FableGate::Waiting)
     ];
-    (any::<bool>(), dependency, fable, machine_mode()).prop_map(
-        |(main_only_kind_busy, dependency, fable, machine)| StartFacts {
+    let dispatch = prop_oneof![
+        Just(DispatchGate::Open),
+        Just(DispatchGate::Paused),
+        Just(DispatchGate::PausedButPart),
+        Just(DispatchGate::Overridden)
+    ];
+    (any::<bool>(), dependency, fable, machine_mode(), dispatch).prop_map(
+        |(main_only_kind_busy, dependency, fable, machine, dispatch)| StartFacts {
             slot: SlotClaim::Worker,
             main_only_kind_busy,
             dependency,
             fable,
             machine,
+            dispatch,
         },
     )
 }
@@ -802,6 +811,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
     match *trigger {
         Trigger::Start(f) => {
             matches!(f.machine, MachineMode::Normal | MachineMode::Resuming)
+                && f.dispatch.lets_start()
                 && !f.main_only_kind_busy
                 && !matches!(f.dependency, Dependency::Waiting | Dependency::Gone)
                 && f.fable != FableGate::Waiting
@@ -1018,4 +1028,70 @@ fn an_auto_resume_is_allowed_unless_resume_after_crash_is_never() {
             "{setting:?} {occasion:?}"
         );
     }
+}
+
+fn paused(dispatch: DispatchGate) -> StartFacts {
+    StartFacts { dispatch, ..FREE }
+}
+
+#[test]
+fn a_pause_refuses_new_top_level_work_and_lets_parts_and_overrides_start() {
+    assert_eq!(
+        refused_start(paused(DispatchGate::Paused)),
+        Refusal::DispatchPaused,
+        "top-level"
+    );
+    for gate in [
+        DispatchGate::Open,
+        DispatchGate::PausedButPart,
+        DispatchGate::Overridden,
+    ] {
+        assert!(
+            apply(&task(S::Queued), &Trigger::Start(paused(gate))).is_ok(),
+            "{gate:?}"
+        );
+    }
+}
+
+#[test]
+fn the_pause_is_refused_before_holds_dependencies_and_room() {
+    let blocked = StartFacts {
+        main_only_kind_busy: true,
+        dependency: Dependency::Waiting,
+        fable: FableGate::Waiting,
+        ..paused(DispatchGate::Paused)
+    };
+    assert_eq!(
+        refused_start(blocked),
+        Refusal::DispatchPaused,
+        "paused first"
+    );
+    let running = StartFacts {
+        dispatch: DispatchGate::Open,
+        ..blocked
+    };
+    assert_eq!(refused_start(running), Refusal::MainOnlyKindBusy, "running");
+    assert!(!Refusal::DispatchPaused.is_room(), "not a room refusal");
+}
+
+#[test]
+fn the_machine_mode_keeps_its_own_refusal_under_a_pause() {
+    for machine in [MachineMode::Parking, MachineMode::Parked] {
+        assert_eq!(
+            refused_start(StartFacts {
+                machine,
+                ..paused(DispatchGate::Paused)
+            }),
+            Refusal::MachineMode(machine),
+            "{machine:?}"
+        );
+    }
+    assert_eq!(
+        refused_start(StartFacts {
+            machine: MachineMode::Resuming,
+            ..paused(DispatchGate::Paused)
+        }),
+        Refusal::DispatchPaused,
+        "resuming"
+    );
 }

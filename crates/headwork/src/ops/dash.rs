@@ -148,6 +148,11 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../../../../dash/machine.js"),
     },
     Asset {
+        path: "/dispatch.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/dispatch.js"),
+    },
+    Asset {
         path: "/machine.css",
         content_type: "text/css; charset=utf-8",
         body: include_str!("../../../../dash/machine.css"),
@@ -1576,12 +1581,14 @@ fn dispatch(
     let fetch_site = request.header("Sec-Fetch-Site");
     let content_type = request.header("Content-Type");
     let token = request.header(dash_write::TOKEN_HEADER);
+    let despite = request.header(dash_write::DESPITE_PAUSE_HEADER);
     let headers = WriteHeaders {
         origin: origin.as_deref(),
         fetch_site: fetch_site.as_deref(),
         content_type: content_type.as_deref(),
         token: token.as_deref(),
         tailnet,
+        despite_pause: despite.as_deref() == Some("1"),
     };
     let held = writes.answer_held(path, &headers, port, request.body());
     held.respond(|written| request.respond(Answer::json(written.status, &written.body)));

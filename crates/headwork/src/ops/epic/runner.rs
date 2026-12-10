@@ -22,8 +22,8 @@ use headwork_core::backlog::{
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
-    Config, DecidedBy, EXPLORE_KIND, FlagDecision, MachineMode, Model, PermissionMode, ProjectName,
-    TaskRequest, TaskState, takes_integration,
+    Config, DecidedBy, EXPLORE_KIND, FlagDecision, Model, PermissionMode, ProjectName, TaskRequest,
+    TaskState, takes_integration,
 };
 use headwork_store::{
     BacklogFilter, BacklogMove, EpicBranch, EpicClaim, ItemPlan, ItemShape, NewReplan, ReplanRow,
@@ -118,7 +118,7 @@ struct Pass {
 }
 
 fn pass(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, out: &mut Vec<Pumped>) -> Result<()> {
-    if store.machine_mode()? != MachineMode::Normal {
+    if !crate::ops::dispatch::may_dispatch(store)? {
         return Ok(());
     }
     let limit = env.config.watch.many_sessions;

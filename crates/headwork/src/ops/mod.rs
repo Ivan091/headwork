@@ -20,6 +20,7 @@ pub mod detached;
 pub mod dev;
 pub mod dev_seed;
 pub mod digest;
+pub mod dispatch;
 pub mod doctor;
 pub mod done_check;
 pub mod effort;

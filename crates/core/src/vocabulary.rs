@@ -920,6 +920,9 @@ text_enum!(
         /// A process an ended session left running, or an orphaned idle `tail` or `bash`, was found by the `reap` stage; under
         /// `hooks.enforce` the tick ended it, otherwise it stands as a shadow finding, key `reap-stray:<pid>`.
         ReapStray => "reap-stray",
+        /// Dispatch has been paused for longer than `ops::dispatch::PAUSE_FINDING_DAYS` days, key `dispatch-paused-long`; it stands
+        /// until dispatch resumes.
+        DispatchPausedLong => "dispatch-paused-long",
     }
 );
 

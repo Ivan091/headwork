@@ -69,6 +69,9 @@ use headwork_store::{AskId, EventFilter, Store, TaskId};
 #[derive(Debug, Parser)]
 #[command(name = "headwork", version)]
 struct Cli {
+    /// Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused.
+    #[arg(long, global = true)]
+    despite_pause: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -126,6 +129,15 @@ enum Command {
     },
     /// Create a task and start it in its own pane when a slot is free; otherwise it waits in the queue.
     Spawn(SpawnArgs),
+    /// The dispatch pause: `status` (the default), `pause [--note N]`, `resume`. While paused nothing moves new work to in
+    /// progress and nothing brings back stopped work; live tasks, their parts, reviews and jobs keep running.
+    Dispatch {
+        #[command(subcommand)]
+        action: Option<DispatchAction>,
+        /// Print JSON instead of text (`status`).
+        #[arg(long)]
+        json: bool,
+    },
     /// Start every queued task that fits; with `--order`, put these queued tasks first, in this order.
     Queue {
         /// Task names, comma-separated.
@@ -1551,6 +1563,7 @@ fn forward_if_launcher() -> Option<ExitCode> {
     reason = "one arm per command that needs no store"
 )]
 fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
+    let despite_pause = cli.despite_pause;
     if !matches!(cli.command, Command::Dev { .. }) {
         sandboxed::refuse_over_sandbox(&cli.command)?;
     }
@@ -1737,6 +1750,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Spawn(_)
         | Command::Backlog(_)
         | Command::Queue { .. }
+        | Command::Dispatch { .. }
         | Command::Close { .. }
         | Command::Answer { .. }
         | Command::Tick { .. }
@@ -1762,6 +1776,12 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     store
         .sync_projects(&config)
         .context("recording the configured projects")?;
+    if despite_pause {
+        store.allow_despite_pause();
+    }
+    if starts_work(&command) {
+        headwork::ops::dispatch::refuse_while_paused(&store)?;
+    }
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let ctx = Ctx {
         home: &home,
@@ -1787,6 +1807,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Log { name, limit, json } => log(&store, &ctx, name, limit, json, out),
         Command::Spawn(args) => spawn_command(&mut store, &ctx, args, out),
         Command::Backlog(args) => backlog_command(&mut store, &ctx, args, out),
+        Command::Dispatch { action, json } => dispatch_command(&mut store, &ctx, action, json, out),
         Command::Queue { order, json } => queue_command(&mut store, &ctx, &order, json, out),
         Command::Close { name, force, json } => {
             close_command(&mut store, &ctx, &name, force, json, out)
@@ -4461,4 +4482,69 @@ fn migrate_command(action: MigrateAction, out: &mut impl Write) -> Result<ExitCo
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+enum DispatchAction {
+    /// Show whether dispatch runs or is paused, and what the pause holds back.
+    Status {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pause dispatch: nothing moves new work to in progress and nothing brings back stopped work.
+    Pause {
+        /// Why, shown wherever the pause is shown.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Resume dispatch and run the queue and the runners once.
+    Resume,
+}
+
+fn starts_work(command: &Command) -> bool {
+    match command {
+        Command::Spawn(_) => true,
+        Command::Backlog(args) => matches!(
+            args.action,
+            Some(
+                BacklogAction::Start { .. }
+                    | BacklogAction::Analyze { .. }
+                    | BacklogAction::StartDeps { .. }
+                    | BacklogAction::Integrate { .. }
+                    | BacklogAction::Unblock { .. }
+                    | BacklogAction::Retry { .. }
+            )
+        ),
+        _ => false,
+    }
+}
+
+fn dispatch_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    action: Option<DispatchAction>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    match action.unwrap_or(DispatchAction::Status { json }) {
+        DispatchAction::Status { json: inner } => {
+            out.write_all(headwork::ops::dispatch::status(store, json || inner)?.as_bytes())?;
+        }
+        DispatchAction::Pause { note } => {
+            let text = headwork::ops::dispatch::pause(store, note.as_deref(), Actor::User)?;
+            out.write_all(text.as_bytes())?;
+        }
+        DispatchAction::Resume => {
+            let resumed = ctx.with_env(|env| {
+                headwork::ops::dispatch::resume(store, env, &*git_host(env.home))
+            })?;
+            out.write_all(resumed.text.as_bytes())?;
+            if !resumed.pumped.is_empty() {
+                out.write_all(render::pumped(&resumed.pumped).as_bytes())?;
+            }
+            return Ok(exit_for(&resumed.pumped));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

@@ -64,6 +64,28 @@ impl SlotClaim {
     }
 }
 
+/// Where the dispatch pause stands for one task: whether new work may start for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DispatchGate {
+    /// Dispatch is running.
+    #[default]
+    Open,
+    /// Dispatch is paused and the task is new top-level work.
+    Paused,
+    /// Dispatch is paused, but the task is a part of a live task, which the pause lets finish.
+    PausedButPart,
+    /// Dispatch is paused, but the user started this one task despite the pause.
+    Overridden,
+}
+
+impl DispatchGate {
+    /// Whether the gate lets the task start.
+    #[must_use]
+    pub const fn lets_start(self) -> bool {
+        !matches!(self, Self::Paused)
+    }
+}
+
 /// Facts for `queued` → `spawning`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartFacts {
@@ -77,6 +99,8 @@ pub struct StartFacts {
     pub fable: FableGate,
     /// The machine mode.
     pub machine: MachineMode,
+    /// The dispatch pause.
+    pub dispatch: DispatchGate,
 }
 
 /// Facts for `spawning` → `working`.
@@ -371,6 +395,9 @@ pub enum Refusal {
     /// The machine mode forbids it.
     #[error("the machine is `{0}`")]
     MachineMode(MachineMode),
+    /// Dispatch is paused and the task is new top-level work.
+    #[error("dispatch is paused; the task waits until `headwork dispatch resume`")]
+    DispatchPaused,
     /// The session id is not the task's.
     #[error("the session id is not the one the task was launched with")]
     SessionMismatch,
@@ -431,6 +458,7 @@ impl Refusal {
             | Self::Held(_)
             | Self::FableNotAllowed
             | Self::MachineMode(_)
+            | Self::DispatchPaused
             | Self::SessionMismatch
             | Self::LauncherDead
             | Self::RepoNotAllowed
@@ -624,6 +652,9 @@ pub const fn resume_target(before: Option<TaskState>) -> TaskState {
 pub const fn check_start(facts: &StartFacts) -> Result<(), Refusal> {
     if !matches!(facts.machine, MachineMode::Normal | MachineMode::Resuming) {
         return Err(Refusal::MachineMode(facts.machine));
+    }
+    if !facts.dispatch.lets_start() {
+        return Err(Refusal::DispatchPaused);
     }
     if facts.main_only_kind_busy {
         return Err(Refusal::MainOnlyKindBusy);

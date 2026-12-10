@@ -172,6 +172,17 @@ pub struct UnreadFact {
     pub age_s: u64,
 }
 
+/// A dispatch pause and what it holds back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchFact {
+    /// `dispatch paused since <time> by <who>: <note>`.
+    pub line: String,
+    /// Queued tasks that wait.
+    pub queued: i64,
+    /// Go-marked items that wait.
+    pub go_marked: i64,
+}
+
 /// Everything a digest is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
@@ -203,6 +214,8 @@ pub struct Facts {
     pub unread: Vec<UnreadFact>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
+    /// The dispatch pause, when dispatch is paused.
+    pub dispatch: Option<DispatchFact>,
 }
 
 /// The digest: its lines in order, and how many more did not fit.
@@ -518,7 +531,17 @@ fn shows_at_once(kind: &str) -> bool {
 pub fn build(facts: &Facts) -> Digest {
     let mut asks: Vec<&AskFact> = facts.asks.iter().collect();
     asks.sort_by_key(|ask| (std::cmp::Reverse(ask.waiting_s), ask.id));
-    let mut lines: Vec<String> = asks.into_iter().map(ask_line).collect();
+    let mut lines: Vec<String> = facts
+        .dispatch
+        .iter()
+        .map(|dispatch| {
+            format!(
+                "{} ({} queued, {} go-marked waiting)",
+                dispatch.line, dispatch.queued, dispatch.go_marked
+            )
+        })
+        .collect();
+    lines.extend(asks.into_iter().map(ask_line));
     lines.extend(facts.lost.iter().map(lost_line));
     let blocked = blocked_for_user(&facts.backlog_items);
     let blocked_ids: Vec<i64> = blocked.iter().map(|item| item.id).collect();
@@ -811,6 +834,7 @@ mod tests {
             refine_due_days: None,
             unread: Vec::new(),
             finding_hours: 3,
+            dispatch: None,
         }
     }
 

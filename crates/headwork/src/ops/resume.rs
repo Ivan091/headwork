@@ -110,6 +110,8 @@ pub struct ResumeReport {
     pub queue_started: usize,
     /// What became of the backlog: items back in progress, respawned, still blocked, started by the runner.
     pub backlog: BacklogSection,
+    /// What a dispatch pause left alone (the lost-item respawn, the queue, the runners), when dispatch was paused.
+    pub left_by_pause: Option<String>,
 }
 
 /// The permission mode Claude's transcript of a session last records, when it has one headwork knows.
@@ -208,7 +210,17 @@ pub fn resume(
         &super::slashed(&summary),
         env.actor,
     )?;
-    let mut settled = resume_backlog::settle(store, env, git, since, &tasks);
+    let (mut settled, left_by_pause) = if store.dispatch()?.is_running() {
+        (resume_backlog::settle(store, env, git, since, &tasks), None)
+    } else {
+        (
+            resume_backlog::ResumeBacklog {
+                section: BacklogSection::default(),
+                pumped: Vec::new(),
+            },
+            Some(left_by_pause(store)?),
+        )
+    };
     settled.section.errors.splice(0..0, task_notes);
     settled
         .section
@@ -250,6 +262,7 @@ pub fn resume(
             .filter(|p| matches!(p.outcome, spawn::Outcome::Started { .. }))
             .count(),
         backlog: settled.section,
+        left_by_pause,
     })
 }
 
@@ -276,6 +289,7 @@ impl ResumeReport {
             summary: String::new(),
             queue_started: 0,
             backlog: BacklogSection::default(),
+            left_by_pause: None,
         }
     }
 
@@ -359,12 +373,13 @@ fn restore_tasks(
 ) -> Result<(Vec<ResumedTask>, Vec<String>)> {
     let mut tasks = Vec::new();
     let mut notes = Vec::new();
+    let paused = !store.dispatch()?.is_running();
     for (task, crash) in to_resume(store)? {
         tasks.push(restore_one(
             store,
             env,
             (opts, MachineMode::Resuming),
-            (&task, crash),
+            (&task, crash, paused),
             &mut notes,
         )?);
     }
@@ -376,7 +391,7 @@ fn restore_one(
     store: &mut Store,
     env: &Env<'_>,
     (opts, machine): (&ResumeOptions, MachineMode),
-    (task, crash): (&Task, bool),
+    (task, crash, paused): (&Task, bool, bool),
     notes: &mut Vec<String>,
 ) -> Result<ResumedTask> {
     if let Some(item) = ended_item(store, task)? {
@@ -389,6 +404,16 @@ fn restore_one(
         return Ok(ResumedTask {
             name: task.name.to_string(),
             outcome: TaskOutcome::Skipped { reason },
+            open_question: None,
+        });
+    }
+    if crash && paused {
+        return Ok(ResumedTask {
+            name: task.name.to_string(),
+            outcome: TaskOutcome::Skipped {
+                reason: "dispatch is paused; it stays interrupted until you resume it with --despite-pause or dispatch resumes"
+                    .to_owned(),
+            },
             open_question: None,
         });
     }
@@ -424,7 +449,13 @@ pub fn resume_interrupted(
         wait_for_host: Duration::ZERO,
         claude_dir: env.home.claude_dir().to_path_buf(),
     };
-    restore_one(store, env, (&opts, machine), (task, true), &mut Vec::new())
+    restore_one(
+        store,
+        env,
+        (&opts, machine),
+        (task, true, false),
+        &mut Vec::new(),
+    )
 }
 
 /// The parked tasks, then the interrupted ones (`true`), each oldest first, with every part moved behind the leads
@@ -886,4 +917,13 @@ fn shows(env: &Env<'_>, surface: &SurfaceId, session: &str) -> bool {
             .iter()
             .any(|state| &state.surface == surface && state.session_id.as_deref() == Some(session))
     })
+}
+
+/// The line a resume under a dispatch pause prints for what it left alone.
+fn left_by_pause(store: &Store) -> Result<String> {
+    let waiting = store.dispatch_waiting()?;
+    Ok(format!(
+        "dispatch is paused: interrupted tasks, the respawn of lost items, the queue and the runners were left alone ({} queued, {} go-marked waiting); `headwork dispatch resume` starts them",
+        waiting.queued, waiting.go_marked
+    ))
 }

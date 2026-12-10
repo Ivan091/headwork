@@ -280,9 +280,11 @@ pub fn finish(
         actor_task: Some(analyzer.task.id),
         ..BacklogMove::new(target, actor, env.actor, true).with_via(MoveVia::Grill)
     };
+    let paused = pick == GrillPick::Go && !store.dispatch()?.is_running();
     let finish = AnalysisFinish {
         block,
         then: match pick {
+            GrillPick::Go if paused => None,
             GrillPick::Go => Some(grill(Target::Unblock, BacklogActor::Worker)),
             GrillPick::Park => Some(grill(Target::Backlog, BacklogActor::Worker)),
             GrillPick::Drop => {
@@ -299,16 +301,35 @@ pub fn finish(
     let mut items = vec![finished.item];
     items.extend(finished.cancelled);
     let mut change = changed(&items);
-    if pick == GrillPick::Go {
+    if paused {
+        store.edit_backlog_item(
+            item.id,
+            &BacklogEdit {
+                go: Some(true),
+                ..BacklogEdit::default()
+            },
+            Actor::Hook,
+        )?;
+    } else if pick == GrillPick::Go {
         start_on_go(store, env, git, item.id, &mut change)?;
     }
-    let next = next_after(
+    let mut next = next_after(
         pick,
         item.kind,
         (cancelled, left_open),
         change.spawn_failed.is_some(),
         exported,
     );
+    if paused {
+        next = format!(
+            "dispatch is paused: the go is recorded and nothing was spawned; the item starts when `headwork dispatch resume` runs: {}",
+            if exported {
+                NEXT_AFTER_FINISH
+            } else {
+                NEXT_AFTER_FINISH_HOME
+            }
+        );
+    }
     Ok(Finished {
         item: item.id,
         verdict: line,

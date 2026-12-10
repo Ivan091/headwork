@@ -61,6 +61,10 @@ pub enum ActionPath {
     Resume,
     /// `POST /api/console`: open the console, or focus the live one.
     Console,
+    /// `POST /api/dispatch/pause`.
+    DispatchPause,
+    /// `POST /api/dispatch/resume`.
+    DispatchResume,
 }
 
 fn positive_id(id: &str) -> Option<i64> {
@@ -80,6 +84,8 @@ impl ActionPath {
             "/api/park" => return Some(Self::Park),
             "/api/resume" => return Some(Self::Resume),
             "/api/console" => return Some(Self::Console),
+            "/api/dispatch/pause" => return Some(Self::DispatchPause),
+            "/api/dispatch/resume" => return Some(Self::DispatchResume),
             _ => {}
         }
         if let Some(rest) = path.strip_prefix("/api/asks/") {
@@ -115,11 +121,13 @@ impl ActionPath {
             Self::Park => 5,
             Self::Resume => 6,
             Self::Console => 7,
+            Self::DispatchPause => 8,
+            Self::DispatchResume => 9,
         }
     }
 
     /// How many actions there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 10;
 
     /// One action of every kind, at the place of its [`Self::ordinal`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -131,6 +139,8 @@ impl ActionPath {
         Self::Park,
         Self::Resume,
         Self::Console,
+        Self::DispatchPause,
+        Self::DispatchResume,
     ];
 
     /// The URL path that names this action. The match names every variant, so a new one does not compile until it has
@@ -146,6 +156,8 @@ impl ActionPath {
             Self::Park => "/api/park".to_owned(),
             Self::Resume => "/api/resume".to_owned(),
             Self::Console => "/api/console".to_owned(),
+            Self::DispatchPause => "/api/dispatch/pause".to_owned(),
+            Self::DispatchResume => "/api/dispatch/resume".to_owned(),
         }
     }
 }
@@ -195,6 +207,13 @@ pub enum Action {
     Resume,
     /// Open the console in the host, or focus the live one (`headwork console`).
     Console,
+    /// Pause dispatch.
+    DispatchPause {
+        /// Why, shown wherever the pause is.
+        note: Option<String>,
+    },
+    /// Resume dispatch and run the queue and the runners once.
+    DispatchResume,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,6 +255,13 @@ struct ReapBody {
 struct ParkBody {
     #[serde(default)]
     deadline_s: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseBody {
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,6 +341,16 @@ impl Action {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Console)
             }
+            ActionPath::DispatchPause => {
+                let pause: PauseBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::DispatchPause {
+                    note: words(pause.note)?,
+                })
+            }
+            ActionPath::DispatchResume => {
+                let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::DispatchResume)
+            }
         }
     }
 
@@ -334,6 +370,8 @@ impl Action {
             Self::Park { .. } => "park",
             Self::Resume => "resume",
             Self::Console => "console",
+            Self::DispatchPause { .. } => "dispatch-pause",
+            Self::DispatchResume => "dispatch-resume",
         }
     }
 
@@ -347,7 +385,9 @@ impl Action {
             | Self::Reap { .. }
             | Self::Park { .. }
             | Self::Resume
-            | Self::Console => None,
+            | Self::Console
+            | Self::DispatchPause { .. }
+            | Self::DispatchResume => None,
         }
     }
 }
@@ -471,6 +511,19 @@ pub fn act(
             Ok(acted)
         }
         Action::Park { deadline_s } => park(store, env, detach, *deadline_s),
+        Action::DispatchPause { note } => {
+            let text = super::dispatch::pause(store, note.as_deref(), env.actor)?;
+            Ok(Acted::of(
+                &serde_json::json!({ "dispatch": store.dispatch()?, "text": text }),
+            )?)
+        }
+        Action::DispatchResume => {
+            let resumed = super::dispatch::resume(store, env, git)?;
+            Ok(Acted::of(
+                &serde_json::json!({ "dispatch": store.dispatch()?, "text": resumed.text }),
+            )?
+            .pumped(Ok(resumed.pumped)))
+        }
         Action::Resume => {
             if let Some(why) = resume_refusal(store.machine_mode()?) {
                 return Err(Refusal::wrong_state(why).into());
@@ -566,6 +619,8 @@ mod tests {
             ("/api/reap", Some(ActionPath::Reap)),
             ("/api/park", Some(ActionPath::Park)),
             ("/api/resume", Some(ActionPath::Resume)),
+            ("/api/dispatch/pause", Some(ActionPath::DispatchPause)),
+            ("/api/dispatch/resume", Some(ActionPath::DispatchResume)),
             ("/api/tasks/7/cancel", None),
             ("/api/tasks/0/close", None),
             ("/api/tasks/-1/close", None),

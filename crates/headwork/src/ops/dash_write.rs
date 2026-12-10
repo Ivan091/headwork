@@ -53,6 +53,9 @@ use crate::home::Home;
 
 pub use headwork_core::guard::dash_write::{TOKEN_FILE_PREFIX, TOKEN_HEADER};
 
+/// The header the page sends after the user confirmed a start despite a dispatch pause.
+pub const DESPITE_PAUSE_HEADER: &str = "X-Headwork-Despite-Pause";
+
 /// The event each admitted write logs, actor user: `{action, items, status, error?, warning?, refused?}`, where `refused`
 /// lists the ids a write over several items did not change.
 pub const EVENT_DASH_WRITE: &str = "dash-write";
@@ -707,6 +710,8 @@ pub struct WriteHeaders<'a> {
     /// The tailnet name the request came through ([`super::dash::Reach::Tailnet`]), or `None` when it came straight to
     /// loopback.
     pub tailnet: Option<&'a str>,
+    /// [`DESPITE_PAUSE_HEADER`] was sent: the user confirmed starting despite a dispatch pause.
+    pub despite_pause: bool,
 }
 
 /// A refused or failed write: its HTTP status and why.
@@ -1100,6 +1105,26 @@ pub enum WriteAction {
 }
 
 impl WriteAction {
+    /// Whether the write starts work a dispatch pause refuses: an analyzer, or the task of a started, retried or unblocked
+    /// item. Pure.
+    #[must_use]
+    pub const fn starts_work(&self) -> bool {
+        matches!(
+            self,
+            Self::Analyze { .. }
+                | Self::StartDeps { .. }
+                | Self::Groom { .. }
+                | Self::Reanalyze { .. }
+                | Self::Item {
+                    verb: ItemVerb::Start
+                        | ItemVerb::StartNow
+                        | ItemVerb::Unblock
+                        | ItemVerb::Retry,
+                    ..
+                }
+        )
+    }
+
     /// Whether the write may spawn a task (an analyzer, or the task of a started or unblocked item) or close one (a
     /// cancelled task), so it acts outside the store and is refused over a sandbox home. Pure.
     #[must_use]
@@ -1739,6 +1764,9 @@ fn act(
     if action.spawns() {
         super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
     }
+    if action.starts_work() {
+        super::dispatch::refuse_while_paused(store)?;
+    }
     match action {
         WriteAction::Add {
             project,
@@ -2228,16 +2256,25 @@ impl Writes {
             }
         };
         HeldAnswer {
-            answer: self.run_admitted(&action).unwrap_or_else(refusal),
+            answer: self
+                .run_admitted(&action, headers.despite_pause)
+                .unwrap_or_else(refusal),
             held: Some(held),
         }
     }
 
-    fn run_admitted(&self, action: &WriteAction) -> Result<WriteAnswer, Refused> {
+    fn run_admitted(
+        &self,
+        action: &WriteAction,
+        despite_pause: bool,
+    ) -> Result<WriteAnswer, Refused> {
         let failed = |error: anyhow::Error| Refused::new(500, format!("{error:#}"));
         let home = Home::at(Some(self.home.clone())).map_err(failed)?;
         let config = home.load_config().map_err(failed)?;
         let mut store = home.open_store().map_err(failed)?;
+        if despite_pause {
+            store.allow_despite_pause();
+        }
         let host = super::host_for(&home, &config).map_err(failed)?;
         let exe = std::env::current_exe()
             .context("finding the headwork program")
@@ -2282,6 +2319,7 @@ mod tests {
 
     fn good(token: &str) -> WriteHeaders<'_> {
         WriteHeaders {
+            despite_pause: false,
             origin: Some("http://127.0.0.1:8740"),
             fetch_site: Some("same-origin"),
             content_type: Some("application/json"),
@@ -2613,6 +2651,7 @@ mod tests {
         ];
         for (origin, fetch_site, content_type, sent, status) in refusals {
             let headers = WriteHeaders {
+                despite_pause: false,
                 origin,
                 fetch_site,
                 content_type,
