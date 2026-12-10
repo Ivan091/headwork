@@ -111,7 +111,10 @@ fn console_bash_table() {
         ("headwork backlog list", None),
         ("headwork backlog output list 90", None),
         ("headwork backlog refine", None),
-        ("headwork backlog refine --apply", Some(RuleId::ConsoleAdmin)),
+        (
+            "headwork backlog refine --apply",
+            Some(RuleId::ConsoleAdmin),
+        ),
         ("headwork backlog output list 90", None),
         ("headwork backlog refine", None),
         (
