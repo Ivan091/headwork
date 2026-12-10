@@ -215,8 +215,9 @@ impl Env<'_> {
     }
 }
 
-/// The terminal host the config names; over a sandbox home or a test's scratch home (`target/tmp`, with no `host_bin`) the fake host in
-/// memory, whatever the config says, so no pane is touched and no Claude session starts.
+/// The terminal host the config names; the fake one over a sandbox home or a test scratch home.
+///
+/// A test scratch home is one in `target/tmp` whose config names no `host_bin`: no pane is touched and no Claude session starts.
 ///
 /// # Errors
 ///
