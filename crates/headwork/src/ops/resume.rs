@@ -408,7 +408,8 @@ fn restore_one(
         return Ok(ResumedTask {
             name: task.name.to_string(),
             outcome: TaskOutcome::Skipped {
-                reason: "dispatch is paused; it stays interrupted until dispatch runs again; resume it by hand with `headwork resume --despite-pause`"
+                reason: "dispatch is paused; it stays interrupted until dispatch runs again; \
+                         resume it by hand with `headwork resume --despite-pause`"
                     .to_owned(),
             },
             open_question: None,
