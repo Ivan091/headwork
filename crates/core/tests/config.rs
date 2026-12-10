@@ -968,7 +968,10 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .iter()
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
-    assert_eq!(enforced, 13, "the rules the machine already enforced");
+    assert_eq!(
+        enforced, 18,
+        "the rules the machine already enforced, and the five console rules"
+    );
 }
 
 const fn rename_entry() -> headwork_core::config::RetiredKey {

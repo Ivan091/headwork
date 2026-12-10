@@ -16,7 +16,9 @@ use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::hook::{GitProbe, HookEnv, HookEvent, HookReply, run_hook};
+use headwork::ops::hook::{
+    EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, UNSENT_REASON, run_hook,
+};
 use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
 use headwork::ops::rules::{
@@ -8444,4 +8446,38 @@ fn a_merged_pull_request_beside_an_open_one_leaves_the_open_one_the_wait() {
     let reason = stop_deny(&mut w, "go").unwrap();
     assert!(reason.contains("157"), "{reason}");
     assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
+}
+
+#[test]
+fn a_workers_message_to_the_console_or_headwork_is_refused_and_logged() {
+    let mut w = world("", false);
+    w.start();
+    for to in ["console", "headwork", "console [ab12]"] {
+        let reply = w.pre("SendMessage", &json!({ "to": to, "message": "hi" }));
+        assert_eq!(reply.exit, 2, "{to}: {reply:?}");
+        assert_eq!(reply.stderr.as_deref(), Some(UNSENT_REASON), "{to}");
+    }
+    let unsent: Vec<EventRecord> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == EVENT_UNSENT)
+        .collect();
+    assert_eq!(unsent.len(), 3, "{unsent:?}");
+    assert_eq!(unsent[0].data["to"], "console");
+    assert_eq!(unsent[0].data["message"], "hi");
+}
+
+#[test]
+fn a_workers_message_to_another_session_is_untouched() {
+    let mut w = world("", false);
+    w.start();
+    let reply = w.pre(
+        "SendMessage",
+        &json!({ "to": "demo-lead", "message": "hi" }),
+    );
+    assert_eq!(reply.exit, 0, "{reply:?}");
+    assert!(
+        w.events().iter().all(|event| event.kind != EVENT_UNSENT),
+        "nothing logged"
+    );
 }

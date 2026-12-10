@@ -47,6 +47,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Finish { home, .. }
         | Command::SelfExit { home, .. }
         | Command::Exited { home, .. }
+        | Command::Console { home, .. }
         | Command::Launch { home, .. } => home.as_ref(),
         Command::Board { .. }
         | Command::Status { .. }
@@ -188,6 +189,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Wait(_) => Some("wait"),
         Command::ReleaseNotes { .. } => Some("release-notes"),
         Command::Doctor { .. } => Some("doctor"),
+        Command::Console { .. } => Some("console"),
         Command::Clean { .. } => Some("clean"),
         Command::Reap { .. } => Some("reap"),
         Command::Leftovers { .. } => Some("leftovers"),

@@ -125,6 +125,26 @@
     return startProcess("resume", "/api/resume", "resume");
   }
 
+  function consoleText(reply) {
+    const body = reply.body || {};
+    if (body.outcome === "focused") {
+      return "focused the console";
+    }
+    if (body.outcome === "running") {
+      return "a console runs in a terminal headwork cannot focus: switch to it there";
+    }
+    return "opened the console in the workspace headwork console";
+  }
+
+  async function openConsole() {
+    const reply = await write("console", "/api/console", {});
+    if (reply) {
+      say("console", withWarning(consoleText(reply), reply), false);
+      render();
+      await load();
+    }
+  }
+
   const WOULD_CLEAN = ["would_remove", "would_prune"];
 
   /** The lines a clean dry run lists: each worktree and branch it would remove, with its project and owner. */
@@ -353,6 +373,23 @@
     return box;
   }
 
+  function consoleSection(can) {
+    const box = make("section", "mc-box");
+    box.append(make("h3", "", "Console"));
+    const live = data.console;
+    box.append(make("div", "note", live
+      ? "a console runs (session " + live.session + (live.surface ? "" : ", in a terminal") + ")"
+      : "no console runs"));
+    if (can) {
+      const label = live ? "Focus console" : "Open console";
+      box.append(line(
+        button("console", label, "a Claude session that steers headwork with its tools, in a host pane", openConsole),
+        noticeOf("console"),
+      ));
+    }
+    return box;
+  }
+
   function asksSection(can) {
     const box = make("section", "mc-box");
     box.append(make("h3", "", "Waiting asks (" + data.asks.length + ")"));
@@ -404,7 +441,7 @@
     if (reload) {
       root.append(reload);
     }
-    root.append(parkSection(can), asksSection(can), sweepSection(can));
+    root.append(parkSection(can), consoleSection(can), asksSection(can), sweepSection(can));
   }
 
   async function load() {

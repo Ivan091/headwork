@@ -1578,8 +1578,10 @@ pub struct WriteAnswer {
     pub body: serde_json::Value,
 }
 
-/// Runs `action` through the backlog ops, or the task and machine ops of [`dash_actions`], with `env` (actor user), then
-/// logs [`EVENT_DASH_WRITE`]. `detach` starts a park or a resume.
+/// Runs `action` through the backlog ops, or the task and machine ops of [`dash_actions`].
+///
+/// Logs [`EVENT_DASH_WRITE`] as `env.actor`: the user on the dashboard, the console for the console's tools. `detach` starts
+/// a park or a resume.
 ///
 /// A write over several items answers 200 when at least one was done; each item's own refusal is in its outcome and the
 /// event lists the refused ids.
@@ -1635,7 +1637,7 @@ pub fn run(
         .task()
         .map(TaskId)
         .filter(|task| store.task(*task).is_ok());
-    if let Err(error) = store.append_event(Actor::User, task, None, EVENT_DASH_WRITE, &event) {
+    if let Err(error) = store.append_event(env.actor, task, None, EVENT_DASH_WRITE, &event) {
         body["audit_failed"] = serde_json::Value::String(error.to_string());
     }
     WriteAnswer { status, body }

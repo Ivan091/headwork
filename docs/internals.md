@@ -341,6 +341,33 @@ the table lists where the spelling differs.
 
 A worker's `board` is scoped to its lead and parts; the CLI shows the whole machine.
 
+## Console tools
+
+A console session (role `console`, `headwork console`) lists only the console tier of the MCP server, and every other
+session is refused it (`ops/mcp_console.rs`). Read: `board`, `inbox`, `status`, `item_show`, `item_output_show`,
+`item_output_list`, `backlog_list`, `migrate_list`, `job_status`, `log`, `usage`, `digest`. Backlog: `backlog_add`,
+`backlog_edit` (never `allow_ask`), `backlog_depend`, `backlog_undepend`, `backlog_start` (`now` for the dashboard's start
+now), `backlog_analyze`, `backlog_later`, `backlog_block`, `backlog_unblock`, `backlog_reopen`, `backlog_retry`,
+`backlog_cancel`, `backlog_order`, `backlog_read`. Tasks: `task_close` (`force` under the close rules), `task_drop`,
+`task_cancel`, `queue`, `answer` (asks the tick raised only), `clean` and `reap` (`dry_run` required), `review_reopen`.
+
+The console's CLI is fail closed: only read-only headwork subcommands pass `console-admin` (`board`, `status`, `log`, `doctor`,
+`recap <name>`, `migrate list`, `restore` without a copy, ...), and its PowerShell lines, Read of a dashboard token file and
+dashboard write routes get the same rules as Bash. Every reader of the board shows the console only while its launcher runs
+(`ops::console::live_only`).
+
+Each write runs the op the matching dashboard route runs (`dash_write`, `dash_actions`) with the actor `console`. A parity
+test maps every `WritePath` and `ActionPath` to a console tool or a named exclusion (the park and resume actions, which stay
+the user's, and `POST /api/console` itself), with no catch-all, so a new dashboard write does not build until it is placed.
+No spawn, park, resume, update, part, report, done, recap or job tools.
+
+The console's guard rows (`crates/core/src/guard/console.rs`): Edit and Write only in the scratchpad and
+`<home>/config.toml` (`console-edit`; the hook copies `config.toml` to `config.toml.console-backup` before each allowed
+edit); no git write, `gh pr create|merge` or delivery skill (`console-git`); no build tool, heavy command or `headwork gate
+run` (`console-build`); no project deliver or worktree script (`console-delivery`); no admin CLI, nor the CLI forms of its
+tools (`console-admin`, the refusal naming the tool). A worker's `SendMessage` to `console` or `headwork` is refused with
+`UNSENT_REASON` and logged as `message-unsent`.
+
 ## Tickets
 
 `item_tasks` (migration 0040) links a backlog item to every task that worked on it, with a role (`analyzer`, `worker`,

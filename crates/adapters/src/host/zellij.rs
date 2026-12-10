@@ -1043,6 +1043,17 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         }
     }
 
+    fn focus(
+        &self,
+        _workspace: Option<&WorkspaceId>,
+        surface: &SurfaceId,
+    ) -> Result<(), HostError> {
+        let (session, number) = split_id(surface.as_str())?;
+        let target = terminal(number);
+        self.act(session, None, &["action", "focus-pane-id", &target])
+            .map(drop)
+    }
+
     fn rename_surface(&self, surface: &SurfaceId, title: &str) -> Result<(), HostError> {
         let (session, number) = split_id(surface.as_str())?;
         let target = terminal(number);

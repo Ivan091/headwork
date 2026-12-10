@@ -434,6 +434,14 @@ pub trait TerminalHost: fmt::Debug {
     ///
     /// Returns the host's failure.
     fn notify(&self, text: &str) -> Result<(), HostError>;
+
+    /// Brings a surface to the front: selects its workspace (when given) and focuses the surface. Unlike everything
+    /// else here it takes the user's view, so only a command the user ran asks for it (`headwork console`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn focus(&self, workspace: Option<&WorkspaceId>, surface: &SurfaceId) -> Result<(), HostError>;
 }
 
 /// Joins an argv into one Windows command line, quoting arguments with spaces or quotes the way the C runtime parses

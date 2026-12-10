@@ -18,6 +18,7 @@ pub fn board_value(
     store: &headwork_store::Store,
     mut board: Board,
 ) -> Result<Value> {
+    super::console::live_only(&mut board);
     for entry in &mut board.tasks {
         entry.task.effort = Some(super::effort::of_task(home, config, &entry.task));
     }

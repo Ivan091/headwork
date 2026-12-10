@@ -1,0 +1,392 @@
+//! `console::open` and `live_console` against the fake host and a temporary home.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use std::path::Path;
+use std::process::Command;
+
+use headwork::home::Home;
+use headwork::ops::console::{CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, live_console, open};
+use headwork_adapters::host::TerminalHost;
+use headwork_adapters::host::fake::FakeHost;
+use headwork_core::{Actor, Role};
+use headwork_store::{Launched, NewSession, Place, Store};
+
+const EXE: &str = "S:/bin/headwork.exe";
+
+struct World {
+    _dir: tempfile::TempDir,
+    home: Home,
+    store: Store,
+    host: FakeHost,
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(Some(dir.path().join("home")))
+        .unwrap()
+        .with_claude_json(dir.path().join(".claude.json"))
+        .with_claude_dir(dir.path().join(".claude"));
+    let store = home.open_store().unwrap();
+    World {
+        _dir: dir,
+        home,
+        store,
+        host: FakeHost::new(),
+    }
+}
+
+impl World {
+    fn open(&mut self) -> ConsoleOpened {
+        open(
+            &self.home,
+            &mut self.store,
+            &self.host,
+            Path::new(EXE),
+            ConsoleStart::default(),
+        )
+        .unwrap()
+    }
+
+    fn console_row(&mut self, id: &str, surface: Option<&str>) {
+        self.store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role: Role::Console,
+                    rc_name: "console".to_owned(),
+                    host: "wmux".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+        let pid = std::process::id();
+        self.store
+            .session_launcher_recorded(
+                id,
+                Launched {
+                    pid,
+                    identity: headwork_adapters::proc::identify(pid).as_ref(),
+                },
+            )
+            .unwrap();
+        if let Some(surface) = surface {
+            self.store
+                .set_session_place(
+                    id,
+                    &Place {
+                        workspace: "ws-console",
+                        surface,
+                        pane: None,
+                        kind: None,
+                    },
+                    Actor::User,
+                )
+                .unwrap();
+        }
+    }
+
+    fn spawns(&self) -> Vec<String> {
+        self.host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("spawn "))
+            .collect()
+    }
+}
+
+fn dead_pid() -> u32 {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+#[test]
+fn with_no_console_open_starts_one_in_its_own_workspace() {
+    let mut w = world();
+    let opened = w.open();
+    assert!(matches!(opened, ConsoleOpened::Opened { .. }), "{opened:?}");
+    let calls = w.host.calls();
+    assert!(
+        calls.contains(&format!("new-workspace {CONSOLE_WORKSPACE}")),
+        "{calls:?}"
+    );
+    let spawns = w.spawns();
+    assert_eq!(spawns.len(), 1, "{calls:?}");
+    assert!(spawns[0].contains(CONSOLE_WORKSPACE), "{spawns:?}");
+    assert!(
+        w.home.root().join("console").is_dir(),
+        "the console folder exists"
+    );
+    assert!(
+        calls.iter().any(|call| call.starts_with("focus ")),
+        "the new pane is focused: {calls:?}"
+    );
+}
+
+#[test]
+fn the_pane_runs_console_here_with_the_default_model_and_effort() {
+    let mut w = world();
+    w.open();
+    let panes = w.host.panes().unwrap();
+    let argv = panes.first().unwrap().command.clone();
+    assert!(argv.contains("console --here"), "{argv}");
+    assert!(argv.contains("--model sonnet --effort medium"), "{argv}");
+    assert!(!argv.contains("--continue"), "{argv}");
+}
+
+#[test]
+fn a_live_console_with_a_surface_is_focused_not_started_again() {
+    let mut w = world();
+    w.console_row("console-1", Some("surf-7"));
+    let opened = w.open();
+    assert_eq!(
+        opened,
+        ConsoleOpened::Focused {
+            session: "console-1".to_owned()
+        }
+    );
+    let calls = w.host.calls();
+    assert!(
+        calls.contains(&"focus ws-console surf-7".to_owned()),
+        "{calls:?}"
+    );
+    assert!(w.spawns().is_empty(), "no second console: {calls:?}");
+}
+
+#[test]
+fn a_live_console_with_no_surface_is_named_not_focused() {
+    let mut w = world();
+    w.console_row("console-1", None);
+    let opened = w.open();
+    assert_eq!(
+        opened,
+        ConsoleOpened::Running {
+            session: "console-1".to_owned()
+        }
+    );
+    assert!(w.spawns().is_empty(), "{:?}", w.host.calls());
+    assert!(
+        w.host
+            .calls()
+            .iter()
+            .all(|call| !call.starts_with("focus ")),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn a_console_whose_launcher_is_gone_is_ended_and_replaced() {
+    let mut w = world();
+    w.console_row("console-1", Some("surf-7"));
+    let pid = dead_pid();
+    w.store
+        .session_launched("console-1", pid, pid, "process-group")
+        .unwrap();
+    assert!(live_console(&mut w.store).unwrap().is_none(), "ended");
+    assert!(
+        w.store.live_console_session().unwrap().is_none(),
+        "row ended"
+    );
+    let opened = w.open();
+    assert!(matches!(opened, ConsoleOpened::Opened { .. }), "{opened:?}");
+    assert_eq!(w.spawns().len(), 1, "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_console_whose_launcher_runs_stays_live() {
+    let mut w = world();
+    w.console_row("console-1", Some("surf-7"));
+    let pid = std::process::id();
+    w.store
+        .session_launched("console-1", pid, pid, "process-group")
+        .unwrap();
+    let row = live_console(&mut w.store).unwrap().unwrap();
+    assert_eq!(row.id, "console-1");
+}
+
+#[test]
+fn the_board_names_the_live_console() {
+    let mut w = world();
+    assert!(w.store.board(false).unwrap().console.is_none());
+    w.console_row("console-1", Some("surf-7"));
+    let console = w.store.board(false).unwrap().console.unwrap();
+    assert_eq!(console.id, "console-1");
+    assert_eq!(console.host_surface.as_deref(), Some("surf-7"));
+}
+
+#[test]
+fn a_console_row_with_no_launcher_is_dead() {
+    let mut w = world();
+    w.store
+        .record_session(
+            &NewSession {
+                id: "console-1".to_owned(),
+                task_id: None,
+                role: Role::Console,
+                rc_name: "console".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    assert!(live_console(&mut w.store).unwrap().is_none());
+    assert!(w.store.live_console_session().unwrap().is_none());
+}
+
+#[cfg(unix)]
+mod run_here {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::{Command, Output};
+
+    use headwork::home::Home;
+    use headwork_core::SessionState;
+    use headwork_store::Store;
+
+    struct Here {
+        dir: tempfile::TempDir,
+    }
+
+    impl Here {
+        fn new(claude_script: Option<&str>) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("home")).unwrap();
+            std::fs::write(
+                dir.path().join("home/config.toml"),
+                "[machine]\nhost = \"cmux\"\n",
+            )
+            .unwrap();
+            let bin = dir.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            if let Some(script) = claude_script {
+                let claude = bin.join("claude");
+                std::fs::write(&claude, script).unwrap();
+                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            Self { dir }
+        }
+
+        fn home_dir(&self) -> PathBuf {
+            self.dir.path().join("home")
+        }
+
+        fn store(&self) -> Store {
+            Home::at(Some(self.home_dir()))
+                .unwrap()
+                .open_store()
+                .unwrap()
+        }
+
+        fn run(&self, extra: &[&str]) -> Output {
+            Command::new(env!("CARGO_BIN_EXE_headwork"))
+                .args(["console", "--here", "--home"])
+                .arg(self.home_dir())
+                .args(extra)
+                .env("PATH", self.dir.path().join("bin"))
+                .env_remove("CMUX_SURFACE_ID")
+                .env_remove("WMUX_SURFACE_ID")
+                .env_remove("ZELLIJ_SESSION_NAME")
+                .env_remove("ZELLIJ_PANE_ID")
+                .env_remove("HEADWORK_SESSION")
+                .env_remove("HEADWORK_ROLE")
+                .env_remove("HEADWORK_HOME")
+                .output()
+                .unwrap()
+        }
+    }
+
+    const EXIT_THREE: &str = "#!/bin/sh\nexit 3\n";
+
+    #[test]
+    fn run_here_records_the_console_and_ends_it_with_claudes_exit_code() {
+        let here = Here::new(Some(EXIT_THREE));
+        let output = here.run(&[]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let mut store = here.store();
+        let row = store.last_console_session().unwrap().unwrap();
+        assert_eq!(row.state, SessionState::Ended);
+        assert_eq!(row.exit_code, Some(3));
+        let dir = store.session_dir(&row.id).unwrap().unwrap();
+        assert!(dir.ends_with("/home/console"), "{dir}");
+        assert!(super::live_console(&mut store).unwrap().is_none());
+    }
+
+    #[test]
+    fn run_here_with_continue_reuses_the_row() {
+        let here = Here::new(Some(EXIT_THREE));
+        here.run(&[]);
+        let first = here.store().last_console_session().unwrap().unwrap().id;
+        let output = here.run(&["--continue"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let row = here.store().last_console_session().unwrap().unwrap();
+        assert_eq!(row.id, first);
+        assert_eq!(row.state, SessionState::Ended);
+        assert_eq!(row.exit_code, Some(3));
+    }
+
+    #[test]
+    fn run_here_with_a_live_console_starts_nothing() {
+        let here = Here::new(Some(EXIT_THREE));
+        let mut store = here.store();
+        store
+            .record_session(
+                &super::NewSession {
+                    id: "console-live".to_owned(),
+                    task_id: None,
+                    role: super::Role::Console,
+                    rc_name: "console".to_owned(),
+                    host: "cmux".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                super::Actor::User,
+            )
+            .unwrap();
+        let pid = std::process::id();
+        store
+            .session_launcher_recorded(
+                "console-live",
+                super::Launched {
+                    pid,
+                    identity: headwork_adapters::proc::identify(pid).as_ref(),
+                },
+            )
+            .unwrap();
+        let output = here.run(&[]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("console-live"),
+            "{output:?}"
+        );
+        let row = store.last_console_session().unwrap().unwrap();
+        assert_eq!(row.id, "console-live");
+        assert_ne!(row.state, SessionState::Ended);
+    }
+
+    #[test]
+    fn run_here_without_claude_fails_and_ends_its_row() {
+        let here = Here::new(None);
+        let output = here.run(&[]);
+        assert_ne!(output.status.code(), Some(0), "{output:?}");
+        let mut store = here.store();
+        let row = store.last_console_session().unwrap().unwrap();
+        assert_eq!(row.state, SessionState::Ended);
+        assert!(store.live_console_session().unwrap().is_none());
+        assert!(super::live_console(&mut store).unwrap().is_none());
+    }
+}

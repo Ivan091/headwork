@@ -265,6 +265,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
             checks.push(migrations_check(d, config, store));
             checks.push(usage_prices_check(config, store));
             checks.push(leftovers_check(config, store));
+            checks.push(console_check(store));
         }
     }
     if let Ok(config) = &config {
@@ -349,6 +350,28 @@ fn trust_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check 
         )
     };
     Check::ok("trust", detail)
+}
+
+/// Says whether a console runs (`headwork console`): information only, never a problem.
+fn console_check(store: &Store) -> Check {
+    match store.live_console_session() {
+        Ok(Some(row)) if super::console::launcher_alive(&row) => Check::ok(
+            "console",
+            format!(
+                "a console runs (session {}{})",
+                row.id,
+                row.host_surface.as_deref().map_or_else(
+                    || ", in a terminal".to_owned(),
+                    |surface| format!(", surface {surface}")
+                )
+            ),
+        ),
+        Ok(_) => Check::ok(
+            "console",
+            "no console runs; open one with `headwork console`",
+        ),
+        Err(error) => Check::warn("console", format!("{error}"), "check the store"),
+    }
 }
 
 fn leftovers_check(config: &Config, store: &Store) -> Check {

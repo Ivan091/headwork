@@ -654,6 +654,16 @@ Put a daily copy of the store back as `state.db` (`docs/store-backup.md`); with 
 - `<copy>`: A copy to restore: a file name from the list, or a path
 - `--json`: Print JSON instead of text
 
+### `headwork console`
+
+Open the console, a Claude session for steering headwork through its tools, in a host pane (`headwork console` workspace); a live console is focused instead of a second one started (docs/operations.md, "The console")
+
+- `--model` (haiku|sonnet|opus|fable): The model
+- `--effort` (low|medium|high|xhigh|max): The effort
+- `--here`: Run the console in this terminal instead of a host pane; with a live console, name it and start none
+- `--continue`: Continue the last console conversation instead of starting a new one
+- `--json`: Print JSON instead of text (not with --here)
+
 ### `headwork doctor`
 
 Check the install: binary, config, store, host, gh, claude, plugin, hooks, disk. Exits 1 on a problem

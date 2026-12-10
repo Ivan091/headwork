@@ -155,7 +155,7 @@ impl Identity {
         matches!(self.0, Caller::Unreadable(_))
     }
 
-    /// Who acts for this identity: a worker, or the user when no session is named.
+    /// Who acts for this identity: a worker, the console, or the user when no session is named.
     ///
     /// A session the store does not know acts as a worker, the role with the fewest rights, never as the user: only the
     /// user's own shell names no session.
@@ -167,6 +167,10 @@ impl Identity {
             }
             | Caller::Unknown(_)
             | Caller::Unreadable(_) => Actor::Worker,
+            Caller::Recorded {
+                role: Role::Console,
+                ..
+            } => Actor::Console,
             Caller::User => Actor::User,
         }
     }

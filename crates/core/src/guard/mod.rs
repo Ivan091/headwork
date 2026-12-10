@@ -6,6 +6,7 @@
 
 pub mod ask;
 mod backlog_cli;
+pub mod console;
 pub mod dash_write;
 mod epic_merge;
 pub mod grants;
@@ -36,7 +37,7 @@ pub const CLOSE_HEADER: &str = "Close";
 /// The global skills that deliver a change; a project with its own delivery command forbids them.
 pub const DELIVERY_SKILLS: &[&str] = &["commit", "push", "create-pr", "contribute", "ship"];
 
-/// Build tools a worker runs only through `headwork gate run` or `heavy.sh`.
+/// Build tools a worker runs only through `headwork gate run` or `heavy.sh`, and the console never runs.
 pub const BUILD_TOOLS: &[&str] = &[
     "cargo", "mvnd", "mvn", "npm", "pnpm", "yarn", "gradle", "gradlew", "make", "rustc", "dotnet",
     "go",
@@ -50,7 +51,7 @@ pub const BUILD_TOOLS: &[&str] = &[
 /// stays open.
 pub const ADMIN_COMMANDS: &[&str] = &[
     "spawn", "queue", "drop", "close", "park", "resume", "import", "tick", "retitle", "launch",
-    "finish", "exited", "install", "update", "reap", "mcp",
+    "finish", "exited", "install", "update", "reap", "mcp", "console",
 ];
 
 /// The variables that tell the headwork CLI and MCP server which session calls and which store it acts on.
@@ -248,6 +249,8 @@ pub struct Scope {
     /// Files and folders outside its folder a worker may write, and commit in the repository that holds them: its
     /// project's `extra_writable` for its task kind and the files its brief lists on a `Writes:` line (see [`grants`]).
     pub extra_writable: Vec<GuardPath>,
+    /// Delivery and worktree scripts the console may not run, such as `scripts/ship.sh`.
+    pub scripts: Vec<String>,
     /// Commands only the user runs.
     pub user_only: Vec<String>,
     /// Commands that must run as registered jobs, never in the background.
@@ -363,15 +366,17 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             background,
         } => check_bash(scope, role, command, background),
         ToolCall::Read { path } => {
-            let denied = (role == Role::Worker)
-                .then(|| dash_write::check_read(path))
-                .flatten();
+            let denied = match role {
+                Role::Worker => dash_write::check_read(path),
+                Role::Console => dash_write::check_read(path).map(console::as_admin),
+            };
             denied.unwrap_or(Decision::Allow)
         }
         ToolCall::PowerShell { command } => {
-            let denied = (role == Role::Worker)
-                .then(|| check_worker_powershell(scope, command))
-                .flatten();
+            let denied = match role {
+                Role::Worker => check_worker_powershell(scope, command),
+                Role::Console => Some(check_console_powershell(scope, command)),
+            };
             denied.unwrap_or(Decision::Allow)
         }
         ToolCall::Skill { name } => check_skill(scope, role, name),
@@ -386,6 +391,9 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
 
 fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
     let target = scope.places.resolve(&scope.cwd, path);
+    if role == Role::Console {
+        return console::check_write(scope, tool, path, &target);
+    }
     if role == Role::Worker && scope.reviewer {
         let scratch = scope
             .places
@@ -448,7 +456,7 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
                 scope.cwd
             ),
         ),
-        Role::Worker => Decision::Allow,
+        Role::Worker | Role::Console => Decision::Allow,
     }
 }
 
@@ -474,6 +482,13 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         ..home
     };
     let mut denies = Vec::new();
+    if role == Role::Console {
+        denies.extend(
+            dash_write::check_token_file(line)
+                .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash))
+                .map(console::as_admin),
+        );
+    }
     if role == Role::Worker {
         denies.extend(
             dash_write::check_token_file(line)
@@ -504,6 +519,8 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 substituted,
                 home,
             ),
+            Role::Console => dash_write::check_dash_write(command)
+                .map_or_else(|| console::check_command(scope, command), console::as_admin),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -1025,6 +1042,21 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
                 "a shell fed from stdin hides what it runs; run headwork commands directly",
             )
         })
+}
+
+/// A console's PowerShell line: the dashboard's rule and, on every command, the console's rules as in Bash.
+fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
+    let denies: Vec<Decision> = dash_write::check_powershell(line)
+        .map(console::as_admin)
+        .into_iter()
+        .chain(
+            powershell_commands(line)
+                .iter()
+                .map(|command| console::check_command(scope, command))
+                .filter(|decision| *decision != Decision::Allow),
+        )
+        .collect();
+    blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
 /// A worker's PowerShell line: the dashboard's rule, any mention of one of [`IDENTITY_VARIABLES`]
@@ -1561,6 +1593,9 @@ fn check_git_shape(line: &GitLine, substituted: bool) -> Option<Decision> {
 
 fn check_skill(scope: &Scope, role: Role, name: &str) -> Decision {
     let base = name.rsplit(':').next().unwrap_or(name);
+    if role == Role::Console {
+        return console::check_skill(base);
+    }
     if role == Role::Worker && scope.own_delivery && DELIVERY_SKILLS.contains(&base) {
         return Decision::deny(
             RuleId::WorkerGlobalSkill,

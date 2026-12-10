@@ -907,4 +907,14 @@ impl<R: Runner> TerminalHost for Cmux<R> {
             &json!({ "title": "headwork", "body": text }),
         )
     }
+
+    fn focus(&self, workspace: Option<&WorkspaceId>, surface: &SurfaceId) -> Result<(), HostError> {
+        if let Some(workspace) = workspace {
+            self.rpc_quiet(
+                "workspace.select",
+                &json!({ "workspace_id": workspace.as_str() }),
+            )?;
+        }
+        self.rpc_quiet("surface.focus", &json!({ "surface_id": surface.as_str() }))
+    }
 }

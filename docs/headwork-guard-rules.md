@@ -15,6 +15,11 @@ is `Log`. `[hooks] enforce_rules` is a retired key (2026-12-10): ignored with on
 `worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question`, `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
+`console-edit`, `console-git`, `console-build`, `console-delivery` and `console-admin` are enforced from the start, for the console
+role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the read-only CLI list are in `docs/internals.md`,
+"Console tools"). They also cover the console's PowerShell and Read, and its dashboard writes and token reads, which are
+reported as `console-admin`.
+
 `heavy-ungated` joined them with backlog #178 (`docs/decisions/2026-12-07-promote-heavy-ungated.md`).
 
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of

@@ -19,6 +19,7 @@ use headwork::ops::clean::{CleanOptions, clean};
 use headwork::ops::close::{
     CloseReport, close, close_forced, close_own, finish_after, reap, self_exit_after,
 };
+use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::graph::{GraphQuery, Which};
@@ -509,6 +510,31 @@ enum Command {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+    },
+    /// Open the console, a Claude session for steering headwork through its tools, in a host pane (`headwork console`
+    /// workspace); a live console is focused instead of a second one started (docs/operations.md, "The console").
+    Console {
+        /// The model.
+        #[arg(long, default_value = "sonnet", value_parser = one_of::<Model>())]
+        model: Model,
+        /// The effort.
+        #[arg(long, default_value = "medium", value_parser = one_of::<Effort>())]
+        effort: Effort,
+        /// Run the console in this terminal instead of a host pane; with a live console, name it and start none.
+        #[arg(long)]
+        here: bool,
+        /// Continue the last console conversation instead of starting a new one.
+        #[arg(long = "continue")]
+        resume: bool,
+        /// Print JSON instead of text (not with --here).
+        #[arg(long, conflicts_with = "here")]
+        json: bool,
+        /// The headwork home; panes do not inherit the caller's environment.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
+        /// The host workspace the pane was opened in, for the console to record.
+        #[arg(long, hide = true, requires = "here")]
+        workspace: Option<String>,
     },
     /// Check the install: binary, config, store, host, gh, claude, plugin, hooks, disk. Exits 1 on a problem.
     Doctor {
@@ -1607,6 +1633,29 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             return rule_test(&probe, json, out);
         }
         Command::Doctor { claude_dir, json } => return doctor_command(claude_dir, json, out),
+        Command::Console {
+            model,
+            effort,
+            here,
+            resume,
+            json,
+            home,
+            workspace,
+        } => {
+            let start = ConsoleStart {
+                model,
+                effort,
+                resume,
+            };
+            return console_command(
+                &Home::at(home)?,
+                start,
+                here,
+                json,
+                workspace.as_deref(),
+                out,
+            );
+        }
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
         Command::Wait(args) => return wait_command(&args, out),
@@ -1881,6 +1930,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::SelfExit { .. }
         | Command::Import { .. }
         | Command::Doctor { .. }
+        | Command::Console { .. }
         | Command::Restore { .. }
         | Command::Gate { .. }
         | Command::Wait(_)
@@ -2267,6 +2317,7 @@ fn board(
 ) -> Result<ExitCode> {
     ctx.reconcile_lost(store)?;
     let mut board = store.board(all)?;
+    headwork::ops::console::live_only(&mut board);
     if json {
         let value = headwork::ops::board_json::board_value(ctx.home, ctx.config, store, board)?;
         json_out(out, &value)?;
@@ -4100,6 +4151,51 @@ fn restore_command(copy: Option<PathBuf>, json: bool, out: &mut impl Write) -> R
             writeln!(out, "the replaced store is {}", kept.display())?;
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn console_command(
+    home: &Home,
+    start: ConsoleStart,
+    here: bool,
+    json: bool,
+    workspace: Option<&str>,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    if here {
+        return match headwork::ops::console::run_here(home, start, workspace)? {
+            ConsoleHere::Running(row) => {
+                writeln!(
+                    out,
+                    "a console runs already (session {}); use it, or end it with /exit first",
+                    row.id
+                )?;
+                Ok(ExitCode::SUCCESS)
+            }
+            ConsoleHere::Exited(code) => Ok(code
+                .and_then(|code| u8::try_from(code).ok())
+                .map_or(ExitCode::FAILURE, ExitCode::from)),
+        };
+    }
+    let opened = standalone(home, Actor::User, |store, env| {
+        headwork::ops::console::open(home, store, env.host, env.exe, start)
+    })?;
+    if json {
+        json_out(out, &opened)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let line = match &opened {
+        ConsoleOpened::Focused { session } => format!("focused the console (session {session})"),
+        ConsoleOpened::Running { session } => format!(
+            "a console runs already (session {session}) in a terminal headwork cannot focus; switch to it there"
+        ),
+        ConsoleOpened::Opened { workspace, surface } => {
+            format!(
+                "opened the console in workspace `headwork console` ({workspace}, surface {surface})"
+            )
+        }
+    };
+    writeln!(out, "{line}")?;
     Ok(ExitCode::SUCCESS)
 }
 

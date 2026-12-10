@@ -234,6 +234,39 @@ impl Store {
             .transpose()
     }
 
+    /// The console's newest session that has not ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn live_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
+        self.console_session_where("state IN ('starting', 'live')")
+    }
+
+    /// The console's newest session in any state: the conversation `headwork console --continue` resumes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
+        self.console_session_where("1")
+    }
+
+    fn console_session_where(&self, filter: &str) -> Result<Option<SessionRow>, StoreError> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {SESSION_COLUMNS} FROM sessions WHERE role = 'console' AND {filter}
+                     ORDER BY started_at DESC, rowid DESC LIMIT 1"
+                ),
+                [],
+                read_session,
+            )
+            .optional()?
+            .map(into_row)
+            .transpose()
+    }
+
     /// The processes of every session that has not ended: `(session id, claude pid, launcher pid)`.
     ///
     /// # Errors
@@ -563,6 +596,27 @@ impl Store {
             },
             ownership,
         )
+    }
+
+    /// Records only the launcher process of a session, with its identity and the time, before `claude` starts, so a
+    /// launcher that dies early is told apart from one that never recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn session_launcher_recorded(
+        &mut self,
+        id: &str,
+        launcher: Launched<'_>,
+    ) -> Result<(), StoreError> {
+        let (image, started) = identity_columns(launcher.identity)?;
+        self.conn.execute(
+            "UPDATE sessions SET launcher_pid = ?1, launcher_image = ?2, launcher_started = ?3,
+                 pids_at = CAST(strftime('%s', 'now') AS INTEGER)
+             WHERE id = ?4",
+            params![i64::from(launcher.pid), image, started, id],
+        )?;
+        Ok(())
     }
 
     /// Records that the launcher started `claude`: both processes with the identities read right then, when they were

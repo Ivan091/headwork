@@ -1361,6 +1361,7 @@ impl Store {
                 .filter(|ask| ask.task_id.is_none())
                 .collect(),
             findings: self.open_findings()?,
+            console: self.live_console_session()?,
         })
     }
 

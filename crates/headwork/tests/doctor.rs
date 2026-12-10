@@ -1073,3 +1073,40 @@ fn the_tick_loop_check_warns_when_enforcing_without_a_loop_or_with_an_unusable_l
         "lock cannot be opened"
     );
 }
+
+#[test]
+fn a_live_console_is_reported_as_an_ok_check_and_its_absence_too() {
+    let install = install();
+    let none = run(&install, &FakeProbe::default());
+    let check = none.checks.iter().find(|c| c.id == "console").unwrap();
+    assert_eq!(check.status, Status::Ok, "{}", check.detail);
+    assert!(check.detail.contains("no console runs"), "{}", check.detail);
+    let mut store = install.home.open_store().unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: "console-1".to_owned(),
+                task_id: None,
+                role: Role::Console,
+                rc_name: "console".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .session_launched(
+            "console-1",
+            std::process::id(),
+            std::process::id(),
+            "process-group",
+        )
+        .unwrap();
+    drop(store);
+    let report = run(&install, &FakeProbe::default());
+    let check = report.checks.iter().find(|c| c.id == "console").unwrap();
+    assert_eq!(check.status, Status::Ok, "{}", check.detail);
+    assert!(check.detail.contains("console-1"), "{}", check.detail);
+}

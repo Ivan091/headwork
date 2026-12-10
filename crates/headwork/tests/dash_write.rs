@@ -2891,6 +2891,7 @@ fn every_action_route_is_refused_before_admission_and_logs_nothing() {
         ("/api/reap", r#"{"dry_run":true}"#),
         ("/api/park", "{}"),
         ("/api/resume", "{}"),
+        ("/api/console", "{}"),
     ];
     for (path, body) in routes {
         let route = WritePath::of(path).unwrap();
@@ -2973,6 +2974,7 @@ fn action_bodies_are_checked_before_anything_runs() {
             "deadline above the ceiling",
         ),
         ("/api/resume", r#"{"x":1}"#, "resume takes no fields"),
+        ("/api/console", r#"{"x":1}"#, "console takes no fields"),
     ] {
         let answer = act(&mut w, path, body, &detach);
         assert_eq!(answer.status, 400, "{path} {why}: {}", answer.body);
@@ -3907,4 +3909,73 @@ fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
         "{}",
         answer.body
     );
+}
+
+fn live_console(w: &mut World, surface: Option<&str>) -> String {
+    let id = "console-1".to_owned();
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: id.clone(),
+                task_id: None,
+                role: headwork_core::Role::Console,
+                rc_name: "console".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .session_launched(&id, std::process::id(), std::process::id(), "process-group")
+        .unwrap();
+    if let Some(surface) = surface {
+        w.store
+            .set_session_place(
+                &id,
+                &headwork_store::Place {
+                    workspace: "ws-1",
+                    surface,
+                    pane: None,
+                    kind: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+    }
+    id
+}
+
+#[test]
+fn the_console_route_takes_an_empty_body_and_opens_then_focuses_the_console() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let path = WritePath::of("/api/console").unwrap();
+    assert!(
+        WriteAction::parse(path, b"{}").is_ok(),
+        "an empty object parses"
+    );
+    let opened = act(&mut w, "/api/console", "{}", &detach);
+    assert_eq!(opened.status, 200, "{}", opened.body);
+    assert_eq!(opened.body["outcome"], "opened", "{}", opened.body);
+    assert_eq!(last_dash_event(&w)["action"], "console");
+    assert!(
+        w.host.calls().iter().any(|call| call.starts_with("spawn ")),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn the_machine_view_shows_the_console_only_while_one_runs() {
+    let mut w = analysis_world();
+    let db = w.home.store_path();
+    let view = headwork::ops::dash_machine::machine(&db).unwrap();
+    assert!(view.console.is_none(), "no console yet");
+    let id = live_console(&mut w, Some("surf-9"));
+    let view = headwork::ops::dash_machine::machine(&db).unwrap();
+    let console = view.console.expect("a live console");
+    assert!(format!("{console:?}").contains(&id), "{console:?}");
+    assert!(format!("{console:?}").contains("surf-9"), "{console:?}");
 }
