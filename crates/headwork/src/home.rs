@@ -444,7 +444,8 @@ pub const REFUSE_IN_SCRATCH_VAR: &str = "HEADWORK_REFUSE_IN_SCRATCH";
 /// Whether a store behind this build may be migrated by the running program.
 ///
 /// Only the installed headwork migrates the default home's store, because the tick, the hooks and the MCP server run
-/// that one and a store ahead of it would lock them all out. Any other home (a sandbox, test scratch, one `$HEADWORK_HOME` names) may be migrated by any build.
+/// that one and a store ahead of it would lock them all out. Any other home (a sandbox, test scratch, one the
+/// environment names) may be migrated by any build.
 #[must_use]
 #[expect(
     clippy::fn_params_excessive_bools,
