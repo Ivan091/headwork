@@ -99,6 +99,16 @@ impl Home {
         self.sandbox
     }
 
+    /// Whether the home sits in a `target/tmp` folder, where the test suite keeps its temporary homes: over it the terminal
+    /// host is the fake one, so a test run never opens a pane or starts a Claude session.
+    #[must_use]
+    pub fn is_test_scratch(&self) -> bool {
+        let parts: Vec<_> = self.root.components().collect();
+        parts
+            .windows(2)
+            .any(|pair| pair[0].as_os_str() == "target" && pair[1].as_os_str() == "tmp")
+    }
+
     /// The same home with Claude Code's state file somewhere else.
     #[must_use]
     pub fn with_claude_json(mut self, file: PathBuf) -> Self {
