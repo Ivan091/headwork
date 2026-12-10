@@ -923,7 +923,8 @@ fn shows(env: &Env<'_>, surface: &SurfaceId, session: &str) -> bool {
 fn left_by_pause(store: &Store) -> Result<String> {
     let waiting = store.dispatch_waiting()?;
     Ok(format!(
-        "dispatch is paused: interrupted tasks, the respawn of lost items, the queue and the runners were left alone ({} queued, {} go-marked waiting); `headwork dispatch resume` starts them",
+        "dispatch is paused: interrupted tasks, the respawn of lost items, the queue and the runners were left alone \
+         ({} queued, {} go-marked waiting); `headwork dispatch resume` starts them",
         waiting.queued, waiting.go_marked
     ))
 }
