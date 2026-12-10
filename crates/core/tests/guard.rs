@@ -3400,7 +3400,7 @@ fn the_retired_deletion_rule_still_parses_and_nothing_produces_it() {
     assert_eq!(
         "merge-auto-deletes".parse::<RuleId>(),
         Ok(RuleId::MergeAutoDeletes),
-        "an enforce_rules list that names it still reads"
+        "an old event that names it still reads"
     );
     let mut waiting = worker("sand");
     waiting.merge_ask = MergeAsk::Unanswered;

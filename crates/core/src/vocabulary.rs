@@ -736,7 +736,7 @@ text_enum!(
         /// A task whose merge mode is `ask` runs `gh pr merge` or the project's delivery command without `--no-merge`
         /// before the user answered its `Review` ask.
         MergeAskUnanswered => "merge-ask-unanswered",
-        /// Retired 2026-12-09 (one merge flow): no check produces it; kept so `enforce_rules` lists and events that hold it
+        /// Retired 2026-12-09 (one merge flow): no check produces it; kept so events that hold it
         /// still read.
         MergeAutoDeletes => "merge-auto-deletes",
     }

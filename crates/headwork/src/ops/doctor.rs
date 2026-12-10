@@ -871,31 +871,16 @@ fn enforce_check(config: &Config) -> Check {
         .iter()
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
-    let extra: Vec<&str> = config
-        .hooks
-        .enforce_rules
-        .iter()
-        .filter(|rule| rule.mode() == RuleMode::Log)
-        .map(|rule| rule.as_str())
-        .collect();
     if config.hooks.enforce {
         Check::ok(
             "enforce",
             "hooks.enforce = true (retired key): every rule blocks the call; the tick closes and removes",
         )
-    } else if extra.is_empty() {
-        Check::ok(
-            "enforce",
-            format!(
-                "{enforced} rules block the call by their mode in code, the rest only log would-deny events (`headwork shadow-report`)"
-            ),
-        )
     } else {
         Check::ok(
             "enforce",
             format!(
-                "{enforced} rules block by their mode in code; hooks.enforce_rules (retired key) also blocks {}",
-                extra.join(", ")
+                "{enforced} rules block the call by their mode in code, the rest only log would-deny events (`headwork shadow-report`)"
             ),
         )
     }

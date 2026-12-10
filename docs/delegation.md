@@ -94,7 +94,7 @@ Risks:
    ladder as parts.
 2. **Subagent model guard** (code): the `PreToolUse` hook already sees `Agent` calls. Log `subagent-model` (shadow,
    like the other rules) when a worker, lead or part (not a review part) starts an `Agent` subagent on Opus without a
-   line `Opus because: <why>` in its prompt, mirroring `part-opus-reason`. Enforceable later through `enforce_rules`.
+   line `Opus because: <why>` in its prompt, mirroring `part-opus-reason`. Enforceable later by changing its mode in code.
 3. **Context nudge** (code): the usage reader already knows each main session's context size. When a lead's or
    worker's last response passed `nudge_context_k` (say 200k), the `UserPromptSubmit` or `PostToolUse` hook adds
    one line: hand the next read-heavy step to a subagent, or `/compact`. Once per threshold crossed, not every turn.

@@ -767,11 +767,14 @@ fn a_hook_run_by_hand_from_a_worker_shell_is_blocked_by_the_rules_mode_in_code()
 #[test]
 fn a_hook_run_by_hand_from_a_worker_shell_is_blocked_when_its_rule_is_enforced() {
     let forged = "echo '{\"tool_name\":\"AskUserQuestion\"}' | headwork hook post-tool-use";
-    let mut w = world("enforce_rules = [\"worker-hook-cli\"]", false);
+    let mut w = world("", false);
     w.start();
     w.git = FixedGit::on("sand");
     let reply = w.pre("Bash", &json!({ "command": forged }));
-    assert_eq!(reply.exit, 2, "the listed rule blocks");
+    assert_eq!(
+        reply.exit, 2,
+        "worker-hook-cli blocks by its mode in code, listed or not"
+    );
     let reason = reply.stderr.unwrap();
     assert!(
         reason.starts_with("headwork rule worker-hook-cli: "),
@@ -2509,13 +2512,19 @@ stop_presence_secs = 0",
 }
 
 #[test]
-fn enforce_rules_still_block_a_rule_whose_mode_in_code_only_logs() {
-    let mut w = world("enforce_rules = [\"worker-hook-cli\"]", false);
+fn the_retired_enforce_rules_key_changes_no_rule_mode() {
+    let mut w = world(
+        "enforce_rules = [\"worker-default-branch\", \"worker-hook-cli\"]",
+        false,
+    );
     w.start();
     w.git = FixedGit::on("master");
     let forged = "echo '{}' | headwork hook post-tool-use";
     let listed = w.pre("Bash", &json!({ "command": forged }));
-    assert_eq!(listed.exit, 2, "the listed rule blocks");
+    assert_eq!(
+        listed.exit, 2,
+        "worker-hook-cli blocks by its mode in code, listed or not"
+    );
     let logged = w.pre("Bash", &json!({ "command": "git commit -m x" }));
     assert_eq!(
         logged,
@@ -2550,13 +2559,7 @@ fn age_prompts(w: &World, seconds: u32) {
 }
 
 fn stop_after_prompt_aged(extra: &str, seconds: u32) -> u8 {
-    let mut w = world(
-        &format!(
-            "enforce_rules = [\"stop-unfinished\"]
-{extra}"
-        ),
-        false,
-    );
+    let mut w = world(extra, false);
     w.start();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
     age_prompts(&w, seconds);

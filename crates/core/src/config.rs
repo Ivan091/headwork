@@ -577,8 +577,6 @@ pub struct HooksConfig {
     /// Retired: each rule's mode is [`RuleId::mode`]. Still read, so a machine that sets it keeps its behaviour: on, every
     /// rule blocks.
     pub enforce: bool,
-    /// Retired: still read, so a rule listed here blocks even where its [`RuleId::mode`] only logs.
-    pub enforce_rules: Vec<RuleId>,
     /// The plugin folder the launcher passes to `claude --plugin-dir`; none starts sessions without the plugin, and
     /// the launcher then reports the session as started itself.
     pub plugin_dir: Option<String>,
@@ -620,10 +618,10 @@ pub struct HooksConfig {
 pub const PUSH_SETTLE_MS_MAX: u32 = 5000;
 
 impl HooksConfig {
-    /// Whether a deny by this rule blocks the call: its mode in code, or the retired `enforce` and `enforce_rules` keys.
+    /// Whether a deny by this rule blocks the call: its mode in code, or the retired `enforce` key.
     #[must_use]
     pub fn enforces(&self, rule: RuleId) -> bool {
-        rule.mode() == RuleMode::Enforce || self.enforce || self.enforce_rules.contains(&rule)
+        rule.mode() == RuleMode::Enforce || self.enforce
     }
 }
 
@@ -631,7 +629,6 @@ impl Default for HooksConfig {
     fn default() -> Self {
         Self {
             enforce: false,
-            enforce_rules: Vec::new(),
             plugin_dir: None,
             writable: vec![
                 "~/.claude/projects".to_owned(),
@@ -823,6 +820,11 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
         path: "hooks.orchestrator_writable",
         since: "2026-12-08",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.enforce_rules",
+        since: "2026-12-10",
         replacement: None,
     },
 ];
