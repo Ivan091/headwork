@@ -322,8 +322,9 @@ Do it.
         &["spawn", "me-sim", "no-review", &brief, "--merge", "auto"],
     );
     assert!(
-        !stderr(&unreviewed).contains("planned review"),
-        "auto needs no planned review: {}",
+        stdout(&unreviewed).contains("me-sim-no-review"),
+        "auto needs no planned review: {} {}",
+        stdout(&unreviewed),
         stderr(&unreviewed)
     );
     let output = headwork(
