@@ -143,3 +143,76 @@ fn write_config(home: &Path) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     std::fs::copy(fixture, home.join("config.toml")).unwrap();
 }
+
+#[test]
+fn no_command_of_a_build_that_is_not_installed_migrates_the_default_homes_store() {
+    let user = common::tempdir();
+    let store = behind(user.path());
+    let before = std::fs::read(&store).unwrap();
+    let program = Path::new(env!("CARGO_BIN_EXE_headwork"));
+    for args in [
+        vec!["status"],
+        vec!["log"],
+        vec!["digest"],
+        vec!["jobs"],
+        vec!["backlog", "list"],
+        vec!["doctor"],
+        vec!["gate", "status"],
+        vec!["hook", "session-start"],
+        vec!["mcp-missing"],
+    ] {
+        let _ran = run(program, user.path(), &args);
+        assert_eq!(
+            std::fs::read(&store).unwrap(),
+            before,
+            "`headwork {}` left the store alone",
+            args.join(" ")
+        );
+    }
+}
+
+#[test]
+fn a_build_that_is_not_installed_migrates_a_home_that_is_not_the_default_one() {
+    let user = common::tempdir();
+    let other = user.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    old_store(&other.join("state.db"), MIGRATIONS.len() - 1);
+    write_config(&other);
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .arg("board")
+        .env("USERPROFILE", user.path())
+        .env("HOME", user.path())
+        .env(headwork::home::HOME_VAR, &other)
+        .env(headwork::home::REFUSE_IN_SCRATCH_VAR, "1")
+        .env(
+            headwork::home::CLAUDE_JSON_VAR,
+            user.path().join(".claude.json"),
+        )
+        .env(headwork::home::CLAUDE_DIR_VAR, user.path().join(".claude"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        user_version(&other.join("state.db")),
+        i64::try_from(MIGRATIONS.len()).unwrap(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn installing_a_build_into_the_default_folder_migrates_the_store_as_the_installed_copy() {
+    let user = common::tempdir();
+    let store = behind(user.path());
+    let output = run(
+        Path::new(env!("CARGO_BIN_EXE_headwork")),
+        user.path(),
+        &["install"],
+    );
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{message}");
+    assert_eq!(
+        user_version(&store),
+        i64::try_from(MIGRATIONS.len()).unwrap(),
+        "{message}"
+    );
+}

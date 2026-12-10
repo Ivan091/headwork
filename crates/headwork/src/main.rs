@@ -3768,7 +3768,7 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
     };
     let report = install(&source, &home.expand(dir), verify_installed)?;
     let (sessions, backup) = if home.root().join("state.db").exists() {
-        let store = home.open_store()?;
+        let store = home.open_store_after_install(&report.target)?;
         let sessions = reload::classify(
             &store.live_sessions_with_event(reload::EVENT_BUILD)?,
             |exe| Stamp::of(exe).ok(),
@@ -4112,10 +4112,7 @@ fn schedule_command(install: bool, json: bool, out: &mut impl Write) -> Result<E
     let user_home = home.expand("~");
     let windows = platform == Platform::Windows;
     let report = if install {
-        let installed = home.expand(&format!(
-            "~/.local/bin/headwork{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let installed = headwork::ops::install::installed_program(&home.expand("~"));
         let current = std::env::current_exe().context("finding the headwork program")?;
         let exe = schedule::program(&installed, &current);
         if windows {

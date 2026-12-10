@@ -450,8 +450,10 @@ waiting on another), a blocked item, an item for the user and a few events.
 folder, that opens a store behind its schema is refused before it copies or writes anything, with a message naming the
 installed program; a store at its schema still opens, and a newer one still fails with `SchemaTooNew`. There is no
 override: a build that needs a newer store runs over a sandbox home (`headwork dev init`) or is installed first. Homes
-that are not the default one (a sandbox, a home under `target/tmp`, any other `HEADWORK_HOME`) are migrated by any build.
-`headwork doctor` never migrates: on a store behind it fails the `store` check and names the program that can open it.
+that are not the default one (a sandbox, a home under `target/tmp`, any other `HEADWORK_HOME`) are migrated by any build;
+`install` migrates the store as the installed copy when it installs into the default folder.
+`headwork doctor` never migrates: on a store behind it fails the `store` check and names the program that can open it. The one
+exception is the smoke run `headwork update` makes over a scratch copy of the home, which migrates that copy to test the new build.
 
 **How the home is told.** `Home::at` takes `HEADWORK_HOME` (or a command's `--home`) as written and as it resolves through
 symbolic links. Either one being a sandbox path makes a sandbox, and the home is then the resolved path; a path written as

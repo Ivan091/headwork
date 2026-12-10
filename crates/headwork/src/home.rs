@@ -352,7 +352,15 @@ impl Home {
             default_root,
             installed,
             running,
+            count_scratch: false,
         };
+        self
+    }
+
+    /// The same home counted as the real one even under `target/tmp`, so a test in this process can see the refusal.
+    #[must_use]
+    pub const fn counting_scratch(mut self) -> Self {
+        self.whereabouts.count_scratch = true;
         self
     }
 
@@ -360,7 +368,9 @@ impl Home {
     /// the installed one ([`migration_policy`]).
     #[must_use]
     pub fn migrate_policy(&self) -> Migrate {
-        let scratch = self.is_test_scratch() && std::env::var_os(REFUSE_IN_SCRATCH_VAR).is_none();
+        let counted =
+            self.whereabouts.count_scratch || std::env::var_os(REFUSE_IN_SCRATCH_VAR).is_some();
+        let scratch = self.is_test_scratch() && !counted;
         if self.sandbox || scratch || !self.is_default_home() {
             return migration_policy(false, self.sandbox, scratch, false);
         }
@@ -395,10 +405,29 @@ impl Home {
     /// Fails when the folder or the database cannot be created or opened, or when the store is behind this build and
     /// this program is not the installed headwork, which the store belongs to.
     pub fn open_store(&self) -> Result<Store> {
+        self.open_store_under(self.migrate_policy())
+    }
+
+    /// [`Home::open_store`] for `install`, which has just made `target` the installed program when it is the default one: that
+    /// program may migrate the store, as the installed one would.
+    ///
+    /// # Errors
+    ///
+    /// As [`Home::open_store`].
+    pub fn open_store_after_install(&self, target: &Path) -> Result<Store> {
+        let policy = if crate::ops::install::same_file(target, &self.whereabouts.installed) {
+            Migrate::Allow
+        } else {
+            self.migrate_policy()
+        };
+        self.open_store_under(policy)
+    }
+
+    fn open_store_under(&self, policy: Migrate) -> Result<Store> {
         std::fs::create_dir_all(&self.root)
             .with_context(|| format!("creating {}", self.root.display()))?;
         let path = self.store_path();
-        match Store::open_with(&path, self.migrate_policy()) {
+        match Store::open_with(&path, policy) {
             Err(StoreError::MigrationRefused { found, known }) => {
                 bail!("{}", self.whereabouts.refusal(&path, found, known))
             }
@@ -407,17 +436,15 @@ impl Home {
     }
 }
 
-/// The environment variable that makes a home under `target/tmp` count for the migration policy.
+/// Makes a home under `target/tmp` count for the migration policy, for tests that run the binary.
 ///
-/// Tests
-/// set it to try the refusal on a temporary home. It only ever makes the refusal apply more, never less.
+/// It only ever makes the refusal apply more, never less.
 pub const REFUSE_IN_SCRATCH_VAR: &str = "HEADWORK_REFUSE_IN_SCRATCH";
 
 /// Whether a store behind this build may be migrated by the running program.
 ///
-/// Only the installed headwork migrates the
-/// default home's store, because the tick, the hooks and the MCP server run that one and a store ahead of it would
-/// lock them all out. Any other home (a sandbox, test scratch, one `$HEADWORK_HOME` names) may be migrated by any build.
+/// Only the installed headwork migrates the default home's store, because the tick, the hooks and the MCP server run
+/// that one and a store ahead of it would lock them all out. Any other home (a sandbox, test scratch, one `$HEADWORK_HOME` names) may be migrated by any build.
 #[must_use]
 #[expect(
     clippy::fn_params_excessive_bools,
@@ -442,17 +469,16 @@ struct Whereabouts {
     default_root: PathBuf,
     installed: PathBuf,
     running: Option<PathBuf>,
+    count_scratch: bool,
 }
 
 impl Whereabouts {
     fn of(user_dir: &Path) -> Self {
         Self {
             default_root: user_dir.join(".headwork"),
-            installed: user_dir
-                .join(".local")
-                .join("bin")
-                .join(crate::ops::install::program_name()),
+            installed: crate::ops::install::installed_program(user_dir),
             running: std::env::current_exe().ok(),
+            count_scratch: false,
         }
     }
 
