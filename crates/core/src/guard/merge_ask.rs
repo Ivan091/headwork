@@ -1,7 +1,8 @@
 //! The rules `merge-ask-unanswered` and `merge-auto-comment`: a task whose merge mode is `ask` does not merge before the
 //! user answered its `Review` ask, and a task on `merge: auto` does not merge while a comment of the user's on its pull
-//! requests has no `pr_reply`, so the asks that remain once every task merges by itself stay real. A merge is a `gh pr merge` or a run of the
-//! project's own delivery command (`scripts/ship.sh`) without `--no-merge`. A fact that cannot be read refuses the merge.
+//! requests has no `pr_reply`, so the asks that remain once every task merges by itself stay real. A merge is a
+//! `gh pr merge` or a run of the project's own delivery command (`scripts/ship.sh`) without
+//! `--no-merge`. A fact that cannot be read refuses the merge.
 
 use super::shell::SimpleCommand;
 use super::{Decision, MergeAsk, RuleId, Scope};

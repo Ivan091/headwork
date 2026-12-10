@@ -1914,6 +1914,34 @@ impl Waited {
     }
 }
 
+/// Whether a pull request of the task is merged, and the first thing the task waits on that no live wait watches.
+fn unwatched_wait<'a>(
+    call: &Call<'_>,
+    waited: Option<&'a Waited>,
+    waited_on: &[WaitedOn],
+) -> (bool, Option<WaitTarget<'a>>) {
+    let mut targets = waited.map(Waited::targets).unwrap_or_default();
+    let mut merged_pr = waited.is_some_and(|waited| waited.merged)
+        || call
+            .task
+            .is_some_and(|task| task.state == TaskState::Merged);
+    let waiting_on = loop {
+        let Some(target) = first_unwatched(&targets, waited_on) else {
+            break None;
+        };
+        match target {
+            WaitTarget::Pr { url, .. } if call.env.git.pr_merged(url) == Ok(true) => {
+                merged_pr = true;
+                targets.retain(|other| *other != target);
+            }
+            WaitTarget::Pr { .. } | WaitTarget::Review(_) | WaitTarget::Job(_) => {
+                break Some(target);
+            }
+        }
+    };
+    (merged_pr, waiting_on)
+}
+
 fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let turn = store.turn_so_far(&call.session.id)?;
     let transcript_message = if call.text("last_assistant_message").is_none() {
@@ -1941,25 +1969,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Some(task) if task.kind != REVIEW_KIND => Some(Waited::of(store, task)?),
         Some(_) | None => None,
     };
-    let mut targets = waited.as_ref().map(Waited::targets).unwrap_or_default();
-    let mut merged_pr = waited.as_ref().is_some_and(|waited| waited.merged)
-        || call
-            .task
-            .is_some_and(|task| task.state == TaskState::Merged);
-    let waiting_on = loop {
-        let Some(target) = first_unwatched(&targets, &waited_on) else {
-            break None;
-        };
-        match target {
-            WaitTarget::Pr { url, .. } if call.env.git.pr_merged(url) == Ok(true) => {
-                merged_pr = true;
-                targets.retain(|other| *other != target);
-            }
-            WaitTarget::Pr { .. } | WaitTarget::Review(_) | WaitTarget::Job(_) => {
-                break Some(target);
-            }
-        }
-    };
+    let (merged_pr, waiting_on) = unwatched_wait(call, waited.as_ref(), &waited_on);
     let (fresh, unanswered) = match call.task {
         Some(task) if takes_comments(task.state, &task.kind) => (
             store.new_pr_comments(task.id)?,

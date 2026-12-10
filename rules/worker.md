@@ -67,7 +67,7 @@ Otherwise it is refused with the reason: finish what is missing, or, when stuck,
 
 ## PR comments
 
-A delivered PR comment (stop refusal, wait exit 3, typed `headwork: PR #` line) is the user asking: fix, push, `pr_reply`. Never resolve threads or use `gh` to post.
+A delivered PR comment is the user asking: fix, push, `pr_reply`. Never resolve threads or post with `gh`.
 
 ## When your brief makes you a lead
 
