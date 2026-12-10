@@ -16,6 +16,7 @@ pub mod release;
 pub mod runtime;
 pub mod shell;
 pub mod spawn;
+pub mod spawns;
 pub mod ssh;
 pub mod timed;
 pub mod trust;

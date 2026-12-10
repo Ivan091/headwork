@@ -6,7 +6,10 @@
 //! `headwork resume` undoes it. After the first process is ended every step runs whatever the one before came to, so
 //! the tick is started and the resume attempted even when a kill failed; what failed is in
 //! [`RestartReport::problems`]. What holds a task folder (the cause of os error 32 on a worktree removal) is named and
-//! never killed. The dashboard is ended but not started again: it runs in the foreground of a terminal.
+//! never killed. The dashboard is ended but not started again: it runs in the foreground of a terminal. The tick is one
+//! long-lived `tick --loop` under the launcher `headworkw`: the scheduled run is ended first (`schtasks /End`), then any
+//! launcher and loop of this home that is left, the launcher before the loop it supervises, and `schtasks /Run` starts
+//! the loop again, which takes its life lock once the old one is gone.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -382,4 +385,62 @@ pub fn start_detached(store: &Store, env: &Env<'_>, options: &RestartOptions) ->
         &serde_json::json!({ "command": "restart", "pid": pid, "reason": "it closes the pane it was started in" }),
     )?;
     Ok(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    struct Recording {
+        seen: Vec<Seen>,
+        killed: RefCell<Vec<u32>>,
+    }
+
+    impl Processes for Recording {
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.clone()
+        }
+
+        fn kill(&self, pid: u32) -> Result<bool, String> {
+            self.killed.borrow_mut().push(pid);
+            Ok(true)
+        }
+
+        fn alive(&self, _pid: u32) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    fn process(pid: u32, image: &str, args: &[&str]) -> Seen {
+        Seen {
+            pid,
+            parent: None,
+            image: image.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn the_launcher_is_ended_before_the_loop_it_supervises() {
+        let processes = Recording {
+            seen: vec![
+                process(2, "headwork.exe", &["headwork", "tick", "--loop"]),
+                process(3, "headworkw.exe", &["headworkw", "tick", "--loop"]),
+            ],
+            killed: RefCell::new(Vec::new()),
+        };
+        let options = RestartOptions::new(Duration::from_secs(1), Duration::from_secs(1));
+        let mut problems = Vec::new();
+        let stopped = stop_daemons(&processes, Path::new("S:/h"), &options, &mut problems);
+        assert_eq!(
+            *processes.killed.borrow(),
+            [3, 2],
+            "launcher first, then the loop"
+        );
+        assert!(stopped.iter().all(|item| item.gone), "{stopped:?}");
+        assert!(problems.is_empty(), "{problems:?}");
+    }
 }

@@ -84,7 +84,7 @@ system.ping`, `cmuxOnly` answered `Access denied - only processes started inside
 
 With `automation.socketControlMode = "automation"` ("also accepts other apps running as this Mac user"; cmux Settings,
 Automation, or `"automation": { "socketControlMode": "automation" }` in `~/.config/cmux/cmux.json`) the same job got
-`{"pong": true}`. The launchd tick (`headwork tick --install`, `ops/launchd.rs`) needs that mode; `password` mode would
+`{"pong": true}`. The launchd tick (`headwork tick --install`, `ops/launchd.rs`) needs that mode (`tick --loop` under `KeepAlive`); `password` mode would
 also do but puts a secret in the plist, and `allowAll`/full open access accepts any local process.
 
 ## Workspace groups

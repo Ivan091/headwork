@@ -716,6 +716,7 @@ pub struct FakeGit {
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
+    lookups: std::cell::Cell<u64>,
 }
 
 impl FakeGit {
@@ -723,6 +724,12 @@ impl FakeGit {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// How many pull request lookups and reads were made, each one a `gh` run on the real host.
+    #[must_use]
+    pub const fn lookups(&self) -> u64 {
+        self.lookups.get()
     }
 
     /// Sets the checks of pull request `number`.
@@ -760,6 +767,7 @@ impl GitHost for FakeGit {
     }
 
     fn pr_for_branch(&self, _dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
         if self.lookups_down.get() {
             return Err(GitHostError::Failed {
                 command: "pr list".to_owned(),
@@ -770,6 +778,7 @@ impl GitHost for FakeGit {
     }
 
     fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
         if self.lookups_down.get() {
             return Err(GitHostError::Failed {
                 command: "pr view".to_owned(),
@@ -780,6 +789,7 @@ impl GitHost for FakeGit {
     }
 
     fn pr_by_number(&self, _dir: &Path, number: i64) -> Result<Option<PrInfo>, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
         Ok(self
             .prs
             .borrow()
@@ -789,6 +799,7 @@ impl GitHost for FakeGit {
     }
 
     fn pr_checks(&self, _dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
         Ok(self
             .checks
             .borrow()
@@ -798,6 +809,7 @@ impl GitHost for FakeGit {
     }
 
     fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
         let number = self
             .prs
             .borrow()
@@ -810,6 +822,7 @@ impl GitHost for FakeGit {
     }
 
     fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
         if self.texts_down.get() {
             return Err(GitHostError::Failed {
                 command: "pr view".to_owned(),

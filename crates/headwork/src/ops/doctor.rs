@@ -277,8 +277,13 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     if let Some(store) = &store {
         checks.extend(store_checks(d, store));
         let enforce = config.as_ref().is_ok_and(|config| config.hooks.enforce);
-        checks.push(tick_check(store, enforce));
+        checks.push(tick_check(
+            store,
+            enforce,
+            tick_stale_s(config.as_ref().ok()),
+        ));
         checks.push(tick_hung_check(d));
+        checks.push(tick_loop_check(d, store, enforce));
         checks.push(store_backup_check(d, config.as_ref().ok()));
         if d.platform == Platform::MacOs {
             checks.push(tick_agent_check(d.probe, store, enforce));
@@ -967,7 +972,11 @@ fn usage_prices_check(config: &Config, store: &Store) -> Check {
 }
 
 fn update_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check {
-    let (failing, detail) = super::update::doctor_summary(d.home, config, tick_is_running(store));
+    let (failing, detail) = super::update::doctor_summary(
+        d.home,
+        config,
+        tick_is_running(store, tick_stale_s(Some(config))),
+    );
     if failing {
         Check::warn(
             "update",
@@ -1063,14 +1072,22 @@ fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
     vec![orphans(d, store), builds(store), shadow_count(store)]
 }
 
-/// A tick older than this counts as not running; the tick is meant to run every minute.
-const TICK_STALE_S: u64 = 300;
+/// The tick interval assumed when the config cannot be read.
+const DEFAULT_TICK_EVERY_S: u64 = 300;
+
+/// How old the last tick may be before it counts as not running: the loop's interval plus the longest a run may hold
+/// `tick.lock` before it is called hung.
+fn tick_stale_s(config: Option<&Config>) -> u64 {
+    config.map_or(DEFAULT_TICK_EVERY_S, |config| {
+        u64::from(config.tick.every_s)
+    }) + headwork_core::watch::TICK_HUNG_AFTER_S
+}
 
 /// Whether a tick ran recently enough to count as scheduled: the one signal that holds on every platform.
-fn tick_is_running(store: Option<&Store>) -> bool {
+fn tick_is_running(store: Option<&Store>, stale_s: u64) -> bool {
     store
         .and_then(|store| store.last_tick_age_s().ok().flatten())
-        .is_some_and(|age| age <= TICK_STALE_S)
+        .is_some_and(|age| age <= stale_s)
 }
 
 /// A warning when a tick has held `tick.lock` for so long that every later run exits without acting.
@@ -1115,7 +1132,7 @@ fn store_backup_check(d: &Doctor<'_>, config: Option<&Config>) -> Check {
     }
 }
 
-fn tick_check(store: &Store, enforce: bool) -> Check {
+fn tick_check(store: &Store, enforce: bool, stale_s: u64) -> Check {
     let age = match store.last_tick_age_s() {
         Ok(age) => age,
         Err(error) => return Check::warn("tick", format!("{error}"), "check the store"),
@@ -1125,13 +1142,13 @@ fn tick_check(store: &Store, enforce: bool) -> Check {
         |age| format!("the last tick ran {} min ago", age / 60),
     );
     match age {
-        Some(age) if age <= TICK_STALE_S => Check::ok("tick", when),
+        Some(age) if age <= stale_s => Check::ok("tick", when),
         _ if enforce => Check::warn(
             "tick",
             format!(
                 "{when}: with enforcement on, nothing moves merged tasks, interrupted sessions or the queue"
             ),
-            "schedule `headwork tick` every minute (CLAUDE.md, Scheduling the tick)",
+            "run `headwork tick --install` (docs/operations.md, Scheduling the tick)",
         ),
         _ => Check::ok(
             "tick",
@@ -1142,7 +1159,10 @@ fn tick_check(store: &Store, enforce: bool) -> Check {
     }
 }
 
-/// Whether the launch agent that runs the tick on macOS is loaded, and when the last tick ran.
+const TICK_INSTALL_FIX: &str = "run `headwork tick --install` after the user's `Allow` tap (docs/operations.md, Scheduling the tick)";
+
+/// Whether the launch agent that runs the tick on macOS is loaded, and whether it runs the loop rather than an old
+/// single run every few minutes.
 fn tick_agent_check(probe: &dyn Probe, store: &Store, enforce: bool) -> Check {
     let label = super::launchd::LABEL;
     let when = match store.last_tick_age_s() {
@@ -1162,45 +1182,126 @@ fn tick_agent_check(probe: &dyn Probe, store: &Store, enforce: bool) -> Check {
         );
     };
     let service = format!("gui/{uid}/{label}");
-    if probe.run("launchctl", &["print", &service]).is_some() {
-        return Check::ok("tick-agent", format!("{service} is loaded; {when}"));
+    if let Some(printed) = probe.run("launchctl", &["print", &service]) {
+        if agent_is_outdated(&printed) {
+            return Check::warn(
+                "tick-agent",
+                format!(
+                    "{service} still runs the tick as a single run every few minutes, not `tick --loop`; {when}"
+                ),
+                TICK_INSTALL_FIX,
+            );
+        }
+        return Check::ok(
+            "tick-agent",
+            format!("{service} is loaded and runs `tick --loop`; {when}"),
+        );
     }
     let detail = format!("{service} is not loaded; {when}");
     if enforce {
-        Check::warn(
-            "tick-agent",
-            detail,
-            "run `headwork tick --install` after the user's `Allow` tap (CLAUDE.md, Scheduling the tick)",
-        )
+        Check::warn("tick-agent", detail, TICK_INSTALL_FIX)
     } else {
         Check::ok("tick-agent", format!("{detail}; not needed in shadow mode"))
     }
 }
 
-/// Whether the scheduled task that runs the tick on Windows exists, and whether it runs the windowless launcher.
+/// Whether what `launchctl print` shows is the old agent: an interval and no `--loop`.
+fn agent_is_outdated(printed: &str) -> bool {
+    printed.contains("run interval")
+        || (printed.contains("arguments") && !printed.contains("--loop"))
+}
+
+/// The text of the first `<tag>…</tag>` in `xml`, in any letter case.
+fn xml_value(xml: &str, tag: &str) -> Option<String> {
+    let lower = xml.to_ascii_lowercase();
+    let open = format!("<{}>", tag.to_ascii_lowercase());
+    let close = format!("</{}>", tag.to_ascii_lowercase());
+    let (_, after_open) = lower.split_once(&open)?;
+    let (value, _) = after_open.split_once(&close)?;
+    Some(value.trim().to_owned())
+}
+
+/// What is wrong with the task definition `xml` for the loop: each, in a few words.
+fn task_problems(xml: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let lower = xml.to_ascii_lowercase();
+    if !lower.contains("<arguments>tick --loop") {
+        problems.push("it runs a single tick, not `tick --loop`".to_owned());
+    }
+    if !lower.contains(&super::windowless::launcher_name().to_ascii_lowercase()) {
+        problems
+            .push("it runs headwork directly, so a console window flashes at every run".to_owned());
+    }
+    match xml_value(xml, "ExecutionTimeLimit") {
+        Some(limit) if limit.eq_ignore_ascii_case("PT0S") => {}
+        Some(limit) => problems.push(format!(
+            "it has a time limit of {limit}, which ends the loop"
+        )),
+        None => problems.push("it has the default time limit of three days".to_owned()),
+    }
+    if xml_value(xml, "StopIfGoingOnBatteries")
+        .is_none_or(|value| !value.eq_ignore_ascii_case("false"))
+    {
+        problems.push("it stops on battery".to_owned());
+    }
+    if xml_value(xml, "DisallowStartIfOnBatteries")
+        .is_none_or(|value| !value.eq_ignore_ascii_case("false"))
+    {
+        problems.push("it does not start on battery".to_owned());
+    }
+    if !lower.contains("<logontrigger>") {
+        problems.push("it has no logon trigger".to_owned());
+    }
+    problems
+}
+
+/// Whether the scheduled task that runs the tick on Windows exists and runs the windowless launcher with
+/// `tick --loop`, with no time limit and no stop on battery.
 fn tick_task_check(probe: &dyn Probe, enforce: bool) -> Check {
     let task = super::schedule::TASK_NAME;
-    let fix = "run `headwork tick --install` after the user's `Allow` tap (CLAUDE.md, Scheduling the tick)";
     let Some(xml) = probe.run("schtasks", &["/Query", "/TN", task, "/XML"]) else {
         let detail = format!("the scheduled task \"{task}\" is not there");
         return if enforce {
-            Check::warn("tick-task", detail, fix)
+            Check::warn("tick-task", detail, TICK_INSTALL_FIX)
         } else {
             Check::ok("tick-task", format!("{detail}; not needed in shadow mode"))
         };
     };
-    let launcher = super::windowless::launcher_name().to_ascii_lowercase();
-    if xml.to_ascii_lowercase().contains(&launcher) {
+    let problems = task_problems(&xml);
+    if problems.is_empty() {
+        let launcher = super::windowless::launcher_name();
         Check::ok(
             "tick-task",
-            format!("\"{task}\" runs the windowless {launcher}"),
+            format!("\"{task}\" runs the windowless {launcher} with `tick --loop`"),
         )
     } else {
         Check::warn(
             "tick-task",
-            format!("\"{task}\" runs headwork directly, so a console window flashes at every run"),
-            fix,
+            format!("\"{task}\" is outdated: {}", problems.join("; ")),
+            TICK_INSTALL_FIX,
         )
+    }
+}
+
+/// Whether a loop holds `tick-loop.lock`, and when a tick last ran.
+fn tick_loop_check(d: &Doctor<'_>, store: &Store, enforce: bool) -> Check {
+    let when = match store.last_tick_age_s() {
+        Ok(Some(age)) => format!("the last tick ran {} min ago", age / 60),
+        Ok(None) => "no tick has run".to_owned(),
+        Err(error) => format!("the last tick is unknown: {error}"),
+    };
+    match super::tick_loop::acquire(d.home.root()) {
+        Ok(None) => Check::ok("tick-loop", format!("a loop holds tick-loop.lock; {when}")),
+        Ok(Some(_free)) if enforce => Check::warn(
+            "tick-loop",
+            format!("no loop holds tick-loop.lock; {when}"),
+            "the scheduler starts one at logon and every few minutes if it is gone; if none comes, run `headwork tick --install`",
+        ),
+        Ok(Some(_free)) => Check::ok(
+            "tick-loop",
+            format!("no loop holds tick-loop.lock; {when}; not needed in shadow mode"),
+        ),
+        Err(error) => Check::warn("tick-loop", format!("{error:#}"), "check the home folder"),
     }
 }
 
@@ -1294,6 +1395,18 @@ fn shadow_count(store: &Store) -> Check {
 mod tests {
     use super::*;
     use crate::ops::dash_write::Token;
+
+    #[test]
+    fn the_stale_tick_limit_is_the_interval_plus_the_hung_limit() {
+        let long = Config::parse_tuned(
+            "[machine]\nhost = \"wmux\"\n[tick]\nevery_s = 3600\n",
+            "test",
+        )
+        .unwrap();
+        assert_eq!(tick_stale_s(Some(&long)), 3600 + 900, "configured");
+        assert_eq!(tick_stale_s(None), 300 + 900, "default");
+        assert_eq!(tick_stale_s(Some(&off_config())), 300 + 900, "unset");
+    }
 
     fn off_config() -> Config {
         Config::parse_tuned("[machine]\nhost = \"wmux\"\n", "test").unwrap()

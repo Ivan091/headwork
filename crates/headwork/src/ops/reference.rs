@@ -11,7 +11,7 @@ use toml::Table;
 const SAMPLE: &str = "[machine]\nhost = \"wmux\"\n\n[project.example]\nmain = \"<main>\"\n";
 
 const PLATFORM_INSTALL_HELP: &str = concat!(
-    "Create or replace the scheduled task (Windows) or launchd agent (macOS) that runs the tick every 5 minutes, ",
+    "Create or replace the scheduled task (Windows) or launchd agent (macOS) that keeps `headwork tick --loop` running, ",
     "and run no tick. Only after the user's `Allow` tap."
 );
 
