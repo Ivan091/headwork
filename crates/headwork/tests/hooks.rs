@@ -8589,6 +8589,47 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
     assert_ne!(review.base_sha, review.head_sha, "a range with content");
 }
 
+fn review_range_after_local_master_ran_ahead(remove_origin_ref: bool) -> (String, String, String) {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n",
+        false,
+    );
+    let main = w.dir.path().join("demo");
+    let stale = rev_of(&main, &["master"]);
+    git(&main, &["update-ref", "refs/remotes/origin/master", &stale]);
+    for name in ["ahead-one.txt", "ahead-two.txt"] {
+        std::fs::write(main.join(name), name).unwrap();
+        git(&main, &["add", name]);
+        git(&main, &["commit", "-q", "-m", name]);
+    }
+    if remove_origin_ref {
+        git(&main, &["update-ref", "-d", "refs/remotes/origin/master"]);
+    }
+    let start = rev_of(&main, &["master"]);
+    let tree = w.worktree();
+    git(&tree, &["checkout", "-q", "--detach"]);
+    git(&tree, &["branch", "-q", "-D", "sand"]);
+    git(&tree, &["checkout", "-q", "-b", "sand", &start]);
+    let tree = requested_review(&mut w);
+    let (is_error, text) = w.tool(worker_identity(&w), "review_start", &json!({}));
+    assert!(!is_error, "{text}");
+    let review = w.store.open_review(w.task.id).unwrap().unwrap();
+    (review.base_sha.unwrap(), start, rev_of(&tree, &["HEAD~1"]))
+}
+
+#[test]
+fn a_review_covers_only_the_task_s_commits_when_origin_is_stale_or_local_master_ran_ahead() {
+    for remove_origin_ref in [false, true] {
+        let (base, start, parent) = review_range_after_local_master_ran_ahead(remove_origin_ref);
+        assert_eq!(
+            base, start,
+            "the task's own start, origin ref removed: {remove_origin_ref}"
+        );
+        assert_eq!(base, parent, "one commit of the task");
+    }
+}
+
 #[test]
 fn a_review_started_after_a_fast_forward_is_refused_as_empty() {
     let mut w = world(

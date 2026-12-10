@@ -537,6 +537,46 @@ impl Worktrees {
         Ok(output.trim().to_owned())
     }
 
+    /// The commit `branch` was created at, read from the oldest entry of its reflog; none when that entry is not the
+    /// branch's creation (the reflog is gone or was trimmed) or git cannot read it.
+    #[must_use]
+    pub fn branch_start(&self, dir: &Path, branch: &str) -> Option<String> {
+        let output = self
+            .output(
+                Command::new("git").arg("-C").arg(dir).args([
+                    "reflog",
+                    "show",
+                    "--format=%H %gs",
+                    &format!("refs/heads/{branch}"),
+                ]),
+                "git reflog show",
+            )
+            .ok()?;
+        let oldest = output
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())?;
+        let (sha, subject) = oldest.split_once(' ')?;
+        subject
+            .starts_with("branch: Created")
+            .then(|| sha.to_owned())
+    }
+
+    /// Whether `ancestor` is an ancestor of `descendant` (or the same commit) in the repository at `dir`.
+    #[must_use]
+    pub fn is_ancestor(&self, dir: &Path, ancestor: &str, descendant: &str) -> bool {
+        self.output(
+            Command::new("git").arg("-C").arg(dir).args([
+                "merge-base",
+                "--is-ancestor",
+                ancestor,
+                descendant,
+            ]),
+            "git merge-base --is-ancestor",
+        )
+        .is_ok()
+    }
+
     /// The merge commit that brought `rev` into `into`: the oldest first-parent commit of `into` that contains `rev` as
     /// its second parent's history. None when `rev` is not in `into`, or got there by a fast-forward.
     ///

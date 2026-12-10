@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::REVIEW_KIND;
 use headwork_core::review::{
     DisputeRule, Each, Flow, Level, ReviewTarget, ReviewTrigger, Unsettled,
@@ -145,6 +146,7 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
 
 fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) -> Result<String> {
     let worktrees = env.worktrees(lead)?;
+    worktrees.fetch_origin().ok();
     let part_base = if store.is_integration_task(lead.id)? {
         None
     } else {
@@ -161,7 +163,7 @@ fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) ->
             && let Ok(base) = worktrees.merge_base(dir, candidate, head)
         {
             if base != head {
-                return Ok(base);
+                return Ok(floored_at_start(&worktrees, dir, head, base));
             }
             let merge = worktrees.first_parent_merge_of(dir, head, candidate)?;
             let fork = merge
@@ -177,6 +179,27 @@ fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) ->
         "no default branch to diff against: tried {}",
         BASE_CANDIDATES.join(", ")
     )
+}
+
+/// Raises `base` to the commit the task's branch was created at when that commit lies between `base` and `head`, so a
+/// stale remote-tracking ref or a local default branch ahead of it never pulls foreign commits into the range.
+fn floored_at_start(worktrees: &Worktrees, dir: &Path, head: &str, base: String) -> String {
+    let start = worktrees
+        .current_branch(dir)
+        .ok()
+        .flatten()
+        .and_then(|branch| worktrees.branch_start(dir, &branch));
+    match start {
+        Some(start)
+            if start != head
+                && start != base
+                && worktrees.is_ancestor(dir, &base, &start)
+                && worktrees.is_ancestor(dir, &start, head) =>
+        {
+            start
+        }
+        Some(_) | None => base,
+    }
 }
 
 /// `<lead slug>-review` for the first review of a lead, `-review-2` and on for later ones whose name is free.
