@@ -1,3 +1,5 @@
+Superseded by `2026-12-10-drop-epic-integration-branches.md`.
+
 # 2026-11-30: the integration child exists from the epic's first part start, and only one integrator may run
 
 In the first real integration epic (#310) the integration child was added only by the re-plan explorer's `plan_finish`. Meanwhile

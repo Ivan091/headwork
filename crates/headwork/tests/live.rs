@@ -160,7 +160,6 @@ fn workers_split_panes_and_take_them_away_in_the_real_host() {
     let start = |store: &mut headwork_store::Store, slug: &str| {
         let request = SpawnRequest {
             holds: headwork_core::backlog::TaskHolds::default(),
-            base: None,
             request: TaskRequest {
                 project: ProjectName::new("headwork-test").unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -314,7 +313,6 @@ fn open_two(layout: &str) -> Vec<(String, Shape)> {
     for slug in ["a", "b"] {
         let request = SpawnRequest {
             holds: headwork_core::backlog::TaskHolds::default(),
-            base: None,
             request: TaskRequest {
                 project: ProjectName::new("headwork-test").unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -484,7 +482,6 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
         &env,
         &SpawnRequest {
             holds: headwork_core::backlog::TaskHolds::default(),
-            base: None,
             request: request("lead"),
             brief: &brief,
             depends_on: None,
@@ -508,7 +505,7 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
             Actor::Worker,
         )
         .unwrap();
-    let pumped = pump(&mut store, &env, &FakeGit::new()).unwrap();
+    let pumped = pump(&mut store, &env).unwrap();
     let lead_row = store.session_of(lead.id).unwrap().unwrap();
     let part_row = store.session_of(part.id).unwrap().unwrap();
     let workspace = WorkspaceId(lead_row.host_workspace.clone().unwrap());

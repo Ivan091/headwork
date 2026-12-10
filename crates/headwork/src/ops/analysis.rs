@@ -9,7 +9,6 @@
 //! analysis: in progress and linked to that task.
 
 use anyhow::{Result, anyhow, bail};
-use headwork_adapters::git::GitHost;
 use headwork_core::Actor;
 use headwork_core::backlog::{
     AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
@@ -165,23 +164,14 @@ pub struct Split {
 
 /// Makes the analyzer's item an epic ([`Store::make_epic`]), once and never back, and exports.
 ///
-/// The `plan_*` tools reach the analyzer from then on. A brief stored before stays. The epic runs on an integration branch
-/// only when `integration` is set; the default is plain, each part merging to the default branch.
+/// The `plan_*` tools reach the analyzer from then on. A brief stored before stays.
 ///
 /// # Errors
 ///
 /// Fails when the item is not under analysis, the item-to-epic guard refuses (an epic already), or the store fails.
-pub fn split(
-    store: &mut Store,
-    env: &Env<'_>,
-    analyzer: &Analyzer<'_>,
-    integration: bool,
-) -> Result<Split> {
+pub fn split(store: &mut Store, env: &Env<'_>, analyzer: &Analyzer<'_>) -> Result<Split> {
     let item = analyzer.item(store)?;
     let made = store.make_epic(item.id, analyzer.task.id, env.actor)?;
-    if integration {
-        store.set_epic_integration(made.id, true)?;
-    }
     Ok(Split {
         item: made.id,
         change: changed(&[made]),
@@ -240,7 +230,6 @@ pub struct Finished {
 pub fn finish(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     analyzer: &Analyzer<'_>,
     report: &AnalysisReport,
     verdict: Verdict,
@@ -314,7 +303,7 @@ pub fn finish(
     if paused {
         record_go(store, item.id)?;
     } else if pick == GrillPick::Go {
-        start_on_go(store, env, git, item.id, &mut change)?;
+        start_on_go(store, env, item.id, &mut change)?;
     }
     let next = if paused {
         paused_next(exported)
@@ -427,18 +416,12 @@ fn store_finished_plan(
 }
 
 /// The start after a Go, as headwork ([`Actor::Hook`]) on the Go the hook recorded: [`super::backlog::start_analyzed`].
-fn start_on_go(
-    store: &mut Store,
-    env: &Env<'_>,
-    git: &dyn GitHost,
-    id: i64,
-    change: &mut Change,
-) -> Result<()> {
+fn start_on_go(store: &mut Store, env: &Env<'_>, id: i64, change: &mut Change) -> Result<()> {
     let headwork = Env {
         actor: Actor::Hook,
         ..*env
     };
-    super::backlog::start_analyzed(store, &headwork, git, id, change)
+    super::backlog::start_analyzed(store, &headwork, id, change)
 }
 
 /// What the analyzer does after `analysis_finish` carried out `pick`, saying where the item went; `children` counts an

@@ -126,7 +126,6 @@ headwork backlog retry <id>          # the dashboard's Retry: respawn an item bl
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
 headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
-headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
 ```
@@ -348,7 +347,7 @@ stored status for it: the item stays `blocked`, with a note and the status to re
   (section 11). A cancelled dependency beats a paused one, which beats an open one. Only direct dependants switch; an item waiting on a `dep_paused` item stays `depends`.
 - **Resume**: `backlog unblock` (`backlog_unblock`, or the dashboard's Resume button) is the only way back, by the user. A
   worker's `item_unblock` and headwork are refused (`PausedByUser`). There is no wake-up date.
-- **Left alone**: no automatic handler touches a paused or `dep_paused` item. The guard refuses a start, an analysis, an early start and a respawn
+- **Left alone**: no automatic handler touches a paused or `dep_paused` item. The guard refuses a start, an analysis and a respawn
   from them; the item runner, the resume, the epic runner and `backlog refine` skip them; the digest never shows them. One exception: a merged
   pull request that names `backlog #N` still finishes a paused item (`via named_by_pr`), because the work is delivered.
 - **Older builds**: migration 0048 widens the check on `blocked_reason`; an older headwork refuses the migrated store (`SchemaTooNew`), and cannot
@@ -463,8 +462,7 @@ The kind and the parent are fixed at add time. `backlog list --epic N` and `back
 children; a line shows `epic`, `in epic #N` and `after #a, #b`, and the JSON of an item carries `kind`, `parent` and `deps`
 (the ids it depends on). Since P4 (section 12) a start of an epic spawns its explorer, which adds, orders and cancels the
 children (`plan_add`, `plan_depend`, `plan_cancel`) and finishes the epic (`plan_finish`); since P5 the epic runner
-(section 13) starts the children as their dependencies finish; in an integration epic (section 16) a child may start before its
-dependency is done.
+(section 13) starts the children as their dependencies finish; a child starts when its dependencies are done.
 
 ### Starting the dependencies
 
@@ -493,13 +491,12 @@ dependency.
 `tasks.depends_on` (`spawn --after`, "merged first") stays for ad-hoc tasks. For backlog work the item graph is the order: an
 item is unblocked when its dependencies are `done`, which happens when their tasks merge, the same moment the task gate
 opens. So `spawn --backlog N --after <task>` is refused when item N has item dependencies (two sources of order); without
-item dependencies `--after` still works. In an integration epic (section 16) a child may start before its dependency is done, when
-that dependency is code-done.
+item dependencies `--after` still works.
 
 ### Out of scope
 
 The epic explorer and its `plan_*` tools came with P4 (section 12), and the epic runner that spawns children when their
-dependencies are done with P5 (section 13), and the epic integration branch with section 16. The dashboard graph draws item
+dependencies are done with P5 (section 13), and the part-by-part merge rule with section 16. The dashboard graph draws item
 nodes and edges in its own change.
 
 ## 12. The epic explorer (P4)
@@ -628,8 +625,6 @@ gathers the facts and the pure `core::backlog::epic_step` decides:
 | a ready `explore` child | it starts alone |
 | otherwise | ready children start in export order while fewer than the cap of the child's own project (`epic_max_parallel`, else `max_parallel`) non-`explore` children of the epic are `in_progress` |
 
-In an integration epic (section 16) a child blocked `depends` may also start early, on its one code-done dependency's branch.
-
 A child is ready when it is in `backlog` (so every dependency is done: one open, cancelled or paused blocks it `depends`,
 `dep_cancelled` or `dep_paused`), owned by an agent (a child the user owns is theirs to do) and past its `not_before` (that day counts).
 The runner starts a ready child in any project headwork runs, the epic's or another, and of a task kind it starts in that
@@ -640,8 +635,7 @@ to, even when listed: an entry with no `kinds` applies to every kind, so the run
 explorer's plan alone is no go for widening what a worker may do. One pure rule, `core::backlog::child_refusal`, decides it
 for the runner and for `plan_add` and `plan_edit`, which refuse such a child with the same reason. Any other ready child is
 skipped and logged once per child as `epic-child-skipped` with the reason. A child of another project than its epic's runs
-on its own repository's default branch: it gets no base, no `## Branch` section and no epic-branch sync, and the epic's merge hold
-and integration child do not concern it; a dependency of it never waits for the epic branch. `max_parallel` (default 3, 0 for no limit) counts children of every task kind but `explore`, including a child whose
+on its own repository's default branch: a dependency of it never waits for the epic. `max_parallel` (default 3, 0 for no limit) counts children of every task kind but `explore`, including a child whose
 task waits in `queued`. With `many_sessions` set, a pass starts at most `many_sessions` minus the sessions live at
 its start: the room is shared by every epic of the pass and lowered only by a start that leaves a task holding its child;
 when it leaves no room for a ready child the pass logs `epic-held` (reason `many-sessions`) once. Worker caps and gates
@@ -1072,210 +1066,25 @@ progress is `MoveVia::StartNow` with the reason `start now: the user's go, no an
 the task's flag decision as decided by `user`. The analyzed path is not changed.
 The dashboard's analyze and later actions return the same JSON as the CLI's `--json`.
 
-## 16. The epic integration branch
+## 16. Epics merge part by part
 
-Design: `docs/decisions/2026-11-29-epic-integration-branch.md`. Migration 0035 adds `epic_branches` and `task_bases`. The point:
-of the time a dependent waits on its predecessor, review and disputes take most, CI and merge little. So a dependent may start
-before its predecessor's review is over, and the parts of an epic merge into one epic branch instead of master. A task outside an
-epic, and an epic that cannot take it, behave as in sections 11 and 13.
+Every epic is plain: its parts merge into the default branch one by one, in dependency order, and a part starts when every
+dependency is done (sections 11 and 13). There is no epic branch, no integration child and no early start on a dependency's
+branch; the feature was removed on 2026-12-10 (`docs/decisions/2026-12-10-drop-epic-integration-branches.md`, which supersedes
+`2026-11-29-epic-integration-branch.md`, `2026-11-30-integration-child-from-the-start.md` and `2026-12-10-epics-merge-to-master.md`).
+Migration 0061 dropped `epic_branches`, `task_bases` and `backlog_items.integration`.
 
-### Which epics
+What follows for an epic's plan:
 
-Plain by default (decision `docs/decisions/2026-12-10-epics-merge-to-master.md`): the parts of an epic merge into the default
-branch one by one, with no epic branch and no integration child, and the per-project one-migration rule (section 22) holds two
-children that both plan a migration. An epic runs on an integration branch only when it opts in: `backlog_items.integration`
-(migration 0058, epics only), read into `BacklogItem.integration`. Who sets it: the analyzer (`analysis_split` with
-`integration`), the explorer that adds an epic (`backlog_add` with `epic` and `integration`), the epic's own explorer
-(`plan_integration`), and the user (`backlog edit <epic> --integration on|off`, the console's `backlog_edit` and the dashboard's
-edit). One store guard (`Store::set_epic_integration`) refuses it on an item that is not an epic, and once the epic has its branch
-or a started part: the mode is fixed at the first part start. The rules tell agents to opt in only for a large change that cannot
-land piece by piece, where a half-done state would break the default branch or the running headwork. `item_show`, the ticket
-page, `backlog list` and the dashboard's epic lane show an opted-in epic as on an integration branch.
+- Each part is safe on the default branch when it merges alone: the default branch builds and passes its gate after every part,
+  and the running headwork keeps working.
+- The part that makes a change visible to the user (the switch, the flag, the command) is wired last, after the parts it depends
+  on, so a half-done epic changes nothing a user can see.
+- Two parts that both plan a store migration never run together: the per-project one-migration start hold (section 22) keeps the
+  second waiting until the first is done.
+- Nothing guards a release against a half-done epic; releases stay by hand.
 
-An opted-in epic is an integration epic from the first start of one of its children that is not `explore` when
-`ProjectConfig::takes_integration` says its project can: it creates its worktrees with the built-in command, or with a
-`worktree_new` template that uses `{base}`, the ref a new branch starts from (`TaskVars.base`; without a base of its own it
-expands to the main checkout's `HEAD`). That start creates the epic branch. An epic that has its branch stays on it whatever its
-flag, so its parts keep targeting the epic branch; the epics that ran on a branch before 0058 (#501, #540) have the flag set by
-the migration and finish as they are. An epic that started a part before it had a branch keeps running plain; a part counts as
-started when a task is linked to it or ever was (a `backlog-moved` event names one), so a cancelled or lost one still counts; a
-child the user marked done with no task does not. An epic in progress with no branch and no started part when 0058 shipped became
-plain. The decision is `core::backlog::becomes_integration`, fed by the runner's `is_integration`; the guard
-(`epic_merge_facts`), the tick (`integration_parts`) and the start hold (`item_held`) key on the branch row, so a plain epic never
-reaches them.
-
-### The epic branch
-
-One branch per epic, named `epic-<id>-<first words of the text>` (`core::backlog::epic_branch_name`; `epic-<id>` when the text has no
-word). The runner creates it from `origin/<default branch>` after a fetch, pushes it, and records it in `epic_branches`. Nothing is
-ever committed on it directly: it moves only when a part's pull request merges. The guard's default-branch rules do not cover it.
-When the branch cannot be created (fetch or push failed), the epic starts nothing in that pass and logs `epic-runner-error`.
-
-### A part's branch and pull request
-
-A part is a child that is not `explore`. It is a task as before, its branch its slug. It starts from its base, kept in
-`task_bases`: the epic branch, or the branch of the one dependency it starts on early. The worktree is created from `origin/<base>`
-after a fetch, and the review of a part diffs against `origin/<base>`, so it never reviews a predecessor's commits as its own.
-Its brief carries a `## Branch` section, and its pull request targets the epic branch: `gh pr create --base <epic branch>`. A
-`gh pr create` in a part without that `--base` is refused by the guard rule `epic-merge-hold`.
-
-A part's merge moves the epic branch, never master, and ships no release. The task reaches `merged` as before, when its pull
-request merges into the epic branch, and its item is `done` then. In an integration epic `done` means "merged into the epic
-branch".
-
-### When a dependent starts early
-
-A child blocked `depends` is claimed early (`Store::claim_epic_child_early`, a move `MoveVia::EarlyStart`, headwork's own guard row)
-when every dependency is `done` except at most one, and that one is code-done:
-
-| Fact | Required |
-|---|---|
-| its task | `in_review` |
-| its pull request | open |
-| its `check.sh` gate runs | the newest exited 0 (`core::backlog::gate_passed`; a task that ran none counts as passed: the worker rules require the quick gate before every push; a run of another command, such as one crate's tests, neither fails nor clears it) |
-
-The child starts from that dependency's branch. With two or more dependencies not done it waits: a branch has one start point.
-`EpicChild::deps` carries each dependency with its code-done state and branch, and `core::backlog::epic_step` stays the one
-decision. The claim moves the child from `blocked` to `in_progress` only while these facts still hold. An `explore` child and the
-integration child never start early, and neither does a child with a dependency outside its epic: it waits until its
-in-epic dependencies are done, then starts from the epic branch after the sync. The predecessor's review goes on alongside.
-
-### Fixes and rebases
-
-Review fixes land on the predecessor's own branch and reach the epic branch when it merges. When the dependency an early part
-started on becomes `done`, the tick's `epics` stage moves the part's base to the epic branch (`Store::move_base_to_epic`), logs
-`epic-rebase-due` and types a notice into the part's pane: rebase onto `origin/<epic branch>` (the predecessor's commits, with its
-fixes, are in it then) and push with `--force-with-lease`. The notice is sent once per base change (`task_bases.notified_base`), and marked sent only after it was typed into
-a live pane: a part with no live session keeps it pending and gets it at the first tick where its pane is there.
-
-The epic branch stays off the default branch until the integration child. Once per epic and pass, after `epic_step` decided the
-starts and before they run, the runner looks at the plain starts of parts with a done dependency outside the epic whose code is on
-the default branch (`ChildDep::reached_default`, the one predicate that decides "outside the epic" and "on the default branch"). When
-there are any, it merges `origin/<default branch>` into `origin/<epic branch>` itself unless it is an ancestor already
-(`Worktrees::sync_branch_with_default`): in a detached worktree beside the main checkout (`<main>-epic-sync-<epic>`, built from
-the project's `worktree_path`, removed whatever the outcome), with the checkout's own git identity (a missing name or email falls back to `headwork <headwork@headwork.invalid>`, never overriding a configured one), pushed
-never forced, and logs `epic-branch-synced` (epic, children, branch, default, head). A merge conflict is aborted, leaves the epic
-branch as it was, and blocks each such child `decision` through `MoveVia::EpicSync` (back to the backlog on unblock) with the note
-`epic branch could not take <default>: merge conflict`; a block that is refused is logged once and retried on the next pass. Any
-other failure (fetch, push, git) never propagates: it is logged as `epic-runner-error` with the epic and no child, once, and only
-the starts that needed the sync wait for the next pass; the others start. A dependency outside the epic that is a child of another
-epic with an integration branch has not reached the default branch even when it is `done` (`ChildDep::on_default`): a part that
-depends on it is skipped with the reason `waits for #N to reach the default branch` (logged once) until that epic is done. A done child of an integration epic that is cancelled never reaches it: the store counts it as cancelled in the dependency-block facts, and a move of an epic settles the dependants of its children, so a dependant is blocked `dep_cancelled` (a re-plan trigger).
-
-### Failure, cancel, blocker: the merge hold
-
-A part that started early is never stopped. It may investigate, build and open its pull request. It may not merge. The guard rule
-`epic-merge-hold` refuses `gh pr merge` in a part of an integration epic, with the reason named (`core::backlog::merge_hold`,
-checked in this order):
-
-1. a dependency of its item is not `done` (failed, lost, cancelled, blocked, or still in review);
-2. it adds a store migration and the epic's migration belongs to another child (never for the integration child, which renumbers
-   the epic's one);
-3. it is the integration child and an important review finding of any task of the epic is unresolved (`open`, `fix-rejected` or
-   `asked`), or another child of the epic is open;
-4. the pull request's checks are not green, for a part and the integration child alike: a failing check or a running one holds,
-   naming the checks (wait with `gh pr checks --watch`); a check list that cannot be read holds; a pull request that reports
-   no check at all holds only while the task's checkout has CI workflows (`.github/workflows/*.yml`: CI has not registered
-   its runs yet), and does not hold for a project without CI. The hook reads the checks only at a `gh pr merge`
-   (`docs/decisions/2026-11-30-epic-stage-checks.md`). GitHub's `gate required` ruleset covers `master` only, so extending it
-   to `epic-*` branches is a repository setting for the user.
-
-A failed or cancelled predecessor blocks its own item as before (`task_lost`, `dep_cancelled` on its dependants), which triggers the
-epic's re-plan (section 13). The re-plan explorer sees the children that started early on it in progress, held from merging, and
-decides whether they are rebased elsewhere or cancelled. Like every guard rule, `epic-merge-hold` is in shadow mode until `hooks.enforce`; the tick's
-`epics` stage backs it with the standing finding `epic-merged-early` for a part merged while a dependency was not done.
-
-### One store migration per epic
-
-The rule "one store migration in flight per project" holds for tasks outside epics. An integration epic holds one for its
-whole epic. The project names its migrations folder with `migrations` (a project key, also an overlay key: `.headwork.toml` may set
-it when the machine config does not; headwork's is `crates/store/migrations`). The tick records, for each live part, whether its
-branch adds a file there against its base (`task_bases.adds_migration`). The first part seen adding one holds the epic's migration
-(`epic_branches.migration_item`, `Store::claim_epic_migration`). A second part that adds one gets the finding
-`epic-migration-second` and the merge hold above. The integration child renumbers the migration after the newest on master when
-master moved on, so it is never checked for migrations itself, a file a part's branch took from the default branch (one the default branch has already) is not the part's own, and its review diffs against the default branch, not the epic branch.
-The slot is released (`Store::release_epic_migrations`, run by the tick before the claims) only when the holder is cancelled,
-blocked `task_lost` with no live task, or `done` or blocked `partial` (its migration may have merged into the epic branch) while the epic branch itself adds no file in the migrations folder
-against `origin/<default>` (one per-epic read through the `BranchDiff` adapter, filtered as a part's is, after the tick's per-project fetch). A holder whose branch
-stops adding a migration while it is still open (a respawn, a merge commit whose three-dot diff is empty) keeps the slot, and a read
-that fails is a tick error that keeps it.
-
-### The final merge
-
-The integration child exists from the epic's first part start: when the runner (or a hand start) creates the epic's branch it also
-adds the integration child (kind `code`, text `Integrate epic #N into <default branch>`, depending on every open child;
-`core::backlog::integration_text`) and records it in `epic_branches.integration_item`. An epic whose branch has no integration
-child (made before this) gets one at its next part start. Children added later (`plan_add`, a re-plan child) that find it in the
-backlog or blocked become a dependency of it, so it waits again; when it is already in progress the child is added and the
-open-children case of the merge hold keeps its merge back. It never starts before the plan is complete: it does not count as an
-open child for the "plan complete?" re-plan (`trigger`), so once every stage is done the runner still adds the re-plan child, the
-integration child waits on it, and the re-plan child is the newest child when it ends, which says the plan was checked.
-
-`plan_finish` on an integration epic does not finish it. It finishes only the explorer's own child and answers that the epic
-already merges through the integration child (an epic with no integration child yet gets one then, as before). The runner starts
-the integration child like any child once its dependencies are done. Its task branches from the epic branch, renumbers a
-colliding migration, runs the full gate, opens one pull request into the default branch, waits for the full CI and merges. Its
-review level is `integration_review` (default 1; 1 or 2, never skipped), decided by `judged` with the reason `the epic's
-integration review` (`INTEGRATION_REVIEW_REASON`). When its item is `done`, `EpicStep::Finish` finishes the epic (`done`, note
-`merged into master`) instead of firing a "plan complete?" re-plan. One release ships, at that merge.
-
-One integrator only: the runner and the hand path (`spawn --backlog`) refuse to start the integration child while another live
-task works on the epic branch (a worktree on it, or a base recorded for the epic; a merged or closing task does not count) or an
-open pull request has the epic branch as its head (`integration_start_hold`). The runner skips it (one `epic-child-skipped` event
-naming the task or pull request), the hand path refuses naming it. The pull request comes from `gh` run in the project's main
-checkout, only when no task is live; when `gh` cannot answer (no GitHub remote, not signed in) no pull request is assumed.
-Decision: `docs/decisions/2026-11-30-integration-child-from-the-start.md`.
-
-### Park and resume
-
-`epic_branches` and `task_bases` are store rows, so a park keeps them. A respawn at resume and a re-plan child compute their base
-afresh by the rules above. Section 14 is otherwise unchanged.
-
-### The store
-
-| Table | Holds |
-|---|---|
-| `epic_branches` | per epic: `project`, `branch` (unique), `integration_item`, `migration_item`, `created_at` |
-| `task_bases` | per task: `epic_id`, `base_branch`, `dep_item` (the dependency it started on), `adds_migration`, `notified_base`, `created_at` |
-
-Store functions are in `crates/store/src/integration.rs`, the pure rules in `crates/core/src/backlog/integration.rs`.
-
-### Linking stages by hand
-
-An item joins an epic after it was added with `backlog edit <id> --parent <epic>` (MCP `backlog_edit` with `parent`; `0` or
-`--no-parent` leaves the epic). The guard is `backlog add --parent`'s ([`check_parent`]): the parent is an epic that has no
-parent, an epic takes none. An item that already has a task with a `task_bases` row is not re-parented. An item that joins
-an epic with an integration child holds it as a new open child.
-
-`spawn --backlog <id>` of a child of an integration epic (not `explore`) takes the runner's path: it creates the epic branch
-when none exists, records the task's base, and appends the `## Branch` section to the brief. A child blocked `depends` starts
-only when the runner would start it early (one code-done dependency, the rest done); any other open dependency refuses the
-start as before. `spawn --after <task>` between two children of one integration epic is refused: item dependencies order
-them (`backlog depend`). The epic branch is not synced with the default branch by a hand start. Decision:
-`docs/decisions/2026-11-30-epic-linking.md`.
-
-### Per-project epic cap and "integrate now"
-
-`[projects.<p>] epic_max_parallel` (also readable from the project's `.headwork.toml`, where the machine config wins) overrides
-`max_parallel` for that project's epics; both are retired config keys with fixed values (`EpicsConfig::max_parallel_for`).
-`epic_max_parallel = 1` is model B: one live stage per epic and no early start. The runner and the hand path read the same
-values; `spawn --backlog` of a second stage of an epic that runs one at a time is refused, naming the live stage. Whether an
-epic has an integration branch is no longer a project setting but the epic's own flag (above).
-
-`headwork backlog integrate <epic>` (MCP `backlog_integrate`) ships an integration epic in parts: in one transaction the epic's
-open children (backlog or blocked, so a stage the user holds moves too) go to a new follow-up epic in progress (parent
-re-linked, dependencies kept), and the integration child is added with no open child to wait on, so it merges the stages done so
-far. Refused when the epic has no branch, no stage is done, a stage is in progress (it runs on the epic branch), an explorer is
-live, or the integration child started or is done. An integration child the epic has, not started (in the backlog, or blocked
-for its dependencies), is kept: the moved children drop out of its dependencies and it is the one that merges. A cancelled one is
-replaced. Decisions: `docs/decisions/2026-11-30-per-project-epic-mode.md` and
-`docs/decisions/2026-11-30-integration-child-from-the-start.md`.
-
-### Risks accepted
-
-Rework: a finding on a predecessor can invalidate a dependent's work; the rebase notice and the merge hold keep it out of the epic
-branch until the predecessor is done. One large release: a bad final merge breaks the running headwork; the integration review
-and the full CI are the guard, and `headwork update --to <tag>` rolls back.
+The explorer and the analyzer split an epic along these lines (`rules/explorer.md`).
 
 ## 17. The go and the item runner
 
@@ -1422,8 +1231,7 @@ Three edits a backlog refinement needs (backlog #318, epic #315), none of which 
   first clause of its text (up to an em dash, an en dash, `. `, `; ` or ` (`), cut to 70 characters with an ellipsis; migration
   0045 backfilled the existing items the same way. The title is not written to `backlog.md`.
 - **Project.** `backlog edit <id> --project P` (`backlog_edit` with `project`) moves an item to another project. It is refused
-  for an item whose live task runs in the old project and for an epic that has an epic branch (the branch belongs to its
-  project). An epic's children may be in other projects, so moving a child or an epic does not touch the rest.
+  for an item whose live task runs in the old project. An epic's children may be in other projects, so moving a child or an epic does not touch the rest.
 - **Related items.** `backlog relate <id> --see-also <other>` (MCP `backlog_relate` with `to` and `relation` `see-also`) writes
   `See also #<other>` on `<id>` and `See also #<id>` on `<other>`; `--duplicate-of <other>` (`relation` `duplicate`) writes
   `Duplicate of #<other>` on `<id>` and `Duplicated by #<id>` on `<other>`. The links are note lines, so they show in the
@@ -1702,8 +1510,7 @@ holds; an analyzer start takes no allowed commands. The item's allowed commands 
 INSERT (`NewTask.holds`).
 
 - The rule is `core::backlog::start_hold`. A candidate is held by another live task (neither queued nor over) of the
-  same project when both plan a migration, unless both are children of one epic that opted in to an integration branch (that
-  epic keeps its one migration on the branch), or when both name the same scene (compared trimmed). A lead and its parts
+  same project when both plan a migration, or when both name the same scene (compared trimmed). A lead and its parts
   never hold each other (a deliberate exception to the one-agent-per-scene rule: the lead hands its scene to its part and
   coordinates instead of editing it); two parts of one lead on one scene do.
 - The guard is `Store::start_task`: it refuses as `Refusal::Held` (`start-held: held: task X holds ...`), so every start

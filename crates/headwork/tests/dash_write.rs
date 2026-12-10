@@ -638,7 +638,6 @@ fn spawn_from_brief(w: &mut World, id: i64, slug: &str, text: &str) -> String {
     let env = env!(w);
     let request = headwork::ops::spawn::SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
-        base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
             slug: headwork_core::Slug::new(slug).unwrap(),
@@ -658,18 +657,11 @@ fn spawn_from_brief(w: &mut World, id: i64, slug: &str, text: &str) -> String {
         allow_ask: &[],
         epic: None,
     };
-    backlog::spawn_linked(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &request,
-        Some(id),
-        MoveVia::Spawn,
-    )
-    .unwrap()
-    .task
-    .name
-    .to_string()
+    backlog::spawn_linked(&mut w.store, &env, &request, Some(id), MoveVia::Spawn)
+        .unwrap()
+        .task
+        .name
+        .to_string()
 }
 
 #[test]
@@ -2784,7 +2776,6 @@ fn spawn_shape(
     let env = env!(w);
     let request = headwork::ops::spawn::SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
-        base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
             slug: headwork_core::Slug::new(slug).unwrap(),

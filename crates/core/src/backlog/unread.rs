@@ -106,7 +106,6 @@ mod tests {
             title: String::new(),
             go_at: None,
             results_read_at: mark.map(str::to_owned),
-            integration: false,
             draft: BacklogDraft {
                 project: "demo".to_owned(),
                 section: None,

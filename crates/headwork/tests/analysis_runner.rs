@@ -16,7 +16,6 @@ use std::path::Path;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::spawn::{Pumped, pump};
-use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind,
@@ -93,7 +92,7 @@ impl World {
             exe: Path::new(EXE),
             actor,
         };
-        pump(&mut self.store, &env, &FakeGit::new()).unwrap()
+        pump(&mut self.store, &env).unwrap()
     }
 
     fn idea(&mut self, text: &str) -> i64 {
@@ -321,9 +320,7 @@ fn an_analyzer_the_user_started_holds_the_slot() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let results =
-        headwork::ops::backlog::analyze(&mut w.store, &env, &FakeGit::new(), &[second], None)
-            .unwrap();
+    let results = headwork::ops::backlog::analyze(&mut w.store, &env, &[second], None).unwrap();
     assert!(results[0].spawned.is_some(), "{results:?}");
     w.pump();
     assert_eq!(

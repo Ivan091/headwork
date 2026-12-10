@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 
 use headwork_core::config::{Detected, Repo};
 
-const MIGRATION_FOLDERS: &[&str] = &["crates/store/migrations", "db/migrations"];
-
 /// The facts the checkout at `main` shows.
 #[must_use]
 pub fn detect(main: &Path) -> Detected {
@@ -23,10 +21,6 @@ pub fn detect(main: &Path) -> Detected {
         ship_script: main.join("scripts/ship.sh").is_file(),
         origin,
         is_headwork,
-        migrations: MIGRATION_FOLDERS
-            .iter()
-            .find(|folder| main.join(folder).is_dir())
-            .map(|folder| (*folder).to_owned()),
     }
 }
 
@@ -95,14 +89,12 @@ mod tests {
     }
 
     #[test]
-    fn scripts_and_migrations_are_found() {
+    fn scripts_are_found() {
         let dir = checkout("");
         std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
         std::fs::write(dir.path().join("scripts/ship.sh"), "").unwrap();
-        std::fs::create_dir_all(dir.path().join("crates/store/migrations")).unwrap();
         let found = detect(dir.path());
         assert!(found.ship_script && !found.worktree_script);
         assert_eq!(found.origin, None);
-        assert_eq!(found.migrations.as_deref(), Some("crates/store/migrations"));
     }
 }

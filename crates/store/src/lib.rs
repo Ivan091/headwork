@@ -16,7 +16,6 @@ mod grill;
 mod history;
 mod holds;
 mod hooks;
-mod integration;
 mod items;
 mod leftovers;
 mod migrate;
@@ -82,10 +81,6 @@ pub use hooks::{
     EVENT_DENY, EVENT_PROMPT, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_USER_ONLY_ALLOWED,
     EVENT_WOULD_DENY, HookSession, RulesVersion, SupersedeReason, TurnSoFar,
 };
-pub use integration::{
-    EVENT_EPIC_REBASE_DUE, EVENT_GATE_RELEASED, EpicBranch, IntegratedNow, IntegrationPart,
-    TaskBase,
-};
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
 pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
@@ -126,6 +121,9 @@ pub use usage::{
 };
 pub use waiting::{EVENT_SESSION_IDLE, EVENT_SESSION_WAITING, WaitingCandidate};
 pub use waits::{EVENT_WAIT_ENDED, EVENT_WAIT_STARTED, LiveWait};
+
+/// The event `headwork gate run` logs when it gives its slot back, with the command's `exit`, under the task that ran it.
+pub const EVENT_GATE_RELEASED: &str = "gate-released";
 
 /// The SQL expression for the current time, UTC, with milliseconds.
 pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";

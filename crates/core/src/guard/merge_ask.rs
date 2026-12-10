@@ -61,11 +61,24 @@ fn normalized(path: &str) -> String {
     slashed.strip_prefix("./").unwrap_or(&slashed).to_owned()
 }
 
+/// Whether a `gh` command's arguments (after the program) are `pr merge`, after any global `-R`/`--repo` option.
+fn is_pr_merge(args: &[&str]) -> bool {
+    let mut rest = args;
+    loop {
+        rest = match rest {
+            ["-R" | "--repo", _, tail @ ..] => tail,
+            [flag, tail @ ..] if flag.starts_with("--repo=") || flag.starts_with("-R=") => tail,
+            _ => break,
+        };
+    }
+    matches!(rest, ["pr", "merge", ..])
+}
+
 /// The refusal of a merge that the user's `Review` answer has not released.
 pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     let merges_with_gh = command.program_name() == "gh" && {
         let args: Vec<&str> = command.args().iter().map(String::as_str).collect();
-        super::merge_pr_arg(&args).is_some()
+        is_pr_merge(&args)
     };
     let merges_with_delivery = scope
         .deliver_command

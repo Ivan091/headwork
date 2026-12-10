@@ -409,19 +409,14 @@ fn followup_brief(url: &str, old: &str, rows: &[PrCommentRow]) -> String {
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn follow_up(
-    store: &mut Store,
-    env: &Env<'_>,
-    git: &dyn GitHost,
-    actor: Actor,
-) -> Result<FollowedUp> {
+pub fn follow_up(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<FollowedUp> {
     let mut done = FollowedUp::default();
     let mut by_pr: BTreeMap<String, Vec<PrCommentRow>> = BTreeMap::new();
     for row in store.orphaned_pr_comments()? {
         by_pr.entry(row.pr_url.clone()).or_default().push(row);
     }
     for (url, rows) in by_pr {
-        match follow_up_one(store, env, git, actor, &url, &rows) {
+        match follow_up_one(store, env, actor, &url, &rows) {
             Ok(Some(Handled::Filed(item, routed))) => {
                 done.filed.push(item);
                 done.routed += routed;
@@ -446,7 +441,6 @@ enum Handled {
 fn follow_up_one(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     actor: Actor,
     url: &str,
     rows: &[PrCommentRow],
@@ -468,7 +462,7 @@ fn follow_up_one(
                 None => {
                     let plan = store.backlog_plan(item.id)?;
                     let brief = plan.brief.clone().unwrap_or_default();
-                    let spawned = spawn_followup(store, env, git, &item, &plan, &brief)?;
+                    let spawned = spawn_followup(store, env, &item, &plan, &brief)?;
                     store.route_pr_comments(rows, spawned.task.id, actor)?;
                     Ok(Some(Handled::Routed(rows.len())))
                 }
@@ -517,7 +511,7 @@ fn follow_up_one(
         &serde_json::json!({ "pr": url, "item": item.id, "comments": ids }),
     )?;
     let plan = store.backlog_plan(item.id)?;
-    let spawned = spawn_followup(store, env, git, &item, &plan, &brief)?;
+    let spawned = spawn_followup(store, env, &item, &plan, &brief)?;
     store.route_pr_comments(rows, spawned.task.id, actor)?;
     Ok(Some(Handled::Filed(item.id, rows.len())))
 }
@@ -525,18 +519,10 @@ fn follow_up_one(
 fn spawn_followup(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     item: &headwork_core::backlog::BacklogItem,
     plan: &ItemPlan,
     brief: &str,
 ) -> Result<super::backlog::LinkedSpawn> {
     let task = planned_item_request(store, env, item, plan)?;
-    spawn_with_brief(
-        store,
-        env,
-        git,
-        task,
-        brief,
-        (item.id, None, MoveVia::Spawn),
-    )
+    spawn_with_brief(store, env, task, brief, (item.id, None, MoveVia::Spawn))
 }

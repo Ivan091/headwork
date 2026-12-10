@@ -13,7 +13,6 @@
 //! minutes is linked to the live task named for it, else blocked the same way, at the start of the next pass.
 
 use anyhow::{Result, anyhow};
-use headwork_adapters::git::GitHost;
 use headwork_core::Actor;
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BlockReason, ItemKind, ItemStatus, Target, block_note_from_error,
@@ -48,14 +47,14 @@ const NEVER_LINKED: &str = "claimed but never linked";
 ///
 /// Does nothing unless the machine is in `normal` mode; acts as headwork ([`Actor::Tick`]) whoever ran the pump; never
 /// fails the pump. Only a pass that reached the candidates and logged no error ends a failing streak with `item-runner-ok`.
-pub fn run(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Vec<Pumped> {
+pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
     let env = Env {
         actor: Actor::Tick,
         ..*env
     };
     let mut out = Vec::new();
     let mut failed = false;
-    let full = match pass(store, &env, git, &mut out, &mut failed) {
+    let full = match pass(store, &env, &mut out, &mut failed) {
         Ok(full) => full,
         Err(error) => {
             log_error(store, &env, &format!("{error:#}"), &mut failed);
@@ -94,7 +93,6 @@ fn log_error(store: &Store, env: &Env<'_>, error: &str, failed: &mut bool) {
 fn pass(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
@@ -123,7 +121,7 @@ fn pass(
         if item.kind != ItemKind::Epic && !wip.pull_allowed() {
             continue;
         }
-        match candidate(store, env, git, &item, out, &mut room, failed) {
+        match candidate(store, env, &item, out, &mut room, failed) {
             Ok(false) => {}
             Ok(true) => match kanban::wip(store) {
                 Ok(fresh) => wip = fresh,
@@ -148,7 +146,6 @@ fn pass(
 fn candidate(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     item: &BacklogItem,
     out: &mut Vec<Pumped>,
     room: &mut Option<usize>,
@@ -163,7 +160,7 @@ fn candidate(
     let ItemClaim::Claimed(claimed) = store.claim_item(item.id, env.actor)? else {
         return Ok(false);
     };
-    match begin(store, env, git, &claimed) {
+    match begin(store, env, &claimed) {
         Ok(begun) => {
             if begun.is_some()
                 && let Some(left) = room.as_mut()
@@ -237,16 +234,11 @@ struct Begun {
 /// A task that started but whose link to the item was refused still counts as started: the item is linked to it again
 /// right away ([`link_started`]); when that is refused too, the item stays in progress for the reconcile, which links it
 /// to the live task named for it.
-fn begin(
-    store: &mut Store,
-    env: &Env<'_>,
-    git: &dyn GitHost,
-    item: &BacklogItem,
-) -> Result<Option<Begun>> {
+fn begin(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Option<Begun>> {
     if item.kind == ItemKind::Epic {
         return Ok(None);
     }
-    let started = start_item(store, env, git, item.id)?
+    let started = start_item(store, env, item.id)?
         .spawned
         .ok_or_else(|| anyhow!("the start of #{} spawned no task", item.id))?;
     let linked = started.unlinked.is_some() && link_started(store, env, item.id, &started.task);

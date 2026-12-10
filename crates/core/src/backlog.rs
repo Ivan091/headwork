@@ -17,7 +17,6 @@ mod dep_action;
 mod deps;
 mod epic;
 mod hold;
-mod integration;
 mod named;
 mod outputs;
 mod refine;
@@ -39,22 +38,16 @@ pub use deps::{
     check_dependency, check_make_epic, check_parent, dependency_block, would_cycle,
 };
 pub use epic::{
-    AnalysisBrief, BLOCK_NOTE_CHARS, ChildBrief, ChildDep, DEFAULT_CHILD_KIND, EpicChild,
-    EpicFacts, EpicLimits, EpicStep, IntegrationStartFacts, ItemBrief, PrLookup, ReplanBrief,
-    ReplanCause, ReplanTrigger, Start, analysis_brief, analysis_slug, block_note_from_error,
-    child_brief, child_kind_refusal, child_refusal, child_slug, counts_against_parallel,
-    early_ready, epic_step, holds_epic, holds_triggers, holds_writes_line, integration_start_hold,
+    AnalysisBrief, BLOCK_NOTE_CHARS, ChildBrief, DEFAULT_CHILD_KIND, EpicChild, EpicFacts,
+    EpicLimits, EpicStep, ItemBrief, ReplanBrief, ReplanCause, ReplanTrigger, analysis_brief,
+    analysis_slug, block_note_from_error, child_brief, child_kind_refusal, child_refusal,
+    child_slug, counts_against_parallel, epic_step, holds_epic, holds_triggers, holds_writes_line,
     is_github_origin, item_brief, item_slug, plan_file_name, replan_brief, replan_stuck_note,
-    runner_brief, short_slug, waits_reason,
+    runner_brief, short_slug,
 };
 pub use hold::{
     HoldCandidate, HoldFacts, HoldKind, SCENE_MAX_CHARS, SceneError, StartHold, TaskHolds,
     check_scene, parse_scene, start_hold,
-};
-pub use integration::{
-    BranchProgress, GateRun, INTEGRATION_REVIEW_REASON, IntegrationFacts, MergeChecks, MergeFacts,
-    becomes_integration, branch_section, epic_branch_name, gate_passed, integration_brief,
-    integration_text, merge_hold,
 };
 pub use named::named_items;
 pub use outputs::{
@@ -415,8 +408,6 @@ pub struct BacklogItem {
     /// When the user last marked the results of this item read; none when never (`docs/backlog.md`, "Unread results"); not
     /// exported.
     pub results_read_at: Option<String>,
-    /// Whether an epic runs on an integration branch (opted in, or already on one); false for an item and a plain epic.
-    pub integration: bool,
     /// What the row holds besides those.
     #[serde(flatten)]
     pub draft: BacklogDraft,
@@ -434,9 +425,6 @@ impl BacklogItem {
         let mut facts = vec![draft.owner.to_string()];
         if self.kind == ItemKind::Epic {
             facts.push("epic".to_owned());
-            if self.integration {
-                facts.push("integration branch".to_owned());
-            }
         }
         if let Some(parent) = self.parent {
             facts.push(format!("in epic #{parent}"));
@@ -1589,7 +1577,6 @@ mod tests {
             title: derive_title(&draft.text),
             go_at: None,
             results_read_at: None,
-            integration: false,
             draft: draft.clone(),
         }
     }
