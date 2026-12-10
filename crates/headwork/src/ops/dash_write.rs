@@ -18,6 +18,7 @@
 //! route reaches a task operation other than through those ops (a start's spawn, a cancel's drop of the item's own task).
 
 use std::io::{Read, Write as _};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::Duration;
@@ -35,6 +36,7 @@ use headwork_adapters::worktree::WorktreeError;
 use headwork_core::backlog::{
     BacklogDate, BacklogOwner, BlockReason, ItemStatus, check_scene, parse_scene,
 };
+use headwork_core::wip::ColumnKey;
 use headwork_core::{Actor, CloseMode, ConfigError, Effort, MergeMode, Model};
 use headwork_store::{BacklogEdit, ItemPlan, ItemShape, Store, StoreError, TaskId};
 use serde::{Deserialize, Serialize};
@@ -434,6 +436,8 @@ pub enum WritePath {
     },
     /// A task or machine action (`docs/dashboard.md`, section 8c).
     Action(ActionPath),
+    /// `POST /api/limit`: set or clear the WIP limit of a board column.
+    Limit,
 }
 
 /// What a body-less write does with one item.
@@ -542,6 +546,7 @@ impl WritePath {
             "/api/groom" => return Some(Self::Groom),
             "/api/items/go" => return Some(Self::Go),
             "/api/items/order" => return Some(Self::Order),
+            "/api/limit" => return Some(Self::Limit),
             _ => {}
         }
         if let Some(rest) = path.strip_prefix("/api/tasks/") {
@@ -606,11 +611,12 @@ impl WritePath {
             Self::RereadOutput { .. } => 13,
             Self::Item { .. } => 14,
             Self::Action(_) => 15,
+            Self::Limit => 16,
         }
     }
 
     /// How many kinds of write there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
 
     /// One write of every kind, at the place of its [`Self::ordinal`].
     pub const KINDS: [Self; Self::COUNT] = [
@@ -633,6 +639,7 @@ impl WritePath {
             verb: ItemVerb::Start,
         },
         Self::Action(ActionPath::Clean),
+        Self::Limit,
     ];
 
     /// The URL path that names this write. The match names every variant, so a new one does not compile until it has
@@ -658,6 +665,7 @@ impl WritePath {
             }
             Self::Item { id, verb } => format!("/api/items/{id}/{}", verb.word()),
             Self::Action(action) => action.sample(),
+            Self::Limit => "/api/limit".to_owned(),
         }
     }
 }
@@ -683,6 +691,7 @@ pub fn route_samples() -> Vec<String> {
             | WritePath::Groom
             | WritePath::Go
             | WritePath::Order
+            | WritePath::Limit
             | WritePath::Edit { .. }
             | WritePath::Depend { .. }
             | WritePath::Undepend { .. }
@@ -968,6 +977,13 @@ struct GoBody {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LimitBody {
+    column: String,
+    max: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OrderBody {
     id: i64,
     before: Option<i64>,
@@ -1103,6 +1119,13 @@ pub enum WriteAction {
     },
     /// A task or machine action.
     Action(Action),
+    /// Set the WIP limit of a column, or clear it when `max` is absent.
+    Limit {
+        /// The column.
+        column: ColumnKey,
+        /// The new limit; `None` removes it.
+        max: Option<NonZeroU32>,
+    },
 }
 
 impl WriteAction {
@@ -1149,6 +1172,7 @@ impl WriteAction {
             | Self::Block { .. }
             | Self::Go { .. }
             | Self::Order { .. }
+            | Self::Limit { .. }
             | Self::ReopenFinding { .. }
             | Self::RereadOutput { .. }
             | Self::Item {
@@ -1228,6 +1252,35 @@ impl WriteAction {
                     ids: ids(go.ids)?,
                     on: go.on,
                 })
+            }
+            WritePath::Limit => {
+                let limit: LimitBody = serde_json::from_slice(body).map_err(bad)?;
+                let column = limit
+                    .column
+                    .parse::<ColumnKey>()
+                    .map_err(|error| Refused::new(400, error.to_string()))?;
+                let max = match limit.max {
+                    serde_json::Value::Null => None,
+                    serde_json::Value::Number(number) => Some(
+                        number
+                            .as_u64()
+                            .and_then(|max| u32::try_from(max).ok())
+                            .and_then(NonZeroU32::new)
+                            .ok_or_else(|| {
+                                Refused::new(400, "the limit is a whole number of 1 or more")
+                            })?,
+                    ),
+                    serde_json::Value::Bool(_)
+                    | serde_json::Value::String(_)
+                    | serde_json::Value::Array(_)
+                    | serde_json::Value::Object(_) => {
+                        return Err(Refused::new(
+                            400,
+                            "the limit is a whole number of 1 or more, or null",
+                        ));
+                    }
+                };
+                Ok(Self::Limit { column, max })
             }
             WritePath::Order => {
                 let order: OrderBody = serde_json::from_slice(body).map_err(bad)?;
@@ -1351,6 +1404,7 @@ impl WriteAction {
             Self::Block { .. } => "block",
             Self::Go { .. } => "go",
             Self::Order { .. } => "order",
+            Self::Limit { .. } => "limit",
             Self::CancelTask { .. } => "cancel-task",
             Self::Reanalyze { .. } => "reanalyze",
             Self::ReopenFinding { .. } => "reopen-finding",
@@ -1373,6 +1427,7 @@ impl WriteAction {
             | Self::Groom { .. }
             | Self::Go { .. }
             | Self::Order { .. }
+            | Self::Limit { .. }
             | Self::Edit { .. }
             | Self::Depend { .. }
             | Self::Undepend { .. }
@@ -1391,6 +1446,7 @@ impl WriteAction {
             | Self::Groom { .. }
             | Self::ReopenFinding { .. }
             | Self::CancelTask { .. }
+            | Self::Limit { .. }
             | Self::Action(_) => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Go { ids, .. } => {
                 ids.clone()
@@ -1839,6 +1895,20 @@ fn act(
             changed(&backlog::block(store, env, None, *id, *reason, Some(note))?)
         }
         WriteAction::Order { id, before } => changed(&backlog::order(store, env, *id, *before)?),
+        WriteAction::Limit { column, max } => {
+            let kept = match max {
+                Some(max) => {
+                    store.set_column_limit(*column, *max, Actor::User)?;
+                    true
+                }
+                None => store.clear_column_limit(*column, Actor::User)?,
+            };
+            done(&serde_json::json!({
+                "column": column.key(),
+                "max": max.map(NonZeroU32::get),
+                "changed": kept,
+            }))
+        }
         WriteAction::Go { ids, on } => {
             let outcomes: Vec<ItemOutcome> = ids
                 .iter()

@@ -116,10 +116,11 @@ const ASKS_ROUTE: &str = "/api/asks";
 /// The action of an ask route.
 const ASK_ACTION: &str = "answer";
 
-/// The write routes outside the item, finding, task and ask folders, which take no id: the groom ticket and the machine
-/// actions.
+/// The write routes outside the item, finding, task and ask folders, which take no id: the groom ticket, the column
+/// limit and the machine actions.
 const MACHINE_ROUTES: &[&str] = &[
     "/api/groom",
+    "/api/limit",
     "/api/clean",
     "/api/reap",
     "/api/park",
