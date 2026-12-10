@@ -142,7 +142,7 @@ Adopt the workers, projects and worktrees of the orchestrate scripts
 
 Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, runaway files, stuck sessions and asks. Meant to run every few minutes from a scheduler
 
-- `--install`: Create or replace the scheduled task (Windows) or launchd agent (macOS) that runs the tick every 5 minutes, and run no tick. Only after the user's `Allow` tap.
+- `--install`: Create or replace the scheduled task (Windows) or launchd agent (macOS) that keeps `headwork tick --loop` running, and run no tick. Only after the user's `Allow` tap.
 - `--uninstall`: Remove that scheduled task or launchd agent, and run no tick.
 - `--loop`: Keep running the tick in this process, every `[tick] every_s` seconds, until stopped. Exits 75 when a newer build is installed or the store's schema is newer than this build knows
 - `--json`: Print JSON instead of text

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use headwork::home::Home;
 use headwork::ops::doctor::{DashProbe, Doctor, DoctorReport, Probe, Status, doctor};
+use headwork::ops::schedule::task_xml;
 use headwork::ops::shadow::shadow_report;
 use headwork_adapters::disk::FakeDisks;
 use headwork_adapters::host::TerminalHost;
@@ -30,7 +31,8 @@ struct FakeProbe {
     missing: Vec<&'static str>,
     claude: Vec<u32>,
     agent_loaded: bool,
-    task_runs: Option<&'static str>,
+    agent_prints: Option<&'static str>,
+    task_xml: Option<String>,
 }
 
 impl Probe for FakeProbe {
@@ -41,9 +43,14 @@ impl Probe for FakeProbe {
         Some(match (program, args.first().copied()) {
             ("gh", _) => "Logged in to github.com account someone".to_owned(),
             ("id", _) => "501\n".to_owned(),
-            ("schtasks", _) => format!("<Exec><Command>{}</Command></Exec>", self.task_runs?),
+            ("schtasks", _) => self.task_xml.clone()?,
             ("launchctl", _) if !self.agent_loaded => return None,
-            ("launchctl", _) => format!("{} = {{\n\tstate = not running\n}}", args[1]),
+            ("launchctl", _) => format!(
+                "{} = {{\n\tstate = not running\n\t{}\n}}",
+                args[1],
+                self.agent_prints
+                    .unwrap_or("arguments = {\n\t\ttick\n\t\t--loop\n\t}")
+            ),
             ("claude", Some("plugin")) => "headwork@headwork enabled".to_owned(),
             _ => "2.1.325 (Claude Code)".to_owned(),
         })
@@ -312,7 +319,7 @@ fn macos_reports_the_tick_agent_and_the_last_tick() {
     assert_eq!(status(&report, "tick-agent"), Status::Ok, "loaded");
     let text = detail(&report, "tick-agent");
     assert!(
-        text.contains("is loaded; the last tick ran 0 min ago"),
+        text.contains("is loaded and runs `tick --loop`; the last tick ran 0 min ago"),
         "{text}"
     );
     let config = install.home.root().join("config.toml");
@@ -330,7 +337,7 @@ fn macos_reports_the_tick_agent_and_the_last_tick() {
 }
 
 #[test]
-fn windows_reports_whether_the_tick_task_runs_the_windowless_launcher() {
+fn windows_reports_whether_the_tick_task_runs_the_loop_through_the_launcher() {
     let install = install();
     let mac = run_on(&install, &FakeProbe::default(), Platform::MacOs);
     assert!(
@@ -343,23 +350,93 @@ fn windows_reports_whether_the_tick_task_runs_the_windowless_launcher() {
         detail(&absent, "tick-task").contains("is not there"),
         "absent"
     );
-    let console = FakeProbe {
-        task_runs: Some("C:/Users/me/.local/bin/headwork.exe"),
+    let launcher = Path::new("C:/Users/me/.local/bin/headworkw.exe");
+    let current = task_xml(launcher, "PC\\me");
+    let probe = |xml: String| FakeProbe {
+        task_xml: Some(xml),
         ..FakeProbe::default()
     };
-    let report = run(&install, &console);
-    assert_eq!(status(&report, "tick-task"), Status::Warn, "flashes");
-    let text = detail(&report, "tick-task");
-    assert!(text.contains("console window"), "{text}");
-    let windowless = FakeProbe {
-        task_runs: Some("C:/Users/me/.local/bin/HeadworkW.exe"),
-        ..FakeProbe::default()
-    };
+    let report = run(&install, &probe(current.clone()));
     assert_eq!(
-        status(&run(&install, &windowless), "tick-task"),
+        status(&report, "tick-task"),
         Status::Ok,
-        "windowless"
+        "the generated task"
     );
+    assert!(
+        detail(&report, "tick-task").contains("`tick --loop`"),
+        "{}",
+        detail(&report, "tick-task")
+    );
+    let old_single_run = "<Exec><Command>C:/Users/me/.local/bin/HeadworkW.exe</Command><Arguments>tick</Arguments></Exec>";
+    let report = run(&install, &probe(old_single_run.to_owned()));
+    assert_eq!(status(&report, "tick-task"), Status::Warn, "old single run");
+    let text = detail(&report, "tick-task");
+    assert!(
+        text.contains("outdated") && text.contains("single tick"),
+        "{text}"
+    );
+    let console = current.replace("headworkw.exe", "headwork.exe");
+    let text = detail(&run(&install, &probe(console)), "tick-task");
+    assert!(text.contains("console window"), "{text}");
+    for (from, to, words) in [
+        ("PT0S", "P3D", "time limit of p3d"),
+        (
+            "<StopIfGoingOnBatteries>false",
+            "<StopIfGoingOnBatteries>true",
+            "stops on battery",
+        ),
+        (
+            "<DisallowStartIfOnBatteries>false",
+            "<DisallowStartIfOnBatteries>true",
+            "does not start on battery",
+        ),
+    ] {
+        let report = run(&install, &probe(current.replace(from, to)));
+        assert_eq!(status(&report, "tick-task"), Status::Warn, "{words}");
+        let text = detail(&report, "tick-task");
+        assert!(text.contains(words), "{words}: {text}");
+        assert!(text.contains("outdated"), "{text}");
+    }
+}
+
+#[test]
+fn macos_flags_an_agent_that_still_runs_single_ticks() {
+    let install = install();
+    let old = FakeProbe {
+        agent_loaded: true,
+        agent_prints: Some("run interval = 300 seconds\n\targuments = {\n\t\ttick\n\t}"),
+        ..FakeProbe::default()
+    };
+    let report = run_on(&install, &old, Platform::MacOs);
+    assert_eq!(status(&report, "tick-agent"), Status::Warn, "old agent");
+    assert!(
+        detail(&report, "tick-agent").contains("single run"),
+        "{}",
+        detail(&report, "tick-agent")
+    );
+}
+
+#[test]
+fn the_tick_loop_check_says_whether_a_loop_holds_the_life_lock() {
+    let install = install();
+    install.home.open_store().unwrap().record_tick().unwrap();
+    let free = run(&install, &FakeProbe::default());
+    assert_eq!(status(&free, "tick-loop"), Status::Ok, "shadow mode");
+    assert!(
+        detail(&free, "tick-loop").contains("no loop holds tick-loop.lock"),
+        "{}",
+        detail(&free, "tick-loop")
+    );
+    let held = headwork::ops::tick_loop::acquire(install.home.root())
+        .unwrap()
+        .unwrap();
+    let report = run(&install, &FakeProbe::default());
+    let text = detail(&report, "tick-loop");
+    assert!(
+        text.contains("a loop holds tick-loop.lock; the last tick ran 0 min ago"),
+        "{text}"
+    );
+    drop(held);
 }
 
 #[test]

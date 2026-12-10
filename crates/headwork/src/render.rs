@@ -1240,8 +1240,7 @@ pub(crate) fn scheduled(report: &ScheduleReport) -> String {
     if let Some(command) = &report.command {
         let _ = writeln!(
             text,
-            "  every {} minutes, current user: {command}",
-            headwork::ops::schedule::EVERY_MINUTES
+            "  one long-lived loop, kept running, current user: {command}"
         );
     }
     text

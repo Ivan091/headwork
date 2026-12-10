@@ -5,23 +5,25 @@ trust, park and resume around a restart, and the step-0 migration with its undo 
 
 ## Scheduling the tick
 
-`headwork tick` is idempotent and takes `tick.lock`, so a scheduler may call it every few minutes. `headwork tick
---install` creates (or replaces) the one Windows scheduled task "headwork tick": every 5 minutes, the current user,
-no admin, running the installed `~/.local/bin/headwork.exe tick`; `headwork tick --uninstall` removes it
-(`ops/schedule.rs`). On macOS the same commands write and load, or unload and delete, the user launch agent
-`~/Library/LaunchAgents/com.headwork.tick.plist` (`launchctl bootstrap`/`bootout gui/<uid>`, every 5 minutes, output in
-`<home>/tick.log`, `ops/launchd.rs`); cmux's socket must be in `automation` mode for it (`docs/cmux.md`, "Outside a cmux
+`headwork tick` is idempotent and takes `tick.lock`, so a scheduler may also call it every few minutes by hand. The machine
+runs the tick as one long-lived `headwork tick --loop` (`docs/decisions/2026-12-10-tick-loop-scheduling.md`). `headwork tick
+--install` creates (or replaces) the one Windows scheduled task "headwork tick" from a task XML (`ops/schedule.rs`): a logon
+trigger, a time trigger every 5 minutes as a watchdog (`IgnoreNew`, so it does nothing while the loop runs), no time limit, no
+stop on battery, the current user, no admin, running `headworkw.exe tick --loop` beside the installed `~/.local/bin/headwork.exe`;
+`headwork tick --uninstall` removes it. On macOS the same commands write and load, or unload and delete, the user launch agent
+`~/Library/LaunchAgents/com.headwork.tick.plist` (`launchctl bootstrap`/`bootout gui/<uid>`, `tick --loop` with `RunAtLoad`,
+`KeepAlive` and `ThrottleInterval` 30, output in `<home>/tick.log`, `ops/launchd.rs`); cmux's socket must be in `automation` mode for it (`docs/cmux.md`, "Outside a cmux
 terminal"), and `headwork doctor` (check `tick-agent`) says whether it is loaded. Sessions run either only after the
 user's `Allow` tap naming that command; nothing installs it silently.
 
 `headwork tick --loop` runs the same tick over and over in one long-lived process (`ops/tick_loop.rs`,
-`docs/decisions/2026-12-09-tick-loop.md`); nothing schedules it yet, so start it by hand. It holds `<home>/tick-loop.lock`
+`docs/decisions/2026-12-09-tick-loop.md`); the scheduler starts it. It holds `<home>/tick-loop.lock`
 for its life (a second `--loop` prints "a tick loop is running" and exits 0), takes `tick.lock` and writes `tick.started` for each
 run like a single tick, runs every `[tick] every_s` seconds (300) counted from the end of the last run, sleeps in slices of at most
 10 s against the wall clock so a suspend ends the wait (a gap over twice the interval records `tick-woke` and runs at once), reads
 `config.toml` again before each run, keeps one store open (opened again after an error) and empties `tick.log` past 1 MiB. Each
 run is a `tick-loop-run` event in `headwork log`. When the installed program is not the build the loop started from, or the store's
-schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build.
+schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build: the Windows launcher, at once, and launchd.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh`, wmux and
 cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
@@ -35,8 +37,13 @@ program, a copy of it whose PE header names the GUI subsystem, and the task runs
 `headworkw` only forwards: it runs the `headwork` beside it with the same arguments under `CREATE_NO_WINDOW`, so the
 tick and every console program it starts (git, gh, bash, wmux) share one console that has no window, and appends their
 output to `<home>/tick.log`. It forwards to whatever `headwork` sits beside it, so hot reload and `update` need no new
-launcher. A task installed before this runs `headwork.exe tick` directly and flashes a window; `doctor` (check
-`tick-task`) says so, and `headwork tick --install` (after the user's `Allow` tap) replaces it.
+launcher. A launcher started as `headworkw tick --loop` stays and supervises the loop: after exit code 75 it starts the `headwork`
+again at once; after a crash with a wait of 5 s doubling to 5 min while no loop holds `tick-loop.lock`; and when `tick.started` has
+held the loop's own pid past 15 minutes it ends the loop's process tree and starts it again, recorded as a `tick-loop-restart` event
+with reason `tick-hung`. A plain `headworkw tick` forwards once. A task installed before this runs a single tick (or
+`headwork.exe` directly and flashes a window); `doctor` (checks `tick-task`, `tick-agent`, `tick-loop`) says so, and
+`headwork tick --install` (after the user's `Allow` tap, migration note `2026-12-10-tick-loop-task`) replaces it. `headwork
+restart` ends the launcher first, then the loop, and starts the task again.
 
 ## Panes
 
