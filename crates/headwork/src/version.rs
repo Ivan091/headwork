@@ -1,8 +1,9 @@
 //! Which build this is: the release version and commit a release build is given, and the store schema it knows
 //! (`docs/autoupdate.md`, "Versions").
 //!
-//! The release workflow builds with `HEADWORK_VERSION` (`<year>.<month>.<n>`) and `HEADWORK_COMMIT` (the built commit) in the
-//! environment; any other build has neither and calls itself `dev`. The package version stays `0.1.0` across builds.
+//! The release workflow builds with `HEADWORK_VERSION` (the release version, such as `2026.12.10.1`) and `HEADWORK_COMMIT`
+//! (the built commit) in the environment; any other build has neither and calls itself `dev`. The package version stays
+//! `0.1.0` across builds.
 
 use headwork_store::MIGRATIONS;
 

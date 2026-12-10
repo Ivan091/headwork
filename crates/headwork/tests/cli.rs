@@ -439,6 +439,28 @@ fn update_refuses_a_tag_that_is_not_a_release() {
     );
 }
 
+#[test]
+fn update_reads_a_four_part_release_tag() {
+    let home = home_with_fixture();
+    let output = headwork(
+        home.path(),
+        &["update", "--to", "v2027.01.09.1", "--dry-run"],
+    );
+    assert!(
+        !stderr(&output).contains("not a release tag"),
+        "{}",
+        stderr(&output)
+    );
+    assert_ne!(
+        output.status.code(),
+        Some(2),
+        "not a usage error: {}",
+        stderr(&output)
+    );
+    let output = headwork(home.path(), &["update", "--to", "v2027.01.09.1.1"]);
+    assert_eq!(output.status.code(), Some(2), "five parts are refused");
+}
+
 /// An RFC 3339 UTC timestamp one day ago, so fixture rows stay inside the doctor's seven-day window.
 fn yesterday() -> String {
     let secs = std::time::SystemTime::now()
