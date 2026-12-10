@@ -451,7 +451,8 @@ impl Store {
     }
 
     /// Whether the user chose the task's merge mode: a `flags-set` event the user made names a merge mode decided by the
-    /// user (their `merge ask` or `merge auto` in the tab, or `spawn --merge`). A mode the table defaulted, a plan named or a hook set is not.
+    /// user (their `merge ask` or `merge auto` in the tab, or `spawn --merge`). A mode the table defaulted, a plan
+    /// named or a hook set is not.
     ///
     /// # Errors
     ///
