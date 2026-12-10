@@ -1,4 +1,4 @@
-//! Only the installed headwork migrates the default home's store (`docs/decisions/2026-12-10-installed-only-migrates.md`).
+//! Only the installed headwork migrates the default home's store (the decision file `installed-only-migrates` in `docs/decisions/`).
 //!
 //! The user's folder is a temporary one, so its `.headwork` is the default home and its `.local/bin` holds the installed
 //! program; `HEADWORK_REFUSE_IN_SCRATCH` makes the home count although it sits under `target/tmp`.
