@@ -9,9 +9,9 @@ use std::collections::HashSet;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
-    BlockReason, DateEffect, DepNode, GrillPick, ItemKind, ItemMove, ItemStatus, LinkEffect,
-    LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP,
-    ParentFacts, Relation, Target, TaskEndEffect, TaskOutcome, WaitingDependencies,
+    BlockReason, DateEffect, DepNode, EndedBy, GrillPick, ItemKind, ItemMove, ItemStatus,
+    LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia,
+    PROPOSE_CAP, ParentFacts, Relation, Target, TaskEndEffect, TaskOutcome, WaitingDependencies,
     check_dependency, check_make_epic, check_parent, check_title, dependency_block, derive_title,
     drop_cancels_child, identity, on_analyzer_end, on_linked_end, on_task_end, proposals_left,
     transition, with_relation_note,
@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::Serialize;
 
 use crate::queries::{EVENT_TRANSITION, insert_event};
+use crate::reports::EVENT_REPORT;
 use crate::{NOW, Store, StoreError, Task, TaskId};
 
 /// The event of a new item.
@@ -1371,15 +1372,22 @@ pub(crate) fn task_ended(
         .query_map(params![task.id.0], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let name = task.name.to_string();
+    let ended = ended_by(tx, task.id, to)?;
     for id in in_progress {
         let kind = load(tx, id)?.kind;
         let effect = if is_analyzer(tx, id, task.id)? {
             on_analyzer_end(to, &name)
         } else {
-            on_task_end(to, TaskOutcome::Done, kind, &merged, &name)
+            on_task_end(to, TaskOutcome::Done, kind, &merged, &name, ended.by)
         };
         let Some(effect) = effect else {
             continue;
+        };
+        let effect = match (effect, &ended.blocked_summary) {
+            (TaskEndEffect::Lost { note }, Some(summary)) => TaskEndEffect::Lost {
+                note: format!("{note}: {summary}"),
+            },
+            (effect, _) => effect,
         };
         let note = match &effect {
             TaskEndEffect::Finish { note } | TaskEndEffect::Release { note } => Some(note.as_str()),
@@ -1415,6 +1423,67 @@ pub(crate) fn task_ended(
         }
     }
     Ok(())
+}
+
+/// How a task that reached `to` ended, and the summary a forced close puts in the block note.
+struct TaskEnding {
+    by: EndedBy,
+    blocked_summary: Option<String>,
+}
+
+/// Reads the event log inside the transaction: a task that reached `closed` through a `force-close` into `closing` was closed
+/// by the user; it counts as having reported done when its newest report said `done` or it stored a `report` output.
+fn ended_by(tx: &Transaction<'_>, task: TaskId, to: TaskState) -> Result<TaskEnding, StoreError> {
+    let checked = TaskEnding {
+        by: EndedBy::Checked,
+        blocked_summary: None,
+    };
+    if to != TaskState::Closed {
+        return Ok(checked);
+    }
+    let trigger: Option<String> = tx
+        .query_row(
+            "SELECT json_extract(data, '$.trigger') FROM events
+             WHERE task_id = ?1 AND type = ?2 AND json_valid(data) AND json_extract(data, '$.to') = 'closing'
+             ORDER BY id DESC LIMIT 1",
+            params![task.0, EVENT_TRANSITION],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if trigger.as_deref() != Some("force-close") {
+        return Ok(checked);
+    }
+    let report: Option<(Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT json_extract(data, '$.status'), json_extract(data, '$.summary') FROM events
+             WHERE task_id = ?1 AND type = ?2 AND json_valid(data) ORDER BY id DESC LIMIT 1",
+            params![task.0, EVENT_REPORT],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let stored: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM item_outputs WHERE task_id = ?1 AND kind = 'report')",
+        params![task.0],
+        |row| row.get(0),
+    )?;
+    let (status, summary) = report.unzip();
+    let status = status.flatten();
+    let blocked_summary = if status.as_deref() == Some("blocked") {
+        summary
+            .flatten()
+            .map(|text| text.replace(['\n', '\r', '[', ']'], " "))
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|text| !text.is_empty())
+    } else {
+        None
+    };
+    Ok(TaskEnding {
+        by: EndedBy::Forced {
+            done_reported: status.as_deref() == Some("done") || stored,
+        },
+        blocked_summary,
+    })
 }
 
 /// What a retried launch finds behind its task: the items to put back in progress, or a sign that an item moved on.
@@ -1680,6 +1749,7 @@ impl Store {
             ItemKind::Item,
             &[],
             &name,
+            EndedBy::Checked,
         );
         if let Some(TaskEndEffect::Partial { note: head }) = effect {
             let said = note

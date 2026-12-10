@@ -531,7 +531,7 @@ fn request<'a>(brief: &'a Path, slug: &str) -> SpawnRequest<'a> {
 }
 
 #[test]
-fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes() {
+fn a_task_spawned_for_an_item_blocks_it_when_the_user_closes_it_without_a_pull_request() {
     let mut w = world();
     let env = env!(w);
     let change = backlog::add(
@@ -583,10 +583,13 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes() {
     let report = close(&mut w.store, &env, refused.id, None).unwrap();
     assert_eq!(report.state, TaskState::Closed, "{report:?}");
     let item = w.store.backlog_item(id).unwrap();
-    assert_eq!(item.draft.status, BacklogStatus::Done);
     assert_eq!(
-        item.draft.done_note.as_deref(),
-        Some("task demo-sand, no pull request")
+        item.draft.status,
+        BacklogStatus::Blocked(headwork_core::backlog::Block {
+            reason: headwork_core::backlog::BlockReason::TaskLost,
+            note: Some("task demo-sand closed, no pull request".to_owned()),
+            before: headwork_core::backlog::ReturnTo::InProgress,
+        })
     );
     let kinds: Vec<String> = w
         .store

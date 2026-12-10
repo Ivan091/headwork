@@ -320,6 +320,9 @@ fn link(store: &mut Store, item: i64, worker: &Task) {
 
 fn end_task_and_release(store: &mut Store, item: i64, worker: &Task) {
     store
+        .record_report(worker.id, "s", "done", "finished", &[], None)
+        .unwrap();
+    store
         .transition(worker.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     store

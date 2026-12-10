@@ -20,6 +20,7 @@ fn fixture(name: &str) -> String {
 fn headwork(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_headwork"))
         .args(args)
+        .env_remove("HEADWORK_SESSION")
         .env("HEADWORK_HOME", home)
         .env("HEADWORK_CLAUDE_JSON", home.join(".claude.json"))
         .env("HEADWORK_CLAUDE_DIR", home.join(".claude"))
@@ -1695,4 +1696,84 @@ fn board_and_status_print_the_in_progress_count_against_its_limit() {
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&headwork(home.path(), &["board", "--json"]))).unwrap();
     assert_eq!(json["limits"]["in_progress"]["limit"], 5);
+}
+
+#[test]
+fn closing_a_task_by_hand_with_no_pull_request_blocks_its_item() {
+    use headwork_core::backlog::{BacklogActor, BacklogStatus, BlockReason, MoveVia, Target};
+    let home = home_with_fixture();
+    let config = headwork_core::Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+    let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    store.sync_projects(&config).unwrap();
+    let mut draft = headwork_core::backlog::parse("## me-sim\n\n- [ ] Do the thing\n")
+        .items
+        .remove(0);
+    draft.status = BacklogStatus::Backlog;
+    let id = store
+        .add_backlog_item(&draft, headwork_core::Actor::User)
+        .unwrap()
+        .id;
+    let task = store
+        .create_task(
+            &config,
+            &headwork_store::NewTask {
+                request: headwork_core::TaskRequest {
+                    project: headwork_core::ProjectName::new("me-sim").unwrap(),
+                    slug: headwork_core::Slug::new("thing").unwrap(),
+                    kind: "scene".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: false,
+                    close: headwork_core::CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: "briefs/me-sim-thing.md".to_owned(),
+                depends_on: None,
+                permission_mode: headwork_core::PermissionMode::Auto,
+                shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
+            },
+            headwork_core::Actor::User,
+        )
+        .unwrap();
+    store
+        .move_backlog_item(
+            id,
+            &headwork_store::BacklogMove {
+                link: Some(task.id),
+                ..headwork_store::BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::User,
+                    headwork_core::Actor::User,
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    drop(store);
+    let closed = headwork(home.path(), &["close", &task.name.to_string()]);
+    assert!(
+        closed.status.success(),
+        "{} {}",
+        stdout(&closed),
+        stderr(&closed)
+    );
+    let store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    assert_eq!(
+        store.task(task.id).unwrap().state,
+        headwork_core::TaskState::Closed
+    );
+    let item = store.backlog_item(id).unwrap();
+    assert!(
+        matches!(
+            item.draft.status,
+            BacklogStatus::Blocked(ref block) if block.reason == BlockReason::TaskLost
+        ),
+        "{:?}",
+        item.draft.status
+    );
 }

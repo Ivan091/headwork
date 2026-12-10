@@ -303,7 +303,9 @@ every such item, inside the transition):
 | Task becomes | Item |
 |---|---|
 | `merged` | `done` today, note `task <name> merged <urls>`; the link stays while the task lives (move kind `merge_finish`) |
-| `closed` (the item never saw `merged`) | `done`, note `task <name> merged <urls>`, or `task <name>, no pull request` |
+| `closed` by the task itself (its `done`, or the close after a merge; the item never saw `merged`) | `done`, note `task <name> merged <urls>`, or `task <name>, no pull request` |
+| `closed` by the user (`force-close`: the Close button, `headwork close <name>`, the dashboard) with merged pull requests, or after a `done` report (newest report `done`, or a stored `report` output) | `done`, as above |
+| `closed` by the user with no merged pull request and no done report | `blocked` (`task_lost`), note `task <name> closed, no pull request`, with `: <summary>` of the worker's newest report when that was `blocked` (one line, no brackets); back to `in_progress` on unblock, link ended |
 | `dropped`, `failed` | `blocked` (`task_lost`), note `task <name> dropped` or `failed`, back to `in_progress` on unblock, link ended; but `done` with the merged note when the task had merged pull requests (it took its merged item back for a later pull request) |
 | any other state | no change |
 

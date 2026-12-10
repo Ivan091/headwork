@@ -302,6 +302,9 @@ fn a_task_linked_by_a_start_is_no_analyzer_and_its_end_finishes_the_item() {
         .move_backlog_item(id, &start(MoveVia::Spawn, Some(worker.id)))
         .unwrap();
     assert!(!store.is_analyzer(id, worker.id).unwrap());
+    store
+        .record_report(worker.id, "s", "done", "finished", &[], None)
+        .unwrap();
     close(&mut store, &worker, &[Trigger::ForceClose]);
     assert_eq!(
         store.backlog_item(id).unwrap().draft.status,

@@ -65,9 +65,10 @@ pub use resume::{
     one_line_text, render_backlog_section, resume_action, retry_refusal,
 };
 pub use status::{
-    BacklogActor, BacklogStatus, Block, BlockReason, DateEffect, ItemMove, ItemStatus, LinkEffect,
-    LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, TaskEndEffect,
-    TaskOutcome, drop_cancels_child, on_analyzer_end, on_linked_end, on_task_end, transition,
+    BacklogActor, BacklogStatus, Block, BlockReason, DateEffect, EndedBy, ItemMove, ItemStatus,
+    LinkEffect, LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
+    TaskEndEffect, TaskOutcome, drop_cancels_child, on_analyzer_end, on_linked_end, on_task_end,
+    transition,
 };
 pub use touches::{TOUCH_MAX_CHARS, TOUCHES_MAX, TouchesError, parse_touches, touches_overlap};
 pub use unread::{ResultOutput, UnreadResult, unread_count, unread_items};
