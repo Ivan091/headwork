@@ -1273,7 +1273,7 @@ fn smoke(
 }
 
 /// Deletes all but the newest [`KEPT_RELEASES`] release folders, never the one just installed; other files stay.
-fn prune(dir: &Path, installed: Version) {
+pub fn prune(dir: &Path, installed: Version) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
