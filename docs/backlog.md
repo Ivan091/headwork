@@ -1712,3 +1712,7 @@ INSERT (`NewTask.holds`).
 - The item and epic runners check an item's plan before they claim it. A held item takes no item or stage slot and the
   runner moves on; `item-held` (`item`, `holder`, `hold`) is logged once per item and holder.
 - Subagents are not seen by headwork; the rules keep covering them in prose (`docs/decisions/2026-12-07-start-holds.md`).
+
+## 23. The follow-up item of a PR comment
+
+A counting comment on a pull request that is merged or closed, whose task is closed, has nobody to receive it. The tick files a backlog item for it (epic #501, `docs/internals.md`, "Comments with no live session"): in the closed task's project, owned by the agent, task kind `code`, with the text `Answer the user's comment on <url>: "<quote>"`, the title `Answer the comment on PR #N`, the stored brief that holds every comment in full, and the notes that name the pull request and the old item (`Follows #N`). It is started at once as an ordinary item spawn linked to the item, so it shows on the board and the dashboard like any other item. The task opens a new branch and pull request and answers each comment with `pr_reply`; the comments are routed to it. There is one item per pull request while it is open: later comments go to its task. The old task and its item are never reopened. The event is `pr-comment-followup`.

@@ -14,6 +14,7 @@ mod heavy;
 mod hook_cli;
 mod merge_ask;
 pub mod paths;
+mod pr_comment;
 pub mod shell;
 pub mod stop;
 mod worktree_add;
@@ -307,6 +308,12 @@ pub enum MergeAsk {
     /// The facts of a task's merge could not be read: the merge is refused under `merge-ask-unanswered`, with this
     /// error.
     Unread(String),
+    /// The task is on `merge: auto` and this many comments of the user's on its pull requests are not answered with
+    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until the user answers a `Review` ask.
+    Comments(usize),
+    /// The unanswered comments of a task on `merge: auto` could not be read: `gh pr merge` is refused under
+    /// `merge-auto-comment`, with this error.
+    CommentsUnread(String),
 }
 
 /// What the epic integration branch asks of a task's pull requests (rule `epic-merge-hold`).
@@ -610,6 +617,9 @@ fn check_worker_command(
             merge_ask::check_merge_ask(scope, command),
         ],
     ) {
+        return decision;
+    }
+    if let Some(decision) = pr_comment::check_pr_comment_raw(command) {
         return decision;
     }
     if !scope.reviewer

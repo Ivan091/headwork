@@ -550,6 +550,17 @@ pub(super) const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "pr_reply",
+        description: "Answer a comment of the user's on your pull request, the `pr_reply <id>` headwork delivered; push a fix \
+                      first when it asks for one and name the commit. Never resolve a thread.",
+        schema: || {
+            object(
+                json!({ "comment_id": { "type": "integer" }, "body": { "type": "string" } }),
+                &["comment_id", "body"],
+            )
+        },
+    },
+    ToolDef {
         name: "recap",
         description: "Write what a new session needs to carry on without this conversation: done and left, decisions and \
                       why, open questions, the next step, files, branches, pull requests, what runs, standing constraints. \
@@ -1096,6 +1107,10 @@ impl<'a> Server<'a> {
             "recap" => {
                 let task = self.own_task(&session)?;
                 self.recap(&session, Some(&task), args)
+            }
+            "pr_reply" => {
+                let task = self.own_task(&session)?;
+                self.pr_reply(&session, &task, args)
             }
             "job_register" => {
                 let task = self.own_task(&session)?;
@@ -2124,9 +2139,64 @@ impl<'a> Server<'a> {
         })
     }
 
+    fn pr_reply(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
+        let id = args
+            .get("comment_id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| anyhow!("`comment_id` is required and must be an integer"))?;
+        let body = text(args, "body")?;
+        if body.trim().is_empty() {
+            bail!("`body` is empty: say what you did or answer the question");
+        }
+        let comment = self
+            .store
+            .pr_comment(id)?
+            .filter(|comment| comment.task == task.id && comment.counts())
+            .ok_or_else(|| anyhow!("no comment {id} of the user's on this task's pull requests"))?;
+        let thread = match (comment.kind, comment.thread_id.as_deref()) {
+            (headwork_core::pr_comments::CommentKind::Thread, None) => {
+                bail!(
+                    "comment {id} is a review thread comment whose thread id is unknown: it cannot be answered in its thread"
+                )
+            }
+            (headwork_core::pr_comments::CommentKind::Thread, thread) => thread,
+            (_, _) => None,
+        };
+        let posted = format!(
+            "{}\n\n{}",
+            body.trim_end(),
+            headwork_core::pr_comments::AGENT_MARKER
+        );
+        let reply = self.git.post_pr_reply(&comment.pr_url, thread, &posted)?;
+        self.store
+            .answer_pr_comment(&comment, &reply, Some(session), self.env.actor)
+            .map_err(|error| {
+                anyhow!(
+                    "the reply was posted on {} (comment {reply}) but recording it failed: {error}; do not post it again, \
+                     `pr_reply` again only after the store works, with a body that adds something",
+                    comment.pr_url
+                )
+            })?;
+        to_text(&json!({
+            "answered": comment.id,
+            "pr": comment.pr_url,
+            "in": if thread.is_some() { "thread" } else { "conversation" },
+            "left": self.store.unanswered_pr_comments(task.id)?.len(),
+        }))
+    }
+
     fn done(&mut self, session: &str, task: Task, args: &Value) -> Result<String> {
         if task.keep {
             bail!("a keep task does not finish by itself: the user closes it");
+        }
+        let waiting = self.store.unanswered_pr_comments(task.id)?;
+        if !waiting.is_empty() {
+            bail!(
+                "pr-comment-unanswered: {} comment(s) of the user on your pull request are not answered: answer each with \
+                 `pr_reply` before `done`:\n{}",
+                waiting.len(),
+                super::pr_comments::describe(&waiting)
+            );
         }
         if self.store.open_ask_of(session)?.is_some() {
             bail!("a question to the user is still open: wait for the answer before `done`");
@@ -2638,6 +2708,7 @@ mod tests {
             "report",
             "done",
             "recap",
+            "pr_reply",
             "job_status",
         ];
         let classes = [
