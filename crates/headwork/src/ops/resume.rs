@@ -214,10 +214,7 @@ pub fn resume(
         (resume_backlog::settle(store, env, git, since, &tasks), None)
     } else {
         (
-            resume_backlog::ResumeBacklog {
-                section: BacklogSection::default(),
-                pumped: Vec::new(),
-            },
+            resume_backlog::settle_paused(store, env, &tasks),
             Some(left_by_pause(store)?),
         )
     };
@@ -373,7 +370,7 @@ fn restore_tasks(
 ) -> Result<(Vec<ResumedTask>, Vec<String>)> {
     let mut tasks = Vec::new();
     let mut notes = Vec::new();
-    let paused = !store.dispatch()?.is_running();
+    let paused = !store.dispatch()?.is_running() && !store.despite_pause();
     for (task, crash) in to_resume(store)? {
         tasks.push(restore_one(
             store,
@@ -411,7 +408,7 @@ fn restore_one(
         return Ok(ResumedTask {
             name: task.name.to_string(),
             outcome: TaskOutcome::Skipped {
-                reason: "dispatch is paused; it stays interrupted until you resume it with --despite-pause or dispatch resumes"
+                reason: "dispatch is paused; it stays interrupted until dispatch runs again; resume it by hand with `headwork resume --despite-pause`"
                     .to_owned(),
             },
             open_question: None,
@@ -924,7 +921,8 @@ fn left_by_pause(store: &Store) -> Result<String> {
     let waiting = store.dispatch_waiting()?;
     Ok(format!(
         "dispatch is paused: interrupted tasks, the respawn of lost items, the queue and the runners were left alone \
-         ({} queued, {} go-marked waiting); `headwork dispatch resume` starts them",
+         ({} queued, {} go-marked waiting); `headwork dispatch resume` starts the queue and the items, an interrupted task \
+         comes back with `headwork resume --despite-pause` or a resume after dispatch runs",
         waiting.queued, waiting.go_marked
     ))
 }

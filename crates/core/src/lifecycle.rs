@@ -79,6 +79,21 @@ pub enum DispatchGate {
 }
 
 impl DispatchGate {
+    /// The gate from the three facts: running dispatch is open; under a pause an override wins, then a live parent, else the
+    /// task is paused. Pure.
+    #[must_use]
+    pub const fn decide(paused: bool, overridden: bool, parent_live: bool) -> Self {
+        if !paused {
+            Self::Open
+        } else if overridden {
+            Self::Overridden
+        } else if parent_live {
+            Self::PausedButPart
+        } else {
+            Self::Paused
+        }
+    }
+
     /// Whether the gate lets the task start.
     #[must_use]
     pub const fn lets_start(self) -> bool {

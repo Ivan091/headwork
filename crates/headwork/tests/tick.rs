@@ -9082,3 +9082,33 @@ fn a_pause_older_than_seven_days_stands_as_a_finding_until_dispatch_resumes() {
         "resolved"
     );
 }
+
+#[test]
+fn a_restart_rung_is_not_resumed_by_the_ladder_while_dispatch_is_paused() {
+    let mut w = world();
+    let task = lost_task(&mut w, "sand");
+    w.store
+        .append_event(
+            Actor::Tick,
+            Some(task.id),
+            None,
+            "ladder",
+            &serde_json::json!({ "rung": "restart" }),
+        )
+        .unwrap();
+    w.store.pause_dispatch(None, Actor::User).unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Interrupted,
+        "held by the pause"
+    );
+    w.store.resume_dispatch(Actor::User).unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Spawning,
+        "the ladder resumes it"
+    );
+}

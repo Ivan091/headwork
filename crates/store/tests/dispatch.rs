@@ -292,3 +292,17 @@ fn a_pause_keeps_the_machine_modes_own_refusal() {
         "{refusal:?}"
     );
 }
+
+#[test]
+fn a_resume_clears_the_override_of_a_task_that_never_started() {
+    let (mut store, config) = store();
+    store.pause_dispatch(None, Actor::User).unwrap();
+    store.allow_despite_pause();
+    let chosen = create(&mut store, &config, "chosen", TaskShape::Plain);
+    store.resume_dispatch(Actor::User).unwrap();
+    store.pause_dispatch(None, Actor::User).unwrap();
+    assert!(
+        store.start_task(chosen.id, Actor::User).is_err(),
+        "the old override is gone"
+    );
+}

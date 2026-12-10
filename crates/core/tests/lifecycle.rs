@@ -1095,3 +1095,32 @@ fn the_machine_mode_keeps_its_own_refusal_under_a_pause() {
         "resuming"
     );
 }
+
+#[test]
+fn the_dispatch_gate_is_decided_from_the_pause_the_override_and_the_parent() {
+    for overridden in [false, true] {
+        for parent_live in [false, true] {
+            assert_eq!(
+                DispatchGate::decide(false, overridden, parent_live),
+                DispatchGate::Open,
+                "running"
+            );
+        }
+    }
+    assert_eq!(
+        DispatchGate::decide(true, true, true),
+        DispatchGate::Overridden
+    );
+    assert_eq!(
+        DispatchGate::decide(true, true, false),
+        DispatchGate::Overridden
+    );
+    assert_eq!(
+        DispatchGate::decide(true, false, true),
+        DispatchGate::PausedButPart
+    );
+    assert_eq!(
+        DispatchGate::decide(true, false, false),
+        DispatchGate::Paused
+    );
+}

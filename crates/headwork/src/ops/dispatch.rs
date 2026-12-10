@@ -91,7 +91,7 @@ pub struct Resumed {
 ///
 /// # Errors
 ///
-/// Returns the store's error, or the pump's.
+/// Returns the store's error when the switch cannot be cleared; a failed pump after it is reported in the text.
 pub fn resume(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Resumed> {
     match store.resume_dispatch(env.actor)? {
         DispatchChange::Unchanged => Ok(Resumed {
@@ -99,11 +99,16 @@ pub fn resume(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Res
             pumped: Vec::new(),
         }),
         DispatchChange::Changed | DispatchChange::NoteUpdated => {
-            let pumped = pump(store, env, git)?;
-            Ok(Resumed {
-                text: "dispatch resumed\n".to_owned(),
-                pumped,
-            })
+            let (text, pumped) = match pump(store, env, git) {
+                Ok(pumped) => ("dispatch resumed\n".to_owned(), pumped),
+                Err(error) => (
+                    format!(
+                        "dispatch resumed, but the queue run failed: {error:#}; `headwork queue` runs it again\n"
+                    ),
+                    Vec::new(),
+                ),
+            };
+            Ok(Resumed { text, pumped })
         }
     }
 }

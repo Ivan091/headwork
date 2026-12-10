@@ -3492,3 +3492,56 @@ fn a_resume_under_a_dispatch_pause_restores_parked_tasks_and_leaves_interrupted_
         headwork_store::Dispatch::Paused { .. }
     ));
 }
+
+#[test]
+fn a_resume_by_hand_under_a_pause_brings_an_interrupted_task_back_only_with_the_override() {
+    let mut w = world();
+    let (sand, session, pid) = w.working("sand");
+    w.store
+        .transition(
+            sand.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    w.store.pause_dispatch(None, Actor::User).unwrap();
+    let claude_dir = claude_dir_with(&w, &[&session]);
+    let by_hand = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir,
+    };
+    let env = env!(w);
+    let refused = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &by_hand,
+    )
+    .unwrap();
+    assert!(
+        matches!(&refused.tasks[0].outcome, TaskOutcome::Skipped { reason } if reason.contains("--despite-pause")),
+        "{refused:?}"
+    );
+    assert_eq!(w.state(&sand), TaskState::Interrupted);
+    w.store.allow_despite_pause();
+    let env = env!(w);
+    let allowed = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &by_hand,
+    )
+    .unwrap();
+    assert!(
+        matches!(allowed.tasks[0].outcome, TaskOutcome::Fresh { .. }),
+        "{allowed:?}"
+    );
+    assert!(matches!(
+        w.store.dispatch().unwrap(),
+        headwork_store::Dispatch::Paused { .. }
+    ));
+}

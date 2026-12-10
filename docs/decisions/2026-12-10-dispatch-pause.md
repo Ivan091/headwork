@@ -14,3 +14,11 @@ start comes from one check at the command entry (`ops::dispatch::refuse_while_pa
 A resume under a pause restores Parked tasks and their jobs, leaves Interrupted tasks and skips the backlog settle; an
 analyzer's Go records the go and starts nothing. `headwork backlog start` of a user's own item is refused as well,
 since the command cannot tell the two before the item is read. The finding `dispatch-paused-long` stands after 7 days.
+
+Recorded after the review: an interrupted part of a live lead stays down during a pause like any interrupted task, because
+the rule is that nothing that stopped comes back until dispatch runs or the user resumes it by hand with
+`headwork resume --despite-pause`; only new parts of live tasks start. The override on the store handle is set once per
+command by the CLI flag or the dashboard header, and a command that starts work creates the task it names, so every task
+it creates is the user's own start. The finding's days are `PAUSE_FINDING_DAYS` (7), and `dispatch` joins the guard's
+admin commands, so a worker session cannot run it. A resume under a pause still lists and blocks items with no live
+task, but respawns lost items only after dispatch runs again, by the next `headwork resume`.

@@ -111,13 +111,11 @@ pub(crate) fn gate_in(conn: &Connection, id: TaskId) -> Result<DispatchGate, Sto
     let Some((overridden, parent)) = row else {
         return Ok(DispatchGate::Paused);
     };
-    if overridden {
-        return Ok(DispatchGate::Overridden);
-    }
-    Ok(match parent {
-        Some(parent) if is_live(conn, TaskId(parent))? => DispatchGate::PausedButPart,
-        Some(_) | None => DispatchGate::Paused,
-    })
+    let parent_live = match parent {
+        Some(parent) => is_live(conn, TaskId(parent))?,
+        None => false,
+    };
+    Ok(DispatchGate::decide(true, overridden, parent_live))
 }
 
 /// The gate for a task about to be created.
@@ -129,13 +127,11 @@ pub(crate) fn gate_for_new(
     if dispatch_in(conn)?.is_running() {
         return Ok(DispatchGate::Open);
     }
-    if despite_pause {
-        return Ok(DispatchGate::Overridden);
-    }
-    Ok(match parent {
-        Some(parent) if is_live(conn, parent)? => DispatchGate::PausedButPart,
-        Some(_) | None => DispatchGate::Paused,
-    })
+    let parent_live = match parent {
+        Some(parent) => is_live(conn, parent)?,
+        None => false,
+    };
+    Ok(DispatchGate::decide(true, despite_pause, parent_live))
 }
 
 fn is_live(conn: &Connection, id: TaskId) -> Result<bool, StoreError> {
@@ -257,7 +253,8 @@ impl Store {
             |row| row.get(0),
         )?;
         let go_marked: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM backlog_items WHERE go_at IS NOT NULL AND status = 'backlog'",
+            "SELECT COUNT(*) FROM backlog_items WHERE go_at IS NOT NULL AND parent_id IS NULL AND owner = 'agent'
+                 AND (status = 'backlog' OR (status = 'blocked' AND blocked_reason = 'decision'))",
             [],
             |row| row.get(0),
         )?;
@@ -270,7 +267,7 @@ impl Store {
 pub struct DispatchWaiting {
     /// Queued tasks.
     pub queued: i64,
-    /// Go-marked items still in the backlog.
+    /// Go-marked agent items the item runner will start: in the backlog, or blocked on a decision.
     pub go_marked: i64,
 }
 
