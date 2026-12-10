@@ -18,7 +18,7 @@ pub fn commit() -> Option<&'static str> {
     given(option_env!("HEADWORK_COMMIT"))
 }
 
-/// What `--version` prints after the program's name: `2026.12.5 (<commit>, schema 59)`, or `0.1.0 (dev, schema 59)`
+/// What `--version` prints after the program's name: `2026.12.5 (<commit>, schema <n>)`, or `0.1.0 (dev, schema <n>)`
 /// for a build the release workflow did not make.
 #[must_use]
 pub fn text() -> String {
