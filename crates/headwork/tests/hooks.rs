@@ -8526,6 +8526,7 @@ fn a_workers_message_to_another_session_is_untouched() {
         w.events().iter().all(|event| event.kind != EVENT_UNSENT),
         "nothing logged"
     );
+}
 
 fn requested_review(w: &mut World) -> PathBuf {
     w.start();

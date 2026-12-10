@@ -8854,6 +8854,8 @@ fn an_hour_of_fast_and_full_passes_calls_out_no_more_than_an_hour_of_full_ones()
     assert!(
         with_fast_passes <= every_five_minutes,
         "after {with_fast_passes} against before {every_five_minutes}"
+    );
+}
 
 fn session_ask(w: &mut World, task: &Task, session: &str) -> headwork_store::AskId {
     w.store
