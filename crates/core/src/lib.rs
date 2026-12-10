@@ -39,11 +39,12 @@ pub mod video_flow;
 pub mod vocabulary;
 pub mod wait;
 pub mod watch;
+pub mod wip;
 
 pub use admission::{AdmissionRefusal, Admitted, TaskRequest, admit};
 pub use config::{
     BacklogConfig, Config, ConfigError, DigestConfig, DispatchConfig, EXPLORE_KIND, GatesConfig,
-    ItemsConfig, LayoutConfig, LayoutMode, LeadsConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
+    LayoutConfig, LayoutMode, LeadsConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
     ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
 };
 pub use flags::{

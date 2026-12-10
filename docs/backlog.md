@@ -1309,8 +1309,8 @@ the same way. Each start is a claim, then the start:
 
 - The claim (`Store::claim_item`) is one immediate transaction: it reads the item again and moves it to
   `in_progress` with no task, as headwork, from `backlog`, or out of Review by an unblock, only if it still has the go,
-  is still ready, and fewer than `[items] max_running` (a tuning knob, default 3, 0 for no limit) items with the go are
-  `in_progress`. A second pump at the same time finds the item `in_progress` and skips it, so one item never gets two
+  is still ready, and the In progress column has room: for a plain item the column's limit (`headwork limit`,
+  `docs/decisions/2026-12-10-column-wip-limits.md`) is checked inside the same transaction against `column_limits`. A second pump at the same time finds the item `in_progress` and skips it, so one item never gets two
   tasks. The claim's `backlog-moved` event carries the reason `item claim` (`ITEM_CLAIM_REASON`), which tells it from
   headwork's other moves into `in_progress`.
 - The start is `start_item` (the pump-free part of `backlog start`, also used by `backlog unblock`): a plain item spawns its
@@ -1322,8 +1322,9 @@ the same way. Each start is a claim, then the start:
   never blocked `task_lost` while its task runs, so a Retry cannot spawn a duplicate.
 
 The starts of one pass are also bounded by `many_sessions` minus the live sessions, as in the epic runner's pass
-(0 for no limit); worker caps, gates and start holds apply as to any spawn. The pass stops once `max_running` items with
-the go are `in_progress` instead of trying a claim for every remaining candidate. A store error on one candidate before
+(0 for no limit); worker caps, gates and start holds apply as to any spawn. The pass reads the board's column counts (`ops::kanban::wip`) and pulls no plain item while the In progress column holds at least
+its limit or at least the Needs you limit of items wait on the user, instead of trying a claim for every remaining candidate; it reads them again
+after each claim. Every In progress card counts, not only the items with the go. A store error on one candidate before
 its claim is logged as `item-runner-error` and the pass goes on with the next.
 
 ### Failures and stale claims
@@ -1343,7 +1344,7 @@ the live task named for it (its item slug, or that slug with `-<number>`), else 
 
 The store clears `go_at` in the same transaction as the move whenever an item is finished (`done`), cancelled, moved back
 to `backlog` (reopen, later) or analyzed again (an `analyze` move: a new analysis needs a new go). It stays through
-`in_progress` and blocks, so a running item still counts toward `max_running` and a failed start keeps its approval for
+`in_progress` and blocks, so a running item still counts in the In progress column and a failed start keeps its approval for
 the Retry. A move that clears a set go says so with `go_cleared: true` in its `backlog-moved` event.
 
 ### Events

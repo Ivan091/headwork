@@ -602,6 +602,14 @@ enum Command {
         #[command(subcommand)]
         action: Option<LeftoversAction>,
     },
+    /// Show, set or clear the WIP limits of the board's columns (`docs/decisions/2026-12-10-column-wip-limits.md`).
+    Limit {
+        /// Print JSON instead of text (for `show`).
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<LimitAction>,
+    },
     /// The would-deny events the hooks logged in shadow mode, by rule id.
     ShadowReport {
         /// Only events at or after this time: an RFC 3339 date and time, a date `YYYY-MM-DD`, or a span back from now
@@ -729,6 +737,25 @@ enum ReviewAction {
         /// Print as JSON.
         #[arg(long)]
         json: bool,
+    },
+}
+
+/// What `limit` does besides showing.
+#[derive(Debug, Subcommand)]
+enum LimitAction {
+    /// Show every column with its count and limit.
+    Show,
+    /// Set the limit of a column.
+    Set {
+        /// `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`.
+        column: headwork_core::wip::ColumnKey,
+        /// The most cards the column may hold; at least 1.
+        limit: std::num::NonZeroU32,
+    },
+    /// Remove the limit of a column.
+    Clear {
+        /// `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`.
+        column: headwork_core::wip::ColumnKey,
     },
 }
 
@@ -1788,6 +1815,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Usage { .. }
         | Command::Clean { .. }
         | Command::Reap { .. }
+        | Command::Limit { .. }
         | Command::Leftovers { .. }) => other,
     };
     let home = Home::locate()?;
@@ -1811,6 +1839,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     match command {
         Command::Board { all, json, items } => board(&mut store, &ctx, all, json, items, out),
         Command::Status { all, json } => status_command(&mut store, &ctx, all, json, out),
+        Command::Limit { json, action } => limit_command(&mut store, json, action, out),
         Command::Graph {
             at,
             all,
@@ -2396,6 +2425,11 @@ fn board(
             )
             .as_bytes(),
         )?;
+        writeln!(
+            out,
+            "{}",
+            headwork::ops::limits::line(&kanban.wip(store.column_limits()?))
+        )?;
         if !kanban.unread.is_empty() {
             writeln!(
                 out,
@@ -2403,6 +2437,29 @@ fn board(
 unread results: {}",
                 kanban.unread.len()
             )?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn limit_command(
+    store: &mut Store,
+    json: bool,
+    action: Option<LimitAction>,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    match action.unwrap_or(LimitAction::Show) {
+        LimitAction::Show => headwork::ops::limits::show(store, json, out)?,
+        LimitAction::Set { column, limit } => {
+            store.set_column_limit(column, limit, Actor::User)?;
+            writeln!(out, "{column}: limit {limit}")?;
+        }
+        LimitAction::Clear { column } => {
+            if store.clear_column_limit(column, Actor::User)? {
+                writeln!(out, "{column}: limit cleared")?;
+            } else {
+                writeln!(out, "{column}: no limit was set")?;
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -2423,6 +2480,11 @@ fn status_command(
     } else {
         out.write_all(headwork::ops::digest::section(store, ctx.config).as_bytes())?;
         out.write_all(render::statuses(&lines).as_bytes())?;
+        writeln!(
+            out,
+            "{}",
+            headwork::ops::limits::line(&headwork::ops::kanban::wip(store)?)
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2643,6 +2705,17 @@ fn item_spawn_commands(
     )
 }
 
+fn spawn_dependency(store: &Store, after: Option<&str>) -> Result<Option<TaskId>> {
+    after
+        .map(|name| {
+            Ok(store
+                .find_task(name)?
+                .with_context(|| format!("no task named `{name}`"))?
+                .id)
+        })
+        .transpose()
+}
+
 fn spawn_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2650,15 +2723,7 @@ fn spawn_command(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     refuse_removed_spawn_flags(&args)?;
-    let depends_on = match &args.after {
-        Some(name) => Some(
-            store
-                .find_task(name)?
-                .with_context(|| format!("no task named `{name}`"))?
-                .id,
-        ),
-        None => None,
-    };
+    let depends_on = spawn_dependency(store, args.after.as_deref())?;
     let kind = args.kind.unwrap_or_else(|| "task".to_owned());
     let project = ProjectName::new(args.project.clone())?;
     let in_main = ctx
@@ -2702,6 +2767,7 @@ fn spawn_command(
         epic: None,
         holds: TaskHolds::new(args.migration, args.scene.as_deref()),
     };
+    let over = headwork::ops::limits::Overshoot::check(store)?;
     let spawned = ctx.with_env(|env| {
         reap(store, env)?;
         headwork::ops::backlog::spawn_linked(
@@ -2721,6 +2787,9 @@ fn spawn_command(
             Actor::User,
         )?;
     }
+    let warning = over
+        .map(|over| ctx.with_env(|env| over.record(store, env, "spawn", args.backlog)))
+        .transpose()?;
     if args.json {
         json_out(
             out,
@@ -2729,12 +2798,16 @@ fn spawn_command(
                 "queue": spawned.pumped,
                 "backlog_unlinked": spawned.unlinked,
                 "allow_ask_left_out": left_out_note,
+                "wip_over": warning,
             }),
         )?;
     } else {
         writeln!(out, "{} {}", spawned.task.name, spawned.task.state)?;
         if let Some(note) = &left_out_note {
             writeln!(out, "{note}")?;
+        }
+        if let Some(text) = &warning {
+            writeln!(out, "{text}")?;
         }
         if let Some(why) = &spawned.unlinked {
             writeln!(out, "the task runs unlinked: {why}")?;

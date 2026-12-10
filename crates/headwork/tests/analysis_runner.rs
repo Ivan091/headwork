@@ -626,3 +626,35 @@ fn a_start_that_fails_is_logged_once_and_ends_no_streak_while_it_waits() {
         "the second pump tried nothing, so it ends no streak"
     );
 }
+
+#[test]
+fn the_in_progress_limit_holds_the_analyzers_and_raising_it_starts_the_next() {
+    use headwork_core::wip::ColumnKey;
+    let mut w = world("[dispatch]\nmax_analyzers = 3\n");
+    w.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            std::num::NonZeroU32::MIN,
+            Actor::User,
+        )
+        .unwrap();
+    let ids: Vec<i64> = (1..=3).map(|n| w.idea(&format!("Idea {n}"))).collect();
+    w.pump();
+    assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
+    assert_eq!(
+        w.status(ids[1]),
+        BacklogStatus::Backlog,
+        "the column is full"
+    );
+    assert_eq!(w.events("analysis-started").len(), 1);
+    w.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            std::num::NonZeroU32::new(2).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
+    w.pump();
+    assert_eq!(w.status(ids[1]), BacklogStatus::InProgress, "room again");
+    assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
+}

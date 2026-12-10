@@ -1645,3 +1645,54 @@ fn board_lists_every_live_console_under_sessions_without_a_task() {
     let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(value["console"].as_array().unwrap().len(), 2, "{value}");
 }
+
+#[test]
+fn limits_round_trip_and_persist_across_processes() {
+    let home = home_with_fixture();
+    let shown = stdout(&headwork(home.path(), &["limit"]));
+    assert!(shown.contains("In progress"), "{shown}");
+    assert!(shown.contains("limit 5"), "the seeded limit: {shown}");
+    let set = headwork(home.path(), &["limit", "set", "needs_you", "3"]);
+    assert!(set.status.success(), "{}", stderr(&set));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&headwork(
+        home.path(),
+        &["limit", "show", "--json"],
+    )))
+    .unwrap();
+    assert_eq!(json["needs_you"]["limit"], 3);
+    assert_eq!(json["in_progress"]["limit"], 5);
+    assert_eq!(json["todo"]["limit"], serde_json::Value::Null);
+    let cleared = headwork(home.path(), &["limit", "clear", "in_progress"]);
+    assert!(cleared.status.success(), "{}", stderr(&cleared));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&headwork(
+        home.path(),
+        &["limit", "show", "--json"],
+    )))
+    .unwrap();
+    assert_eq!(json["in_progress"]["limit"], serde_json::Value::Null);
+    assert_eq!(json["needs_you"]["limit"], 3, "the other limit stays");
+}
+
+#[test]
+fn a_limit_of_zero_or_an_unknown_column_is_refused() {
+    let home = home_with_fixture();
+    for args in [
+        ["limit", "set", "in_progress", "0"],
+        ["limit", "set", "backlog", "2"],
+    ] {
+        let output = headwork(home.path(), &args);
+        assert!(!output.status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn board_and_status_print_the_in_progress_count_against_its_limit() {
+    let home = home_with_fixture();
+    for command in ["board", "status"] {
+        let text = stdout(&headwork(home.path(), &[command]));
+        assert!(text.contains("In progress 0/5"), "{command}: {text}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout(&headwork(home.path(), &["board", "--json"]))).unwrap();
+    assert_eq!(json["limits"]["in_progress"]["limit"], 5);
+}

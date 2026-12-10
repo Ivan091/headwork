@@ -536,6 +536,9 @@ fn start_child(
     if super::super::holds::item_held(store, env, &item)?.is_some() {
         return Ok(false);
     }
+    if !super::super::kanban::wip(store)?.pull_allowed() {
+        return Ok(false);
+    }
     let max_parallel = env.config.epics.max_parallel_for(
         ProjectName::new(item.draft.project.as_str())
             .ok()
