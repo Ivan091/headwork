@@ -133,16 +133,40 @@
     if (body.outcome === "running") {
       return "a console runs in a terminal headwork cannot focus: switch to it there";
     }
-    return "opened the console in the workspace headwork console";
+    return "opened " + (body.title || "the console") + " in the workspace headwork console";
   }
 
-  async function openConsole() {
-    const reply = await write("console", "/api/console", {});
+  async function openConsole(body) {
+    const reply = await write("console", "/api/console", body);
     if (reply) {
       say("console", withWarning(consoleText(reply), reply), false);
       render();
       await load();
     }
+  }
+
+  function consoleAge(seconds) {
+    if (seconds < 90) {
+      return seconds + " s";
+    }
+    if (seconds < 5400) {
+      return Math.round(seconds / 60) + " min";
+    }
+    return (seconds / 3600).toFixed(1) + " h";
+  }
+
+  function projectPick() {
+    const pick = make("select", "mc-pick");
+    pick.title = "the project whose main checkout the new console runs in";
+    const none = make("option", "", "no project");
+    none.value = "";
+    pick.append(none);
+    (data.projects || []).forEach((name) => {
+      const option = make("option", "", name);
+      option.value = name;
+      pick.append(option);
+    });
+    return pick;
   }
 
   const WOULD_CLEAN = ["would_remove", "would_prune"];
@@ -376,14 +400,25 @@
   function consoleSection(can) {
     const box = make("section", "mc-box");
     box.append(make("h3", "", "Console"));
-    const live = data.console;
-    box.append(make("div", "note", live
-      ? "a console runs (session " + live.session + (live.surface ? "" : ", in a terminal") + ")"
-      : "no console runs"));
+    const live = data.console || [];
+    if (!live.length) {
+      box.append(make("div", "note", "no console runs"));
+    }
+    live.forEach((item) => {
+      const where = item.project ? "in " + item.project : "no project";
+      const text = item.title + ", " + where + ", " + consoleAge(item.age_s) + (item.surface ? "" : ", in a terminal");
+      const row = [make("span", "", text)];
+      if (can) {
+        row.push(button("console:" + item.session, "Focus", "bring this console's tab to the front", () => openConsole({ session: item.session })));
+      }
+      box.append(line(...row));
+    });
     if (can) {
-      const label = live ? "Focus console" : "Open console";
+      const pick = projectPick();
       box.append(line(
-        button("console", label, "a Claude session that steers headwork with its tools, in a host pane", openConsole),
+        live.length ? null : button("console", "Open console", "a Claude session that steers headwork with its tools, in a host pane", () => openConsole({})),
+        pick,
+        button("console-new", "New console", "start another console in its own tab, in the picked project's main checkout", () => openConsole(pick.value ? { new: true, project: pick.value } : { new: true })),
         noticeOf("console"),
       ));
     }

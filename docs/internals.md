@@ -353,7 +353,7 @@ now), `backlog_analyze`, `backlog_later`, `backlog_block`, `backlog_unblock`, `b
 
 The console's CLI is fail closed: only read-only headwork subcommands pass `console-admin` (`board`, `status`, `log`, `doctor`,
 `recap <name>`, `migrate list`, `restore` without a copy, ...), and its PowerShell lines, Read of a dashboard token file and
-dashboard write routes get the same rules as Bash. Every reader of the board shows the console only while its launcher runs
+dashboard write routes get the same rules as Bash. Every reader of the board shows a console only while its launcher runs
 (`ops::console::live_only`).
 
 Each write runs the op the matching dashboard route runs (`dash_write`, `dash_actions`) with the actor `console`. A parity

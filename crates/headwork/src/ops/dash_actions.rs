@@ -59,7 +59,7 @@ pub enum ActionPath {
     Park,
     /// `POST /api/resume`.
     Resume,
-    /// `POST /api/console`: open the console, or focus the live one.
+    /// `POST /api/console`: open a console, or focus one.
     Console,
     /// `POST /api/dispatch/pause`.
     DispatchPause,
@@ -205,8 +205,16 @@ pub enum Action {
     },
     /// Start a detached `headwork resume`.
     Resume,
-    /// Open the console in the host, or focus the live one (`headwork console`).
-    Console,
+    /// Open a console in the host, or focus one (`headwork console`): the newest live one, the live one `session` names, or
+    /// with `new` another one, in `project`'s main checkout when given.
+    Console {
+        /// Start another console even while one runs.
+        new: bool,
+        /// The project whose main checkout the console runs in.
+        project: Option<String>,
+        /// The live console to focus instead of the newest.
+        session: Option<String>,
+    },
     /// Pause dispatch.
     DispatchPause {
         /// Why, shown wherever the pause is.
@@ -267,6 +275,17 @@ struct PauseBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyBody {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsoleBody {
+    #[serde(default)]
+    new: bool,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    session: Option<String>,
+}
 
 /// Why a body was refused: a message for a 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,8 +357,20 @@ impl Action {
                 Ok(Self::Resume)
             }
             ActionPath::Console => {
-                let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::Console)
+                let console: ConsoleBody = serde_json::from_slice(body).map_err(bad)?;
+                let project = words(console.project)?;
+                let session = words(console.session)?;
+                if session.is_some() && (console.new || project.is_some()) {
+                    return Err(BadBody(
+                        "`session` focuses a live console and excludes `new` and `project`"
+                            .to_owned(),
+                    ));
+                }
+                Ok(Self::Console {
+                    new: console.new,
+                    project,
+                    session,
+                })
             }
             ActionPath::DispatchPause => {
                 let pause: PauseBody = serde_json::from_slice(body).map_err(bad)?;
@@ -369,7 +400,7 @@ impl Action {
             Self::Reap { dry_run: false } => "reap",
             Self::Park { .. } => "park",
             Self::Resume => "resume",
-            Self::Console => "console",
+            Self::Console { .. } => "console",
             Self::DispatchPause { .. } => "dispatch-pause",
             Self::DispatchResume => "dispatch-resume",
         }
@@ -385,7 +416,7 @@ impl Action {
             | Self::Reap { .. }
             | Self::Park { .. }
             | Self::Resume
-            | Self::Console
+            | Self::Console { .. }
             | Self::DispatchPause { .. }
             | Self::DispatchResume => None,
         }
@@ -530,14 +561,26 @@ pub fn act(
             }
             started(store, env, detach, "resume", &serde_json::json!({}))
         }
-        Action::Console => {
-            let opened = super::console::open(
-                env.home,
-                store,
-                env.host,
-                env.exe,
-                super::console::ConsoleStart::default(),
-            )?;
+        Action::Console {
+            new,
+            project,
+            session,
+        } => {
+            let opened = if let Some(session) = session {
+                super::console::focus_session(store, env.host, session)?
+            } else {
+                super::console::open(
+                    env.home,
+                    store,
+                    env.host,
+                    env.exe,
+                    &super::console::ConsoleStart {
+                        new: *new,
+                        project: project.clone(),
+                        ..super::console::ConsoleStart::default()
+                    },
+                )?
+            };
             Acted::of(&opened)
         }
     }
@@ -652,6 +695,49 @@ mod tests {
     fn every_listed_action_has_a_path_that_names_it() {
         for path in ActionPath::ALL {
             assert_eq!(ActionPath::of(&path.sample()), Some(path), "{path:?}");
+        }
+    }
+
+    fn console(body: &str) -> Result<Action, BadBody> {
+        Action::parse(ActionPath::Console, body.as_bytes(), words)
+    }
+
+    #[test]
+    fn the_console_body_carries_new_project_and_session() {
+        assert_eq!(
+            console("{}").unwrap(),
+            Action::Console {
+                new: false,
+                project: None,
+                session: None
+            }
+        );
+        assert_eq!(
+            console(r#"{"new":true,"project":"  demo  "}"#).unwrap(),
+            Action::Console {
+                new: true,
+                project: Some("demo".to_owned()),
+                session: None
+            }
+        );
+        assert_eq!(
+            console(r#"{"session":"s-1","project":""}"#).unwrap(),
+            Action::Console {
+                new: false,
+                project: None,
+                session: Some("s-1".to_owned())
+            }
+        );
+    }
+
+    #[test]
+    fn the_console_body_refuses_a_session_with_new_or_a_project_and_unknown_fields() {
+        for body in [
+            r#"{"new":true,"session":"s-1"}"#,
+            r#"{"project":"demo","session":"s-1"}"#,
+            r#"{"x":1}"#,
+        ] {
+            assert!(console(body).is_err(), "{body}");
         }
     }
 

@@ -145,7 +145,7 @@ the tailnet (`docs/dashboard.md`, sections 8a to 8c); the tick's notifications a
 
 ## The console
 
-`headwork console [--model M] [--effort E] [--here] [--continue]` opens a Claude session for steering headwork when the
+`headwork console [--model M] [--effort E] [--here] [--continue] [--new] [--project P]` opens a Claude session for steering headwork when the
 dashboard is out of reach or a change takes many steps (`docs/decisions/2026-12-09-console-session.md`). It acts only on
 the user's words, through the dashboard's own ops, logged as actor `console`; its rules are `rules/console.md` (override
 in `<home>/rules/console.md`).
@@ -153,15 +153,19 @@ in `<home>/rules/console.md`).
 - By default it opens a pane in the host, in the workspace `headwork console`, running `headwork console --here` there;
   `--here` runs it in the current terminal. The session is `claude --remote-control` (the phone reaches it in the Claude
   app), Sonnet at effort medium unless named, in `<home>/console/`, with the role `console` in its environment.
-- One console at a time: asked again, headwork focuses the live one (with `--here`, names its session) and starts none.
-  The dashboard's Machine panel has the same Open console button (`POST /api/console`).
-- `--continue` resumes the last console conversation; without it every console starts fresh. Close it with `/exit`.
+- Several consoles run at once, each in its own tab titled `console`, `console-2`, ... (the lowest free number). Asked again,
+  headwork focuses the newest live one (with `--here`, names its session) and starts none; `--new` starts another
+  (`docs/decisions/2026-12-10-several-consoles.md`). `--project P` runs it in P's main checkout instead of `<home>/console/`, so
+  P's `CLAUDE.md` is its context; without `--new`, `--project P` focuses the console already running in P's checkout and otherwise starts one. The rules and guard are the same there (no edits, git writes or builds), and an unknown
+  project is an error naming the known ones.
+  The dashboard's Machine panel lists every live console with Focus, and has New console with a project pick (`POST /api/console`).
+- `--continue` resumes the newest ended console conversation in the folder it ran in (`--project` with a different folder is refused), under the title the opener chose or, when a live console holds it, the lowest free one; without it every console starts fresh. Close it with `/exit`.
 - It has read tools, the backlog's tools and the task actions (close, drop, cancel, queue, answer, clean, reap, review
   reopen), and no spawn: work starts from a backlog item. Park, resume, restart, update, `tick --install`, publishing and
   logins stay the user's: type them in its pane as `! headwork park`.
-- Park and resume leave it out; it holds no task folder, so `restart` does not wait on it. `reap` and `leftovers` treat
-  it as any managed session. `headwork doctor` lists a live console (check `console`, information only) and `headwork
-  board` shows it under "sessions without a task".
+- Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` and `leftovers` treat
+  it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork
+  board` shows them under "sessions without a task".
 
 ## Restart: park, then resume
 

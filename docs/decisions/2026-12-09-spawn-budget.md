@@ -114,3 +114,14 @@ test -p headwork --test <binary>`):
 
 One real tick was not run for these numbers: `headwork tick` is the user's to run, and the number of spawns of one depends on
 the live sessions and pull requests. `HEADWORK_SPAWN_LOG=<file> headwork tick` then `sort <file> | uniq -c | sort -rn` gives it.
+
+## Zero real terminal hosts and zero `claude` launches (2026-12-10)
+
+Backlog #570. `the_cli_accepts_merge_auto_for_an_item_with_commands` ran `headwork spawn` over a temporary home whose config
+said `host = "wmux"`, so every `cargo test` opened a real pane with a Sonnet session and its reviewer. Many test configs
+write `host = "wmux"` (the config parser needs a host), so the guard is in the binary: `ops::host_for` returns the fake host
+for a home inside a `target/tmp` folder (`Home::is_test_scratch`), where every test home lives, as it does for a sandbox
+home, unless the config names a `host_bin` (the tests that point it at a missing binary want the real adapter's failure).
+
+The spawn budget for the `claude` launch and for `wmux` is zero: a test binary's spawn log has no `claude` and no `node`
+(wmux) line. `doctor` still builds the configured host (`configured_host`) because its tests exercise a missing host binary.

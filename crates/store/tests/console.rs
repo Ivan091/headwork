@@ -30,8 +30,8 @@ fn a_fresh_store_takes_a_console_session_without_a_task() {
     let (_, task) = store.session("c-1").unwrap().unwrap();
     assert_eq!(task, None, "no task");
     assert_eq!(
-        store.live_console_session().unwrap().map(|row| row.id),
-        Some("c-1".to_owned()),
+        ids(store.live_console_sessions().unwrap()),
+        vec!["c-1".to_owned()],
         "found by its role"
     );
 }
@@ -98,17 +98,17 @@ fn console_usage_is_recorded_and_summed_under_the_console_role() {
 #[test]
 fn the_board_shows_the_live_console_and_drops_it_once_ended() {
     let mut store = Store::open_in_memory().unwrap();
-    assert!(store.board(false).unwrap().console.is_none(), "none yet");
+    assert!(store.board(false).unwrap().console.is_empty(), "none yet");
     store
         .record_session(&console_row("c-1"), Actor::User)
         .unwrap();
     assert_eq!(
-        store.board(false).unwrap().console.map(|row| row.id),
-        Some("c-1".to_owned()),
+        ids(store.board(false).unwrap().console),
+        vec!["c-1".to_owned()],
         "live"
     );
     store.session_ended("c-1", Some(0)).unwrap();
-    assert!(store.board(false).unwrap().console.is_none(), "ended");
+    assert!(store.board(false).unwrap().console.is_empty(), "ended");
     assert_eq!(
         store.last_console_session().unwrap().map(|row| row.id),
         Some("c-1".to_owned()),
@@ -116,8 +116,36 @@ fn the_board_shows_the_live_console_and_drops_it_once_ended() {
     );
 }
 
+fn ids(rows: Vec<headwork_store::SessionRow>) -> Vec<String> {
+    rows.into_iter().map(|row| row.id).collect()
+}
+
 #[test]
-fn the_newest_console_row_is_the_live_one() {
+fn every_live_console_row_is_listed_newest_first() {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .record_session(&console_row("c-1"), Actor::User)
+        .unwrap();
+    store.session_ended("c-1", Some(0)).unwrap();
+    store
+        .record_session(&console_row("c-2"), Actor::User)
+        .unwrap();
+    store
+        .record_session(&console_row("c-3"), Actor::User)
+        .unwrap();
+    assert_eq!(
+        ids(store.live_console_sessions().unwrap()),
+        vec!["c-3".to_owned(), "c-2".to_owned()]
+    );
+    assert_eq!(
+        ids(store.board(false).unwrap().console),
+        vec!["c-3".to_owned(), "c-2".to_owned()],
+        "the board lists both"
+    );
+}
+
+#[test]
+fn continue_picks_the_newest_ended_console_even_while_others_run() {
     let mut store = Store::open_in_memory().unwrap();
     store
         .record_session(&console_row("c-1"), Actor::User)
@@ -127,7 +155,14 @@ fn the_newest_console_row_is_the_live_one() {
         .record_session(&console_row("c-2"), Actor::User)
         .unwrap();
     assert_eq!(
-        store.live_console_session().unwrap().map(|row| row.id),
+        store
+            .last_ended_console_session()
+            .unwrap()
+            .map(|row| row.id),
+        Some("c-1".to_owned())
+    );
+    assert_eq!(
+        store.last_console_session().unwrap().map(|row| row.id),
         Some("c-2".to_owned())
     );
 }

@@ -4025,14 +4025,18 @@ fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
 }
 
 fn live_console(w: &mut World, surface: Option<&str>) -> String {
-    let id = "console-1".to_owned();
+    live_console_as(w, "console-1", "console", surface)
+}
+
+fn live_console_as(w: &mut World, id: &str, title: &str, surface: Option<&str>) -> String {
+    let id = id.to_owned();
     w.store
         .record_session(
             &headwork_store::NewSession {
                 id: id.clone(),
                 task_id: None,
                 role: headwork_core::Role::Console,
-                rc_name: "console".to_owned(),
+                rc_name: title.to_owned(),
                 host: "wmux".to_owned(),
                 host_workspace: None,
                 host_surface: None,
@@ -4081,16 +4085,90 @@ fn the_console_route_takes_an_empty_body_and_opens_then_focuses_the_console() {
 }
 
 #[test]
-fn the_machine_view_shows_the_console_only_while_one_runs() {
+fn the_console_route_takes_new_project_and_session() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    live_console(&mut w, Some("surf-1"));
+    let focused = act(&mut w, "/api/console", "{}", &detach);
+    assert_eq!(focused.status, 200, "{}", focused.body);
+    assert_eq!(focused.body["outcome"], "focused", "{}", focused.body);
+    let again = act(&mut w, "/api/console", r#"{"new":true}"#, &detach);
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(again.body["outcome"], "opened", "{}", again.body);
+    assert_eq!(again.body["title"], "console-2", "{}", again.body);
+    let main = forward(&w.dir.path().join("demo"));
+    let project = act(
+        &mut w,
+        "/api/console",
+        r#"{"new":true,"project":"demo"}"#,
+        &detach,
+    );
+    assert_eq!(project.status, 200, "{}", project.body);
+    let spawns: Vec<String> = w
+        .host
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("spawn "))
+        .collect();
+    assert_eq!(spawns.len(), 2, "{spawns:?}");
+    assert!(
+        spawns.last().unwrap().contains(&format!(" in {main} ")),
+        "{spawns:?}"
+    );
+    let session = act(
+        &mut w,
+        "/api/console",
+        r#"{"session":"console-1"}"#,
+        &detach,
+    );
+    assert_eq!(session.status, 200, "{}", session.body);
+    assert_eq!(session.body["session"], "console-1", "{}", session.body);
+}
+
+#[test]
+fn the_console_route_refuses_an_unknown_project_and_a_session_with_new() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let unknown = act(&mut w, "/api/console", r#"{"project":"nope"}"#, &detach);
+    assert_ne!(unknown.status, 200, "{}", unknown.body);
+    assert!(
+        unknown.body.to_string().contains("known projects: demo"),
+        "{}",
+        unknown.body
+    );
+    let both = act(
+        &mut w,
+        "/api/console",
+        r#"{"new":true,"session":"console-1"}"#,
+        &detach,
+    );
+    assert_eq!(both.status, 400, "{}", both.body);
+    assert!(
+        w.host
+            .calls()
+            .iter()
+            .all(|call| !call.starts_with("spawn ")),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn the_machine_view_lists_every_live_console_and_the_projects_to_pick() {
     let mut w = analysis_world();
     let db = w.home.store_path();
     let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    assert!(view.console.is_none(), "no console yet");
-    let id = live_console(&mut w, Some("surf-9"));
+    assert!(view.console.is_empty(), "no console yet");
+    assert_eq!(view.projects, vec!["demo".to_owned()], "the project pick");
+    let first = live_console(&mut w, Some("surf-9"));
+    live_console_as(&mut w, "console-2", "console-2", None);
     let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    let console = view.console.expect("a live console");
-    assert!(format!("{console:?}").contains(&id), "{console:?}");
-    assert!(format!("{console:?}").contains("surf-9"), "{console:?}");
+    assert_eq!(view.console.len(), 2, "{:?}", view.console);
+    assert_eq!(view.console[0].title, "console-2", "newest first");
+    assert_eq!(view.console[0].project, None);
+    assert_eq!(view.console[1].session, first);
+    assert_eq!(view.console[1].surface.as_deref(), Some("surf-9"));
+    assert_eq!(view.console[1].title, "console");
 }
 
 #[test]
