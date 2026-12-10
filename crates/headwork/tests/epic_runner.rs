@@ -2765,6 +2765,7 @@ fn nothing_starts_while_dispatch_is_paused_and_the_next_child_starts_after_the_r
     );
 }
 
+#[test]
 fn a_plain_epic_starts_its_children_from_master_and_holds_two_that_plan_a_migration() {
     let mut rig = world_with("max_parallel = 3\n", "");
     let epic = rig.epic("Plain epic");

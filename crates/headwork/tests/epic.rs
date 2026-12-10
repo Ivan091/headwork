@@ -3551,11 +3551,11 @@ fn an_analyzers_go_during_a_dispatch_pause_records_the_go_and_spawns_nothing_unt
     let item = w.store.backlog_item(id).unwrap();
     assert!(item.go_at.is_some(), "the go is recorded");
     let tasks = w.store.board(true).unwrap().tasks;
+    assert_eq!(tasks.len(), 1, "only the analyzer exists: {tasks:?}");
+    assert_ne!(w.status(id), BacklogStatus::InProgress, "not started");
 }
 
 #[test]
-assert_ne!(w.status(id), BacklogStatus::InProgress, "not started");
-
 fn analysis_split_and_plan_integration_opt_an_epic_into_an_integration_branch() {
     let mut w = world();
     let (plain, analyzer) = w.analyze_plain("Plain split");
