@@ -84,7 +84,8 @@ pub struct Note {
     pub id: String,
     /// One line for lists.
     pub title: String,
-    /// The release or commit that brings the change.
+    /// For the reader only: the release or commit that brings the change. Headwork's own notes wait for the release by
+    /// the installed build's commit tree, never by this field.
     #[serde(default)]
     pub since: Option<String>,
     /// Operating systems the note applies to (`windows`, `macos`, `linux`); empty means all.
@@ -430,6 +431,8 @@ pub enum Standing {
     Invalid,
     /// Applies here and is not settled.
     Pending,
+    /// Applies here and is not settled, but the installed build does not carry the note yet.
+    Unreleased,
     /// Settled as applied.
     Applied,
     /// Settled as skipped.
@@ -445,6 +448,7 @@ impl Standing {
         match self {
             Self::Invalid => "invalid",
             Self::Pending => "pending",
+            Self::Unreleased => "unreleased",
             Self::Applied => "applied",
             Self::Skipped => "skipped",
             Self::NotApplicable => "not-applicable",
@@ -454,12 +458,15 @@ impl Standing {
 
 /// The standing of each note on `machine`, in the notes' order, given what the machine recorded (note id to state).
 ///
-/// A recorded note keeps its recorded state even when the filters would now exclude it.
+/// A recorded note keeps its recorded state even when the filters would now exclude it. `carried` says, per note id,
+/// whether the installed build carries the note; a note it has no answer for counts as carried, and an unsettled
+/// applicable note the build does not carry is [`Standing::Unreleased`].
 #[must_use]
 pub fn standings(
     notes: &[Note],
     recorded: &BTreeMap<String, Settled>,
     machine: &Machine,
+    carried: &BTreeMap<String, bool>,
 ) -> Vec<(String, Standing)> {
     notes
         .iter()
@@ -467,7 +474,13 @@ pub fn standings(
             let standing = match recorded.get(&note.id) {
                 Some(Settled::Applied) => Standing::Applied,
                 Some(Settled::Skipped) => Standing::Skipped,
-                None if note.applies_to(machine) => Standing::Pending,
+                None if note.applies_to(machine) => {
+                    if carried.get(&note.id).copied().unwrap_or(true) {
+                        Standing::Pending
+                    } else {
+                        Standing::Unreleased
+                    }
+                }
                 None => Standing::NotApplicable,
             };
             (note.id.clone(), standing)
@@ -756,7 +769,12 @@ say = "Run `headwork tick --install`."
             ("a".to_owned(), Settled::Applied),
             ("b".to_owned(), Settled::Skipped),
         ]);
-        let got = standings(&notes, &recorded, &machine("windows", None, &["headwork"]));
+        let got = standings(
+            &notes,
+            &recorded,
+            &machine("windows", None, &["headwork"]),
+            &BTreeMap::new(),
+        );
         let words: Vec<_> = got
             .iter()
             .map(|(id, s)| format!("{id}:{}", s.as_str()))
@@ -765,6 +783,52 @@ say = "Run `headwork tick --install`."
             words,
             ["a:applied", "b:skipped", "c:pending", "d:not-applicable"],
             "standings"
+        );
+    }
+
+    #[test]
+    fn an_uncarried_note_is_unreleased_unless_settled_or_filtered() {
+        let with_id = |id: &str| Note {
+            id: id.to_owned(),
+            ..sample()
+        };
+        let notes = vec![
+            with_id("a"),
+            with_id("b"),
+            with_id("c"),
+            with_id("d"),
+            Note {
+                os: vec!["linux".to_owned()],
+                ..with_id("e")
+            },
+        ];
+        let recorded = BTreeMap::from([("b".to_owned(), Settled::Applied)]);
+        let carried = BTreeMap::from([
+            ("a".to_owned(), false),
+            ("b".to_owned(), false),
+            ("c".to_owned(), true),
+            ("e".to_owned(), false),
+        ]);
+        let got = standings(
+            &notes,
+            &recorded,
+            &machine("windows", None, &["headwork"]),
+            &carried,
+        );
+        let words: Vec<_> = got
+            .iter()
+            .map(|(id, s)| format!("{id}:{}", s.as_str()))
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "a:unreleased",
+                "b:applied",
+                "c:pending",
+                "d:pending",
+                "e:not-applicable"
+            ],
+            "uncarried waits, settled keeps, unknown counts as carried"
         );
     }
 

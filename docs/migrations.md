@@ -83,7 +83,7 @@ say = "Run `headwork tick --install` after the Allow ask."
 ```
 
 Fields: `id` (the file name without `.toml`), `title`, `why`; optional `since` (a release tag or a date, for the reader
-only: headwork does not compare it with the installed release), `os` (`windows`, `macos`, `linux`; empty means all),
+only: headwork does not compare it with anything; a headwork note waits for the release by the build's commit, section 4), `os` (`windows`, `macos`, `linux`; empty means all),
 `machines` (names from `[machine] name` in `config.toml`; empty means every machine), `requires` (projects whose main checkout the machine
 must have), `check` (a command that exits 0 when the note is already applied, so a fresh machine skips it; only `apply`
 runs it) and `pull` (default `true`; `false` skips the implicit `git pull --ff-only` of section 4, for a note that
@@ -93,16 +93,22 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
 
 ## 4. How a machine finds what it has not applied
 
-- `headwork migrate` (new command; the MCP tool `migrate_list` is for workers too): `list` (pending, applied, skipped,
+- `headwork migrate` (new command; the MCP tool `migrate_list` is for workers too): `list` (pending, unreleased, applied, skipped,
   not applicable, invalid), `show <id>`, `apply <id>` (runs agent steps; stops at the first confirm or user step and
   prints the ask), `mark <id> applied|skipped --reason`, `check [<path>]`.
 - Source of truth is GitHub: the notes are read from each repository's default branch on GitHub, never from a
   local checkout. `headwork migrate` runs `git fetch` (SSH, batch mode, as `clean` does) in the local clone and reads
   `origin/<default>:migrations/` with `git show`, so a machine sees a new note before it pulls and whatever its
   checkout is on. Repositories: every configured project (claude-config is one),
-  headwork's own notes come from `Ivan091/headwork` the same way. A note's `since` is documentation only:
-  headwork never compares it with the installed release, so a note can be pending before `update` installs the change
-  it needs; the note's `check` decides, and only `apply` runs it.
+  headwork's own notes come from `Ivan091/headwork` the same way. A note's `since` is documentation only and is never compared.
+  A note waits for the release instead by the installed build's commit: a release build knows its commit (`version::commit()`),
+  and a note is carried when its file is in that commit's tree (`<commit>:migrations/<id>.toml`, asked in the same
+  `git cat-file --batch` as the notes). The repository it applies to is the one whose clone resolves that commit, so
+  headwork's own checkout; every other project's notes are unchanged. An unsettled note the build does not carry is
+  `unreleased` (not `pending`): `migrate list` says "comes with the next release: `headwork update`", and it stays out of
+  the tick finding, digest, dashboard and `doctor`. A dev build (no commit) and a commit no clone resolves hold nothing back.
+  The read cache is keyed on the installed commit too, so the first read after `headwork update` sees the change. The
+  note's `check` decides, and only `apply` runs it.
 - A note whose commit is not in the local `HEAD` yet gets an implicit first agent step: `git pull --ff-only` in that
   checkout (a confirm step when the checkout is dirty or not on the default branch; once confirmed it first checks out
   the default branch when the tree is clean, and refuses when it is not); `pull = false` in a note skips it. Filters
@@ -202,7 +208,9 @@ names two repositories (a project named `notes` and a folder `Notes` give `notes
 
 `apply` fetches first and refuses to run when the note's repository failed to fetch or read (an applied note must come from
 the newest notes; `--from` resumes from the refs already fetched). It exits 1 and prints the problems for a note that is
-not valid, and for `--from` past the last step; a note that does not apply on this machine exits 0 as not applicable.
+not valid, and for `--from` past the last step; a note that does not apply on this machine exits 0 as not applicable. A
+note the installed build does not carry yet (`unreleased`, section 4) stops before the check and any step with exit 5 and
+the line to run `headwork update`; `mark` still settles it by hand.
 It runs the note's `check` first; exit 0 records the note as applied without running a step. Otherwise it runs the
 `agent` steps in order and stops at the first `confirm` step (exit 3) or `user` step (exit 4), printing what to ask and
 the line that goes on once the user agreed: `headwork migrate apply <note> --from <step> --confirmed` (a confirm step runs
