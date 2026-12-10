@@ -354,6 +354,34 @@ Do it.
 }
 
 #[test]
+fn spawn_naming_merge_is_the_users_choice_and_one_without_it_is_not() {
+    let home = common::tempdir();
+    let config = fixture("config.toml").replace(
+        "[machine]",
+        "[machine]\nhost_bin = \"S:/no-such-host/wmux.js\"",
+    );
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    std::fs::write(home.path().join("brief.md"), "# Task\n\nDo it.\n").unwrap();
+    let brief = home.path().join("brief.md").display().to_string();
+    headwork(
+        home.path(),
+        &["spawn", "me-sim", "named", &brief, "--merge", "ask"],
+    );
+    headwork(home.path(), &["spawn", "me-sim", "plain", &brief]);
+    let store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    let named = store.find_task("me-sim-named").unwrap().unwrap();
+    let plain = store.find_task("me-sim-plain").unwrap().unwrap();
+    assert!(
+        store.merge_chosen_by_user(named.id).unwrap(),
+        "--merge names the user's choice"
+    );
+    assert!(
+        !store.merge_chosen_by_user(plain.id).unwrap(),
+        "the table's default is not"
+    );
+}
+
+#[test]
 fn reap_dry_run_ends_nothing_and_reports_its_plan() {
     let home = home_with_fixture();
     let output = headwork(home.path(), &["reap", "--dry-run", "--json"]);

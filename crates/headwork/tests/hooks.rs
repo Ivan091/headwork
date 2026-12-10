@@ -8275,6 +8275,48 @@ fn an_ask_task_may_not_run_the_delivery_script_without_no_merge() {
 }
 
 #[test]
+fn the_delivery_script_merge_follows_the_ask_mode_through_bash() {
+    let mut w = world("", false);
+    w.start();
+    let merging = json!({ "command": "bash scripts/ship.sh -m x" });
+    w.pre("Bash", &merging);
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())],
+        "an ask task's delivery merges"
+    );
+    w.pre(
+        "Bash",
+        &json!({ "command": "scripts/ship.sh -m x --no-merge" }),
+    );
+    assert_eq!(w.denies().len(), 1, "--no-merge does not merge");
+    let ask = headwork_store::NewAsk {
+        task_id: Some(w.task.id),
+        session_id: None,
+        kind: headwork_core::AskKind::Review,
+        question: "Ship it?".to_owned(),
+        options: vec!["Ship it".to_owned(), "Drop it".to_owned()],
+        header: None,
+    };
+    let id = w.store.open_ask(&ask, Actor::Hook).unwrap();
+    w.store.answer_ask(id, "Ship it", Actor::User).unwrap();
+    w.pre("Bash", &merging);
+    assert_eq!(w.denies().len(), 1, "an answered Review ask releases it");
+    let mut auto = world("", false);
+    auto.start();
+    auto.store
+        .set_task_merge(
+            auto.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    auto.pre("Bash", &merging);
+    assert!(auto.denies().is_empty(), "an auto task merges");
+}
+
+#[test]
 fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user_file() {
     let mut w = world("enforce = true", false);
     w.start();
