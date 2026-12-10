@@ -25,6 +25,13 @@ run like a single tick, runs every `[tick] every_s` seconds (300) counted from t
 run is a `tick-loop-run` event in `headwork log`. When the installed program is not the build the loop started from, or the store's
 schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build: the Windows launcher, at once, and launchd.
 
+The loop runs two kinds of pass. A full pass (every stage) runs every `[tick] every_s`; a fast pass runs only the stages that start no
+child process when nothing is due (`asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
+`launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
+`headwork tick --nudge` does it, and so do the stop and session-end hooks and a dashboard write that starts a task or answers an ask.
+Each pass prints `tick-pass: full|fast <n> spawns <ms> ms` to `tick.log`; the spawns of an hour are those of the full passes, a fast
+pass starts none in a quiet state. `runaway` keeps dividing by the time since the last full pass, its own last run.
+
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh`, wmux and
 cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never

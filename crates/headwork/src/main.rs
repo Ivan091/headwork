@@ -38,22 +38,24 @@ use headwork::ops::sandbox::OfflineGit;
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
-use headwork::ops::tick::{TickEnv, tick};
+use headwork::ops::tick::{TickCache, TickEnv, tick_pass};
 use headwork::ops::tick_lock::{self, Acquired};
 use headwork::ops::tick_loop::{self, LoopOptions};
+use headwork::ops::tick_wake;
 use headwork::ops::update::{
     LOCK_WAIT, SystemBuilds, SystemClock, ThisBuild, UpdateEnv, UpdateLock, UpdateOptions, after,
     update,
 };
 use headwork::ops::usage::{self, UsageOptions};
 use headwork::ops::wait::Target as WaitTarget;
-use headwork::ops::waiting::LiveSlots;
+use headwork::ops::waiting::{CachedSlots, LiveSlots};
 use headwork::ops::{Env, git_host, host_for};
 use headwork_adapters::disk::SystemDisks;
 use headwork_adapters::git::Gh;
 use headwork_adapters::release::Curl;
 use headwork_core::backlog::TaskHolds;
 use headwork_core::guard::{ToolCall, check_tool};
+use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::Limits;
 use headwork_core::{
     Actor, CloseMode, Config, Decision, Effort, FindingId, MergeMode, Model, PermissionMode,
@@ -179,7 +181,7 @@ enum Command {
         uninstall: bool,
         /// Keep running the tick in this process, every `[tick] every_s` seconds, until stopped. Exits 75 when a newer
         /// build is installed or the store's schema is newer than this build knows.
-        #[arg(long = "loop", conflicts_with_all = ["install", "uninstall", "json"])]
+        #[arg(long = "loop", conflicts_with_all = ["install", "uninstall", "json", "nudge"])]
         looping: bool,
         /// Stop the loop after this many runs.
         #[arg(long, requires = "looping", hide = true)]
@@ -187,6 +189,9 @@ enum Command {
         /// Seconds between loop runs instead of `[tick] every_s`.
         #[arg(long, requires = "looping", hide = true)]
         every_s: Option<u64>,
+        /// Touch the nudge file: a running loop then runs its fast stages within one sleep slice.
+        #[arg(long, conflicts_with_all = ["install", "uninstall", "looping", "json"])]
+        nudge: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1566,6 +1571,12 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             json,
             ..
         } if install || uninstall => return schedule_command(install, json, out),
+        Command::Tick { nudge: true, .. } => {
+            let home = Home::locate()?;
+            tick_wake::nudge(home.root());
+            writeln!(out, "tick nudged")?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Tick {
             looping: true,
             runs,
@@ -1733,7 +1744,16 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Answer { ask, choice, json } => {
             answer_command(&mut store, &ctx, AskId(ask), &choice, json, out)
         }
-        Command::Tick { json, .. } => tick_command(&mut store, &ctx, json, out),
+        Command::Tick { json, .. } => tick_command(
+            &mut store,
+            &ctx,
+            TickMode {
+                json,
+                pass: Pass::Full,
+            },
+            &mut TickCache::default(),
+            out,
+        ),
         Command::Jobs { json } => jobs_command(&mut store, &ctx, json, out),
         Command::Job {
             action: JobAction::Forget { id, reason },
@@ -3745,10 +3765,11 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
 fn tick_loop_command(options: LoopOptions, out: &mut impl Write) -> Result<ExitCode> {
     let home = Home::locate()?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
+    let mut cache = TickCache::default();
     tick_loop::run(
         &home,
         options,
-        |store, config, out| {
+        |store, config, pass, out| {
             store
                 .sync_projects(config)
                 .context("recording the configured projects")?;
@@ -3757,17 +3778,26 @@ fn tick_loop_command(options: LoopOptions, out: &mut impl Write) -> Result<ExitC
                 config,
                 exe: &exe,
             };
-            tick_command(store, &ctx, false, out).map(|_| ())
+            let mode = TickMode { json: false, pass };
+            tick_command(store, &ctx, mode, &mut cache, out).map(|_| ())
         },
         out,
     )
+}
+
+/// How one run of the tick prints and which stages it runs.
+#[derive(Debug, Clone, Copy)]
+struct TickMode {
+    json: bool,
+    pass: Pass,
 }
 
 /// Runs one tick under a lock file, so two overlapping scheduler runs never act at once.
 fn tick_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
-    json: bool,
+    mode: TickMode,
+    cache: &mut TickCache,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     let now = tick_lock::now_s();
@@ -3775,7 +3805,7 @@ fn tick_command(
         Acquired::Held(lock) => lock,
         Acquired::Busy(stamp) => return tick_busy(store, stamp, now, out),
     };
-    tick_run(store, ctx, json, out)
+    tick_run(store, ctx, mode, cache, out)
 }
 
 fn tick_busy(
@@ -3802,16 +3832,18 @@ fn tick_busy(
 fn tick_run(
     store: &mut Store,
     ctx: &Ctx<'_>,
-    json: bool,
+    mode: TickMode,
+    cache: &mut TickCache,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
+    let TickMode { json, pass } = mode;
     let temp = std::env::temp_dir();
     let report = if ctx.home.is_sandbox() {
         let git = git_host(ctx.home);
         let slots = headwork::ops::waiting::FakeSlots::default();
         let branches = headwork_adapters::branch_diff::FakeBranchDiff::new();
         ctx.with_actor(Actor::Tick, |env| {
-            tick(
+            tick_pass(
                 store,
                 &TickEnv {
                     env,
@@ -3824,6 +3856,8 @@ fn tick_run(
                     branches: &branches,
                     dash: &headwork::ops::dash::SystemDash,
                 },
+                pass,
+                cache,
             )
         })?
     } else {
@@ -3832,12 +3866,13 @@ fn tick_run(
             home: ctx.home,
             exe: ctx.exe,
         };
-        let slots = LiveSlots {
+        let live = LiveSlots {
             home: ctx.home,
             exe: ctx.exe,
         };
+        let slots = CachedSlots::new(&live);
         ctx.with_actor(Actor::Tick, |env| {
-            tick(
+            tick_pass(
                 store,
                 &TickEnv {
                     env,
@@ -3850,6 +3885,8 @@ fn tick_run(
                     branches: &headwork_adapters::branch_diff::SystemBranchDiff,
                     dash: &headwork::ops::dash::SystemDash,
                 },
+                pass,
+                cache,
             )
         })?
     };

@@ -26,6 +26,7 @@ use headwork_core::ladder::{self, LadderFacts, Rung};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
 use headwork_core::slots::WaitFacts;
 use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFacts, StuckVerdict};
+use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck, TickStage};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
@@ -241,19 +242,49 @@ pub struct TickReport {
 ///
 /// Fails when the store fails; a failing host, git host or disk is reported as a finding instead.
 pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
+    tick_pass(store, tick_env, Pass::Full, &mut TickCache::default())
+}
+
+/// What a long-lived loop keeps from one pass to the next.
+///
+/// A fast pass then asks nothing it already knows: whether the host answered and whether the queue was held back, both as
+/// the last full pass found them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TickCache {
+    host_up: Option<bool>,
+    queue_paused: bool,
+}
+
+/// Runs one pass of the tick: every stage for [`Pass::Full`], only the fast stages (`headwork_core::tick_cadence`) for
+/// [`Pass::Fast`], which also leaves the sweeps and the tick stamp to the next full pass.
+///
+/// # Errors
+///
+/// Fails when the store fails; a failing host, git host or disk is reported as a finding instead.
+pub fn tick_pass(
+    store: &mut Store,
+    tick_env: &TickEnv<'_>,
+    pass: Pass,
+    cache: &mut TickCache,
+) -> Result<TickReport> {
     let env = tick_env.env;
+    let host_up = match (pass, cache.host_up) {
+        (Pass::Fast, Some(up)) => up,
+        _ => env.host.ping().is_ok(),
+    };
     let mut run = Run {
         store,
         t: tick_env,
         limits: tick_env.limits,
         enforce: env.config.hooks.enforce,
+        pass,
         seen: BTreeMap::new(),
         stopped: Vec::new(),
         fetched: BTreeSet::new(),
         report: TickReport {
             enforce: env.config.hooks.enforce,
-            host_up: env.host.ping().is_ok(),
-            queue_paused: false,
+            host_up,
+            queue_paused: pass == Pass::Fast && cache.queue_paused,
             lines: Vec::new(),
             started: Vec::new(),
             update: None,
@@ -298,9 +329,13 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("held_notices", Run::held_notices)?;
     run.stage("dash", Run::dash)?;
     run.stage("usage", Run::usage)?;
-    run.sweep(FindingId::TickError)?;
-    run.sweep(FindingId::TickHung)?;
-    run.store.record_tick()?;
+    cache.host_up = Some(run.report.host_up);
+    cache.queue_paused = run.report.queue_paused;
+    if pass == Pass::Full {
+        run.sweep(FindingId::TickError)?;
+        run.sweep(FindingId::TickHung)?;
+        run.store.record_tick()?;
+    }
     Ok(run.report)
 }
 
@@ -309,6 +344,7 @@ struct Run<'a, 'b> {
     t: &'a TickEnv<'b>,
     limits: Limits,
     enforce: bool,
+    pass: Pass,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
     fetched: BTreeSet<String>,
@@ -1002,6 +1038,9 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn stage(&mut self, name: &str, stage: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        if !self.pass.runs(name) {
+            return Ok(());
+        }
         match stage(self) {
             Ok(()) => Ok(()),
             Err(error) => self.error(&format!("stage:{name}"), None, &format!("{error:#}")),
@@ -3342,7 +3381,9 @@ impl<'b> Run<'_, 'b> {
         }
         let machine = self.store.machine_mode()?;
         if machine == MachineMode::Normal || machine == MachineMode::Resuming {
-            super::prs::refresh_dependencies(self.store, self.env(), self.t.git)?;
+            if self.pass == Pass::Full {
+                super::prs::refresh_dependencies(self.store, self.env(), self.t.git)?;
+            }
             self.report.started = pump(self.store, self.env(), self.t.git)?;
         }
         Ok(())

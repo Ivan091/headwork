@@ -318,6 +318,13 @@ installed-program stamp check the dashboard shares. Test knobs `--runs N` and `-
 over a sandbox home. Events: `tick-loop-run`, `tick-woke`, `tick-loop-restart`. `[tick] every_s` is the interval
 (`docs/reference.md`).
 
+Two cadences (`core/src/tick_cadence.rs`, `docs/decisions/2026-12-10-tick-cadence-groups.md`): `Pass::Full` runs all 37 stages every
+`every_s` and is the only pass that sweeps `tick-error`/`tick-hung` and stamps `last_tick_at`; `Pass::Fast` runs the 8 stages in
+`fast_stages()` every `[tick] fast_s` (60) or on a nudge. `ops/tick.rs` `tick_pass` takes the pass and a `TickCache` (the host
+answer and `queue_paused` of the last full pass) that the loop keeps between passes; `waiting::CachedSlots` reads the process table
+once per pass. `ops/tick_wake.rs` is the nudge file `<home>/tick.wake`. `adapters/src/spawns.rs` counts child processes started
+through `timed` and the process tools; the loop prints `tick-pass: full|fast <n> spawns <ms> ms` per pass.
+
 ## MCP and CLI parity
 
 Not every MCP tool is a subcommand, and the names differ where a flag cannot carry the argument's shape. The rule: a tool and

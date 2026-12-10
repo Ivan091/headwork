@@ -299,6 +299,7 @@ pub fn git_bash_parents() -> Option<std::collections::HashMap<u32, Option<u32>>>
         return Some(std::collections::HashMap::new());
     }
     GIT_BASH_PS.iter().find_map(|program| {
+        crate::spawns::note();
         let output = Command::new(program).arg("-el").output().ok()?;
         output
             .status
@@ -315,6 +316,7 @@ pub fn git_bash_pids() -> Option<std::collections::HashSet<u32>> {
         return None;
     }
     GIT_BASH_PS.iter().find_map(|program| {
+        crate::spawns::note();
         let output = Command::new(program)
             .arg("-el")
             .stdin(std::process::Stdio::null())
@@ -477,6 +479,7 @@ mod imp {
     }
 
     pub(super) fn kill_tree(pid: u32) -> Result<bool, ProcError> {
+        crate::spawns::note();
         let status = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output()
@@ -489,6 +492,7 @@ mod imp {
     }
 
     pub(super) fn kill_one(pid: u32) -> Result<bool, ProcError> {
+        crate::spawns::note();
         let status = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
             .output()
@@ -501,6 +505,7 @@ mod imp {
     }
 
     pub(super) fn is_alive(pid: u32) -> Result<bool, ProcError> {
+        crate::spawns::note();
         let output = Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
@@ -513,6 +518,7 @@ mod imp {
     }
 
     pub(super) fn pids_named(image: &str) -> Result<Vec<u32>, ProcError> {
+        crate::spawns::note();
         let output = Command::new("tasklist")
             .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"])
             .output()
@@ -659,6 +665,7 @@ mod imp {
     }
 
     pub(super) fn pids_named(image: &str) -> Result<Vec<u32>, ProcError> {
+        crate::spawns::note();
         let output = Command::new("pgrep")
             .args(["-x", image])
             .output()

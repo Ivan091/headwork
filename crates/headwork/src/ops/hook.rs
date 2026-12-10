@@ -272,6 +272,7 @@ pub fn run_hook(
     }
     if matches!(event, HookEvent::Stop | HookEvent::SessionEnd) {
         read_usage(store, env, &session, input);
+        super::tick_wake::nudge(env.home.root());
     }
     let task = session.task_id.map(|id| store.task(id)).transpose()?;
     let call = Call {

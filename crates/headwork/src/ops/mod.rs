@@ -83,6 +83,7 @@ pub mod store_backup;
 pub mod tick;
 pub mod tick_lock;
 pub mod tick_loop;
+pub mod tick_wake;
 pub mod ticket;
 pub mod title;
 pub mod trust;

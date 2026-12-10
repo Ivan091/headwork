@@ -92,6 +92,7 @@ fn run_fed(
         program: program.clone(),
         source,
     };
+    crate::spawns::note();
     let stdin = if input.is_some() {
         Stdio::piped()
     } else {
