@@ -321,8 +321,8 @@ turn enforcement on before that.
 `headwork shadow-report --since <when>` reads only events at or after `<when>` (an RFC 3339 time, a date `YYYY-MM-DD`
 as midnight UTC, or a span back from now such as `24h`, `7d`); text and `--json` both carry the window. Each rule's
 mode (`Log` or `Enforce`) is a constant in code, `RuleId::mode`, listed in `docs/headwork-guard-rules.md`; the retired
-`[hooks] enforce_rules` and `enforce` still win where set, and the config warning lists them as droppable
-(unknown ids are a config error; the tick's closing of dropped tasks and removing still wait for `enforce`, while the merged-grace close and the ending of a closing task's own session do not; settling a review an older build left in `asking` does not,
+`[hooks] enforce` still wins where set and the config warning lists it as droppable; `enforce_rules` is retired (2026-12-10) and ignored
+(the tick's closing of dropped tasks and removing still wait for `enforce`, while the merged-grace close and the ending of a closing task's own session do not; settling a review an older build left in `asking` does not,
 since it is policy, not a deny, `docs/review-flows.md` section 16);
 `doctor` and `shadow-report` show the rules that block. A worker that started background work (a background
 `Bash`, `Monitor`, `Agent` or `Workflow`) since its last prompt may stop: it waits for the notification.

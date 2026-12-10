@@ -1,0 +1,13 @@
+id = "2026-12-10-retire-enforce-rules"
+title = "Drop hooks.enforce_rules from config.toml: rules block only by their mode in code"
+since = "2026-12-10"
+requires = ["headwork"]
+why = """`[hooks] enforce_rules` is retired: headwork loads a config that still sets it with one warning and ignores it. A guard \
+rule now blocks only by its mode in code (`RuleId::mode`) or under `hooks.enforce`. A rule that blocked on this machine \
+only because it was listed there (such as worker-edit-outside) goes back to logging would-deny events. Delete the key \
+from ~/.headwork/config.toml to silence the warning."""
+check = '! grep -q "^enforce_rules" ~/.headwork/config.toml'
+
+[[step]]
+kind = "confirm"
+run = "headwork config check"

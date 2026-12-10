@@ -480,15 +480,23 @@ mode = \"workspaces\"
 }
 
 #[test]
-fn enforce_rules_name_known_rules_and_enforce_only_those() {
+fn retired_enforce_rules_is_ignored_and_reported_and_enforce_blocks_every_rule() {
     use headwork_core::RuleId;
-    let listed = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\", \"child-fable\"]\n";
+    let listed = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\", \"no-such-rule\"]\n";
+    assert_eq!(
+        retired_paths(listed),
+        vec!["hooks.enforce_rules".to_owned()],
+        "reported once"
+    );
     let config = Config::parse(listed, "t").unwrap();
-    assert!(config.hooks.enforces(RuleId::WorkerEditOutside), "listed");
-    assert!(config.hooks.enforces(RuleId::WorkerFable), "old spelling");
+    assert_eq!(
+        config.hooks.enforces(RuleId::WorkerEditOutside),
+        RuleId::WorkerEditOutside.mode() == headwork_core::vocabulary::RuleMode::Enforce,
+        "a listed rule keeps its mode in code"
+    );
     assert!(
         !config.hooks.enforces(RuleId::AskPush),
-        "unlisted keeps its mode in code"
+        "an unlisted rule keeps its mode in code"
     );
     assert!(
         config.hooks.enforces(RuleId::UserOnly),
@@ -499,20 +507,6 @@ fn enforce_rules_name_known_rules_and_enforce_only_those() {
         all.hooks.enforces(RuleId::AskPush),
         "enforce covers every rule"
     );
-    assert!(
-        !machine().hooks.enforces(RuleId::AskPush),
-        "a logging rule is not enforced by default"
-    );
-    assert!(
-        machine().hooks.enforces(RuleId::UserOnly),
-        "an enforcing rule is by default"
-    );
-    assert!(machine().hooks.enforce_rules.is_empty(), "default is empty");
-    let unknown = Config::parse(
-        "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"no-such-rule\"]\n",
-        "t",
-    );
-    assert!(unknown.is_err(), "unknown id");
 }
 
 #[test]

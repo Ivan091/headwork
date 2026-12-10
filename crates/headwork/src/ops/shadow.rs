@@ -33,7 +33,7 @@ pub struct Sample {
 pub struct RuleHits {
     /// The rule id.
     pub rule: String,
-    /// Whether a deny by this rule blocks now: its mode in code, or the retired `hooks.enforce` and `hooks.enforce_rules`.
+    /// Whether a deny by this rule blocks now: its mode in code, or the retired `hooks.enforce`.
     pub enforced: bool,
     /// How many times.
     pub count: usize,

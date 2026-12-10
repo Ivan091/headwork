@@ -557,7 +557,7 @@ or exported earlier in its own shell or one that encloses it, not in a pipeline,
 after it (`docs/decisions/2026-12-07-dash-home-reach.md`), so `--tailnet`, `--open`, `--rotate-token` and a server on any
 port, which would print, open, rotate or serve with the user's kept token, are refused, while
 `HEADWORK_HOME=$TMP/h headwork dash --port 8799` previews over a home of the worker's own
-(`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules` or `[hooks] enforce` is on; the
+(`core/src/guard/dash_write.rs`; shadow: `worker-dash-write` logs until its mode in code changes or `[hooks] enforce` is on; the
 unmanaged sessions are not covered; a Read of a token file is guarded too, and a PowerShell call gets all
 three checks, `$env:HEADWORK_HOME = '..'` counting as the throwaway home only when it comes before the dash). `dash/token.js` runs first: it
 moves the token into `localStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`

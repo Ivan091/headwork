@@ -8,8 +8,7 @@ use anyhow::{Context, Result, bail};
 use headwork_core::config::expand_home;
 use headwork_core::config::{HostKind, RetiredHit};
 use headwork_core::sandbox::is_sandbox_home;
-use headwork_core::vocabulary::RuleMode;
-use headwork_core::{Actor, Config, ProjectOverlay, RuleId, TaskName};
+use headwork_core::{Actor, Config, ProjectOverlay, TaskName};
 use headwork_store::Store;
 use sha2::{Digest, Sha256};
 
@@ -475,19 +474,6 @@ fn hooks_droppable(table: &toml::Table, config: &Config) -> Vec<String> {
     let mut droppable = Vec::new();
     if hooks.contains_key("enforce") && !config.hooks.enforce {
         droppable.push("hooks.enforce".to_owned());
-    }
-    if hooks.contains_key("enforce_rules") {
-        let (kept, redundant): (Vec<RuleId>, Vec<RuleId>) = config
-            .hooks
-            .enforce_rules
-            .iter()
-            .partition(|rule| rule.mode() == RuleMode::Log);
-        if kept.is_empty() {
-            droppable.push("hooks.enforce_rules".to_owned());
-        } else if !redundant.is_empty() {
-            let names: Vec<&str> = redundant.iter().map(|rule| rule.as_str()).collect();
-            droppable.push(format!("hooks.enforce_rules entries {}", names.join(", ")));
-        }
     }
     droppable
 }

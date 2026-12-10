@@ -603,7 +603,7 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
     let install = install();
     let store = install.home.open_store().unwrap();
     log_would_deny(&store, "stop-unfinished");
-    log_would_deny(&store, "child-edit-outside");
+    log_would_deny(&store, "worker-edit-outside");
     let hooks = Config::parse_tuned(
         "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\"]\n",
         "t",
@@ -618,34 +618,28 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
         .collect();
     assert_eq!(
         enforced,
-        [("stop-unfinished", true), ("worker-edit-outside", true)],
-        "stop-unfinished by its mode in code, the old spelling by the retired list"
-    );
-    assert!(
-        report
-            .enforce_rules
-            .contains(&"worker-edit-outside".to_owned()),
-        "listed"
+        [("stop-unfinished", true), ("worker-edit-outside", false)],
+        "only the mode in code enforces; the retired list changes nothing"
     );
     assert!(
         report.enforce_rules.contains(&"stop-unfinished".to_owned()),
         "by mode"
     );
+    assert!(
+        !report
+            .enforce_rules
+            .contains(&"worker-edit-outside".to_owned()),
+        "not by the retired list"
+    );
 }
 
 #[test]
-fn doctor_names_the_rules_that_enforce() {
+fn doctor_reports_the_rules_that_enforce_by_mode() {
     let install = install();
-    let config = install.home.root().join("config.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    write(
-        &config,
-        &format!("{text}\n[hooks]\nenforce_rules = [\"worker-edit-outside\"]\n"),
-    );
     let report = run(&install, &FakeProbe::default());
     let check = report.checks.iter().find(|c| c.id == "enforce").unwrap();
     assert_eq!(check.status, Status::Ok, "{check:?}");
-    assert!(check.detail.contains("worker-edit-outside"), "{check:?}");
+    assert!(check.detail.contains("by their mode in code"), "{check:?}");
 }
 
 #[test]
