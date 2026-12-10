@@ -819,6 +819,9 @@ pub fn start_detached(
     if logon {
         process.arg("--logon");
     }
+    if store.despite_pause() {
+        process.arg("--despite-pause");
+    }
     process
         .args(["--wait", &wait_for_host.as_secs().to_string()])
         .arg("--home")
@@ -922,8 +925,8 @@ fn left_by_pause(store: &Store) -> Result<String> {
     let waiting = store.dispatch_waiting()?;
     Ok(format!(
         "dispatch is paused: interrupted tasks, the respawn of lost items, the queue and the runners were left alone \
-         ({} queued, {} go-marked waiting); `headwork dispatch resume` starts the queue and the items, an interrupted task \
-         comes back with `headwork resume --despite-pause` or a resume after dispatch runs",
+         ({} queued, {} go-marked waiting); `headwork dispatch resume` starts the queue and the items; an interrupted task \
+         comes back with `headwork resume --despite-pause`, and an item whose task was lost stays blocked until you unblock it",
         waiting.queued, waiting.go_marked
     ))
 }

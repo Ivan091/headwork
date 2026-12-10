@@ -1725,7 +1725,9 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             wait,
             home,
             json,
-        } => return resume_command(&Home::at(home)?, logon, wait, json, out),
+        } => {
+            return resume_command(&Home::at(home)?, (logon, wait), (json, despite_pause), out);
+        }
         Command::Finish {
             task,
             wait_pid,
@@ -2092,9 +2094,8 @@ fn restart_command(
 
 fn resume_command(
     home: &Home,
-    logon: bool,
-    wait: u64,
-    json: bool,
+    (logon, wait): (bool, u64),
+    (json, despite_pause): (bool, bool),
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     let claude_dir = home.claude_dir().to_path_buf();
@@ -2106,6 +2107,9 @@ fn resume_command(
     let own_surface = resume::own_surface();
     if let Some(surface) = own_surface {
         let detached = standalone(home, Actor::User, |store, env| {
+            if despite_pause {
+                store.allow_despite_pause();
+            }
             if resume::would_close(store, env, &surface)? {
                 resume::start_detached(store, env, logon, opts.wait_for_host).map(Some)
             } else {
@@ -2126,6 +2130,9 @@ fn resume_command(
         }
     }
     let report = standalone(home, Actor::User, |store, env| {
+        if despite_pause {
+            store.allow_despite_pause();
+        }
         resume(store, env, &*git_host(env.home), &opts)
     })?;
     if json {

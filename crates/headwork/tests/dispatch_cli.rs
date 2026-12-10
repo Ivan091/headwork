@@ -127,3 +127,20 @@ fn resuming_a_running_dispatch_changes_nothing() {
         err(&output)
     );
 }
+
+#[test]
+fn a_resume_by_hand_accepts_the_override_while_dispatch_is_paused() {
+    let home = home();
+    headwork(home.path(), &["dispatch", "pause"]);
+    let output = headwork(
+        home.path(),
+        &[
+            "resume",
+            "--despite-pause",
+            "--home",
+            home.path().to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(out(&headwork(home.path(), &["dispatch"])).contains("paused"));
+}

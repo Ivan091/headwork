@@ -21,4 +21,4 @@ the rule is that nothing that stopped comes back until dispatch runs or the user
 command by the CLI flag or the dashboard header, and a command that starts work creates the task it names, so every task
 it creates is the user's own start. The finding's days are `PAUSE_FINDING_DAYS` (7), and `dispatch` joins the guard's
 admin commands, so a worker session cannot run it. A resume under a pause still lists and blocks items with no live
-task, but respawns lost items only after dispatch runs again, by the next `headwork resume`.
+task, but does not respawn lost items: they stay blocked until the user unblocks them.
