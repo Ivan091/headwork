@@ -727,11 +727,6 @@ pub struct RetiredKey {
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
-        path: "epics.integration_review",
-        since: "2026-12-10",
-        replacement: None,
-    },
-    RetiredKey {
         path: "project.*.migrations",
         since: "2026-12-10",
         replacement: None,
