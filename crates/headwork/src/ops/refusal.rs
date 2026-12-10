@@ -60,6 +60,25 @@ impl Refusal {
         Self::new(RefusalKind::Guard, message)
     }
 
+    /// A verb only the user runs, refused to a caller that acts as a worker.
+    ///
+    /// A caller that carries a session id (`HEADWORK_SESSION`) is named, so a user typing in a session's shell learns
+    /// why the shell counts as that worker and where to run the verb instead.
+    #[must_use]
+    pub fn user_only(verb: &str, session: Option<&str>) -> Self {
+        let message = session.map_or_else(
+            || format!("a worker does not {verb}: ask the user"),
+            |id| {
+                format!(
+                    "this shell carries session `{id}` (the environment variable HEADWORK_SESSION), so it acts as that \
+                     worker, and a worker does not {verb}: the user runs it from a plain terminal that does not carry \
+                     HEADWORK_SESSION, or from the dashboard if it offers it"
+                )
+            },
+        );
+        Self::guard(message)
+    }
+
     /// The request is malformed.
     #[must_use]
     pub fn bad_input(message: impl Into<String>) -> Self {

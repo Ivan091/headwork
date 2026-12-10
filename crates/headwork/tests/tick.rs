@@ -3486,7 +3486,7 @@ fn force_keeps_the_worktree_of_a_dropped_task_with_no_pull_request() {
     let (task, dir) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
     let env = env_as!(w, Actor::User);
-    let report = close_forced(&mut w.store, &env, &w.git, task.id).unwrap();
+    let report = close_forced(&mut w.store, &env, &w.git, task.id, None).unwrap();
     assert_eq!(report.state, TaskState::Closed, "{report:?}");
     assert!(dir.exists(), "kept, never deleted");
     let ask = w.store.topic_ask(task.id, "worktree").unwrap().unwrap();
@@ -3504,7 +3504,7 @@ fn force_still_refuses_a_task_that_was_not_dropped_and_has_no_pull_request() {
     let (task, dir) = dirty_closing_asked(&mut w, "sand");
     run_tick(&mut w);
     let env = env_as!(w, Actor::User);
-    let refused = close_forced(&mut w.store, &env, &w.git, task.id).unwrap_err();
+    let refused = close_forced(&mut w.store, &env, &w.git, task.id, None).unwrap_err();
     assert!(refused.to_string().contains("was not dropped"), "{refused}");
     assert!(dir.exists(), "nothing deleted");
     assert_eq!(state(&w, &task), TaskState::Closing, "still closing");

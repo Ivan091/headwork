@@ -1483,17 +1483,17 @@ fn force_finishes_a_stuck_close_by_keeping_the_refused_worktree() {
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "work"]);
     let env = env!(w);
     let git_host = FakeGit::new();
-    let refused = close_forced(&mut w.store, &env, &git_host, task.id).unwrap_err();
+    let refused = close_forced(&mut w.store, &env, &git_host, task.id, None).unwrap_err();
     assert!(
         refused.to_string().contains("stuck in closing"),
         "{refused}"
     );
     let report = close(&mut w.store, &env, task.id, None).unwrap();
     assert_eq!(report.state, TaskState::Closing, "stuck: {report:?}");
-    let none = close_forced(&mut w.store, &env, &git_host, task.id).unwrap_err();
+    let none = close_forced(&mut w.store, &env, &git_host, task.id, None).unwrap_err();
     assert!(none.to_string().contains("has none"), "{none}");
     git_host.set("worked", merged_pr(PrState::Open));
-    let open = close_forced(&mut w.store, &env, &git_host, task.id).unwrap_err();
+    let open = close_forced(&mut w.store, &env, &git_host, task.id, None).unwrap_err();
     assert!(open.to_string().contains("is open"), "{open}");
     assert_eq!(
         w.store.task(task.id).unwrap().state,
@@ -1501,7 +1501,7 @@ fn force_finishes_a_stuck_close_by_keeping_the_refused_worktree() {
         "unchanged"
     );
     git_host.set("worked", merged_pr(PrState::Merged));
-    let report = close_forced(&mut w.store, &env, &git_host, task.id).unwrap();
+    let report = close_forced(&mut w.store, &env, &git_host, task.id, None).unwrap();
     assert_eq!(report.state, TaskState::Closed, "{report:?}");
     assert!(dir.exists(), "the worktree stays on disk");
     let row = w.store.worktree_of(task.id).unwrap().unwrap();
@@ -1545,14 +1545,23 @@ fn force_is_refused_while_a_job_runs_or_for_a_worker() {
         .unwrap();
     let git_host = FakeGit::new();
     git_host.set("worked", merged_pr(PrState::Merged));
-    let job = close_forced(&mut w.store, &env, &git_host, task.id).unwrap_err();
+    let job = close_forced(&mut w.store, &env, &git_host, task.id, None).unwrap_err();
     assert!(job.to_string().contains("no live job"), "{job}");
     let worker = Env {
         actor: Actor::Worker,
         ..env!(w)
     };
-    let refused = close_forced(&mut w.store, &worker, &git_host, task.id).unwrap_err();
+    let refused = close_forced(&mut w.store, &worker, &git_host, task.id, None).unwrap_err();
     assert!(refused.to_string().contains("worker"), "{refused}");
+    let named = close_forced(&mut w.store, &worker, &git_host, task.id, Some("sess-1"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        named.contains("sess-1")
+            && named.contains("HEADWORK_SESSION")
+            && named.contains("plain terminal"),
+        "{named}"
+    );
     assert_eq!(
         w.store.task(task.id).unwrap().state,
         TaskState::Closing,
