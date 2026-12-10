@@ -526,28 +526,30 @@ impl GitHost for Gh {
                 command: "api graphql".to_owned(),
                 message: format!("`{url}` is not a pull request URL"),
             })?;
-        let mut args = vec!["api".to_owned()];
-        if host != "github.com" {
-            args.push("--hostname".to_owned());
-            args.push(host);
-        }
-        args.extend([
-            "graphql".to_owned(),
-            "-f".to_owned(),
-            format!("query={COMMENTS_QUERY}"),
-            "-f".to_owned(),
-            format!("owner={owner}"),
-            "-f".to_owned(),
-            format!("name={name}"),
-            "-F".to_owned(),
-            format!("number={number}"),
-        ]);
         let shown = format!("api graphql {owner}/{name}#{number}");
-        let text = self.run_gh(&args, &shown)?;
-        parse_pr_comments(&text).map_err(|source| GitHostError::Parse {
-            command: shown,
-            source,
-        })
+        let base = [
+            ("owner", owner),
+            ("name", name),
+            ("number", number.to_string()),
+        ];
+        let mut fetch = |query: &str, variables: &[(&str, String)]| {
+            let mut args = vec!["api".to_owned()];
+            if host != "github.com" {
+                args.push("--hostname".to_owned());
+                args.push(host.clone());
+            }
+            args.extend([
+                "graphql".to_owned(),
+                "-f".to_owned(),
+                format!("query={query}"),
+            ]);
+            for (key, value) in variables {
+                args.push(if *key == "number" { "-F" } else { "-f" }.to_owned());
+                args.push(format!("{key}={value}"));
+            }
+            self.run_gh(&args, &shown)
+        };
+        read_pr_comments(&mut fetch, &shown, &base)
     }
 
     fn post_pr_reply(
@@ -640,12 +642,29 @@ pub fn parse_reply_id(text: &str, thread: bool) -> Result<String, serde_json::Er
         .ok_or_else(|| serde::de::Error::custom("the answer holds no comment id"))
 }
 
-const COMMENTS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
-repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
-comments(first: 100) { nodes { id databaseId author { login } body createdAt } } \
-reviews(first: 100) { nodes { id databaseId author { login } body createdAt } } \
-reviewThreads(first: 100) { nodes { id isResolved path line originalLine \
-comments(first: 100) { nodes { id databaseId author { login } body createdAt } } } } } } }";
+const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
+const COMMENT_FIELDS: &str = "id databaseId author { login } body createdAt";
+
+fn pull_connection_query(connection: &str, selection: &str) -> String {
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!, $after: String) {{ \
+repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ \
+{connection}(first: 100, after: $after) {{ {PAGE_INFO} nodes {{ {selection} }} }} }} }} }}"
+    )
+}
+
+fn thread_comments_query() -> String {
+    format!(
+        "query($thread: ID!, $after: String) {{ node(id: $thread) {{ ... on PullRequestReviewThread {{ \
+comments(first: 100, after: $after) {{ {PAGE_INFO} nodes {{ {COMMENT_FIELDS} }} }} }} }} }}"
+    )
+}
+
+fn threads_selection() -> String {
+    format!(
+        "id isResolved path line originalLine comments(first: 100) {{ {PAGE_INFO} nodes {{ {COMMENT_FIELDS} }} }}"
+    )
+}
 
 /// The host, owner, repository and number a pull request URL names.
 fn split_pr_url(url: &str) -> Option<(String, String, String, i64)> {
@@ -661,33 +680,28 @@ fn split_pr_url(url: &str) -> Option<(String, String, String, i64)> {
 }
 
 #[derive(Deserialize)]
-struct RawComments {
-    data: RawData,
-}
-
-#[derive(Deserialize)]
-struct RawData {
-    repository: Option<RawRepository>,
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    #[serde(default)]
+    has_next_page: bool,
+    end_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawRepository {
-    pull_request: Option<RawPull>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawPull {
-    comments: Nodes<RawComment>,
-    reviews: Nodes<RawComment>,
-    review_threads: Nodes<RawThread>,
-}
-
-#[derive(Deserialize)]
 struct Nodes<T> {
     #[serde(default = "Vec::new")]
     nodes: Vec<T>,
+    page_info: Option<PageInfo>,
+}
+
+impl<T> Nodes<T> {
+    fn next_cursor(&self) -> Option<String> {
+        self.page_info
+            .as_ref()
+            .filter(|info| info.has_next_page)
+            .and_then(|info| info.end_cursor.clone())
+    }
 }
 
 #[derive(Deserialize)]
@@ -719,21 +733,126 @@ struct RawThread {
     comments: Nodes<RawComment>,
 }
 
-/// Reads the answer of the comments query into the comments: conversation comments, then reviews with a body, then
-/// the comments of each review thread.
+/// One GraphQL request of the comments read: the query and its variables (`number` is sent typed, the rest as strings).
+pub type GraphqlFetch<'a> = dyn FnMut(&str, &[(&str, String)]) -> Result<String, GitHostError> + 'a;
+
+fn request_page<T: serde::de::DeserializeOwned>(
+    fetch: &mut GraphqlFetch<'_>,
+    shown: &str,
+    (query, variables, pointer): (&str, &[(&str, String)], &str),
+) -> Result<Nodes<T>, GitHostError> {
+    let parse = |source| GitHostError::Parse {
+        command: shown.to_owned(),
+        source,
+    };
+    let text = fetch(query, variables)?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(parse)?;
+    let found = value.pointer(pointer).cloned().ok_or_else(|| {
+        parse(serde::de::Error::custom(
+            "the answer holds no such connection",
+        ))
+    })?;
+    serde_json::from_value(found).map_err(parse)
+}
+
+fn read_connection<T: serde::de::DeserializeOwned>(
+    fetch: &mut GraphqlFetch<'_>,
+    shown: &str,
+    request: (&str, &[(&str, String)], &str),
+    first: Option<Nodes<T>>,
+) -> Result<Vec<T>, GitHostError> {
+    let (query, base, pointer) = request;
+    let mut variables = base.to_vec();
+    let mut all = Vec::new();
+    let mut current = first;
+    loop {
+        let page = match current.take() {
+            Some(page) => page,
+            None => request_page(fetch, shown, (query, &variables, pointer))?,
+        };
+        let next = page.next_cursor();
+        all.extend(page.nodes);
+        let Some(cursor) = next else {
+            return Ok(all);
+        };
+        variables.retain(|(key, _)| *key != "after");
+        variables.push(("after", cursor));
+    }
+}
+
+/// Reads every comment of a pull request through `fetch`, paging each connection until GraphQL reports no next page.
+///
+/// The connections are the conversation comments, reviews, review threads and the comments of each thread. The result is
+/// the conversation comments, then the reviews with a body, then the comments of each review thread.
 ///
 /// # Errors
 ///
-/// Returns the parser's error, including for an answer without the pull request (`gh` prints the errors of a query it
-/// could not run as JSON too).
-pub fn parse_pr_comments(text: &str) -> Result<Vec<PrComment>, serde_json::Error> {
-    let raw: RawComments = serde_json::from_str(text)?;
-    let pull = raw
-        .data
-        .repository
-        .and_then(|repository| repository.pull_request)
-        .ok_or_else(|| serde::de::Error::custom("the answer holds no pull request"))?;
-    let plain = |raw: RawComment, kind: CommentKind| PrComment {
+/// Returns the first error of `fetch`, and [`GitHostError::Parse`] for an answer that does not read, including one
+/// without the pull request (`gh` prints the errors of a query it could not run as JSON too).
+pub fn read_pr_comments(
+    fetch: &mut GraphqlFetch<'_>,
+    shown: &str,
+    base: &[(&str, String)],
+) -> Result<Vec<PrComment>, GitHostError> {
+    let pull = "/data/repository/pullRequest";
+    let comments = read_connection::<RawComment>(
+        fetch,
+        shown,
+        (
+            &pull_connection_query("comments", COMMENT_FIELDS),
+            base,
+            &format!("{pull}/comments"),
+        ),
+        None,
+    )?;
+    let reviews = read_connection::<RawComment>(
+        fetch,
+        shown,
+        (
+            &pull_connection_query("reviews", COMMENT_FIELDS),
+            base,
+            &format!("{pull}/reviews"),
+        ),
+        None,
+    )?;
+    let threads = read_connection::<RawThread>(
+        fetch,
+        shown,
+        (
+            &pull_connection_query("reviewThreads", &threads_selection()),
+            base,
+            &format!("{pull}/reviewThreads"),
+        ),
+        None,
+    )?;
+    let mut found = assemble_plain(comments, reviews);
+    for thread in threads {
+        let replies = read_connection::<RawComment>(
+            fetch,
+            shown,
+            (
+                &thread_comments_query(),
+                &[("thread", thread.id.clone())],
+                "/data/node/comments",
+            ),
+            Some(thread.comments),
+        )?;
+        let line = thread.line.or(thread.original_line);
+        for raw in replies {
+            found.push(PrComment {
+                thread_id: Some(thread.id.clone()),
+                resolved: thread.is_resolved,
+                path: thread.path.clone(),
+                line,
+                ..plain_comment(raw, CommentKind::Thread)
+            });
+        }
+    }
+    Ok(found)
+}
+
+fn plain_comment(raw: RawComment, kind: CommentKind) -> PrComment {
+    PrComment {
         id: raw.id,
         database_id: raw.database_id,
         kind,
@@ -744,33 +863,21 @@ pub fn parse_pr_comments(text: &str) -> Result<Vec<PrComment>, serde_json::Error
         path: None,
         line: None,
         created_at: raw.created_at,
-    };
-    let mut found: Vec<PrComment> = pull
-        .comments
-        .nodes
+    }
+}
+
+fn assemble_plain(comments: Vec<RawComment>, reviews: Vec<RawComment>) -> Vec<PrComment> {
+    let mut found: Vec<PrComment> = comments
         .into_iter()
-        .map(|raw| plain(raw, CommentKind::Issue))
+        .map(|raw| plain_comment(raw, CommentKind::Issue))
         .collect();
     found.extend(
-        pull.reviews
-            .nodes
+        reviews
             .into_iter()
             .filter(|raw| !raw.body.trim().is_empty())
-            .map(|raw| plain(raw, CommentKind::Review)),
+            .map(|raw| plain_comment(raw, CommentKind::Review)),
     );
-    for thread in pull.review_threads.nodes {
-        let line = thread.line.or(thread.original_line);
-        for raw in thread.comments.nodes {
-            found.push(PrComment {
-                thread_id: Some(thread.id.clone()),
-                resolved: thread.is_resolved,
-                path: thread.path.clone(),
-                line,
-                ..plain(raw, CommentKind::Thread)
-            });
-        }
-    }
-    Ok(found)
+    found
 }
 
 #[derive(Deserialize)]
@@ -1452,5 +1559,125 @@ M #2"
             git.post_pr_reply("https://github.com/o/r/pull/1", None, "c")
                 .is_err()
         );
+    }
+
+    fn comment_nodes(prefix: &str, from: usize, to: usize) -> Vec<serde_json::Value> {
+        (from..to)
+            .map(|n| {
+                serde_json::json!({
+                    "id": format!("{prefix}{n}"),
+                    "databaseId": n,
+                    "author": {"login": "u"},
+                    "body": "text",
+                    "createdAt": "2026-12-10T00:00:00Z",
+                })
+            })
+            .collect()
+    }
+
+    fn page(nodes: &[serde_json::Value], next: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+            "nodes": nodes,
+        })
+    }
+
+    fn pull(field: &str, connection: &serde_json::Value) -> String {
+        serde_json::json!({"data": {"repository": {"pullRequest": {field: connection}}}})
+            .to_string()
+    }
+
+    fn thread(id: &str, replies: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "isResolved": false, "path": "a.rs", "line": 3, "originalLine": null, "comments": replies,
+        })
+    }
+
+    #[test]
+    fn more_than_a_hundred_items_of_every_kind_are_all_read() {
+        let mut asked: Vec<(String, Option<String>)> = Vec::new();
+        let mut fetch = |query: &str, variables: &[(&str, String)]| {
+            let after = variables
+                .iter()
+                .find(|(key, _)| *key == "after")
+                .map(|(_, value)| value.clone());
+            let kind = if query.contains("node(id") {
+                "thread-replies"
+            } else if query.contains("reviewThreads(") {
+                "threads"
+            } else if query.contains("reviews(") {
+                "reviews"
+            } else {
+                "comments"
+            };
+            asked.push((kind.to_owned(), after.clone()));
+            Ok(match (kind, after.as_deref()) {
+                ("comments", None) => {
+                    pull("comments", &page(&comment_nodes("c", 0, 100), Some("c100")))
+                }
+                ("comments", Some("c100")) => {
+                    pull("comments", &page(&comment_nodes("c", 100, 130), None))
+                }
+                ("reviews", None) => {
+                    pull("reviews", &page(&comment_nodes("r", 0, 100), Some("r100")))
+                }
+                ("reviews", Some("r100")) => {
+                    pull("reviews", &page(&comment_nodes("r", 100, 101), None))
+                }
+                ("threads", None) => pull(
+                    "reviewThreads",
+                    &page(
+                        &[thread(
+                            "t0",
+                            &page(&comment_nodes("a", 0, 100), Some("a100")),
+                        )],
+                        Some("t100"),
+                    ),
+                ),
+                ("threads", Some("t100")) => pull(
+                    "reviewThreads",
+                    &page(
+                        &[thread("t1", &page(&comment_nodes("b", 0, 2), None))],
+                        None,
+                    ),
+                ),
+                ("thread-replies", Some("a100")) => serde_json::json!({
+                    "data": {"node": {"comments": page(&comment_nodes("a", 100, 140), None)}}
+                })
+                .to_string(),
+                other => {
+                    return Err(GitHostError::Failed {
+                        command: "fetch".to_owned(),
+                        message: format!("unexpected request {other:?}"),
+                    });
+                }
+            })
+        };
+        let base = [
+            ("owner", "o".to_owned()),
+            ("name", "r".to_owned()),
+            ("number", "7".to_owned()),
+        ];
+        let found = read_pr_comments(&mut fetch, "shown", &base).unwrap();
+        let count = |kind: CommentKind| found.iter().filter(|c| c.kind == kind).count();
+        assert_eq!(count(CommentKind::Issue), 130, "{asked:?}");
+        assert_eq!(count(CommentKind::Review), 101, "{asked:?}");
+        assert_eq!(count(CommentKind::Thread), 142, "{asked:?}");
+        let late = found.iter().find(|c| c.id == "a139").unwrap();
+        assert_eq!(late.thread_id.as_deref(), Some("t0"));
+        assert_eq!(late.path.as_deref(), Some("a.rs"));
+        assert!(
+            found
+                .iter()
+                .any(|c| c.id == "b1" && c.thread_id.as_deref() == Some("t1"))
+        );
+    }
+
+    #[test]
+    fn an_answer_without_the_pull_request_is_a_parse_error() {
+        let mut fetch =
+            |_: &str, _: &[(&str, String)]| Ok(r#"{"data":{"repository":null}}"#.to_owned());
+        let error = read_pr_comments(&mut fetch, "shown", &[]).unwrap_err();
+        assert!(matches!(error, GitHostError::Parse { .. }), "{error:?}");
     }
 }
