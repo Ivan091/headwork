@@ -1021,3 +1021,15 @@ fn the_tick_interval_defaults_to_five_minutes_and_stays_in_range() {
         "an unknown key is refused"
     );
 }
+
+#[test]
+fn the_fast_interval_defaults_to_a_minute_and_stays_in_range() {
+    let config = Config::parse(ONLY_MACHINE, "t").unwrap();
+    assert_eq!(config.tick.fast_s, 60, "default");
+    let set = Config::parse(&format!("{ONLY_MACHINE}[tick]\nfast_s = 30\n"), "t").unwrap();
+    assert_eq!(set.tick.fast_s, 30, "set");
+    for bad in [0, 9, 86_401] {
+        let text = format!("{ONLY_MACHINE}[tick]\nfast_s = {bad}\n");
+        assert!(Config::parse(&text, "t").is_err(), "{bad} is refused");
+    }
+}

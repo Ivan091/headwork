@@ -65,6 +65,43 @@ impl SlotProbe for LiveSlots<'_> {
     }
 }
 
+/// A probe that reads the process table at most once per kind in its life: one pass of the tick, whose stages then share
+/// one read.
+#[derive(Debug)]
+pub struct CachedSlots<'a> {
+    inner: &'a dyn SlotProbe,
+    processes: std::cell::OnceCell<Vec<Proc>>,
+    snapshot: std::cell::OnceCell<(Vec<Proc>, bool)>,
+}
+
+impl<'a> CachedSlots<'a> {
+    /// Wraps `inner`.
+    #[must_use]
+    pub const fn new(inner: &'a dyn SlotProbe) -> Self {
+        Self {
+            inner,
+            processes: std::cell::OnceCell::new(),
+            snapshot: std::cell::OnceCell::new(),
+        }
+    }
+}
+
+impl SlotProbe for CachedSlots<'_> {
+    fn processes(&self) -> Vec<Proc> {
+        self.processes
+            .get_or_init(|| self.inner.processes())
+            .clone()
+    }
+
+    fn snapshot(&self) -> (Vec<Proc>, bool) {
+        self.snapshot.get_or_init(|| self.inner.snapshot()).clone()
+    }
+
+    fn pump(&self) -> Result<()> {
+        self.inner.pump()
+    }
+}
+
 /// One session to check.
 #[derive(Debug, Clone, Copy)]
 pub struct Candidate<'a> {

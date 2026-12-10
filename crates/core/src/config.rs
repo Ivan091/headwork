@@ -70,6 +70,9 @@ pub enum ConfigError {
     /// `[tick] every_s` is outside the range a loop can keep.
     #[error("tick.every_s {0} is not between {min} and {max} seconds", min = TickConfig::MIN_EVERY_S, max = TickConfig::MAX_EVERY_S)]
     TickEvery(u32),
+    /// `[tick] fast_s` is outside the range a loop can keep.
+    #[error("tick.fast_s {0} is not between {min} and {max} seconds", min = TickConfig::MIN_EVERY_S, max = TickConfig::MAX_EVERY_S)]
+    TickFast(u32),
 }
 
 /// What is wrong with a template.
@@ -1844,6 +1847,8 @@ impl Default for GatesConfig {
 pub struct TickConfig {
     /// Seconds between two runs of the loop, from the end of one run to the start of the next.
     pub every_s: u32,
+    /// Seconds between two fast passes, which run only the stages that start no child process in a quiet state.
+    pub fast_s: u32,
 }
 
 impl TickConfig {
@@ -1855,7 +1860,10 @@ impl TickConfig {
 
 impl Default for TickConfig {
     fn default() -> Self {
-        Self { every_s: 300 }
+        Self {
+            every_s: 300,
+            fast_s: 60,
+        }
     }
 }
 
@@ -1960,6 +1968,9 @@ impl Config {
     fn validate(&self) -> Result<(), ConfigError> {
         if !(TickConfig::MIN_EVERY_S..=TickConfig::MAX_EVERY_S).contains(&self.tick.every_s) {
             return Err(ConfigError::TickEvery(self.tick.every_s));
+        }
+        if !(TickConfig::MIN_EVERY_S..=TickConfig::MAX_EVERY_S).contains(&self.tick.fast_s) {
+            return Err(ConfigError::TickFast(self.tick.fast_s));
         }
         if self.update.enabled {
             let project = &self.update.project;

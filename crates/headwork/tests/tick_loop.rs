@@ -145,3 +145,46 @@ fn a_changed_installed_program_stops_the_loop_with_the_restart_code() {
     assert_eq!(status.code(), Some(i32::from(RESTART_EXIT)), "restart code");
     assert_eq!(checkout.events(&home, "tick-loop-restart"), 1, "recorded");
 }
+
+#[test]
+fn a_nudge_makes_the_loop_run_a_fast_pass_within_a_slice() {
+    let checkout = Checkout::new();
+    let home = checkout.init();
+    let mut child = checkout
+        .command(
+            Path::new(env!("CARGO_BIN_EXE_headwork")),
+            &home,
+            &["tick", "--loop", "--every-s", "3600"],
+        )
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (lines, heard) = std::sync::mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let wait_for = |word: &str| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match heard.recv_timeout(left) {
+                Ok(line) if line.contains(word) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    };
+    assert!(wait_for("tick-pass: full"), "the first pass is a full one");
+    let nudged = checkout.run(&home, &["tick", "--nudge"]);
+    assert!(nudged.status.success(), "nudge: {}", text(&nudged.stderr));
+    let reacted = wait_for("tick-pass: fast");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(reacted, "the nudge ran a fast pass");
+    assert_eq!(checkout.events(&home, "tick-loop-run"), 1, "one full run");
+}

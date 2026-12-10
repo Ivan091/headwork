@@ -1604,6 +1604,9 @@ pub fn run(
             body["error"] = serde_json::Value::String(why);
         }
     }
+    if status < 400 && action.spawns() {
+        super::tick_wake::nudge(env.home.root());
+    }
     let mut event = serde_json::json!({
         "action": action.name(),
         "items": action.items(),

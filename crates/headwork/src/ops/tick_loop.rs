@@ -9,11 +9,13 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use headwork_adapters::spawns;
 use headwork_core::Actor;
 use headwork_core::config::Config;
+use headwork_core::tick_cadence::{Pass, fast_due_after, next_pass};
 use headwork_core::tick_loop::{Poll, RESTART_EXIT, Restart, Timetable, restart_reason};
 use headwork_store::{Store, StoreError};
 
@@ -21,6 +23,7 @@ use crate::home::Home;
 use crate::ops::build_watch::{build_changed, build_stamp, installed_beside};
 use crate::ops::install::Stamp;
 use crate::ops::tick_lock::{self, now_s};
+use crate::ops::tick_wake;
 use crate::ops::windowless::{LOG_LIMIT, LOG_NAME};
 
 const LOCK_FILE: &str = "tick-loop.lock";
@@ -155,9 +158,54 @@ fn pause(seconds: u64) {
     std::thread::sleep(Duration::from_secs(seconds));
 }
 
+/// One pass of the tick, with its spawn count and time written to `out`; whether it failed, in which case the caller opens the
+/// store again.
+fn pass_once<W: Write>(
+    store: &mut Store,
+    config: &Config,
+    pass: Pass,
+    once: &mut impl FnMut(&mut Store, &Config, Pass, &mut W) -> Result<()>,
+    out: &mut W,
+) -> Result<bool> {
+    let before = spawns::started();
+    let began = Instant::now();
+    let result = once(store, config, pass, out);
+    let used = spawns::started().saturating_sub(before);
+    writeln!(
+        out,
+        "tick-pass: {} {used} spawns {} ms",
+        if pass == Pass::Fast { "fast" } else { "full" },
+        began.elapsed().as_millis()
+    )?;
+    if let Err(error) = &result {
+        writeln!(out, "tick-loop: run failed: {error:#}")?;
+    }
+    Ok(result.is_err())
+}
+
+/// Records that the loop stops for a newer build and returns the restart code.
+fn hand_over<W: Write>(
+    home: &Home,
+    store: &mut Option<Store>,
+    reason: Restart,
+    runs: u64,
+    out: &mut W,
+) -> Result<ExitCode> {
+    writeln!(out, "tick-loop-restart: {}", reason.as_str())?;
+    record(
+        store,
+        home,
+        "tick-loop-restart",
+        &serde_json::json!({ "reason": reason.as_str(), "runs": runs }),
+    );
+    out.flush()?;
+    Ok(ExitCode::from(RESTART_EXIT))
+}
+
 /// Runs the loop over `home` until it is stopped, `options.runs` runs are done, or a newer build is installed.
 ///
-/// `once` is one run of the tick over an open store and the config just read; an error from it is logged and the store
+/// `once` is one pass of the tick over an open store and the config just read, a full pass every `[tick] every_s` and a fast
+/// pass every `[tick] fast_s` or when the nudge file is touched; an error from it is logged and the store
 /// is opened again before the next run. Returns [`RESTART_EXIT`] when the installed program changed or the store's
 /// schema is newer than this build knows, and success when another loop already runs or the runs are done.
 ///
@@ -167,7 +215,7 @@ fn pause(seconds: u64) {
 pub fn run<W: Write>(
     home: &Home,
     options: LoopOptions,
-    mut once: impl FnMut(&mut Store, &Config, &mut W) -> Result<()>,
+    mut once: impl FnMut(&mut Store, &Config, Pass, &mut W) -> Result<()>,
     out: &mut W,
 ) -> Result<ExitCode> {
     let Some(_life) = acquire(home.root())? else {
@@ -175,6 +223,7 @@ pub fn run<W: Write>(
         return Ok(ExitCode::SUCCESS);
     };
     let first = home.load_config()?;
+    let fast_of = |config: &Config| u64::from(config.tick.fast_s);
     let every_of = |config: &Config| {
         options
             .every_s
@@ -185,13 +234,25 @@ pub fn run<W: Write>(
     let mut table = Timetable::start(now_s(), every_of(&first));
     let mut store: Option<Store> = home.open_store().ok();
     let mut done: u64 = 0;
-    writeln!(out, "tick loop started, every {} s", every_of(&first))?;
+    let mut fast_s = fast_of(&first);
+    let mut fast_due = now_s();
+    writeln!(
+        out,
+        "tick loop started, every {} s, fast every {fast_s} s",
+        every_of(&first)
+    )?;
     out.flush()?;
     loop {
-        match table.poll(now_s()) {
+        let now = now_s();
+        let nudged = tick_wake::take(home.root());
+        let mut pass = Pass::Full;
+        match table.poll(now) {
             Poll::Sleep(seconds) => {
-                pause(seconds);
-                continue;
+                let Some(due) = next_pass(now, table.due_s(), fast_due, nudged) else {
+                    pause(seconds);
+                    continue;
+                };
+                pass = due;
             }
             Poll::Wake { gap_s } => {
                 writeln!(
@@ -208,15 +269,7 @@ pub fn run<W: Write>(
             Poll::Run => {}
         }
         if let Some(reason) = watch.restart(home) {
-            writeln!(out, "tick-loop-restart: {}", reason.as_str())?;
-            record(
-                &mut store,
-                home,
-                "tick-loop-restart",
-                &serde_json::json!({ "reason": reason.as_str(), "runs": done }),
-            );
-            out.flush()?;
-            return Ok(ExitCode::from(RESTART_EXIT));
+            return hand_over(home, &mut store, reason, done, out);
         }
         if let Err(error) = start_log_afresh(home.root()) {
             writeln!(out, "tick-loop: {error:#}")?;
@@ -224,23 +277,29 @@ pub fn run<W: Write>(
         match home.load_config() {
             Ok(config) => {
                 table.set_every(every_of(&config));
+                fast_s = fast_of(&config);
                 if store.is_none() {
                     store = home.open_store().ok();
                 }
-                match store.as_mut() {
-                    Some(open) => {
-                        if let Err(error) = once(open, &config, out) {
-                            writeln!(out, "tick-loop: run failed: {error:#}")?;
-                            store = None;
-                        }
-                    }
-                    None => writeln!(
+                let failed = if let Some(open) = store.as_mut() {
+                    pass_once(open, &config, pass, &mut once, out)?
+                } else {
+                    writeln!(
                         out,
                         "tick-loop: the store did not open; trying again next run"
-                    )?,
+                    )?;
+                    false
+                };
+                if failed {
+                    store = None;
                 }
             }
             Err(error) => writeln!(out, "tick-loop: config not read, run skipped: {error:#}")?,
+        }
+        fast_due = fast_due_after(now_s(), fast_s);
+        if pass == Pass::Fast {
+            out.flush()?;
+            continue;
         }
         done += 1;
         record(

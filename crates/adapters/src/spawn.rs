@@ -22,6 +22,7 @@ pub fn line(program: &Path, first: Option<&str>) -> String {
 
 /// Appends the line for `command` to the spawn log when the log is set; failing to write it never fails the spawn.
 pub fn record(command: &Command) {
+    crate::spawns::note();
     let Some(log) = std::env::var_os(LOG_VARIABLE) else {
         return;
     };

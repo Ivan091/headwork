@@ -19,7 +19,8 @@ use headwork::ops::lost::{self, Lost, LostCause};
 use headwork::ops::rules::RuleFiles;
 use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::tick::{
-    DELETE_WORKTREE, KEEP_WORKTREE, Status, TRUST_FOLDER, TickEnv, TickReport, tick,
+    DELETE_WORKTREE, KEEP_WORKTREE, Status, TRUST_FOLDER, TickCache, TickEnv, TickReport, tick,
+    tick_pass,
 };
 use headwork::ops::update::{Started, UpdateLock, UpdateStarter, UpdateState};
 use headwork_adapters::disk::{FakeDisks, volume_of};
@@ -30,6 +31,7 @@ use headwork_adapters::proc::is_alive;
 use headwork_core::TaskShape;
 use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::SessionFacts;
+use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::Limits;
 use headwork_core::{
     Actor, Config, FindingId, MachineMode, Model, PermissionMode, ProjectName, SessionState, Slug,
@@ -8764,4 +8766,84 @@ fn enforcing_closes_a_merged_task_the_same_way() {
         "closing"
     );
     assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
+}
+
+fn run_pass(w: &mut World, pass: Pass, cache: &mut TickCache) -> TickReport {
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Tick,
+    };
+    tick_pass(
+        &mut w.store,
+        &TickEnv {
+            env: &env,
+            git: &w.git,
+            disks: &w.disks,
+            temp: w.dir.path(),
+            limits: w.limits,
+            updates: &w.updates,
+            slots: &w.slots,
+            branches: &w.branches,
+            dash: &w.dash,
+        },
+        pass,
+        cache,
+    )
+    .unwrap()
+}
+
+fn outside_calls(w: &World) -> u64 {
+    u64::try_from(w.host.calls().len()).unwrap() + w.git.lookups()
+}
+
+#[test]
+fn a_fast_pass_asks_the_host_and_github_nothing_and_leaves_the_slow_stages() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "alpha");
+    w.git.set("alpha", pr(PrState::Open));
+    let mut cache = TickCache::default();
+    run_pass(&mut w, Pass::Full, &mut cache);
+    let after_full = state(&w, &task);
+    let stamp = w.store.last_tick_age_s().unwrap();
+    assert!(stamp.is_some(), "the full pass stamps the tick");
+    let before = outside_calls(&w);
+    let report = run_pass(&mut w, Pass::Fast, &mut cache);
+    assert_eq!(outside_calls(&w), before, "no host call and no lookup");
+    assert!(report.host_up, "the host answer of the full pass is reused");
+    assert_eq!(
+        state(&w, &task),
+        after_full,
+        "the state is left as the full pass set it"
+    );
+}
+
+#[test]
+fn an_hour_of_fast_and_full_passes_calls_out_no_more_than_an_hour_of_full_ones() {
+    let mut w = world();
+    working(&mut w, "alpha");
+    w.git.set("alpha", pr(PrState::Open));
+    let begin = outside_calls(&w);
+    for _ in 0..12 {
+        run_tick(&mut w);
+    }
+    let every_five_minutes = outside_calls(&w) - begin;
+    assert!(every_five_minutes > 0, "a full pass calls out at all");
+    let begin = outside_calls(&w);
+    let mut cache = TickCache::default();
+    for minute in 0..60 {
+        let pass = if minute % 5 == 0 {
+            Pass::Full
+        } else {
+            Pass::Fast
+        };
+        run_pass(&mut w, pass, &mut cache);
+    }
+    let with_fast_passes = outside_calls(&w) - begin;
+    assert!(
+        with_fast_passes <= every_five_minutes,
+        "after {with_fast_passes} against before {every_five_minutes}"
+    );
 }
