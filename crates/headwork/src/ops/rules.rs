@@ -75,6 +75,9 @@ pub const CLOSE_WHEN_CLEAN_HEADING: &str = "## Close when clean";
 /// has `merge: auto`.
 pub const MERGE_WHEN_CLEAN_HEADING: &str = "## Merge when clean";
 
+/// The heading of `worker.md`'s section on PR comments; left out for an explorer, whose task has no pull request.
+pub const PR_COMMENTS_HEADING: &str = "## PR comments";
+
 /// The file in the rules folder that records the hash of each role file headwork wrote, one `<name> <hash>` line each.
 ///
 /// A role file whose content still has its recorded hash is a copy headwork owns: it is replaced when the built-in changes.
@@ -374,6 +377,9 @@ impl RuleFiles {
                 }
                 if card.is_none_or(|card| card.task.merge != MergeMode::Auto) {
                     worker = without_section(&worker, MERGE_WHEN_CLEAN_HEADING);
+                }
+                if card.is_some_and(|card| card.task.kind == EXPLORE_KIND) {
+                    worker = without_section(&worker, PR_COMMENTS_HEADING);
                 }
                 parts.push(worker);
                 if shape.is_lead() {

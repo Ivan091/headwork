@@ -1420,7 +1420,7 @@ pub(crate) fn shared_integration_epic(
 #[cfg(test)]
 mod tests {
     use headwork_adapters::git::CheckInfo;
-    use headwork_adapters::git::{FakeGit, GitHostError, PrInfo};
+    use headwork_adapters::git::{FakeGit, GitHostError, PrComment, PrInfo};
 
     use super::*;
 
@@ -1467,6 +1467,18 @@ mod tests {
         }
 
         fn pr_text_by_url(&self, _: &str) -> Result<String, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_comments(&self, _: &str) -> Result<Vec<PrComment>, GitHostError> {
+            Err(down())
+        }
+
+        fn post_pr_reply(&self, _: &str, _: Option<&str>, _: &str) -> Result<String, GitHostError> {
+            Err(down())
+        }
+
+        fn current_user(&self) -> Result<String, GitHostError> {
             Err(down())
         }
     }
