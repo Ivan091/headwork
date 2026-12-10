@@ -350,7 +350,7 @@ Install headwork's newest release from GitHub, smoke-tested against a copy of th
 
 - `--dry-run`: Print the decision and change nothing
 - `--wait`: Ask GitHub once a minute, for up to this many minutes, until a release newer than the installed build appears
-- `--to`: Install this release (such as v0.1.7), newer or older; refused when it knows an older store schema
+- `--to`: Install this release (such as v2026.12.10.1), newer or older; refused when it knows an older store schema
 - `--dir`: The folder holding the installed `headwork`
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
