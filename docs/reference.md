@@ -62,6 +62,7 @@ Show projects, tasks, sessions, states and asks
 - `--all`: Include closed tasks
 - `--json`: Print JSON instead of text
 - `--items`: Print the eight stages with their items and tasks
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork status`
 
@@ -69,6 +70,7 @@ One line per top-level task, rolled up from its parts: working, needs you, in re
 
 - `--all`: Include closed tasks
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork graph`
 
@@ -78,6 +80,7 @@ The agents working together as a graph: tasks, leads and parts, subagents, helpe
 - `--all`: Include closed and dropped tasks
 - `--task`: Only this task with its lead and parts, as `<project>-<slug>`
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork log`
 
@@ -86,6 +89,7 @@ Show the event log, all of it or one task's
 - `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`
 - `--limit`: Show at most this many of the newest events
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork spawn`
 
@@ -106,6 +110,34 @@ Create a task and start it in its own pane when a slot is free; otherwise it wai
 - `--scene`: The me-sim scene the task works on: it does not start while another live task of the project works on it
 - `--backlog`: The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task, and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as `task_lost` or `partial` (a respawn). The link also brings the item's planned migration, scene and allowed commands (the commands only for a kind that is main-only in the project)
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork dispatch`
+
+The dispatch pause: `status` (the default), `pause [--note N]`, `resume`. While paused nothing moves new work to in progress and nothing brings back stopped work; live tasks, their parts, reviews and jobs keep running
+
+- `--json`: Print JSON instead of text (`status`)
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork dispatch status`
+
+Show whether dispatch runs or is paused, and what the pause holds back
+
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork dispatch pause`
+
+Pause dispatch: nothing moves new work to in progress and nothing brings back stopped work
+
+- `--note`: Why, shown wherever the pause is shown
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork dispatch resume`
+
+Resume dispatch and run the queue and the runners once
+
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork queue`
 
@@ -113,6 +145,7 @@ Start every queued task that fits; with `--order`, put these queued tasks first,
 
 - `--order`: Task names, comma-separated
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork close`
 
@@ -121,6 +154,7 @@ Close a task: its session, pane, process tree and worktree, verified before it i
 - `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`
 - `--force`: Finish a task stuck in `closing` whose pull requests are all merged and that has no live job; a worktree the remove command refuses is kept on disk instead of blocking
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork answer`
 
@@ -129,6 +163,7 @@ Answer an ask the tick raised (one no session's dialog takes, such as keeping or
 - `<ask>`: The ask's id, as `board` and the inbox show it
 - `<choice>`: The option: its number from 1, or its whole text
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork import`
 
@@ -138,6 +173,7 @@ Adopt the workers, projects and worktrees of the orchestrate scripts
 - `--claude-dir`: The Claude config folder
 - `--dry-run`: Show what would be adopted and appended, change nothing
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork tick`
 
@@ -148,6 +184,7 @@ Reconcile the store with reality: panes, processes, pull requests, worktrees, di
 - `--loop`: Keep running the tick in this process, every `[tick] every_s` seconds, until stopped. Exits 75 when a newer build is installed or the store's schema is newer than this build knows
 - `--nudge`: Touch the nudge file: a running loop then runs its fast stages within one sleep slice
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork park`
 
@@ -156,6 +193,7 @@ Prepare for a restart: every session writes a recap, registered jobs stop at a c
 - `--deadline`: Seconds to wait for recaps and checkpoints before forcing what is left
 - `--home`: The headwork home
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork restart`
 
@@ -165,6 +203,7 @@ Restart headwork in full: park every session and job, stop the tick and dashboar
 - `--wait`: Seconds the resume waits for the terminal host to answer
 - `--home`: The headwork home
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork resume`
 
@@ -174,17 +213,20 @@ After a restart: reopen parked sessions with their recaps, restart jobs, write a
 - `--wait`: Seconds to wait for the terminal host to answer
 - `--home`: The headwork home
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork jobs`
 
 List the registered jobs that are not over
 
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork job`
 
 Act on one registered job
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork job forget`
 
@@ -192,12 +234,14 @@ Mark a job over without touching any process, for a job whose process ended unse
 
 - `<id>`: The job's id, as `headwork jobs` lists it
 - `--reason`: Why it is over; recorded in the job's note and the event log
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork retitle`
 
 Set the title of every live worker pane (or one task's) from its model and effort
 
 - `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`; every live task when absent
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork read`
 
@@ -205,18 +249,21 @@ Mark the results of a finished item read (an epic's children with it), or every 
 
 - `<id>`: The item's id; with `--all` none
 - `--all`: Mark every unread result read
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork unread`
 
 Mark the results of a finished item unread again
 
 - `<id>`: The item's id
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork digest`
 
 Show what waits on the user: asks, backlog items due, migration notes, pull requests, standing findings
 
 - `--json`: Print the digest as JSON
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork snapshot`
 
@@ -226,11 +273,13 @@ Write one Markdown file with the board and the backlog, to share. Read only; `ba
 - `--stdout`: Print the Markdown instead of writing a file
 - `--all`: Include closed tasks on the board
 - `--json`: Print `{ path, bytes }` as JSON
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork review`
 
 Inspect a review
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork review show`
 
@@ -238,6 +287,7 @@ List a review's findings with the history of each resolution
 
 - `<review>`: The review's id
 - `--json`: Print as JSON
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork review reopen`
 
@@ -246,6 +296,7 @@ Reverse findings decided without you: a kept finding is dropped, an accepted dis
 - `<findings>`: The findings' numbers (see `review show`)
 - `--note`: Why; stored on the history of each finding
 - `--json`: Print as JSON
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork recap`
 
@@ -253,6 +304,7 @@ Show a task's newest recap; with `--write`, store your own session's recap (the 
 
 - `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`; not with `--write`, which writes the caller's own
 - `--write`: The recap text, or `-` to read it from standard input
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork report`
 
@@ -262,6 +314,7 @@ Report progress for your own task (the CLI fallback of the `report` tool, for a 
 - `--summary`: What happened
 - `--link`: A link to show with the report; repeat for more
 - `--pr`: The pull request URL; required for status `review`
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork install`
 
@@ -269,6 +322,7 @@ Install this build as `headwork` in a folder on PATH, safely while the old one r
 
 - `--dir`: The folder
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork update`
 
@@ -279,11 +333,13 @@ Install headwork's newest release from GitHub, smoke-tested against a copy of th
 - `--to`: Install this release (such as v0.1.7), newer or older; refused when it knows an older store schema
 - `--dir`: The folder holding the installed `headwork`
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork flow`
 
 Act on review flows: the graphs of reviewers a review runs (`docs/review-flows.md`)
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork flow check`
 
@@ -291,11 +347,13 @@ Validate every flow, or one: ids unique, the graph acyclic, prompts present, mod
 
 - `<name>`: One flow's name; every flow when absent
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork migrate`
 
 Migration notes: what a change asks of this machine, read from each repository's default branch on GitHub (`docs/migrations.md`)
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork migrate list`
 
@@ -303,6 +361,7 @@ The notes of every configured repository: pending, applied, skipped, not applica
 
 - `--json`: Print JSON instead of text
 - `--no-fetch`: Read the refs fetched before; touch no network
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork migrate show`
 
@@ -310,6 +369,7 @@ One note in full
 
 - `<note>`: `<repo>/<id>`, or the id when only one repository has it
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork migrate apply`
 
@@ -320,6 +380,7 @@ Run a note: its check, then its steps in order. Stops at the first confirm step 
 - `--confirmed`: The user agreed to the step `--from` names, or did it
 - `--machine`: The machine's name for steps that use it, when `[machine] name` is not set in config.toml
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork migrate mark`
 
@@ -328,6 +389,7 @@ Record a note as applied or skipped without running it
 - `<note>`: `<repo>/<id>`, or the id when only one repository has it
 - `<state>` (applied|skipped): How to record it
 - `--reason`: Why
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork migrate check`
 
@@ -335,6 +397,7 @@ Validate the notes in `<path>/migrations/` (the working tree), for gates. Exits 
 
 - `<path>`: The repository folder; the current folder when absent
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog`
 
@@ -347,6 +410,7 @@ The backlog list kept in the store and exported to `backlog.md` (`docs/backlog.m
 - `--unread`: Only the done items whose result waits unread, whatever `--status` says
 - `--go`: Only the items the user said go to
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog list`
 
@@ -359,6 +423,7 @@ List items, open ones by default
 - `--unread`: Only the done items whose result waits unread, whatever `--status` says
 - `--go`: Only the items the user said go to
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog show`
 
@@ -366,11 +431,13 @@ Show one item's ticket page: fields, links, tasks, pull requests, reviews, asks,
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog output`
 
 The outputs stored on an item: reports, plans, notes, links
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog output add`
 
@@ -385,6 +452,7 @@ Store an output on an item; a new one with the same kind and path (or title) rep
 - `--url`: The URL it points at
 - `--meta`: Free facts, a JSON object
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog output backfill`
 
@@ -392,6 +460,7 @@ Link the notes files that item texts name, and the `Writes:` files of old explor
 
 - `--apply`: Store them; without it only list what would be stored
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog output list`
 
@@ -399,6 +468,7 @@ List an item's outputs: current, replaced, and an epic's children's
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog add`
 
@@ -416,6 +486,7 @@ Add an item, last
 - `--epic`: Add an epic, which groups items one level deep, instead of an item
 - `--parent`: Add the item as a child of this epic (its id)
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog depend`
 
@@ -424,6 +495,7 @@ Make an item wait for others: it is blocked until each is done. Refused for itse
 - `<id>`: The item that waits
 - `--on`: The items it waits for; repeatable
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog undepend`
 
@@ -432,6 +504,7 @@ Remove a dependency; the item's block is settled again: with nothing left to wai
 - `<id>`: The item that waited
 - `--on`: The item it no longer waits for
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog relate`
 
@@ -441,6 +514,7 @@ Relate two items with a note line on each: `--see-also` (both name each other) o
 - `--see-also`: The other item
 - `--duplicate-of`: The item this one repeats
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog done`
 
@@ -449,6 +523,7 @@ Mark an item no live task works on done, today
 - `<id>`: The item's id
 - `--note`: What was done
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog start`
 
@@ -457,6 +532,7 @@ Start an analyzed item: backlog to in progress. Refused for an item never analyz
 - `<id>`: The item's id
 - `--now`: Start an item never analyzed at once, as the dashboard's Start now does
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog analyze`
 
@@ -465,6 +541,7 @@ Analyze items, each on its own: an `explore` analyzer linked to the item writes 
 - `<ids>`: The items' ids
 - `--note`: Your words for a re-analysis, added to each item as a note line and quoted in the brief
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog start-deps`
 
@@ -473,6 +550,7 @@ Start the dependencies of an item that waits, each on its own: what its state al
 - `<id>`: The item that waits
 - `--only`: Start only these dependencies, which must stand on the item's frontier; a paused one is resumed
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog later`
 
@@ -480,6 +558,7 @@ Park an item blocked for a decision (an analysis under review) back in the backl
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog integrate`
 
@@ -487,6 +566,7 @@ Ship an integration epic now: its integration child starts on the children done 
 
 - `<epic>`: The epic's id
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog cancel`
 
@@ -495,6 +575,7 @@ Cancel an item that is not wanted any more; kept in the store and not exported. 
 - `<id>`: The item's id
 - `--reason`: Why it is cancelled; optional, recorded with the cancel
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog block`
 
@@ -504,6 +585,7 @@ Block an item until something happens
 - `--reason`: `decision` (it needs the user's call), `event` (it waits for something outside) or `paused` (put off on purpose, for later: any open item no live task works on, an epic with its open children; its dependants wait as `dep_paused`; only `backlog unblock` resumes it)
 - `--note`: The decision, the event, or why it is paused
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog unblock`
 
@@ -511,6 +593,7 @@ Take a blocked item back to the status it had before its block
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog retry`
 
@@ -518,6 +601,7 @@ Respawn a blocked item whose task was lost or ended partial
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog refine`
 
@@ -525,6 +609,7 @@ List the open items that need cleanup, by kind: delivered but open, superseded, 
 
 - `--apply`: Make the safe changes
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog reopen`
 
@@ -532,6 +617,7 @@ Take a done or cancelled item back to the backlog
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog edit`
 
@@ -559,6 +645,7 @@ Change an item
 - `--allow-ask`: A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user sets it
 - `--no-allow-ask`: Clear the item's allowed commands; only the user sets them
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog import`
 
@@ -567,6 +654,7 @@ Read a `backlog.md` and add the items the store lacks (matched by text); never d
 - `--file`: The file
 - `--dry-run`: Report what would be added and write nothing
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork backlog export`
 
@@ -574,17 +662,20 @@ Write the items to the `backlog.md` sync file when they changed; `headwork snaps
 
 - `--file`: The file
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork config`
 
 The hand-written `~/.headwork/config.toml`: validate it, show it with where each key comes from, print the reference
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork config check`
 
 Parse `config.toml` with the project overlays and detection. Exits 1 on a problem
 
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork config show`
 
@@ -593,11 +684,13 @@ Print the config, or each key with where it came from: `file`, `detected` or `de
 - `--origin`: One line per key: key, layer, value
 - `--defaults`: Every key the config accepts with its default; keys this machine sets are marked `set`
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork config reference`
 
 Print `docs/reference.md`: every config key with its default and allowed values, every command and flag
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork dash`
 
@@ -608,11 +701,13 @@ Serve the agent graph as a web page on loopback until stopped; backlog writes ne
 - `--open`: Open the page in the default browser, with its token, once the server listens; when a server already runs on the port, open its page with the token it saved (read only when none is saved) instead of starting another
 - `--tailnet`: Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to the port) with the saved token, once the running server accepts it, to open on the phone; starts and opens nothing, so it does not go with --bind, --open, --takeover or --keep-token (docs/dashboard.md, section 8b)
 - `--rotate-token`: Replace the token saved for this port with a fresh one and wait for the running server, if any, to take it: every page and phone link opened with the old token turns read only. Starts and opens nothing and prints no token; open the page again with --open or --tailnet (docs/dashboard.md, section 8a)
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork gate`
 
 Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots (`docs/decisions/2026-11-26-gates-in-headwork.md`)
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork gate run`
 
@@ -620,12 +715,14 @@ Wait for a slot of the class, run the command holding it, give it back, and exit
 
 - `<class>` (cpu|gpu): `cpu` or `gpu`
 - `<command>`: The command and its arguments, after `--`
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork gate status`
 
 List each class: count, holders (task, command, age, stale), waiters
 
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork wait`
 
@@ -638,6 +735,7 @@ Block until an event happens, so that a background run of it wakes the session t
 - `--task`: Wait for this task, as `<project>-<slug>` or `<project>/<slug>` (with `--merged`)
 - `--merged`: The pull request or task is merged: required with `--pr` and `--task`
 - `--timeout`: Give up after this long: `90s`, `30m`, `6h` or `1d`
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork release-notes`
 
@@ -646,6 +744,7 @@ Print the release notes (`docs/release-notes.md`) for the pull requests merged s
 - `<from_tag>`: The previous release tag; the range starts after it
 - `--to`: The end of the range: a tag, branch or commit
 - `--no-store`: Read items from no store: the pull requests and their `item-<id>-` branch names only
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork restore`
 
@@ -653,6 +752,7 @@ Put a daily copy of the store back as `state.db` (`docs/store-backup.md`); with 
 
 - `<copy>`: A copy to restore: a file name from the list, or a path
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork console`
 
@@ -663,6 +763,7 @@ Open the console, a Claude session for steering headwork through its tools, in a
 - `--here`: Run the console in this terminal instead of a host pane; with a live console, name it and start none
 - `--continue`: Continue the last console conversation instead of starting a new one
 - `--json`: Print JSON instead of text (not with --here)
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork doctor`
 
@@ -670,6 +771,7 @@ Check the install: binary, config, store, host, gh, claude, plugin, hooks, disk.
 
 - `--claude-dir`: The Claude config folder
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork clean`
 
@@ -678,6 +780,7 @@ Remove the worktrees of merged and closed tasks through the project's own remove
 - `--dry-run`: Print the plan and change nothing
 - `--gc`: Also run plain `git gc` in each main checkout where no main-only job or task runs
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork reap`
 
@@ -685,6 +788,7 @@ End what ended sessions left running (the processes their launcher and `claude` 
 
 - `--dry-run`: Print what would be ended and end nothing
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork leftovers`
 
@@ -692,6 +796,7 @@ List the Remote Control leftovers: ended sessions that did not leave through `/e
 
 - `--all`: List every leftover, not only those of the last `[watch] leftover_days` days
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork leftovers clear`
 
@@ -699,6 +804,7 @@ Record that you archived leftovers in the Claude app, so they are no longer list
 
 - `<names>`: Remote Control names or session ids
 - `--all`: Clear every leftover, of all time
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork shadow-report`
 
@@ -706,6 +812,7 @@ The would-deny events the hooks logged in shadow mode, by rule id
 
 - `--since`: Only events at or after this time: an RFC 3339 date and time, a date `YYYY-MM-DD`, or a span back from now such as `90m`, `24h`, `7d`
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork usage`
 
@@ -719,11 +826,13 @@ Tokens spent by every Claude session, read from Claude Code's transcripts: one l
 - `--no-read`: Report what is stored without reading the transcripts first
 - `--gaps`: List what transcripts cannot show, so the totals are not read as complete
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork rule`
 
 Check the hard rules by hand
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork rule test`
 
@@ -736,11 +845,13 @@ Decide a Bash command as a worker, with a task's scope when `--task` names one; 
 - `--branch`: The checked-out branch, instead of asking git
 - `--background`: As if run with `run_in_background`
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork dev`
 
 Throwaway sandbox homes to run a dev build against, under the checkout's `target/headwork-dev/` (`docs/operations.md`, "Sandbox homes")
 
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork dev init`
 
@@ -750,6 +861,7 @@ Make the sandbox home `<checkout>/target/headwork-dev/<name>`: a config with two
 - `--empty`: Leave the store empty: no demo data
 - `--force`: Replace a home of that name that holds anything
 - `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork launch`
 
@@ -760,3 +872,4 @@ Run a task's session: the program each pane runs
 - `--fresh`: Start a new conversation from the brief and the recap, because the earlier one is gone
 - `--crash`: The session was cut off by a crash, not parked
 - `--home`: The headwork home; panes do not inherit the caller's environment
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
