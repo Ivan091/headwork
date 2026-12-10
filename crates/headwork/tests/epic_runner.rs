@@ -37,6 +37,7 @@ struct World {
     config: Config,
     store: Store,
     host: FakeHost,
+    integration: bool,
     git_host: FakeGit,
 }
 
@@ -58,11 +59,8 @@ fn world_with(epics: &str, extra: &str) -> World {
     let main = dir.path().join("demo");
     let origin = dir.path().join("origin.git");
     common::new_repo_with_origin(&main, &origin);
-    let epics = if epics.contains("integration") {
-        epics.to_owned()
-    } else {
-        format!("integration = false\n{epics}")
-    };
+    let integration = epics.contains("integration = true");
+    let epics = epics.replace("integration = true\n", "");
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n\
@@ -89,6 +87,7 @@ fn world_with(epics: &str, extra: &str) -> World {
         home,
         config,
         store,
+        integration,
         host: FakeHost::new(),
         git_host: FakeGit::new(),
     }
@@ -241,6 +240,9 @@ impl World {
         );
         if project != "demo" {
             self.move_to(epic, project);
+        }
+        if self.integration {
+            self.store.set_epic_integration(epic, true).unwrap();
         }
         let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
             .with_via(MoveVia::Spawn);
@@ -2317,7 +2319,6 @@ fn a_project_cap_of_one_runs_one_stage_at_a_time_on_the_default_branch_and_refus
  {
     let mut rig = world_with(
         "max_parallel = 3
-integration = true
 ",
         "epic_max_parallel = 1
 ",
@@ -2762,4 +2763,113 @@ fn nothing_starts_while_dispatch_is_paused_and_the_next_child_starts_after_the_r
         1,
         "it starts once dispatch runs again"
     );
+}
+
+fn a_plain_epic_starts_its_children_from_master_and_holds_two_that_plan_a_migration() {
+    let mut rig = world_with("max_parallel = 3\n", "");
+    let epic = rig.epic("Plain epic");
+    let migrating = |rig: &mut World, text: &str| {
+        rig.add(
+            text,
+            &ItemShape {
+                parent: Some(epic),
+                plan: ItemPlan {
+                    brief: Some(format!("Goal: {text}\n\nDone when tests pass.")),
+                    task_kind: Some("code".to_owned()),
+                    migration: Some(true),
+                    ..ItemPlan::default()
+                },
+                ..ItemShape::default()
+            },
+        )
+    };
+    let first = migrating(&mut rig, "First migration");
+    let second = migrating(&mut rig, "Second migration");
+    let free = rig.child(epic, "Free piece", &[]);
+    for _ in 0..2 {
+        rig.pump();
+    }
+    assert!(
+        !rig.store.epic_integration(epic).unwrap(),
+        "plain by default"
+    );
+    assert!(
+        rig.store.epic_branch(epic).unwrap().is_none(),
+        "no epic branch"
+    );
+    let started = [first, second, free]
+        .into_iter()
+        .filter(|id| rig.status(*id) == BacklogStatus::InProgress)
+        .collect::<Vec<_>>();
+    assert!(started.contains(&free), "{started:?}");
+    assert_eq!(
+        started.iter().filter(|id| **id != free).count(),
+        1,
+        "exactly one of the two migrating children starts: {started:?}"
+    );
+    for id in &started {
+        let task = rig.task_of(*id).unwrap();
+        assert!(
+            !World::brief_of(&task).contains("## Branch"),
+            "a plain epic's part has no branch section"
+        );
+        assert!(
+            rig.store.task_base(task.id).unwrap().is_none(),
+            "no task_bases row: it starts from the default branch"
+        );
+    }
+    let held = [first, second]
+        .into_iter()
+        .find(|id| !started.contains(id))
+        .unwrap();
+    let events = rig.events("item-held");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["item"], serde_json::json!(held), "{events:?}");
+    assert!(
+        rig.children(epic)
+            .iter()
+            .all(|child| !child.draft.text.starts_with("Integrate epic")),
+        "a plain epic gets no integration child"
+    );
+}
+
+#[test]
+fn the_cli_opts_an_epic_into_an_integration_branch_until_its_first_part_starts() {
+    let mut rig = world();
+    let epic = rig.add(
+        "Opt-in epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let id = epic.to_string();
+    let on = cli(&rig, &["backlog", "edit", &id, "--integration", "on"]);
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    rig.store = rig.home.open_store().unwrap();
+    assert!(rig.store.epic_integration(epic).unwrap());
+    let shown = cli(&rig, &["backlog", "show", &id]);
+    assert!(
+        String::from_utf8_lossy(&shown.stdout).contains("integration branch"),
+        "{}",
+        String::from_utf8_lossy(&shown.stdout)
+    );
+    let off = cli(&rig, &["backlog", "edit", &id, "--integration", "off"]);
+    assert!(off.status.success());
+    rig.store = rig.home.open_store().unwrap();
+    assert!(!rig.store.epic_integration(epic).unwrap());
+    let item = rig.add("A plain item", &ItemShape::default());
+    let refused = cli(
+        &rig,
+        &["backlog", "edit", &item.to_string(), "--integration", "on"],
+    );
+    assert!(
+        !refused.status.success(),
+        "an item has no integration branch"
+    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not an epic"));
 }

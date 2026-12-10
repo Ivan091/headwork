@@ -163,15 +163,25 @@ pub struct Split {
     pub next: &'static str,
 }
 
-/// Makes the analyzer's item an epic ([`Store::make_epic`]), once and never back, and exports; the `plan_*` tools reach
-/// the analyzer from then on. A brief stored before stays.
+/// Makes the analyzer's item an epic ([`Store::make_epic`]), once and never back, and exports.
+///
+/// The `plan_*` tools reach the analyzer from then on. A brief stored before stays. The epic runs on an integration branch
+/// only when `integration` is set; the default is plain, each part merging to the default branch.
 ///
 /// # Errors
 ///
 /// Fails when the item is not under analysis, the item-to-epic guard refuses (an epic already), or the store fails.
-pub fn split(store: &mut Store, env: &Env<'_>, analyzer: &Analyzer<'_>) -> Result<Split> {
+pub fn split(
+    store: &mut Store,
+    env: &Env<'_>,
+    analyzer: &Analyzer<'_>,
+    integration: bool,
+) -> Result<Split> {
     let item = analyzer.item(store)?;
     let made = store.make_epic(item.id, analyzer.task.id, env.actor)?;
+    if integration {
+        store.set_epic_integration(made.id, true)?;
+    }
     Ok(Split {
         item: made.id,
         change: changed(&[made]),

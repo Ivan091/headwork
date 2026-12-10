@@ -53,7 +53,7 @@ fn world_with(writable: bool) -> World {
         "[hooks]\nmcp_probe = false\n\n".to_owned()
     };
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[epics]\nintegration = false\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\n\
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
@@ -3551,6 +3551,33 @@ fn an_analyzers_go_during_a_dispatch_pause_records_the_go_and_spawns_nothing_unt
     let item = w.store.backlog_item(id).unwrap();
     assert!(item.go_at.is_some(), "the go is recorded");
     let tasks = w.store.board(true).unwrap().tasks;
-    assert_eq!(tasks.len(), 1, "only the analyzer exists: {tasks:?}");
-    assert_ne!(w.status(id), BacklogStatus::InProgress, "not started");
+}
+
+#[test]
+assert_ne!(w.status(id), BacklogStatus::InProgress, "not started");
+
+fn analysis_split_and_plan_integration_opt_an_epic_into_an_integration_branch() {
+    let mut w = world();
+    let (plain, analyzer) = w.analyze_plain("Plain split");
+    w.worker_ok(&analyzer, "analysis_split", &json!({}));
+    assert!(
+        !w.store.epic_integration(plain).unwrap(),
+        "plain unless the analyzer opts in"
+    );
+    assert!(
+        w.tool_names(&analyzer)
+            .contains(&"plan_integration".to_owned())
+    );
+    let (is_error, text) = w.worker(&analyzer, "plan_integration", &json!({ "on": true }));
+    assert!(!is_error, "{text}");
+    assert!(w.store.epic_integration(plain).unwrap());
+    let (is_error, text) = w.worker(&analyzer, "plan_integration", &json!({ "on": false }));
+    assert!(!is_error, "{text}");
+    assert!(!w.store.epic_integration(plain).unwrap());
+
+    let (opted, second) = w.analyze_plain("Opted-in split");
+    w.worker_ok(&second, "analysis_split", &json!({ "integration": true }));
+    assert!(w.store.epic_integration(opted).unwrap());
+    let (is_error, text) = w.worker(&second, "analysis_split", &json!({ "integration": true }));
+    assert!(is_error && text.contains("epic already"), "{text}");
 }

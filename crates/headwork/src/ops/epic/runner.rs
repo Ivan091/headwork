@@ -1284,7 +1284,7 @@ fn is_integration(store: &Store, env: &Env<'_>, epic: &BacklogItem) -> Result<bo
         .and_then(|name| env.config.project(&name));
     let takes = project.is_some_and(takes_integration);
     Ok(becomes_integration(&IntegrationFacts {
-        config_on: env.config.epics.integration_for(project),
+        opted_in: store.epic_integration(epic.id)?,
         takes,
         progress: BranchProgress::of(
             store.epic_branch(epic.id)?.is_some(),

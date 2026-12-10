@@ -415,6 +415,8 @@ pub struct BacklogItem {
     /// When the user last marked the results of this item read; none when never (`docs/backlog.md`, "Unread results"); not
     /// exported.
     pub results_read_at: Option<String>,
+    /// Whether an epic runs on an integration branch (opted in, or already on one); false for an item and a plain epic.
+    pub integration: bool,
     /// What the row holds besides those.
     #[serde(flatten)]
     pub draft: BacklogDraft,
@@ -432,6 +434,9 @@ impl BacklogItem {
         let mut facts = vec![draft.owner.to_string()];
         if self.kind == ItemKind::Epic {
             facts.push("epic".to_owned());
+            if self.integration {
+                facts.push("integration branch".to_owned());
+            }
         }
         if let Some(parent) = self.parent {
             facts.push(format!("in epic #{parent}"));
@@ -1584,6 +1589,7 @@ mod tests {
             title: derive_title(&draft.text),
             go_at: None,
             results_read_at: None,
+            integration: false,
             draft: draft.clone(),
         }
     }

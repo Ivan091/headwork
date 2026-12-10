@@ -685,6 +685,30 @@ pub fn cancel(
     Ok(changed(&[item]))
 }
 
+/// Sets whether the explorer's epic runs on an integration branch.
+///
+/// Refused once the epic has its branch or a part started ([`Store::set_epic_integration`]). The default is plain, each part
+/// merging to the default branch.
+///
+/// # Errors
+///
+/// Fails when the epic is not in progress, the store's guard refuses, or the store fails.
+pub fn integration(store: &mut Store, explorer: &Explorer<'_>, on: bool) -> Result<String> {
+    explorer.in_progress(store)?;
+    store.set_epic_integration(explorer.epic, on)?;
+    Ok(if on {
+        format!(
+            "epic #{} runs on an integration branch: its parts merge into it and one integration child merges it into the default branch",
+            explorer.epic
+        )
+    } else {
+        format!(
+            "epic #{} is plain: each part merges into the default branch",
+            explorer.epic
+        )
+    })
+}
+
 /// Finishes the explorer's epic: in progress to done, its link ended; refused while a child is open, naming them.
 ///
 /// The child linked to the explorer's own task (a re-plan explorer's item) does not count: its task's end finishes it.

@@ -1155,6 +1155,10 @@ enum BacklogAction {
         /// alone.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         go: Option<String>,
+        /// Run the epic on an integration branch (`on`) or merge its parts to the default branch (`off`, the default); only an
+        /// epic, and only until its first part starts.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        integration: Option<String>,
         /// Make the item a child of epic <ID>.
         #[arg(long, value_name = "ID", conflicts_with = "no_parent")]
         parent: Option<i64>,
@@ -3088,6 +3092,7 @@ fn backlog_change_command(
             due,
             append,
             go,
+            integration,
             parent,
             no_parent,
             model,
@@ -3124,6 +3129,7 @@ fn backlog_change_command(
                 added: None,
                 plan,
                 go: go.map(|word| word == "on"),
+                integration: integration.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)
                 } else {

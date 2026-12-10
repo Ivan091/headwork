@@ -81,6 +81,7 @@ const EPIC_TOOLS: &[&str] = &[
     "plan_depend",
     "plan_undepend",
     "plan_cancel",
+    "plan_integration",
     "plan_finish",
 ];
 
@@ -265,6 +266,10 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "description": "Items this one waits for: it is blocked until each is done.",
                     },
                     "epic": { "type": "boolean", "description": "An epic (a group of items). An exploration adds one for its picks." },
+                    "integration": {
+                        "type": "boolean",
+                        "description": "With `epic`: integration branch; default plain.",
+                    },
                     "parent": { "type": "integer", "description": "The epic this item belongs to; an exploration's own epic only." },
                 }),
                 &["project", "text"],
@@ -399,6 +404,14 @@ pub(super) const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "plan_integration",
+        description: concat!(
+            "Epic on an integration branch (`on`) or plain (the default: parts merge into the default branch). Opt in only ",
+            "for a change that cannot land piece by piece. Refused once a part started.",
+        ),
+        schema: || object(json!({ "on": { "type": "boolean" } }), &["on"]),
+    },
+    ToolDef {
         name: "plan_finish",
         description: concat!(
             "Mark your epic done: only when it needs no more work. Refused while a child is open (backlog, in progress, ",
@@ -450,9 +463,21 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "analysis_split",
         description: concat!(
             "Make the item you analyze an epic, once and never back, when it takes several tasks; the `plan_*` tools then ",
-            "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`.",
+            "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`. The epic is plain by ",
+            "default (each part merges into the default branch); set `integration` only for a large change that cannot land ",
+            "piece by piece.",
         ),
-        schema: || object(json!({}), &[]),
+        schema: || {
+            object(
+                json!({
+                    "integration": {
+                        "type": "boolean",
+                        "description": "Run the epic on an integration branch; fixed at the first part start. Default false.",
+                    },
+                }),
+                &[],
+            )
+        },
     },
     ToolDef {
         name: "analysis_finish",
@@ -1261,7 +1286,12 @@ impl<'a> Server<'a> {
                 &plan_fields(args)?,
                 &strings(args, "touches")?,
             )?),
-            "analysis_split" => to_text(&analysis::split(self.store, &self.env, &analyzer)?),
+            "analysis_split" => to_text(&analysis::split(
+                self.store,
+                &self.env,
+                &analyzer,
+                optional_bool(args, "integration")?,
+            )?),
             "analysis_finish" => {
                 let verdict: headwork_core::backlog::Verdict =
                     text(args, "verdict")?.trim().parse().map_err(|error| {
@@ -1366,6 +1396,11 @@ impl<'a> Server<'a> {
                 &explorer,
                 backlog_id(args)?,
                 optional("reason").as_deref(),
+            )?),
+            "plan_integration" => Ok(epic::integration(
+                self.store,
+                &explorer,
+                optional_bool(args, "on")?,
             )?),
             "plan_finish" => to_text(&epic::finish(
                 self.store,
@@ -1595,7 +1630,16 @@ impl<'a> Server<'a> {
         if let Some((session, Role::Worker)) = self.identity.managed() {
             let task = self.own_task(session)?;
             if super::explore::is_explorer(&task) {
-                return to_text(&super::explore::add(self.store, &self.env, &task, request)?);
+                let integration = optional_bool(args, "integration")?;
+                if integration && request.shape.kind != Some(headwork_core::backlog::ItemKind::Epic)
+                {
+                    bail!("`integration` applies to an epic: add it with `epic`");
+                }
+                let added = super::explore::add(self.store, &self.env, &task, request)?;
+                if integration && let Some(epic) = self.store.explorer_epic(task.id)? {
+                    self.store.set_epic_integration(epic, true)?;
+                }
+                return to_text(&added);
             }
             return to_text(&super::propose::propose(
                 self.store, &self.env, &task, &request,
@@ -2586,6 +2630,7 @@ mod tests {
             "plan_depend",
             "plan_undepend",
             "plan_cancel",
+            "plan_integration",
             "plan_finish",
             "analysis_brief",
             "analysis_split",

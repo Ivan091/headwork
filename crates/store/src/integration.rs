@@ -285,6 +285,72 @@ impl Store {
         )?)
     }
 
+    /// Whether epic `epic` opted in to an integration branch (`backlog_items.integration`). A non-epic reads `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn epic_integration(&self, epic: i64) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT integration FROM backlog_items WHERE id = ?1 AND kind = ?2",
+                params![epic, ItemKind::Epic.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Sets whether epic `epic` runs on an integration branch. The mode is fixed at the first part start: a change is
+    /// refused once the epic has a branch or a started part, and for an item that is not an epic. Setting the value the
+    /// epic already has is not a change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, [`StoreError::BacklogRefused`] with the
+    /// guard's reason, or a read or write error.
+    pub fn set_epic_integration(&mut self, epic: i64, on: bool) -> Result<(), StoreError> {
+        let kind: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT kind FROM backlog_items WHERE id = ?1",
+                params![epic],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(kind) = kind else {
+            return Err(StoreError::UnknownBacklogItem(epic));
+        };
+        let refuse = |reason: &str| StoreError::BacklogRefused {
+            id: epic,
+            reason: reason.to_owned(),
+        };
+        if kind != ItemKind::Epic.as_str() {
+            return Err(refuse(
+                "only an epic has an integration branch setting; this item is not an epic",
+            ));
+        }
+        if self.epic_integration(epic)? == on {
+            return Ok(());
+        }
+        if read_epic_branch(&self.conn, epic)?.is_some() {
+            return Err(refuse(
+                "the epic already has its integration branch: the mode is fixed at the first part start",
+            ));
+        }
+        if self.epic_started_part(epic)? {
+            return Err(refuse(
+                "a part of the epic already started: the mode is fixed at the first part start",
+            ));
+        }
+        self.conn.execute(
+            &format!("UPDATE backlog_items SET integration = ?2, updated_at = {NOW} WHERE id = ?1"),
+            params![epic, on],
+        )?;
+        Ok(())
+    }
+
     /// Epic `epic`'s integration branch, when one is recorded.
     ///
     /// # Errors

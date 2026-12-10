@@ -1711,11 +1711,6 @@ pub struct EpicsConfig {
     /// nothing in such a project.
     #[serde(skip_serializing)]
     pub kinds: Vec<String>,
-    /// Whether an epic whose project [`takes_integration`] runs on an epic integration branch: its parts merge into the
-    /// epic branch, a dependent may start before its predecessor's review ends, and one integration child merges the
-    /// whole epic into the default branch (`docs/decisions/2026-11-29-epic-integration-branch.md`).
-    #[serde(skip_serializing)]
-    pub integration: bool,
     /// The review level of the integration child: 1 or 2.
     #[serde(skip_serializing)]
     pub integration_review: u8,
@@ -1729,17 +1724,6 @@ impl EpicsConfig {
             .and_then(|project| project.epic_max_parallel)
             .unwrap_or(self.max_parallel)
     }
-
-    /// Whether epics of `project` run on an integration branch by configuration: the project's `epic_integration`, else
-    /// `integration` unless the project itself runs one stage at a time (its own `epic_max_parallel = 1`, stages straight
-    /// to the default branch). A machine-wide `[epics] max_parallel = 1` caps stages but keeps the integration branch.
-    #[must_use]
-    pub fn integration_for(&self, project: Option<&ProjectConfig>) -> bool {
-        let project_cap = project.and_then(|project| project.epic_max_parallel);
-        project
-            .and_then(|project| project.epic_integration)
-            .unwrap_or_else(|| self.integration && project_cap != Some(1))
-    }
 }
 
 impl Default for EpicsConfig {
@@ -1748,7 +1732,6 @@ impl Default for EpicsConfig {
             max_parallel: 3,
             max_replans: 5,
             kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
-            integration: true,
             integration_review: 1,
         }
     }

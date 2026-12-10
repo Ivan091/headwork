@@ -124,7 +124,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[epics]\nintegration = false\n\n[hooks]\nenforce = {enforce}\n\n\
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\nenforce = {enforce}\n\n\
          [project.demo]\nmain = \"{main_text}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
          main_only = [\"probe\"]\nallowed_repos = [\"acme/demo\"]\n{extra}"

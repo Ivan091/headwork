@@ -22,6 +22,7 @@
   picking, rewrite the candidates and ask again.
 - Picks that belong together: add one epic first (`backlog_add` with `epic`, once, no pick used), then each item with
   `parent` set to it; no other epic.
+  The epic is plain (parts merge to master); `integration` only when it cannot land piece by piece.
 - Write `Added: #id, ...` and `Declined: ...` into the report (or `No backlog candidates: <why>` and no ask), commit it,
   `report` one line "finished: report <path>, N items added", then call `done`. An exploration closes
   silently, with no `Close` ask.
@@ -38,6 +39,8 @@
   dependency may be any item, inside the epic or not. A child is of the epic's project unless `project` names another project headwork runs (it then runs on that
   repository's default branch, outside the epic's branch), and its `kind` is one of
   `[epics] kinds` (`code` and `explore` by default).
+- Plain by default (parts merge to master). `plan_integration` only for a large change that cannot land piece by piece,
+  where a half-done master would break headwork; refused once a part started.
 - Fix the graph with `plan_edit` (a child in the backlog or blocked, no task yet), `plan_depend`, `plan_undepend` and
   `plan_cancel` (a child in the backlog or blocked). Check `plan_list` at the end.
 - No `Backlog` ask: the user already approved the epic. Call `plan_finish` only when the epic needs no more work
@@ -54,6 +57,7 @@
   `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate`, `## Questions` and `## Answers`.
 - One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,
   check with `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
+  `analysis_split` `integration` only when the epic cannot land piece by piece.
 - Plan `migration` (true when the task adds a numbered store migration) and `scene` (the me-sim scene id it works on) for
   each task that does; headwork holds a second such task of the project until the first closes.
 - Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for

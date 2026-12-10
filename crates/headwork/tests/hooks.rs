@@ -8601,3 +8601,31 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
     let (is_error, text) = w.tool(worker_identity(&w), "review_start", &json!({}));
     assert!(is_error && text.contains("review-empty"), "{text}");
 }
+
+#[test]
+fn an_explorer_opts_the_epic_it_creates_into_an_integration_branch_only_when_it_says_so() {
+    let mut w = explore_world();
+    w.start();
+    answer_backlog(&mut w, "Guard x, Fix y");
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Item.", "integration": true }),
+    );
+    assert!(is_error && text.contains("applies to an epic"), "{text}");
+    let (is_error, text) = w.tool(
+        identity,
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Group of x and y.", "epic": true, "integration": true }),
+    );
+    assert!(!is_error, "{text}");
+    let epic = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == headwork_core::backlog::ItemKind::Epic)
+        .unwrap();
+    assert!(w.store.epic_integration(epic.id).unwrap());
+}
