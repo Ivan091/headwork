@@ -52,8 +52,42 @@ pub struct StopFacts<'a> {
     pub merged_pr: bool,
     /// Some `headwork wait` of the task is registered and its process still runs, whatever it waits on.
     pub wait_running: bool,
+    /// The comments of the user's on the task's pull requests that were not delivered yet, as the refusal lists them;
+    /// the stop that reads them delivers them.
+    pub new_comments: Option<&'a str>,
+    /// How many comments of the user's the task has delivered and not answered.
+    pub unanswered_comments: u32,
     /// The last assistant message of the turn.
     pub last_message: Option<&'a str>,
+}
+
+/// The refusals that deliver a comment of the user's on the task's pull request or hold the stop until it is answered.
+fn check_pr_comments(facts: &StopFacts<'_>) -> Option<Decision> {
+    let working = facts.role == Role::Worker
+        && !facts.keep
+        && facts
+            .task
+            .is_some_and(crate::pr_comments::state_takes_comments);
+    if working && let Some(comments) = facts.new_comments {
+        return Some(Decision::deny(
+            RuleId::StopPrComment,
+            format!(
+                "the user commented on your pull request; answer each with the headwork `pr_reply` tool (fix what it points \
+                 at and push first when it asks for a change), never resolve a thread:\n{comments}"
+            ),
+        ));
+    }
+    if working && facts.unanswered_comments > 0 && !facts.asked {
+        return Some(Decision::deny(
+            RuleId::StopUnfinished,
+            format!(
+                "{} comment(s) of the user on your pull request are not answered: answer each with the headwork `pr_reply` \
+                 tool before you stop",
+                facts.unanswered_comments
+            ),
+        ));
+    }
+    None
 }
 
 /// Decides a stop.
@@ -74,6 +108,9 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             "your turn ends with a question in plain text, which notifies nobody: ask it with AskUserQuestion \
              (concrete numbered options, recommendation first)",
         );
+    }
+    if let Some(decision) = check_pr_comments(facts) {
+        return decision;
     }
     if facts.review_requested {
         return Decision::deny(

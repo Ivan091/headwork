@@ -16,7 +16,7 @@ use headwork_adapters::runtime::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::{Actor, Config, Role, TaskState};
-use headwork_store::{Launched, SessionRow, Store, Task, TaskId};
+use headwork_store::{Launched, PrCommentRow, SessionRow, Store, Task, TaskId};
 
 use super::reload::{EVENT_BUILD, build_event};
 use super::{Env, close};
@@ -39,9 +39,31 @@ pub enum StartMode {
     },
 }
 
-/// The first prompt of a session.
+/// The first prompt of a session that has no pull request comments waiting.
 #[must_use]
 pub fn first_prompt(home: &Home, task: &Task, mode: StartMode) -> String {
+    first_prompt_with(home, task, mode, &[])
+}
+
+/// The first prompt of a session, with a sentence naming the task's undelivered pull request `comments` when the session
+/// comes back (resumed or started again); a new task has none.
+#[must_use]
+pub fn first_prompt_with(
+    home: &Home,
+    task: &Task,
+    mode: StartMode,
+    comments: &[PrCommentRow],
+) -> String {
+    let prompt = base_prompt(home, task, mode);
+    let line = super::pr_comments::prompt_line(comments);
+    if line.is_empty() || mode == StartMode::New {
+        prompt
+    } else {
+        format!("{prompt} {line}")
+    }
+}
+
+fn base_prompt(home: &Home, task: &Task, mode: StartMode) -> String {
     let handoff = super::slashed(&home.handoff_path(&task.name));
     let cause = |crash: bool| if crash { "crash" } else { "restart" };
     match mode {
@@ -82,11 +104,27 @@ pub fn claude_command(
     exe: &Path,
     mode: StartMode,
 ) -> Result<Command> {
+    claude_command_with(home, config, task, session, (dir, exe), (mode, &[]))
+}
+
+/// [`claude_command`] whose first prompt also names the task's undelivered pull request `comments`.
+///
+/// # Errors
+///
+/// As [`claude_command`].
+pub fn claude_command_with(
+    home: &Home,
+    config: &Config,
+    task: &Task,
+    session: &SessionRow,
+    (dir, exe): (&Path, &Path),
+    (mode, comments): (StartMode, &[PrCommentRow]),
+) -> Result<Command> {
     config
         .project(task.project())
         .with_context(|| format!("project `{}` is not configured", task.project()))?;
     let name = task.name.to_string();
-    let prompt = first_prompt(home, task, mode);
+    let prompt = first_prompt_with(home, task, mode, comments);
     let plugin_dir = plugin_dir(home, config);
     let argv = ClaudeLaunch {
         plugin_dir: plugin_dir.as_deref(),
@@ -111,6 +149,25 @@ pub fn claude_command(
         .env(ENV_HOME, home.root())
         .env(ENV_EXE, exe);
     Ok(command)
+}
+
+/// [`claude_command_with`] for a session about to start: its prompt names the task's undelivered pull request comments
+/// as the store holds them now.
+///
+/// # Errors
+///
+/// As [`claude_command`], and when the store cannot be read.
+pub fn command_for(
+    home: &Home,
+    config: &Config,
+    store: &Store,
+    task: &Task,
+    session: &SessionRow,
+    placed: (&Path, &Path),
+    mode: StartMode,
+) -> Result<Command> {
+    let comments = store.new_pr_comments(task.id)?;
+    claude_command_with(home, config, task, session, placed, (mode, &comments))
 }
 
 /// The plugin folder sessions load, expanded, when the config names one.
@@ -279,7 +336,7 @@ fn start(
         PathBuf::from(worktree.path)
     };
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let mut command = claude_command(home, config, task, session, &dir, &exe, mode)?;
+    let mut command = command_for(home, config, store, task, session, (&dir, &exe), mode)?;
     let child = OwnedChild::spawn(&mut command)?;
     let tree = match child.ownership() {
         Ownership::Job => "job".to_owned(),

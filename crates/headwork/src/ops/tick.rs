@@ -301,6 +301,7 @@ pub fn tick_pass(
     run.stage("orphan_panes", Run::orphan_panes)?;
     run.stage("titles", |run| run.titles())?;
     run.stage("pull_requests", Run::pull_requests)?;
+    run.stage("pr_comments", Run::pr_comments)?;
     run.stage("merged_grace", Run::merged_grace)?;
     run.stage("merged_idle", Run::merged_idle)?;
     run.stage("closing", Run::closing)?;
@@ -1654,6 +1655,33 @@ impl<'b> Run<'_, 'b> {
                     )?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn pr_comments(&mut self) -> Result<()> {
+        let config = &self.env().config.pr_comments;
+        let polled = super::pr_comments::poll(self.store, self.t.git, config, self.actor())?;
+        for failure in polled.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
+        let env = self.env();
+        let actor = self.actor();
+        let typed = super::pr_comments::type_new(self.store, env, actor)?;
+        for failure in typed.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
+        if self.over_sandbox() || !self.report.host_up {
+            return Ok(());
+        }
+        let config = &env.config.pr_comments;
+        let relaunched = super::pr_comments::relaunch_ended(self.store, env, config, actor)?;
+        for failure in relaunched.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
+        let followed = super::pr_comments::follow_up(self.store, env, self.t.git, actor)?;
+        for failure in followed.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
         }
         Ok(())
     }

@@ -244,7 +244,7 @@ headwork wait --task <name> --merged   # every recorded pull request of the task
 ```
 
 Exactly one target; `--merged` goes with `--pr` and `--task` only. `--timeout` takes `90s`, `30m`, `6h` (default) or `1d`.
-Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 2: it cannot tell, and stderr says
+Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
 why (a pull request closed unmerged, an unknown id or task, a task that ended without its pull requests merged, a
 recorded pull request state that does not read, or looks that failed for 15 minutes). A failed look (a `gh` error or a
 store read error) is retried; only failures that last 15 minutes without one success between, or the timeout while
@@ -531,3 +531,12 @@ can point it at the machine's slots), the `usage` ingest of transcripts, the `co
 repository and the migration repositories), the `reap` stage (it reads and ends machine processes), the `dash` stage (it
 starts a server), `queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.
+
+## PR comments with no live session
+
+When the user comments on a task's pull request and the task has no session, the tick reacts (`docs/internals.md`, "Comments with no live session"):
+
+- A parked task keeps the comment until `headwork resume`; the resumed session's first prompt names it.
+- A task whose session the user ended while it was in review is resumed by the tick as `launch --fresh` once a comment arrives and its pull request is still open. At most one relaunch per burst of comments and `[pr_comments] relaunch_per_day` (3) per task per day; each is logged as `pr-comment-relaunch`. Set `relaunch_per_day = 0` to turn it off. A parked, dropped or closed task is never relaunched.
+- A comment on a merged or closed pull request of a closed task files a follow-up backlog item and starts it (`pr-comment-followup`); look for it on the board.
+- A comment that has gone undelivered for more than a tick (for example on a parked task) is listed under "Needs you" by `headwork digest`.
