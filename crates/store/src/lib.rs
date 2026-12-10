@@ -161,6 +161,25 @@ fn enter_wal(conn: &Connection) -> Result<(), StoreError> {
     }
 }
 
+/// Whether opening a store may migrate it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Migrate {
+    /// A store behind this build is backed up and migrated.
+    Allow,
+    /// A store behind this build is refused with [`StoreError::MigrationRefused`] before anything is written.
+    Refuse,
+}
+
+/// The `user_version` of the store file at `path`, read through a read-only connection.
+fn peek_schema(path: &Path) -> Result<i64, StoreError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
 /// An open store.
 #[derive(Debug)]
 pub struct Store {
@@ -186,6 +205,29 @@ impl Store {
     /// Returns a [`StoreError`] when the file cannot be opened, a migration fails, or the schema is newer than this
     /// build knows.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with(path, Migrate::Allow)
+    }
+
+    /// [`Store::open`] with a migration policy.
+    ///
+    /// With [`Migrate::Refuse`] an existing store behind this build is refused with
+    /// [`StoreError::MigrationRefused`] after one read-only look at its `user_version`: no backup, no WAL switch, no
+    /// write. A store at this build's schema opens as usual, a newer one fails with [`StoreError::SchemaTooNew`], and a
+    /// missing or empty file is created as a new store.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::open`], and [`StoreError::MigrationRefused`] under [`Migrate::Refuse`].
+    pub fn open_with(path: &Path, migrate: Migrate) -> Result<Self, StoreError> {
+        if migrate == Migrate::Refuse && path.is_file() {
+            let found = peek_schema(path)?;
+            if found > 0 && usize::try_from(found).is_ok_and(|applied| applied < MIGRATIONS.len()) {
+                return Err(StoreError::MigrationRefused {
+                    found,
+                    known: MIGRATIONS.len(),
+                });
+            }
+        }
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         enter_wal(&conn)?;

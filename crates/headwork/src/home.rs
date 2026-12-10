@@ -9,7 +9,7 @@ use headwork_core::config::expand_home;
 use headwork_core::config::{HostKind, RetiredHit};
 use headwork_core::sandbox::is_sandbox_home;
 use headwork_core::{Actor, Config, ProjectOverlay, TaskName};
-use headwork_store::Store;
+use headwork_store::{Migrate, Store, StoreError};
 use sha2::{Digest, Sha256};
 
 /// The environment variable that overrides the home folder.
@@ -34,6 +34,7 @@ pub struct Home {
     claude_json: PathBuf,
     claude_dir: PathBuf,
     sandbox: bool,
+    whereabouts: Whereabouts,
 }
 
 impl Home {
@@ -68,6 +69,7 @@ impl Home {
                 claude_json: root.join(".claude.json"),
                 claude_dir: root.join("claude"),
                 root,
+                whereabouts: Whereabouts::of(&user_dir),
                 user_dir,
                 sandbox,
             });
@@ -84,6 +86,7 @@ impl Home {
             .map_or_else(|| user_dir.join(".claude"), PathBuf::from);
         Ok(Self {
             root,
+            whereabouts: Whereabouts::of(&user_dir),
             user_dir,
             claude_json,
             claude_dir,
@@ -336,17 +339,157 @@ impl Home {
         self.root.join("state.db")
     }
 
-    /// Opens `state.db`, creating the folder and the database when missing.
+    /// The same home with the default home's folder, the installed program and the running program set, so a test
+    /// decides [`Home::migrate_policy`] without reading the real ones.
+    #[must_use]
+    pub fn with_whereabouts(
+        mut self,
+        default_root: PathBuf,
+        installed: PathBuf,
+        running: Option<PathBuf>,
+    ) -> Self {
+        self.whereabouts = Whereabouts {
+            default_root,
+            installed,
+            running,
+        };
+        self
+    }
+
+    /// Whether opening this home's store may migrate it: not when it is the default home and the running program is not
+    /// the installed one ([`migration_policy`]).
+    #[must_use]
+    pub fn migrate_policy(&self) -> Migrate {
+        let scratch = self.is_test_scratch() && std::env::var_os(REFUSE_IN_SCRATCH_VAR).is_none();
+        if self.sandbox || scratch || !self.is_default_home() {
+            return migration_policy(false, self.sandbox, scratch, false);
+        }
+        migration_policy(true, false, false, self.whereabouts.running_is_installed())
+    }
+
+    /// The installed headwork this machine's tick, hooks and MCP server run: `~/.local/bin/headwork`.
+    #[must_use]
+    pub fn installed_program(&self) -> &Path {
+        &self.whereabouts.installed
+    }
+
+    /// Whether the running program is the installed headwork.
+    #[must_use]
+    pub fn running_is_installed(&self) -> bool {
+        self.whereabouts.running_is_installed()
+    }
+
+    fn is_default_home(&self) -> bool {
+        let same = |a: &Path, b: &Path| {
+            resolved(a).unwrap_or_else(|| a.to_path_buf())
+                == resolved(b).unwrap_or_else(|| b.to_path_buf())
+        };
+        same(&self.root, &self.whereabouts.default_root)
+    }
+
+    /// Opens `state.db`, creating the folder and the database when missing, and migrating it when
+    /// [`Home::migrate_policy`] allows.
     ///
     /// # Errors
     ///
-    /// Fails when the folder or the database cannot be created or opened.
+    /// Fails when the folder or the database cannot be created or opened, or when the store is behind this build and
+    /// this program is not the installed headwork, which the store belongs to.
     pub fn open_store(&self) -> Result<Store> {
         std::fs::create_dir_all(&self.root)
             .with_context(|| format!("creating {}", self.root.display()))?;
         let path = self.store_path();
-        Store::open(&path).with_context(|| format!("opening {}", path.display()))
+        match Store::open_with(&path, self.migrate_policy()) {
+            Err(StoreError::MigrationRefused { found, known }) => {
+                bail!("{}", self.whereabouts.refusal(&path, found, known))
+            }
+            opened => opened.with_context(|| format!("opening {}", path.display())),
+        }
     }
+}
+
+/// The environment variable that makes a home under `target/tmp` count for the migration policy.
+///
+/// Tests
+/// set it to try the refusal on a temporary home. It only ever makes the refusal apply more, never less.
+pub const REFUSE_IN_SCRATCH_VAR: &str = "HEADWORK_REFUSE_IN_SCRATCH";
+
+/// Whether a store behind this build may be migrated by the running program.
+///
+/// Only the installed headwork migrates the
+/// default home's store, because the tick, the hooks and the MCP server run that one and a store ahead of it would
+/// lock them all out. Any other home (a sandbox, test scratch, one `$HEADWORK_HOME` names) may be migrated by any build.
+#[must_use]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the four facts of the decision, each a yes or no, are the table the tests walk"
+)]
+pub const fn migration_policy(
+    default_home: bool,
+    sandbox: bool,
+    scratch: bool,
+    running_is_installed: bool,
+) -> Migrate {
+    if default_home && !sandbox && !scratch && !running_is_installed {
+        Migrate::Refuse
+    } else {
+        Migrate::Allow
+    }
+}
+
+/// Where the default home and the installed program are, and which program runs.
+#[derive(Debug, Clone)]
+struct Whereabouts {
+    default_root: PathBuf,
+    installed: PathBuf,
+    running: Option<PathBuf>,
+}
+
+impl Whereabouts {
+    fn of(user_dir: &Path) -> Self {
+        Self {
+            default_root: user_dir.join(".headwork"),
+            installed: user_dir
+                .join(".local")
+                .join("bin")
+                .join(crate::ops::install::program_name()),
+            running: std::env::current_exe().ok(),
+        }
+    }
+
+    fn running_is_installed(&self) -> bool {
+        self.running
+            .as_deref()
+            .is_some_and(|running| crate::ops::install::same_file(running, &self.installed))
+    }
+
+    fn refusal(&self, store: &Path, found: i64, known: usize) -> String {
+        let running = self.running.as_deref().map_or_else(
+            || "this program".to_owned(),
+            |path| path.display().to_string(),
+        );
+        let installed = self.installed.display();
+        let installed_version = installed_version(&self.installed)
+            .map_or_else(String::new, |version| format!(" ({version})"));
+        format!(
+            "this program ({running}, {}) is not the installed headwork; {} is at schema {found} and this build would \
+             migrate it to {known}, which the installed {installed}{installed_version} could then no longer open; run \
+             the installed headwork, install this build (`{running} install`), or point HEADWORK_HOME at a sandbox \
+             (`headwork dev init <name>`)",
+            crate::version::text(),
+            store.display()
+        )
+    }
+}
+
+/// What the program at `path` answers to `--version`, when it answers.
+fn installed_version(path: &Path) -> Option<String> {
+    let output = std::process::Command::new(path)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let line = text.lines().next()?.trim();
+    (output.status.success() && !line.is_empty()).then(|| line.to_owned())
 }
 
 /// `root` as the home runs on it, and whether it is a sandbox home: one when the path as written or as it resolves is
@@ -496,5 +639,126 @@ fn read_overlay(path: &Path) -> Result<Option<ProjectOverlay>> {
         )?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use super::*;
+
+    #[test]
+    fn the_policy_refuses_only_the_default_home_run_by_a_program_that_is_not_installed() {
+        let table = [
+            (true, false, false, false, Migrate::Refuse),
+            (true, false, false, true, Migrate::Allow),
+            (true, true, false, false, Migrate::Allow),
+            (true, false, true, false, Migrate::Allow),
+            (false, false, false, false, Migrate::Allow),
+            (false, false, false, true, Migrate::Allow),
+            (false, true, false, false, Migrate::Allow),
+            (false, false, true, false, Migrate::Allow),
+        ];
+        for (default_home, sandbox, scratch, installed, expected) in table {
+            assert_eq!(
+                migration_policy(default_home, sandbox, scratch, installed),
+                expected,
+                "default {default_home}, sandbox {sandbox}, scratch {scratch}, installed {installed}"
+            );
+        }
+    }
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn programs(dir: &Path) -> (PathBuf, PathBuf) {
+        let installed = dir.join(crate::ops::install::program_name());
+        let other = dir.join(format!("other{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&installed, "a").unwrap();
+        std::fs::write(&other, "a").unwrap();
+        (installed, other)
+    }
+
+    fn home_at(root: &Path, default_root: &Path, installed: &Path, running: &Path) -> Home {
+        Home::at(Some(root.to_path_buf()))
+            .unwrap()
+            .with_whereabouts(
+                default_root.to_path_buf(),
+                installed.to_path_buf(),
+                Some(running.to_path_buf()),
+            )
+    }
+
+    #[test]
+    fn a_program_other_than_the_installed_one_is_refused_the_default_home() {
+        let dir = folder();
+        let (installed, other) = programs(dir.path());
+        let default_root = Path::new("/elsewhere/user/.headwork");
+        let home = home_at(default_root, default_root, &installed, &other);
+        assert_eq!(home.migrate_policy(), Migrate::Refuse);
+        assert!(!home.running_is_installed());
+    }
+
+    #[test]
+    fn the_installed_program_may_migrate_the_default_home() {
+        let dir = folder();
+        let (installed, _) = programs(dir.path());
+        let default_root = Path::new("/elsewhere/user/.headwork");
+        let home = home_at(default_root, default_root, &installed, &installed);
+        assert_eq!(home.migrate_policy(), Migrate::Allow);
+        assert!(home.running_is_installed());
+    }
+
+    #[test]
+    fn the_installed_program_is_recognised_through_another_spelling_of_its_path() {
+        let dir = folder();
+        let (installed, _) = programs(dir.path());
+        let spelled = dir.path().join("..").join(dir.path().file_name().unwrap());
+        let running = spelled.join(crate::ops::install::program_name());
+        let default_root = Path::new("/elsewhere/user/.headwork");
+        let home = home_at(default_root, default_root, &installed, &running);
+        assert_eq!(home.migrate_policy(), Migrate::Allow);
+    }
+
+    #[test]
+    fn another_home_is_open_to_every_program() {
+        let dir = folder();
+        let (installed, other) = programs(dir.path());
+        let default_root = Path::new("/elsewhere/user/.headwork");
+        let named = home_at(
+            Path::new("/elsewhere/work/headwork-home"),
+            default_root,
+            &installed,
+            &other,
+        );
+        assert_eq!(named.migrate_policy(), Migrate::Allow, "a named home");
+        let scratch = home_at(
+            &dir.path().join("target").join("tmp").join("h"),
+            &dir.path().join("target").join("tmp").join("h"),
+            &installed,
+            &other,
+        );
+        assert_eq!(scratch.migrate_policy(), Migrate::Allow, "test scratch");
+        let sandbox = Home::at(Some(
+            Path::new("/elsewhere/user/.headwork/target/headwork-dev/demo").to_path_buf(),
+        ))
+        .unwrap();
+        assert!(sandbox.is_sandbox(), "the fixture is a sandbox");
+        assert_eq!(
+            sandbox
+                .with_whereabouts(
+                    Path::new("/elsewhere/user/.headwork/target/headwork-dev/demo").to_path_buf(),
+                    installed,
+                    Some(other),
+                )
+                .migrate_policy(),
+            Migrate::Allow,
+            "a sandbox"
+        );
     }
 }

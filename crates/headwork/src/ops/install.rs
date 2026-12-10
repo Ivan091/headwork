@@ -181,7 +181,8 @@ fn is_old_copy(path: &Path) -> bool {
         })
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+/// Whether two paths name the same file, as `canonicalize` resolves them; `false` when either cannot be resolved.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,

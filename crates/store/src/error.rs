@@ -28,6 +28,16 @@ pub enum StoreError {
         /// The newest version this build knows.
         known: usize,
     },
+    /// The store is behind this build and the open was not allowed to migrate it.
+    #[error(
+        "the database schema is version {found}, behind the {known} this headwork knows, and this open may not migrate it"
+    )]
+    MigrationRefused {
+        /// The database's version.
+        found: i64,
+        /// The newest version this build knows.
+        known: usize,
+    },
     /// A migration that rebuilds a table left rows of it pointing at nothing; it was rolled back.
     #[error(
         "migration {version}: the rebuilt table {table} has {dangling} rows that point at nothing"

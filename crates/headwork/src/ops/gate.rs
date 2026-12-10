@@ -344,7 +344,7 @@ fn existing_store(home: &Home) -> Option<Store> {
     if !path.is_file() {
         return None;
     }
-    Store::open(&path).ok()
+    home.open_store().ok()
 }
 
 fn task_name(home: &Home, id: i64) -> Option<String> {

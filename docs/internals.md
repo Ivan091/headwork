@@ -443,3 +443,17 @@ refused with `dispatch is paused (since, by: note); headwork dispatch resume` un
 Shown in `board`, `status` and `digest` (with the counts of queued tasks and go-marked items waiting), `snapshot`, the
 dashboard's header banner and toggle (`/api/dispatch/pause`, `/api/dispatch/resume`) and `/api/machine`. The tick raises
 the finding `dispatch-paused-long` after 7 days.
+
+## Opening the store
+
+`Store::open` migrates a store behind its schema (after a copy to `backups/`); `Store::open_with(path, Migrate::Refuse)`
+reads `user_version` through a read-only connection first and returns `StoreError::MigrationRefused { found, known }`
+when the store is behind, before the copy, before WAL and before any write; a store at the schema opens, a newer one fails
+`SchemaTooNew`, a missing file is created. `Home::open_store` picks the policy with `home::migration_policy(default home,
+sandbox, test scratch, running is installed)`: `Refuse` only for the default home (`~/.headwork`, compared as resolved
+paths) run by a program that is not the installed one (`~/.local/bin/headwork`, compared with `install::same_file`).
+Every opener of the live store goes through it (`ops/gate.rs` too); `open_read_only` and `Store::schema_of` never migrate.
+`Home::with_whereabouts` is the test seam for the default folder and the two programs, and `HEADWORK_REFUSE_IN_SCRATCH=1`
+makes a home under `target/tmp` count as the default one, for the CLI test (`tests/installed_only.rs`). `headwork update`
+smoke-tests the new build's `doctor` on a scratch home, a home that is not the default one, where `doctor` migrates the
+copy only under `HEADWORK_DOCTOR_SMOKE=1`. Decision: `docs/decisions/2026-12-10-installed-only-migrates.md`.
