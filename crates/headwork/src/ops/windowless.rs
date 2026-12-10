@@ -7,6 +7,8 @@
 //! console program the tick starts (git, gh, bash, wmux) shares that hidden console, so none opens a window either.
 //! Output goes to `<home>/tick.log`, as on macOS.
 //!
+//! A launcher started as `headworkw tick --loop` stays and supervises the loop ([`supervise`]).
+//!
 //! `tick --install` writes the launcher ([`write_launcher`]) beside the program the task runs. It forwards to whatever
 //! `headwork` sits beside it, so hot reload and `headwork update` need no new launcher. Why not `conhost --headless`:
 //! `docs/decisions.md`, 2026-11-20 and 2026-11-22.
@@ -14,9 +16,14 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use headwork_adapters::proc;
+use headwork_core::Actor;
+use headwork_core::tick_loop::RESTART_EXIT;
+
+use crate::home::Home;
 
 /// The launcher's file stem.
 pub const LAUNCHER_STEM: &str = "headworkw";
@@ -175,29 +182,184 @@ pub fn open_log(home_root: &Path) -> Result<std::fs::File> {
         .with_context(|| format!("opening {}", path.display()))
 }
 
-/// Runs the `headwork` beside `launcher` with `args` and no visible window, its output appended to the log in
-/// `home_root`; returns its exit code.
+/// The seconds the first wait before starting a crashed loop again lasts; each further crash doubles it.
+pub const BACKOFF_START_S: u64 = 5;
+
+/// The longest wait before starting a crashed loop again.
+pub const BACKOFF_MAX_S: u64 = 300;
+
+/// A run that lasted this many seconds counts as healthy: the next crash waits [`BACKOFF_START_S`] again.
+pub const HEALTHY_RUN_S: u64 = 600;
+
+const WATCH_SLICE: Duration = Duration::from_secs(2);
+const HUNG_LOOK_EVERY: Duration = Duration::from_secs(30);
+
+/// Whether `args` start the long-lived loop: `tick --loop`.
+#[must_use]
+pub fn is_loop(args: &[OsString]) -> bool {
+    let words: Vec<&str> = args.iter().filter_map(|arg| arg.to_str()).collect();
+    words.iter().find(|word| !word.starts_with('-')) == Some(&"tick") && words.contains(&"--loop")
+}
+
+/// How one run of the forwarded program ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// It exited with this code (none when a signal ended it).
+    Exited(Option<i32>),
+    /// Its run stamp was hung past the threshold, so it was ended.
+    Hung,
+}
+
+/// What [`supervise`] acts through: starting the program, the life lock, sleeping and the event log.
+pub trait Supervised {
+    /// Starts the program and waits for it; returns how it ended and how many seconds it ran.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the program cannot start.
+    fn run(&mut self) -> Result<(Ended, u64)>;
+
+    /// Whether no loop holds the life lock.
+    fn life_lock_free(&mut self) -> bool;
+
+    /// Waits `seconds`.
+    fn sleep(&mut self, seconds: u64);
+
+    /// Records an event about the supervised program.
+    fn record(&mut self, reason: &str, data: &serde_json::Value);
+}
+
+fn exit_code(code: Option<i32>) -> ExitCode {
+    code.and_then(|code| u8::try_from(code).ok())
+        .map_or(ExitCode::FAILURE, ExitCode::from)
+}
+
+/// Keeps the loop running.
 ///
-/// # Errors
-///
-/// Fails when the log cannot be opened or the program cannot start.
-pub fn forward(launcher: &Path, args: &[OsString], home_root: &Path) -> Result<ExitCode> {
-    let program = target_of(launcher);
+/// Starts it again at once after the restart code or a hung run, and after any other failure
+/// with a growing wait ([`BACKOFF_START_S`] doubling to [`BACKOFF_MAX_S`]) while the life lock is free. A clean exit
+/// (code 0) ends the supervision, and so does a failure with the life lock held by another loop.
+pub fn supervise(host: &mut impl Supervised) -> ExitCode {
+    let mut wait = BACKOFF_START_S;
+    loop {
+        let (ended, ran_s) = host.run().unwrap_or((Ended::Exited(None), 0));
+        let code = match ended {
+            Ended::Hung => {
+                host.record("tick-hung", &serde_json::json!({ "ran_s": ran_s }));
+                wait = BACKOFF_START_S;
+                continue;
+            }
+            Ended::Exited(code) => code,
+        };
+        if code == Some(i32::from(RESTART_EXIT)) {
+            wait = BACKOFF_START_S;
+            continue;
+        }
+        if code == Some(0) {
+            return ExitCode::SUCCESS;
+        }
+        if ran_s >= HEALTHY_RUN_S {
+            wait = BACKOFF_START_S;
+        }
+        if !host.life_lock_free() {
+            return exit_code(code);
+        }
+        host.record(
+            "crashed",
+            &serde_json::json!({ "code": code, "ran_s": ran_s, "wait_s": wait }),
+        );
+        host.sleep(wait);
+        wait = (wait * 2).min(BACKOFF_MAX_S);
+    }
+}
+
+fn spawn(program: &Path, args: &[OsString], home_root: &Path) -> Result<std::process::Child> {
     let log = open_log(home_root)?;
-    let mut command = std::process::Command::new(&program);
+    let mut command = std::process::Command::new(program);
     command
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().context("sharing the log")?)
         .stderr(log);
     hide(&mut command);
-    let status = command
-        .status()
+    command
+        .spawn()
+        .with_context(|| format!("running {}", program.display()))
+}
+
+struct Forwarded<'a> {
+    program: PathBuf,
+    args: &'a [OsString],
+    home: &'a Home,
+}
+
+impl Supervised for Forwarded<'_> {
+    fn run(&mut self) -> Result<(Ended, u64)> {
+        let started = Instant::now();
+        let mut child = spawn(&self.program, self.args, self.home.root())?;
+        let mut last_look = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().context("waiting for the tick loop")? {
+                return Ok((Ended::Exited(status.code()), started.elapsed().as_secs()));
+            }
+            std::thread::sleep(WATCH_SLICE);
+            if last_look.elapsed() < HUNG_LOOK_EVERY {
+                continue;
+            }
+            last_look = Instant::now();
+            let stamp = super::tick_lock::hung(self.home.root(), super::tick_lock::now_s())
+                .ok()
+                .flatten()
+                .filter(|stamp| stamp.pid == child.id());
+            if stamp.is_some() {
+                drop(proc::kill_tree(child.id()));
+                drop(child.kill());
+                drop(child.wait());
+                return Ok((Ended::Hung, started.elapsed().as_secs()));
+            }
+        }
+    }
+
+    fn life_lock_free(&mut self) -> bool {
+        super::tick_loop::acquire(self.home.root()).is_ok_and(|lock| lock.is_some())
+    }
+
+    fn sleep(&mut self, seconds: u64) {
+        std::thread::sleep(Duration::from_secs(seconds));
+    }
+
+    fn record(&mut self, reason: &str, data: &serde_json::Value) {
+        if let Ok(store) = self.home.open_store() {
+            let mut data = data.clone();
+            data["reason"] = serde_json::json!(reason);
+            drop(store.append_event(Actor::Tick, None, None, "tick-loop-restart", &data));
+        }
+    }
+}
+
+/// Runs the `headwork` beside `launcher` with `args` and no visible window, its output appended to the log in the
+/// home; returns its exit code.
+///
+/// A plain run is forwarded once. `tick --loop` is supervised ([`supervise`]): started again after its restart code,
+/// after a crash with a backoff, and after a hung run was ended.
+///
+/// # Errors
+///
+/// Fails when the log cannot be opened or the program cannot start.
+pub fn forward(launcher: &Path, args: &[OsString], home: &Home) -> Result<ExitCode> {
+    let program = target_of(launcher);
+    if is_loop(args) {
+        let mut host = Forwarded {
+            program,
+            args,
+            home,
+        };
+        return Ok(supervise(&mut host));
+    }
+    let status = spawn(&program, args, home.root())?
+        .wait()
         .with_context(|| format!("running {}", program.display()))?;
-    Ok(status
-        .code()
-        .and_then(|code| u8::try_from(code).ok())
-        .map_or(ExitCode::FAILURE, ExitCode::from))
+    Ok(exit_code(status.code()))
 }
 
 #[cfg(windows)]
@@ -263,6 +425,155 @@ mod tests {
             gui_subsystem(&mut bad_pointer).is_err(),
             "pointer past the end"
         );
+    }
+
+    struct Script {
+        runs: std::collections::VecDeque<(Ended, u64)>,
+        lock_free: bool,
+        slept: Vec<u64>,
+        recorded: Vec<String>,
+        started: u32,
+    }
+
+    impl Script {
+        fn new(runs: &[(Ended, u64)]) -> Self {
+            Self {
+                runs: runs.iter().copied().collect(),
+                lock_free: true,
+                slept: Vec::new(),
+                recorded: Vec::new(),
+                started: 0,
+            }
+        }
+    }
+
+    impl Supervised for Script {
+        fn run(&mut self) -> Result<(Ended, u64)> {
+            self.started += 1;
+            self.runs
+                .pop_front()
+                .map_or_else(|| bail!("no more runs"), Ok)
+        }
+
+        fn life_lock_free(&mut self) -> bool {
+            self.lock_free
+        }
+
+        fn sleep(&mut self, seconds: u64) {
+            self.slept.push(seconds);
+        }
+
+        fn record(&mut self, reason: &str, _data: &serde_json::Value) {
+            self.recorded.push(reason.to_owned());
+        }
+    }
+
+    const RESTART: Ended = Ended::Exited(Some(75));
+    const CRASH: Ended = Ended::Exited(Some(1));
+    const CLEAN: Ended = Ended::Exited(Some(0));
+
+    #[test]
+    fn only_tick_loop_is_supervised() {
+        let args = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
+        assert!(is_loop(&args(&["tick", "--loop"])), "loop");
+        assert!(!is_loop(&args(&["tick"])), "plain tick");
+        assert!(!is_loop(&args(&["dash", "--loop"])), "another command");
+        assert!(!is_loop(&args(&[])), "nothing");
+    }
+
+    #[test]
+    fn the_restart_code_starts_the_loop_again_at_once() {
+        let mut host = Script::new(&[(RESTART, 3), (RESTART, 3), (CLEAN, 3)]);
+        assert_eq!(
+            supervise(&mut host),
+            ExitCode::SUCCESS,
+            "ends on a clean exit"
+        );
+        assert_eq!(host.started, 3, "started three times");
+        assert!(host.slept.is_empty(), "no wait after a restart code");
+    }
+
+    #[test]
+    fn a_crash_waits_five_seconds_doubling_to_five_minutes() {
+        let mut runs = vec![(CRASH, 1); 9];
+        runs.push((CLEAN, 1));
+        let mut host = Script::new(&runs);
+        supervise(&mut host);
+        assert_eq!(
+            host.slept,
+            [5, 10, 20, 40, 80, 160, 300, 300, 300],
+            "backoff"
+        );
+        assert_eq!(host.recorded.len(), 9, "each crash recorded");
+    }
+
+    #[test]
+    fn a_healthy_run_resets_the_backoff() {
+        let mut host = Script::new(&[(CRASH, 1), (CRASH, 1), (CRASH, HEALTHY_RUN_S), (CLEAN, 1)]);
+        supervise(&mut host);
+        assert_eq!(host.slept, [5, 10, 5], "reset after a long run");
+    }
+
+    #[test]
+    fn a_crash_with_the_life_lock_held_elsewhere_ends_the_supervision() {
+        let mut host = Script::new(&[(Ended::Exited(Some(3)), 1)]);
+        host.lock_free = false;
+        assert_eq!(supervise(&mut host), ExitCode::from(3), "its own code");
+        assert_eq!(host.started, 1, "not started again");
+    }
+
+    #[test]
+    fn a_hung_run_is_recorded_and_started_again_at_once() {
+        let mut host = Script::new(&[(Ended::Hung, 1000), (CLEAN, 1)]);
+        supervise(&mut host);
+        assert_eq!(
+            host.recorded,
+            ["tick-hung"],
+            "recorded as a tick-hung restart"
+        );
+        assert_eq!(host.started, 2, "started again");
+        assert!(host.slept.is_empty(), "no wait");
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_tried_again_with_a_wait() {
+        let mut host = Script::new(&[]);
+        supervise_after_failures(&mut host, 2);
+        assert_eq!(host.slept, [5, 10], "waits while it fails to start");
+    }
+
+    fn supervise_after_failures(host: &mut Script, failures: u32) {
+        struct Limited<'a> {
+            inner: &'a mut Script,
+            left: u32,
+        }
+
+        impl Supervised for Limited<'_> {
+            fn run(&mut self) -> Result<(Ended, u64)> {
+                if self.left == 0 {
+                    return Ok((CLEAN, 0));
+                }
+                self.left -= 1;
+                self.inner.run()
+            }
+
+            fn life_lock_free(&mut self) -> bool {
+                self.inner.life_lock_free()
+            }
+
+            fn sleep(&mut self, seconds: u64) {
+                self.inner.sleep(seconds);
+            }
+
+            fn record(&mut self, reason: &str, data: &serde_json::Value) {
+                self.inner.record(reason, data);
+            }
+        }
+
+        supervise(&mut Limited {
+            inner: host,
+            left: failures,
+        });
     }
 
     #[test]

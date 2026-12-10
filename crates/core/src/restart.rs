@@ -107,7 +107,8 @@ fn home_of(args: &[String]) -> Option<String> {
 /// The headwork tick and dashboard processes to end.
 ///
 /// Never `own` or any of its ancestors, never an MCP server or a session's launcher (the park already ended them), and
-/// never one that names another headwork home than `home`.
+/// never one that names another headwork home than `home`. The windowless launcher `headworkw` counts, and comes first: it
+/// keeps `tick --loop` running, so it must be gone before the loop it supervises is ended.
 #[must_use]
 pub fn daemons(seen: &[Seen], own: u32, home: &str) -> Vec<Daemon> {
     let home = normalized(home);
@@ -120,8 +121,12 @@ pub fn daemons(seen: &[Seen], own: u32, home: &str) -> Vec<Daemon> {
         protected.push(pid);
         next = seen.iter().find(|s| s.pid == pid).and_then(|s| s.parent);
     }
-    seen.iter()
-        .filter(|s| !protected.contains(&s.pid) && stem(&s.image) == "headwork")
+    let mut found: Vec<(bool, Daemon)> = seen
+        .iter()
+        .filter(|s| {
+            !protected.contains(&s.pid)
+                && matches!(stem(&s.image).as_str(), "headwork" | "headworkw")
+        })
         .filter(|s| home_of(&s.args).is_none_or(|other| normalized(&other) == home))
         .filter_map(|s| {
             let kind = match s
@@ -135,9 +140,11 @@ pub fn daemons(seen: &[Seen], own: u32, home: &str) -> Vec<Daemon> {
                 "dash" => DaemonKind::Dash,
                 _ => return None,
             };
-            Some(Daemon { pid: s.pid, kind })
+            Some((stem(&s.image) != "headworkw", Daemon { pid: s.pid, kind }))
         })
-        .collect()
+        .collect();
+    found.sort_by_key(|(not_launcher, _)| *not_launcher);
+    found.into_iter().map(|(_, daemon)| daemon).collect()
 }
 
 /// The programs holding one of `folders` (task name, path): those running in it or below it, or naming it in their
@@ -181,6 +188,29 @@ mod tests {
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cwd: cwd.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn the_launcher_that_supervises_the_loop_is_ended_first() {
+        let all = [
+            seen(1, None, "headwork.exe", &["headwork", "restart"], None),
+            seen(
+                2,
+                Some(3),
+                "headwork.exe",
+                &["headwork", "tick", "--loop"],
+                None,
+            ),
+            seen(
+                3,
+                None,
+                "headworkw.exe",
+                &["headworkw", "tick", "--loop"],
+                None,
+            ),
+        ];
+        let pids: Vec<u32> = daemons(&all, 1, "s:/h").iter().map(|d| d.pid).collect();
+        assert_eq!(pids, vec![3, 2], "the supervisor before the loop");
     }
 
     #[test]
