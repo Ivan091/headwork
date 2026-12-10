@@ -1806,6 +1806,7 @@ impl<'a> Server<'a> {
 
     fn scoped_board(&self, session: &str, all: bool) -> Result<Board> {
         let mut board = self.store.board(all)?;
+        super::console::live_only(&mut board);
         if let Some(ids) = self.group(session)? {
             let own = self.own_task(session)?;
             board.tasks.retain(|entry| ids.contains(&entry.task.id));

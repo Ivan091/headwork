@@ -3927,6 +3927,9 @@ fn live_console(w: &mut World, surface: Option<&str>) -> String {
             Actor::User,
         )
         .unwrap();
+    w.store
+        .session_launched(&id, std::process::id(), std::process::id(), "process-group")
+        .unwrap();
     if let Some(surface) = surface {
         w.store
             .set_session_place(

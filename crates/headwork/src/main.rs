@@ -2317,6 +2317,7 @@ fn board(
 ) -> Result<ExitCode> {
     ctx.reconcile_lost(store)?;
     let mut board = store.board(all)?;
+    headwork::ops::console::live_only(&mut board);
     if json {
         let value = headwork::ops::board_json::board_value(ctx.home, ctx.config, store, board)?;
         json_out(out, &value)?;

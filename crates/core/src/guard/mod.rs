@@ -366,15 +366,17 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             background,
         } => check_bash(scope, role, command, background),
         ToolCall::Read { path } => {
-            let denied = (role == Role::Worker)
-                .then(|| dash_write::check_read(path))
-                .flatten();
+            let denied = match role {
+                Role::Worker => dash_write::check_read(path),
+                Role::Console => dash_write::check_read(path).map(console::as_admin),
+            };
             denied.unwrap_or(Decision::Allow)
         }
         ToolCall::PowerShell { command } => {
-            let denied = (role == Role::Worker)
-                .then(|| check_worker_powershell(scope, command))
-                .flatten();
+            let denied = match role {
+                Role::Worker => check_worker_powershell(scope, command),
+                Role::Console => Some(check_console_powershell(scope, command)),
+            };
             denied.unwrap_or(Decision::Allow)
         }
         ToolCall::Skill { name } => check_skill(scope, role, name),
@@ -480,6 +482,13 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         ..home
     };
     let mut denies = Vec::new();
+    if role == Role::Console {
+        denies.extend(
+            dash_write::check_token_file(line)
+                .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash))
+                .map(console::as_admin),
+        );
+    }
     if role == Role::Worker {
         denies.extend(
             dash_write::check_token_file(line)
@@ -510,7 +519,8 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 substituted,
                 home,
             ),
-            Role::Console => console::check_command(scope, command),
+            Role::Console => dash_write::check_dash_write(command)
+                .map_or_else(|| console::check_command(scope, command), console::as_admin),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -1032,6 +1042,21 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
                 "a shell fed from stdin hides what it runs; run headwork commands directly",
             )
         })
+}
+
+/// A console's PowerShell line: the dashboard's rule and, on every command, the console's rules as in Bash.
+fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
+    let denies: Vec<Decision> = dash_write::check_powershell(line)
+        .map(console::as_admin)
+        .into_iter()
+        .chain(
+            powershell_commands(line)
+                .iter()
+                .map(|command| console::check_command(scope, command))
+                .filter(|decision| *decision != Decision::Allow),
+        )
+        .collect();
+    blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
 /// A worker's PowerShell line: the dashboard's rule, any mention of one of [`IDENTITY_VARIABLES`]

@@ -598,6 +598,27 @@ impl Store {
         )
     }
 
+    /// Records only the launcher process of a session, with its identity and the time, before `claude` starts, so a
+    /// launcher that dies early is told apart from one that never recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn session_launcher_recorded(
+        &mut self,
+        id: &str,
+        launcher: Launched<'_>,
+    ) -> Result<(), StoreError> {
+        let (image, started) = identity_columns(launcher.identity)?;
+        self.conn.execute(
+            "UPDATE sessions SET launcher_pid = ?1, launcher_image = ?2, launcher_started = ?3,
+                 pids_at = CAST(strftime('%s', 'now') AS INTEGER)
+             WHERE id = ?4",
+            params![i64::from(launcher.pid), image, started, id],
+        )?;
+        Ok(())
+    }
+
     /// Records that the launcher started `claude`: both processes with the identities read right then, when they were
     /// recorded, and how the launcher holds the tree. Every later kill of a session process checks that identity.
     ///

@@ -13,8 +13,8 @@ use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_ROLE, ENV_SESSION};
 use headwork_core::process::Liveness;
-use headwork_core::{Actor, Effort, Model, PermissionMode, Role};
-use headwork_store::{NewSession, Place, SessionRow, Store};
+use headwork_core::{Actor, Config, Effort, Model, PermissionMode, Role};
+use headwork_store::{Board, Launched, NewSession, Place, SessionRow, Store};
 use serde::Serialize;
 
 use crate::home::Home;
@@ -93,8 +93,7 @@ pub fn console_dir(home: &Home) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The live console session: the newest console row not ended whose launcher still runs, or that has not recorded one
-/// yet.
+/// The live console session: the newest console row not ended whose launcher still runs.
 ///
 /// A row whose launcher is gone is marked ended, so a console closed with its pane never blocks the next.
 ///
@@ -112,11 +111,23 @@ pub fn live_console(store: &mut Store) -> Result<Option<SessionRow>> {
     Ok(None)
 }
 
-/// Whether a console row's launcher still runs, or it has not recorded one yet (its pane just opened).
+/// Whether a console row's launcher still runs: a row with no recorded launcher belongs to a `--here` process that
+/// never got to record one, so it is dead.
 #[must_use]
 pub fn launcher_alive(row: &SessionRow) -> bool {
     row.launcher()
-        .is_none_or(|launcher| proc::recorded_liveness(&launcher) == Liveness::Alive)
+        .is_some_and(|launcher| proc::recorded_liveness(&launcher) == Liveness::Alive)
+}
+
+/// Drops the board's console when its launcher is gone: the one liveness rule every reader of the board applies.
+pub fn live_only(board: &mut Board) {
+    if board
+        .console
+        .as_ref()
+        .is_some_and(|row| !launcher_alive(row))
+    {
+        board.console = None;
+    }
 }
 
 /// Opens the console in the host, or brings the live one to the front.
@@ -229,15 +240,52 @@ pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Re
         )?;
         id
     };
-    store.set_session_dir(&id, &super::slashed(&dir))?;
-    store.set_session_mode(&id, PermissionMode::Default, Actor::User)?;
+    let launcher = std::process::id();
+    let launcher_identity = proc::identify(launcher);
+    store.session_launcher_recorded(
+        &id,
+        Launched {
+            pid: launcher,
+            identity: launcher_identity.as_ref(),
+        },
+    )?;
+    match start_claude(home, &config, &mut store, &id, &dir, start, workspace) {
+        Ok(child) => {
+            drop(store);
+            let status = child.wait();
+            let code = status
+                .as_ref()
+                .ok()
+                .and_then(std::process::ExitStatus::code);
+            home.open_store()?.session_ended(&id, code)?;
+            status?;
+            Ok(ConsoleHere::Exited(code))
+        }
+        Err(error) => {
+            store.session_ended(&id, None).ok();
+            Err(error)
+        }
+    }
+}
+
+fn start_claude(
+    home: &Home,
+    config: &Config,
+    store: &mut Store,
+    id: &str,
+    dir: &Path,
+    start: ConsoleStart,
+    workspace: Option<&str>,
+) -> Result<OwnedChild> {
+    store.set_session_dir(id, &super::slashed(dir))?;
+    store.set_session_mode(id, PermissionMode::Default, Actor::User)?;
     let surface = config
         .machine
         .host
         .surface_from_env(|name| std::env::var(name).ok());
     match (workspace, surface.as_deref()) {
         (Some(workspace), Some(surface)) => store.set_session_place(
-            &id,
+            id,
             &Place {
                 workspace,
                 surface,
@@ -246,14 +294,14 @@ pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Re
             },
             Actor::User,
         )?,
-        (None, Some(surface)) => store.set_session_surface(&id, surface, Actor::User)?,
+        (None, Some(surface)) => store.set_session_surface(id, surface, Actor::User)?,
         (_, None) => {}
     }
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let plugin_dir = super::launch::plugin_dir(home, &config);
+    let plugin_dir = super::launch::plugin_dir(home, config);
     let argv = ClaudeLaunch {
         plugin_dir: plugin_dir.as_deref(),
-        session_id: &id,
+        session_id: id,
         resume: start.resume,
         name: CONSOLE_NAME,
         remote_control: true,
@@ -271,8 +319,8 @@ pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Re
     let mut command = Command::new(program);
     command
         .args(rest)
-        .current_dir(&dir)
-        .env(ENV_SESSION, &id)
+        .current_dir(dir)
+        .env(ENV_SESSION, id)
         .env(ENV_ROLE, Role::Console.as_str())
         .env(ENV_HOME, home.root())
         .env(ENV_EXE, &exe);
@@ -283,14 +331,6 @@ pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Re
         Ownership::ProcessGroup => "process-group".to_owned(),
         Ownership::Unowned(reason) => format!("unowned: {reason}"),
     };
-    super::launch::record_launch(&mut store, &id, &child, &tree)?;
-    drop(store);
-    let status = child.wait();
-    let code = status
-        .as_ref()
-        .ok()
-        .and_then(std::process::ExitStatus::code);
-    home.open_store()?.session_ended(&id, code)?;
-    status?;
-    Ok(ConsoleHere::Exited(code))
+    super::launch::record_launch(store, id, &child, &tree)?;
+    Ok(child)
 }

@@ -7,8 +7,8 @@
 
 use super::shell::SimpleCommand;
 use super::{
-    ADMIN_COMMANDS, BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, git_subcommand,
-    headwork_args, heavy, is_git_write, user_only,
+    BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, git_subcommand, headwork_args, heavy,
+    is_git_write, user_only,
 };
 use crate::RuleId;
 
@@ -31,8 +31,13 @@ pub fn admin_hint(sub: &str) -> &'static str {
     }
 }
 
-/// Headwork CLI subcommands besides [`ADMIN_COMMANDS`] that change the store and have a console tool.
-const TOOL_COMMANDS: &[&str] = &["answer", "clean"];
+/// A dashboard write or token read denied under the console's admin rule, with the reason kept.
+pub(super) fn as_admin(decision: Decision) -> Decision {
+    match decision {
+        Decision::Deny(verdict) => Decision::deny(RuleId::ConsoleAdmin, verdict.reason),
+        Decision::Allow => Decision::Allow,
+    }
+}
 
 /// Decides one simple command of the console's Bash line.
 pub(super) fn check_command(scope: &Scope, command: &SimpleCommand) -> Decision {
@@ -92,7 +97,8 @@ fn is_gate_run(command: &SimpleCommand) -> bool {
     })
 }
 
-/// A headwork CLI command that changes headwork, which the console runs through its tools instead.
+/// A headwork CLI command that is not read only, which the console runs through its tools instead: only the commands of
+/// [`read_only`] pass, so a subcommand added later is refused until it is listed there.
 fn check_admin(command: &SimpleCommand) -> Option<Decision> {
     let args = headwork_args(command)?;
     if args
@@ -101,16 +107,13 @@ fn check_admin(command: &SimpleCommand) -> Option<Decision> {
     {
         return None;
     }
-    let mut words = args
+    let words: Vec<&str> = args
         .iter()
         .map(String::as_str)
-        .filter(|arg| !arg.starts_with('-'));
-    let sub = words.next()?;
-    let refused = ADMIN_COMMANDS.contains(&sub)
-        || TOOL_COMMANDS.contains(&sub)
-        || (matches!(sub, "backlog" | "todo") && !backlog_read(args))
-        || (sub == "review" && words.next() == Some("reopen"));
-    if !refused || dry_run_read(sub, args) {
+        .filter(|arg| !arg.starts_with('-'))
+        .collect();
+    let sub = *words.first()?;
+    if read_only(sub, &words[1..], args) {
         return None;
     }
     Some(Decision::deny(
@@ -120,6 +123,31 @@ fn check_admin(command: &SimpleCommand) -> Option<Decision> {
             admin_hint(sub)
         ),
     ))
+}
+
+/// Whether a headwork command only reads (or, `gate run`, is left to the build rule): `rest` are its words after the
+/// subcommand, `args` every argument.
+fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
+    let flag = |name: &str| args.iter().any(|arg| arg == name);
+    let next = rest.first().copied();
+    match sub {
+        "help" | "board" | "status" | "graph" | "log" | "digest" | "jobs" | "shadow-report"
+        | "doctor" | "snapshot" | "release-notes" | "wait" => true,
+        "backlog" | "todo" => backlog_read(args),
+        "recap" => !flag("--write"),
+        "review" => next == Some("show"),
+        "config" => matches!(next, Some("check" | "show" | "reference")),
+        "flow" => next == Some("check"),
+        "migrate" => matches!(next, Some("list" | "show" | "check")),
+        "usage" => !flag("--backfill"),
+        "leftovers" => next != Some("clear"),
+        "gate" => matches!(next, Some("status" | "run")),
+        "rule" => next == Some("test"),
+        "restore" => rest.is_empty(),
+        "reap" | "clean" => flag("--dry-run"),
+        "dash" => flag("--tailnet") && !flag("--rotate-token"),
+        _ => false,
+    }
 }
 
 /// `headwork backlog` that only reads: a listing, `show`, `output list` and `refine` without `--apply`.
@@ -137,11 +165,6 @@ fn backlog_read(args: &[String]) -> bool {
         ["refine", ..] => !args.iter().any(|arg| arg == "--apply"),
         _ => false,
     }
-}
-
-/// `reap --dry-run` and `clean --dry-run` only read.
-fn dry_run_read(sub: &str, args: &[String]) -> bool {
-    matches!(sub, "reap" | "clean") && args.iter().any(|arg| arg == "--dry-run")
 }
 
 /// The console edits only inside its writable roots: the scratchpad and the headwork `config.toml`.

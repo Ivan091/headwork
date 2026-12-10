@@ -1096,6 +1096,14 @@ fn a_live_console_is_reported_as_an_ok_check_and_its_absence_too() {
             Actor::User,
         )
         .unwrap();
+    store
+        .session_launched(
+            "console-1",
+            std::process::id(),
+            std::process::id(),
+            "process-group",
+        )
+        .unwrap();
     drop(store);
     let report = run(&install, &FakeProbe::default());
     let check = report.checks.iter().find(|c| c.id == "console").unwrap();

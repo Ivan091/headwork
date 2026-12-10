@@ -38,6 +38,15 @@ and it acts only on the user's words.
   `console-admin` (the admin CLI and the CLI forms of its tools; the refusal names the tool). All five are enforced.
   Reading stays open. A worker's `SendMessage` to `console` or `headwork` is refused (`message-unsent`): the console is not
   a channel.
+- **Fail closed.** `console-admin` lets the console run only read-only headwork subcommands: `board`, `status`, `graph`,
+  `log`, `digest`, `jobs`, `shadow-report`, `doctor`, `snapshot`, `release-notes`, `wait`, `recap <name>`, `review show`,
+  `backlog` reads, `config check|show|reference`, `flow check`, `migrate list|show|check`, `usage` without `--backfill`,
+  `leftovers` without `clear`, `gate status`, `rule test`, `restore` without a copy, `reap|clean --dry-run` and `dash
+  --tailnet`. Every other subcommand, one added later included, is refused. The same rules run on its PowerShell lines,
+  Read of a dashboard token file and dashboard write routes.
+- **A live session on the machine.** The console counts in `live_session_pids()`, so in `[watch] many_sessions` and in the
+  room for go-starts and analyses, on purpose: it is a real Claude session. A console row with no recorded launcher is
+  dead; `--here` records its launcher before it starts `claude` and ends the row on any start failure.
 - **Dashboard.** `POST /api/console` (`{}`) calls the same op and answers `{outcome: opened|focused|running}`; the Machine
   panel shows the console with an Open console (Focus console while one runs) button. A host that is down is a 500 shown
   under the button.

@@ -115,13 +115,12 @@ fn console_bash_table() {
             "headwork backlog refine --apply",
             Some(RuleId::ConsoleAdmin),
         ),
-        ("headwork backlog output list 90", None),
-        ("headwork backlog refine", None),
-        (
-            "headwork backlog refine --apply",
-            Some(RuleId::ConsoleAdmin),
-        ),
         ("headwork status --all", None),
+        ("headwork recap demo-x", None),
+        ("headwork migrate list", None),
+        ("headwork usage --by role", None),
+        ("headwork restore", None),
+        ("headwork doctor", None),
         ("headwork config check", None),
         ("headwork reap --dry-run", None),
         ("headwork clean --dry-run", None),
@@ -165,6 +164,24 @@ fn console_bash_table() {
         ("headwork clean", Some(RuleId::ConsoleAdmin)),
         ("headwork answer 3 1", Some(RuleId::ConsoleAdmin)),
         ("headwork backlog done 4", Some(RuleId::ConsoleAdmin)),
+        ("headwork restart", Some(RuleId::ConsoleAdmin)),
+        ("headwork restore copy.db", Some(RuleId::ConsoleAdmin)),
+        ("headwork migrate apply x", Some(RuleId::ConsoleAdmin)),
+        (
+            "headwork job forget 3 --reason r",
+            Some(RuleId::ConsoleAdmin),
+        ),
+        ("headwork dash --rotate-token", Some(RuleId::ConsoleAdmin)),
+        (
+            "headwork report --status done --summary s",
+            Some(RuleId::ConsoleAdmin),
+        ),
+        ("headwork recap --write x", Some(RuleId::ConsoleAdmin)),
+        ("headwork leftovers clear --all", Some(RuleId::ConsoleAdmin)),
+        (
+            "curl -X POST http://127.0.0.1:8740/api/items/go",
+            Some(RuleId::ConsoleAdmin),
+        ),
         ("headwork review reopen 7", Some(RuleId::ConsoleAdmin)),
         ("bash scripts/publish-now.sh", Some(RuleId::UserOnly)),
     ];
@@ -174,6 +191,36 @@ fn console_bash_table() {
             rule(&check_tool(&scope, &bash(command))),
             *expected,
             "{command}"
+        );
+    }
+}
+
+#[test]
+fn console_powershell_and_read_table() {
+    let scope = console();
+    let powershell: &[(&str, Option<RuleId>)] = &[
+        ("git commit -m x; git push", Some(RuleId::ConsoleGit)),
+        ("cargo build", Some(RuleId::ConsoleBuild)),
+        ("Get-ChildItem", None),
+    ];
+    for (command, expected) in powershell {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+            *expected,
+            "PowerShell: {command}"
+        );
+    }
+    for (path, expected) in [
+        (
+            "C:/Users/User/.headwork/dash-token-8740",
+            Some(RuleId::ConsoleAdmin),
+        ),
+        ("C:/Users/User/.headwork/config.toml", None),
+    ] {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::Read { path })),
+            expected,
+            "Read: {path}"
         );
     }
 }

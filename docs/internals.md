@@ -351,6 +351,11 @@ now), `backlog_analyze`, `backlog_later`, `backlog_block`, `backlog_unblock`, `b
 `backlog_cancel`, `backlog_order`, `backlog_read`. Tasks: `task_close` (`force` under the close rules), `task_drop`,
 `task_cancel`, `queue`, `answer` (asks the tick raised only), `clean` and `reap` (`dry_run` required), `review_reopen`.
 
+The console's CLI is fail closed: only read-only headwork subcommands pass `console-admin` (`board`, `status`, `log`, `doctor`,
+`recap <name>`, `migrate list`, `restore` without a copy, ...), and its PowerShell lines, Read of a dashboard token file and
+dashboard write routes get the same rules as Bash. Every reader of the board shows the console only while its launcher runs
+(`ops::console::live_only`).
+
 Each write runs the op the matching dashboard route runs (`dash_write`, `dash_actions`) with the actor `console`. A parity
 test maps every `WritePath` and `ActionPath` to a console tool or a named exclusion (the park and resume actions, which stay
 the user's, and `POST /api/console` itself), with no catch-all, so a new dashboard write does not build until it is placed.
