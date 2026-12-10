@@ -927,6 +927,7 @@ struct EditBody {
     #[serde(default)]
     parent: Patch<i64>,
     go: Option<bool>,
+    integration: Option<bool>,
     brief: Option<String>,
     task_kind: Option<String>,
     model: Option<Model>,
@@ -1465,6 +1466,7 @@ impl EditBody {
             },
             go: self.go,
             parent: self.parent.into_edit(|parent| parent),
+            integration: self.integration,
         })
     }
 }

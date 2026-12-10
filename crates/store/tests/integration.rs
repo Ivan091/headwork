@@ -1831,3 +1831,102 @@ fn a_plan_is_confirmed_only_by_a_done_plan_complete_re_plan_after_the_last_stage
         "a stage added after the re-plan makes the answer stale"
     );
 }
+
+#[test]
+fn an_epic_is_plain_until_it_opts_in_and_the_flag_reads_into_the_item_and_the_view() {
+    let (mut db, _) = store();
+    let ep = epic(&mut db);
+    assert!(!db.epic_integration(ep).unwrap(), "plain by default");
+    assert!(!db.backlog_item(ep).unwrap().integration);
+    db.set_epic_integration(ep, true).unwrap();
+    assert!(db.epic_integration(ep).unwrap());
+    assert!(
+        db.backlog_item(ep).unwrap().integration,
+        "read into the item"
+    );
+    assert!(db.item_view(ep).unwrap().integration, "read into the view");
+    db.set_epic_integration(ep, false).unwrap();
+    assert!(
+        !db.epic_integration(ep).unwrap(),
+        "back to plain before any part"
+    );
+}
+
+#[test]
+fn the_integration_flag_is_refused_on_an_item_and_once_the_epic_has_a_branch_or_a_started_part() {
+    let (mut db, config) = store();
+    let plain = shaped(&mut db, "Not an epic", &ItemShape::default());
+    let refusal = db
+        .set_epic_integration(plain, true)
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("not an epic"), "{refusal}");
+    assert!(
+        matches!(
+            db.set_epic_integration(9999, true),
+            Err(StoreError::UnknownBacklogItem(9999))
+        ),
+        "no such item"
+    );
+    assert!(
+        !db.epic_integration(plain).unwrap(),
+        "an item never reads on"
+    );
+
+    let started_epic = epic(&mut db);
+    let part = child(&mut db, started_epic, "Part", "code", &[]);
+    db.set_epic_integration(started_epic, true).unwrap();
+    let t = started(&mut db, &config, "t-flag");
+    link(&mut db, part, t.id);
+    let refusal = db
+        .set_epic_integration(started_epic, false)
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("first part start"), "{refusal}");
+    db.set_epic_integration(started_epic, true).unwrap();
+
+    let branched = epic(&mut db);
+    db.record_epic_branch(branched, "demo", "epic-x-branched")
+        .unwrap();
+    let refusal = db
+        .set_epic_integration(branched, true)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("already has its integration branch"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn migration_0058_sets_the_flag_for_epics_that_already_have_a_branch() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let before = headwork_store::MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("ADD COLUMN integration INTEGER"))
+        .unwrap();
+    for (number, sql) in headwork_store::MIGRATIONS.iter().take(before).enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
+            .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');
+         INSERT INTO backlog_items (id, project, text, status, owner, position, kind, created_at, updated_at)
+             VALUES (1, 'demo', 'on a branch', 'in_progress', 'agent', 1, 'epic', 'now', 'now'),
+                    (2, 'demo', 'branchless', 'in_progress', 'agent', 2, 'epic', 'now', 'now'),
+                    (3, 'demo', 'an item', 'backlog', 'agent', 3, 'item', 'now', 'now');
+         INSERT INTO epic_branches (epic_id, project, branch, created_at) VALUES (1, 'demo', 'epic-1', 'now');",
+    )
+    .unwrap();
+    headwork_store::migrate(&mut conn).unwrap();
+    let flags: Vec<(i64, i64)> = conn
+        .prepare("SELECT id, integration FROM backlog_items ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(flags, [(1, 1), (2, 0), (3, 0)]);
+}

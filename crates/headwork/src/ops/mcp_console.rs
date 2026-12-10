@@ -157,6 +157,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "close": { "type": "string" },
                     "effort": { "type": "string" },
                     "migration": { "type": "boolean" },
+                    "integration": { "type": "boolean", "description": "An epic only, until its first part starts." },
                     "scene": { "type": "string" },
                 }),
                 &["id"],

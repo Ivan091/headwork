@@ -48,8 +48,8 @@ impl BranchProgress {
 /// What decides whether an epic runs as an integration epic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntegrationFacts {
-    /// `[epics] integration` is on.
-    pub config_on: bool,
+    /// The epic opted in to an integration branch (`backlog_items.integration`).
+    pub opted_in: bool,
     /// The epic's project takes an integration branch ([`crate::config::takes_integration`]).
     pub takes: bool,
     /// How far the epic got with its branch.
@@ -58,16 +58,16 @@ pub struct IntegrationFacts {
 
 /// Whether an epic runs as an integration epic.
 ///
-/// The config turns it on, its project takes it, and either it has its branch already or no non-explore child started
-/// before it had one (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 1).
+/// An epic that has its branch is one whatever its flag (it finishes on it). One without a branch is one only when it opted
+/// in, its project takes an integration branch and no non-explore child started yet; an epic whose part started without a
+/// branch never becomes one (`docs/decisions/2026-12-10-epics-merge-to-master.md`).
 #[must_use]
 pub const fn becomes_integration(facts: &IntegrationFacts) -> bool {
-    facts.config_on
-        && facts.takes
-        && matches!(
-            facts.progress,
-            BranchProgress::HasBranch | BranchProgress::NotStarted
-        )
+    match facts.progress {
+        BranchProgress::HasBranch => true,
+        BranchProgress::NotStarted => facts.opted_in && facts.takes,
+        BranchProgress::StartedWithoutBranch => false,
+    }
 }
 
 /// The text of epic `epic`'s integration child: `Integrate epic #<epic> into <default branch>`.

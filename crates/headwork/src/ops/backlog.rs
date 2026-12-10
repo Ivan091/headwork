@@ -1689,6 +1689,9 @@ fn apply_edit(
         ))
         .into());
     }
+    if let Some(on) = edit.integration {
+        store.set_epic_integration(id, on)?;
+    }
     if edit.go == Some(true) && !store.item_analyzed(id)? {
         return Err(Refusal::guard(format!(
             "#{id} was never analyzed, so the item runner could never start it: run `headwork backlog analyze {id}` and \

@@ -1081,13 +1081,28 @@ epic, and an epic that cannot take it, behave as in sections 11 and 13.
 
 ### Which epics
 
-`integration` (default `true`) turns it on. `ProjectConfig::takes_integration` says whether a project can: it creates its
-worktrees with the built-in command, or with a `worktree_new` template that uses `{base}`, the ref a new branch starts from
-(`TaskVars.base`; without a base of its own it expands to the main checkout's `HEAD`). Any other project runs its epics as before,
-so a template that cannot start a branch from a given ref never puts a part on the wrong base. An epic is an integration epic from
-the first start of one of its children that is not `explore`: that start creates the epic branch. Once it has its branch it stays
-one, even when `integration` is turned off later, so its parts keep targeting the epic branch. An epic that started a part before it had a branch (one already running when this
-arrived) keeps running as before; a part counts as started when a task is linked to it or ever was (a `backlog-moved` event names one), so a cancelled or lost one still counts; a child the user marked done with no task does not.
+Plain by default (decision `docs/decisions/2026-12-10-epics-merge-to-master.md`): the parts of an epic merge into the default
+branch one by one, with no epic branch and no integration child, and the per-project one-migration rule (section 22) holds two
+children that both plan a migration. An epic runs on an integration branch only when it opts in: `backlog_items.integration`
+(migration 0058, epics only), read into `BacklogItem.integration`. Who sets it: the analyzer (`analysis_split` with
+`integration`), the explorer that adds an epic (`backlog_add` with `epic` and `integration`), the epic's own explorer
+(`plan_integration`), and the user (`backlog edit <epic> --integration on|off`, the console's `backlog_edit` and the dashboard's
+edit). One store guard (`Store::set_epic_integration`) refuses it on an item that is not an epic, and once the epic has its branch
+or a started part: the mode is fixed at the first part start. The rules tell agents to opt in only for a large change that cannot
+land piece by piece, where a half-done state would break the default branch or the running headwork. `item_show`, the ticket
+page, `backlog list` and the dashboard's epic lane show an opted-in epic as on an integration branch.
+
+An opted-in epic is an integration epic from the first start of one of its children that is not `explore` when
+`ProjectConfig::takes_integration` says its project can: it creates its worktrees with the built-in command, or with a
+`worktree_new` template that uses `{base}`, the ref a new branch starts from (`TaskVars.base`; without a base of its own it
+expands to the main checkout's `HEAD`). That start creates the epic branch. An epic that has its branch stays on it whatever its
+flag, so its parts keep targeting the epic branch; the epics that ran on a branch before 0058 (#501, #540) have the flag set by
+the migration and finish as they are. An epic that started a part before it had a branch keeps running plain; a part counts as
+started when a task is linked to it or ever was (a `backlog-moved` event names one), so a cancelled or lost one still counts; a
+child the user marked done with no task does not. An epic in progress with no branch and no started part when 0058 shipped became
+plain. The decision is `core::backlog::becomes_integration`, fed by the runner's `is_integration`; the guard
+(`epic_merge_facts`), the tick (`integration_parts`) and the start hold (`item_held`) key on the branch row, so a plain epic never
+reaches them.
 
 ### The epic branch
 
@@ -1239,14 +1254,13 @@ start as before. `spawn --after <task>` between two children of one integration 
 them (`backlog depend`). The epic branch is not synced with the default branch by a hand start. Decision:
 `docs/decisions/2026-11-30-epic-linking.md`.
 
-### Per-project epic mode and "integrate now"
+### Per-project epic cap and "integrate now"
 
-`[projects.<p>] epic_max_parallel` and `epic_integration` (also readable from the project's `.headwork.toml`, where the machine
-config wins) override `max_parallel` and `integration` for that project's epics. `epic_max_parallel = 1` is model B: one
-live stage per epic, no early start, and, unless `epic_integration` says otherwise, no integration branch, so stages merge
-straight to the default branch. Only the project's own key means model B: a machine-wide `max_parallel = 1` caps
-stages but keeps the integration branch. The runner and the hand path read the same values (`EpicsConfig::max_parallel_for`,
-`integration_for`); `spawn --backlog` of a second stage of an epic that runs one at a time is refused, naming the live stage.
+`[projects.<p>] epic_max_parallel` (also readable from the project's `.headwork.toml`, where the machine config wins) overrides
+`max_parallel` for that project's epics; both are retired config keys with fixed values (`EpicsConfig::max_parallel_for`).
+`epic_max_parallel = 1` is model B: one live stage per epic and no early start. The runner and the hand path read the same
+values; `spawn --backlog` of a second stage of an epic that runs one at a time is refused, naming the live stage. Whether an
+epic has an integration branch is no longer a project setting but the epic's own flag (above).
 
 `headwork backlog integrate <epic>` (MCP `backlog_integrate`) ships an integration epic in parts: in one transaction the epic's
 open children (backlog or blocked, so a stage the user holds moves too) go to a new follow-up epic in progress (parent
@@ -1687,7 +1701,7 @@ holds; an analyzer start takes no allowed commands. The item's allowed commands 
 INSERT (`NewTask.holds`).
 
 - The rule is `core::backlog::start_hold`. A candidate is held by another live task (neither queued nor over) of the
-  same project when both plan a migration, unless both are children of one epic that runs on an integration branch (that
+  same project when both plan a migration, unless both are children of one epic that opted in to an integration branch (that
   epic keeps its one migration on the branch), or when both name the same scene (compared trimmed). A lead and its parts
   never hold each other (a deliberate exception to the one-agent-per-scene rule: the lead hands its scene to its part and
   coordinates instead of editing it); two parts of one lead on one scene do.

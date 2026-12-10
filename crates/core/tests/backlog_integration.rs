@@ -1072,24 +1072,27 @@ fn only_the_newest_check_script_run_decides_whether_the_gate_passed() {
 }
 
 #[test]
-fn an_epic_that_started_parts_before_its_branch_stays_off_integration() {
+fn an_epic_becomes_integration_only_when_it_opted_in_or_has_its_branch() {
     let table = [
         (true, true, BranchProgress::NotStarted, true),
         (true, true, BranchProgress::StartedWithoutBranch, false),
         (true, true, BranchProgress::HasBranch, true),
         (false, true, BranchProgress::NotStarted, false),
-        (false, true, BranchProgress::HasBranch, false),
+        (false, true, BranchProgress::StartedWithoutBranch, false),
+        (false, true, BranchProgress::HasBranch, true),
+        (false, false, BranchProgress::HasBranch, true),
         (true, false, BranchProgress::NotStarted, false),
+        (true, false, BranchProgress::HasBranch, true),
     ];
-    for (config_on, takes, progress, expected) in table {
+    for (opted_in, takes, progress, expected) in table {
         assert_eq!(
             becomes_integration(&IntegrationFacts {
-                config_on,
+                opted_in,
                 takes,
                 progress
             }),
             expected,
-            "config {config_on}, takes {takes}, {progress:?}"
+            "opted in {opted_in}, takes {takes}, {progress:?}"
         );
     }
     assert_eq!(BranchProgress::of(true, true), BranchProgress::HasBranch);

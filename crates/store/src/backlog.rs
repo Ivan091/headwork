@@ -112,7 +112,7 @@ const TODAY: &str = "date('now', 'localtime')";
 
 pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
-                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.go_at, t.title, t.results_read_at";
+                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.go_at, t.title, t.results_read_at, t.integration";
 
 /// Which items to list; an absent field matches everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -293,6 +293,9 @@ pub struct BacklogEdit {
     pub go: Option<bool>,
     /// The new epic; `Some(None)` takes the item out of its epic.
     pub parent: Option<Option<i64>>,
+    /// Whether the epic runs on an integration branch ([`Store::set_epic_integration`]); an epic only, until its first part
+    /// starts.
+    pub integration: Option<bool>,
 }
 
 /// What an import did, or would do.
@@ -339,6 +342,7 @@ pub(crate) struct RawBacklogItem {
     go_at: Option<String>,
     title: String,
     results_read_at: Option<String>,
+    integration: bool,
 }
 
 impl RawBacklogItem {
@@ -366,6 +370,7 @@ impl RawBacklogItem {
             go_at: row.get(22)?,
             title: row.get(23)?,
             results_read_at: row.get(24)?,
+            integration: row.get(25)?,
         })
     }
 
@@ -406,6 +411,7 @@ impl RawBacklogItem {
             },
             go_at: self.go_at,
             results_read_at: self.results_read_at,
+            integration: self.integration,
             draft: BacklogDraft {
                 project: self.project,
                 section: self.section,

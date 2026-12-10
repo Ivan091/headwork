@@ -52,7 +52,7 @@ fn world_with(items: &str, plan_folder: bool) -> World {
     };
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n{hooks}\
-         [epics]\nintegration = false\n\n[project.demo]\nmain = \"{main_text}\"\n\
+         [project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{items}"
     );

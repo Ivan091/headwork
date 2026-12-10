@@ -633,6 +633,7 @@ Change an item
 - `--due`: The new due day, `YYYY-MM-DD`, or `none` to clear it
 - `--append`: Add a sub-bullet
 - `--go` (on|off): Say go (`on`: the item runner starts it once it is ready, at any hour) or take the go back (`off`); the user's alone
+- `--integration` (on|off): Run the epic on an integration branch (`on`) or merge its parts to the default branch (`off`, the default); only an epic, and only until its first part starts
 - `--parent`: Make the item a child of epic <ID>
 - `--no-parent`: Take the item out of its epic
 - `--model` (haiku|sonnet|opus|fable): The planned model; the flag table's when never set

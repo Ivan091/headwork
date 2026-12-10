@@ -682,7 +682,8 @@ impl<'b> Run<'_, 'b> {
     /// each step on its own with its own `tick-error` key, so one failing step never skips or sweeps another's finding:
     /// moves its base to the epic branch once the dependency it started on is done and types the rebase notice into its
     /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
-    /// and keeps `epic-merged-early` for a part merged while a dependency was not done.
+    /// and keeps `epic-merged-early` for a part merged while a dependency was not done. It walks only parts with a base row, so
+    /// a plain epic's parts never reach it.
     fn integration_parts(&mut self) -> Result<()> {
         let parts = self.store.live_parts_of_integration_epics()?;
         self.fetch_part_projects(&parts)?;

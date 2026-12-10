@@ -994,7 +994,8 @@ fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
 }
 
 /// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or [`EpicPr::NotEpic`] for a
-/// task that is neither a part nor the epic's integration child.
+/// task that is neither a part nor the epic's integration child. A plain epic has no branch row, so its tasks never reach
+/// the hold: they merge into the default branch as any other.
 fn epic_merge_facts(
     store: &Store,
     task: &Task,

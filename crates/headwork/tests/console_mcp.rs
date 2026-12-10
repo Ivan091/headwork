@@ -382,3 +382,44 @@ fn task_close_and_drop_reach_the_ops_as_the_console() {
         "{events:?}"
     );
 }
+
+#[test]
+fn backlog_edit_sets_an_epics_integration_branch_and_refuses_it_on_an_item() {
+    let mut w = world();
+    let mut draft = headwork_core::backlog::parse("## demo\n\n- [ ] an epic\n")
+        .items
+        .remove(0);
+    draft.status = headwork_core::backlog::BacklogStatus::Backlog;
+    let epic = w
+        .store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::User,
+            headwork_core::backlog::BacklogActor::User,
+            None,
+            &headwork_store::ItemShape {
+                kind: Some(headwork_core::backlog::ItemKind::Epic),
+                ..headwork_store::ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id;
+    w.console(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "an item" }),
+    );
+    let plain = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id != epic)
+        .unwrap()
+        .id;
+    assert!(!w.store.epic_integration(epic).unwrap(), "plain by default");
+    let (is_error, text) = w.console("backlog_edit", &json!({ "id": epic, "integration": true }));
+    assert!(!is_error, "{text}");
+    assert!(w.store.epic_integration(epic).unwrap());
+    let (is_error, text) = w.console("backlog_edit", &json!({ "id": plain, "integration": true }));
+    assert!(is_error && text.contains("not an epic"), "{text}");
+}

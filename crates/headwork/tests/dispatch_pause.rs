@@ -47,7 +47,7 @@ fn world() -> World {
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n\
-         [epics]\nintegration = false\n\n[items]\nmax_running = 2\n\n[project.demo]\nmain = \"{main_text}\"\n\
+         [items]\nmax_running = 2\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
     );

@@ -57,6 +57,9 @@ fn fields(view: &ItemView) -> Vec<String> {
         format!("owner: {}", view.owner),
         format!("kind: {}", view.kind),
     ];
+    if view.integration {
+        lines.push("branch: integration branch".to_owned());
+    }
     field(&mut lines, "section", view.section.as_deref());
     field(&mut lines, "blocked reason", view.blocked_reason.as_deref());
     field(&mut lines, "blocked note", view.blocked_note.as_deref());
@@ -527,6 +530,7 @@ mod tests {
             reports: Vec::new(),
             outputs: ItemOutputs::default(),
             results_read_at: None,
+            integration: false,
             unread: 0,
             allow_ask: Vec::new(),
             stalled: None,

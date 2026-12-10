@@ -14,8 +14,10 @@ pub fn plan_holds(plan: &ItemPlan) -> TaskHolds {
     TaskHolds::new(plan.migration.unwrap_or(false), plan.scene.as_deref())
 }
 
-/// The hold a live task puts on `item`'s start, from its plan, when there is one; the item's epic counts as an integration
-/// epic while it has an integration branch. Logs `item-held` once per item and holder.
+/// The hold a live task puts on `item`'s start, from its plan, when there is one.
+///
+/// The item's epic counts as an integration epic only while it has an integration branch: a plain epic's children never reach
+/// the epic exception. Logs `item-held` once per item and holder.
 ///
 /// # Errors
 ///

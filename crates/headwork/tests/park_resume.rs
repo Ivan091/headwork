@@ -2346,7 +2346,7 @@ fn an_item_whose_task_comes_back_is_listed_as_back_in_progress() {
 fn a_child_whose_dependency_finished_during_the_park_is_started_by_the_runner_at_resume() {
     use headwork_core::backlog::{BacklogActor, ItemKind, Target};
     use headwork_store::{BacklogMove, ItemPlan, ItemShape};
-    let mut w = world_with("\n[epics]\nintegration = false\nmax_parallel = 2\n");
+    let mut w = world_with("\n[epics]\nmax_parallel = 2\n");
     let epic = w
         .store
         .add_backlog_item_shaped(

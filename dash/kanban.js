@@ -654,6 +654,7 @@
     const box = make("div", "kb-epic-head" + (tag ? " has-epic epic-c" + tag.color : ""));
     box.append(head);
     box.append(chip("epic · " + epic.item.status.replace("_", " "), "status-" + epic.item.status));
+    if (epic.item.integration) box.append(chip("integration branch", "integration", "the epic runs on an integration branch"));
     epic.counts.forEach((entry) => box.append(chip(entry.count + " " + entry.status.replace("_", " "), "status-" + entry.status)));
     if (epic.counts.some((entry) => entry.status === "done" || entry.status === "cancelled")) {
       const link = make("button", "chip link", "finished in History");
