@@ -13,4 +13,4 @@ check = "headwork doctor"
 
 [[step]]
 kind = "user"
-say = "After the Allow ask naming it, run `headwork tick --install` (Windows and macOS), then `headwork doctor` shows tick-task or tick-agent and tick-loop ok."
+say = "After the Allow ask naming it, run `headwork tick --install` (Windows and macOS); `headwork doctor` then shows tick-loop ok."

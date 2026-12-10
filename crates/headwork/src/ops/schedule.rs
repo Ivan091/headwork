@@ -123,7 +123,8 @@ pub fn task_xml(exe: &Path, user: &str) -> String {
          \x20     <StartBoundary>2026-01-01T00:00:00</StartBoundary>\r\n      <Enabled>true</Enabled>\r\n    </TimeTrigger>\r\n\
          \x20 </Triggers>\r\n\
          \x20 <Principals>\r\n    <Principal id=\"Author\">\r\n      <UserId>{user}</UserId>\r\n\
-         \x20     <LogonType>InteractiveToken</LogonType>\r\n      <RunLevel>LeastPrivilege</RunLevel>\r\n    </Principal>\r\n  </Principals>\r\n\
+         \x20     <LogonType>InteractiveToken</LogonType>\r\n\
+         \x20     <RunLevel>LeastPrivilege</RunLevel>\r\n    </Principal>\r\n  </Principals>\r\n\
          \x20 <Settings>\r\n\
          \x20   <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
          \x20   <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
@@ -135,7 +136,8 @@ pub fn task_xml(exe: &Path, user: &str) -> String {
          \x20   <Hidden>false</Hidden>\r\n\
          \x20   <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n\
          \x20 </Settings>\r\n\
-         \x20 <Actions Context=\"Author\">\r\n    <Exec>\r\n      <Command>{}</Command>\r\n      <Arguments>{ARGUMENTS}</Arguments>\r\n    </Exec>\r\n  </Actions>\r\n\
+         \x20 <Actions Context=\"Author\">\r\n    <Exec>\r\n\
+         \x20     <Command>{}</Command>\r\n      <Arguments>{ARGUMENTS}</Arguments>\r\n    </Exec>\r\n  </Actions>\r\n\
          </Task>\r\n",
         escape(&windows_path(exe))
     )
