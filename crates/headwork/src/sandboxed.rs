@@ -105,6 +105,10 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// dashboard off the default port without `--open` or `--takeover`, and `dev`. Over a sandbox home those run on the fake
 /// terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flat match listing every subcommand"
+)]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
         Command::Dispatch {
