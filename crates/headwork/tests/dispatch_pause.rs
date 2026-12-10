@@ -47,7 +47,7 @@ fn world() -> World {
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n\
-         [items]\nmax_running = 2\n\n[project.demo]\nmain = \"{main_text}\"\n\
+         [project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
     );
@@ -58,6 +58,13 @@ fn world() -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
+    store
+        .set_column_limit(
+            headwork_core::wip::ColumnKey::InProgress,
+            std::num::NonZeroU32::new(2).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
     let brief = dir.path().join("brief.md");
     std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
     World {
