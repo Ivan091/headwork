@@ -276,7 +276,11 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     if let Some(store) = &store {
         checks.extend(store_checks(d, store));
         let enforce = config.as_ref().is_ok_and(|config| config.hooks.enforce);
-        checks.push(tick_check(store, enforce));
+        checks.push(tick_check(
+            store,
+            enforce,
+            tick_stale_s(config.as_ref().ok()),
+        ));
         checks.push(tick_hung_check(d));
         checks.push(tick_loop_check(d, store, enforce));
         checks.push(store_backup_check(d, config.as_ref().ok()));
@@ -982,7 +986,11 @@ fn usage_prices_check(config: &Config, store: &Store) -> Check {
 }
 
 fn update_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check {
-    let (failing, detail) = super::update::doctor_summary(d.home, config, tick_is_running(store));
+    let (failing, detail) = super::update::doctor_summary(
+        d.home,
+        config,
+        tick_is_running(store, tick_stale_s(Some(config))),
+    );
     if failing {
         Check::warn(
             "update",
@@ -1078,14 +1086,22 @@ fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
     vec![orphans(d, store), builds(store), shadow_count(store)]
 }
 
-/// A tick older than this counts as not running; the loop ticks every five minutes by default.
-const TICK_STALE_S: u64 = 600;
+/// The tick interval assumed when the config cannot be read.
+const DEFAULT_TICK_EVERY_S: u64 = 300;
+
+/// How old the last tick may be before it counts as not running: the loop's interval plus the longest a run may hold
+/// `tick.lock` before it is called hung.
+fn tick_stale_s(config: Option<&Config>) -> u64 {
+    config.map_or(DEFAULT_TICK_EVERY_S, |config| {
+        u64::from(config.tick.every_s)
+    }) + headwork_core::watch::TICK_HUNG_AFTER_S
+}
 
 /// Whether a tick ran recently enough to count as scheduled: the one signal that holds on every platform.
-fn tick_is_running(store: Option<&Store>) -> bool {
+fn tick_is_running(store: Option<&Store>, stale_s: u64) -> bool {
     store
         .and_then(|store| store.last_tick_age_s().ok().flatten())
-        .is_some_and(|age| age <= TICK_STALE_S)
+        .is_some_and(|age| age <= stale_s)
 }
 
 /// A warning when a tick has held `tick.lock` for so long that every later run exits without acting.
@@ -1130,7 +1146,7 @@ fn store_backup_check(d: &Doctor<'_>, config: Option<&Config>) -> Check {
     }
 }
 
-fn tick_check(store: &Store, enforce: bool) -> Check {
+fn tick_check(store: &Store, enforce: bool, stale_s: u64) -> Check {
     let age = match store.last_tick_age_s() {
         Ok(age) => age,
         Err(error) => return Check::warn("tick", format!("{error}"), "check the store"),
@@ -1140,13 +1156,13 @@ fn tick_check(store: &Store, enforce: bool) -> Check {
         |age| format!("the last tick ran {} min ago", age / 60),
     );
     match age {
-        Some(age) if age <= TICK_STALE_S => Check::ok("tick", when),
+        Some(age) if age <= stale_s => Check::ok("tick", when),
         _ if enforce => Check::warn(
             "tick",
             format!(
                 "{when}: with enforcement on, nothing moves merged tasks, interrupted sessions or the queue"
             ),
-            "schedule `headwork tick` every minute (CLAUDE.md, Scheduling the tick)",
+            "run `headwork tick --install` (docs/operations.md, Scheduling the tick)",
         ),
         _ => Check::ok(
             "tick",
@@ -1157,8 +1173,7 @@ fn tick_check(store: &Store, enforce: bool) -> Check {
     }
 }
 
-const TICK_INSTALL_FIX: &str =
-    "run `headwork tick --install` after the user's `Allow` tap (CLAUDE.md, Scheduling the tick)";
+const TICK_INSTALL_FIX: &str = "run `headwork tick --install` after the user's `Allow` tap (docs/operations.md, Scheduling the tick)";
 
 /// Whether the launch agent that runs the tick on macOS is loaded, and whether it runs the loop rather than an old
 /// single run every few minutes.
@@ -1394,6 +1409,18 @@ fn shadow_count(store: &Store) -> Check {
 mod tests {
     use super::*;
     use crate::ops::dash_write::Token;
+
+    #[test]
+    fn the_stale_tick_limit_is_the_interval_plus_the_hung_limit() {
+        let long = Config::parse_tuned(
+            "[machine]\nhost = \"wmux\"\n[tick]\nevery_s = 3600\n",
+            "test",
+        )
+        .unwrap();
+        assert_eq!(tick_stale_s(Some(&long)), 3600 + 900, "configured");
+        assert_eq!(tick_stale_s(None), 300 + 900, "default");
+        assert_eq!(tick_stale_s(Some(&off_config())), 300 + 900, "unset");
+    }
 
     fn off_config() -> Config {
         Config::parse_tuned("[machine]\nhost = \"wmux\"\n", "test").unwrap()

@@ -254,7 +254,7 @@ pub fn install(
     })
 }
 
-/// Removes the task; nothing to do when it does not exist.
+/// Removes the task, ending the loop it runs first; nothing to do when it does not exist.
 ///
 /// # Errors
 ///
@@ -268,6 +268,7 @@ pub fn uninstall(scheduler: &dyn Scheduler) -> Result<ScheduleReport> {
             command: None,
         });
     }
+    stop_run(scheduler)?;
     let (removed, text) = scheduler.schtasks(&delete_args())?;
     if !removed {
         bail!("`schtasks /Delete` refused: {text}");
@@ -417,7 +418,11 @@ mod tests {
             Change::Removed,
             "present"
         );
-        assert_eq!(present.verbs(), ["/Query", "/Delete"], "deleted");
+        assert_eq!(
+            present.verbs(),
+            ["/Query", "/End", "/Delete"],
+            "the running loop ended, then deleted"
+        );
         assert!(uninstall(&Fake::new(true, true)).is_err(), "refused");
     }
 

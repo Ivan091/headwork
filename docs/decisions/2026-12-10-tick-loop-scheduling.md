@@ -23,3 +23,15 @@ Epic #523, child #525. `headwork tick --loop` (2026-12-09-tick-loop.md) is now w
   too, the launcher first, since a live launcher would start the loop again. `schtasks /Run` starts the loop, which takes its life
   lock once the old one is gone. `park` and `resume --logon` touch neither the tick nor its lock.
 - **Migration.** A machine keeps its old task until the user runs `headwork tick --install` (note `2026-12-10-tick-loop-task`).
+
+Review round 1 (2026-12-10):
+
+- The loop watches its own run: a thread ends the process with exit code 75 when `tick.started` holds the loop's pid past 15 minutes
+  (`tick-loop-restart`, reason `tick-hung`), so a hung stage is recovered on macOS too, not only under the Windows launcher. The
+  launcher's own look stays as a second guard.
+- An exit code 75 after a run shorter than 30 s waits like a crash (5 s doubling to 5 min), so a persistent restart code is no hot loop.
+  A start failure is recorded with its error text.
+- `tick --uninstall` sends `schtasks /End` before `/Delete`, so the running loop does not outlive the task.
+- The stale-tick limit of `doctor` is `[tick] every_s` plus the 15-minute hung limit.
+- Kept: `KeepAlive true` on macOS, as the brief says. `SuccessfulExit=false` would leave a loop that exited 0 (a by-hand loop held the
+  life lock) dead until the next logon, while the throttled start of a loop that finds another one running costs one cheap exit per 30 s.
