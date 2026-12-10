@@ -6,7 +6,7 @@ use std::path::Path;
 
 use headwork_core::config::{
     ConfigError, Delivery, HostKind, ParkPolicy, PushMode, TaskVars, TemplateProblem,
-    WorktreeCommand, check_template, expand_home, takes_integration,
+    WorktreeCommand, check_template, expand_home,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -649,38 +649,6 @@ host = \"cmux\"
 }
 
 #[test]
-fn a_project_takes_integration_with_the_builtin_command_or_a_base_template() {
-    let mut me_sim = machine().project(&project("me-sim")).unwrap().clone();
-    me_sim.worktree_new = WorktreeCommand::Builtin;
-    assert!(takes_integration(&me_sim), "builtin");
-    me_sim.worktree_new =
-        WorktreeCommand::Command("scripts/worktree.sh new {slug} {base}".to_owned());
-    assert!(takes_integration(&me_sim), "a template with base");
-    me_sim.worktree_new = WorktreeCommand::Command("scripts/worktree.sh new {slug}".to_owned());
-    assert!(!takes_integration(&me_sim), "a template without base");
-}
-
-#[test]
-fn the_migrations_folder_is_a_project_key_an_overlay_fills_only_when_unset() {
-    let mut me_sim = machine().project(&project("me-sim")).unwrap().clone();
-    assert_eq!(me_sim.migrations, None, "unset by default");
-    let overlay =
-        ProjectOverlay::parse("migrations = \"crates/store/migrations\"\n", "overlay").unwrap();
-    let filled = me_sim.clone().with_overlay(overlay.clone());
-    assert_eq!(
-        filled.migrations.as_deref(),
-        Some("crates/store/migrations"),
-        "the overlay fills an unset folder"
-    );
-    me_sim.migrations = Some("db/migrations".to_owned());
-    assert_eq!(
-        me_sim.with_overlay(overlay).migrations.as_deref(),
-        Some("db/migrations"),
-        "the machine's folder stays"
-    );
-}
-
-#[test]
 fn base_expands_to_the_task_base_or_head() {
     let vars = TaskVars {
         slug: "sand",
@@ -734,10 +702,6 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
             .any(|kind| kind == headwork_core::config::EXPLORE_KIND),
         "epics start explore"
     );
-    assert!(
-        matches!(config.epics.integration_review, 1 | 2),
-        "integration review"
-    );
     assert_eq!(
         (config.digest.finding_hours, config.digest.push_hour),
         (3, 9),
@@ -745,7 +709,6 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
     );
     assert_eq!(config.gates.count(GateClass::Cpu).get(), 3, "cpu");
     assert_eq!(config.gates.count(GateClass::Gpu).get(), 2, "gpu");
-    assert_eq!(config.items.max_running, 3, "items");
     assert_eq!(config.usage.keep_days, 90, "usage");
     assert_eq!(config.update.poll_min, 15, "update");
     assert_eq!(config.update.project, project("headwork"), "update project");
@@ -780,7 +743,7 @@ fn a_tuning_key_in_a_config_is_ignored_and_named_as_retired() {
         "epics",
         "digest",
         "gates.held_long_min",
-        "items.max_running",
+        "items",
         "leads.part_title",
         "update.poll_min",
         "usage.keep_days",
@@ -814,8 +777,7 @@ until_hour = 6
 max_running = 0
 "
     );
-    let (config, hits) = Config::parse_reporting(&text, "n").unwrap();
-    assert_eq!(config.items.max_running, 3, "the default stays");
+    let (_, hits) = Config::parse_reporting(&text, "n").unwrap();
     let keys: Vec<_> = hits.iter().map(|hit| hit.key.as_str()).collect();
     assert!(keys.contains(&"night"), "{keys:?}");
 }
@@ -894,7 +856,6 @@ fn a_project_with_only_main_takes_the_rest_from_the_repository() {
         worktree_script: true,
         origin: Repo::from_remote("git@github.com:Ivan091/demo.git"),
         is_headwork: true,
-        migrations: Some("db/migrations".to_owned()),
     });
     assert_eq!(droppable, Vec::<&str>::new());
     assert_eq!(
@@ -915,7 +876,6 @@ fn a_project_with_only_main_takes_the_rest_from_the_repository() {
         ["Ivan091/demo"]
     );
     assert!(demo.install);
-    assert_eq!(demo.migrations.as_deref(), Some("db/migrations"));
 }
 
 #[test]
@@ -969,8 +929,8 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 18,
-        "the rules the machine already enforced, and the five console rules"
+        enforced, 19,
+        "the rules the machine already enforced, the five console rules and the PR comment delivery"
     );
 }
 

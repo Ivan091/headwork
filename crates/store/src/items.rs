@@ -2,8 +2,8 @@
 //! their claim, the claims never linked and how many are running.
 
 use headwork_core::Actor;
-use headwork_core::backlog::{BacklogActor, BacklogItem, ItemStatus, Target};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use headwork_core::backlog::{BacklogActor, BacklogItem, ItemKind, ItemStatus, Target};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::backlog::{
     BacklogMove, COLUMNS, EVENT_BACKLOG_MOVED, RawBacklogItem, analysis_block, check,
@@ -37,15 +37,6 @@ pub enum ItemClaim {
     Claimed(Box<BacklogItem>),
     /// The item is not to start now, and why: another pump took it, the user changed it, the limit is reached.
     Skipped(String),
-}
-
-fn running(conn: &Connection) -> Result<u32, StoreError> {
-    let count: i64 = conn.query_row(
-        "SELECT count(*) FROM backlog_items WHERE go_at IS NOT NULL AND status = 'in_progress'",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
 impl Store {
@@ -109,30 +100,17 @@ impl Store {
         Ok(items)
     }
 
-    /// How many items with the user's go are `in_progress`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn go_running(&self) -> Result<u32, StoreError> {
-        running(&self.conn)
-    }
-
     /// Claims item `id` for a start by the item runner: in one immediate transaction it reads the item again and moves it to
     /// in progress with no task, as headwork through the status guard, from the backlog or, for an item blocked by its
     /// analysis, by approving it (an unblock). It skips, changing nothing, unless the item is still a candidate (with the go,
-    /// top-level, an agent's, past its `not_before`), analyzed, in the backlog or blocked by its analysis, and fewer than
-    /// `max_running` (0: no limit) items with the go are in progress. A second pump then finds it in progress and skips it.
+    /// top-level, an agent's, past its `not_before`), analyzed, in the backlog or blocked by its analysis, and, for a plain item,
+    /// the In progress column has room (the bound of the column limit, read inside the transaction). A second pump then finds
+    /// it in progress and skips it.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, or a read or write error.
-    pub fn claim_item(
-        &mut self,
-        id: i64,
-        max_running: u32,
-        by: Actor,
-    ) -> Result<ItemClaim, StoreError> {
+    pub fn claim_item(&mut self, id: i64, by: Actor) -> Result<ItemClaim, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -159,11 +137,10 @@ impl Store {
                 "#{id} is blocked, not by its analysis"
             )));
         }
-        let now = running(&tx)?;
-        if max_running != 0 && now >= max_running {
-            return Ok(ItemClaim::Skipped(format!(
-                "{now} items with the go are in progress, max_running {max_running}"
-            )));
+        if item.kind != ItemKind::Epic
+            && let Some(why) = crate::column_limits::in_progress_refusal(&tx)?
+        {
+            return Ok(ItemClaim::Skipped(why));
         }
         let target = if review {
             Target::Unblock

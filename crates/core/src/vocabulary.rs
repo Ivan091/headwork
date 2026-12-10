@@ -744,15 +744,19 @@ text_enum!(
         ReviewUnstarted => "review-unstarted",
         /// A reviewer lead stops while its review has a ready node or a resolution waits on its verdict.
         ReviewUnfinished => "review-unfinished",
-        /// A part of an integration epic runs `gh pr merge` while its dependencies are not done or a second store migration
-        /// of the epic is in it, or opens its pull request against another branch than the epic's.
-        EpicMergeHold => "epic-merge-hold",
         /// A task whose merge mode is `ask` runs `gh pr merge` or the project's delivery command without `--no-merge`
         /// before the user answered its `Review` ask.
         MergeAskUnanswered => "merge-ask-unanswered",
         /// Retired 2026-12-09 (one merge flow): no check produces it; kept so events that hold it
         /// still read.
         MergeAutoDeletes => "merge-auto-deletes",
+        /// A task on `merge: auto` runs `gh pr merge` while a comment of the user's on its pull requests is unanswered.
+        MergeAutoComment => "merge-auto-comment",
+        /// A worker stops while a comment of the user's on its pull request is not yet delivered to it; the refusal
+        /// delivers it.
+        StopPrComment => "stop-pr-comment",
+        /// A worker posts a comment, a review or a thread resolution on a pull request with raw `gh` instead of `pr_reply`.
+        PrCommentRaw => "pr-comment-raw",
     }
 );
 
@@ -788,7 +792,8 @@ impl RuleId {
             | Self::ConsoleGit
             | Self::ConsoleBuild
             | Self::ConsoleDelivery
-            | Self::ConsoleAdmin => RuleMode::Enforce,
+            | Self::ConsoleAdmin
+            | Self::StopPrComment => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
@@ -806,9 +811,10 @@ impl RuleId {
             | Self::ExploreQuestionsUnasked
             | Self::ReviewUnstarted
             | Self::ReviewUnfinished
-            | Self::EpicMergeHold
             | Self::MergeAskUnanswered
-            | Self::MergeAutoDeletes => RuleMode::Log,
+            | Self::MergeAutoDeletes
+            | Self::MergeAutoComment
+            | Self::PrCommentRaw => RuleMode::Log,
         }
     }
 }
@@ -908,12 +914,6 @@ text_enum!(
         /// The item runner's newest pass failed (an `item-runner-error` event not followed by `item-runner-ok`), key
         /// `item-runner-error`.
         ItemRunnerError => "item-runner-error",
-        /// A part of an integration epic adds a store migration while another child holds the epic's one, key
-        /// `epic-migration-second:<task>`.
-        EpicMigrationSecond => "epic-migration-second",
-        /// A part of an integration epic reached `merged` while a dependency of its item was not done, key
-        /// `epic-merged-early:<task>`.
-        EpicMergedEarly => "epic-merged-early",
         /// A task whose pull request merged is still open after `[watch] merged_idle_min` minutes, because the tick's
         /// merged-grace close cannot take it (an ask, a job, a live part, a missing go, `keep`), key `merged-idle:<task>`.
         MergedIdle => "merged-idle",

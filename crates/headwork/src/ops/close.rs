@@ -1432,13 +1432,7 @@ fn pinned(store: &Store, session: &str) -> Result<bool> {
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn finish_after(
-    store: &mut Store,
-    env: &Env<'_>,
-    git: &dyn GitHost,
-    id: TaskId,
-    pid: u32,
-) -> Result<CloseReport> {
+pub fn finish_after(store: &mut Store, env: &Env<'_>, id: TaskId, pid: u32) -> Result<CloseReport> {
     wait_until(LAUNCHER_GRACE, || !proc::is_alive(pid).unwrap_or(false));
     if let Some(session) = store.session_of(id)?
         && matches!(session.state, SessionState::Starting | SessionState::Live)
@@ -1446,7 +1440,7 @@ pub fn finish_after(
         store.session_ended(&session.id, None)?;
     }
     let report = finish(store, env, id)?;
-    super::spawn::pump(store, env, git)?;
+    super::spawn::pump(store, env)?;
     Ok(report)
 }
 

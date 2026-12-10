@@ -66,7 +66,7 @@ cargo run -p headwork -- leftovers [--all] [--json] | clear (<rc name or session
 cargo run -p headwork -- backlog show <id> [--json]   # one item's ticket page: fields, links, tasks, pull requests, reviews, asks, recaps, outputs (docs/backlog.md, section 19)
 cargo run -p headwork -- backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON] | list <id> [--json]   # outputs stored on the ticket (reports, plans, notes)
 cargo run -p headwork -- backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--go] [--json]   # the backlog kept in the store (docs/backlog.md)
-cargo run -p headwork -- backlog add <project> <text> [--section S] [--owner O] [--not-before D] [--due D] [--note N]... [--after ID]... [--epic | --parent ID] | depend <id> --on <id>... | undepend <id> --on <id> | analyze <id>... [--note N] | start | unblock | later | reopen <id> | block <id> --reason decision|event --note N | cancel <id> [--reason R] | done <id> [--note N] | edit <id> [...] [--night on|off] [--parent EPIC | --no-parent] | integrate <epic>
+cargo run -p headwork -- backlog add <project> <text> [--section S] [--owner O] [--not-before D] [--due D] [--note N]... [--after ID]... [--epic | --parent ID] | depend <id> --on <id>... | undepend <id> --on <id> | analyze <id>... [--note N] | start | unblock | later | reopen <id> | block <id> --reason decision|event --note N | cancel <id> [--reason R] | done <id> [--note N] | edit <id> [...] [--night on|off] [--parent EPIC | --no-parent]
 cargo run -p headwork -- backlog refine [--apply] [--json]   # open items that need cleanup by kind; --apply makes the safe kinds (docs/backlog.md, section 20)
 cargo run -p headwork -- backlog import [--file P] [--dry-run] | export [--file P]   # backlog.md into the store (never deletes) and back out (backs up a hand-edited file)
 cargo run -p headwork -- digest [--json]   # "Needs you": asks, backlog items due, migration notes, waiting pull requests, old findings (docs/backlog.md, section 8)
@@ -95,6 +95,7 @@ cargo run -p headwork -- migrate list [--json] [--no-fetch] | show <note> | appl
 cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG] [--json]   # install the newest GitHub release, smoke-tested (docs/autoupdate.md)
 target/release/headwork.exe install       # install this build into ~/.local/bin while the old one runs
 cargo run -p headwork -- clean [--dry-run] [--gc]   # remove worktrees of merged/closed tasks, finished agent worktrees and closed tasks' close locks; gc quiet main checkouts
+cargo run -p headwork -- limit [show] [--json] | set <column> <n> | clear <column>   # the WIP limits of the board columns, kept in the store (In progress: 5 at first); `board` and `status` print `In progress 4/5` (docs/decisions/2026-12-10-column-wip-limits.md)
 cargo run -p headwork -- shadow-report [--since 24h|7d|2026-11-19|<RFC 3339>]   # would-deny events by rule id, optionally from a time on
 cargo run -p headwork -- usage [--by task|model|role|agent|day|delegation|...] [--since 7d] [--task N] [--unmanaged] [--backfill] [--gaps]   # tokens by type (docs/usage.md)
 ```

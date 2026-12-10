@@ -1,3 +1,5 @@
+Superseded by `2026-12-10-drop-epic-integration-branches.md`.
+
 # 2026-11-29: the epic integration branch, start before review
 
 Backlog item #276, the user's idea. The data in `S:/Code/notes/productivity-bottlenecks-2026-11-29.md`, section 5: of the

@@ -244,7 +244,7 @@ headwork wait --task <name> --merged   # every recorded pull request of the task
 ```
 
 Exactly one target; `--merged` goes with `--pr` and `--task` only. `--timeout` takes `90s`, `30m`, `6h` (default) or `1d`.
-Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 2: it cannot tell, and stderr says
+Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
 why (a pull request closed unmerged, an unknown id or task, a task that ended without its pull requests merged, a
 recorded pull request state that does not read, or looks that failed for 15 minutes). A failed look (a `gh` error or a
 store read error) is retried; only failures that last 15 minutes without one success between, or the timeout while
@@ -278,15 +278,6 @@ CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any
 target. A pull request recorded merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker that stops with a merged pull request and nothing else open gets the `Log` rule `stop-merged-not-done` ("call `done`"), checked after the enforced `stop-unfinished`. It starts
 as a `Log` rule in `RuleId::mode`; promoting it is a reviewed change
 (`docs/decisions/2026-11-30-headwork-wait.md`).
-
-## An integration epic on this machine
-
-An epic of a project that takes it (`docs/backlog.md`, section 16) leaves branches on origin named `epic-<id>-<words>`, one per
-epic, that nobody commits on. Its parts open pull requests into that branch, so master and the release workflow do not move
-while the parts merge. The epic's last child opens one pull request into master; its merge runs the full CI and ships one
-release. If that release misbehaves, roll back with `headwork update --to <tag>` (the tag of the release before it). After the
-epic is done its branch can be deleted on origin. A park keeps the branches and the store rows (`epic_branches`, `task_bases`).
-
 ## Migration on this machine (step 0)
 
 Milestone 7 installed headwork for real, with `hooks.enforce = false` (shadow mode). `headwork doctor` checks all of it
@@ -486,8 +477,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `import`, `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
-`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` and
-`integrate` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
+`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
 the default port, with `--open` or with `--takeover`.
 
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
@@ -511,7 +501,7 @@ a test that walks the tool table, so a new tool has to be placed:
 - Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,
   `drop`, `answer`, `clean`, `reap`, `update`, `migrate_list`, `migrate_mark`, `park`, `resume`,
   `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,
-  `backlog_unblock`, `backlog_retry`, `backlog_integrate`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
+  `backlog_unblock`, `backlog_retry`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
   close it would start, which refuses, as does the done check's command.
 - `git_host` gives the server `FakeGit`, so nothing asks GitHub.
 
@@ -531,3 +521,12 @@ can point it at the machine's slots), the `usage` ingest of transcripts, the `co
 repository and the migration repositories), the `reap` stage (it reads and ends machine processes), the `dash` stage (it
 starts a server), `queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.
+
+## PR comments with no live session
+
+When the user comments on a task's pull request and the task has no session, the tick reacts (`docs/internals.md`, "Comments with no live session"):
+
+- A parked task keeps the comment until `headwork resume`; the resumed session's first prompt names it.
+- A task whose session the user ended while it was in review is resumed by the tick as `launch --fresh` once a comment arrives and its pull request is still open. At most one relaunch per burst of comments and `[pr_comments] relaunch_per_day` (3) per task per day; each is logged as `pr-comment-relaunch`. Set `relaunch_per_day = 0` to turn it off. A parked, dropped or closed task is never relaunched.
+- A comment on a merged or closed pull request of a closed task files a follow-up backlog item and starts it (`pr-comment-followup`); look for it on the board.
+- A comment that has gone undelivered for more than a tick (for example on a parked task) is listed under "Needs you" by `headwork digest`.

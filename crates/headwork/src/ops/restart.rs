@@ -220,7 +220,6 @@ pub fn restart(
     let resumed = resume(
         store,
         env,
-        tools.git,
         &ResumeOptions {
             logon: false,
             wait_for_host: options.wait_for_host,

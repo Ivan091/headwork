@@ -47,8 +47,6 @@ const EXE: &str = "S:/bin/headwork.exe";
 #[derive(Debug)]
 struct FixedGit {
     branch: &'static str,
-    checks: Result<Vec<headwork_core::wait::CheckFact>, String>,
-    asked: std::cell::RefCell<Vec<Option<String>>>,
     probed: std::cell::Cell<usize>,
     merged_urls: std::cell::RefCell<Vec<String>>,
     merged_down: bool,
@@ -58,8 +56,6 @@ impl FixedGit {
     const fn on(branch: &'static str) -> Self {
         Self {
             branch,
-            checks: Ok(Vec::new()),
-            asked: std::cell::RefCell::new(Vec::new()),
             probed: std::cell::Cell::new(0),
             merged_urls: std::cell::RefCell::new(Vec::new()),
             merged_down: false,
@@ -75,15 +71,6 @@ impl GitProbe for FixedGit {
 
     fn remotes(&self, _dir: &str) -> Vec<(String, String)> {
         vec![("origin".to_owned(), "Ivan091/demo".to_owned())]
-    }
-
-    fn pr_checks(
-        &self,
-        _dir: &str,
-        pr: Option<&str>,
-    ) -> Result<Vec<headwork_core::wait::CheckFact>, String> {
-        self.asked.borrow_mut().push(pr.map(str::to_owned));
-        self.checks.clone()
     }
 
     fn pr_merged(&self, url: &str) -> Result<bool, String> {
@@ -173,7 +160,6 @@ fn world_flagged(
     let host = FakeHost::new();
     let request = SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
-        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new("sand").unwrap(),
@@ -1799,6 +1785,7 @@ fn mcp_tools_follow_the_role() {
             "item_unblock",
             "report",
             "done",
+            "pr_reply",
             "recap",
             "job_register",
             "job_start",
@@ -1825,7 +1812,7 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    measured.push(("worker", 7_700, listed_bytes(&mut w, identity)));
+    measured.push(("worker", 8_000, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     w.start();
     let identity = worker_identity(&w);
@@ -3338,7 +3325,7 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let pumped = headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
+    let pumped = headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
     assert_eq!(pumped.len(), 2, "{pumped:?}");
     assert!(
         matches!(
@@ -6795,104 +6782,6 @@ fn done_check_refusal_is_logged_and_an_empty_check_is_a_config_error() {
     assert!(Config::parse_tuned(bad, "test").is_err(), "empty kinds");
 }
 
-#[test]
-fn a_part_may_not_merge_while_its_dependency_is_not_done() {
-    use headwork_core::backlog::{
-        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, MoveVia, Target,
-    };
-    use headwork_store::{BacklogMove, ItemShape};
-    let mut w = world("", false);
-    w.store
-        .set_task_merge(
-            w.task.id,
-            MergeMode::Auto,
-            headwork_core::DecidedBy::User,
-            Actor::User,
-        )
-        .unwrap();
-    w.start();
-    let draft = |text: &str| BacklogDraft {
-        project: "demo".to_owned(),
-        section: None,
-        text: text.to_owned(),
-        notes: Vec::new(),
-        status: BacklogStatus::Backlog,
-        owner: BacklogOwner::Agent,
-        added: None,
-        not_before: None,
-        due: None,
-        done_on: None,
-        done_note: None,
-    };
-    let add = |w: &mut World, text: &str, shape: &ItemShape| {
-        w.store
-            .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
-            .unwrap()
-            .id
-    };
-    let epic = add(
-        &mut w,
-        "The epic",
-        &ItemShape {
-            kind: Some(ItemKind::Epic),
-            ..ItemShape::default()
-        },
-    );
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
-        .with_via(MoveVia::Spawn);
-    w.store.move_backlog_item(epic, &start).unwrap();
-    w.store
-        .record_epic_branch(epic, "demo", "epic-1-the-epic")
-        .unwrap();
-    let dep = add(
-        &mut w,
-        "dependency",
-        &ItemShape {
-            parent: Some(epic),
-            ..ItemShape::default()
-        },
-    );
-    let own = add(
-        &mut w,
-        "part",
-        &ItemShape {
-            parent: Some(epic),
-            after: vec![dep],
-            ..ItemShape::default()
-        },
-    );
-    let early = BacklogMove {
-        link: Some(w.task.id),
-        ..BacklogMove::new(
-            Target::InProgress,
-            BacklogActor::Headwork,
-            Actor::Tick,
-            true,
-        )
-        .with_via(MoveVia::EarlyStart)
-    };
-    w.store.move_backlog_item(own, &early).unwrap();
-    w.store
-        .record_task_base(w.task.id, epic, "dep-branch", Some(dep))
-        .unwrap();
-    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
-    assert_eq!(
-        w.denies(),
-        [("would-deny".to_owned(), "epic-merge-hold".to_owned())]
-    );
-    w.pre(
-        "Bash",
-        &json!({ "command": "gh pr create --base epic-1-the-epic --title t" }),
-    );
-    assert_eq!(w.denies().len(), 1, "the right base is allowed");
-    w.pre("Bash", &json!({ "command": "gh pr create --title t" }));
-    assert_eq!(w.denies().len(), 2, "a pull request against master is not");
-    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
-    w.store.move_backlog_item(dep, &finish).unwrap();
-    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
-    assert_eq!(w.denies().len(), 2, "allowed once the dependency is done");
-}
-
 fn epic_draft(text: &str) -> headwork_core::backlog::BacklogDraft {
     use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
     BacklogDraft {
@@ -6922,378 +6811,6 @@ fn epic_item(w: &mut World, text: &str, shape: &headwork_store::ItemShape) -> i6
         )
         .unwrap()
         .id
-}
-
-fn epic_world() -> (World, i64) {
-    epic_world_with("")
-}
-
-fn epic_world_with(hooks: &str) -> (World, i64) {
-    use headwork_core::backlog::{BacklogActor, ItemKind, MoveVia, Target};
-    use headwork_store::{BacklogMove, ItemShape};
-    let mut w = world(hooks, false);
-    w.start();
-    w.store
-        .set_task_merge(
-            w.task.id,
-            MergeMode::Auto,
-            headwork_core::DecidedBy::User,
-            Actor::User,
-        )
-        .unwrap();
-    let epic = epic_item(
-        &mut w,
-        "The epic",
-        &ItemShape {
-            kind: Some(ItemKind::Epic),
-            ..ItemShape::default()
-        },
-    );
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
-        .with_via(MoveVia::Spawn);
-    w.store.move_backlog_item(epic, &start).unwrap();
-    w.store
-        .record_epic_branch(epic, "demo", "epic-1-the-epic")
-        .unwrap();
-    (w, epic)
-}
-
-fn child_of(w: &mut World, epic: i64, text: &str, after: Vec<i64>) -> i64 {
-    epic_item(
-        w,
-        text,
-        &headwork_store::ItemShape {
-            parent: Some(epic),
-            after,
-            ..headwork_store::ItemShape::default()
-        },
-    )
-}
-
-fn link_to_task(w: &mut World, item: i64) {
-    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
-    let spawn = headwork_store::BacklogMove {
-        link: Some(w.task.id),
-        ..headwork_store::BacklogMove::new(
-            Target::InProgress,
-            BacklogActor::Headwork,
-            Actor::Tick,
-            true,
-        )
-        .with_via(MoveVia::Spawn)
-    };
-    w.store.move_backlog_item(item, &spawn).unwrap();
-}
-
-fn finish_item(w: &mut World, item: i64) {
-    use headwork_core::backlog::{BacklogActor, Target};
-    let finish =
-        headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
-    w.store.move_backlog_item(item, &finish).unwrap();
-}
-
-fn merge_is_held(w: &mut World) -> bool {
-    let before = w.denies().len();
-    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
-    w.denies().len() > before
-}
-
-#[test]
-fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_open() {
-    use headwork_core::review::{Flow, ready};
-    use headwork_core::{NodeState, Severity};
-    let (mut w, epic) = epic_world();
-    let first = child_of(&mut w, epic, "first", Vec::new());
-    let second = child_of(&mut w, epic, "second", Vec::new());
-    let integration = child_of(&mut w, epic, "integrate", vec![first]);
-    finish_item(&mut w, first);
-    link_to_task(&mut w, integration);
-    w.store.set_integration_item(epic, integration).unwrap();
-    assert!(merge_is_held(&mut w), "another child is open");
-    w.pre(
-        "Bash",
-        &json!({ "command": "gh pr create --base master --title t" }),
-    );
-    assert_eq!(w.denies().len(), 1, "the integration child targets master");
-    finish_item(&mut w, second);
-    assert!(!merge_is_held(&mut w), "nothing is open");
-    let flow = Flow::parse(include_str!("../../../flows/code.toml")).unwrap();
-    let review = w
-        .store
-        .request_review(w.task.id, "code", Level::Standard, "", Actor::Hook)
-        .unwrap();
-    let review = w
-        .store
-        .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
-        .unwrap();
-    let review = w
-        .store
-        .set_review_target(review.id, None, "base", "head", Actor::Tick)
-        .unwrap();
-    let nodes = ready(
-        &flow,
-        Level::Standard,
-        &w.store.review_progress(&review).unwrap(),
-    );
-    w.store.take_review_nodes(&review, &nodes).unwrap();
-    let finding = headwork_store::NewFinding {
-        file: Some("src/lib.rs"),
-        line: Some(7),
-        severity: Severity::Important,
-        summary: "off by one",
-        scenario: "x",
-    };
-    let ids = w
-        .store
-        .finish_review_node(
-            &review,
-            &nodes[0],
-            NodeState::Done,
-            &[finding],
-            &[],
-            Actor::Worker,
-        )
-        .unwrap();
-    w.store
-        .resolve_finding(
-            ids[0],
-            Resolution::Open,
-            None,
-            false,
-            headwork_store::FindingBy::Lead,
-            Actor::Hook,
-        )
-        .unwrap();
-    assert!(merge_is_held(&mut w), "an important finding is open");
-}
-
-#[test]
-fn a_parts_merge_reads_the_checks_of_the_pull_request_the_command_names() {
-    let (mut w, epic) = epic_world();
-    let own = child_of(&mut w, epic, "part", Vec::new());
-    link_to_task(&mut w, own);
-    w.store
-        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
-        .unwrap();
-    let cases = [
-        ("gh pr merge -t \"a title\" 12", Some("12")),
-        ("gh -R o/r pr merge --body msg 13 --squash", Some("13")),
-        ("cd x && gh pr merge --squash 14 | cat", Some("14")),
-        ("gh pr merge --auto", None),
-    ];
-    for (command, want) in cases {
-        w.git.asked.borrow_mut().clear();
-        w.pre("Bash", &json!({ "command": command }));
-        assert_eq!(
-            *w.git.asked.borrow(),
-            vec![want.map(str::to_owned)],
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn a_parts_merge_waits_for_its_pull_requests_checks() {
-    use headwork_core::wait::{CheckBucket, CheckFact};
-    let check = |name: &str, bucket| CheckFact {
-        name: name.to_owned(),
-        bucket,
-    };
-    let (mut w, epic) = epic_world();
-    let own = child_of(&mut w, epic, "part", Vec::new());
-    link_to_task(&mut w, own);
-    w.store
-        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
-        .unwrap();
-    assert!(!merge_is_held(&mut w), "no checks, no CI");
-    w.git.checks = Ok(vec![
-        check("gate (windows)", CheckBucket::Fail),
-        check("gate (macos)", CheckBucket::Pass),
-    ]);
-    assert!(merge_is_held(&mut w), "a check fails");
-    w.git.checks = Ok(vec![check("gate", CheckBucket::Pending)]);
-    assert!(merge_is_held(&mut w), "a check runs");
-    w.git.checks = Err("gh is down".to_owned());
-    assert!(merge_is_held(&mut w), "the checks cannot be read");
-    w.git.checks = Ok(vec![
-        check("gate (windows)", CheckBucket::Pass),
-        check("gate (macos)", CheckBucket::Skipped),
-    ]);
-    assert!(!merge_is_held(&mut w), "every check passed");
-    w.git.checks = Ok(vec![check("gate", CheckBucket::Fail)]);
-    let before = w.denies().len();
-    w.pre(
-        "Bash",
-        &json!({ "command": "gh pr create --base epic-1-the-epic --title t" }),
-    );
-    assert_eq!(w.denies().len(), before, "only a merge reads the checks");
-}
-
-#[test]
-fn a_part_with_ci_workflows_waits_while_no_check_has_reported() {
-    use headwork_core::wait::{CheckBucket, CheckFact};
-    let (mut w, epic) = epic_world();
-    let own = child_of(&mut w, epic, "part", Vec::new());
-    link_to_task(&mut w, own);
-    w.store
-        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
-        .unwrap();
-    assert!(!merge_is_held(&mut w), "no workflows, no CI");
-    let workflows = w.worktree().join(".github").join("workflows");
-    std::fs::create_dir_all(&workflows).unwrap();
-    std::fs::write(workflows.join("notes.txt"), "not a workflow").unwrap();
-    assert!(
-        !merge_is_held(&mut w),
-        "only a yml or yaml file is a workflow"
-    );
-    std::fs::write(
-        workflows.join("gate.yml"),
-        "name: gate
-",
-    )
-    .unwrap();
-    assert!(merge_is_held(&mut w), "CI exists and has not reported");
-    let held = w
-        .events()
-        .into_iter()
-        .any(|event| event.data.to_string().contains("no check has reported"));
-    assert!(held, "the reason says CI has not reported");
-    w.git.checks = Ok(vec![CheckFact {
-        name: "gate".to_owned(),
-        bucket: CheckBucket::Pass,
-    }]);
-    assert!(!merge_is_held(&mut w), "a check reported and passed");
-    w.git.checks = Ok(Vec::new());
-    std::fs::remove_file(workflows.join("gate.yml")).unwrap();
-    std::fs::write(
-        workflows.join("gate.yaml"),
-        "name: gate
-",
-    )
-    .unwrap();
-    assert!(merge_is_held(&mut w), "a yaml workflow counts too");
-    std::fs::remove_file(workflows.join("gate.yaml")).unwrap();
-    assert!(!merge_is_held(&mut w), "the workflows are gone");
-}
-
-#[test]
-fn a_part_adding_a_migration_is_held_while_another_child_holds_the_epics_migration() {
-    let (mut w, epic) = epic_world();
-    let holder = child_of(&mut w, epic, "holder", Vec::new());
-    let own = child_of(&mut w, epic, "part", Vec::new());
-    link_to_task(&mut w, own);
-    w.store
-        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
-        .unwrap();
-    assert!(!merge_is_held(&mut w), "no migration yet");
-    w.store.set_adds_migration(w.task.id, true).unwrap();
-    assert!(!merge_is_held(&mut w), "a free slot holds nothing");
-    w.store.claim_epic_migration(epic, holder).unwrap();
-    assert!(merge_is_held(&mut w), "the slot belongs to another child");
-}
-
-#[test]
-fn a_command_that_is_not_gh_never_reads_the_epic_facts_and_a_failed_read_holds_the_merge() {
-    let (mut w, epic) = epic_world();
-    let own = child_of(&mut w, epic, "part", Vec::new());
-    link_to_task(&mut w, own);
-    w.store
-        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
-        .unwrap();
-    let connection = rusqlite::Connection::open(w.home.store_path()).unwrap();
-    connection
-        .execute_batch("ALTER TABLE epic_branches RENAME TO epic_branches_gone")
-        .unwrap();
-    w.pre("Bash", &json!({ "command": "ls -la" }));
-    assert!(w.denies().is_empty(), "not a gh command");
-    assert!(merge_is_held(&mut w), "the facts could not be read");
-    let held = w.events().into_iter().any(|event| {
-        event
-            .data
-            .to_string()
-            .contains("could not read the epic facts")
-    });
-    assert!(held, "the reason names the failed read");
-    let before = w.denies().len();
-    w.pre(
-        "Bash",
-        &json!({ "command": "gh pr create --base master --title t" }),
-    );
-    assert!(
-        w.denies().len() > before,
-        "a failed read refuses gh pr create too"
-    );
-}
-
-fn review_base_of_an_epic_task(integration: bool) -> (String, String, String) {
-    let (mut w, epic) = epic_world_with(
-        "push_window_secs = 0
-stop_presence_secs = 0
-[leads]
-enabled = true
-
-[reviews]
-enabled = true
-         lead_model = \"haiku\"
-",
-    );
-    let item = child_of(&mut w, epic, "the task", Vec::new());
-    link_to_task(&mut w, item);
-    if integration {
-        w.store.set_integration_item(epic, item).unwrap();
-    } else {
-        w.store
-            .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
-            .unwrap();
-    }
-    let main = w.dir.path().join("demo");
-    let rev = |dir: &Path, name: &str| {
-        String::from_utf8(
-            Command::new("git")
-                .args(["rev-parse", name])
-                .current_dir(dir)
-                .output_logged()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
-        .trim()
-        .to_owned()
-    };
-    let tree = w.worktree();
-    std::fs::write(tree.join("epic.txt"), "epic").unwrap();
-    git(&tree, &["add", "epic.txt"]);
-    git(&tree, &["commit", "-q", "-m", "epic work"]);
-    let epic_tip = rev(&tree, "HEAD");
-    git(
-        &main,
-        &[
-            "update-ref",
-            "refs/remotes/origin/epic-1-the-epic",
-            &epic_tip,
-        ],
-    );
-    let master = rev(&main, "master");
-    std::fs::write(tree.join("change.txt"), "new").unwrap();
-    git(&tree, &["add", "change.txt"]);
-    git(&tree, &["commit", "-q", "-m", "change"]);
-    w.hook(
-        HookEvent::UserPromptSubmit,
-        &json!({ "prompt": "review 2" }),
-    );
-    let (is_error, text) = w.tool(worker_identity(&w), "review_start", &json!({}));
-    assert!(!is_error, "{text}");
-    let review = w.store.open_review(w.task.id).unwrap().unwrap();
-    (review.base_sha.unwrap(), master, epic_tip)
-}
-
-#[test]
-fn the_integration_child_s_review_diffs_against_the_default_branch_and_a_part_s_against_the_epic_branch()
- {
-    let (base, master, _) = review_base_of_an_epic_task(true);
-    assert_eq!(base, master, "the whole epic is under review");
-    let (base, _, epic_tip) = review_base_of_an_epic_task(false);
-    assert_eq!(base, epic_tip, "a part is reviewed against its base");
 }
 
 fn denied_rules(w: &World) -> Vec<String> {
@@ -8408,6 +7925,62 @@ fn board_names(text: &str) -> Vec<String> {
         .collect()
 }
 
+const COMMENT_PR: &str = "https://github.com/Ivan091/demo/pull/5";
+
+fn user_comment(w: &mut World, gh_id: &str, thread: Option<&str>) -> i64 {
+    use headwork_core::pr_comments::{CommentKind, Counting};
+    let pr = headwork_store::NewPr {
+        repo: "Ivan091/demo".to_owned(),
+        number: 5,
+        url: COMMENT_PR.to_owned(),
+    };
+    w.store
+        .record_report(w.task.id, &w.session, "review", "opened", &[], Some(&pr))
+        .unwrap();
+    let pr_id = w
+        .store
+        .prs_to_poll(36500)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.url == COMMENT_PR)
+        .unwrap()
+        .pr_id;
+    let seen = headwork_store::SeenComment {
+        gh_id,
+        database_id: Some(1),
+        kind: if thread.is_some() {
+            CommentKind::Thread
+        } else {
+            CommentKind::Issue
+        },
+        thread_id: thread,
+        resolved: false,
+        author: "Ivan091",
+        body: "please rename this",
+        path: thread.map(|_| "src/a.rs"),
+        line: thread.map(|_| 9),
+        created_at: "2026-12-01T10:00:00Z",
+        counting: Counting::Counts,
+    };
+    w.store
+        .record_pr_comment(pr_id, &seen, Actor::Tick)
+        .unwrap();
+    w.store
+        .task_pr_comments(w.task.id, None)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.gh_id == gh_id)
+        .unwrap()
+        .id
+}
+
+fn tool_events(w: &World, kind: &str) -> Vec<EventRecord> {
+    w.events()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .collect()
+}
+
 #[test]
 fn a_workers_board_never_shows_a_task_whose_session_ended_as_working() {
     let mut w = world("", true);
@@ -8646,29 +8219,415 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
 }
 
 #[test]
-fn an_explorer_opts_the_epic_it_creates_into_an_integration_branch_only_when_it_says_so() {
-    let mut w = explore_world();
+fn the_stop_hook_delivers_a_comment_and_holds_the_stop_until_pr_reply_answers_it() {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0",
+        false,
+    );
     w.start();
-    answer_backlog(&mut w, "Guard x, Fix y");
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    let id = user_comment(&mut w, "PRRC_1", Some("PRRT_1"));
+    w.reported();
+    let stop = json!({ "last_assistant_message": "Waiting on the review." });
+    let first = w.hook(HookEvent::Stop, &stop);
+    assert_eq!(first.exit, 2, "refused");
+    let reason = first.stderr.unwrap();
+    for part in [
+        "stop-pr-comment",
+        "Ivan091",
+        "PR #5",
+        "src/a.rs:9",
+        "please rename this",
+        &format!("pr_reply {id}"),
+        "PRRT_1",
+    ] {
+        assert!(reason.contains(part), "{part}: {reason}");
+    }
+    let delivered = tool_events(&w, "pr-comment-delivered");
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].data["via"], "stop");
+    assert_eq!(w.store.new_pr_comments(w.task.id).unwrap().len(), 0);
+    let second = w.hook(HookEvent::Stop, &stop);
+    assert_eq!(second.exit, 2, "delivered is not answered");
+    assert!(
+        second.stderr.unwrap().contains("not answered"),
+        "the hold names the answer"
+    );
+    assert_eq!(
+        tool_events(&w, "pr-comment-delivered").len(),
+        1,
+        "delivered once"
+    );
     let identity = worker_identity(&w);
-    let (is_error, text) = w.tool(
-        identity.clone(),
-        "backlog_add",
-        &json!({ "project": "demo", "text": "Item.", "integration": true }),
-    );
-    assert!(is_error && text.contains("applies to an epic"), "{text}");
-    let (is_error, text) = w.tool(
+    let (error, text) = w.tool(
         identity,
-        "backlog_add",
-        &json!({ "project": "demo", "text": "Group of x and y.", "epic": true, "integration": true }),
+        "pr_reply",
+        &json!({ "comment_id": id, "body": "Renamed in abc123." }),
     );
-    assert!(!is_error, "{text}");
-    let epic = w
-        .store
-        .backlog_items(&headwork_store::BacklogFilter::default())
-        .unwrap()
-        .into_iter()
-        .find(|item| item.kind == headwork_core::backlog::ItemKind::Epic)
+    assert!(!error, "{text}");
+    let posted = w.prs.posted();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].url, COMMENT_PR);
+    assert_eq!(
+        posted[0].thread.as_deref(),
+        Some("PRRT_1"),
+        "a thread comment is answered in its thread"
+    );
+    assert!(
+        posted[0]
+            .body
+            .ends_with("Renamed in abc123.\n\n<!-- headwork:agent -->"),
+        "{:?}",
+        posted[0].body
+    );
+    let answered = w.store.pr_comment(id).unwrap().unwrap();
+    assert!(answered.answered_at.is_some());
+    assert_eq!(tool_events(&w, "pr-comment-answered").len(), 1);
+    let pr_id = answered.pr_id;
+    assert!(w.store.comment_is_own(pr_id, &posted[0].id).unwrap());
+    let third = w.hook(HookEvent::Stop, &stop);
+    assert_eq!(third.exit, 0, "answered: the worker may stop");
+}
+
+#[test]
+fn pr_reply_answers_a_conversation_comment_in_the_conversation_and_refuses_what_is_not_the_users() {
+    let mut w = world("", false);
+    w.start();
+    let id = user_comment(&mut w, "IC_1", None);
+    let identity = worker_identity(&w);
+    let (error, text) = w.tool(
+        identity,
+        "pr_reply",
+        &json!({ "comment_id": id, "body": "Answer." }),
+    );
+    assert!(!error, "{text}");
+    assert_eq!(w.prs.posted()[0].thread, None);
+    let identity = worker_identity(&w);
+    for (arguments, want) in [
+        (
+            json!({ "comment_id": 9999, "body": "x" }),
+            "no comment 9999",
+        ),
+        (json!({ "comment_id": id, "body": "  " }), "empty"),
+        (json!({ "body": "x" }), "comment_id"),
+    ] {
+        let (error, text) = w.tool(identity.clone(), "pr_reply", &arguments);
+        assert!(error && text.contains(want), "{text}");
+    }
+    assert_eq!(w.prs.posted().len(), 1, "nothing else was posted");
+}
+
+#[test]
+fn a_failed_post_leaves_the_comment_unanswered() {
+    let mut w = world("", false);
+    w.start();
+    let id = user_comment(&mut w, "IC_1", None);
+    w.prs.set_comments_down(true);
+    let identity = worker_identity(&w);
+    let (error, _) = w.tool(
+        identity,
+        "pr_reply",
+        &json!({ "comment_id": id, "body": "Answer." }),
+    );
+    assert!(error);
+    assert!(
+        w.store
+            .pr_comment(id)
+            .unwrap()
+            .unwrap()
+            .answered_at
+            .is_none()
+    );
+}
+
+#[test]
+fn done_is_refused_while_a_comment_waits_for_its_answer() {
+    let mut w = world("", false);
+    w.start();
+    let id = user_comment(&mut w, "IC_1", None);
+    let identity = worker_identity(&w);
+    let (error, text) = w.tool(identity.clone(), "done", &json!({ "summary": "done" }));
+    assert!(error, "{text}");
+    assert!(
+        text.contains("pr-comment-unanswered") && text.contains(&format!("pr_reply {id}")),
+        "{text}"
+    );
+    let (error, text) = w.tool(
+        identity.clone(),
+        "pr_reply",
+        &json!({ "comment_id": id, "body": "Answer." }),
+    );
+    assert!(!error, "{text}");
+    let (_, text) = w.tool(identity, "done", &json!({ "summary": "done" }));
+    assert!(!text.contains("pr-comment-unanswered"), "{text}");
+}
+
+#[test]
+fn an_unanswered_comment_turns_merge_auto_into_a_review_ask_until_the_user_answers() {
+    let mut w = world("", false);
+    w.start();
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
         .unwrap();
-    assert!(w.store.epic_integration(epic.id).unwrap());
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert!(w.denies().is_empty(), "an auto task merges");
+    let id = user_comment(&mut w, "IC_1", None);
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "merge-auto-comment".to_owned())]
+    );
+    let comment = w.store.pr_comment(id).unwrap().unwrap();
+    w.store
+        .answer_pr_comment(&comment, "IC_reply", None, Actor::Worker)
+        .unwrap();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(w.denies().len(), 1, "answered: the merge goes");
+}
+
+#[test]
+fn a_typed_comment_line_supersedes_no_ask_and_moves_no_state() {
+    let mut w = world("", false);
+    w.start();
+    w.post("PushNotification", &json!({}));
+    w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Ship it (Recommended)", "Drop it"], "Ship"),
+    );
+    assert_eq!(w.state(), TaskState::NeedsUser);
+    let line = "headwork: PR #5 comment from Ivan091: please rename this (pr_reply 3)";
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": line }));
+    assert_eq!(open_asks(&w), 1, "the typed line answers nothing");
+    assert_eq!(w.state(), TaskState::NeedsUser, "and moves nothing");
+    let prompt = w
+        .events()
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == "prompt")
+        .unwrap();
+    assert_eq!(prompt.data["notification"], true);
+    assert_eq!(prompt.data["pr_comment"], true);
+    assert!(
+        !w.store.user_prompted_within(&w.session, 600).unwrap(),
+        "it is no sign the user is at the pane"
+    );
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "headwork PR #5 is what I typed" }),
+    );
+    assert_eq!(open_asks(&w), 0, "a user's own words still supersede");
+    assert_eq!(w.state(), TaskState::Working);
+}
+
+fn wait_on(w: &mut World, target: headwork::ops::wait::Target) -> (u8, String) {
+    use headwork::ops::wait::{Options, Registration, run};
+    let options = Options {
+        poll: Some(std::time::Duration::from_millis(5)),
+        ..Options::new(target, std::time::Duration::from_millis(60))
+    };
+    let registration = Registration {
+        task: w.task.id,
+        session: Some(w.session.clone()),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(
+        &mut w.store,
+        &w.prs,
+        Path::new("."),
+        &options,
+        Some(&registration),
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    (code, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn a_wait_on_the_pull_request_ends_with_exit_3_and_prints_a_new_comment_once() {
+    use headwork::ops::wait::{EXIT_COMMENT, EXIT_TIMEOUT, Target};
+    use headwork_core::wait::PrRef;
+    let targets = |name: String| {
+        [
+            Target::PrMerged(PrRef::Url(COMMENT_PR.to_owned())),
+            Target::Checks(PrRef::Url(COMMENT_PR.to_owned())),
+            Target::PrMerged(PrRef::Number(5)),
+            Target::TaskMerged(name),
+        ]
+    };
+    for n in 0..4 {
+        let mut w = world("", false);
+        w.start();
+        w.prs.set(
+            "sand",
+            PrInfo {
+                repo: "Ivan091/demo".to_owned(),
+                number: 5,
+                url: COMMENT_PR.to_owned(),
+                state: PrState::Open,
+                created_at: None,
+                facts: headwork_core::PrFacts::default(),
+            },
+        );
+        let id = user_comment(&mut w, "IC_1", None);
+        let target = targets(w.task.name.to_string()).into_iter().nth(n).unwrap();
+        let (code, out) = wait_on(&mut w, target);
+        assert_eq!(code, EXIT_COMMENT, "{n}: {out}");
+        assert!(
+            out.contains("please rename this") && out.contains(&format!("pr_reply {id}")),
+            "{n}: {out}"
+        );
+        assert!(
+            w.store
+                .pr_comment(id)
+                .unwrap()
+                .unwrap()
+                .delivered_at
+                .is_some()
+        );
+        let (code, _) = wait_on(&mut w, Target::PrMerged(PrRef::Url(COMMENT_PR.to_owned())));
+        assert_eq!(code, EXIT_TIMEOUT, "{n}: a delivered comment ends no wait");
+        let delivered = tool_events(&w, "pr-comment-delivered");
+        assert_eq!(delivered.len(), 1, "{n}");
+        assert_eq!(delivered[0].data["via"], "wait");
+    }
+}
+
+#[test]
+fn a_wait_hands_over_only_the_comments_of_the_calling_task() {
+    use headwork::ops::wait::{EXIT_COMMENT, Options, Target, run};
+    use headwork_core::wait::PrRef;
+    let mut w = world("", false);
+    w.start();
+    w.prs.set(
+        "sand",
+        PrInfo {
+            repo: "Ivan091/demo".to_owned(),
+            number: 5,
+            url: COMMENT_PR.to_owned(),
+            state: PrState::Open,
+            created_at: None,
+            facts: headwork_core::PrFacts::default(),
+        },
+    );
+    let id = user_comment(&mut w, "IC_1", None);
+    let options = Options {
+        poll: Some(std::time::Duration::from_millis(5)),
+        ..Options::new(
+            Target::PrMerged(PrRef::Url(COMMENT_PR.to_owned())),
+            std::time::Duration::from_millis(60),
+        )
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(
+        &mut w.store,
+        &w.prs,
+        Path::new("."),
+        &options,
+        None,
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    assert_ne!(code, EXIT_COMMENT, "an unregistered wait takes nothing");
+    assert!(
+        w.store
+            .pr_comment(id)
+            .unwrap()
+            .unwrap()
+            .delivered_at
+            .is_none()
+    );
+    let (code, _) = wait_on(&mut w, Target::TaskMerged("demo-other".to_owned()));
+    assert_ne!(code, EXIT_COMMENT, "another task's comments are not ours");
+    assert!(
+        w.store
+            .pr_comment(id)
+            .unwrap()
+            .unwrap()
+            .delivered_at
+            .is_none()
+    );
+}
+
+#[test]
+fn a_review_task_gets_no_comments_by_the_stop_hook() {
+    let mut w = world_of("", "", false, "review");
+    w.start();
+    user_comment(&mut w, "IC_1", None);
+    w.reported();
+    let reply = w.hook(HookEvent::Stop, &json!({ "last_assistant_message": "ok" }));
+    assert!(
+        !reply.stderr.unwrap_or_default().contains("stop-pr-comment"),
+        "no delivery to a review"
+    );
+    assert_eq!(w.store.new_pr_comments(w.task.id).unwrap().len(), 1);
+}
+
+#[test]
+fn pr_reply_answers_a_routed_comment_only_for_the_task_it_is_routed_to() {
+    let mut w = world("", false);
+    w.start();
+    let id = user_comment(&mut w, "IC_1", None);
+    let brief = w.dir.path().join("second-brief.md");
+    std::fs::write(&brief, "# Task\n\nFollow up.\n").unwrap();
+    let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new("silt").unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: MergeMode::Ask,
+        },
+        brief: &brief,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let (second, _) = spawn_shaped(
+        &mut w.store,
+        &env,
+        &request,
+        headwork_core::TaskShape::Plain,
+    )
+    .unwrap();
+    let second_session = w.store.session_of(second.id).unwrap().unwrap().id;
+    let rows = w.store.task_pr_comments(w.task.id, None).unwrap();
+    w.store
+        .route_pr_comments(&rows, second.id, Actor::Tick)
+        .unwrap();
+    let arguments = json!({ "comment_id": id, "body": "Answer." });
+    let (error, text) = w.tool(worker_identity(&w), "pr_reply", &arguments);
+    assert!(
+        error && text.contains("no comment"),
+        "the old task no longer owns it: {text}"
+    );
+    let (error, text) = w.tool(
+        Identity::recorded(second_session, Role::Worker),
+        "pr_reply",
+        &arguments,
+    );
+    assert!(!error, "{text}");
+    assert_eq!(w.prs.posted().len(), 1, "posted once, for the new task");
 }

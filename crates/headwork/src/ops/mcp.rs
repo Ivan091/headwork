@@ -81,7 +81,6 @@ const EPIC_TOOLS: &[&str] = &[
     "plan_depend",
     "plan_undepend",
     "plan_cancel",
-    "plan_integration",
     "plan_finish",
 ];
 
@@ -266,10 +265,6 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "description": "Items this one waits for: it is blocked until each is done.",
                     },
                     "epic": { "type": "boolean", "description": "An epic (a group of items). An exploration adds one for its picks." },
-                    "integration": {
-                        "type": "boolean",
-                        "description": "With `epic`: integration branch; default plain.",
-                    },
                     "parent": { "type": "integer", "description": "The epic this item belongs to; an exploration's own epic only." },
                 }),
                 &["project", "text"],
@@ -404,21 +399,11 @@ pub(super) const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
-        name: "plan_integration",
-        description: concat!(
-            "Epic on an integration branch (`on`) or plain (the default: parts merge into the default branch). Opt in only ",
-            "for a change that cannot land piece by piece. Refused once a part started.",
-        ),
-        schema: || object(json!({ "on": { "type": "boolean" } }), &["on"]),
-    },
-    ToolDef {
         name: "plan_finish",
         description: concat!(
             "Mark your epic done: only when it needs no more work. Refused while a child is open (backlog, in progress, ",
             "blocked), naming them, except the child linked to your own task (a re-plan's), which is finished with the ",
-            "epic; otherwise leave the epic in progress. On an integration epic (one with an epic branch) it does not finish ",
-            "the epic: it adds the integration child, which merges the epic branch into the default branch once every ",
-            "other child is done, and finishes your own child; when that child exists already, it only finishes your own.",
+            "epic; otherwise leave the epic in progress.",
         ),
         schema: || {
             object(
@@ -463,21 +448,10 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "analysis_split",
         description: concat!(
             "Make the item you analyze an epic, once and never back, when it takes several tasks; the `plan_*` tools then ",
-            "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`. The epic is plain by ",
-            "default (each part merges into the default branch); set `integration` only for a large change that cannot land ",
-            "piece by piece.",
+            "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`. Each part merges into the ",
+            "default branch on its own, so split it so every part is safe on master and the user-visible switch is wired last.",
         ),
-        schema: || {
-            object(
-                json!({
-                    "integration": {
-                        "type": "boolean",
-                        "description": "Run the epic on an integration branch; fixed at the first part start. Default false.",
-                    },
-                }),
-                &[],
-            )
-        },
+        schema: || object(json!({}), &[]),
     },
     ToolDef {
         name: "analysis_finish",
@@ -546,6 +520,17 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     }
                 }),
                 &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "pr_reply",
+        description: "Answer a comment of the user's on your pull request, the `pr_reply <id>` headwork delivered; push a fix \
+                      first when it asks for one and name the commit. Never resolve a thread.",
+        schema: || {
+            object(
+                json!({ "comment_id": { "type": "integer" }, "body": { "type": "string" } }),
+                &["comment_id", "body"],
             )
         },
     },
@@ -961,7 +946,7 @@ impl<'a> Server<'a> {
             OwnExit::Here,
         )?;
         if !report.left_to_launcher() {
-            pump(self.store, &self.env, self.git)?;
+            pump(self.store, &self.env)?;
         }
         Ok(())
     }
@@ -1096,6 +1081,10 @@ impl<'a> Server<'a> {
             "recap" => {
                 let task = self.own_task(&session)?;
                 self.recap(&session, Some(&task), args)
+            }
+            "pr_reply" => {
+                let task = self.own_task(&session)?;
+                self.pr_reply(&session, &task, args)
             }
             "job_register" => {
                 let task = self.own_task(&session)?;
@@ -1286,12 +1275,7 @@ impl<'a> Server<'a> {
                 &plan_fields(args)?,
                 &strings(args, "touches")?,
             )?),
-            "analysis_split" => to_text(&analysis::split(
-                self.store,
-                &self.env,
-                &analyzer,
-                optional_bool(args, "integration")?,
-            )?),
+            "analysis_split" => to_text(&analysis::split(self.store, &self.env, &analyzer)?),
             "analysis_finish" => {
                 let verdict: headwork_core::backlog::Verdict =
                     text(args, "verdict")?.trim().parse().map_err(|error| {
@@ -1303,7 +1287,7 @@ impl<'a> Server<'a> {
                     &strings(args, "questions")?,
                 )?;
                 to_text(&analysis::finish(
-                    self.store, &self.env, self.git, &analyzer, &report, verdict,
+                    self.store, &self.env, &analyzer, &report, verdict,
                 )?)
             }
             other => bail!("unknown tool `{other}`"),
@@ -1396,11 +1380,6 @@ impl<'a> Server<'a> {
                 &explorer,
                 backlog_id(args)?,
                 optional("reason").as_deref(),
-            )?),
-            "plan_integration" => Ok(epic::integration(
-                self.store,
-                &explorer,
-                optional_bool(args, "on")?,
             )?),
             "plan_finish" => to_text(&epic::finish(
                 self.store,
@@ -1630,16 +1609,7 @@ impl<'a> Server<'a> {
         if let Some((session, Role::Worker)) = self.identity.managed() {
             let task = self.own_task(session)?;
             if super::explore::is_explorer(&task) {
-                let integration = optional_bool(args, "integration")?;
-                if integration && request.shape.kind != Some(headwork_core::backlog::ItemKind::Epic)
-                {
-                    bail!("`integration` applies to an epic: add it with `epic`");
-                }
-                let added = super::explore::add(self.store, &self.env, &task, request)?;
-                if integration && let Some(epic) = self.store.explorer_epic(task.id)? {
-                    self.store.set_epic_integration(epic, true)?;
-                }
-                return to_text(&added);
+                return to_text(&super::explore::add(self.store, &self.env, &task, request)?);
             }
             return to_text(&super::propose::propose(
                 self.store, &self.env, &task, &request,
@@ -1944,7 +1914,6 @@ impl<'a> Server<'a> {
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
         let request = SpawnRequest {
             holds,
-            base: None,
             request: TaskRequest {
                 project,
                 slug,
@@ -2022,7 +1991,7 @@ impl<'a> Server<'a> {
             &json!({ "lead": lead.name.to_string(), "reason": reason }),
         )?;
         let report = close_dropped_part(self.store, &self.env, lead.id, part.id)?;
-        pump(self.store, &self.env, self.git)?;
+        pump(self.store, &self.env)?;
         to_text(&report)
     }
 
@@ -2124,9 +2093,64 @@ impl<'a> Server<'a> {
         })
     }
 
+    fn pr_reply(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
+        let id = args
+            .get("comment_id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| anyhow!("`comment_id` is required and must be an integer"))?;
+        let body = text(args, "body")?;
+        if body.trim().is_empty() {
+            bail!("`body` is empty: say what you did or answer the question");
+        }
+        let comment = self
+            .store
+            .pr_comment(id)?
+            .filter(|comment| comment.task == task.id && comment.counts())
+            .ok_or_else(|| anyhow!("no comment {id} of the user's on this task's pull requests"))?;
+        let thread = match (comment.kind, comment.thread_id.as_deref()) {
+            (headwork_core::pr_comments::CommentKind::Thread, None) => {
+                bail!(
+                    "comment {id} is a review thread comment whose thread id is unknown: it cannot be answered in its thread"
+                )
+            }
+            (headwork_core::pr_comments::CommentKind::Thread, thread) => thread,
+            (_, _) => None,
+        };
+        let posted = format!(
+            "{}\n\n{}",
+            body.trim_end(),
+            headwork_core::pr_comments::AGENT_MARKER
+        );
+        let reply = self.git.post_pr_reply(&comment.pr_url, thread, &posted)?;
+        self.store
+            .answer_pr_comment(&comment, &reply, Some(session), self.env.actor)
+            .map_err(|error| {
+                anyhow!(
+                    "the reply was posted on {} (comment {reply}) but recording it failed: {error}; do not post it again, \
+                     `pr_reply` again only after the store works, with a body that adds something",
+                    comment.pr_url
+                )
+            })?;
+        to_text(&json!({
+            "answered": comment.id,
+            "pr": comment.pr_url,
+            "in": if thread.is_some() { "thread" } else { "conversation" },
+            "left": self.store.unanswered_pr_comments(task.id)?.len(),
+        }))
+    }
+
     fn done(&mut self, session: &str, task: Task, args: &Value) -> Result<String> {
         if task.keep {
             bail!("a keep task does not finish by itself: the user closes it");
+        }
+        let waiting = self.store.unanswered_pr_comments(task.id)?;
+        if !waiting.is_empty() {
+            bail!(
+                "pr-comment-unanswered: {} comment(s) of the user on your pull request are not answered: answer each with \
+                 `pr_reply` before `done`:\n{}",
+                waiting.len(),
+                super::pr_comments::describe(&waiting)
+            );
         }
         if self.store.open_ask_of(session)?.is_some() {
             bail!("a question to the user is still open: wait for the answer before `done`");
@@ -2630,7 +2654,6 @@ mod tests {
             "plan_depend",
             "plan_undepend",
             "plan_cancel",
-            "plan_integration",
             "plan_finish",
             "analysis_brief",
             "analysis_split",
@@ -2638,6 +2661,7 @@ mod tests {
             "report",
             "done",
             "recap",
+            "pr_reply",
             "job_status",
         ];
         let classes = [

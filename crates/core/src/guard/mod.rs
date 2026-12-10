@@ -8,12 +8,12 @@ pub mod ask;
 mod backlog_cli;
 pub mod console;
 pub mod dash_write;
-mod epic_merge;
 pub mod grants;
 mod heavy;
 mod hook_cli;
 mod merge_ask;
 pub mod paths;
+mod pr_comment;
 pub mod shell;
 pub mod stop;
 mod worktree_add;
@@ -21,7 +21,6 @@ mod worktree_add;
 use serde::Serialize;
 
 use crate::{Role, RuleId};
-pub use epic_merge::{MergeTarget, merge_pr_arg, merge_target};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
 pub use merge_ask::{merge_ask, runs_delivery_merge};
 pub use paths::{GuardPath, Places};
@@ -287,8 +286,6 @@ pub struct Scope {
     /// The session is an explorer (a task of kind `explore`): it changes no tracked file of its folder, and writes only
     /// the scratchpad and its `Writes:` paths.
     pub explorer: bool,
-    /// What the epic integration branch asks of this task's pull requests (`epic-merge-hold`).
-    pub epic_pr: EpicPr,
     /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`).
     pub merge_ask: MergeAsk,
     /// The rules whose denies block (their `RuleId::mode`, or the retired `[hooks] enforce`). Where two
@@ -307,24 +304,12 @@ pub enum MergeAsk {
     /// The facts of a task's merge could not be read: the merge is refused under `merge-ask-unanswered`, with this
     /// error.
     Unread(String),
-}
-
-/// What the epic integration branch asks of a task's pull requests (rule `epic-merge-hold`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum EpicPr {
-    /// The task is neither a part nor the integration child of an integration epic, or its facts were not asked for.
-    #[default]
-    NotEpic,
-    /// The epic facts could not be read: `gh pr merge` and `gh pr create` are both refused, with this error.
-    Unread(String),
-    /// A part, or the integration child, of an integration epic.
-    Part {
-        /// The branch the part opens its pull request against; `None` for the integration child, which targets the
-        /// default branch.
-        base: Option<String>,
-        /// Why `gh pr merge` is refused for the task, when it is.
-        hold: Option<String>,
-    },
+    /// The task is on `merge: auto` and this many comments of the user's on its pull requests are not answered with
+    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until the user answers a `Review` ask.
+    Comments(usize),
+    /// The unanswered comments of a task on `merge: auto` could not be read: `gh pr merge` is refused under
+    /// `merge-auto-comment`, with this error.
+    CommentsUnread(String),
 }
 
 /// The first refusal among `denies` whose rule blocks, else the first refusal.
@@ -603,13 +588,10 @@ fn check_worker_command(
     {
         return decision;
     }
-    if let Some(decision) = enforced_first(
-        scope,
-        [
-            epic_merge::check_epic_pr(scope, command),
-            merge_ask::check_merge_ask(scope, command),
-        ],
-    ) {
+    if let Some(decision) = enforced_first(scope, [merge_ask::check_merge_ask(scope, command)]) {
+        return decision;
+    }
+    if let Some(decision) = pr_comment::check_pr_comment_raw(command) {
         return decision;
     }
     if !scope.reviewer

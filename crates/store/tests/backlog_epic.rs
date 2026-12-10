@@ -504,22 +504,6 @@ fn an_edit_refuses_a_parent_the_add_guard_refuses() {
 }
 
 #[test]
-fn an_edit_refuses_a_re_parent_once_the_task_has_a_base() {
-    let (mut store, config) = store();
-    let (one, two) = (epic(&mut store, "Epic one"), epic(&mut store, "Epic two"));
-    let part = child(&mut store, one, "Part");
-    let part_task = task(&mut store, &config, "part-task");
-    link(&mut store, part, part_task.id);
-    store
-        .record_task_base(part_task.id, one, "epic-branch", None)
-        .unwrap();
-    let refusal = join(&mut store, part, two).unwrap_err();
-    assert!(refusal.to_string().contains("base"), "{refusal}");
-    assert!(leave(&mut store, part).is_err());
-    assert_eq!(store.backlog_item(part).unwrap().parent, Some(one));
-}
-
-#[test]
 fn an_edit_moves_the_epic_of_an_explorers_task_with_the_item() {
     let (mut store, config) = store();
     let (one, two) = (epic(&mut store, "Epic one"), epic(&mut store, "Epic two"));

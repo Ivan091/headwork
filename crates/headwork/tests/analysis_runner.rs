@@ -16,7 +16,6 @@ use std::path::Path;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::spawn::{Pumped, pump};
-use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind,
@@ -93,7 +92,7 @@ impl World {
             exe: Path::new(EXE),
             actor,
         };
-        pump(&mut self.store, &env, &FakeGit::new()).unwrap()
+        pump(&mut self.store, &env).unwrap()
     }
 
     fn idea(&mut self, text: &str) -> i64 {
@@ -321,9 +320,7 @@ fn an_analyzer_the_user_started_holds_the_slot() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let results =
-        headwork::ops::backlog::analyze(&mut w.store, &env, &FakeGit::new(), &[second], None)
-            .unwrap();
+    let results = headwork::ops::backlog::analyze(&mut w.store, &env, &[second], None).unwrap();
     assert!(results[0].spawned.is_some(), "{results:?}");
     w.pump();
     assert_eq!(
@@ -625,4 +622,36 @@ fn a_start_that_fails_is_logged_once_and_ends_no_streak_while_it_waits() {
         Vec::<serde_json::Value>::new(),
         "the second pump tried nothing, so it ends no streak"
     );
+}
+
+#[test]
+fn the_in_progress_limit_holds_the_analyzers_and_raising_it_starts_the_next() {
+    use headwork_core::wip::ColumnKey;
+    let mut w = world("[dispatch]\nmax_analyzers = 3\n");
+    w.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            std::num::NonZeroU32::MIN,
+            Actor::User,
+        )
+        .unwrap();
+    let ids: Vec<i64> = (1..=3).map(|n| w.idea(&format!("Idea {n}"))).collect();
+    w.pump();
+    assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
+    assert_eq!(
+        w.status(ids[1]),
+        BacklogStatus::Backlog,
+        "the column is full"
+    );
+    assert_eq!(w.events("analysis-started").len(), 1);
+    w.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            std::num::NonZeroU32::new(2).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
+    w.pump();
+    assert_eq!(w.status(ids[1]), BacklogStatus::InProgress, "room again");
+    assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
 }

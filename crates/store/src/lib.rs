@@ -6,6 +6,7 @@
 mod analyses;
 mod backlog;
 mod backup;
+mod column_limits;
 mod digest;
 mod dispatch;
 mod epics;
@@ -15,13 +16,13 @@ mod grill;
 mod history;
 mod holds;
 mod hooks;
-mod integration;
 mod items;
 mod leftovers;
 mod migrate;
 mod migrations;
 mod outputs;
 mod park;
+mod pr_comments;
 mod queries;
 mod queue;
 mod records;
@@ -57,6 +58,7 @@ pub use backlog::{
     ItemPlan, ItemShape, LostItem, Proposal,
 };
 pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup};
+pub use column_limits::{EVENT_COLUMN_LIMIT_CLEARED, EVENT_COLUMN_LIMIT_SET, EVENT_WIP_OVER};
 pub use digest::{
     CLOSED_FOR_YOU_HOURS, EVENT_AUTO_CLOSED, EVENT_BACKLOG_REFINED, EVENT_DIGEST_PUSHED,
     EVENT_REFINE_RAN, EVENT_REFINE_REVIEWED, EVENT_REVIEW_UNSETTLED, MERGED_FOR_YOU_HOURS,
@@ -79,16 +81,13 @@ pub use hooks::{
     EVENT_DENY, EVENT_PROMPT, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_USER_ONLY_ALLOWED,
     EVENT_WOULD_DENY, HookSession, RulesVersion, SupersedeReason, TurnSoFar,
 };
-pub use integration::{
-    EVENT_EPIC_REBASE_DUE, EVENT_GATE_RELEASED, EpicBranch, IntegratedNow, IntegrationPart,
-    TaskBase,
-};
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
 pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
+pub use pr_comments::{CommentCounts, PolledPr, PrCommentRow, SeenComment};
 pub use queries::{
     EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter,
     FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,
@@ -112,8 +111,8 @@ pub use tick::{
     TopicAsk, WaitingAsk,
 };
 pub use ticket::{
-    DecidedFinding, ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView,
-    ItemView, Reopen,
+    DecidedFinding, ItemAsk, ItemComment, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview,
+    ItemTaskView, ItemView, Reopen,
 };
 pub use unread::{EVENT_ITEM_READ, EVENT_ITEM_UNREAD};
 pub use usage::{
@@ -122,6 +121,9 @@ pub use usage::{
 };
 pub use waiting::{EVENT_SESSION_IDLE, EVENT_SESSION_WAITING, WaitingCandidate};
 pub use waits::{EVENT_WAIT_ENDED, EVENT_WAIT_STARTED, LiveWait};
+
+/// The event `headwork gate run` logs when it gives its slot back, with the command's `exit`, under the task that ran it.
+pub const EVENT_GATE_RELEASED: &str = "gate-released";
 
 /// The SQL expression for the current time, UTC, with milliseconds.
 pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";

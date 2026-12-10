@@ -499,7 +499,8 @@ enum Command {
     },
     /// Block until an event happens, so that a background run of it wakes the session that started it: a pull request
     /// merged, a pull request's checks settled, a review no longer worked, a job over, or every pull request of a task
-    /// merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell
+    /// merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell, 3 when a comment of the
+    /// user's on the pull request arrived (printed; answer it with `pr_reply`, then wait again)
     /// (`docs/operations.md`, "Waiting in the background").
     Wait(WaitArgs),
     /// Print the release notes (`docs/release-notes.md`) for the pull requests merged since `<from-tag>`: the backlog
@@ -601,6 +602,14 @@ enum Command {
         json: bool,
         #[command(subcommand)]
         action: Option<LeftoversAction>,
+    },
+    /// Show, set or clear the WIP limits of the board's columns (`docs/decisions/2026-12-10-column-wip-limits.md`).
+    Limit {
+        /// Print JSON instead of text (for `show`).
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<LimitAction>,
     },
     /// The would-deny events the hooks logged in shadow mode, by rule id.
     ShadowReport {
@@ -752,6 +761,25 @@ enum ReviewAction {
         /// Print as JSON.
         #[arg(long)]
         json: bool,
+    },
+}
+
+/// What `limit` does besides showing.
+#[derive(Debug, Subcommand)]
+enum LimitAction {
+    /// Show every column with its count and limit.
+    Show,
+    /// Set the limit of a column.
+    Set {
+        /// `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`.
+        column: headwork_core::wip::ColumnKey,
+        /// The most cards the column may hold; at least 1.
+        limit: std::num::NonZeroU32,
+    },
+    /// Remove the limit of a column.
+    Clear {
+        /// `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`.
+        column: headwork_core::wip::ColumnKey,
     },
 }
 
@@ -1083,15 +1111,6 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
-    /// Ship an integration epic now: its integration child starts on the children done so far, and its open children move
-    /// to a new follow-up epic.
-    Integrate {
-        /// The epic's id.
-        epic: i64,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
     /// Cancel an item that is not wanted any more; kept in the store and not exported. Refused while a live task works
     /// on it: drop the task first.
     Cancel {
@@ -1187,10 +1206,6 @@ enum BacklogAction {
         /// alone.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         go: Option<String>,
-        /// Run the epic on an integration branch (`on`) or merge its parts to the default branch (`off`, the default); only an
-        /// epic, and only until its first part starts.
-        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
-        integration: Option<String>,
         /// Make the item a child of epic <ID>.
         #[arg(long, value_name = "ID", conflicts_with = "no_parent")]
         parent: Option<i64>,
@@ -1811,6 +1826,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Usage { .. }
         | Command::Clean { .. }
         | Command::Reap { .. }
+        | Command::Limit { .. }
         | Command::Leftovers { .. }) => other,
     };
     let home = Home::locate()?;
@@ -1834,6 +1850,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     match command {
         Command::Board { all, json, items } => board(&mut store, &ctx, all, json, items, out),
         Command::Status { all, json } => status_command(&mut store, &ctx, all, json, out),
+        Command::Limit { json, action } => limit_command(&mut store, json, action, out),
         Command::Graph {
             at,
             all,
@@ -2185,7 +2202,7 @@ fn resume_command(
         if despite_pause {
             store.allow_despite_pause();
         }
-        resume(store, env, &*git_host(env.home), &opts)
+        resume(store, env, &opts)
     })?;
     if json {
         json_out(out, &report)?;
@@ -2430,6 +2447,11 @@ fn board(
             )
             .as_bytes(),
         )?;
+        writeln!(
+            out,
+            "{}",
+            headwork::ops::limits::line(&kanban.wip(store.column_limits()?))
+        )?;
         if !kanban.unread.is_empty() {
             writeln!(
                 out,
@@ -2437,6 +2459,29 @@ fn board(
 unread results: {}",
                 kanban.unread.len()
             )?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn limit_command(
+    store: &mut Store,
+    json: bool,
+    action: Option<LimitAction>,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    match action.unwrap_or(LimitAction::Show) {
+        LimitAction::Show => headwork::ops::limits::show(store, json, out)?,
+        LimitAction::Set { column, limit } => {
+            store.set_column_limit(column, limit, Actor::User)?;
+            writeln!(out, "{column}: limit {limit}")?;
+        }
+        LimitAction::Clear { column } => {
+            if store.clear_column_limit(column, Actor::User)? {
+                writeln!(out, "{column}: limit cleared")?;
+            } else {
+                writeln!(out, "{column}: no limit was set")?;
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -2457,6 +2502,11 @@ fn status_command(
     } else {
         out.write_all(headwork::ops::digest::section(store, ctx.config).as_bytes())?;
         out.write_all(render::statuses(&lines).as_bytes())?;
+        writeln!(
+            out,
+            "{}",
+            headwork::ops::limits::line(&headwork::ops::kanban::wip(store)?)
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2677,6 +2727,17 @@ fn item_spawn_commands(
     )
 }
 
+fn spawn_dependency(store: &Store, after: Option<&str>) -> Result<Option<TaskId>> {
+    after
+        .map(|name| {
+            Ok(store
+                .find_task(name)?
+                .with_context(|| format!("no task named `{name}`"))?
+                .id)
+        })
+        .transpose()
+}
+
 fn spawn_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2684,15 +2745,7 @@ fn spawn_command(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     refuse_removed_spawn_flags(&args)?;
-    let depends_on = match &args.after {
-        Some(name) => Some(
-            store
-                .find_task(name)?
-                .with_context(|| format!("no task named `{name}`"))?
-                .id,
-        ),
-        None => None,
-    };
+    let depends_on = spawn_dependency(store, args.after.as_deref())?;
     let kind = args.kind.unwrap_or_else(|| "task".to_owned());
     let project = ProjectName::new(args.project.clone())?;
     let in_main = ctx
@@ -2715,7 +2768,6 @@ fn spawn_command(
         headwork::ops::flags::merge_facts(ctx.config, &project, &kind),
     )?;
     let request = SpawnRequest {
-        base: None,
         request: TaskRequest {
             project,
             slug: Slug::new(args.slug)?,
@@ -2736,12 +2788,12 @@ fn spawn_command(
         epic: None,
         holds: TaskHolds::new(args.migration, args.scene.as_deref()),
     };
+    let over = headwork::ops::limits::Overshoot::check(store)?;
     let spawned = ctx.with_env(|env| {
         reap(store, env)?;
         headwork::ops::backlog::spawn_linked(
             store,
             env,
-            &Gh::default(),
             &request,
             args.backlog,
             headwork_core::backlog::MoveVia::Spawn,
@@ -2755,6 +2807,9 @@ fn spawn_command(
             Actor::User,
         )?;
     }
+    let warning = over
+        .map(|over| ctx.with_env(|env| over.record(store, env, "spawn", args.backlog)))
+        .transpose()?;
     if args.json {
         json_out(
             out,
@@ -2763,12 +2818,16 @@ fn spawn_command(
                 "queue": spawned.pumped,
                 "backlog_unlinked": spawned.unlinked,
                 "allow_ask_left_out": left_out_note,
+                "wip_over": warning,
             }),
         )?;
     } else {
         writeln!(out, "{} {}", spawned.task.name, spawned.task.state)?;
         if let Some(note) = &left_out_note {
             writeln!(out, "{note}")?;
+        }
+        if let Some(text) = &warning {
+            writeln!(out, "{text}")?;
         }
         if let Some(why) = &spawned.unlinked {
             writeln!(out, "the task runs unlinked: {why}")?;
@@ -2850,7 +2909,7 @@ fn backlog_command(
         BacklogAction::Retry { id, json } => {
             let actor = Identity::resolve(ctx.home, store)?.actor();
             let retried = ctx.with_actor(actor, |env| {
-                headwork::ops::resume_backlog::retry(store, env, &*git_host(env.home), id)
+                headwork::ops::resume_backlog::retry(store, env, id)
             })?;
             if json {
                 json_out(out, &retried)?;
@@ -2861,7 +2920,7 @@ fn backlog_command(
         BacklogAction::Analyze { ids, note, json } => {
             let actor = Identity::resolve(ctx.home, store)?.actor();
             let results = ctx.with_actor(actor, |env| {
-                list::analyze(store, env, &*git_host(env.home), &ids, note.as_deref())
+                list::analyze(store, env, &ids, note.as_deref())
             })?;
             if json {
                 json_out(out, &results)?;
@@ -2876,7 +2935,6 @@ fn backlog_command(
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
         | BacklogAction::Later { .. }
-        | BacklogAction::Integrate { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
@@ -2896,9 +2954,7 @@ fn backlog_start_deps_command(
 ) -> Result<()> {
     use headwork::ops::backlog as list;
     let actor = Identity::resolve(ctx.home, store)?.actor();
-    let results = ctx.with_actor(actor, |env| {
-        list::start_deps(store, env, &*git_host(env.home), id, only)
-    })?;
+    let results = ctx.with_actor(actor, |env| list::start_deps(store, env, id, only))?;
     if json {
         json_out(out, &results)
     } else {
@@ -3099,9 +3155,9 @@ fn backlog_change_command(
         BacklogAction::Start { id, now, json } => (
             act(&mut |env| {
                 if now {
-                    list::start_now(store, env, &*git_host(env.home), id)
+                    list::start_now(store, env, id)
                 } else {
-                    list::start(store, env, &*git_host(env.home), id)
+                    list::start(store, env, id)
                 }
             })?,
             json,
@@ -3119,16 +3175,11 @@ fn backlog_change_command(
             act(&mut |env| list::block(store, env, None, id, reason, Some(&note)))?,
             json,
         ),
-        BacklogAction::Unblock { id, json } => (
-            act(&mut |env| list::unblock(store, env, &*git_host(env.home), id))?,
-            json,
-        ),
+        BacklogAction::Unblock { id, json } => {
+            (act(&mut |env| list::unblock(store, env, id))?, json)
+        }
         BacklogAction::Reopen { id, json } => (act(&mut |env| list::reopen(store, env, id))?, json),
         BacklogAction::Later { id, json } => (act(&mut |env| list::later(store, env, id))?, json),
-        BacklogAction::Integrate { epic, json } => (
-            act(&mut |env| headwork::ops::epic::integrate_now(store, env, epic))?,
-            json,
-        ),
         BacklogAction::Edit {
             id,
             text,
@@ -3140,7 +3191,6 @@ fn backlog_change_command(
             due,
             append,
             go,
-            integration,
             parent,
             no_parent,
             model,
@@ -3177,7 +3227,6 @@ fn backlog_change_command(
                 added: None,
                 plan,
                 go: go.map(|word| word == "on"),
-                integration: integration.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)
                 } else {
@@ -3255,7 +3304,6 @@ fn backlog_order_command(
         | BacklogAction::Analyze { .. }
         | BacklogAction::StartDeps { .. }
         | BacklogAction::Later { .. }
-        | BacklogAction::Integrate { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
@@ -3302,7 +3350,7 @@ fn queue_command(
     let pumped = ctx.with_env(|env| {
         reap(store, env)?;
         refresh_dependencies(store, env, &*git_host(env.home))?;
-        pump(store, env, &*git_host(env.home))
+        pump(store, env)
     })?;
     if json {
         json_out(out, &pumped)?;
@@ -3363,7 +3411,7 @@ fn close_command(
             close(store, env, task.id, identity.session())?
         };
         if !report.left_to_launcher() {
-            pump(store, env, &*git_host(env.home))?;
+            pump(store, env)?;
         }
         Ok(report)
     })?;
@@ -3406,7 +3454,7 @@ fn answer_command(
     let actor = Identity::resolve(ctx.home, store)?.actor();
     let report = ctx.with_actor(actor, |env| {
         let report = answer(store, env, ask, choice)?;
-        pump(store, env, &*git_host(env.home))?;
+        pump(store, env)?;
         Ok(report)
     })?;
     if json {
@@ -3555,8 +3603,7 @@ fn finish_command(home: &Home, task: TaskId, wait_pid: u32) -> Result<ExitCode> 
         config: &config,
         exe: &exe,
     };
-    let report =
-        ctx.with_env(|env| finish_after(&mut store, env, &*git_host(env.home), task, wait_pid))?;
+    let report = ctx.with_env(|env| finish_after(&mut store, env, task, wait_pid))?;
     Ok(if report.pending.is_none() {
         ExitCode::SUCCESS
     } else {
@@ -4645,7 +4692,6 @@ const fn starts_work(command: &Command) -> bool {
                 BacklogAction::Start { .. }
                     | BacklogAction::Analyze { .. }
                     | BacklogAction::StartDeps { .. }
-                    | BacklogAction::Integrate { .. }
                     | BacklogAction::Unblock { .. }
                     | BacklogAction::Retry { .. }
             )
@@ -4670,9 +4716,7 @@ fn dispatch_command(
             out.write_all(text.as_bytes())?;
         }
         DispatchAction::Resume => {
-            let resumed = ctx.with_env(|env| {
-                headwork::ops::dispatch::resume(store, env, &*git_host(env.home))
-            })?;
+            let resumed = ctx.with_env(|env| headwork::ops::dispatch::resume(store, env))?;
             out.write_all(resumed.text.as_bytes())?;
             if !resumed.pumped.is_empty() {
                 out.write_all(render::pumped(&resumed.pumped).as_bytes())?;

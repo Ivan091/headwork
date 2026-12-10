@@ -2065,12 +2065,7 @@ fn headwork_swaps_every_dependency_block_for_dep_paused_and_back() {
 #[test]
 fn a_paused_item_is_never_started_analyzed_or_respawned() {
     let from = blocked(R::Paused, ReturnTo::Backlog);
-    for via in [
-        MoveVia::Plain,
-        MoveVia::Spawn,
-        MoveVia::Analyze,
-        MoveVia::EarlyStart,
-    ] {
+    for via in [MoveVia::Plain, MoveVia::Spawn, MoveVia::Analyze] {
         let facts = MoveFacts { via, ..PLAIN };
         for actor in [A::User, A::User, A::Headwork] {
             assert!(

@@ -10,6 +10,7 @@ use headwork_core::kanban::{
     CardReview, Finished, Kanban, Marks, Options, TaskCard, UnreadEntry, build,
 };
 use headwork_core::usage::UsageConfig;
+use headwork_core::wip::Wip;
 use headwork_store::{BacklogFilter, HistoryFilter, Store, TaskId, all_models};
 
 use crate::ops::status::{StatusLine, lines_waiting};
@@ -61,6 +62,13 @@ pub fn kanban(
         &marks,
         options,
     );
+    let limits = store.column_limits()?;
+    let wip = if options.project.is_some() {
+        wip(store)?
+    } else {
+        board.wip(limits)
+    };
+    board.set_limits(&wip);
     for result in store.unread_results()? {
         let item = store.backlog_item(result.item)?;
         board.unread.push(UnreadEntry::of(result, &item));
@@ -85,6 +93,40 @@ pub fn kanban(
         Err(error) => board.recent_error = Some(error.to_string()),
     }
     Ok(board)
+}
+
+/// The cards each column holds beside the limits set on them, for the whole board (every project).
+///
+/// The runners read it before a pull: the same `build` and `stage_of` as the dashboard, without the spend and the waiting
+/// badges, which place no card.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn wip(store: &Store) -> Result<Wip> {
+    let today = store.backlog_today()?;
+    let items = store.backlog_items(&BacklogFilter::default())?;
+    let open: Vec<_> = items
+        .iter()
+        .filter(|item| item.draft.status.kind().is_open())
+        .cloned()
+        .collect();
+    let board = store.board(false)?;
+    let tasks: Vec<TaskCard> = lines_waiting(store, &board, &UsageConfig::default(), &[])?
+        .into_iter()
+        .map(card)
+        .collect();
+    let marks = marks(store, &open)?;
+    let built = build(
+        &items,
+        &tasks,
+        &[],
+        &BTreeMap::new(),
+        &today,
+        &marks,
+        &Options::default(),
+    );
+    Ok(built.wip(store.column_limits()?))
 }
 
 /// The items under analysis (in progress, linked to their analyzer), the blocked ones whose newest block is an analysis, and

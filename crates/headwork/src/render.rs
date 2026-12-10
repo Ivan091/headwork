@@ -405,6 +405,9 @@ fn task_line(
             }
         }
     }
+    if let Some(comments) = comment_counts(task.pr_comments) {
+        let _ = write!(text, " · PR comments {comments}");
+    }
     if let Some(gone) = &task.dead_dependency {
         let _ = write!(
             text,
@@ -424,6 +427,19 @@ fn task_line(
     for ask in &task.asks {
         ask_line(text, ask);
     }
+}
+
+fn comment_counts(counts: headwork_store::CommentCounts) -> Option<String> {
+    let parts: Vec<String> = [
+        (counts.new, "new"),
+        (counts.delivered, "delivered"),
+        (counts.answered, "answered"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, word)| format!("{count} {word}"))
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn ask_line(text: &mut String, ask: &AskRow) {

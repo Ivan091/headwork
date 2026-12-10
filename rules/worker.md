@@ -28,14 +28,14 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Before an irreversible step (deleting a branch or a ref, a force push, `git reset --hard`, removing files no commit
   holds, rewriting a ledger), back up first (a branch or tag on the old commit, or a copy) and name it in your report.
   Regenerable data (build output, caches, logs) may go unasked; other folders stay the user's.
-- Name a side request in your report for the backlog; do not ask about it.
+- Name a side request in your report for the backlog, unasked.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
-- Waiting on an outside event: file a backlog item `blocked --reason event`, then close.
+- Waiting on an outside event: file a `blocked --reason event` backlog item, then close.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests and the gate, routine
   edits to a spec) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
   Keep design, integration and the final diff read. Opus only for architecture, security, concurrency, audits or plans,
   with `Opus because: <why>` in the prompt. Never `fork` for work.
-- Open a helper agent session with the headwork `helper_tab` tool (a tab in your workspace, never a split); `Agent`
+- Open a helper agent session with the `helper_tab` tool (a tab, never a split); `Agent`
   subagents need no tab.
 - Processes an ended session left running ({stray}) are ended by headwork's `reap` stage:
   `headwork reap --dry-run` shows what it would end; never run {kill} on them, and never hand the kill to the user. Never run `headwork tick --install` or `--uninstall` unless the user allowed that
@@ -64,6 +64,10 @@ or run `{close}`. Both take the checked path and close the task only when:
 - no question or review waits on the user, and no job of yours still runs.
 
 Otherwise it is refused with the reason: finish what is missing, or, when stuck, `report` status `blocked` with the reason. Run nothing after it; never close another task.
+
+## PR comments
+
+A PR comment: fix, push, `pr_reply`; never `gh` replies.
 
 ## When your brief makes you a lead
 

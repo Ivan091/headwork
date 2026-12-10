@@ -8,7 +8,7 @@
 //! close of a merged task past its grace and the ending of a closing task's own session act whatever `hooks.enforce`
 //! says. A finding that stands is logged once and cleared when it ends.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -29,12 +29,11 @@ use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFact
 use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck, TickStage};
 use headwork_core::{
-    Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
-    TaskState, Trigger, UnsettledFallback,
+    Actor, AskState, FindingId, MachineMode, PullState, SessionState, TaskShape, TaskState,
+    Trigger, UnsettledFallback,
 };
 use headwork_store::{
-    BacklogMove, EVENT_LAUNCH_RETRY, IntegrationPart, LaunchRetry, SessionClock, SessionRow, Store,
-    Task, TaskId,
+    BacklogMove, EVENT_LAUNCH_RETRY, LaunchRetry, SessionClock, SessionRow, Store, Task, TaskId,
 };
 use serde::Serialize;
 
@@ -54,7 +53,12 @@ use headwork_core::removal::RemovalDecision;
 /// How long a held item waits before `item-held-long` stands.
 const HELD_LONG_HOURS: u32 = 24;
 
-const RETIRED_FINDINGS: [&str; 2] = ["config-stale", "config-drift"];
+const RETIRED_FINDINGS: [&str; 4] = [
+    "config-stale",
+    "config-drift",
+    "epic-migration-second",
+    "epic-merged-early",
+];
 
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 
@@ -280,7 +284,6 @@ pub fn tick_pass(
         pass,
         seen: BTreeMap::new(),
         stopped: Vec::new(),
-        fetched: BTreeSet::new(),
         report: TickReport {
             enforce: env.config.hooks.enforce,
             host_up,
@@ -301,6 +304,7 @@ pub fn tick_pass(
     run.stage("orphan_panes", Run::orphan_panes)?;
     run.stage("titles", |run| run.titles())?;
     run.stage("pull_requests", Run::pull_requests)?;
+    run.stage("pr_comments", Run::pr_comments)?;
     run.stage("merged_grace", Run::merged_grace)?;
     run.stage("merged_idle", Run::merged_idle)?;
     run.stage("closing", Run::closing)?;
@@ -348,7 +352,6 @@ struct Run<'a, 'b> {
     pass: Pass,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
-    fetched: BTreeSet<String>,
     report: TickReport,
 }
 
@@ -623,10 +626,7 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::EpicRunnerError)?;
-        self.stalled_items()?;
-        self.integration_parts()?;
-        self.sweep(FindingId::EpicMigrationSecond)?;
-        self.sweep(FindingId::EpicMergedEarly)
+        self.stalled_items()
     }
 
     /// Keeps `epic-child-stalled` for each child of an epic in progress the runner skipped that is still open with no task,
@@ -676,247 +676,6 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::ItemRunnerError)
-    }
-
-    /// For each live part of an integration epic (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 5 to 7),
-    /// each step on its own with its own `tick-error` key, so one failing step never skips or sweeps another's finding:
-    /// moves its base to the epic branch once the dependency it started on is done and types the rebase notice into its
-    /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
-    /// and keeps `epic-merged-early` for a part merged while a dependency was not done. It walks only parts with a base row, so
-    /// a plain epic's parts never reach it.
-    fn integration_parts(&mut self) -> Result<()> {
-        let parts = self.store.live_parts_of_integration_epics()?;
-        self.fetch_part_projects(&parts)?;
-        self.release_migrations()?;
-        for part in parts {
-            let steps = [
-                ("rebase", self.part_rebase(&part)),
-                ("migration", self.part_migration(&part)),
-                ("merged-early", self.part_merged_early(&part)),
-            ];
-            for (step, result) in steps {
-                if let Err(error) = result {
-                    self.error(
-                        &format!("integration-part:{}:{step}", part.name),
-                        Some(part.task),
-                        &format!("{error:#}"),
-                    )?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Frees the migration slot of each epic whose holder is cancelled, lost, or done with no migration left on the epic
-    /// branch itself against the default branch. The branch is read once per epic with a done holder; a read that fails
-    /// is recorded and keeps the slot.
-    fn release_migrations(&mut self) -> Result<()> {
-        let mut clear = BTreeSet::new();
-        for (epic, branch, project) in self.store.done_migration_holders()? {
-            if !self.fetched.contains(&project) {
-                continue;
-            }
-            let Some((main, folder)) = ProjectName::new(project.as_str())
-                .ok()
-                .and_then(|name| self.env().config.project(&name))
-                .and_then(|config| {
-                    config
-                        .migrations
-                        .clone()
-                        .map(|folder| (config.main.clone(), folder))
-                })
-            else {
-                continue;
-            };
-            match self
-                .t
-                .branches
-                .branch_added_files(Path::new(&main), &branch, &folder)
-            {
-                Ok(added) if added.is_empty() => {
-                    clear.insert(epic);
-                }
-                Ok(_) => {}
-                Err(error) => self.error(
-                    &format!("integration-slot:{epic}"),
-                    None,
-                    &format!("{error:#}"),
-                )?,
-            }
-        }
-        self.store.release_epic_migrations(&clear)?;
-        Ok(())
-    }
-
-    /// Fetches `origin` once for each project with a migrations folder that has a live part or an epic whose migration slot
-    /// a done or partial holder keeps, before the slot is released and the parts are checked. A failed fetch is recorded
-    /// once for the project and leaves it out of the projects `release_migrations` may judge this tick.
-    fn fetch_part_projects(&mut self, parts: &[IntegrationPart]) -> Result<()> {
-        let mut projects = BTreeSet::new();
-        for part in parts {
-            projects.insert(self.store.task(part.task)?.project().to_string());
-        }
-        for (_, _, project) in self.store.done_migration_holders()? {
-            projects.insert(project);
-        }
-        for name in projects {
-            let Some(project) = ProjectName::new(name.as_str())
-                .ok()
-                .and_then(|project| self.env().config.project(&project))
-                .filter(|project| project.migrations.is_some())
-            else {
-                continue;
-            };
-            match self.t.branches.fetch(Path::new(&project.main)) {
-                Ok(()) => {
-                    self.fetched.insert(name);
-                }
-                Err(error) => self.error(
-                    &format!("integration-fetch:{name}"),
-                    None,
-                    &format!("{error:#}"),
-                )?,
-            }
-        }
-        Ok(())
-    }
-
-    fn part_rebase(&mut self, part: &IntegrationPart) -> Result<()> {
-        let actor = self.actor();
-        let moved = part.dep_item.is_some()
-            && part.dep_status == Some(ItemStatus::Done)
-            && self.store.move_base_to_epic(part.task, actor)?;
-        let Some(base) = self
-            .store
-            .task_base(part.task)?
-            .map(|base| base.base_branch)
-        else {
-            return Ok(());
-        };
-        if part.notified_base.as_deref() != Some(base.as_str()) {
-            let rebased = moved
-                || self
-                    .store
-                    .seconds_since_event(part.task, headwork_store::EVENT_EPIC_REBASE_DUE)?
-                    .is_some();
-            if rebased {
-                self.rebase_notice(part, moved.then_some(part.dep_item).flatten(), &base)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Types the rebase notice into the part's live pane and marks it sent only then; a part with no live pane keeps it pending
-    /// for a later tick.
-    fn rebase_notice(
-        &mut self,
-        part: &IntegrationPart,
-        dep: Option<i64>,
-        base: &str,
-    ) -> Result<()> {
-        let surface = self
-            .store
-            .session_of(part.task)?
-            .filter(|session| super::park::session_alive(self.env().home, session))
-            .and_then(|session| session.host_surface)
-            .map(SurfaceId);
-        let Some(surface) = surface else {
-            return Ok(());
-        };
-        let merged = dep.map_or_else(|| "its dependency".to_owned(), |dep| format!("#{dep}"));
-        let text = format!(
-            "headwork: {merged} merged into {base}; rebase onto origin/{base} (git fetch, git rebase) and update your pull \
-             request with git push --force-with-lease."
-        );
-        self.env().host.send_text(&surface, &text)?;
-        self.env().host.send_key(&surface, Key::Enter)?;
-        self.store.mark_rebase_notified(part.task, base)?;
-        Ok(())
-    }
-
-    fn part_migration(&mut self, part: &IntegrationPart) -> Result<()> {
-        if self.store.is_integration_task(part.task)? {
-            return Ok(());
-        }
-        let task = self.store.task(part.task)?;
-        let Some(folder) = self
-            .env()
-            .config
-            .project(task.project())
-            .and_then(|project| project.migrations.clone())
-        else {
-            return Ok(());
-        };
-        let (Some(worktree), Some(base)) = (&part.worktree, self.store.task_base(part.task)?)
-        else {
-            return Ok(());
-        };
-        let added = self
-            .t
-            .branches
-            .added_files(Path::new(worktree), &base.base_branch, &folder)?;
-        let adds = !added.is_empty();
-        if adds != part.adds_migration {
-            self.store.set_adds_migration(part.task, adds)?;
-            if !adds {
-                self.release_migrations()?;
-            }
-        }
-        let Some(item) = self
-            .store
-            .backlog_items_of_task(part.task)?
-            .first()
-            .map(|item| item.id)
-        else {
-            return Ok(());
-        };
-        if !adds || task.state == TaskState::Merged {
-            return Ok(());
-        }
-        let holder = self.store.claim_epic_migration(part.epic, item)?;
-        if holder != item {
-            self.standing(
-                &format!("epic-migration-second:{}", part.name),
-                FindingId::EpicMigrationSecond,
-                Some(part.task),
-                Status::Standing,
-                &serde_json::json!({ "epic": part.epic, "item": item, "holder": holder, "files": added }),
-                Some(&format!(
-                    "{} adds a store migration, but epic #{} holds one already (#{holder}): one store migration per epic",
-                    part.name, part.epic
-                )),
-            )?;
-        }
-        Ok(())
-    }
-
-    fn part_merged_early(&mut self, part: &IntegrationPart) -> Result<()> {
-        if self.store.task(part.task)?.state != TaskState::Merged {
-            return Ok(());
-        }
-        let mut waiting = Vec::new();
-        for item in self.store.backlog_items_of_task(part.task)? {
-            for dep in item.deps {
-                if self.store.backlog_item(dep)?.draft.status.kind() != ItemStatus::Done {
-                    waiting.push(dep);
-                }
-            }
-        }
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        self.standing(
-            &format!("epic-merged-early:{}", part.name),
-            FindingId::EpicMergedEarly,
-            Some(part.task),
-            Status::Standing,
-            &serde_json::json!({ "epic": part.epic, "dependencies": waiting }),
-            Some(&format!(
-                "{} merged into its epic branch while its dependencies {waiting:?} were not done",
-                part.name
-            )),
-        )?;
-        Ok(())
     }
 
     /// Copies the store once a day (`docs/store-backup.md`); quiet unless a copy is made or fails.
@@ -1654,6 +1413,33 @@ impl<'b> Run<'_, 'b> {
                     )?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn pr_comments(&mut self) -> Result<()> {
+        let config = &self.env().config.pr_comments;
+        let polled = super::pr_comments::poll(self.store, self.t.git, config, self.actor())?;
+        for failure in polled.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
+        let env = self.env();
+        let actor = self.actor();
+        let typed = super::pr_comments::type_new(self.store, env, actor)?;
+        for failure in typed.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
+        if self.over_sandbox() || !self.report.host_up {
+            return Ok(());
+        }
+        let config = &env.config.pr_comments;
+        let relaunched = super::pr_comments::relaunch_ended(self.store, env, config, actor)?;
+        for failure in relaunched.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
+        }
+        let followed = super::pr_comments::follow_up(self.store, env, actor)?;
+        for failure in followed.failures {
+            self.error(&failure.key, failure.task, &failure.message)?;
         }
         Ok(())
     }
@@ -3409,7 +3195,7 @@ impl<'b> Run<'_, 'b> {
             if self.pass == Pass::Full {
                 super::prs::refresh_dependencies(self.store, self.env(), self.t.git)?;
             }
-            self.report.started = pump(self.store, self.env(), self.t.git)?;
+            self.report.started = pump(self.store, self.env())?;
         }
         Ok(())
     }

@@ -17,7 +17,6 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::spawn::{Explored, SpawnRequest};
-use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{MoveVia, TaskHolds};
 use headwork_core::{
@@ -150,7 +149,6 @@ fn start(w: &mut World, item: i64, start: &Start<'_>) -> anyhow::Result<Task> {
     std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
     let request = SpawnRequest {
         holds: start.holds.clone(),
-        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(start.slug).unwrap(),
@@ -171,15 +169,7 @@ fn start(w: &mut World, item: i64, start: &Start<'_>) -> anyhow::Result<Task> {
         epic: start.epic,
     };
     let env = env_of!(w);
-    Ok(backlog::spawn_linked(
-        &mut w.store,
-        &env,
-        &FakeGit::new(),
-        &request,
-        Some(item),
-        start.via,
-    )?
-    .task)
+    Ok(backlog::spawn_linked(&mut w.store, &env, &request, Some(item), start.via)?.task)
 }
 
 fn holds_of(w: &World, task: &Task) -> (bool, Option<String>) {

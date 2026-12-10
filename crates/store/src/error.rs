@@ -141,16 +141,10 @@ pub enum StoreError {
     /// Event data is not valid JSON.
     #[error("event data: {0}")]
     Json(#[from] serde_json::Error),
-    /// An epic has no integration branch recorded.
-    #[error("epic #{0} has no integration branch")]
-    NoEpicBranch(i64),
     /// No stored output with this id.
     #[error("no item output with id {0}")]
     UnknownOutput(i64),
     /// An output was refused.
     #[error("item output: {0}")]
     OutputRefused(#[source] headwork_core::backlog::OutputRefusal),
-    /// A task has no base recorded: it is not a part of an integration epic.
-    #[error("task {0} has no base branch recorded")]
-    NoTaskBase(i64),
 }

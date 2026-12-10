@@ -15,7 +15,6 @@ use crate::backlog::{
     BacklogMove, EVENT_BACKLOG_MOVED, ItemShape, add_shaped, check, load, today, write_move,
     write_move_logged,
 };
-use crate::integration::{child_deps, read_epic_branch};
 use crate::queries::insert_event;
 use crate::{NOW, Store, StoreError, TaskId};
 
@@ -224,7 +223,6 @@ pub(crate) fn children_in(
 fn gather(
     conn: &Connection,
     epic: i64,
-    integration: bool,
     skip: &impl Fn(&str, Option<&str>) -> Option<String>,
 ) -> Result<EpicFacts, StoreError> {
     let item = load(conn, epic)?;
@@ -242,28 +240,19 @@ fn gather(
             None
         };
         let kind = task_kind(conn, child.id)?;
-        let deps = child_deps(conn, &child)?;
         children.push(EpicChild {
             id: child.id,
             explore: is_explore(kind.as_deref()),
             agent: child.draft.owner == BacklogOwner::Agent,
             not_before: child.draft.not_before.clone(),
             skip: skip(&child.draft.project, kind.as_deref()),
-            foreign: child.draft.project != item.draft.project,
             block_replanned: blocked && block_replanned(conn, child.id, block_event)?,
             replan_counted: replan_counted(conn, child.id)?,
             block_event,
-            deps,
             text: child.draft.text,
             status: child.draft.status,
         });
     }
-    let branch = read_epic_branch(conn, epic)?;
-    let plan_confirmed = plan_confirmed(
-        conn,
-        epic,
-        branch.as_ref().and_then(|row| row.integration_item),
-    )?;
     Ok(EpicFacts {
         epic,
         explorer_live: explorer_live(conn, &item)?,
@@ -271,50 +260,13 @@ fn gather(
         replans: counted_replans(conn, epic)?,
         replan_refusal: skip(&item.draft.project, Some(EXPLORE_KIND)),
         today: today(conn)?,
-        integration,
-        integration_item: branch.as_ref().and_then(|row| row.integration_item),
-        branch: branch.map(|row| row.branch),
-        plan_confirmed,
     })
-}
-
-/// Whether the newest child of `epic` that is not its integration child is a done `explore` child whose `epic-replan`
-/// event named no cause: a "plan complete?" re-plan that answered.
-fn plan_confirmed(
-    conn: &Connection,
-    epic: i64,
-    integration: Option<i64>,
-) -> Result<bool, StoreError> {
-    let newest: Option<i64> = conn.query_row(
-        "SELECT max(id) FROM backlog_items WHERE parent_id = ?1 AND id IS NOT ?2",
-        params![epic, integration],
-        |row| row.get(0),
-    )?;
-    let Some(newest) = newest else {
-        return Ok(false);
-    };
-    Ok(conn.query_row(
-        "SELECT EXISTS (
-             SELECT 1 FROM backlog_items b
-             JOIN events e ON e.type = ?3 AND json_extract(e.data, '$.child') = b.id
-             WHERE b.id = ?1 AND b.status = 'done'
-             AND json_array_length(json_extract(e.data, '$.causes')) = 0
-             AND ?2 = 1)",
-        params![
-            newest,
-            i64::from(is_explore(task_kind(conn, newest)?.as_deref())),
-            EVENT_EPIC_REPLAN
-        ],
-        |row| row.get(0),
-    )?)
 }
 
 impl Store {
     /// What the runner decides epic `epic`'s step from: whether an explorer of it is live, each child with its status,
-    /// kind, owner, first day, block cause and dependencies (done, or code-done with a branch), the counted re-plans,
-    /// today, and the epic's integration branch and child. `integration` says whether the epic may run on an integration
-    /// branch (the caller's config and project); `skip` says why the runner may not start a child of a project and task
-    /// kind (as stored, none when unset), or nothing when it may.
+    /// kind, owner, first day and block cause, the counted re-plans and today. `skip` says why the runner may not start a child of a
+    /// project and task kind (as stored, none when unset), or nothing when it may.
     ///
     /// # Errors
     ///
@@ -322,10 +274,9 @@ impl Store {
     pub fn epic_facts(
         &self,
         epic: i64,
-        integration: bool,
         skip: impl Fn(&str, Option<&str>) -> Option<String>,
     ) -> Result<EpicFacts, StoreError> {
-        gather(&self.conn, epic, integration, &skip)
+        gather(&self.conn, epic, &skip)
     }
 
     /// Claims child `child` for a start: in one immediate transaction it reads the child again and moves it from the
@@ -377,6 +328,9 @@ impl Store {
                 "epic #{epic} has {others_running} children in progress, max_parallel {max_parallel}"
             )));
         }
+        if let Some(why) = crate::column_limits::in_progress_refusal(&tx)? {
+            return Ok(EpicClaim::Skipped(why));
+        }
         let request = BacklogMove::new(Target::InProgress, BacklogActor::Headwork, by, true);
         let step = match check(&tx, &item, &request) {
             Ok(step) => step,
@@ -422,7 +376,7 @@ impl Store {
         if epic.draft.status != BacklogStatus::InProgress {
             return Ok(None);
         }
-        let facts = gather(&tx, replan.epic, false, &skip)?;
+        let facts = gather(&tx, replan.epic, &skip)?;
         if facts
             .children
             .iter()

@@ -22,13 +22,13 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow};
-use headwork_adapters::git::GitHost;
 use headwork_core::Actor;
 use headwork_core::backlog::{BacklogItem, block_note_from_error};
 use headwork_core::config::Config;
 use headwork_store::{AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store};
 
 use super::backlog::{Started, analyze, planned_item_project};
+use super::kanban;
 use super::spawn::Pumped;
 use crate::ops::Env;
 
@@ -57,14 +57,14 @@ pub fn queue_head(store: &Store, config: &Config) -> Result<BTreeSet<i64>> {
 /// Does nothing unless the machine is in `normal` mode and `[dispatch] max_analyzers` is above 0; acts as headwork
 /// ([`Actor::Tick`]) whoever ran the pump; never fails the pump. Only a pass that reached the candidates and logged no error
 /// ends a failing streak with `analysis-runner-ok`.
-pub fn run(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Vec<Pumped> {
+pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
     let env = Env {
         actor: Actor::Tick,
         ..*env
     };
     let mut out = Vec::new();
     let mut failed = false;
-    let full = match pass(store, &env, git, &mut out, &mut failed) {
+    let full = match pass(store, &env, &mut out, &mut failed) {
         Ok(full) => full,
         Err(error) => {
             log_error(store, &env, &format!("{error:#}"), &mut failed);
@@ -105,7 +105,6 @@ fn log_error(store: &Store, env: &Env<'_>, error: &str, failed: &mut bool) {
 fn pass(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
@@ -119,14 +118,19 @@ fn pass(
         .unwrap_or(usize::MAX)
         .saturating_sub(live);
     let mut started = 0_usize;
+    let mut wip = kanban::wip(store)?;
     for item in store.analysis_candidates()? {
-        if (limit != 0 && started >= room) || store.analyzers_holding()? >= max {
+        if (limit != 0 && started >= room)
+            || store.analyzers_holding()? >= max
+            || !wip.pull_allowed()
+        {
             return Ok(false);
         }
-        match candidate(store, env, git, &item, failed) {
+        match candidate(store, env, &item, failed) {
             Ok(Some(queue)) => {
                 started += 1;
                 out.extend(queue);
+                wip = kanban::wip(store)?;
             }
             Ok(None) => {}
             Err(error) => log_error(
@@ -146,7 +150,6 @@ fn pass(
 fn candidate(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     item: &BacklogItem,
     failed: &mut bool,
 ) -> Result<Option<Vec<Pumped>>> {
@@ -158,7 +161,7 @@ fn candidate(
     else {
         return Ok(None);
     };
-    let spawned = match start(store, env, git, item.id) {
+    let spawned = match start(store, env, item.id) {
         Ok(spawned) => spawned,
         Err(error) => {
             let note = block_note_from_error(&format!("{error:#}"));
@@ -187,8 +190,8 @@ fn candidate(
 }
 
 /// Starts the analyzer of item `id` as `backlog analyze` does.
-fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Started> {
-    let result = analyze(store, env, git, &[id], None)?
+fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Started> {
+    let result = analyze(store, env, &[id], None)?
         .into_iter()
         .next()
         .ok_or_else(|| anyhow!("no analyze result for #{id}"))?;

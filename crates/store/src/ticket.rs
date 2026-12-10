@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::outputs::{ItemOutputs, outputs_of};
+use crate::pr_comments::COLUMNS;
 use crate::reports::EVENT_REPORT;
 use crate::{Store, StoreError};
 
@@ -87,6 +88,31 @@ pub struct ItemPr {
     pub mergeable: Option<Mergeable>,
     /// When it was merged.
     pub merged_at: Option<String>,
+}
+
+/// A comment of the user's on a pull request of a task that worked on the ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ItemComment {
+    /// The task's name.
+    pub task: String,
+    /// The number of the pull request.
+    pub pr_number: i64,
+    /// The URL of the pull request.
+    pub pr_url: String,
+    /// `issue`, `review` or `thread`.
+    pub kind: String,
+    /// The login of its author.
+    pub author: String,
+    /// What it says.
+    pub body: String,
+    /// The file it is on, in a review thread.
+    pub path: Option<String>,
+    /// The line it is on.
+    pub line: Option<i64>,
+    /// When it was written.
+    pub created_at: String,
+    /// `new`, `delivered` or `answered`.
+    pub state: String,
 }
 
 /// A review of a task that worked on the ticket.
@@ -239,8 +265,6 @@ pub struct ItemView {
     pub done_note: Option<String>,
     /// `item` or `epic`.
     pub kind: String,
-    /// Whether an epic runs on an integration branch.
-    pub integration: bool,
     /// The epic it belongs to.
     pub parent_id: Option<i64>,
     /// The stored plan.
@@ -270,6 +294,8 @@ pub struct ItemView {
     pub tasks: Vec<ItemTaskView>,
     /// The pull requests of those tasks.
     pub prs: Vec<ItemPr>,
+    /// The comments the user left on those pull requests that count, oldest first.
+    pub comments: Vec<ItemComment>,
     /// The reviews of those tasks.
     pub reviews: Vec<ItemReview>,
     /// The asks of those tasks.
@@ -290,7 +316,7 @@ pub struct ItemView {
     pub stalled: Option<String>,
 }
 
-const LINKED_IDS: &str = "SELECT task_id FROM item_tasks WHERE item_id = ?1
+pub(crate) const LINKED_IDS: &str = "SELECT task_id FROM item_tasks WHERE item_id = ?1
      UNION SELECT r.part_id FROM reviews r JOIN item_tasks l ON l.task_id = r.task_id
            WHERE l.item_id = ?1 AND r.part_id IS NOT NULL";
 
@@ -395,6 +421,35 @@ fn prs_of(conn: &Connection, id: i64) -> Result<Vec<ItemPr>, StoreError> {
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn comments_of(conn: &Connection, id: i64) -> Result<Vec<ItemComment>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS}, t.project, t.slug FROM pr_comments c JOIN prs p ON p.id = c.pr_id JOIN tasks t ON t.id = p.task_id
+         WHERE p.task_id IN ({LINKED_IDS}) AND c.skipped IS NULL ORDER BY c.created_at, c.id"
+    ))?;
+    let rows = statement.query_map(params![id], |row| {
+        let comment = crate::pr_comments::read_row(row)?;
+        let task = task_name(&row.get::<_, String>(20)?, &row.get::<_, String>(21)?);
+        Ok((comment, task))
+    })?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (comment, task) = row?;
+        found.push(ItemComment {
+            task,
+            pr_number: comment.pr_number,
+            pr_url: comment.pr_url.clone(),
+            kind: comment.kind.as_str().to_owned(),
+            state: comment.state().as_str().to_owned(),
+            author: comment.author,
+            body: comment.body,
+            path: comment.path,
+            line: comment.line,
+            created_at: comment.created_at,
+        });
+    }
+    Ok(found)
 }
 
 fn reviews_of(conn: &Connection, id: i64) -> Result<Vec<ItemReview>, StoreError> {
@@ -598,7 +653,7 @@ impl Store {
             .query_row(
                 "SELECT i.id, i.project, i.section, i.text, i.notes, i.status, i.blocked_reason, i.blocked_note, i.owner,
                         i.not_before, i.due, i.done_on, i.done_note, i.kind, i.parent_id, i.brief, i.task_kind, i.model,
-                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added, i.results_read_at, i.integration
+                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added, i.results_read_at
                  FROM backlog_items i LEFT JOIN tasks k ON k.id = i.task_id WHERE i.id = ?1",
                 params![id],
                 |row| {
@@ -633,13 +688,13 @@ impl Store {
                         children: Vec::new(),
                         tasks: Vec::new(),
                         prs: Vec::new(),
+                        comments: Vec::new(),
                         reviews: Vec::new(),
                         asks: Vec::new(),
                         recaps: Vec::new(),
                         reports: Vec::new(),
                         outputs: ItemOutputs::default(),
                         results_read_at: row.get(25)?,
-                        integration: row.get(26)?,
                         unread: 0,
                         allow_ask: Vec::new(),
                         stalled: None,
@@ -667,6 +722,7 @@ impl Store {
         view.children = item_refs(conn, &refs_sql("", "i.parent_id = ?1"), id)?;
         view.tasks = tasks_of(conn, id, view.task_id)?;
         view.prs = prs_of(conn, id)?;
+        view.comments = comments_of(conn, id)?;
         view.reviews = reviews_of(conn, id)?;
         view.asks = asks_of(conn, id)?;
         view.recaps = recaps_of(conn, id)?;

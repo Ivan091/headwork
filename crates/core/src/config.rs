@@ -16,10 +16,10 @@ use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, RuleMode, Severity}
 pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
 
 /// Keys a project-local file may set.
-pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only", "migrations"];
+pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only"];
 
 /// Keys a project-local file may still hold: they are ignored, as retired config keys are.
-pub const RETIRED_OVERLAY_KEYS: &[&str] = &["epic_max_parallel", "epic_integration"];
+pub const RETIRED_OVERLAY_KEYS: &[&str] = &["epic_max_parallel", "epic_integration", "migrations"];
 
 /// Why a configuration is not valid.
 #[derive(Debug, thiserror::Error)]
@@ -383,9 +383,9 @@ pub struct Config {
     /// Which tick findings push to the phone.
     #[serde(default)]
     pub notify: NotifyConfig,
-    /// The item runner (`docs/backlog.md`, section 17); only tests set it.
-    #[serde(default, skip_serializing)]
-    pub items: ItemsConfig,
+    /// The comments the user leaves on a task's pull request (`docs/internals.md`, "PR comments").
+    #[serde(default)]
+    pub pr_comments: PrCommentsConfig,
     /// The machine-wide CPU and GPU gates (`docs/decisions/2026-11-26-gates-in-headwork.md`).
     #[serde(default)]
     pub gates: GatesConfig,
@@ -727,6 +727,16 @@ pub struct RetiredKey {
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
+        path: "project.*.migrations",
+        since: "2026-12-10",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "items",
+        since: "2026-12-10",
+        replacement: None,
+    },
+    RetiredKey {
         path: "machine.remote_control",
         since: "2026-12-04",
         replacement: None,
@@ -1062,11 +1072,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
         replacement: None,
     },
     RetiredKey {
-        path: "items.max_running",
-        since: "2026-12-08",
-        replacement: None,
-    },
-    RetiredKey {
         path: "layout.title",
         since: "2026-12-03",
         replacement: None,
@@ -1280,17 +1285,10 @@ pub struct ProjectConfig {
     /// project is headwork itself.
     #[serde(default)]
     pub install: bool,
-    /// The folder of the project's store migrations, relative to a checkout: an integration epic holds one migration
-    /// in it (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 7). A project-local file may set it.
-    #[serde(default)]
-    pub migrations: Option<String>,
     /// Overrides `[epics] max_parallel` for the epics of this project; 1 runs one stage of an epic at a time
     /// (`docs/backlog.md`, section 16). A project-local file may set it when the machine config does not.
     #[serde(default, skip_serializing)]
     pub epic_max_parallel: Option<u32>,
-    /// Overrides `[epics] integration` for the epics of this project. Not a config key.
-    #[serde(default, skip_serializing)]
-    pub epic_integration: Option<bool>,
     /// The [`DETECTED_KEYS`] the configuration text set itself; [`ProjectConfig::apply_detected`] leaves them alone.
     #[serde(skip)]
     pub explicit: Vec<String>,
@@ -1305,7 +1303,6 @@ pub const DETECTED_KEYS: &[&str] = &[
     "merge",
     "allowed_repos",
     "install",
-    "migrations",
 ];
 
 /// The default `worktree_path`.
@@ -1347,8 +1344,6 @@ pub struct Detected {
     pub origin: Option<Repo>,
     /// The checkout is headwork itself: workers may try a build with `headwork install`.
     pub is_headwork: bool,
-    /// The folder of its store migrations, relative to the checkout.
-    pub migrations: Option<String>,
 }
 
 /// One entry of a project's `extra_writable`: a file or folder outside the task's own folder that its workers may write,
@@ -1416,10 +1411,6 @@ pub struct ProjectOverlay {
     /// More commands only the user runs.
     #[serde(default)]
     pub user_only: Vec<String>,
-    /// The project's migrations folder, when the machine config names none. Naming it only adds the epic's migration
-    /// hold, so it narrows what a worker may do and never widens it.
-    #[serde(default)]
-    pub migrations: Option<String>,
 }
 
 /// The default `[leads] part_title`.
@@ -1626,6 +1617,28 @@ impl Default for BacklogConfig {
     }
 }
 
+/// `[pr_comments]`: whose comments on a task's pull request headwork reads (`docs/internals.md`, "PR comments").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PrCommentsConfig {
+    /// The GitHub logins whose comments count as the user's. Empty means the login `gh api user` reports, asked once and kept.
+    pub users: Vec<String>,
+    /// Days after a pull request merged or closed that the tick still reads its comments.
+    pub after_merge_days: u32,
+    /// The most times a day the tick relaunches the session of one in-review task for its undelivered comments.
+    pub relaunch_per_day: u32,
+}
+
+impl Default for PrCommentsConfig {
+    fn default() -> Self {
+        Self {
+            users: Vec::new(),
+            after_merge_days: 14,
+            relaunch_per_day: 3,
+        }
+    }
+}
+
 /// `[digest]`: the "Needs you" digest (`docs/backlog.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -1681,20 +1694,6 @@ impl Default for DigestConfig {
     }
 }
 
-/// `[items]`: the item runner (`docs/backlog.md`, section 17). A tuning knob ([`TUNING_KEYS`]): only tests set it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct ItemsConfig {
-    /// Items with the user's go in progress at once; 0 is no limit.
-    pub max_running: u32,
-}
-
-impl Default for ItemsConfig {
-    fn default() -> Self {
-        Self { max_running: 3 }
-    }
-}
-
 /// `[epics]`: the epic runner (`docs/backlog.md`, section 13). Any layer may set it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -1711,9 +1710,6 @@ pub struct EpicsConfig {
     /// nothing in such a project.
     #[serde(skip_serializing)]
     pub kinds: Vec<String>,
-    /// The review level of the integration child: 1 or 2.
-    #[serde(skip_serializing)]
-    pub integration_review: u8,
 }
 
 impl EpicsConfig {
@@ -1732,7 +1728,6 @@ impl Default for EpicsConfig {
             max_parallel: 3,
             max_replans: 5,
             kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
-            integration_review: 1,
         }
     }
 }
@@ -1765,18 +1760,6 @@ impl Default for DispatchConfig {
             start_now_kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
             max_analyzers: 1,
         }
-    }
-}
-
-/// Whether a project's epics can run on an integration branch.
-///
-/// It can when it creates its worktrees with the built-in command, or with a `worktree_new` template that names `{base}`,
-/// the ref a new branch starts from. Any other template could start a part on the wrong base.
-#[must_use]
-pub fn takes_integration(project: &ProjectConfig) -> bool {
-    match &project.worktree_new {
-        WorktreeCommand::Builtin => true,
-        WorktreeCommand::Command(template) => template.contains("{base}"),
     }
 }
 
@@ -2093,16 +2076,14 @@ impl ProjectConfig {
             Delivery::Pr
         };
         let repos: Vec<Repo> = detected.origin.iter().cloned().collect();
-        let migrations = detected.migrations.clone();
         let mut droppable = Vec::new();
         let set = |key: &str| self.explicit.iter().any(|own| own == key);
-        let (set_new, set_remove, set_deliver, set_repos, set_install, set_migrations) = (
+        let (set_new, set_remove, set_deliver, set_repos, set_install) = (
             set("worktree_new"),
             set("worktree_remove"),
             set("deliver"),
             set("allowed_repos"),
             set("install"),
-            set("migrations"),
         );
         let mut note = |key: &'static str, explicit: bool, same: bool| {
             if explicit && same {
@@ -2124,11 +2105,6 @@ impl ProjectConfig {
         note("merge", set("merge"), self.merge == MergePolicy::Deliver);
         note("allowed_repos", set_repos, self.allowed_repos == repos);
         note("install", set_install, self.install && detected.is_headwork);
-        note(
-            "migrations",
-            set_migrations,
-            migrations.is_some() && self.migrations == migrations,
-        );
         if !set_new {
             self.worktree_new = new;
         }
@@ -2144,9 +2120,6 @@ impl ProjectConfig {
         if !set_install {
             self.install = detected.is_headwork;
         }
-        if !set_migrations && self.migrations.is_none() {
-            self.migrations = migrations;
-        }
         droppable
     }
 
@@ -2156,14 +2129,11 @@ impl ProjectConfig {
         self.main_only.iter().any(|main_only| main_only == kind)
     }
 
-    /// Adds a project-local overlay's commands, and its migrations folder when the machine config names none.
+    /// Adds a project-local overlay's commands.
     #[must_use]
     pub fn with_overlay(mut self, overlay: ProjectOverlay) -> Self {
         self.long_jobs.extend(overlay.long_jobs);
         self.user_only.extend(overlay.user_only);
-        if self.migrations.is_none() {
-            self.migrations = overlay.migrations;
-        }
         self
     }
 }
@@ -2259,8 +2229,7 @@ pub struct TaskVars<'a> {
     pub main: &'a str,
     /// The task's worktree, empty until it is known.
     pub worktree: &'a str,
-    /// The ref the task's new branch starts from (`origin/<base branch>` for a part of an integration epic); `{base}` is
-    /// [`DEFAULT_BASE`] when there is none.
+    /// The ref the task's new branch starts from (`origin/<base branch>`); `{base}` is [`DEFAULT_BASE`] when there is none.
     pub base: Option<&'a str>,
 }
 

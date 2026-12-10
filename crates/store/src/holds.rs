@@ -9,8 +9,7 @@ use crate::{Store, StoreError, TaskId};
 /// The event the runners log, once per item and holder, when a planned item is held by a live task.
 pub const EVENT_ITEM_HELD: &str = "item-held";
 
-const FACT_COLUMNS: &str = "t.id, t.parent_id, t.project, t.slug, t.migration, t.scene,
-                (SELECT b.epic_id FROM task_bases b WHERE b.task_id = t.id)";
+const FACT_COLUMNS: &str = "t.id, t.parent_id, t.project, t.slug, t.migration, t.scene";
 
 fn facts_row(row: &Row<'_>) -> rusqlite::Result<HoldFacts> {
     let project: String = row.get(2)?;
@@ -22,7 +21,6 @@ fn facts_row(row: &Row<'_>) -> rusqlite::Result<HoldFacts> {
         name: format!("{project}-{slug}"),
         project,
         holds: TaskHolds::new(row.get(4)?, scene.as_deref()),
-        integration_epic: row.get(6)?,
     })
 }
 
@@ -58,8 +56,7 @@ pub(crate) fn hold_of_task(conn: &Connection, id: TaskId) -> Result<Option<Start
 }
 
 impl Store {
-    /// The hold a planned item would meet if its task started now: `project`, what it plans, and the epic it is a child of
-    /// while that epic runs on an integration branch (`None` for an item outside one). `None` when nothing holds it.
+    /// The hold a planned item would meet if its task started now: `project`, what it plans. `None` when nothing holds it.
     ///
     /// # Errors
     ///
@@ -68,7 +65,6 @@ impl Store {
         &self,
         project: &str,
         holds: &TaskHolds,
-        integration_epic: Option<i64>,
     ) -> Result<Option<StartHold>, StoreError> {
         if !holds.migration && holds.scene.is_none() {
             return Ok(None);
@@ -78,7 +74,6 @@ impl Store {
             parent: None,
             project: project.to_owned(),
             holds: holds.clone(),
-            integration_epic,
         };
         Ok(start_hold(&candidate, &live_hold_facts(&self.conn)?))
     }
@@ -187,15 +182,6 @@ impl Store {
         }
         crate::queries::insert_event(&self.conn, actor, None, None, EVENT_ITEM_HELD, &data)?;
         Ok(true)
-    }
-
-    /// Whether `epic` runs on an integration branch.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn epic_has_branch(&self, epic: i64) -> Result<bool, StoreError> {
-        Ok(crate::integration::read_epic_branch(&self.conn, epic)?.is_some())
     }
 
     /// Logs [`EVENT_ITEM_HELD`] for `item` held by `hold`, unless the newest such event of the item says the same.

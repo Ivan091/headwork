@@ -82,6 +82,18 @@ pub struct PrFact {
     pub urls: Vec<String>,
 }
 
+/// A task with counting pull request comments that waited longer than a tick without reaching its agent, for example
+/// because it is parked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentFact {
+    /// The task's name.
+    pub task: String,
+    /// How many comments wait.
+    pub count: usize,
+    /// Seconds the oldest has waited.
+    pub waiting_s: u64,
+}
+
 /// A task that closed without the user's go because it was clean.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedFact {
@@ -198,6 +210,8 @@ pub struct Facts {
     pub notes: Vec<NoteFact>,
     /// The tasks whose pull requests wait.
     pub prs: Vec<PrFact>,
+    /// The tasks whose pull request comments wait undelivered.
+    pub comments: Vec<CommentFact>,
     /// The standing findings.
     pub findings: Vec<FindingFact>,
     /// The disputes settled for the user by the fallback.
@@ -521,6 +535,20 @@ fn shows_at_once(kind: &str) -> bool {
     .any(|rule| rule.as_str() == kind)
 }
 
+fn comment_line(fact: &CommentFact) -> String {
+    let noun = if fact.count == 1 {
+        "comment"
+    } else {
+        "comments"
+    };
+    format!(
+        "pr {noun} {}: {} not delivered (waiting {})",
+        fact.task,
+        fact.count,
+        age(fact.waiting_s)
+    )
+}
+
 /// Builds the digest from `facts`.
 ///
 /// Asks come oldest first, then backlog items due or started, blocked items that need a decision or a respawn, migration
@@ -563,6 +591,8 @@ pub fn build(facts: &Facts) -> Digest {
             .iter()
             .map(|pr| format!("pr {}: {}", pr.task, pr.urls.join(" "))),
     );
+    lines.extend(facts.comments.iter().map(comment_line));
+
     let threshold = u64::from(facts.finding_hours) * SECONDS_PER_HOUR;
     let mut findings: Vec<&FindingFact> = facts
         .findings
@@ -792,7 +822,6 @@ mod tests {
             deps: Vec::new(),
             go_at: None,
             results_read_at: None,
-            integration: false,
             title: String::new(),
             draft: BacklogDraft {
                 project: "demo".to_owned(),
@@ -827,6 +856,7 @@ mod tests {
             backlog_items: Vec::new(),
             notes: Vec::new(),
             prs: Vec::new(),
+            comments: Vec::new(),
             findings: Vec::new(),
             decided: Vec::new(),
             closed: Vec::new(),
@@ -837,6 +867,30 @@ mod tests {
             finding_hours: 3,
             dispatch: None,
         }
+    }
+
+    #[test]
+    fn comments_that_wait_undelivered_are_a_line_with_their_count_and_age() {
+        let mut waiting = facts();
+        waiting.comments = vec![
+            CommentFact {
+                task: "demo-sand".to_owned(),
+                count: 1,
+                waiting_s: 2 * SECONDS_PER_HOUR,
+            },
+            CommentFact {
+                task: "demo-silt".to_owned(),
+                count: 3,
+                waiting_s: 600,
+            },
+        ];
+        assert_eq!(
+            build(&waiting).lines,
+            vec![
+                "pr comment demo-sand: 1 not delivered (waiting 2h)".to_owned(),
+                "pr comments demo-silt: 3 not delivered (waiting 10m)".to_owned()
+            ]
+        );
     }
 
     fn unread(item: i64, age_s: u64) -> UnreadFact {

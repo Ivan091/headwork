@@ -4,7 +4,6 @@
 //! item; the user applies each proposal in the dashboard.
 
 use anyhow::Result;
-use headwork_adapters::git::GitHost;
 use headwork_core::EXPLORE_KIND;
 use headwork_core::backlog::{BacklogItem, BacklogOwner, MoveVia};
 use headwork_store::{ItemPlan, ItemShape, Store};
@@ -53,7 +52,7 @@ pub fn groom_brief(item: i64, project: &str) -> String {
 /// # Errors
 ///
 /// Fails when the project is not one headwork runs, or as the spawn does.
-pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, project: &str) -> Result<Change> {
+pub fn start(store: &mut Store, env: &Env<'_>, project: &str) -> Result<Change> {
     let plan = ItemPlan {
         task_kind: Some(EXPLORE_KIND.to_owned()),
         review: Some(0),
@@ -71,7 +70,7 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, project: &str)
         shape: ItemShape::default(),
     };
     let item = add_item_for(store, env, &request, backlog_actor(env.actor), None)?;
-    let spawned = match spawn_groom(store, env, git, &item, &plan, project) {
+    let spawned = match spawn_groom(store, env, &item, &plan, project) {
         Ok(spawned) => spawned,
         Err(error) => {
             drop(cancel(
@@ -89,26 +88,18 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, project: &str)
         spawned: Some(Started::of(item.id, None, spawned)),
         spawn_failed: None,
         queue: Vec::new(),
-        integration: None,
+        wip_over: None,
     })
 }
 
 fn spawn_groom(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     item: &BacklogItem,
     plan: &ItemPlan,
     project: &str,
 ) -> Result<LinkedSpawn> {
     let task = planned_item_request(store, env, item, plan)?;
     let brief = groom_brief(item.id, project);
-    spawn_with_brief(
-        store,
-        env,
-        git,
-        task,
-        &brief,
-        (item.id, None, MoveVia::Spawn),
-    )
+    spawn_with_brief(store, env, task, &brief, (item.id, None, MoveVia::Spawn))
 }

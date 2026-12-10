@@ -16,7 +16,6 @@
 //! Resume is run by hand, or by whatever the user schedules at logon (`--logon`, which leaves a crashed
 //! session to the user); headwork installs nothing itself.
 
-use headwork_adapters::git::GitHost;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -172,12 +171,7 @@ fn wait_for_host(host: &dyn TerminalHost, wait: Duration) -> Result<()> {
 ///
 /// Fails when the machine is parking, the host does not answer, or the store fails. A task whose pane cannot be
 /// opened is reported as failed and does not stop the rest.
-pub fn resume(
-    store: &mut Store,
-    env: &Env<'_>,
-    git: &dyn GitHost,
-    opts: &ResumeOptions,
-) -> Result<ResumeReport> {
+pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<ResumeReport> {
     if let Some(why) = headwork_core::vocabulary::resume_refusal(store.machine_mode()?) {
         bail!("{why}");
     }
@@ -211,7 +205,7 @@ pub fn resume(
         env.actor,
     )?;
     let (mut settled, left_by_pause) = if store.dispatch()?.is_running() {
-        (resume_backlog::settle(store, env, git, since, &tasks), None)
+        (resume_backlog::settle(store, env, since, &tasks), None)
     } else {
         (
             resume_backlog::settle_paused(store, env, &tasks),

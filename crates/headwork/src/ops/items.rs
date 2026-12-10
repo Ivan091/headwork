@@ -1,7 +1,8 @@
 //! The item runner (`docs/backlog.md`, section 17).
 //!
-//! At any hour it starts the backlog items the user said go to, in the backlog's order, while fewer than
-//! `[items] max_running` (a tuning knob, 3) items with the go are in progress and `[watch] many_sessions` leaves room. It
+//! At any hour it starts the backlog items the user said go to, in the backlog's order, while the board's columns allow a pull (the In
+//! progress column is below its limit and fewer than the Needs you limit wait on the user,
+//! `docs/decisions/2026-12-10-column-wip-limits.md`) and `[watch] many_sessions` leaves room. It
 //! always acts as headwork, whoever ran the pump.
 //!
 //! Each start is a claim ([`Store::claim_item`]: the item moves to in progress, approved out of its analysis review when it
@@ -12,7 +13,6 @@
 //! minutes is linked to the live task named for it, else blocked the same way, at the start of the next pass.
 
 use anyhow::{Result, anyhow};
-use headwork_adapters::git::GitHost;
 use headwork_core::Actor;
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BlockReason, ItemKind, ItemStatus, Target, block_note_from_error,
@@ -21,6 +21,7 @@ use headwork_core::backlog::{
 use headwork_store::{BacklogMove, ItemClaim, Store, TaskId};
 
 use super::backlog::{planned_item_project, start_item};
+use super::kanban;
 use super::spawn::Pumped;
 use crate::ops::Env;
 
@@ -46,14 +47,14 @@ const NEVER_LINKED: &str = "claimed but never linked";
 ///
 /// Does nothing unless the machine is in `normal` mode; acts as headwork ([`Actor::Tick`]) whoever ran the pump; never
 /// fails the pump. Only a pass that reached the candidates and logged no error ends a failing streak with `item-runner-ok`.
-pub fn run(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Vec<Pumped> {
+pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
     let env = Env {
         actor: Actor::Tick,
         ..*env
     };
     let mut out = Vec::new();
     let mut failed = false;
-    let full = match pass(store, &env, git, &mut out, &mut failed) {
+    let full = match pass(store, &env, &mut out, &mut failed) {
         Ok(full) => full,
         Err(error) => {
             log_error(store, &env, &format!("{error:#}"), &mut failed);
@@ -92,7 +93,6 @@ fn log_error(store: &Store, env: &Env<'_>, error: &str, failed: &mut bool) {
 fn pass(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
@@ -100,7 +100,6 @@ fn pass(
         return Ok(false);
     }
     reconcile(store, env, failed)?;
-    let max_running = env.config.items.max_running;
     let limit = env.config.watch.many_sessions;
     let live = store.live_session_pids()?.len();
     let mut room = (limit != 0).then(|| {
@@ -108,27 +107,35 @@ fn pass(
             .unwrap_or(usize::MAX)
             .saturating_sub(live)
     });
+    let mut wip = match kanban::wip(store) {
+        Ok(wip) => wip,
+        Err(error) => {
+            log_error(store, env, &format!("{error:#}"), failed);
+            return Ok(true);
+        }
+    };
     for item in store.go_candidates()? {
         if room == Some(0) {
             break;
         }
-        if max_running != 0 {
-            match store.go_running() {
-                Ok(running) if running >= max_running => break,
-                Ok(_) => {}
+        if item.kind != ItemKind::Epic && !wip.pull_allowed() {
+            continue;
+        }
+        match candidate(store, env, &item, out, &mut room, failed) {
+            Ok(false) => {}
+            Ok(true) => match kanban::wip(store) {
+                Ok(fresh) => wip = fresh,
                 Err(error) => {
                     log_error(store, env, &format!("{error:#}"), failed);
                     break;
                 }
-            }
-        }
-        if let Err(error) = candidate(store, env, git, &item, out, &mut room, failed) {
-            log_error(
+            },
+            Err(error) => log_error(
                 store,
                 env,
                 &format!("the start of #{} failed: {error:#}", item.id),
                 failed,
-            );
+            ),
         }
     }
     Ok(true)
@@ -139,24 +146,21 @@ fn pass(
 fn candidate(
     store: &mut Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     item: &BacklogItem,
     out: &mut Vec<Pumped>,
     room: &mut Option<usize>,
     failed: &mut bool,
-) -> Result<()> {
+) -> Result<bool> {
     if !ready(store, env, item)? {
-        return Ok(());
+        return Ok(false);
     }
     if super::holds::item_held(store, env, item)?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
-    let ItemClaim::Claimed(claimed) =
-        store.claim_item(item.id, env.config.items.max_running, env.actor)?
-    else {
-        return Ok(());
+    let ItemClaim::Claimed(claimed) = store.claim_item(item.id, env.actor)? else {
+        return Ok(false);
     };
-    match begin(store, env, git, &claimed) {
+    match begin(store, env, &claimed) {
         Ok(begun) => {
             if begun.is_some()
                 && let Some(left) = room.as_mut()
@@ -177,7 +181,7 @@ fn candidate(
         }
         Err(error) => fail(store, env, item.id, &format!("{error:#}"), failed),
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The data of the `item-started` event of plain item `item`'s task.
@@ -230,16 +234,11 @@ struct Begun {
 /// A task that started but whose link to the item was refused still counts as started: the item is linked to it again
 /// right away ([`link_started`]); when that is refused too, the item stays in progress for the reconcile, which links it
 /// to the live task named for it.
-fn begin(
-    store: &mut Store,
-    env: &Env<'_>,
-    git: &dyn GitHost,
-    item: &BacklogItem,
-) -> Result<Option<Begun>> {
+fn begin(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Option<Begun>> {
     if item.kind == ItemKind::Epic {
         return Ok(None);
     }
-    let started = start_item(store, env, git, item.id)?
+    let started = start_item(store, env, item.id)?
         .spawned
         .ok_or_else(|| anyhow!("the start of #{} spawned no task", item.id))?;
     let linked = started.unlinked.is_some() && link_started(store, env, item.id, &started.task);

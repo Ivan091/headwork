@@ -21,6 +21,7 @@ pub mod lifecycle;
 pub mod migrate;
 pub mod names;
 pub mod platform;
+pub mod pr_comments;
 pub mod process;
 pub mod reap;
 pub mod removal;
@@ -39,12 +40,13 @@ pub mod video_flow;
 pub mod vocabulary;
 pub mod wait;
 pub mod watch;
+pub mod wip;
 
 pub use admission::{AdmissionRefusal, Admitted, TaskRequest, admit};
 pub use config::{
     BacklogConfig, Config, ConfigError, DigestConfig, DispatchConfig, EXPLORE_KIND, GatesConfig,
-    ItemsConfig, LayoutConfig, LayoutMode, LeadsConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
-    ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
+    LayoutConfig, LayoutMode, LeadsConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
+    ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig,
 };
 pub use flags::{
     DecidedBy, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment, PlannedReview,
