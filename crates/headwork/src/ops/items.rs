@@ -1,7 +1,8 @@
 //! The item runner (`docs/backlog.md`, section 17).
 //!
-//! At any hour it starts the backlog items the user said go to, in the backlog's order, while fewer than
-//! `[items] max_running` (a tuning knob, 3) items with the go are in progress and `[watch] many_sessions` leaves room. It
+//! At any hour it starts the backlog items the user said go to, in the backlog's order, while the board's columns allow a pull (the In
+//! progress column is below its limit and fewer than the Needs you limit wait on the user,
+//! `docs/decisions/2026-12-10-column-wip-limits.md`) and `[watch] many_sessions` leaves room. It
 //! always acts as headwork, whoever ran the pump.
 //!
 //! Each start is a claim ([`Store::claim_item`]: the item moves to in progress, approved out of its analysis review when it
@@ -21,6 +22,7 @@ use headwork_core::backlog::{
 use headwork_store::{BacklogMove, ItemClaim, Store, TaskId};
 
 use super::backlog::{planned_item_project, start_item};
+use super::kanban;
 use super::spawn::Pumped;
 use crate::ops::Env;
 
@@ -100,7 +102,6 @@ fn pass(
         return Ok(false);
     }
     reconcile(store, env, failed)?;
-    let max_running = env.config.items.max_running;
     let limit = env.config.watch.many_sessions;
     let live = store.live_session_pids()?.len();
     let mut room = (limit != 0).then(|| {
@@ -108,27 +109,35 @@ fn pass(
             .unwrap_or(usize::MAX)
             .saturating_sub(live)
     });
+    let mut wip = match kanban::wip(store) {
+        Ok(wip) => wip,
+        Err(error) => {
+            log_error(store, env, &format!("{error:#}"), failed);
+            return Ok(true);
+        }
+    };
     for item in store.go_candidates()? {
         if room == Some(0) {
             break;
         }
-        if max_running != 0 {
-            match store.go_running() {
-                Ok(running) if running >= max_running => break,
-                Ok(_) => {}
+        if item.kind != ItemKind::Epic && !wip.pull_allowed() {
+            continue;
+        }
+        match candidate(store, env, git, &item, out, &mut room, failed) {
+            Ok(false) => {}
+            Ok(true) => match kanban::wip(store) {
+                Ok(fresh) => wip = fresh,
                 Err(error) => {
                     log_error(store, env, &format!("{error:#}"), failed);
                     break;
                 }
-            }
-        }
-        if let Err(error) = candidate(store, env, git, &item, out, &mut room, failed) {
-            log_error(
+            },
+            Err(error) => log_error(
                 store,
                 env,
                 &format!("the start of #{} failed: {error:#}", item.id),
                 failed,
-            );
+            ),
         }
     }
     Ok(true)
@@ -144,17 +153,15 @@ fn candidate(
     out: &mut Vec<Pumped>,
     room: &mut Option<usize>,
     failed: &mut bool,
-) -> Result<()> {
+) -> Result<bool> {
     if !ready(store, env, item)? {
-        return Ok(());
+        return Ok(false);
     }
     if super::holds::item_held(store, env, item)?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
-    let ItemClaim::Claimed(claimed) =
-        store.claim_item(item.id, env.config.items.max_running, env.actor)?
-    else {
-        return Ok(());
+    let ItemClaim::Claimed(claimed) = store.claim_item(item.id, env.actor)? else {
+        return Ok(false);
     };
     match begin(store, env, git, &claimed) {
         Ok(begun) => {
@@ -177,7 +184,7 @@ fn candidate(
         }
         Err(error) => fail(store, env, item.id, &format!("{error:#}"), failed),
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The data of the `item-started` event of plain item `item`'s task.

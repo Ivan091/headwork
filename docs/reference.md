@@ -809,6 +809,33 @@ Record that you archived leftovers in the Claude app, so they are no longer list
 - `--all`: Clear every leftover, of all time
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork limit`
+
+Show, set or clear the WIP limits of the board's columns (`docs/decisions/2026-12-10-column-wip-limits.md`)
+
+- `--json`: Print JSON instead of text (for `show`)
+
+### `headwork limit show`
+
+Show every column with its count and limit
+
+- `--json`: Print JSON instead of text (for `show`)
+
+### `headwork limit set`
+
+Set the limit of a column
+
+- `<column>`: `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`
+- `<limit>`: The most cards the column may hold; at least 1
+- `--json`: Print JSON instead of text (for `show`)
+
+### `headwork limit clear`
+
+Remove the limit of a column
+
+- `<column>`: `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`
+- `--json`: Print JSON instead of text (for `show`)
+
 ### `headwork shadow-report`
 
 The would-deny events the hooks logged in shadow mode, by rule id

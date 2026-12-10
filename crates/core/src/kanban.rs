@@ -12,6 +12,7 @@
 //! badge ([`needs_you`]), not a stage. [`build`] is pure: facts in, board out.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 
 use serde::Serialize;
 
@@ -21,6 +22,7 @@ use crate::backlog::{
     BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, DepAction, DepFacts, DepParent,
     DepWork, ItemKind, ItemStatus, ReturnTo, UnreadResult, dep_action,
 };
+use crate::wip::{ColumnKey, Wip};
 use crate::{ChecksState, Mergeable};
 
 /// The facts about items the board cannot read from the items alone (`docs/dashboard.md`, section 7a): which are under
@@ -324,6 +326,10 @@ pub struct Column {
     pub count: usize,
     /// The cards, those that need the user first.
     pub cards: Vec<Card>,
+    /// The WIP limit of the column; `build` leaves it `None`, the caller fills it from the store ([`Kanban::set_limits`]).
+    pub limit: Option<u32>,
+    /// Whether the column holds more than its limit.
+    pub over: bool,
 }
 
 /// A swimlane: a project, or an epic holding its children.
@@ -342,7 +348,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The five columns, in order ([`COLUMN_KEYS`]).
+    /// The six columns, in order ([`COLUMN_KEYS`]).
     pub columns: Vec<Column>,
     /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
     pub recent: Vec<Finished>,
@@ -360,6 +366,33 @@ pub struct Kanban {
     pub unlinked: Vec<TaskCard>,
     /// The done items whose result waits unread, filled by the caller from the store; [`build`] leaves it empty.
     pub unread: Vec<UnreadEntry>,
+}
+
+impl Kanban {
+    /// The cards each column holds beside `limits`.
+    #[must_use]
+    pub fn wip(&self, limits: impl IntoIterator<Item = (ColumnKey, NonZeroU32)>) -> Wip {
+        Wip::new(
+            self.columns.iter().filter_map(|column| {
+                column
+                    .key
+                    .parse::<ColumnKey>()
+                    .ok()
+                    .map(|key| (key, column.count))
+            }),
+            limits,
+        )
+    }
+
+    /// Marks each column with its limit and whether it is over, from `wip`.
+    pub fn set_limits(&mut self, wip: &Wip) {
+        for column in &mut self.columns {
+            if let Ok(key) = column.key.parse::<ColumnKey>() {
+                column.limit = wip.limit(key).map(NonZeroU32::get);
+                column.over = wip.over(key);
+            }
+        }
+    }
 }
 
 /// One unread result on the board: the item's newest unread result with the item's title and project, so the Unread results
@@ -944,6 +977,8 @@ fn column(key: &'static str, cards: &[Card]) -> Column {
         status: column_status(key),
         count: mine.len(),
         cards: mine,
+        limit: None,
+        over: false,
     }
 }
 

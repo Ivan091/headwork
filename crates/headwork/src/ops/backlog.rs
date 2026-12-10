@@ -32,6 +32,7 @@ use super::epic::{
     hand_start, integration_hold, planned_request, set_integration_review, shared_integration_epic,
     spawn_with_brief, write_new,
 };
+use super::limits::Overshoot;
 use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, SpawnRequest, spawn, spawn_on_item};
 use super::{Env, slashed, stage_file};
@@ -195,6 +196,9 @@ pub struct Change {
     /// What `plan_finish` did on an integration epic: it added the integration child instead of finishing the epic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integration: Option<String>,
+    /// The warning of a manual start that went past the In progress limit ([`super::limits::Overshoot`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wip_over: Option<String>,
 }
 
 impl Change {
@@ -221,6 +225,10 @@ impl Change {
             out.push('\n');
         }
         if let Some(text) = &self.integration {
+            out.push_str(text);
+            out.push('\n');
+        }
+        if let Some(text) = &self.wip_over {
             out.push_str(text);
             out.push('\n');
         }
@@ -540,6 +548,7 @@ pub(super) fn changed(items: &[BacklogItem]) -> Change {
         spawn_failed: None,
         queue: Vec::new(),
         integration: None,
+        wip_over: None,
     }
 }
 
@@ -837,10 +846,18 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Re
         && item.parent.is_none()
         && item.draft.owner != BacklogOwner::User
         && store.item_analyzed(id)?;
+    let over = if item.kind == ItemKind::Epic {
+        None
+    } else {
+        Overshoot::check(store)?
+    };
     let mut change = start_item(store, env, git, id)?;
     if runs_epic {
         change.queue = super::spawn::pump(store, env, git)?;
     }
+    change.wip_over = over
+        .map(|over| over.record(store, env, "start", Some(id)))
+        .transpose()?;
     Ok(change)
 }
 
@@ -917,7 +934,12 @@ pub fn start_or_approve(
     id: i64,
 ) -> Result<Change> {
     if store.analysis_blocked(id)? {
-        unblock(store, env, git, id)
+        let over = Overshoot::check(store)?;
+        let mut change = unblock(store, env, git, id)?;
+        change.wip_over = over
+            .map(|over| over.record(store, env, "approve", Some(id)))
+            .transpose()?;
+        Ok(change)
     } else {
         start(store, env, git, id)
     }
@@ -981,6 +1003,7 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -
         ))
         .into());
     }
+    let over = Overshoot::check(store)?;
     planned_item_project(env.config, &item.draft.project)?;
     let request = planned_item_request_by(store, env, &item, &plan, DecidedBy::User)?;
     let brief = plan
@@ -1007,6 +1030,9 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -
     )?;
     let mut change = changed(&[store.backlog_item(id)?]);
     change.spawned = Some(Started::of(id, None, spawned));
+    change.wip_over = over
+        .map(|over| over.record(store, env, "start-now", Some(id)))
+        .transpose()?;
     Ok(change)
 }
 
