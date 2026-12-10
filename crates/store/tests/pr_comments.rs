@@ -372,3 +372,41 @@ fn answering_a_comment_that_was_never_delivered_delivers_it_too() {
     assert!(after.delivered_at.is_some() && after.answered_at.is_some());
     assert!(store.pr_comment(9999).unwrap().is_none());
 }
+
+#[test]
+fn answering_a_comment_answers_it_for_every_task_on_the_same_pull_request() {
+    let (mut store, config) = setup();
+    let first = task(&mut store, &config, "sand");
+    let second = task(&mut store, &config, "gravel");
+    let first_pr = open_pr(&mut store, &first, 1, "open");
+    let second_pr = open_pr(&mut store, &second, 1, "open");
+    assert_ne!(first_pr, second_pr);
+    for pr in [first_pr, second_pr] {
+        store
+            .record_pr_comment(pr, &comment("IC_1", "me", Counting::Counts), Actor::Tick)
+            .unwrap();
+    }
+    let mine = store.new_pr_comments(first.id).unwrap().remove(0);
+    let theirs = store.new_pr_comments(second.id).unwrap().remove(0);
+    store
+        .answer_pr_comment(&mine, "IC_reply", Some("s"), Actor::Worker)
+        .unwrap();
+    assert_eq!(store.unanswered_pr_comments(first.id).unwrap().len(), 0);
+    assert_eq!(store.unanswered_pr_comments(second.id).unwrap().len(), 0);
+    let other = store.pr_comment(theirs.id).unwrap().unwrap();
+    assert_eq!(other.state(), CommentState::Answered);
+    assert!(store.comment_is_own(first_pr, "IC_reply").unwrap());
+    assert!(store.comment_is_own(second_pr, "IC_reply").unwrap());
+    let answered = |task| {
+        store
+            .events(EventFilter {
+                task: Some(task),
+                limit: 50,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == "pr-comment-answered")
+            .count()
+    };
+    assert_eq!((answered(first.id), answered(second.id)), (1, 1));
+}

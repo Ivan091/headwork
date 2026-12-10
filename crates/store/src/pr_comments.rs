@@ -472,7 +472,8 @@ impl Store {
 
     /// Records that the agent answered a comment with the host comment `reply_gh_id`: the comment is answered (and
     /// delivered, when it never was), the reply is stored as headwork's own so it never counts, and
-    /// `pr-comment-answered` is logged.
+    /// `pr-comment-answered` is logged. When several tasks record the same pull request URL, the one host comment is
+    /// stored once per row; every such row is answered, so no task stays waiting on a reply another task gave.
     ///
     /// # Errors
     ///
@@ -485,31 +486,42 @@ impl Store {
         actor: Actor,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            &format!(
-                "INSERT INTO pr_comments (pr_id, gh_id, kind, author, body, created_at, seen_at, own, skipped)
-                 VALUES (?1, ?2, 'issue', '', '', {NOW}, {NOW}, 1, 'own')
-                 ON CONFLICT (pr_id, gh_id) DO UPDATE SET own = 1, skipped = 'own'"
-            ),
-            params![comment.pr_id, reply_gh_id],
-        )?;
-        tx.execute(
-            &format!(
-                "UPDATE pr_comments SET answered_at = {NOW}, delivered_at = COALESCE(delivered_at, {NOW}) WHERE id = ?1"
-            ),
-            params![comment.id],
-        )?;
-        let data = serde_json::json!({
-            "comment": comment.id, "pr": comment.pr_url, "number": comment.pr_number, "reply": reply_gh_id,
-        });
-        insert_event(
-            &tx,
-            actor,
-            Some(comment.task),
-            session,
-            EVENT_PR_COMMENT_ANSWERED,
-            &data,
-        )?;
+        let mut statement = tx.prepare(&format!(
+            "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+             WHERE c.id = ?1 OR (p.url = ?2 AND c.gh_id = ?3 AND c.skipped IS NULL AND c.answered_at IS NULL)
+             ORDER BY c.id"
+        ))?;
+        let rows: Vec<PrCommentRow> = statement
+            .query_map(params![comment.id, comment.pr_url, comment.gh_id], read_row)?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for row in rows {
+            tx.execute(
+                &format!(
+                    "INSERT INTO pr_comments (pr_id, gh_id, kind, author, body, created_at, seen_at, own, skipped)
+                     VALUES (?1, ?2, 'issue', '', '', {NOW}, {NOW}, 1, 'own')
+                     ON CONFLICT (pr_id, gh_id) DO UPDATE SET own = 1, skipped = 'own'"
+                ),
+                params![row.pr_id, reply_gh_id],
+            )?;
+            tx.execute(
+                &format!(
+                    "UPDATE pr_comments SET answered_at = {NOW}, delivered_at = COALESCE(delivered_at, {NOW}) WHERE id = ?1"
+                ),
+                params![row.id],
+            )?;
+            let data = serde_json::json!({
+                "comment": row.id, "pr": row.pr_url, "number": row.pr_number, "reply": reply_gh_id,
+            });
+            insert_event(
+                &tx,
+                actor,
+                Some(row.task),
+                session,
+                EVENT_PR_COMMENT_ANSWERED,
+                &data,
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
