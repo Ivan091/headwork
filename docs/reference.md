@@ -832,12 +832,14 @@ Record that you archived leftovers in the Claude app, so they are no longer list
 Show, set or clear the WIP limits of the board's columns (`docs/decisions/2026-12-10-column-wip-limits.md`)
 
 - `--json`: Print JSON instead of text (for `show`)
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork limit show`
 
 Show every column with its count and limit
 
 - `--json`: Print JSON instead of text (for `show`)
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork limit set`
 
@@ -846,6 +848,7 @@ Set the limit of a column
 - `<column>`: `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`
 - `<limit>`: The most cards the column may hold; at least 1
 - `--json`: Print JSON instead of text (for `show`)
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork limit clear`
 
@@ -853,6 +856,7 @@ Remove the limit of a column
 
 - `<column>`: `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`
 - `--json`: Print JSON instead of text (for `show`)
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork shadow-report`
 
