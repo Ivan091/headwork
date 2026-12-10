@@ -2578,6 +2578,14 @@ fn spawn_command(
             headwork_core::backlog::MoveVia::Spawn,
         )
     })?;
+    if args.merge.is_some() {
+        store.set_task_merge(
+            spawned.task.id,
+            flags.merge,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )?;
+    }
     if args.json {
         json_out(
             out,
