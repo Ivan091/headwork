@@ -3913,14 +3913,18 @@ fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
 }
 
 fn live_console(w: &mut World, surface: Option<&str>) -> String {
-    let id = "console-1".to_owned();
+    live_console_as(w, "console-1", "console", surface)
+}
+
+fn live_console_as(w: &mut World, id: &str, title: &str, surface: Option<&str>) -> String {
+    let id = id.to_owned();
     w.store
         .record_session(
             &headwork_store::NewSession {
                 id: id.clone(),
                 task_id: None,
                 role: headwork_core::Role::Console,
-                rc_name: "console".to_owned(),
+                rc_name: title.to_owned(),
                 host: "wmux".to_owned(),
                 host_workspace: None,
                 host_surface: None,
@@ -3973,12 +3977,17 @@ fn the_machine_view_shows_the_console_only_while_one_runs() {
     let mut w = analysis_world();
     let db = w.home.store_path();
     let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    assert!(view.console.is_none(), "no console yet");
-    let id = live_console(&mut w, Some("surf-9"));
+    assert!(view.console.is_empty(), "no console yet");
+    assert_eq!(view.projects, vec!["demo".to_owned()], "the project pick");
+    let first = live_console(&mut w, Some("surf-9"));
+    live_console_as(&mut w, "console-2", "console-2", None);
     let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    let console = view.console.expect("a live console");
-    assert!(format!("{console:?}").contains(&id), "{console:?}");
-    assert!(format!("{console:?}").contains("surf-9"), "{console:?}");
+    assert_eq!(view.console.len(), 2, "{:?}", view.console);
+    assert_eq!(view.console[0].title, "console-2", "newest first");
+    assert_eq!(view.console[0].project, None);
+    assert_eq!(view.console[1].session, first);
+    assert_eq!(view.console[1].surface.as_deref(), Some("surf-9"));
+    assert_eq!(view.console[1].title, "console");
 }
 
 #[test]

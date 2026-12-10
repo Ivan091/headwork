@@ -757,12 +757,14 @@ Put a daily copy of the store back as `state.db` (`docs/store-backup.md`); with 
 
 ### `headwork console`
 
-Open the console, a Claude session for steering headwork through its tools, in a host pane (`headwork console` workspace); a live console is focused instead of a second one started (docs/operations.md, "The console")
+Open the console, a Claude session for steering headwork through its tools, in a host pane (`headwork console` workspace, one tab each); a live console is focused unless `--new` starts another (docs/operations.md, "The console")
 
 - `--model` (haiku|sonnet|opus|fable): The model
 - `--effort` (low|medium|high|xhigh|max): The effort
 - `--here`: Run the console in this terminal instead of a host pane; with a live console, name it and start none
-- `--continue`: Continue the last console conversation instead of starting a new one
+- `--continue`: Continue the newest ended console conversation instead of starting a new one
+- `--new`: Start another console in its own tab even while one runs, instead of focusing the newest
+- `--project`: Run the console in this project's main checkout instead of `<home>/console/`
 - `--json`: Print JSON instead of text (not with --here)
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

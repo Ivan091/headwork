@@ -3421,7 +3421,7 @@ fn park_leaves_the_console_running_and_its_pane_untouched() {
         w.host.calls()
     );
     assert!(is_alive(pid).unwrap(), "the console's launcher still runs");
-    let row = w.store.live_console_session().unwrap().unwrap();
+    let row = w.store.live_console_sessions().unwrap().remove(0);
     assert_eq!(row.id, "console-1", "the row stays live");
     assert!(report.sessions.is_empty(), "{report:?}");
 }

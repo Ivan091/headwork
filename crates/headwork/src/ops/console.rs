@@ -1,31 +1,32 @@
-//! `console`: the on-demand session the user opens to steer headwork (`docs/decisions/2026-12-09-console-session.md`).
+//! `console`: the on-demand session the user opens to steer headwork (`docs/decisions/2026-12-09-console-session.md`,
+//! `docs/decisions/2026-12-10-several-consoles.md`).
 //!
-//! The console is a `sessions` row with the role `console` and no task. It runs `claude --remote-control` in
-//! `<home>/console/`, a folder with no repository, so it holds no task folder and no project hook applies. One console
-//! runs at a time: asked for again, a live one is focused in the host (or named, with `--here`) instead of a second
-//! start. Park and resume leave it out.
+//! A console is a `sessions` row with the role `console` and no task. It runs `claude --remote-control` in
+//! `<home>/console/`, a folder with no repository, or in a project's main checkout with `--project`. Any number run at
+//! once, each in its own tab titled `console`, `console-2`, ...: asked for again without `--new`, the newest live one is
+//! focused (or named, with `--here`) instead of another start. Park and resume leave them out.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_ROLE, ENV_SESSION};
 use headwork_core::process::Liveness;
-use headwork_core::{Actor, Config, Effort, Model, PermissionMode, Role};
-use headwork_store::{Board, Launched, NewSession, Place, SessionRow, Store};
+use headwork_core::{Actor, Config, Effort, Model, PermissionMode, ProjectName, Role};
+use headwork_store::{Board, Launched, NewSession, Place, ProjectRow, SessionRow, Store};
 use serde::Serialize;
 
 use crate::home::Home;
 
-/// The host workspace the console opens in, and its pane's label and Remote Control name.
+/// The host workspace the consoles open in.
 pub const CONSOLE_WORKSPACE: &str = "headwork console";
 
-/// The console's session name, also its Remote Control name.
+/// The first console's session name, also its Remote Control name and tab title.
 pub const CONSOLE_NAME: &str = "console";
 
-/// The console's folder under the headwork home.
+/// The consoles' folder under the headwork home.
 pub const CONSOLE_DIR: &str = "console";
 
 /// The console's model when none is named: steering is routine work.
@@ -39,14 +40,18 @@ pub const CONSOLE_PROMPT: &str = "You are the headwork console. Read the state w
      when the user asks, and wait for the user's words.";
 
 /// How a console starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsoleStart {
     /// The model.
     pub model: Model,
     /// The effort.
     pub effort: Effort,
-    /// Continue the last console conversation instead of a new one.
+    /// Continue the newest ended console conversation instead of a new one.
     pub resume: bool,
+    /// Start another console even while one runs.
+    pub new: bool,
+    /// The project whose main checkout the console runs in; none runs it in `<home>/console/`.
+    pub project: Option<String>,
 }
 
 impl Default for ConsoleStart {
@@ -55,6 +60,8 @@ impl Default for ConsoleStart {
             model: CONSOLE_MODEL,
             effort: CONSOLE_EFFORT,
             resume: false,
+            new: false,
+            project: None,
         }
     }
 }
@@ -63,7 +70,7 @@ impl Default for ConsoleStart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ConsoleOpened {
-    /// A console runs already; its pane was brought to the front.
+    /// A console runs already; the newest one's pane was brought to the front.
     Focused {
         /// Its session id.
         session: String,
@@ -79,10 +86,12 @@ pub enum ConsoleOpened {
         workspace: String,
         /// The surface it runs in.
         surface: String,
+        /// Its tab title: `console`, `console-2`, ...
+        title: String,
     },
 }
 
-/// The console's folder, created when missing.
+/// The folder the consoles' workspace opens in, created when missing.
 ///
 /// # Errors
 ///
@@ -93,22 +102,81 @@ pub fn console_dir(home: &Home) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The live console session: the newest console row not ended whose launcher still runs.
+/// The folder a console with this `project` runs in: the project's main checkout, or [`console_dir`] with none.
+///
+/// # Errors
+///
+/// Fails when the project is unknown (the message names the known ones), its main checkout is not a folder, or the
+/// console's folder cannot be made.
+pub fn run_dir(home: &Home, project: Option<&str>) -> Result<PathBuf> {
+    let Some(name) = project else {
+        return console_dir(home);
+    };
+    let config = home.load_config()?;
+    let known = || {
+        config
+            .projects
+            .keys()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let parsed = name
+        .parse::<ProjectName>()
+        .ok()
+        .and_then(|parsed| config.project(&parsed))
+        .with_context(|| format!("unknown project `{name}`; known projects: {}", known()))?;
+    let main = home.expand(&parsed.main);
+    if !main.is_dir() {
+        bail!(
+            "the main checkout of `{name}` is not a folder: {}",
+            main.display()
+        );
+    }
+    Ok(main)
+}
+
+/// The project whose main checkout is `dir`, if any.
+#[must_use]
+pub fn project_of(home: &Home, projects: &[ProjectRow], dir: &str) -> Option<String> {
+    projects
+        .iter()
+        .find(|project| {
+            super::dash_machine::same_path(&home.expand(&project.main_path), Path::new(dir))
+        })
+        .map(|project| project.name.to_string())
+}
+
+/// The lowest free tab title among the live consoles: `console`, then `console-2`, `console-3`, ...
+#[must_use]
+pub fn next_title(live: &[SessionRow]) -> String {
+    let taken = |title: &str| live.iter().any(|row| row.rc_name == title);
+    if !taken(CONSOLE_NAME) {
+        return CONSOLE_NAME.to_owned();
+    }
+    (2..=live.len() + 2)
+        .map(|number| format!("{CONSOLE_NAME}-{number}"))
+        .find(|title| !taken(title))
+        .unwrap_or_else(|| CONSOLE_NAME.to_owned())
+}
+
+/// The live console sessions, newest first: every console row not ended whose launcher still runs.
 ///
 /// A row whose launcher is gone is marked ended, so a console closed with its pane never blocks the next.
 ///
 /// # Errors
 ///
 /// Returns a store failure.
-pub fn live_console(store: &mut Store) -> Result<Option<SessionRow>> {
-    let Some(row) = store.live_console_session()? else {
-        return Ok(None);
-    };
-    if launcher_alive(&row) {
-        return Ok(Some(row));
+pub fn live_consoles(store: &mut Store) -> Result<Vec<SessionRow>> {
+    let mut alive = Vec::new();
+    for row in store.live_console_sessions()? {
+        if launcher_alive(&row) {
+            alive.push(row);
+        } else {
+            store.session_ended(&row.id, None)?;
+        }
     }
-    store.session_ended(&row.id, None)?;
-    Ok(None)
+    Ok(alive)
 }
 
 /// Whether a console row's launcher still runs: a row with no recorded launcher belongs to a `--here` process that
@@ -119,44 +187,43 @@ pub fn launcher_alive(row: &SessionRow) -> bool {
         .is_some_and(|launcher| proc::recorded_liveness(&launcher) == Liveness::Alive)
 }
 
-/// Drops the board's console when its launcher is gone: the one liveness rule every reader of the board applies.
+/// Drops each of the board's consoles whose launcher is gone: the one liveness rule every reader of the board applies.
 pub fn live_only(board: &mut Board) {
-    if board
-        .console
-        .as_ref()
-        .is_some_and(|row| !launcher_alive(row))
-    {
-        board.console = None;
-    }
+    board.console.retain(launcher_alive);
 }
 
-/// Opens the console in the host, or brings the live one to the front.
+/// Opens a console in the host, or brings the newest live one to the front.
 ///
-/// The pane runs `headwork console --here` with the same flags in the workspace [`CONSOLE_WORKSPACE`]; that process
-/// records the session and runs `claude`.
+/// The pane runs `headwork console --here --new` with the same flags in the workspace [`CONSOLE_WORKSPACE`]; that
+/// process records the session and runs `claude`.
 ///
 /// # Errors
 ///
-/// Fails when the store cannot be read, or the host is down or refuses the pane or the focus.
+/// Fails when the store cannot be read, the project is unknown, or the host is down or refuses the pane or the focus.
 pub fn open(
     home: &Home,
     store: &mut Store,
     host: &dyn TerminalHost,
     exe: &Path,
-    start: ConsoleStart,
+    start: &ConsoleStart,
 ) -> Result<ConsoleOpened> {
-    if let Some(row) = live_console(store)? {
-        return focus(host, &row);
+    let live = live_consoles(store)?;
+    if !start.new
+        && let Some(row) = live.first()
+    {
+        return focus(host, row);
     }
+    let dir = run_dir(home, start.project.as_deref())?;
     host.ping().context("the terminal host is not running")?;
-    let dir = console_dir(home)?;
     let (workspace, fresh) = host
-        .ensure_workspace(CONSOLE_WORKSPACE, &dir)
+        .ensure_workspace(CONSOLE_WORKSPACE, &console_dir(home)?)
         .context("opening the console's workspace")?;
+    let title = next_title(&live);
     let mut argv = vec![
         super::slashed(exe),
         "console".to_owned(),
         "--here".to_owned(),
+        "--new".to_owned(),
         "--model".to_owned(),
         start.model.as_str().to_owned(),
         "--effort".to_owned(),
@@ -165,18 +232,25 @@ pub fn open(
         super::slashed(home.root()),
         "--workspace".to_owned(),
         workspace.as_str().to_owned(),
+        "--name".to_owned(),
+        title.clone(),
     ];
+    if let Some(project) = &start.project {
+        argv.push("--project".to_owned());
+        argv.push(project.clone());
+    }
     if start.resume {
         argv.push("--continue".to_owned());
     }
     let target = super::place::tab(host, &workspace, fresh).unwrap_or(Target::Tab);
     let pane = host
-        .spawn(&workspace, &dir, CONSOLE_WORKSPACE, &argv, &target)
+        .spawn(&workspace, &dir, &title, &argv, &target)
         .context("starting the console's pane")?;
     host.focus(Some(&workspace), &pane.surface).ok();
     Ok(ConsoleOpened::Opened {
         workspace: workspace.as_str().to_owned(),
         surface: pane.surface.as_str().to_owned(),
+        title,
     })
 }
 
@@ -194,51 +268,80 @@ fn focus(host: &dyn TerminalHost, row: &SessionRow) -> Result<ConsoleOpened> {
     })
 }
 
+/// Focuses the live console `session`, as the dashboard's Focus button asks.
+///
+/// # Errors
+///
+/// Fails when no such console runs or the host refuses the focus.
+pub fn focus_session(
+    store: &mut Store,
+    host: &dyn TerminalHost,
+    session: &str,
+) -> Result<ConsoleOpened> {
+    let live = live_consoles(store)?;
+    let row = live
+        .iter()
+        .find(|row| row.id == session)
+        .with_context(|| format!("no console runs as session {session}"))?;
+    focus(host, row)
+}
+
 /// What `headwork console --here` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleHere {
-    /// A console runs already; this one did not start.
+    /// A console runs already and `--new` was not given; this one did not start.
     Running(Box<SessionRow>),
     /// The console ran here and `claude` exited with this code.
     Exited(Option<i32>),
 }
 
-/// Runs the console in the current terminal until `claude` exits, recorded as a `console` session with no task.
+/// Runs a console in the current terminal until `claude` exits, recorded as a `console` session with no task.
 ///
 /// `workspace` is the host workspace the pane was opened in, when `headwork console` opened one; the surface comes
-/// from the host's variable in the environment.
+/// from the host's variable in the environment. `name` is the tab title the opener chose; without one the lowest free
+/// title is used.
 ///
 /// # Errors
 ///
-/// Fails when the store or config cannot be read, there is no earlier console to continue, or `claude` does not start.
-pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Result<ConsoleHere> {
+/// Fails when the store or config cannot be read, the project is unknown, there is no earlier console to continue, or
+/// `claude` does not start.
+pub fn run_here(
+    home: &Home,
+    start: &ConsoleStart,
+    workspace: Option<&str>,
+    name: Option<&str>,
+) -> Result<ConsoleHere> {
     let config = home.load_config()?;
     let mut store = home.open_store()?;
-    if let Some(row) = live_console(&mut store)? {
-        return Ok(ConsoleHere::Running(Box::new(row)));
+    let live = live_consoles(&mut store)?;
+    if !start.new
+        && let Some(row) = live.first()
+    {
+        return Ok(ConsoleHere::Running(Box::new(row.clone())));
     }
-    let dir = console_dir(home)?;
-    let id = if start.resume {
+    let dir = run_dir(home, start.project.as_deref())?;
+    let (id, title) = if start.resume {
         let row = store
-            .last_console_session()?
+            .last_ended_console_session()?
             .context("no earlier console to continue: run `headwork console` without --continue")?;
         store.session_resumed(&row.id, Actor::User)?;
-        row.id
+        (row.id, row.rc_name)
     } else {
         let id = uuid::Uuid::new_v4().to_string();
+        let title = name.map_or_else(|| next_title(&live), ToOwned::to_owned);
         store.record_session(
             &NewSession {
                 id: id.clone(),
                 task_id: None,
                 role: Role::Console,
-                rc_name: CONSOLE_NAME.to_owned(),
+                rc_name: title.clone(),
                 host: config.machine.host.as_str().to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
             Actor::User,
         )?;
-        id
+        (id, title)
     };
     let launcher = std::process::id();
     let launcher_identity = proc::identify(launcher);
@@ -249,7 +352,13 @@ pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Re
             identity: launcher_identity.as_ref(),
         },
     )?;
-    match start_claude(home, &config, &mut store, &id, &dir, start, workspace) {
+    let running = Running {
+        id: &id,
+        name: &title,
+        dir: &dir,
+        workspace,
+    };
+    match start_claude(home, &config, &mut store, &running, start) {
         Ok(child) => {
             drop(store);
             let status = child.wait();
@@ -268,15 +377,26 @@ pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Re
     }
 }
 
+struct Running<'a> {
+    id: &'a str,
+    name: &'a str,
+    dir: &'a Path,
+    workspace: Option<&'a str>,
+}
+
 fn start_claude(
     home: &Home,
     config: &Config,
     store: &mut Store,
-    id: &str,
-    dir: &Path,
-    start: ConsoleStart,
-    workspace: Option<&str>,
+    running: &Running<'_>,
+    start: &ConsoleStart,
 ) -> Result<OwnedChild> {
+    let Running {
+        id,
+        name,
+        dir,
+        workspace,
+    } = *running;
     store.set_session_dir(id, &super::slashed(dir))?;
     store.set_session_mode(id, PermissionMode::Default, Actor::User)?;
     let surface = config
@@ -303,7 +423,7 @@ fn start_claude(
         plugin_dir: plugin_dir.as_deref(),
         session_id: id,
         resume: start.resume,
-        name: CONSOLE_NAME,
+        name,
         remote_control: true,
         model: Some(start.model),
         effort: Some(start.effort),

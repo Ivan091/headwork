@@ -234,37 +234,45 @@ impl Store {
             .transpose()
     }
 
-    /// The console's newest session that has not ended.
+    /// Every console session that has not ended, newest first.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn live_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
-        self.console_session_where("state IN ('starting', 'live')")
+    pub fn live_console_sessions(&self) -> Result<Vec<SessionRow>, StoreError> {
+        self.console_sessions_where("state IN ('starting', 'live')")
     }
 
-    /// The console's newest session in any state: the conversation `headwork console --continue` resumes.
+    /// The console's newest session in any state.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn last_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
-        self.console_session_where("1")
+        Ok(self.console_sessions_where("1")?.into_iter().next())
     }
 
-    fn console_session_where(&self, filter: &str) -> Result<Option<SessionRow>, StoreError> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {SESSION_COLUMNS} FROM sessions WHERE role = 'console' AND {filter}
-                     ORDER BY started_at DESC, rowid DESC LIMIT 1"
-                ),
-                [],
-                read_session,
-            )
-            .optional()?
-            .map(into_row)
-            .transpose()
+    /// The newest console session that ended: the conversation `headwork console --continue` resumes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_ended_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
+        Ok(self
+            .console_sessions_where("state IN ('ended', 'gone')")?
+            .into_iter()
+            .next())
+    }
+
+    fn console_sessions_where(&self, filter: &str) -> Result<Vec<SessionRow>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions WHERE role = 'console' AND {filter}
+             ORDER BY started_at DESC, rowid DESC"
+        ))?;
+        let raws = statement
+            .query_map([], read_session)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(into_row).collect()
     }
 
     /// The processes of every session that has not ended: `(session id, claude pid, launcher pid)`.
