@@ -444,6 +444,15 @@ and backlog operations the real flows use: a lead with two parts, tasks working,
 request, queued and failed, sessions, an open ask, a review with two findings, a recap, an epic with three children (one
 waiting on another), a blocked item, an item for the user and a few events.
 
+**Why a dev build needs one.** Only the installed headwork (`~/.local/bin/headwork`, from `headwork update` or from
+`target/release/headwork.exe install`) migrates the default home's store, `~/.headwork/state.db`
+(`docs/decisions/2026-12-10-installed-only-migrates.md`). Any other build, a cargo build or a release run from another
+folder, that opens a store behind its schema is refused before it copies or writes anything, with a message naming the
+installed program; a store at its schema still opens, and a newer one still fails with `SchemaTooNew`. There is no
+override: a build that needs a newer store runs over a sandbox home (`headwork dev init`) or is installed first. Homes
+that are not the default one (a sandbox, a home under `target/tmp`, any other `HEADWORK_HOME`) are migrated by any build.
+`headwork doctor` never migrates: on a store behind it fails the `store` check and names the program that can open it.
+
 **How the home is told.** `Home::at` takes `HEADWORK_HOME` (or a command's `--home`) as written and as it resolves through
 symbolic links. Either one being a sandbox path makes a sandbox, and the home is then the resolved path; a path written as
 a sandbox that resolves to a folder that is not one (`target/headwork-dev/evil -> ~/.headwork`) is refused for every

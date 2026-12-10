@@ -1110,3 +1110,26 @@ fn a_live_console_is_reported_as_an_ok_check_and_its_absence_too() {
     assert_eq!(check.status, Status::Ok, "{}", check.detail);
     assert!(check.detail.contains("console-1"), "{}", check.detail);
 }
+
+#[test]
+fn a_store_behind_this_build_is_reported_and_never_migrated() {
+    let install = install();
+    let path = install.home.root().join("state.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let behind = i64::try_from(headwork_store::MIGRATIONS.len() - 1).unwrap();
+    conn.pragma_update(None, "user_version", behind).unwrap();
+    drop(conn);
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "store"), Status::Fail);
+    let text = detail(&report, "store");
+    assert!(text.contains("does not migrate"), "{text}");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let after: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(after, behind, "doctor left the schema alone");
+    assert!(
+        !install.home.root().join("backups").exists(),
+        "and took no backup"
+    );
+}

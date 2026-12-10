@@ -19,8 +19,9 @@ use headwork_core::{
     TaskRequest, TaskState, Trigger,
 };
 use headwork_store::{
-    BACKUP_DIR, Backup, EventFilter, FABLE_ALLOW, Launched, MIGRATIONS, NewAsk, NewJob, NewPr,
-    NewRecap, NewSession, NewTask, Place, PrSeen, Store, StoreError, SupersedeReason, Task, TaskId,
+    BACKUP_DIR, Backup, EventFilter, FABLE_ALLOW, Launched, MIGRATIONS, Migrate, NewAsk, NewJob,
+    NewPr, NewRecap, NewSession, NewTask, Place, PrSeen, Store, StoreError, SupersedeReason, Task,
+    TaskId,
 };
 
 fn config() -> Config {
@@ -2787,4 +2788,73 @@ fn an_ask_superseded_because_its_session_was_lost_is_no_loss_and_returns_what_it
     );
     assert!(store.digest_lost(72).unwrap().is_empty(), "no loss");
     assert!(!store.has_waiting_ask(task.id).unwrap(), "no longer waits");
+}
+
+fn user_version(path: &Path) -> i64 {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn refusing_to_migrate_leaves_a_store_behind_untouched_and_takes_no_backup() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let from = MIGRATIONS.len() - 1;
+    old_store(&path, from);
+    let before = std::fs::read(&path).unwrap();
+    let error = Store::open_with(&path, Migrate::Refuse).unwrap_err();
+    assert!(
+        matches!(&error, StoreError::MigrationRefused { found, known }
+            if usize::try_from(*found).unwrap() == from && *known == MIGRATIONS.len()),
+        "{error}"
+    );
+    assert_eq!(
+        user_version(&path),
+        i64::try_from(from).unwrap(),
+        "the schema is unchanged"
+    );
+    assert!(
+        !dir.path().join(BACKUP_DIR).exists(),
+        "no backup was written"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the file is byte for byte as it was"
+    );
+    assert!(
+        !dir.path().join("state.db-wal").exists(),
+        "WAL was not entered"
+    );
+}
+
+#[test]
+fn refusing_to_migrate_still_opens_a_current_store_and_creates_a_new_one() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let created = Store::open_with(&path, Migrate::Refuse).unwrap();
+    assert_eq!(
+        created.schema_version().unwrap(),
+        i64::try_from(MIGRATIONS.len()).unwrap(),
+        "a missing file is created"
+    );
+    drop(created);
+    let reopened = Store::open_with(&path, Migrate::Refuse).unwrap();
+    assert_eq!(reopened.backup(), None, "a current store is opened as is");
+}
+
+#[test]
+fn refusing_to_migrate_still_reports_a_store_that_is_ahead() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    drop(conn);
+    let error = Store::open_with(&path, Migrate::Refuse).unwrap_err();
+    assert!(
+        matches!(error, StoreError::SchemaTooNew { found: 99, .. }),
+        "{error}"
+    );
 }

@@ -1742,6 +1742,7 @@ const fn store_status(error: &StoreError) -> u16 {
         StoreError::Sqlite(_)
         | StoreError::SchemaTooNew { .. }
         | StoreError::SchemaBehind { .. }
+        | StoreError::MigrationRefused { .. }
         | StoreError::DanglingRows { .. }
         | StoreError::UnknownWord(_)
         | StoreError::BadRow { .. }

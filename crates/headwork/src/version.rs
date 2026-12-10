@@ -1,7 +1,7 @@
 //! Which build this is: the release version and commit a release build is given, and the store schema it knows
 //! (`docs/autoupdate.md`, "Versions").
 //!
-//! The release workflow builds with `HEADWORK_VERSION` (`0.1.<run>`) and `HEADWORK_COMMIT` (the built commit) in the
+//! The release workflow builds with `HEADWORK_VERSION` (`<year>.<month>.<n>`) and `HEADWORK_COMMIT` (the built commit) in the
 //! environment; any other build has neither and calls itself `dev`. The package version stays `0.1.0` across builds.
 
 use headwork_store::MIGRATIONS;
@@ -18,7 +18,7 @@ pub fn commit() -> Option<&'static str> {
     given(option_env!("HEADWORK_COMMIT"))
 }
 
-/// What `--version` prints after the program's name: `0.1.214 (<commit>, schema 14)`, or `0.1.0 (dev, schema 14)`
+/// What `--version` prints after the program's name: `2026.12.5 (<commit>, schema 59)`, or `0.1.0 (dev, schema 59)`
 /// for a build the release workflow did not make.
 #[must_use]
 pub fn text() -> String {
