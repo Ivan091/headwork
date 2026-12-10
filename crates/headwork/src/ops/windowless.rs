@@ -189,6 +189,9 @@ pub const BACKOFF_START_S: u64 = 5;
 /// The longest wait before starting a crashed loop again.
 pub const BACKOFF_MAX_S: u64 = 300;
 
+/// A run shorter than this many seconds that ends with the restart code is waited for like a crash.
+pub const MIN_RUN_S: u64 = 30;
+
 /// A run that lasted this many seconds counts as healthy: the next crash waits [`BACKOFF_START_S`] again.
 pub const HEALTHY_RUN_S: u64 = 600;
 
@@ -237,13 +240,17 @@ fn exit_code(code: Option<i32>) -> ExitCode {
 
 /// Keeps the loop running.
 ///
-/// Starts it again at once after the restart code or a hung run, and after any other failure
+/// Starts it again at once after the restart code (when it ran at least [`MIN_RUN_S`] seconds, else with the same growing
+/// wait, so a restart code that comes back at once is no hot loop) or a hung run, and after any other failure
 /// with a growing wait ([`BACKOFF_START_S`] doubling to [`BACKOFF_MAX_S`]) while the life lock is free. A clean exit
 /// (code 0) ends the supervision, and so does a failure with the life lock held by another loop.
 pub fn supervise(host: &mut impl Supervised) -> ExitCode {
     let mut wait = BACKOFF_START_S;
     loop {
-        let (ended, ran_s) = host.run().unwrap_or((Ended::Exited(None), 0));
+        let (ended, ran_s, error) = match host.run() {
+            Ok((ended, ran_s)) => (ended, ran_s, None),
+            Err(error) => (Ended::Exited(None), 0, Some(format!("{error:#}"))),
+        };
         let code = match ended {
             Ended::Hung => {
                 host.record("tick-hung", &serde_json::json!({ "ran_s": ran_s }));
@@ -253,7 +260,16 @@ pub fn supervise(host: &mut impl Supervised) -> ExitCode {
             Ended::Exited(code) => code,
         };
         if code == Some(i32::from(RESTART_EXIT)) {
-            wait = BACKOFF_START_S;
+            if ran_s >= MIN_RUN_S {
+                wait = BACKOFF_START_S;
+                continue;
+            }
+            host.record(
+                "restart-code-again",
+                &serde_json::json!({ "ran_s": ran_s, "wait_s": wait }),
+            );
+            host.sleep(wait);
+            wait = (wait * 2).min(BACKOFF_MAX_S);
             continue;
         }
         if code == Some(0) {
@@ -267,11 +283,17 @@ pub fn supervise(host: &mut impl Supervised) -> ExitCode {
         }
         host.record(
             "crashed",
-            &serde_json::json!({ "code": code, "ran_s": ran_s, "wait_s": wait }),
+            &serde_json::json!({ "code": code, "ran_s": ran_s, "wait_s": wait, "error": error }),
         );
         host.sleep(wait);
         wait = (wait * 2).min(BACKOFF_MAX_S);
     }
+}
+
+/// Whether the hung run stamp is the child's own: a hung tick of another process is none of the launcher's business.
+#[must_use]
+pub fn is_childs_hang(stamp: Option<headwork_core::watch::TickStamp>, child: u32) -> bool {
+    stamp.is_some_and(|stamp| stamp.pid == child)
 }
 
 fn spawn(program: &Path, args: &[OsString], home_root: &Path) -> Result<std::process::Child> {
@@ -310,9 +332,8 @@ impl Supervised for Forwarded<'_> {
             last_look = Instant::now();
             let stamp = super::tick_lock::hung(self.home.root(), super::tick_lock::now_s())
                 .ok()
-                .flatten()
-                .filter(|stamp| stamp.pid == child.id());
-            if stamp.is_some() {
+                .flatten();
+            if is_childs_hang(stamp, child.id()) {
                 drop(proc::kill_tree(child.id()));
                 drop(child.kill());
                 drop(child.wait());
@@ -433,6 +454,7 @@ mod tests {
         lock_free: bool,
         slept: Vec<u64>,
         recorded: Vec<String>,
+        data: Vec<serde_json::Value>,
         started: u32,
     }
 
@@ -443,6 +465,7 @@ mod tests {
                 lock_free: true,
                 slept: Vec::new(),
                 recorded: Vec::new(),
+                data: Vec::new(),
                 started: 0,
             }
         }
@@ -464,8 +487,9 @@ mod tests {
             self.slept.push(seconds);
         }
 
-        fn record(&mut self, reason: &str, _data: &serde_json::Value) {
+        fn record(&mut self, reason: &str, data: &serde_json::Value) {
             self.recorded.push(reason.to_owned());
+            self.data.push(data.clone());
         }
     }
 
@@ -484,7 +508,7 @@ mod tests {
 
     #[test]
     fn the_restart_code_starts_the_loop_again_at_once() {
-        let mut host = Script::new(&[(RESTART, 3), (RESTART, 3), (CLEAN, 3)]);
+        let mut host = Script::new(&[(RESTART, 100), (RESTART, 100), (CLEAN, 3)]);
         assert_eq!(
             supervise(&mut host),
             ExitCode::SUCCESS,
@@ -492,6 +516,43 @@ mod tests {
         );
         assert_eq!(host.started, 3, "started three times");
         assert!(host.slept.is_empty(), "no wait after a restart code");
+    }
+
+    #[test]
+    fn a_restart_code_that_comes_back_at_once_is_no_hot_loop() {
+        let mut host = Script::new(&[
+            (RESTART, 1),
+            (RESTART, 2),
+            (RESTART, 3),
+            (RESTART, MIN_RUN_S),
+            (CLEAN, 1),
+        ]);
+        supervise(&mut host);
+        assert_eq!(
+            host.slept,
+            [5, 10, 20],
+            "short restarts wait, a run of MIN_RUN_S does not"
+        );
+    }
+
+    #[test]
+    fn the_error_of_a_program_that_cannot_start_is_recorded() {
+        let mut host = Script::new(&[]);
+        supervise_after_failures(&mut host, 1);
+        assert_eq!(host.recorded, ["crashed"], "recorded");
+        assert_eq!(host.data[0]["error"], "no more runs", "with the reason");
+    }
+
+    #[test]
+    fn only_the_childs_own_hung_stamp_ends_it() {
+        use headwork_core::watch::TickStamp;
+        let stamp = Some(TickStamp {
+            pid: 7,
+            started_s: 1,
+        });
+        assert!(is_childs_hang(stamp, 7), "its own");
+        assert!(!is_childs_hang(stamp, 8), "another process");
+        assert!(!is_childs_hang(None, 7), "no hung stamp");
     }
 
     #[test]

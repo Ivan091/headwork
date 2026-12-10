@@ -20,7 +20,7 @@ use headwork_store::{Store, StoreError};
 use crate::home::Home;
 use crate::ops::build_watch::{build_changed, build_stamp, installed_beside};
 use crate::ops::install::Stamp;
-use crate::ops::tick_lock::now_s;
+use crate::ops::tick_lock::{self, now_s};
 use crate::ops::windowless::{LOG_LIMIT, LOG_NAME};
 
 const LOCK_FILE: &str = "tick-loop.lock";
@@ -124,6 +124,33 @@ fn record(store: &mut Option<Store>, home: &Home, kind: &str, data: &serde_json:
     }
 }
 
+const HANG_LOOK_EVERY: Duration = Duration::from_secs(30);
+
+/// Ends this process with [`RESTART_EXIT`] when its own run has held `tick.lock` past the hung threshold, so a hung stage
+/// cannot stop the loop on any platform; whoever started the loop (the launcher, launchd) starts it again.
+fn watch_own_hang(home: Home) {
+    let spawned = std::thread::Builder::new()
+        .name("tick-hang-watch".to_owned())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(HANG_LOOK_EVERY);
+                let Some(stamp) = tick_lock::own_hang(home.root(), std::process::id(), now_s()) else {
+                    continue;
+                };
+                let mut store = None;
+                record(
+                    &mut store,
+                    &home,
+                    "tick-loop-restart",
+                    &serde_json::json!({ "reason": "tick-hung", "held_s": now_s().saturating_sub(stamp.started_s) }),
+                );
+                drop(writeln!(std::io::stderr(), "tick-hung: this run held tick.lock past the limit; ending the loop"));
+                std::process::exit(i32::from(RESTART_EXIT));
+            }
+        });
+    drop(spawned);
+}
+
 fn pause(seconds: u64) {
     std::thread::sleep(Duration::from_secs(seconds));
 }
@@ -153,6 +180,7 @@ pub fn run<W: Write>(
             .every_s
             .unwrap_or_else(|| u64::from(config.tick.every_s))
     };
+    watch_own_hang(home.clone());
     let watch = Watch::new();
     let mut table = Timetable::start(now_s(), every_of(&first));
     let mut store: Option<Store> = home.open_store().ok();

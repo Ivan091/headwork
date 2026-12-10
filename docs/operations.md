@@ -181,10 +181,11 @@ for how it once worked. A `headwork resume` started inside a pane it is about to
 
 `headwork restart [--deadline 300] [--wait 120]` is park, stop, resume in one run (decision
 `docs/decisions/2026-12-03-restart-command.md`). It parks every session and job (from their recaps),
-ends the `headwork tick` and `headwork dash` processes of this home (never itself or its ancestors; MCP servers and
-launchers went with the park) and a running scheduled tick (`schtasks /End`), so no `headwork.exe` and no tick lock stays
+ends the `headwork tick` and `headwork dash` processes of this home, and the `headworkw` launcher that supervises
+`tick --loop` first (never itself or its ancestors; MCP servers and session launchers went with the park), and a running
+scheduled tick (`schtasks /End`), so no `headwork.exe` and no tick lock stays
 held, names what still holds the folder of a parked or interrupted task, starts the tick again (`schtasks /Run`, only when
-the task exists; the macOS launch agent comes back on its own interval) and resumes what was parked. The dashboard is
+the task exists; the macOS launch agent has `KeepAlive`, so launchd starts the loop again within its 30 s throttle) and resumes what was parked. The dashboard is
 ended and not started again: it runs in a terminal. Ending the scheduled tick can cut it mid-action; the next tick
 reconciles the store with the panes, and the event `restart-stopped-processes` records what was ended.
 

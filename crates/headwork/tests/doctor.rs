@@ -1042,3 +1042,34 @@ fn a_dashboard_that_accepts_the_token_passes() {
     );
     assert_eq!(status(&report, "notifier"), Status::Ok);
 }
+
+#[test]
+fn the_tick_loop_check_warns_when_enforcing_without_a_loop_or_with_an_unusable_lock() {
+    let install = install();
+    install.home.open_store().unwrap().record_tick().unwrap();
+    let config = install.home.root().join("config.toml");
+    let config_text = std::fs::read_to_string(&config).unwrap();
+    write(
+        &config,
+        &format!("{config_text}\n[hooks]\nenforce = true\n"),
+    );
+    let free = run(&install, &FakeProbe::default());
+    assert_eq!(
+        status(&free, "tick-loop"),
+        Status::Warn,
+        "no loop, enforcing"
+    );
+    assert!(
+        detail(&free, "tick-loop").contains("no loop holds tick-loop.lock"),
+        "{}",
+        detail(&free, "tick-loop")
+    );
+    std::fs::remove_file(install.home.root().join("tick-loop.lock")).unwrap();
+    std::fs::create_dir(install.home.root().join("tick-loop.lock")).unwrap();
+    let broken = run(&install, &FakeProbe::default());
+    assert_eq!(
+        status(&broken, "tick-loop"),
+        Status::Warn,
+        "lock cannot be opened"
+    );
+}
