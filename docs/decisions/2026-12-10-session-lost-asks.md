@@ -1,3 +1,5 @@
 # 2026-12-10: an ask of a dead session is superseded, not left to block the close
 
 When a session dies with an ask open, headwork supersedes the ask with the new reason `session-lost` instead of leaving it to block the task. It happens when the loss is marked, again on resume, and in a tick sweep that heals old rows; the question travels in the interrupted recap, so the resumed session asks it again. The readers (stuck finding, digest, `ask-stale`) skip such asks, while the close guard stays strict, and `headwork answer` accepts an ask of an ended or gone session as a safety valve. Ask 899 of task 904 stayed open after the overnight restart and refused every close (item 566).
+
+A review started after its pull request merged took merge-base(origin/master, HEAD), which is HEAD once a merge commit brought the branch in, and pinned an empty range. `base_of` now takes the fork point before the merge commit (the first parent of the oldest first-parent commit of the base branch that contains HEAD) and refuses the start with `review-empty: nothing between base and head` when there is none (a fast-forward).

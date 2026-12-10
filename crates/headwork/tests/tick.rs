@@ -5426,6 +5426,7 @@ mod review_part_failure {
 
     fn running_review(w: &mut World) -> (Task, ReviewRow, Task) {
         let lead = spawn_task(w, "plan");
+        commit_change(w, &lead);
         let child = sleeper();
         let pid = child.id();
         w.children.push(child);
@@ -6415,8 +6416,16 @@ unsettled_timeout_min = 0
         );
     }
 
+    fn commit_change(w: &World, task: &Task) {
+        let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+        std::fs::write(dir.join("change.txt"), "change").unwrap();
+        git(&dir, &["add", "change.txt"]);
+        git(&dir, &["commit", "-q", "-m", "change"]);
+    }
+
     fn working_lead(w: &mut World) -> Task {
         let lead = spawn_task(w, "plan");
+        commit_change(w, &lead);
         let child = sleeper();
         let pid = child.id();
         w.children.push(child);
