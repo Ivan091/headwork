@@ -34,6 +34,7 @@
 
 - Group findings by file; one `general-purpose` Sonnet subagent per group, all started at once, editing without
   committing. Then one commit, one quick check, one `review_resolve`, one `SendMessage` to the reviewer lead.
+- A kept finding you will not fix: `report` `blocked` naming `headwork review drop <id> --note N`.
 
 ## Ask before you close
 

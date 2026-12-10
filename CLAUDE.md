@@ -81,6 +81,7 @@ cargo run -p headwork -- jobs              # the registered long-running jobs
 cargo run -p headwork -- job forget <id> --reason "..."   # mark a job over without touching any process
 cargo run -p headwork -- review show <review> [--json]   # a review's findings and the history of each resolution (docs/review-flows.md, section 18)
 cargo run -p headwork -- review reopen <finding>... [--note N] [--json]   # reverse findings decided without you: kept -> dropped, accepted -> kept; reopens a done review while its PR is unmerged (docs/review-flows.md, section 19)
+cargo run -p headwork -- review drop <finding>... --note N [--json] | end <review> --note N [--json]   # the user settles a stuck review: drop findings that still need an answer, or end the review (docs/review-flows.md, section 20)
 cargo run -p headwork -- recap <name>      # a task's newest recap
 cargo run -p headwork -- recap --write <text|->   # CLI fallback of the `recap` tool: store your own session's recap (`-` reads stdin)
 cargo run -p headwork -- report --status progress|review|blocked|done --summary T [--link U]... [--pr U]   # CLI fallback of the `report` tool, own task only

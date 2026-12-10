@@ -1,3 +1,4 @@
+| `user-dropped` | `user-kept` | the lead fixes it after all (a drop of section 20 reversed) |
 # Review flows: reviews on the user's word, run by a reviewer lead with many small reviewers
 
 Status: plan of 2026-11-22. R1 (core, store, `flow check`, the `code` flow), R2 (the trigger, `review_start`, the
@@ -575,7 +576,7 @@ for the user (a lead or reviewer is refused). The moves reuse existing resolutio
 | `dispute-accepted`, `cited-accepted` | `user-kept` | the lead fixes it and cannot dispute it again |
 
 Anything else is refused with its reason: an open or fix-rejected finding has nothing to reopen, a fixed or fix-accepted one is
-fixed (a revert is not a reopen), a disputed one waits on a verdict, a user-dropped one is already dropped. Every finding is
+fixed (a revert is not a reopen), a disputed one waits on a verdict, a user-dropped one moves back to user-kept (`review drop` made it, section 20). Every finding is
 checked first, so one refusal changes nothing. Each move is a `review-finding` event by `user` with the `--note`.
 
 Where the review stands decides the rest:
@@ -599,6 +600,25 @@ Where the review stands decides the rest:
 
 Table tests: `ReviewTrigger::Reopen` in `crates/core/tests/review.rs` (every state); CLI tests in
 `crates/headwork/tests/review_reopen.rs`. The choice is in `docs/decisions/2026-12-02-review-reopen.md`.
+
+## 20. Drop and end (2026-12-10, #578)
+
+A kept dispute at level 2 or 3 leaves the finding `reviewer-kept` and the lead may not dispute it again (section 16). A lead that
+will not fix it used to leave the review open and nobody was asked. Two commands, for the user alone (a worker caller is
+refused as a guard refusal), settle it (`ops/review_settle.rs`, `docs/decisions/2026-12-10-review-drop-end.md`):
+
+- `headwork review drop <finding>... --note N [--json]`: each finding of an open review that still needs an answer (`open`,
+  `fix-rejected`, `user-kept`, `reviewer-kept`, `disputed`, `asked`, `fixed`) becomes `user-dropped` through `resolve_finding`,
+  a `review-finding` event by `user` with the note, which `review show` lists. All findings are checked first. A review with
+  nothing left for the lead then moves on as after any last resolution (`delivered` to `rechecking`, trigger `resolve`), and
+  the lead's and reviewer's panes get one line. A finding of a finished review is refused; `review reopen` (section 19) takes a
+  `user-dropped` finding back to `user-kept`.
+- `headwork review end <review> --note N [--json]`: an open review drops every such finding as above and finishes: `delivered`
+  and `rechecking` take the trigger `finish` (`done`), the other open states `cancel`. The pull request's gate is then as for
+  a review with no open finding. A finished review is refused.
+
+The lead rule: a lead that will not fix a kept finding reports `blocked` naming `headwork review drop <id>` (`rules/lead.md`).
+The dashboard has no button for these yet: the writes need the console tool parity of `ops/mcp_console.rs`, a follow-up.
 
 ## Deferred
 

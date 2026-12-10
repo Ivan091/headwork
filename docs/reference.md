@@ -298,6 +298,24 @@ Reverse findings decided without you: a kept finding is dropped, an accepted dis
 - `--json`: Print as JSON
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork review drop`
+
+Drop findings that still need an answer (open, rejected fix, kept, disputed, asked) of open reviews, as the user
+
+- `<findings>`: The findings' numbers (see `review show`)
+- `--note`: Why; stored on the history of each finding
+- `--json`: Print as JSON
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork review end`
+
+End an open review as the user: its unanswered findings are dropped and the review finishes
+
+- `<review>`: The review's id
+- `--note`: Why; stored on the history of each dropped finding
+- `--json`: Print as JSON
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork recap`
 
 Show a task's newest recap; with `--write`, store your own session's recap (the CLI fallback of the `recap` tool)
