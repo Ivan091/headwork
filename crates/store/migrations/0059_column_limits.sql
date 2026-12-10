@@ -1,5 +1,5 @@
 CREATE TABLE column_limits (
-    column_key TEXT PRIMARY KEY CHECK (column_key IN ('todo', 'in_progress', 'needs_you', 'on_hold', 'paused')),
+    column_key TEXT PRIMARY KEY CHECK (column_key IN ('analyze', 'todo', 'in_progress', 'needs_you', 'on_hold', 'paused')),
     max INTEGER NOT NULL CHECK (max > 0),
     updated TEXT NOT NULL
 );

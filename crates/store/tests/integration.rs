@@ -1930,3 +1930,28 @@ fn migration_0058_sets_the_flag_for_epics_that_already_have_a_branch() {
         .collect();
     assert_eq!(flags, [(1, 1), (2, 0), (3, 0)]);
 }
+
+#[test]
+fn an_early_claim_stops_at_the_in_progress_limit() {
+    let (mut db, config) = store();
+    let (_, a, b, _) = code_done_pair(&mut db, &config);
+    db.set_column_limit(
+        headwork_core::wip::ColumnKey::InProgress,
+        std::num::NonZeroU32::MIN,
+        Actor::User,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            db.claim_epic_child_early(b, a, 0, Actor::Tick).unwrap(),
+            EpicClaim::Skipped(_)
+        ),
+        "the dependency already fills the column"
+    );
+    db.clear_column_limit(headwork_core::wip::ColumnKey::InProgress, Actor::User)
+        .unwrap();
+    assert!(matches!(
+        db.claim_epic_child_early(b, a, 0, Actor::Tick).unwrap(),
+        EpicClaim::Claimed(_)
+    ));
+}

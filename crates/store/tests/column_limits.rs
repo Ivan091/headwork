@@ -237,3 +237,144 @@ fn an_analysis_claim_counts_the_cards_in_progress_and_the_claims_not_started() {
         AnalysisClaim::Claimed
     ));
 }
+
+fn file_store(name: &str) -> (Store, rusqlite::Connection) {
+    let dir = std::env::temp_dir().join(format!("column-limits-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("state.db");
+    drop(std::fs::remove_file(&path));
+    let store = Store::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    (store, conn)
+}
+
+fn give_task(conn: &rusqlite::Connection, item: i64, state: &str) {
+    conn.execute(
+        "INSERT OR IGNORE INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (project, slug, kind, state, model, brief_path, queued_at, updated_at)
+         VALUES ('demo', ?1, 'task', ?2, 'haiku', 'b.md', 'now', 'now')",
+        rusqlite::params![format!("t{item}"), state],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE backlog_items SET task_id = last_insert_rowid() WHERE id = ?1",
+        [item],
+    )
+    .unwrap();
+}
+
+#[test]
+fn only_items_whose_task_is_live_count_toward_the_in_progress_limit() {
+    let (mut store, conn) = file_store("held");
+    let epic = add(
+        &mut store,
+        "Lane",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    )
+    .id;
+    start(&mut store, epic);
+    for state in ["parked", "interrupted", "failed", "dropped", "closed"] {
+        let id = add(&mut store, state, &ItemShape::default()).id;
+        start(&mut store, id);
+        give_task(&conn, id, state);
+    }
+    store
+        .set_column_limit(ColumnKey::InProgress, limit(1), Actor::User)
+        .unwrap();
+    let first = go_item(&mut store, "First");
+    let second = go_item(&mut store, "Second");
+    assert!(
+        matches!(
+            store.claim_item(first, Actor::Tick).unwrap(),
+            ItemClaim::Claimed(_)
+        ),
+        "epics and held tasks leave room"
+    );
+    assert!(
+        matches!(
+            store.claim_item(second, Actor::Tick).unwrap(),
+            ItemClaim::Skipped(_)
+        ),
+        "an item in progress with no task counts"
+    );
+    let live = add(&mut store, "Live", &ItemShape::default()).id;
+    start(&mut store, live);
+    give_task(&conn, live, "working");
+    store
+        .set_column_limit(ColumnKey::InProgress, limit(2), Actor::User)
+        .unwrap();
+    assert!(matches!(
+        store.claim_item(second, Actor::Tick).unwrap(),
+        ItemClaim::Skipped(_)
+    ));
+}
+
+#[test]
+fn an_analysis_claim_stops_holding_a_slot_when_its_start_failed_or_its_hold_ran_out() {
+    let (mut store, conn) = file_store("claims");
+    store
+        .set_column_limit(ColumnKey::InProgress, limit(1), Actor::User)
+        .unwrap();
+    let a = add(&mut store, "Idea A", &ItemShape::default()).id;
+    let b = add(&mut store, "Idea B", &ItemShape::default()).id;
+    assert!(matches!(
+        store.claim_analysis(a, 5, Actor::Tick).unwrap(),
+        AnalysisClaim::Claimed
+    ));
+    assert!(matches!(
+        store.claim_analysis(b, 5, Actor::Tick).unwrap(),
+        AnalysisClaim::Skipped(_)
+    ));
+    store
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            headwork_store::EVENT_ANALYSIS_START_FAILED,
+            &serde_json::json!({ "item": a }),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            store.claim_analysis(b, 5, Actor::Tick).unwrap(),
+            AnalysisClaim::Claimed
+        ),
+        "a failed start frees the slot"
+    );
+    let c = add(&mut store, "Idea C", &ItemShape::default()).id;
+    assert!(matches!(
+        store.claim_analysis(c, 5, Actor::Tick).unwrap(),
+        AnalysisClaim::Skipped(_)
+    ));
+    conn.execute(
+        "UPDATE events SET at = '2020-01-01T00:00:00.000Z' WHERE type = ?1",
+        [headwork_store::EVENT_ANALYSIS_CLAIMED],
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            store.claim_analysis(c, 5, Actor::Tick).unwrap(),
+            AnalysisClaim::Claimed
+        ),
+        "an old claim no longer holds a slot"
+    );
+}
+
+#[test]
+fn the_analyze_column_can_be_limited() {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .set_column_limit(ColumnKey::Analyze, limit(3), Actor::User)
+        .unwrap();
+    assert_eq!(
+        store.column_limits().unwrap().first(),
+        Some(&(ColumnKey::Analyze, limit(3)))
+    );
+}
