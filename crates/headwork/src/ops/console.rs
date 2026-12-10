@@ -208,10 +208,8 @@ pub fn open(
     start: &ConsoleStart,
 ) -> Result<ConsoleOpened> {
     let live = live_consoles(store)?;
-    if !start.new
-        && let Some(row) = live.first()
-    {
-        return focus(host, row);
+    if let Some(row) = existing(home, store, &live, start)? {
+        return focus(host, &row);
     }
     let dir = run_dir(home, start.project.as_deref())?;
     host.ping().context("the terminal host is not running")?;
@@ -314,21 +312,21 @@ pub fn run_here(
     let config = home.load_config()?;
     let mut store = home.open_store()?;
     let live = live_consoles(&mut store)?;
-    if !start.new
-        && let Some(row) = live.first()
-    {
-        return Ok(ConsoleHere::Running(Box::new(row.clone())));
+    if let Some(row) = existing(home, &store, &live, start)? {
+        return Ok(ConsoleHere::Running(Box::new(row)));
     }
-    let dir = run_dir(home, start.project.as_deref())?;
-    let (id, title) = if start.resume {
+    let (id, title, dir) = if start.resume {
         let row = store
             .last_ended_console_session()?
             .context("no earlier console to continue: run `headwork console` without --continue")?;
+        let dir = resume_dir(home, &store, &row, start.project.as_deref())?;
         store.session_resumed(&row.id, Actor::User)?;
-        (row.id, row.rc_name)
+        let title = free_title(&live, name.or(Some(&row.rc_name)));
+        (row.id, title, dir)
     } else {
+        let dir = run_dir(home, start.project.as_deref())?;
         let id = uuid::Uuid::new_v4().to_string();
-        let title = name.map_or_else(|| next_title(&live), ToOwned::to_owned);
+        let title = free_title(&live, name);
         store.record_session(
             &NewSession {
                 id: id.clone(),
@@ -341,7 +339,7 @@ pub fn run_here(
             },
             Actor::User,
         )?;
-        (id, title)
+        (id, title, dir)
     };
     let launcher = std::process::id();
     let launcher_identity = proc::identify(launcher);
@@ -453,4 +451,56 @@ fn start_claude(
     };
     super::launch::record_launch(store, id, &child, &tree)?;
     Ok(child)
+}
+
+fn existing(
+    home: &Home,
+    store: &Store,
+    live: &[SessionRow],
+    start: &ConsoleStart,
+) -> Result<Option<SessionRow>> {
+    if start.new {
+        return Ok(None);
+    }
+    let Some(project) = start.project.as_deref() else {
+        return Ok(live.first().cloned());
+    };
+    let dir = run_dir(home, Some(project))?;
+    for row in live {
+        if store
+            .session_dir(&row.id)?
+            .is_some_and(|ran_in| super::dash_machine::same_path(Path::new(&ran_in), &dir))
+        {
+            return Ok(Some(row.clone()));
+        }
+    }
+    Ok(None)
+}
+
+fn free_title(live: &[SessionRow], wanted: Option<&str>) -> String {
+    wanted
+        .filter(|title| !live.iter().any(|row| row.rc_name == *title))
+        .map_or_else(|| next_title(live), ToOwned::to_owned)
+}
+
+fn resume_dir(
+    home: &Home,
+    store: &Store,
+    row: &SessionRow,
+    project: Option<&str>,
+) -> Result<PathBuf> {
+    let Some(recorded) = store.session_dir(&row.id)? else {
+        return run_dir(home, project);
+    };
+    let recorded = PathBuf::from(recorded);
+    if let Some(project) = project {
+        let wanted = run_dir(home, Some(project))?;
+        if !super::dash_machine::same_path(&recorded, &wanted) {
+            bail!(
+                "the console to continue ran in {}; --continue cannot move it to the main checkout of `{project}`",
+                recorded.display()
+            );
+        }
+    }
+    Ok(recorded)
 }

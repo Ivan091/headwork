@@ -59,7 +59,7 @@ pub enum ActionPath {
     Park,
     /// `POST /api/resume`.
     Resume,
-    /// `POST /api/console`: open the console, or focus the live one.
+    /// `POST /api/console`: open a console, or focus one.
     Console,
     /// `POST /api/dispatch/pause`.
     DispatchPause,
@@ -358,13 +358,18 @@ impl Action {
             }
             ActionPath::Console => {
                 let console: ConsoleBody = serde_json::from_slice(body).map_err(bad)?;
-                if console.new && console.session.is_some() {
-                    return Err(BadBody("`new` and `session` exclude each other".to_owned()));
+                let project = words(console.project)?;
+                let session = words(console.session)?;
+                if session.is_some() && (console.new || project.is_some()) {
+                    return Err(BadBody(
+                        "`session` focuses a live console and excludes `new` and `project`"
+                            .to_owned(),
+                    ));
                 }
                 Ok(Self::Console {
                     new: console.new,
-                    project: words(console.project)?,
-                    session: words(console.session)?,
+                    project,
+                    session,
                 })
             }
             ActionPath::DispatchPause => {
@@ -690,6 +695,49 @@ mod tests {
     fn every_listed_action_has_a_path_that_names_it() {
         for path in ActionPath::ALL {
             assert_eq!(ActionPath::of(&path.sample()), Some(path), "{path:?}");
+        }
+    }
+
+    fn console(body: &str) -> Result<Action, BadBody> {
+        Action::parse(ActionPath::Console, body.as_bytes(), words)
+    }
+
+    #[test]
+    fn the_console_body_carries_new_project_and_session() {
+        assert_eq!(
+            console("{}").unwrap(),
+            Action::Console {
+                new: false,
+                project: None,
+                session: None
+            }
+        );
+        assert_eq!(
+            console(r#"{"new":true,"project":"  demo  "}"#).unwrap(),
+            Action::Console {
+                new: true,
+                project: Some("demo".to_owned()),
+                session: None
+            }
+        );
+        assert_eq!(
+            console(r#"{"session":"s-1","project":""}"#).unwrap(),
+            Action::Console {
+                new: false,
+                project: None,
+                session: Some("s-1".to_owned())
+            }
+        );
+    }
+
+    #[test]
+    fn the_console_body_refuses_a_session_with_new_or_a_project_and_unknown_fields() {
+        for body in [
+            r#"{"new":true,"session":"s-1"}"#,
+            r#"{"project":"demo","session":"s-1"}"#,
+            r#"{"x":1}"#,
+        ] {
+            assert!(console(body).is_err(), "{body}");
         }
     }
 

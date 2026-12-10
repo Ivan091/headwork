@@ -156,14 +156,14 @@ in `<home>/rules/console.md`).
 - Several consoles run at once, each in its own tab titled `console`, `console-2`, ... (the lowest free number). Asked again,
   headwork focuses the newest live one (with `--here`, names its session) and starts none; `--new` starts another
   (`docs/decisions/2026-12-10-several-consoles.md`). `--project P` runs it in P's main checkout instead of `<home>/console/`, so
-  P's `CLAUDE.md` is its context; the rules and guard are the same there (no edits, git writes or builds), and an unknown
+  P's `CLAUDE.md` is its context; without `--new`, `--project P` focuses the console already running in P's checkout and otherwise starts one. The rules and guard are the same there (no edits, git writes or builds), and an unknown
   project is an error naming the known ones.
   The dashboard's Machine panel lists every live console with Focus, and has New console with a project pick (`POST /api/console`).
-- `--continue` resumes the newest ended console conversation; without it every console starts fresh. Close it with `/exit`.
+- `--continue` resumes the newest ended console conversation in the folder it ran in (`--project` with a different folder is refused), under the title the opener chose or, when a live console holds it, the lowest free one; without it every console starts fresh. Close it with `/exit`.
 - It has read tools, the backlog's tools and the task actions (close, drop, cancel, queue, answer, clean, reap, review
   reopen), and no spawn: work starts from a backlog item. Park, resume, restart, update, `tick --install`, publishing and
   logins stay the user's: type them in its pane as `! headwork park`.
-- Park and resume leave it out; it holds no task folder, so `restart` does not wait on it. `reap` and `leftovers` treat
+- Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` and `leftovers` treat
   it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork
   board` shows them under "sessions without a task".
 
