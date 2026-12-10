@@ -573,3 +573,30 @@ fn a_task_waits_on_its_dependency_until_that_merges() {
     let waiting = store.waiting_dependency(&second).unwrap().unwrap();
     assert_eq!(waiting.id, first.id, "waits on the first");
 }
+
+#[test]
+fn only_a_merge_choice_the_user_made_counts_as_the_users() {
+    let (mut store, config) = store();
+    let hooked = task(&mut store, &config, "hooked");
+    let chosen = task(&mut store, &config, "chosen");
+    let set = |store: &mut Store, id, actor| {
+        store
+            .set_task_merge(
+                id,
+                headwork_core::MergeMode::Ask,
+                headwork_core::DecidedBy::User,
+                actor,
+            )
+            .unwrap();
+    };
+    set(&mut store, hooked.id, Actor::Hook);
+    set(&mut store, chosen.id, Actor::User);
+    assert!(
+        !store.merge_chosen_by_user(hooked.id).unwrap(),
+        "a hook-logged event is not the user's"
+    );
+    assert!(
+        store.merge_chosen_by_user(chosen.id).unwrap(),
+        "a user-logged event is"
+    );
+}

@@ -450,8 +450,8 @@ impl Store {
         Ok(age.map(seconds))
     }
 
-    /// Whether the user chose the task's merge mode: a `flags-set` event of the task names a merge mode decided by the
-    /// user (their `merge ask` or `merge auto` in the tab). A mode the table defaulted or a plan named is not.
+    /// Whether the user chose the task's merge mode: a `flags-set` event the user made names a merge mode decided by the
+    /// user (their `merge ask` or `merge auto` in the tab, or `spawn --merge`). A mode the table defaulted, a plan named or a hook set is not.
     ///
     /// # Errors
     ///
@@ -460,7 +460,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT 1 FROM events WHERE task_id = ?1 AND type = 'flags-set'
+                "SELECT 1 FROM events WHERE task_id = ?1 AND type = 'flags-set' AND actor = 'user'
                  AND json_extract(data, '$.merge') IS NOT NULL AND json_extract(data, '$.decided_by') = 'user' LIMIT 1",
                 params![task.0],
                 |_| Ok(()),
