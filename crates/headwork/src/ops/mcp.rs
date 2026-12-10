@@ -403,9 +403,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Mark your epic done: only when it needs no more work. Refused while a child is open (backlog, in progress, ",
             "blocked), naming them, except the child linked to your own task (a re-plan's), which is finished with the ",
-            "epic; otherwise leave the epic in progress. On an integration epic (one with an epic branch) it does not finish ",
-            "the epic: it adds the integration child, which merges the epic branch into the default branch once every ",
-            "other child is done, and finishes your own child; when that child exists already, it only finishes your own.",
+            "epic; otherwise leave the epic in progress.",
         ),
         schema: || {
             object(
@@ -450,9 +448,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "analysis_split",
         description: concat!(
             "Make the item you analyze an epic, once and never back, when it takes several tasks; the `plan_*` tools then ",
-            "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`. The epic is plain by ",
-            "default (each part merges into the default branch); set `integration` only for a large change that cannot land ",
-            "piece by piece.",
+            "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`. Each part merges into the ",
+            "default branch on its own, so split it so every part is safe on master and the user-visible switch is wired last.",
         ),
         schema: || object(json!({}), &[]),
     },

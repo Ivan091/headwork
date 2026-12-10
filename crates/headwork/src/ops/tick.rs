@@ -53,7 +53,12 @@ use headwork_core::removal::RemovalDecision;
 /// How long a held item waits before `item-held-long` stands.
 const HELD_LONG_HOURS: u32 = 24;
 
-const RETIRED_FINDINGS: [&str; 2] = ["config-stale", "config-drift"];
+const RETIRED_FINDINGS: [&str; 4] = [
+    "config-stale",
+    "config-drift",
+    "epic-migration-second",
+    "epic-merged-early",
+];
 
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 

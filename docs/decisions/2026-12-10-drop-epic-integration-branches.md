@@ -29,7 +29,7 @@ on master and the user-visible switch is wired last (`docs/backlog.md`, section 
 - Core: `backlog/integration.rs`, the guard rule `epic-merge-hold` and its scope, the integration facts and steps of the epic
   runner, `MoveVia::EarlyStart` and `MoveVia::EpicSync`, `NotRespawned::WaitsOnDependency`, the findings
   `epic-migration-second` and `epic-merged-early`, `[epics] integration_review`, `takes_integration` and
-  `project.<name>.migrations` (it only fed the epic migration slot). The retired keys fail with a message
+  `project.<name>.migrations` (it only fed the epic migration slot). The retired keys are ignored with a warning
   (`RETIRED_KEYS`, `RETIRED_OVERLAY_KEYS`).
 - Binary: the epic branch, integration child, sync, conflict and rebase code of the runner, `plan_integration`,
   `headwork epic integrate`, `backlog edit --integration`, the `integration` params of `backlog_add` and `analysis_split`,
@@ -43,9 +43,9 @@ on master and the user-visible switch is wired last (`docs/backlog.md`, section 
 The plain epic runner (claims, re-plans, the churn block, `max_parallel`, the stage caps, stale claims) and the per-project
 one-migration start hold (`docs/backlog.md`, section 22).
 
-Left in place on purpose, because other code still uses them and removing them is a separate change: the `{base}` template
-variable and `TaskVars.base` (always the default `HEAD` now), the worktree-with-a-base code of the adapters, and the helpers
-`added_files` / `branch_added_files` and the `checks_within` call of the git host.
+Left in place on purpose, as separate cleanups (filed on the backlog): the `{base}` template variable and `TaskVars.base`
+(always the default `HEAD` now), the worktree-with-a-base code of the adapters, `branch_diff` (reached only from its own
+tests now), `checks_within` and `HOOK_GH_TIMEOUT`.
 
 ## Risks accepted
 

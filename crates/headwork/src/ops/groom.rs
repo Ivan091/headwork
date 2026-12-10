@@ -88,7 +88,6 @@ pub fn start(store: &mut Store, env: &Env<'_>, project: &str) -> Result<Change> 
         spawned: Some(Started::of(item.id, None, spawned)),
         spawn_failed: None,
         queue: Vec::new(),
-        integration: None,
         wip_over: None,
     })
 }

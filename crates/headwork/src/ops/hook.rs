@@ -922,8 +922,7 @@ fn enforced_rules(config: &Config) -> Vec<RuleId> {
         .collect()
 }
 
-/// The facts of a worker's task: its Fable allowance, allowed user-only commands, name, kind flags and, for a part of an
-/// integration epic, its pull request base and merge hold.
+/// The facts of a worker's task: its Fable allowance, allowed user-only commands, name and kind flags.
 fn task_facts(
     scope: &mut Scope,
     store: &Store,

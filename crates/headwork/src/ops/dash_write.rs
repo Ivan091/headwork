@@ -3202,7 +3202,6 @@ mod tests {
             spawned: None,
             spawn_failed: None,
             queue: Vec::new(),
-            integration: None,
             wip_over: None,
         }
     }
