@@ -51,7 +51,7 @@ pub const BUILD_TOOLS: &[&str] = &[
 /// stays open.
 pub const ADMIN_COMMANDS: &[&str] = &[
     "spawn", "queue", "drop", "close", "park", "resume", "import", "tick", "retitle", "launch",
-    "finish", "exited", "install", "update", "reap", "mcp",
+    "finish", "exited", "install", "update", "reap", "mcp", "console",
 ];
 
 /// The variables that tell the headwork CLI and MCP server which session calls and which store it acts on.

@@ -969,6 +969,7 @@ fn worker_admin_table() {
         ),
         ("headwork queue", Some(RuleId::WorkerAdmin)),
         ("headwork park", Some(RuleId::WorkerAdmin)),
+        ("headwork console", Some(RuleId::WorkerAdmin)),
         ("headwork resume", Some(RuleId::WorkerAdmin)),
         ("headwork import", Some(RuleId::WorkerAdmin)),
         ("headwork tick", Some(RuleId::WorkerAdmin)),
