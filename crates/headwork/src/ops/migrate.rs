@@ -23,6 +23,9 @@ pub const EXIT_CONFIRM: u8 = 3;
 /// The exit code `apply` gives when it stopped at a `user` step.
 pub const EXIT_USER: u8 = 4;
 
+/// The exit code `apply` gives when the installed build does not carry the note yet.
+pub const EXIT_UNRELEASED: u8 = 5;
+
 /// A repository the notes are read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -89,6 +92,8 @@ pub struct Entry {
     pub file: String,
     /// Whether the file is in the checkout's `HEAD` already.
     pub in_head: bool,
+    /// Whether the installed build's commit holds the file; `None` when no clone here resolves that commit.
+    pub in_build: Option<bool>,
     /// What is wrong with the file.
     pub problems: Vec<String>,
     #[serde(skip)]
@@ -187,6 +192,12 @@ impl fmt::Display for Report {
                 write!(f, "  {}", entry.title)?;
             }
             writeln!(f)?;
+            if entry.standing == Standing::Unreleased {
+                writeln!(
+                    f,
+                    "                  comes with the next release: `headwork update`"
+                )?;
+            }
             for problem in &entry.problems {
                 writeln!(f, "                  {problem}")?;
             }
@@ -207,6 +218,22 @@ impl fmt::Display for Report {
 ///
 /// Fails when the store cannot be read.
 pub fn report(store: &Store, home: &Home, config: &Config, fetch: bool) -> Result<Report> {
+    report_at(store, home, config, fetch, crate::version::commit())
+}
+
+/// [`report`] for the build made from `installed`: a note whose file that commit's tree lacks is
+/// [`Standing::Unreleased`] until the build carries it.
+///
+/// # Errors
+///
+/// Fails when the store cannot be read.
+pub fn report_at(
+    store: &Store,
+    home: &Home,
+    config: &Config,
+    fetch: bool,
+    installed: Option<&str>,
+) -> Result<Report> {
     let here = machine(config);
     let mut entries = Vec::new();
     let mut errors = Vec::new();
@@ -224,11 +251,15 @@ pub fn report(store: &Store, home: &Home, config: &Config, fetch: bool) -> Resul
                 unread: false,
             });
         }
-        match read_source(&source, &repo, &mut cache) {
+        match read_source(&source, &repo, &mut cache, installed) {
             Ok(mut parsed) => {
                 let notes: Vec<Note> = parsed.iter().filter_map(|p| p.note.clone()).collect();
                 let recorded = store.settled_migrations(&source.repo)?;
-                let stands = standings(&notes, &recorded, &here);
+                let carried: BTreeMap<String, bool> = parsed
+                    .iter()
+                    .filter_map(|entry| Some((entry.id.clone(), entry.in_build?)))
+                    .collect();
+                let stands = standings(&notes, &recorded, &here, &carried);
                 for entry in &mut parsed {
                     if let Some(note) = entry.note() {
                         entry.standing = stands
@@ -261,7 +292,9 @@ struct CachedRepo {
     dir: String,
     default_sha: String,
     head_sha: String,
-    files: Vec<(String, String, bool)>,
+    #[serde(default)]
+    installed: Option<String>,
+    files: Vec<(String, String, bool, Option<bool>)>,
 }
 
 /// What the last read found, per repository key; a repository whose default ref and `HEAD` are unchanged and whose notes all
@@ -285,34 +318,56 @@ impl ReadCache {
         }
     }
 
-    fn hit(&self, source: &Source, default_sha: &str, head_sha: &str) -> Option<Vec<NoteFile>> {
+    fn hit(
+        &self,
+        source: &Source,
+        default_sha: &str,
+        head_sha: &str,
+        installed: Option<&str>,
+    ) -> Option<Vec<NoteFile>> {
         let cached = self.repos.get(&source.repo)?;
         (cached.dir == slashed(&source.dir)
             && cached.default_sha == default_sha
-            && cached.head_sha == head_sha)
+            && cached.head_sha == head_sha
+            && cached.installed.as_deref() == installed)
             .then(|| {
                 cached
                     .files
                     .iter()
-                    .map(|(path, text, in_head)| NoteFile {
+                    .map(|(path, text, in_head, in_build)| NoteFile {
                         path: path.clone(),
                         text: Ok(text.clone()),
                         in_head: *in_head,
+                        in_build: *in_build,
                     })
                     .collect()
             })
     }
 
-    fn keep(&mut self, source: &Source, stamp: Option<(String, String)>, files: &[NoteFile]) {
+    fn keep(
+        &mut self,
+        source: &Source,
+        stamp: Option<(String, String)>,
+        installed: Option<&str>,
+        files: &[NoteFile],
+    ) {
         let cached = stamp.and_then(|(default_sha, head_sha)| {
             let files = files
                 .iter()
-                .map(|file| Some((file.path.clone(), file.text.clone().ok()?, file.in_head)))
+                .map(|file| {
+                    Some((
+                        file.path.clone(),
+                        file.text.clone().ok()?,
+                        file.in_head,
+                        file.in_build,
+                    ))
+                })
                 .collect::<Option<Vec<_>>>()?;
             Some(CachedRepo {
                 dir: slashed(&source.dir),
                 default_sha,
                 head_sha,
+                installed: installed.map(str::to_owned),
                 files,
             })
         });
@@ -323,17 +378,22 @@ impl ReadCache {
     }
 }
 
-fn read_source(source: &Source, repo: &NoteRepo, cache: &mut ReadCache) -> Result<Vec<Entry>> {
+fn read_source(
+    source: &Source,
+    repo: &NoteRepo,
+    cache: &mut ReadCache,
+    installed: Option<&str>,
+) -> Result<Vec<Entry>> {
     let reference = repo.default_ref()?;
     let stamp = repo.sha_of(&reference).zip(repo.head_sha());
     let cached = stamp
         .as_ref()
-        .and_then(|(default_sha, head_sha)| cache.hit(source, default_sha, head_sha));
+        .and_then(|(default_sha, head_sha)| cache.hit(source, default_sha, head_sha, installed));
     let files = if let Some(files) = cached {
         files
     } else {
-        let files = repo.read_all(&reference)?;
-        cache.keep(source, stamp, &files);
+        let files = repo.read_all(&reference, installed)?;
+        cache.keep(source, stamp, installed, &files);
         files
     };
     let texts: Vec<(String, Result<String, String>)> = files
@@ -349,6 +409,7 @@ fn read_source(source: &Source, repo: &NoteRepo, cache: &mut ReadCache) -> Resul
             title: parsed.title,
             standing: Standing::Invalid,
             in_head: file.in_head,
+            in_build: file.in_build,
             file: file.path,
             problems: parsed.problems,
             note: parsed.note,
@@ -449,6 +510,8 @@ pub enum Outcome {
     },
     /// The note does not apply on this machine or its file is invalid; nothing ran.
     NotApplicable,
+    /// The installed build does not carry the note yet; nothing ran.
+    Unreleased,
     /// A step failed; nothing is recorded.
     Failed {
         /// The step, counted from 1; 0 for the pull before the steps.
@@ -478,6 +541,7 @@ impl Outcome {
         match self {
             Self::Applied { .. } | Self::AlreadySettled { .. } | Self::NotApplicable => 0,
             Self::Failed { .. } => 1,
+            Self::Unreleased => EXIT_UNRELEASED,
             Self::Ask {
                 kind: StepKind::User,
                 ..
@@ -493,6 +557,10 @@ impl fmt::Display for Outcome {
             Self::Applied { detail } => writeln!(f, "applied\n{detail}"),
             Self::AlreadySettled { state } => writeln!(f, "already {}", state.as_str()),
             Self::NotApplicable => writeln!(f, "not applicable on this machine"),
+            Self::Unreleased => writeln!(
+                f,
+                "the installed build does not carry this note yet; nothing ran. Run `headwork update`, then apply it"
+            ),
             Self::Failed { step, output } => writeln!(f, "step {step} failed:\n{output}"),
             Self::Ask {
                 step,
@@ -545,6 +613,7 @@ fn locate<'a>(found: &'a Report, address: &str) -> Result<&'a Entry> {
 
 const fn unsettled_outcome(standing: Standing) -> Option<Outcome> {
     match standing {
+        Standing::Unreleased => Some(Outcome::Unreleased),
         Standing::Applied => Some(Outcome::AlreadySettled {
             state: Settled::Applied,
         }),
@@ -863,6 +932,7 @@ mod tests {
             standing: Standing::Pending,
             file: format!("migrations/{id}.toml"),
             in_head: true,
+            in_build: None,
             problems: Vec::new(),
             note: None,
             dir: PathBuf::new(),
@@ -909,8 +979,46 @@ mod tests {
             .exit_code(),
             ask(StepKind::Confirm).exit_code(),
             ask(StepKind::User).exit_code(),
+            Outcome::Unreleased.exit_code(),
         ];
-        assert_eq!(codes, [0, 1, EXIT_CONFIRM, EXIT_USER], "exit codes");
+        assert_eq!(
+            codes,
+            [0, 1, EXIT_CONFIRM, EXIT_USER, EXIT_UNRELEASED],
+            "exit codes"
+        );
+    }
+
+    #[test]
+    fn apply_stops_on_an_unreleased_note_before_any_step() {
+        assert_eq!(
+            unsettled_outcome(Standing::Unreleased),
+            Some(Outcome::Unreleased),
+            "unreleased"
+        );
+        assert_eq!(unsettled_outcome(Standing::Pending), None, "pending runs");
+        assert_eq!(EXIT_UNRELEASED, 5, "exit 5");
+        assert!(
+            Outcome::Unreleased.to_string().contains("headwork update"),
+            "says to update"
+        );
+    }
+
+    #[test]
+    fn only_a_pending_note_counts_as_pending() {
+        let mut waiting = entry("a", "one");
+        waiting.standing = Standing::Unreleased;
+        let report = Report {
+            entries: vec![waiting, entry("a", "two")],
+            errors: Vec::new(),
+        };
+        let addresses: Vec<String> = report.pending().iter().map(|e| e.address()).collect();
+        assert_eq!(addresses, ["a/two"], "unreleased stays out of Needs you");
+        assert!(
+            report
+                .to_string()
+                .contains("comes with the next release: `headwork update`"),
+            "list says when"
+        );
     }
 
     #[test]

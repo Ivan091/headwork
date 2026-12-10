@@ -188,10 +188,17 @@ impl NoteRepo {
     /// Every `*.toml` file in `migrations/` at `reference`, sorted by path, with its text and whether the same path is in
     /// `HEAD`, all read through one `git cat-file --batch` process.
     ///
+    /// With `installed`, the commit the running build was made from, each file also says whether that commit's tree holds
+    /// it ([`NoteFile::in_build`]); a commit this checkout does not have answers `None` for every file.
+    ///
     /// # Errors
     ///
     /// Fails when git does not start or answers in a form this reader does not know.
-    pub fn read_all(&self, reference: &str) -> Result<Vec<NoteFile>, NotesError> {
+    pub fn read_all(
+        &self,
+        reference: &str,
+        installed: Option<&str>,
+    ) -> Result<Vec<NoteFile>, NotesError> {
         let failed = |output: String| NotesError::Failed {
             command: "git cat-file --batch".to_owned(),
             output,
@@ -207,7 +214,9 @@ impl NoteRepo {
             .spawn_logged()
             .map_err(|source| failed(source.to_string()))?;
         let result = match (child.stdin.take(), child.stdout.take()) {
-            (Some(stdin), Some(stdout)) => batch_notes(stdin, BufReader::new(stdout), reference),
+            (Some(stdin), Some(stdout)) => {
+                batch_notes(stdin, BufReader::new(stdout), reference, installed)
+            }
             _ => Err("no pipes".to_owned()),
         };
         if result.is_err() {
@@ -296,6 +305,8 @@ pub struct NoteFile {
     pub text: Result<String, String>,
     /// Whether the same path exists in the checkout's `HEAD`.
     pub in_head: bool,
+    /// Whether the installed build's commit holds the same path; `None` when there is no such commit to ask.
+    pub in_build: Option<bool>,
 }
 
 /// One reply of `git cat-file --batch`: the header's words, and the body unless the object is missing.
@@ -355,7 +366,15 @@ fn batch_notes(
     mut stdin: ChildStdin,
     mut reader: BufReader<ChildStdout>,
     reference: &str,
+    installed: Option<&str>,
 ) -> Result<Vec<NoteFile>, String> {
+    let installed = match installed {
+        Some(commit) => {
+            let (_, body) = batch_ask(&mut stdin, &mut reader, &format!("{commit}^{{commit}}"))?;
+            body.map(|_| commit)
+        }
+        None => None,
+    };
     let (_, tree) = batch_ask(&mut stdin, &mut reader, &format!("{reference}:{NOTES_DIR}"))?;
     let Some(tree) = tree else {
         return Ok(Vec::new());
@@ -377,10 +396,18 @@ fn batch_notes(
             .map(|body| String::from_utf8_lossy(&body).into_owned())
             .ok_or_else(|| format!("{path} is missing at {reference}"));
         let (_, head) = batch_ask(&mut stdin, &mut reader, &format!("HEAD:{path}"))?;
+        let in_build = match installed {
+            Some(commit) => {
+                let (_, built) = batch_ask(&mut stdin, &mut reader, &format!("{commit}:{path}"))?;
+                Some(built.is_some())
+            }
+            None => None,
+        };
         files.push(NoteFile {
             path,
             text,
             in_head: head.is_some(),
+            in_build,
         });
     }
     Ok(files)
@@ -470,24 +497,65 @@ mod tests {
         git(&origin, &["commit", "-q", "-m", "second"]);
         repo.fetch().unwrap();
         let reference = repo.default_ref().unwrap();
-        let files = repo.read_all(&reference).unwrap();
-        let seen: Vec<(&str, Option<&str>, bool)> = files
+        let files = repo.read_all(&reference, None).unwrap();
+        let seen: Vec<(&str, Option<&str>, bool, Option<bool>)> = files
             .iter()
-            .map(|file| (file.path.as_str(), file.text.as_deref().ok(), file.in_head))
+            .map(|file| {
+                (
+                    file.path.as_str(),
+                    file.text.as_deref().ok(),
+                    file.in_head,
+                    file.in_build,
+                )
+            })
             .collect();
         assert_eq!(
             seen,
             [
-                ("migrations/a.toml", Some("id = \"a\"\n"), true),
-                ("migrations/b.toml", Some("id = \"b\"\n"), false),
+                ("migrations/a.toml", Some("id = \"a\"\n"), true, None),
+                ("migrations/b.toml", Some("id = \"b\"\n"), false, None),
             ],
             "sorted toml files, b not pulled yet"
         );
         assert_eq!(repo.sha_of(&reference).unwrap().len(), 40, "default sha");
         assert_ne!(repo.sha_of(&reference), repo.head_sha(), "head is behind");
         assert!(
-            repo.read_all("origin/nowhere").unwrap().is_empty(),
+            repo.read_all("origin/nowhere", None).unwrap().is_empty(),
             "no such ref"
+        );
+    }
+
+    #[test]
+    fn the_installed_commit_says_which_notes_the_build_carries() {
+        let (root, repo) = fixture();
+        let origin = root.path().join("origin");
+        std::fs::write(origin.join("migrations/b.toml"), "id = \"b\"\n").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-q", "-m", "second"]);
+        repo.fetch().unwrap();
+        let reference = repo.default_ref().unwrap();
+        let installed = repo.head_sha().unwrap();
+        let built = |commit: &str| -> Vec<Option<bool>> {
+            repo.read_all(&reference, Some(commit))
+                .unwrap()
+                .iter()
+                .map(|file| file.in_build)
+                .collect()
+        };
+        assert_eq!(
+            built(&installed),
+            [Some(true), Some(false)],
+            "b was added after the installed commit"
+        );
+        assert_eq!(
+            built(&repo.sha_of(&reference).unwrap()),
+            [Some(true), Some(true)],
+            "the newest commit carries both"
+        );
+        assert_eq!(
+            built(&"0".repeat(40)),
+            [None, None],
+            "a commit this clone does not have"
         );
     }
 

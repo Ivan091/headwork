@@ -235,7 +235,7 @@ Migration notes (`docs/migrations.md`) tell another machine what a change asks o
 `migrations/`, read from the remote default branch (`adapters/src/notes.rs`: fetch in batch ssh mode, `git show`, never the working
 tree), parsed and checked by `core/src/migrate.rs`, recorded per machine in `migrations_applied` (migration 0023,
 `store/src/migrations.rs`) and run by `headwork migrate` (`ops/migrate.rs`: sources are the projects' main checkouts). `doctor` check `migrations-pending` and the tick
-finding `migration-pending` (which reaches the user through the notifier, the digest and the dashboard) surface pending notes
+finding `migration-pending` (which reaches the user through the notifier, the digest and the dashboard) surface pending notes (a note the installed build does not carry yet is `unreleased` and waits; exit 5 of `apply`, `docs/decisions/2026-12-10-notes-wait-for-release.md`)
 (the `update.json` notices were removed on 2026-12-08);
 `scripts/check.sh` validates `migrations/` and, on a pull request, its `Migration:` line; `release.yml` lists new notes in the
 release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`.
