@@ -2,7 +2,7 @@
 
 Backlog #540, part 1: the store, the runners and the CLI. The dashboard UI is part 2.
 
-- Any of the five columns (`todo`, `in_progress`, `needs_you`, `on_hold`, `paused`) can have a limit; a column holding more
+- Any of the six columns (`analyze`, `todo`, `in_progress`, `needs_you`, `on_hold`, `paused`) can have a limit; a column holding more
   than its limit is flagged (`over`). Two limits gate the runners: `in_progress` (no new pull while the column holds at
   least its limit) and `needs_you` (no new pull while at least that many items wait on the user). The limits cover the whole
   board, not one project.

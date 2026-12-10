@@ -940,6 +940,9 @@ kinds = [\"code\", \"explore\"]
 ",
         REVIEWS_RUN,
     );
+    rig.store
+        .clear_column_limit(headwork_core::wip::ColumnKey::InProgress, Actor::User)
+        .unwrap();
     let epic = rig.epic("Epic");
     let planned = |review, merge| ItemShape {
         parent: Some(epic),
