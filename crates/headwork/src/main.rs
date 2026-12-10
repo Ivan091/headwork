@@ -2739,6 +2739,17 @@ fn item_spawn_commands(
     )
 }
 
+fn spawn_dependency(store: &Store, after: Option<&str>) -> Result<Option<TaskId>> {
+    after
+        .map(|name| {
+            Ok(store
+                .find_task(name)?
+                .with_context(|| format!("no task named `{name}`"))?
+                .id)
+        })
+        .transpose()
+}
+
 fn spawn_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2746,15 +2757,7 @@ fn spawn_command(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     refuse_removed_spawn_flags(&args)?;
-    let depends_on = match &args.after {
-        Some(name) => Some(
-            store
-                .find_task(name)?
-                .with_context(|| format!("no task named `{name}`"))?
-                .id,
-        ),
-        None => None,
-    };
+    let depends_on = spawn_dependency(store, args.after.as_deref())?;
     let kind = args.kind.unwrap_or_else(|| "task".to_owned());
     let project = ProjectName::new(args.project.clone())?;
     let in_main = ctx
