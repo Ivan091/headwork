@@ -424,7 +424,7 @@ backups); the snapshot is the view.
 
 `headwork dispatch [status] [--json] | pause [--note N] | resume` (user only; the guard rule `worker-admin` refuses it
 in a worker session) stores a switch on the `machine` row: `dispatch_paused_at`, `dispatch_paused_by`,
-`dispatch_pause_note` (migration 0056, `docs/decisions/2026-12-10-dispatch-pause.md`). `Store::dispatch()` is
+`dispatch_pause_note` (migration 0057, `docs/decisions/2026-12-10-dispatch-pause.md`). `Store::dispatch()` is
 `Dispatch::Running` or `Paused { since, by, note }`; pausing a paused switch keeps `since` and updates the note;
 resuming a running one does nothing. Events: `dispatch-paused`, `dispatch-resumed`, `dispatch-override`.
 

@@ -3,7 +3,7 @@
 While dispatch is paused nothing moves new work to in progress and nothing brings back stopped work; live tasks, their
 parts, reviews and jobs go on (#554, from the analysis of #555). It is not a `MachineMode`: the mode means park and
 resume progress, a pause must survive both, and a mode would stop the tick's recovery stages. The switch is three
-columns on the `machine` row (migration 0056) and a `dispatch_override` flag on `tasks`.
+columns on the `machine` row (migration 0057) and a `dispatch_override` flag on `tasks`.
 
 Choices taken: the start guard checks the machine mode first (a parked machine keeps its own refusal), then the pause,
 before holds, dependencies and caps; a part of a live task (`DispatchGate::PausedButPart`) and a task the user started
