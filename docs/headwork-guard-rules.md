@@ -27,7 +27,7 @@ reported as `console-admin`.
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
 2026-12-04): `worker-admin` refuses the CLI commands that act outside a worker's task, `headwork mcp` among them, also behind a launcher
 (`cmd /c`, `powershell -Command`, `Start-Process`, `iex`, `bash -lc`) or a wrapper (`nice`, `timeout`, `stdbuf`, ...);
-a line that changes `HEADWORK_HOME` for headwork (open only on a line whose headwork commands are all `headwork dash`; here-document bodies, `headwork wait`, `headwork migrate check` and a `headwork gate run` of a command that is not headwork's do not count, `docs/decisions/2026-12-11-worker-admin-heredocs.md`);
+a line that changes `HEADWORK_HOME` for headwork (open only on a line whose headwork commands are all `headwork dash`; a text mention of it in a here-document body, or on a line whose only headwork commands are `headwork wait` or `headwork migrate check`, is not counted as a change, while a write in front of or exported before any of them still is, `docs/decisions/2026-12-11-worker-admin-heredocs.md`);
 any line that writes `HEADWORK_SESSION` or `HEADWORK_ROLE`, whatever its program (reads stay open in Bash); in
 PowerShell any line that names one of the three; a shell fed from stdin on a line naming headwork; a launcher nested too
 deep to read; and `powershell -EncodedCommand`. Over a sandbox home (`headwork dev init`) the rule opens two more
