@@ -152,3 +152,36 @@ fn migration_0061_drops_the_integration_tables_and_column_of_a_database_that_has
         .unwrap();
     assert_eq!(text, "an epic", "the item itself stays");
 }
+
+#[test]
+fn a_fresh_store_has_none_of_the_dropped_table_or_columns() {
+    use headwork_store::migrate;
+    use rusqlite::Connection;
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrate(&mut conn).unwrap();
+    let table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rules'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(table, 0, "the rules table is gone");
+    for (table, column) in [
+        ("tasks", "handoff_path"),
+        ("worktrees", "head"),
+        ("worktrees", "dirty_files"),
+        ("parks", "orchestrator_session"),
+        ("sessions", "tool_in_flight"),
+    ] {
+        let found: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, column],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 0, "{table}.{column} is gone");
+    }
+}

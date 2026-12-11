@@ -174,7 +174,6 @@ pub enum Stuck {
 #[must_use]
 pub const fn stuck_after(
     idle_s: Option<u64>,
-    tool_in_flight: bool,
     screen_unchanged: Option<bool>,
     after_s: u64,
 ) -> Stuck {
@@ -182,7 +181,7 @@ pub const fn stuck_after(
         Some(idle) => idle >= after_s,
         None => false,
     };
-    if !quiet || tool_in_flight {
+    if !quiet {
         return Stuck::No;
     }
     match screen_unchanged {
@@ -332,8 +331,6 @@ pub enum MergedSession {
     Live {
         /// Seconds since its last hook event, none when there was none.
         idle_s: Option<u64>,
-        /// A tool call is running.
-        tool_in_flight: bool,
     },
 }
 
@@ -348,14 +345,7 @@ pub const fn merged_grace_over(age_s: u64, session: MergedSession, limits: &Limi
     }
     match session {
         MergedSession::Gone => true,
-        MergedSession::Live {
-            tool_in_flight: true,
-            ..
-        } => false,
-        MergedSession::Live {
-            idle_s,
-            tool_in_flight: false,
-        } => match idle_s {
+        MergedSession::Live { idle_s } => match idle_s {
             Some(idle) => idle >= limits.merged_grace,
             None => true,
         },
@@ -511,18 +501,17 @@ Is this a project you created or one you trust?
 
     #[test]
     fn the_stuck_threshold_is_the_one_given() {
-        for (idle, tool, same, after, expected) in [
-            (Some(59), false, Some(true), 60, Stuck::No),
-            (Some(60), false, Some(true), 60, Stuck::Yes),
-            (Some(60), false, None, 60, Stuck::Sample),
-            (Some(100), true, Some(true), 60, Stuck::No),
-            (Some(100), false, Some(true), 0, Stuck::Yes),
-            (None, false, Some(true), 0, Stuck::No),
+        for (idle, same, after, expected) in [
+            (Some(59), Some(true), 60, Stuck::No),
+            (Some(60), Some(true), 60, Stuck::Yes),
+            (Some(60), None, 60, Stuck::Sample),
+            (Some(100), Some(true), 0, Stuck::Yes),
+            (None, Some(true), 0, Stuck::No),
         ] {
             assert_eq!(
-                stuck_after(idle, tool, same, after),
+                stuck_after(idle, same, after),
                 expected,
-                "{idle:?} {tool} {same:?} {after}"
+                "{idle:?} {same:?} {after}"
             );
         }
     }
@@ -604,18 +593,17 @@ Is this a project you created or one you trust?
 
     #[test]
     fn a_session_is_stuck_only_when_quiet_idle_and_unchanged() {
-        for (idle, tool, same, expected) in [
-            (None, false, None, Stuck::No),
-            (Some(59), false, Some(true), Stuck::No),
-            (Some(60), true, Some(true), Stuck::No),
-            (Some(60), false, None, Stuck::Sample),
-            (Some(60), false, Some(false), Stuck::Sample),
-            (Some(600), false, Some(true), Stuck::Yes),
+        for (idle, same, expected) in [
+            (None, None, Stuck::No),
+            (Some(59), Some(true), Stuck::No),
+            (Some(60), None, Stuck::Sample),
+            (Some(60), Some(false), Stuck::Sample),
+            (Some(600), Some(true), Stuck::Yes),
         ] {
             assert_eq!(
-                stuck_after(idle, tool, same, LIMITS.stuck_after),
+                stuck_after(idle, same, LIMITS.stuck_after),
                 expected,
-                "idle {idle:?}, tool {tool}, unchanged {same:?}"
+                "idle {idle:?}, unchanged {same:?}"
             );
         }
     }
@@ -650,32 +638,18 @@ Is this a project you created or one you trust?
 
     #[test]
     fn the_merged_grace_waits_for_a_quiet_session() {
-        let live = |idle_s, tool_in_flight| MergedSession::Live {
-            idle_s,
-            tool_in_flight,
-        };
+        let live = |idle_s| MergedSession::Live { idle_s };
         let cases = [
-            (
-                300,
-                live(Some(300), false),
-                true,
-                "quiet as long as the grace",
-            ),
-            (300, live(Some(299), false), false, "worked a moment ago"),
+            (300, live(Some(300)), true, "quiet as long as the grace"),
+            (300, live(Some(299)), false, "worked a moment ago"),
             (
                 3_600,
-                live(Some(10), false),
+                live(Some(10)),
                 false,
                 "a lead still working long after its first merge",
             ),
-            (300, live(Some(900), true), false, "a tool call is running"),
-            (300, live(None, false), true, "no hook event yet"),
-            (
-                299,
-                live(Some(900), false),
-                false,
-                "the merge is too recent",
-            ),
+            (300, live(None), true, "no hook event yet"),
+            (299, live(Some(900)), false, "the merge is too recent"),
         ];
         for (age, session, over, why) in cases {
             assert_eq!(merged_grace_over(age, session, &LIMITS), over, "{why}");

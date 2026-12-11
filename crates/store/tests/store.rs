@@ -223,7 +223,6 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
                  VALUES (1, 'c', 'question', 'q', '[]', 'open', 't');
              INSERT INTO screen_samples (session_id, hash, at) VALUES ('c', 'x', 't');
              INSERT INTO parks (id, started_at, deadline, root_session) VALUES (1, 't', 't', 'r');
-             INSERT INTO rules (scope, body, version, source) VALUES ('child', 'be kind', 1, 'root');
              INSERT INTO events (at, actor, task_id, session_id, type, data) VALUES
                  ('t', 'root', NULL, 'r', 'park-root', '{\"session\": \"r\"}'),
                  ('t', 'hook', 1, 'c', 'would-deny', '{\"rule\": \"child-edit-outside\"}'),
@@ -261,11 +260,6 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
             "worker note not json",
         ],
         "events renamed"
-    );
-    assert_eq!(
-        strings("SELECT scope || ' ' || source FROM rules"),
-        ["worker orchestrator"],
-        "rules renamed"
     );
     assert!(
         strings("SELECT \"table\" FROM pragma_foreign_key_check").is_empty(),

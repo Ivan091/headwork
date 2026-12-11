@@ -32,7 +32,7 @@ use headwork_core::{
     Trigger, UnsettledFallback,
 };
 use headwork_store::{
-    BacklogMove, EVENT_LAUNCH_RETRY, LaunchRetry, SessionClock, SessionRow, Store, Task, TaskId,
+    BacklogMove, EVENT_LAUNCH_RETRY, LaunchRetry, SessionRow, Store, Task, TaskId,
 };
 use serde::Serialize;
 
@@ -1660,7 +1660,6 @@ impl<'b> Run<'_, 'b> {
                     let clock = self.store.session_clock(&session.id)?;
                     MergedSession::Live {
                         idle_s: clock.idle_age_s,
-                        tool_in_flight: clock.tool_in_flight,
                     }
                 }
                 Some(_) | None => MergedSession::Gone,
@@ -1801,7 +1800,6 @@ impl<'b> Run<'_, 'b> {
                     let clock = self.store.session_clock(&session.id)?;
                     MergedSession::Live {
                         idle_s: clock.idle_age_s,
-                        tool_in_flight: clock.tool_in_flight,
                     }
                 }
                 Some(_) | None => MergedSession::Gone,
@@ -2640,7 +2638,7 @@ impl<'b> Run<'_, 'b> {
                     self.unmark_idle(&session.id)?;
                 }
                 let clock = self.store.session_clock(&session.id)?;
-                let quiet = watch::stuck_after(clock.idle_age_s, clock.tool_in_flight, None, after);
+                let quiet = watch::stuck_after(clock.idle_age_s, None, after);
                 let Some(surface) = session
                     .host_surface
                     .as_deref()
@@ -2650,7 +2648,7 @@ impl<'b> Run<'_, 'b> {
                     if frees_slot {
                         self.unmark_idle(&session.id)?;
                     }
-                    self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
+                    self.hold_stuck(state, id, &session, idle_free.is_some())?;
                     continue;
                 };
                 let surface = SurfaceId(surface.to_owned());
@@ -2672,13 +2670,12 @@ impl<'b> Run<'_, 'b> {
                     .screen_sample(&session.id)?
                     .map(|before| before == hash);
                 self.store.set_screen_sample(&session.id, &hash)?;
-                let verdict =
-                    watch::stuck_after(clock.idle_age_s, clock.tool_in_flight, unchanged, after);
+                let verdict = watch::stuck_after(clock.idle_age_s, unchanged, after);
                 if verdict != Stuck::Yes {
                     if unchanged == Some(false) && frees_slot {
                         self.unmark_idle(&session.id)?;
                     }
-                    self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
+                    self.hold_stuck(state, id, &session, idle_free.is_some())?;
                     continue;
                 }
                 let busy = super::waiting::busy_facts(
@@ -2920,12 +2917,8 @@ impl<'b> Run<'_, 'b> {
         state: TaskState,
         id: TaskId,
         session: &SessionRow,
-        clock: &SessionClock,
         frees_slot: bool,
     ) -> Result<()> {
-        if clock.tool_in_flight {
-            return Ok(());
-        }
         let key = stuck_key(&session.id);
         if !self
             .store
