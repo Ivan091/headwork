@@ -25,7 +25,7 @@ and prompt loop runs in the leads.
 So a task is a tree of depth one: task → lead → parts. Parts do not start parts.
 
 **What the orchestrator still owns:** making tasks (`spawn`, now always a lead), the queue and its order, the machine
-caps, rules (`rule_add`, `rule_retire`), park and resume, `clean`, `reap`, forced close and drop of any task, tasks that
+caps, park and resume, `clean`, `reap`, forced close and drop of any task, tasks that
 span projects, and the status answer. It no longer writes detailed briefs: the brief is the user's request as given,
 plus the project. The lead turns that into a plan with the user.
 
