@@ -33,12 +33,12 @@ use super::{Env, label, title};
 /// The host label of the placeholders older builds left in a free pane.
 ///
 /// Builds before 2026-11-16 started `headwork idle` there; the label lets [`release`] and spawns find and close them.
-/// It has no `/`, so the tick and import, which read `<project>/<slug>` labels, never take it for a worker.
+/// It has no `/`, so the tick, which reads `<project>/<slug>` labels, never takes it for a worker.
 pub const IDLE_LABEL: &str = "headwork:free";
 
 /// The host label of a helper session a worker opens as a tab in its own workspace.
 ///
-/// It has no `/`, so the tick and import never take it for a worker, and a workspace closes with its worker whatever
+/// It has no `/`, so the tick never take it for a worker, and a workspace closes with its worker whatever
 /// helpers still run in it.
 pub const HELPER_LABEL: &str = "headwork:helper";
 

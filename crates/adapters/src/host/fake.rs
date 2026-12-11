@@ -1,4 +1,4 @@
-//! A terminal host in memory that records every call, for tests of spawn, close and import.
+//! A terminal host in memory that records every call, for tests of spawn and close.
 //!
 //! Each workspace holds a [`PaneTree`]: a new workspace is one empty pane, a split halves a pane (the first one, or any
 //! pane side by side) and opens a shell in the new half, and a pane whose last surface closes leaves the tree, its

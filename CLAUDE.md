@@ -22,7 +22,7 @@ crates/
   adapters/             headwork-adapters: process trees (Job Objects), the terminal host (wmux, cmux, zellij, fake), the git host (gh,
                         fake), disks, the claude
                         runtime, worktrees, releases (curl, fake), timed runs
-  headwork/             the binary: CLI (board, log, spawn, queue, close, import, launch, hook, mcp, tick, install) over a small
+  headwork/             the binary: CLI (board, log, spawn, queue, close, launch, hook, mcp, tick, install) over a small
                         lib (home, ops)
 plugin/                 the Claude Code plugin: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`)
 rules/                  built-in worker, lead and explorer rules, injected at SessionStart
@@ -57,7 +57,6 @@ cargo run -p headwork -- dispatch [status] [--json] | pause [--note N] | resume 
 cargo run -p headwork -- close <name> [--force]   # close a task, verified; --force: stuck in closing, PRs merged (or dropped, none), no job
 cargo run -p headwork -- answer <ask-id> <choice>  # answer an ask the tick raised (e.g. keep or delete a worktree) by option number or text
 cargo run -p headwork -- retitle [<name>]   # set the pane titles (name, model, effort) of live sessions
-cargo run -p headwork -- import [--dry-run]  # adopt the orchestrate scripts' children (workers), projects, worktrees
 cargo run -p headwork -- rule test "<cmd>" [--task N] [--branch B] [--background]   # would the guard deny it?
 cargo run -p headwork -- tick [--json]                 # reconcile the store with panes, processes, PRs, disks; shadow unless hooks.enforce
 cargo run -p headwork -- tick --install | --uninstall  # create or remove the Windows task "headwork tick" or the macOS launch agent (after the user's Allow tap)

@@ -20,7 +20,7 @@ path = "junit.xml"
 [profile.pr]
 default-filter = """
 not (
-    binary(park_resume) | binary(epic_runner) | binary(close_import) | binary(migrate)
+    binary(park_resume) | binary(epic_runner) | binary(close_reap) | binary(migrate)
     | binary(tick) | binary(hooks) | binary(backlog) | binary(ops)
 )
 """

@@ -25,7 +25,6 @@ use headwork::ops::effort;
 use headwork::ops::graph::{GraphQuery, Which};
 use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_for};
 use headwork::ops::identity::Identity;
-use headwork::ops::import::{Sources, config_section, import, missing_projects};
 use headwork::ops::install::{Stamp, install};
 use headwork::ops::launch::{StartMode, exited};
 use headwork::ops::mcp::{Server, serve_lines};
@@ -167,21 +166,6 @@ enum Command {
         ask: i64,
         /// The option: its number from 1, or its whole text.
         choice: String,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Adopt the workers, projects and worktrees of the orchestrate scripts.
-    Import {
-        /// The orchestrate `projects.conf`; projects missing from `config.toml` are appended to it.
-        #[arg(long)]
-        projects_conf: Option<PathBuf>,
-        /// The Claude config folder.
-        #[arg(long)]
-        claude_dir: Option<PathBuf>,
-        /// Show what would be adopted and appended, change nothing.
-        #[arg(long)]
-        dry_run: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1799,12 +1783,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             after,
             home,
         } => return self_exit_command(&Home::at(home)?, TaskId(task), &session, after, out),
-        Command::Import {
-            projects_conf,
-            claude_dir,
-            dry_run,
-            json,
-        } => return import_command(projects_conf, claude_dir, dry_run, json, out),
         other @ (Command::Board { .. }
         | Command::Status { .. }
         | Command::Graph { .. }
@@ -2024,7 +2002,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Resume { .. }
         | Command::Finish { .. }
         | Command::SelfExit { .. }
-        | Command::Import { .. }
         | Command::Doctor { .. }
         | Command::Console { .. }
         | Command::Restore { .. }
@@ -3599,74 +3576,6 @@ fn finish_command(home: &Home, task: TaskId, wait_pid: u32) -> Result<ExitCode> 
     } else {
         ExitCode::FAILURE
     })
-}
-
-fn import_command(
-    projects_conf: Option<PathBuf>,
-    claude_dir: Option<PathBuf>,
-    dry_run: bool,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    let home = Home::locate()?;
-    let claude_dir = claude_dir.unwrap_or_else(|| home.expand("~/.claude"));
-    let conf_path =
-        projects_conf.unwrap_or_else(|| claude_dir.join("skills/orchestrate/projects.conf"));
-    let config_path = home.root().join("config.toml");
-    let existing = std::fs::read_to_string(&config_path).ok();
-    let base = existing
-        .clone()
-        .unwrap_or_else(|| "[machine]\nhost = \"wmux\"\n".to_owned());
-    let base_config = Config::parse(&base, &config_path.display().to_string())?;
-    let conf = std::fs::read_to_string(&conf_path).unwrap_or_default();
-    let mut sections = String::new();
-    let mut added = Vec::new();
-    for (name, main) in missing_projects(&conf, &base_config) {
-        let origin = std::process::Command::new("git")
-            .args(["remote", "get-url", "origin"])
-            .current_dir(&main)
-            .output_logged()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
-        sections.push_str(&config_section(&name, &main, origin.as_deref()));
-        added.push(name);
-    }
-    let merged = format!(
-        "{}{sections}",
-        base.trim_end_matches('\n').to_owned() + "\n"
-    );
-    let config = Config::parse(&merged, "the imported config")?;
-    if !dry_run && (existing.is_none() || !sections.is_empty()) {
-        std::fs::create_dir_all(home.root())?;
-        std::fs::write(&config_path, &merged)
-            .with_context(|| format!("writing {}", config_path.display()))?;
-    }
-    let mut store = home.open_store()?;
-    if !dry_run {
-        store.sync_projects(&config)?;
-    }
-    let exe = std::env::current_exe().context("finding the headwork program")?;
-    let ctx = Ctx {
-        home: &home,
-        config: &config,
-        exe: &exe,
-    };
-    let briefs_dir = claude_dir.join("cache/orchestrate/briefs");
-    let sources = Sources {
-        claude_dir: &claude_dir,
-        briefs_dir: &briefs_dir,
-    };
-    let report = ctx.with_env(|env| import(&mut store, env, sources, dry_run))?;
-    if json {
-        json_out(
-            out,
-            &serde_json::json!({ "projects_added": added, "report": report, "dry_run": dry_run }),
-        )?;
-    } else {
-        out.write_all(render::imported(&added, &report, dry_run).as_bytes())?;
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 /// Serves the session's MCP requests. `config.toml` is read again before each request, so a change (such as a new

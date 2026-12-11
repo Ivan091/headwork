@@ -121,7 +121,7 @@ Filled by the same reader that fills `usage` (`ops/usage.rs`), in the same trans
 new lines of a subagent transcript it also reads its `agent-<id>.meta.json` (description, type, model, depth) and
 widens `first_at` and `last_at` to the lines it read. The migration seeds the table from the `usage` rows already
 stored (type and times); `headwork usage --backfill` rereads every transcript and adds the descriptions. The task is
-not stored: it is the calling session's, so it follows a session `headwork import` adopts later. Descriptions are the
+not stored: it is the calling session's, so it follows a session the store learns later. Descriptions are the
 short labels the caller gave the `Agent` call, never prompts or output. A nested subagent's meta names its parent
 (`parentAgentId`, kept in `parent_agent_id`), and it hangs off that agent; `spawn_depth` is shown in the details.
 

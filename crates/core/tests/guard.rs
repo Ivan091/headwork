@@ -1030,7 +1030,6 @@ fn worker_admin_table() {
         ("headwork park", Some(RuleId::WorkerAdmin)),
         ("headwork console", Some(RuleId::WorkerAdmin)),
         ("headwork resume", Some(RuleId::WorkerAdmin)),
-        ("headwork import", Some(RuleId::WorkerAdmin)),
         ("headwork tick", Some(RuleId::WorkerAdmin)),
         ("headwork tick --install", Some(RuleId::WorkerAdmin)),
         ("headwork reap", Some(RuleId::WorkerAdmin)),
