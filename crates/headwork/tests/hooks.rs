@@ -4812,6 +4812,41 @@ fn done_with_a_requested_review_and_nothing_to_review_cancels_it_and_closes() {
     );
 }
 
+fn dropped_empty_review(w: &World) -> bool {
+    w.events()
+        .iter()
+        .any(|event| event.kind == "review-empty-dropped")
+}
+
+#[test]
+fn done_keeps_the_plan_of_an_empty_task_that_has_a_recorded_pull_request() {
+    let mut w = planned_world(Level::Standard);
+    record_pr(&mut w);
+    let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
+    assert!(is_error && text.contains("review-planned"), "{text}");
+    assert!(
+        !dropped_empty_review(&w),
+        "a task with a pull request keeps its review"
+    );
+    assert!(w.store.open_review(w.task.id).unwrap().is_some());
+}
+
+#[test]
+fn done_keeps_a_requested_review_when_there_are_commits_to_review() {
+    let mut w = planned_world(Level::Standard);
+    let tree = w.worktree();
+    std::fs::write(tree.join("change.txt"), "committed").unwrap();
+    git(&tree, &["add", "change.txt"]);
+    git(&tree, &["commit", "-q", "-m", "change"]);
+    w.store
+        .request_review(w.task.id, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
+    assert!(is_error, "{text}");
+    assert!(!dropped_empty_review(&w), "real commits keep the review");
+    assert!(w.store.open_review(w.task.id).unwrap().is_some());
+}
+
 #[test]
 fn done_with_a_planned_review_that_cannot_start_asks_for_review_start() {
     let mut w = planned_world(Level::Standard);
