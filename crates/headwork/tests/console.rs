@@ -489,12 +489,12 @@ mod run_here {
     use headwork_store::Store;
 
     struct Here {
-        dir: common::TestDir,
+        dir: crate::common::TestDir,
     }
 
     impl Here {
         fn new(claude_script: Option<&str>) -> Self {
-            let dir = common::tempdir();
+            let dir = crate::common::tempdir();
             std::fs::create_dir_all(dir.path().join("home")).unwrap();
             std::fs::write(
                 dir.path().join("home/config.toml"),
