@@ -39,7 +39,7 @@ if [[ -z "${CI:-}" && "${HEADWORK_GATE_OFF:-0}" != 1 && "${HEADWORK_HEAVY_HELD:-
   printf 'no headwork on PATH that knows gate: running without a cpu slot\n' >&2
 fi
 
-mkdir -p target/tmp
+mkdir -p target/tmp/home
 tests_tmp=$(cd target/tmp && { pwd -W 2>/dev/null || pwd; })
 export TMP="$tests_tmp" TEMP="$tests_tmp" TMPDIR="$tests_tmp"
 
@@ -128,6 +128,7 @@ else
 fi
 
 if [[ "$quick" == false ]]; then
+  export HOME="$tests_tmp/home" USERPROFILE="$tests_tmp/home" HEADWORK_HOME="$tests_tmp/home/.headwork"
   if cargo nextest --version > /dev/null 2>&1; then
     profile=default
     if [[ -n "${CI:-}" ]]; then

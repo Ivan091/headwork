@@ -144,7 +144,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     std::fs::write(&brief, "# Task\n").unwrap();
     let disks = FakeDisks::new();
     disks.set(dir.path(), 100 * GIB);
-    disks.set(&home_dir(), 100 * GIB);
+    disks.set(&home.expand("~/.claude"), 100 * GIB);
     World {
         shape: if extra.contains("[leads]") {
             TaskShape::Lead
@@ -166,10 +166,6 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         slots: headwork::ops::waiting::FakeSlots::default(),
         dash: FakeDash::default(),
     }
-}
-
-fn home_dir() -> PathBuf {
-    std::env::home_dir().unwrap()
 }
 
 fn world() -> World {
@@ -1654,7 +1650,7 @@ fn a_nearly_full_disk_pauses_the_queue() {
         .transition(first.id, &Trigger::LaunchFailed, Actor::User)
         .unwrap();
     w.disks.set(w.dir.path(), GIB);
-    w.disks.set(&home_dir(), GIB);
+    w.disks.set(&w.home.expand("~/.claude"), GIB);
     let report = run_tick(&mut w);
     assert!(report.queue_paused, "paused");
     assert!(report.started.is_empty(), "nothing started");
@@ -1665,7 +1661,7 @@ fn a_nearly_full_disk_pauses_the_queue() {
         report.lines
     );
     w.disks.set(w.dir.path(), 100 * GIB);
-    w.disks.set(&home_dir(), 100 * GIB);
+    w.disks.set(&w.home.expand("~/.claude"), 100 * GIB);
     let report = run_tick(&mut w);
     assert_eq!(report.started.len(), 1, "started once the disk has room");
 }

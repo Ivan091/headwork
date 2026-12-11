@@ -39,6 +39,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
         run: bash scripts/check.sh --tier "$TIER"
+      - name: tests left the real home alone
+        shell: bash
+        run: |
+          status=0
+          for home in "$HOME" "${USERPROFILE:-}"; do
+            [[ -n "$home" ]] || continue
+            for dir in .headwork .claude; do
+              if [[ -e "$home/$dir" ]]; then
+                printf 'a test wrote to the real home: %s/%s\n' "$home" "$dir" >&2
+                status=1
+              fi
+            done
+          done
+          exit "$status"
       - name: tier audit
         if: always()
         continue-on-error: true

@@ -68,7 +68,7 @@ fn the_tick_sees_a_pane_no_task_owns_in_the_real_host() {
         .unwrap();
     let disks = FakeDisks::new();
     disks.set(dir.path(), 100 * GIB);
-    disks.set(&std::env::home_dir().unwrap(), 100 * GIB);
+    disks.set(&home.expand("~/.claude"), 100 * GIB);
     let git = FakeGit::new();
     let limits = Limits::from_config(&config.watch);
     let env = Env {
