@@ -71,6 +71,10 @@ gate inside it must pass; the release notes come from `headwork release-notes` (
    `SHA256SUMS`, the commit and the merged pull requests in the notes. A run whose gate fails publishes nothing, so a
    broken master never becomes a release.
 
+**Release guard.** Before anything is built, the `full-gate` job lists the pull requests merged into `master` since the previous
+release tag's date and runs `scripts/release-ancestry.sh`, which fails naming every one whose merge commit is not an ancestor of the
+dispatched commit (for example one merged into a side branch). `scripts/test-release-ancestry.sh` tests it on fake data.
+
 `concurrency: release` with `cancel-in-progress: false`: one run at a time, and a newer pending run replaces an older
 pending one, so a burst of dispatches yields one release of the newest commit. The workflow never runs on `pull_request`
 with write permissions (a public repository takes pull requests from anyone); a separate read-only `gate.yml` on

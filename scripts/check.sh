@@ -115,6 +115,7 @@ bash scripts/migration-numbers.sh
 step "migration notes"
 bash scripts/test-migration-line.sh
 bash scripts/test-release-migration-notes.sh
+bash scripts/test-release-ancestry.sh
 bash scripts/test-pr-body.sh
 bash scripts/test-unacquired-jobs.sh
 bash scripts/test-master-red.sh
