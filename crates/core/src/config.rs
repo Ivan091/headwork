@@ -2026,10 +2026,14 @@ impl Config {
         all
     }
 
-    /// The models a project's sessions may run: all of them.
+    /// The models a project's sessions may run: the configured ones, or every model when `models.allowed` is empty.
     #[must_use]
     pub fn allowed_models(&self, _project: &ProjectConfig) -> Vec<Model> {
-        self.models.allowed.clone()
+        if self.models.allowed.is_empty() {
+            Model::ALL.to_vec()
+        } else {
+            self.models.allowed.clone()
+        }
     }
 }
 

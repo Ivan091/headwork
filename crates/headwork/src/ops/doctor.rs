@@ -21,6 +21,8 @@ use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store};
 use serde::Serialize;
 use serde_json::Value;
 
+mod config_refusals;
+
 use super::install::Stamp;
 use super::reload::{self, Freshness};
 use super::slashed;
@@ -243,6 +245,9 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         if let Ok(config) = &config {
             checks.push(flows_check(d, config));
         }
+    }
+    if let Ok(config) = &config {
+        checks.extend(config_refusals::checks(d, config));
     }
     let store = store_check(d, &mut checks);
     if let Ok(config) = &config {

@@ -509,3 +509,23 @@ A counting comment whose task has no session to receive it waits in the store, a
 - **Routing.** Migration 0060 also adds `pr_comments.routed_task`. Every query that asks "the task of a comment" reads `COALESCE(routed_task, prs.task_id)`, so the Stop hook, `headwork wait`, the typed line, `pr_reply` and the counts of the follow-up task see its comments, and the old task no longer does. `pr-comment-routed` is logged.
 - **One item per pull request.** While the newest follow-up item of a pull request (`Store::pr_followup_item`) is open, later comments on that pull request are routed to its live task (nothing is filed while the item has no live task, so a queued or lost one does not spawn a second). Once it is done or cancelled, a new comment files a new item.
 - **Digest.** A counting comment neither delivered nor answered for more than 6 minutes (just over one tick) is listed by `Store::digest_pr_comments` as `pr comments <task>: <n> not delivered (waiting <age>)` under "Needs you", except for a dropped task.
+
+## Doctor: config refusals
+
+`headwork doctor` has one check per refusal that a bad `~/.headwork/config.toml` value can trigger, so the mistake shows before it refuses work (backlog #635, `docs/decisions/2026-12-11-doctor-config-refusals.md`). The pure checks are `Config::lint` in core (`config_lint.rs`); the ones that need the disk or git are `crates/headwork/src/ops/doctor/config_refusals.rs`, through `Probe` and the home. All run after the `config` check and only when the config loaded. Each is `ok` with a short detail, or names the key and the fix. A Fail is only for a value that breaks every task of a kind or project.
+
+| Refusal (rule id or site) | Check id | Status when not ok |
+|---|---|---|
+| `ModelNotAllowed` (`admission.rs`): `models.default`, `models.by_kind`, `reviews.lead_model`, `console.model` outside `models.allowed` (an empty `allowed` allows every model) | `models-allowed` | Fail |
+| main-only and must-be-worktree kinds, `epics.kinds`, Start now, `done_check.kinds`, `extra_writable[].kinds`, `reviews.flows` keys naming an unknown kind; `epics.kinds` without `explore`; empty `start_now_kinds`; an `extra_writable` entry with no `kinds` (blocks every epic child) | `kinds-known` | Warn; `epics.kinds` without `explore`: Fail |
+| `user-only`, `worker-long-job`: a bare common program as a pattern | `user-only-scope` | Warn |
+| worktree creation fails (`main` not a git repository, `worktree_path` on a missing folder) | `project-main` | Fail |
+| delivery-skill rule and merge-ask guards (`deliver`), worktree creation and removal scripts, `done-check-*` (`done_check.command`) | `project-scripts` | Fail; `done_check`, or when it cannot tell: Warn |
+| `worker-push-repo`, `RepoNotAllowed` at close: `allowed_repos` lacks the origin | `allowed-repos` | Fail; origin unreadable: Warn |
+| `worker-edit-outside`, `worker-git-outside`, `reviewer-write`, `explore-write`, `explore-no-report`: a path that does not exist | `writable-paths` | Warn |
+| `worker-read-only` covering the whole main checkout | `writable-paths` | Fail |
+| a review that cannot start: `reviews.flows` names no flow | `review-flows-named` | Fail |
+| launch of a session with no hooks: `hooks.plugin_dir` | `plugin-dir` | Fail |
+| `gate run` without a slot: `gates.dir` | `gates-dir` | Warn |
+
+Policy values are not mistakes and get no check: `enabled = false`, `merge = "human"`, `fable_needs_user`, `leads.ask_before_close`, `dispatch.max_analyzers = 0`; `epics.max_parallel = 0` means no limit.

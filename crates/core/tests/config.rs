@@ -1014,3 +1014,199 @@ fn the_desk_section_rejects_a_bad_model_effort_or_key() {
         assert!(Config::parse(&text, "bad").is_err(), "{body}");
     }
 }
+
+type Row = (&'static str, headwork_core::config_lint::LintStatus, String);
+
+fn base() -> Config {
+    Config::parse("[machine]\nhost = \"wmux\"\n", "lint").unwrap()
+}
+
+fn with_project(config: &mut Config, extra: &str) {
+    let text = format!("[machine]\nhost = \"wmux\"\n[project.p]\nmain = \"/m\"\n{extra}\n");
+    config.projects = Config::parse(&text, "lint").unwrap().projects;
+}
+
+fn rows(config: &Config, id: &str) -> Vec<Row> {
+    config
+        .lint()
+        .into_iter()
+        .filter(|found| found.id == id)
+        .map(|found| (found.id, found.status, found.key))
+        .collect()
+}
+
+#[test]
+fn an_empty_allowed_list_allows_every_model_to_a_project() {
+    let mut config = base();
+    with_project(&mut config, "");
+    let project = config.project(&project("p")).unwrap().clone();
+    config.models.allowed = Vec::new();
+    assert_eq!(
+        config.allowed_models(&project),
+        Model::ALL.to_vec(),
+        "empty means all"
+    );
+    config.models.allowed = vec![Model::Sonnet];
+    assert_eq!(
+        config.allowed_models(&project),
+        vec![Model::Sonnet],
+        "a list is kept"
+    );
+}
+
+#[test]
+fn lint_models_allowed_table() {
+    use headwork_core::config_lint::LintStatus::Fail;
+    type Edit = fn(&mut Config);
+    let table: [(&str, Edit, Vec<&str>); 6] = [
+        ("defaults", |_| {}, vec![]),
+        (
+            "empty allowed",
+            |c| {
+                c.models.allowed = vec![];
+                c.models.default = Model::Opus;
+            },
+            vec![],
+        ),
+        (
+            "default outside",
+            |c| {
+                c.models.allowed = vec![Model::Sonnet, Model::Haiku];
+                c.models.default = Model::Opus;
+            },
+            vec!["models.default"],
+        ),
+        (
+            "by_kind outside",
+            |c| {
+                c.models.allowed = vec![Model::Sonnet, Model::Haiku];
+                c.models.by_kind.insert("silent".to_owned(), Model::Opus);
+            },
+            vec!["models.by_kind.silent"],
+        ),
+        (
+            "lead model outside",
+            |c| {
+                c.models.allowed = vec![Model::Sonnet, Model::Haiku];
+                c.reviews.lead_model = Model::Opus;
+            },
+            vec!["reviews.lead_model"],
+        ),
+        (
+            "console model outside",
+            |c| {
+                c.models.allowed = vec![Model::Sonnet, Model::Haiku];
+                c.console.model = Model::Opus;
+            },
+            vec!["console.model"],
+        ),
+    ];
+    for (name, edit, expected) in table {
+        let mut config = base();
+        edit(&mut config);
+        let expected: Vec<Row> = expected
+            .into_iter()
+            .map(|key| ("models-allowed", Fail, key.to_owned()))
+            .collect();
+        assert_eq!(rows(&config, "models-allowed"), expected, "{name}");
+    }
+}
+
+#[test]
+fn lint_kinds_known_table() {
+    use headwork_core::config_lint::LintStatus::{Fail, Warn};
+    type Edit = fn(&mut Config);
+    type Expect = Vec<(headwork_core::config_lint::LintStatus, &'static str)>;
+    let table: [(&str, Edit, Expect); 8] = [
+        ("defaults", |_| {}, vec![]),
+        (
+            "a lone misspelling",
+            |c| with_project(c, "main_only = [\"relaese\"]"),
+            vec![(Warn, "project.p.main_only")],
+        ),
+        (
+            "a custom kind named twice",
+            |c| {
+                with_project(c, "main_only = [\"publish\"]");
+                c.dispatch.start_now_kinds.push("publish".to_owned());
+            },
+            vec![],
+        ),
+        (
+            "epics without explore",
+            |c| c.epics.kinds = vec!["code".to_owned()],
+            vec![(Fail, "epics.kinds")],
+        ),
+        (
+            "no start now kind",
+            |c| c.dispatch.start_now_kinds = vec![],
+            vec![(Warn, "dispatch.start_now_kinds")],
+        ),
+        (
+            "extra writable for every kind",
+            |c| with_project(c, "extra_writable = [{ path = \"/n\" }]"),
+            vec![(Warn, "project.p.extra_writable[0].kinds")],
+        ),
+        (
+            "an unknown flow key",
+            |c| {
+                c.reviews
+                    .flows
+                    .insert("weird".to_owned(), "code".to_owned());
+            },
+            vec![(Warn, "reviews.flows")],
+        ),
+        (
+            "an unknown done_check kind",
+            |c| with_project(c, "done_check = { kinds = [\"rendr\"], command = [\"x\"] }"),
+            vec![(Warn, "project.p.done_check.kinds")],
+        ),
+    ];
+    for (name, edit, expected) in table {
+        let mut config = base();
+        edit(&mut config);
+        let expected: Vec<Row> = expected
+            .into_iter()
+            .map(|(status, key)| ("kinds-known", status, key.to_owned()))
+            .collect();
+        assert_eq!(rows(&config, "kinds-known"), expected, "{name}");
+    }
+}
+
+#[test]
+fn lint_user_only_scope_table() {
+    use headwork_core::config_lint::LintStatus::Warn;
+    let table = [
+        ("scripts", "user_only = [\"scripts/publish.sh\"]", vec![]),
+        (
+            "a command with arguments",
+            "long_jobs = [\"cargo run --release -p render\"]",
+            vec![],
+        ),
+        (
+            "bare git",
+            "user_only = [\"git\"]",
+            vec![("user-only-scope", Warn, "project.p.user_only".to_owned())],
+        ),
+        (
+            "bare cargo job",
+            "long_jobs = [\"cargo\"]",
+            vec![("user-only-scope", Warn, "project.p.long_jobs".to_owned())],
+        ),
+    ];
+    for (name, line, expected) in table {
+        let mut config = base();
+        with_project(&mut config, line);
+        assert_eq!(rows(&config, "user-only-scope"), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_fixture_configuration_lints_clean_of_failures() {
+    let failing: Vec<_> = machine()
+        .lint()
+        .into_iter()
+        .filter(|found| found.status == headwork_core::config_lint::LintStatus::Fail)
+        .collect();
+    assert!(failing.is_empty(), "{failing:?}");
+}
