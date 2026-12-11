@@ -62,7 +62,7 @@ fn usage_line(message: &str) -> UsageLine {
 fn a_store_made_before_the_desk_upgrades_and_then_takes_desk_rows() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let before = MIGRATIONS.len() - 1;
+    let before = 62;
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
     for sql in &MIGRATIONS[..before] {

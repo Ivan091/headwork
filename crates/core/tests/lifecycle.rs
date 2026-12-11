@@ -8,7 +8,7 @@
 use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, DispatchGate, FableGate,
     FinishFacts, MergePolicy, MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts,
-    WorktreeEnd,
+    WorktreeEnd, resume_target,
 };
 use headwork_core::{MachineMode, Refusal, TaskSnapshot, TaskState, Trigger, apply};
 use proptest::prelude::*;
@@ -93,6 +93,7 @@ fn passing_triggers() -> Vec<Trigger> {
         Trigger::ProcessLost {
             machine: MachineMode::Normal,
         },
+        Trigger::SessionAlive,
         Trigger::Park,
         Trigger::Parked(HANDED_OFF),
         Trigger::Resume {
@@ -146,6 +147,7 @@ const TABLE: &[(&str, TaskState, TaskState)] = &[
     ("process-lost", S::NeedsUser, S::Interrupted),
     ("process-lost", S::InReview, S::Interrupted),
     ("process-lost", S::Merged, S::Interrupted),
+    ("session-alive", S::Interrupted, S::Working),
     ("park", S::Working, S::Parking),
     ("park", S::NeedsUser, S::Parking),
     ("park", S::InReview, S::Parking),
@@ -611,6 +613,36 @@ fn park_and_resume_return_to_the_earlier_state() {
 }
 
 #[test]
+fn a_session_alive_heals_an_interruption_back_to_the_earlier_state() {
+    let lost = Trigger::ProcessLost {
+        machine: MachineMode::Normal,
+    };
+    for before in [S::Working, S::NeedsUser, S::InReview, S::Merged] {
+        let end = run(task(before), &[lost, Trigger::SessionAlive]);
+        assert_eq!(
+            end.state,
+            resume_target(Some(before)),
+            "healed from {before}"
+        );
+        assert_eq!(end.state_before_park, None, "cleared after healing");
+    }
+    for state in S::ALL
+        .iter()
+        .copied()
+        .filter(|state| *state != S::Interrupted)
+    {
+        assert_eq!(
+            apply(&task(state), &Trigger::SessionAlive),
+            Err(Refusal::WrongState {
+                trigger: "session-alive",
+                state
+            }),
+            "refused in {state}"
+        );
+    }
+}
+
+#[test]
 fn happy_path_reaches_closed() {
     let path = [
         Trigger::Start(FREE),
@@ -795,6 +827,7 @@ fn trigger() -> impl Strategy<Value = Trigger> {
             }
         ),
         machine_mode().prop_map(|machine| Trigger::ProcessLost { machine }),
+        Just(Trigger::SessionAlive),
         Just(Trigger::Park),
         (any::<bool>(), any::<bool>()).prop_map(|(handoff_written, deadline_forced)| {
             Trigger::Parked(ParkedFacts {
@@ -857,6 +890,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
         | Trigger::ChangesRequested
         | Trigger::Drop
         | Trigger::BeginClosing
+        | Trigger::SessionAlive
         | Trigger::Park => true,
     }
 }

@@ -672,6 +672,27 @@ fn a_pull_request_merged_while_working_goes_straight_to_merged() {
 }
 
 #[test]
+fn a_merged_pull_request_of_an_interrupted_task_is_recorded_and_the_task_stays_interrupted() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    w.store
+        .transition(
+            task.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "nothing moves");
+    let recorded = w.store.recorded_prs(task.id).unwrap();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].state, "merged", "recorded as merged");
+}
+
+#[test]
 fn a_closed_pull_request_sends_the_task_back_to_working() {
     let mut w = world();
     let (task, _) = working(&mut w, "sand");

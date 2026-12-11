@@ -246,9 +246,14 @@ pub fn run_hook(
     session_id: &str,
     input: &Value,
 ) -> Result<HookReply> {
-    let Some(session) = store.hook_session(session_id)? else {
+    let Some(mut session) = store.hook_session(session_id)? else {
         return Ok(HookReply::default());
     };
+    let claude_id = input.get("session_id").and_then(Value::as_str);
+    adopt_conversation(store, &mut session, event, claude_id, input)?;
+    if !session.owns(claude_id) {
+        return nested(store, env, &session, event, claude_id, input);
+    }
     store.touch_session(&session.id)?;
     store.set_session_waiting(&session.id, false, Actor::Hook)?;
     store.set_session_idle(&session.id, false, Actor::Hook)?;
@@ -262,6 +267,9 @@ pub fn run_hook(
     if matches!(event, HookEvent::Stop | HookEvent::SessionEnd) {
         read_usage(store, env, &session, input);
         super::tick_wake::nudge(env.home.root());
+    }
+    if event != HookEvent::SessionEnd {
+        heal(store, &mut session)?;
     }
     let task = session.task_id.map(|id| store.task(id)).transpose()?;
     let call = Call {
@@ -278,6 +286,117 @@ pub fn run_hook(
         HookEvent::Stop => stop(store, &call),
         HookEvent::SessionEnd => session_end(store, &call),
     }
+}
+
+/// The event a hook of a nested `claude` logs: one that a session's tool started, whose `session_id` is neither the
+/// session's nor its current conversation.
+pub const EVENT_NESTED_SESSION: &str = "nested-session";
+
+/// Adopts the conversation a `/clear` or `/resume` switched to: a `SessionStart` with source `clear` or `resume` right
+/// after a `session-end` with a switch reason, carrying an id the session does not own yet.
+fn adopt_conversation(
+    store: &Store,
+    session: &mut HookSession,
+    event: HookEvent,
+    claude_id: Option<&str>,
+    input: &Value,
+) -> Result<()> {
+    let Some(id) = claude_id else {
+        return Ok(());
+    };
+    let switched_to = input
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| CONVERSATION_SWITCH.contains(&source));
+    if event != HookEvent::SessionStart || session.owns(Some(id)) || !switched_to {
+        return Ok(());
+    }
+    let after_switch = store
+        .last_session_end_reason(&session.id)?
+        .is_some_and(|reason| CONVERSATION_SWITCH.contains(&reason.as_str()));
+    if after_switch {
+        store.set_session_conversation(&session.id, id)?;
+        session.conversation_id = Some(id.to_owned());
+    }
+    Ok(())
+}
+
+/// A hook of a nested `claude`: its guards and its pushes and pull requests count as the task's, nothing else does. The
+/// other events only log [`EVENT_NESTED_SESSION`], so the child never injects rules, runs stop checks, flags the session
+/// or ends it.
+fn nested(
+    store: &mut Store,
+    env: &HookEnv<'_>,
+    session: &HookSession,
+    event: HookEvent,
+    claude_id: Option<&str>,
+    input: &Value,
+) -> Result<HookReply> {
+    let task = session.task_id.map(|id| store.task(id)).transpose()?;
+    let call = Call {
+        env,
+        session,
+        task: task.as_ref(),
+        input,
+    };
+    match event {
+        HookEvent::PreToolUse => pre_tool(store, &call),
+        HookEvent::PostToolUse => post_tool(store, &call),
+        HookEvent::SessionStart
+        | HookEvent::UserPromptSubmit
+        | HookEvent::Stop
+        | HookEvent::SessionEnd => {
+            store.append_event(
+                Actor::Hook,
+                session.task_id,
+                Some(&session.id),
+                EVENT_NESTED_SESSION,
+                &json!({
+                    "hook": event.claude_name(),
+                    "cwd": call.cwd(),
+                    "child": claude_id,
+                    "reason": call.text("reason"),
+                }),
+            )?;
+            Ok(HookReply::default())
+        }
+    }
+}
+
+/// Moves an `interrupted` task back to the state before it when a hook of the session's own conversation arrives: the
+/// session lives, so the interruption was false.
+fn heal(store: &mut Store, session: &mut HookSession) -> Result<()> {
+    let Some(id) = session.task_id else {
+        return Ok(());
+    };
+    if store.task(id)?.state != TaskState::Interrupted {
+        return Ok(());
+    }
+    if store
+        .session_of(id)?
+        .is_none_or(|current| current.id != session.id)
+    {
+        return Ok(());
+    }
+    if let Err(error) = store.transition(id, &Trigger::SessionAlive, Actor::Hook) {
+        note_refused(store, session, &error.to_string());
+        return Ok(());
+    }
+    if session.state != SessionState::Live {
+        store.set_session_state(&session.id, SessionState::Live, Actor::Hook)?;
+        session.state = SessionState::Live;
+    }
+    Ok(())
+}
+
+fn note_refused(store: &Store, session: &HookSession, error: &str) {
+    drop(store.append_event(
+        Actor::Hook,
+        session.task_id,
+        Some(&session.id),
+        "session-alive-refused",
+        &json!({ "error": error }),
+    ));
 }
 
 /// Reads the session's new transcript lines and its subagents' into the usage table (`docs/usage.md`). A failure is

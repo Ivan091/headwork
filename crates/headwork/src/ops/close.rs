@@ -227,8 +227,28 @@ fn close_now(
             "closing",
         );
     }
+    if matches!(before.state, TaskState::Interrupted | TaskState::Parked) {
+        record_prs_before_close(store, env, &before)?;
+    }
     begin_closing(store, env, id)?;
     end_closing(store, env, id, own_session, OwnExit::Detached)
+}
+
+/// Records the pull requests of a task closed from `interrupted` or `parked`, which no pass of its own watched, before
+/// its worktree goes: a merged one on the checked-out branch then ends the backlog item `done`, not `task_lost`. A host
+/// that cannot answer is logged and the close goes on.
+fn record_prs_before_close(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<()> {
+    let git = super::git_host(env.home);
+    if let Err(error) = super::prs::lookup(store, env, git.as_ref(), task) {
+        store.append_event(
+            env.actor,
+            Some(task.id),
+            None,
+            "pr-lookup-failed",
+            &serde_json::json!({ "error": format!("{error:#}") }),
+        )?;
+    }
+    Ok(())
 }
 
 /// Closes every part of a lead that is not closing or closed yet, before the lead itself: a force-close of

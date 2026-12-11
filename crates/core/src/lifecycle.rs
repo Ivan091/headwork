@@ -309,6 +309,9 @@ pub enum Trigger {
         /// The machine mode.
         machine: MachineMode,
     },
+    /// A hook of the recorded session's own conversation arrived while the task is `interrupted`, so the session is
+    /// alive: `interrupted` → the state before it.
+    SessionAlive,
     /// A park started: `working`, `needs_user` or `in_review` → `parking`.
     Park,
     /// `parking` → `parked`.
@@ -342,6 +345,7 @@ impl Trigger {
             Self::ForceClose => "force-close",
             Self::Cleaned(_) => "cleaned",
             Self::ProcessLost { .. } => "process-lost",
+            Self::SessionAlive => "session-alive",
             Self::Park => "park",
             Self::Parked(_) => "parked",
             Self::Resume { .. } => "resume",
@@ -515,6 +519,7 @@ impl Trigger {
             Self::ProcessLost { .. } => {
                 matches!(state, S::Working | S::NeedsUser | S::InReview | S::Merged)
             }
+            Self::SessionAlive => matches!(state, S::Interrupted),
             Self::Park => matches!(state, S::Working | S::NeedsUser | S::InReview),
             Self::Parked(_) => matches!(state, S::Parking),
             Self::Resume { .. } => matches!(state, S::Parked | S::Interrupted),
@@ -570,6 +575,7 @@ impl Trigger {
             | Self::Drop
             | Self::BeginClosing
             | Self::ProcessLost { .. }
+            | Self::SessionAlive
             | Self::Park
             | Self::Parked(_)
             | Self::Resume { .. } => Ok(()),
@@ -582,7 +588,7 @@ impl Trigger {
         let keep = task.state_before_park;
         let (to, state_before_park) = match self {
             Self::Start(_) | Self::Resume { .. } => (S::Spawning, keep),
-            Self::SessionStarted(_) => (resume_target(keep), None),
+            Self::SessionStarted(_) | Self::SessionAlive => (resume_target(keep), None),
             Self::SpawnTimedOut | Self::LaunchFailed => (S::Failed, keep),
             Self::RetryLaunch => (S::Queued, keep),
             Self::AskOpened | Self::AskAnswered if matches!(from, S::InReview | S::Merged) => {

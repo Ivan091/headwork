@@ -1518,7 +1518,12 @@ impl<'b> Run<'_, 'b> {
                 self.name_items(&task)?;
             }
         }
-        for state in [TaskState::Working, TaskState::InReview, TaskState::Merged] {
+        for state in [
+            TaskState::Working,
+            TaskState::InReview,
+            TaskState::Merged,
+            TaskState::Interrupted,
+        ] {
             for id in self.store.tasks_in(state)? {
                 let task = self.store.task(id)?;
                 if task.in_main {
