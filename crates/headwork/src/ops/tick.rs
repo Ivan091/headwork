@@ -93,6 +93,20 @@ pub const EVENT_NOTICE_HELD: &str = "notice-held";
 /// The event of a held notice sent once the host answered, with the held event's `id`: the cursor of the held notices.
 pub const EVENT_NOTICE_SENT: &str = "notice-sent";
 
+/// Seconds an interrupted task must have been down before the tick resumes it after a machine-wide loss.
+const MACHINE_LOSS_SETTLE_S: u64 = 60;
+
+/// The event of a machine-wide loss: the host was down and came back, or two or more running tasks were lost in one pass.
+///
+/// Its `since_event` is the id of the newest event before the loss; a task interrupted after it was lost with the machine.
+pub const EVENT_MACHINE_LOSS: &str = "machine-loss";
+
+/// The event of the host found not answering, logged once until it answers again.
+const EVENT_HOST_DOWN: &str = "host-down";
+
+/// The event of the host answering again after a `host-down`.
+const EVENT_HOST_UP: &str = "host-up";
+
 /// The event of an automatic resume of an interrupted task, with its `outcome`.
 const EVENT_AUTO_RESUME: &str = "auto-resume";
 
@@ -291,6 +305,7 @@ pub fn tick_pass(
             usage_rolled_up: None,
         },
     };
+    run.stage("host_loss", Run::host_loss)?;
     run.stage("rules", Run::rules)?;
     run.stage("trust_prompts", Run::trust_prompts)?;
     run.stage("spawn_timeouts", Run::spawn_timeouts)?;
@@ -954,9 +969,17 @@ impl<'b> Run<'_, 'b> {
         if !self.report.host_up {
             return Ok(());
         }
+        let loss = self.machine_loss_since()?;
         for id in self.store.tasks_in(TaskState::Failed)? {
             let task = self.store.task(id)?;
-            if task.state_before_park.is_some()
+            let after_loss = match loss {
+                Some(since) => self
+                    .store
+                    .transition_event_id(id, TaskState::Failed)?
+                    .is_some_and(|failed| failed > since),
+                None => false,
+            };
+            if (task.state_before_park.is_some() && !after_loss)
                 || self
                     .store
                     .seconds_since_event(id, EVENT_LAUNCH_RETRY)?
@@ -964,18 +987,9 @@ impl<'b> Run<'_, 'b> {
             {
                 continue;
             }
-            let failure = match self.store.launch_failure(id)? {
-                Some(failure) => failure,
-                None => match self.store.spawn_timeout_failure(id)? {
-                    Some(failure) => failure,
-                    None => continue,
-                },
-            };
-            if !failure.host_timeout
-                || !(LAUNCH_RETRY_AFTER_S..=LAUNCH_RETRY_UNTIL_S).contains(&failure.failed_age_s)
-            {
+            let Some(failure) = self.retryable_failure(&task, after_loss)? else {
                 continue;
-            }
+            };
             let actor = self.actor();
             let name = task.name.to_string();
             if self.pane_exists(&task)? {
@@ -1030,6 +1044,44 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
+    /// The failure of a task the tick may retry: a host timeout, aged `LAUNCH_RETRY_AFTER_S` to `LAUNCH_RETRY_UNTIL_S`,
+    /// or, after a machine loss, one of any age, a failed resume included.
+    fn retryable_failure(
+        &self,
+        task: &Task,
+        after_loss: bool,
+    ) -> Result<Option<headwork_store::LaunchFailure>> {
+        let id = task.id;
+        let resume = task.state_before_park.is_some();
+        let failure = match self.store.launch_failure(id)? {
+            Some(failure) => failure,
+            None => match self.store.spawn_timeout_failure(id)? {
+                Some(failure) => failure,
+                None if after_loss && resume => {
+                    match self
+                        .store
+                        .seconds_since_transition_to(id, TaskState::Failed)?
+                    {
+                        Some(failed_age_s) => headwork_store::LaunchFailure {
+                            error: "resume-failed".to_owned(),
+                            host_timeout: false,
+                            failed_age_s,
+                        },
+                        None => return Ok(None),
+                    }
+                }
+                None => return Ok(None),
+            },
+        };
+        let retryable = if after_loss {
+            failure.host_timeout || resume
+        } else {
+            failure.host_timeout
+                && (LAUNCH_RETRY_AFTER_S..=LAUNCH_RETRY_UNTIL_S).contains(&failure.failed_age_s)
+        };
+        Ok(retryable.then_some(failure))
+    }
+
     /// Whether the host holds a pane of the task: its newest session's surface, or any running pane with the task's label.
     fn pane_exists(&self, task: &Task) -> Result<bool> {
         if let Some(session) = self.store.session_of(task.id)?
@@ -1074,6 +1126,7 @@ impl<'b> Run<'_, 'b> {
             tasks.push(self.store.task(id)?);
         }
         tasks.sort_by_key(|task| task.shape.parent().map(|lead| (lead, task.id)));
+        let loss = self.machine_loss_since()?;
         for task in tasks {
             let id = task.id;
             let machine = self.store.machine_mode()?;
@@ -1083,14 +1136,27 @@ impl<'b> Run<'_, 'b> {
             if !self.lost_not_ended(id)? {
                 continue;
             }
+            let lost_with_machine = match loss {
+                Some(since) => self
+                    .store
+                    .transition_event_id(id, TaskState::Interrupted)?
+                    .is_some_and(|interrupted| interrupted > since),
+                None => false,
+            };
+            let settle = if lost_with_machine {
+                MACHINE_LOSS_SETTLE_S
+            } else {
+                AUTO_RESUME_SETTLE_S
+            };
             let settled = self
                 .store
                 .seconds_since_transition_to(id, TaskState::Interrupted)?
-                .is_none_or(|age| age >= AUTO_RESUME_SETTLE_S);
-            let capped = self
-                .store
-                .seconds_since_event(id, EVENT_AUTO_RESUME)?
-                .is_some_and(|age| age < AUTO_RESUME_CAP_S);
+                .is_none_or(|age| age >= settle);
+            let capped = !lost_with_machine
+                && self
+                    .store
+                    .seconds_since_event(id, EVENT_AUTO_RESUME)?
+                    .is_some_and(|age| age < AUTO_RESUME_CAP_S);
             if !settled || capped {
                 continue;
             }
@@ -1115,6 +1181,50 @@ impl<'b> Run<'_, 'b> {
                     "the tick {word} {} after its session was lost.",
                     resumed.name
                 ),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The `since_event` of the newest `machine-loss`, none when there was none.
+    fn machine_loss_since(&self) -> Result<Option<i64>> {
+        Ok(self
+            .store
+            .last_global_event(EVENT_MACHINE_LOSS)?
+            .and_then(|(_, data)| data.get("since_event").and_then(serde_json::Value::as_i64)))
+    }
+
+    /// Notes a host that does not answer once, and when it answers again after that logs a `machine-loss` that reaches back
+    /// to the moment it was first found down.
+    fn host_loss(&mut self) -> Result<()> {
+        let down = self.store.last_global_event(EVENT_HOST_DOWN)?;
+        let up = self.store.last_global_event(EVENT_HOST_UP)?;
+        let down_now = match (&down, &up) {
+            (Some((down, _)), Some((up, _))) => down > up,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let actor = self.actor();
+        if !self.report.host_up {
+            if !down_now {
+                self.store.append_event(
+                    actor,
+                    None,
+                    None,
+                    EVENT_HOST_DOWN,
+                    &serde_json::json!({}),
+                )?;
+            }
+        } else if let (true, Some((down_id, _))) = (down_now, down) {
+            let since = down_id.saturating_sub(1);
+            self.store
+                .append_event(actor, None, None, EVENT_HOST_UP, &serde_json::json!({}))?;
+            self.store.append_event(
+                actor,
+                None,
+                None,
+                EVENT_MACHINE_LOSS,
+                &serde_json::json!({ "cause": "host-back", "since_event": since }),
             )?;
         }
         Ok(())
@@ -1299,6 +1409,8 @@ impl<'b> Run<'_, 'b> {
         if self.store.machine_mode()? == MachineMode::Parking {
             return Ok(());
         }
+        let before = self.store.last_event_id()?;
+        let mut lost_now = 0_usize;
         for state in RUNNING {
             for id in self.store.tasks_in(state)? {
                 let Some(session) = self.store.session_of(id)? else {
@@ -1310,6 +1422,7 @@ impl<'b> Run<'_, 'b> {
                 if !lost::mark(self.store, self.env(), id, &session, cause)? {
                     continue;
                 }
+                lost_now += 1;
                 self.applied(
                     FindingId::PaneLost,
                     Some(id),
@@ -1321,6 +1434,15 @@ impl<'b> Run<'_, 'b> {
                     cause.as_str()
                 ))?;
             }
+        }
+        if lost_now >= 2 {
+            self.store.append_event(
+                self.actor(),
+                None,
+                None,
+                EVENT_MACHINE_LOSS,
+                &serde_json::json!({ "cause": "tasks-lost", "lost": lost_now, "since_event": before }),
+            )?;
         }
         Ok(())
     }
