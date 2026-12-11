@@ -8979,3 +8979,150 @@ fn a_heavy_bash_line_is_answered_with_updated_input_and_no_permission_decision()
     );
     assert_eq!(w.denies().len(), 1, "the other rule's deny is logged");
 }
+
+fn nested_events(w: &World) -> Vec<Value> {
+    w.events()
+        .into_iter()
+        .filter(|event| event.kind == "nested-session")
+        .map(|event| event.data)
+        .collect()
+}
+
+#[test]
+fn a_nested_claude_never_ends_or_changes_its_parents_task() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    assert_eq!(w.state(), TaskState::Working, "started");
+    let child = "11111111-2222-4333-8444-555555555555";
+    let probe = w.dir.path().join("probe").display().to_string();
+    let start = w.hook(
+        HookEvent::SessionStart,
+        &json!({ "session_id": child, "source": "startup", "cwd": probe }),
+    );
+    assert_eq!(
+        start,
+        HookReply::default(),
+        "no rules injected into the child"
+    );
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "session_id": child, "prompt": "hi", "cwd": probe }),
+    );
+    let stop = w.hook(
+        HookEvent::Stop,
+        &json!({ "session_id": child, "cwd": probe }),
+    );
+    assert_eq!(stop, HookReply::default(), "no stop checks for the child");
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": child, "reason": "other", "cwd": probe }),
+    );
+    assert_eq!(w.state(), TaskState::Working, "the task keeps working");
+    let session = w.store.hook_session(&w.session).unwrap().unwrap();
+    assert_eq!(session.state, SessionState::Live, "the session stays live");
+    let nested = nested_events(&w);
+    assert_eq!(nested.len(), 4, "{nested:?}");
+    assert_eq!(nested[3]["hook"], "SessionEnd", "{nested:?}");
+    assert_eq!(nested[3]["child"], child, "{nested:?}");
+    assert_eq!(nested[3]["cwd"], probe, "{nested:?}");
+    assert!(
+        !w.events().iter().any(|event| event.kind == "session-end"),
+        "the child's end is not the session's"
+    );
+}
+
+#[test]
+fn a_nested_claude_still_meets_the_guards() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.git = FixedGit::on("master");
+    let reply = w.hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "11111111-2222-4333-8444-555555555555",
+            "tool_name": "Bash",
+            "tool_input": { "command": "git push" },
+            "cwd": w.worktree().display().to_string(),
+        }),
+    );
+    assert_eq!(reply.exit, 2, "the guard denies the nested call");
+    assert_eq!(w.state(), TaskState::Working, "the task is untouched");
+}
+
+#[test]
+fn the_conversation_after_a_clear_counts_as_the_sessions_own() {
+    let mut w = world("", false);
+    w.start();
+    let next = "99999999-2222-4333-8444-555555555555";
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": w.session, "reason": "clear" }),
+    );
+    let started = w.hook(
+        HookEvent::SessionStart,
+        &json!({ "session_id": next, "source": "clear" }),
+    );
+    assert!(
+        started.stdout.is_some(),
+        "rules are injected into the new conversation"
+    );
+    assert!(nested_events(&w).is_empty(), "nothing nested");
+    let session = w.store.hook_session(&w.session).unwrap().unwrap();
+    assert_eq!(session.conversation_id.as_deref(), Some(next), "adopted");
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": next, "reason": "prompt_input_exit" }),
+    );
+    assert_eq!(
+        w.state(),
+        TaskState::Interrupted,
+        "its end is the session's end"
+    );
+}
+
+#[test]
+fn a_start_with_a_foreign_id_that_follows_no_switch_is_not_adopted() {
+    let mut w = world("", false);
+    w.start();
+    let started = w.hook(
+        HookEvent::SessionStart,
+        &json!({ "session_id": "99999999-2222-4333-8444-555555555555", "source": "clear" }),
+    );
+    assert_eq!(started, HookReply::default(), "nested");
+    assert_eq!(nested_events(&w).len(), 1, "logged");
+}
+
+#[test]
+fn a_hook_of_the_sessions_own_conversation_heals_a_false_interruption() {
+    let mut w = world("", false);
+    w.start();
+    let child = "11111111-2222-4333-8444-555555555555";
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": w.session, "reason": "other" }),
+    );
+    assert_eq!(
+        w.state(),
+        TaskState::Interrupted,
+        "the real end looked like a loss"
+    );
+    w.hook(HookEvent::Stop, &json!({ "session_id": child }));
+    assert_eq!(
+        w.state(),
+        TaskState::Interrupted,
+        "a nested hook heals nothing"
+    );
+    let session_id = w.session.clone();
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "session_id": session_id, "prompt": "go on" }),
+    );
+    assert_eq!(w.state(), TaskState::Working, "the session lives");
+    let session = w.store.hook_session(&w.session).unwrap().unwrap();
+    assert_eq!(session.state, SessionState::Live, "live again");
+    assert_eq!(
+        w.store.task(w.task.id).unwrap().state_before_park,
+        None,
+        "nothing left to resume"
+    );
+}

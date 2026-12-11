@@ -1830,6 +1830,19 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_starts_the_i
     );
     assert_one_answers_output(&w, id);
     let spawned = assert_started(&w, id, &finished, &analyzer);
+    assert_eq!(
+        w.store.find_task(&analyzer).unwrap().unwrap().state,
+        TaskState::Working,
+        "the Go leaves the analyzer working"
+    );
+    let spawned_state = w.store.find_task(&spawned).unwrap().unwrap().state;
+    assert!(
+        matches!(
+            spawned_state,
+            TaskState::Spawning | TaskState::Working | TaskState::Queued
+        ),
+        "the spawned task is {spawned_state}"
+    );
     let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report("single"));
     assert!(is_error && text.contains("not under analysis"), "{text}");
     let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));

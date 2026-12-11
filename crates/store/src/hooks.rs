@@ -69,7 +69,15 @@ pub const EVENT_WOULD_DENY: &str = "would-deny";
 /// The event that records a user-only command the user allowed for one task.
 pub const EVENT_USER_ONLY_ALLOWED: &str = "user-only-allowed";
 
-type RawHookSession = (String, Option<i64>, String, String, i64, Option<String>);
+type RawHookSession = (
+    String,
+    Option<i64>,
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+);
 
 /// The calling session, as a hook sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,6 +94,17 @@ pub struct HookSession {
     pub rules_seen: i64,
     /// The host pane.
     pub host_surface: Option<String>,
+    /// The id of the conversation `claude` switched to after `/clear` or `/resume`, none while it is the session's own.
+    pub conversation_id: Option<String>,
+}
+
+impl HookSession {
+    /// Whether a hook whose stdin carries `claude_id` comes from this session's own conversation: the session's id, or
+    /// the conversation it switched to. An absent id is the session's own.
+    #[must_use]
+    pub fn owns(&self, claude_id: Option<&str>) -> bool {
+        claude_id.is_none_or(|id| id == self.id || self.conversation_id.as_deref() == Some(id))
+    }
 }
 
 /// The rules version and the hash of the rules it stands for.
@@ -127,7 +146,7 @@ impl Store {
         let raw: Option<RawHookSession> = self
             .conn
             .query_row(
-                "SELECT id, task_id, role, state, rules_seen, host_surface FROM sessions WHERE id = ?1",
+                "SELECT id, task_id, role, state, rules_seen, host_surface, conversation_id FROM sessions WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok((
@@ -137,21 +156,61 @@ impl Store {
                         row.get(3)?,
                         row.get(4)?,
                         row.get(5)?,
+                        row.get(6)?,
                     ))
                 },
             )
             .optional()?;
-        raw.map(|(id, task, role, state, rules_seen, host_surface)| {
-            Ok(HookSession {
-                id,
-                task_id: task.map(TaskId),
-                role: role.parse()?,
-                state: state.parse()?,
-                rules_seen,
-                host_surface,
-            })
-        })
+        raw.map(
+            |(id, task, role, state, rules_seen, host_surface, conversation_id)| {
+                Ok(HookSession {
+                    id,
+                    task_id: task.map(TaskId),
+                    role: role.parse()?,
+                    state: state.parse()?,
+                    rules_seen,
+                    host_surface,
+                    conversation_id,
+                })
+            },
+        )
         .transpose()
+    }
+
+    /// Records the conversation `claude` switched to after `/clear` or `/resume`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn set_session_conversation(&self, id: &str, conversation: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET conversation_id = ?1 WHERE id = ?2",
+            params![conversation, id],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the session's newest `session-end` event carries a conversation-switch `reason` (`clear` or `resume`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_session_end_reason(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let data: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT data FROM events WHERE session_id = ?1 AND type = 'session-end' ORDER BY id DESC LIMIT 1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(data
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| {
+                value
+                    .get("reason")
+                    .and_then(|reason| reason.as_str().map(str::to_owned))
+            }))
     }
 
     /// Marks a hook event for the session: `last_event_at` moves on.

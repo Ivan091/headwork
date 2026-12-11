@@ -317,6 +317,19 @@ matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
 
+## Nested sessions
+
+Hooks name their session by `HEADWORK_SESSION`, which a child `claude` (a worker's `claude -p` probe) inherits, so Claude's own
+`session_id` on the hook's stdin tells them apart (`ops/hook.rs`, `run_hook`). A hook whose `session_id` is neither the
+session's id nor `sessions.conversation_id` (migration 0064) is nested. `PreToolUse` guards still apply to it and `PostToolUse`
+still records pushes and pull requests as the task's; `SessionStart`, `UserPromptSubmit`, `Stop` and `SessionEnd` only log one
+`nested-session` event (`hook`, `cwd`, `child`, `reason`): no rules, no stop checks, no session flags, no `ProcessLost`. The
+conversation is adopted on a `SessionStart` with source `clear` or `resume` right after a `session-end` with the reason `clear`
+or `resume` (the exit ladder's `/clear`). A hook of the session's own conversation (not `SessionEnd`) that arrives while the
+task is `interrupted` fires the core trigger `SessionAlive`: `interrupted` back to the state before it, the session `live`.
+The tick's pull request pass also walks `interrupted` tasks (it records, it moves nothing), and a close of an `interrupted` or
+`parked` task records its pull requests before the worktree goes (`docs/decisions/2026-12-11-nested-claude-hooks.md`).
+
 ## The tick loop
 
 `headwork tick --loop` (`ops/tick_loop.rs`) runs `tick_command` repeatedly. The pure decisions are in `core/src/tick_loop.rs`:
