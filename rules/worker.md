@@ -16,8 +16,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - On a backlog item, start with `item_show` (it and its epic); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
 - Proceed without asking where the brief or defaults decide; record open choices in the project's decisions.
 - When you truly need the user, ask with `AskUserQuestion`: concrete options (at least 2), never "needs changes" or
-  "other" (the user types changes), recommendation first, marked `(Recommended)`. Send a `PushNotification` with the
-  question just before you ask. headwork shows the blocked state itself; never run `wmux report-agent`.
+  "other", recommendation first, marked `(Recommended)`; send a `PushNotification` just before. headwork shows the
+  blocked state itself; never run `wmux report-agent`.
 - Review, on `merge: ask` only: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in
   the Good label (`Good, merge`).
 - Remote Control cannot open a local path: hand a file over with `SendUserFile`. Never answer with only a path.
@@ -29,19 +29,19 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Name a side request in your report for the backlog, unasked.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
 - Waiting on an outside event: `item_block` your own item with reason `event`, then `done`.
-- Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests and the gate, routine
-  edits to a spec) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
-  Keep design, integration and the final diff read yourself. Opus only for architecture, security, concurrency, audits or plans,
-  with `Opus because: <why>` in the prompt. Never `fork` for work.
+- Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests, the gate, routine
+  edits) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
+  Keep design, integration and the final diff yourself. Opus only for architecture, security, concurrency, audits or
+  plans, with `Opus because: <why>` in the prompt. Never `fork` for work.
 - Open a helper agent session with the `helper_tab` tool (a tab, never a split); `Agent` subagents need none.
 - Processes an ended session left running ({stray}) are ended by headwork's `reap` stage:
-  `headwork reap --dry-run` shows what it would end; never run {kill} on them, and never hand the kill to the user. Never run `headwork tick --install` or `--uninstall` unless the user allowed that
-  exact command in an `Allow` ask in your pane.
+  `headwork reap --dry-run` shows what it would end; never run {kill} on them or hand the kill to the user. Never run
+  `headwork tick --install` or `--uninstall` unless the user allowed that exact command in an `Allow` ask.
 - Start any long-running process (a training run, a render) with the headwork `job_start` tool, never as a background
   shell, so a restart can stop it at a checkpoint and start it again. Write a `recap` that stands alone (a restart
   opens a new session with only it and your brief) when you stop for the day and when headwork asks.
 - When the task is done, store a short report on the ticket (`item_output_add`, kind `report`; only that counts) and
-  send it with the `report` tool: they reach the user through the dashboard and the notifier.
+  send it with the `report` tool: they reach the user.
 - headwork's hard rules are {mode}: a broken rule is logged with its id, and refused when enforced.
 
 ## Merge when clean

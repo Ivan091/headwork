@@ -380,10 +380,11 @@ impl RuleFiles {
                 } else {
                     self.worker.clone()
                 };
-                if !matches!(shape, TaskShape::Plain) {
+                let explores = card.is_some_and(|card| card.task.kind == EXPLORE_KIND);
+                if explores || !matches!(shape, TaskShape::Plain) {
                     worker = without_section(&worker, PLAIN_LEAD_HEADING);
                 }
-                if card.is_none_or(|card| card.task.merge != MergeMode::Auto) {
+                if explores || card.is_none_or(|card| card.task.merge != MergeMode::Auto) {
                     worker = without_section(&worker, MERGE_WHEN_CLEAN_HEADING);
                 }
                 if card.is_some_and(|card| card.task.kind == EXPLORE_KIND) {
