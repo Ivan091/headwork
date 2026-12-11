@@ -39,7 +39,7 @@ use headwork::ops::sandbox::OfflineGit;
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
-use headwork::ops::tick::{TickCache, TickEnv, tick_pass};
+use headwork::ops::tick::{StageTime, TickCache, TickEnv, tick_pass};
 use headwork::ops::tick_lock::{self, Acquired};
 use headwork::ops::tick_loop::{self, LoopOptions};
 use headwork::ops::tick_wake;
@@ -1932,6 +1932,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             TickMode {
                 json,
                 pass: Pass::Full,
+                stamped: false,
             },
             &mut TickCache::default(),
             out,
@@ -4010,8 +4011,12 @@ fn tick_loop_command(options: LoopOptions, out: &mut impl Write) -> Result<ExitC
                 config,
                 exe: &exe,
             };
-            let mode = TickMode { json: false, pass };
-            tick_command(store, &ctx, mode, &mut cache, out).map(|_| ())
+            let mode = TickMode {
+                json: false,
+                pass,
+                stamped: true,
+            };
+            tick_command_timed(store, &ctx, mode, &mut cache, out).map(|(_, stages)| stages)
         },
         out,
     )
@@ -4022,6 +4027,7 @@ fn tick_loop_command(options: LoopOptions, out: &mut impl Write) -> Result<ExitC
 struct TickMode {
     json: bool,
     pass: Pass,
+    stamped: bool,
 }
 
 /// Runs one tick under a lock file, so two overlapping scheduler runs never act at once.
@@ -4032,10 +4038,22 @@ fn tick_command(
     cache: &mut TickCache,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
+    tick_command_timed(store, ctx, mode, cache, out).map(|(code, _)| code)
+}
+
+fn tick_command_timed(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    mode: TickMode,
+    cache: &mut TickCache,
+    out: &mut impl Write,
+) -> Result<(ExitCode, Vec<StageTime>)> {
     let now = tick_lock::now_s();
     let _lock = match tick_lock::acquire(ctx.home.root(), now)? {
         Acquired::Held(lock) => lock,
-        Acquired::Busy(stamp) => return tick_busy(store, stamp, now, out),
+        Acquired::Busy(stamp) => {
+            return tick_busy(store, stamp, now, out).map(|code| (code, Vec::new()));
+        }
     };
     tick_run(store, ctx, mode, cache, out)
 }
@@ -4067,8 +4085,16 @@ fn tick_run(
     mode: TickMode,
     cache: &mut TickCache,
     out: &mut impl Write,
-) -> Result<ExitCode> {
-    let TickMode { json, pass } = mode;
+) -> Result<(ExitCode, Vec<StageTime>)> {
+    let TickMode {
+        json,
+        pass,
+        stamped,
+    } = mode;
+    let began_at = stamped
+        .then(headwork_store::local_time_now)
+        .flatten()
+        .and_then(|now| now.split(' ').nth(1).map(str::to_owned));
     let temp = std::env::temp_dir();
     let report = if ctx.home.is_sandbox() {
         let git = git_host(ctx.home);
@@ -4124,9 +4150,9 @@ fn tick_run(
     if json {
         json_out(out, &report)?;
     } else {
-        out.write_all(render::ticked(&report).as_bytes())?;
+        out.write_all(render::ticked(&report, began_at.as_deref()).as_bytes())?;
     }
-    Ok(ExitCode::SUCCESS)
+    Ok((ExitCode::SUCCESS, report.stages))
 }
 
 fn schedule_command(install: bool, json: bool, out: &mut impl Write) -> Result<ExitCode> {

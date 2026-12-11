@@ -175,16 +175,22 @@ fn a_nudge_makes_the_loop_run_a_fast_pass_within_a_slice() {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match heard.recv_timeout(left) {
-                Ok(line) if line.contains(word) => return true,
+                Ok(line) if line.contains(word) => return Some(line),
                 Ok(_) => {}
-                Err(_) => return false,
+                Err(_) => return None,
             }
         }
     };
-    assert!(wait_for("tick-pass: full"), "the first pass is a full one");
+    let full = wait_for("tick-pass: full");
+    assert!(full.is_some(), "the first pass is a full one");
+    let full = full.unwrap();
+    assert!(full.contains("; slowest "), "slowest stages: {full}");
+    let time = full.split(' ').next().unwrap();
+    assert_eq!(time.len(), 8, "led by a local time: {full}");
+    assert_eq!(time.matches(':').count(), 2, "led by a local time: {full}");
     let nudged = checkout.run(&home, &["tick", "--nudge"]);
     assert!(nudged.status.success(), "nudge: {}", text(&nudged.stderr));
-    let reacted = wait_for("tick-pass: fast");
+    let reacted = wait_for("tick-pass: fast").is_some();
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(reacted, "the nudge ran a fast pass");

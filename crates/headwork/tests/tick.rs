@@ -8178,6 +8178,39 @@ fn a_notice_made_while_the_host_is_down_is_sent_once_it_answers() {
     );
 }
 
+#[test]
+fn a_fast_pass_pings_a_host_cached_down_and_logs_it_coming_back() {
+    let mut w = world_off();
+    let mut cache = TickCache::default();
+    w.host.set_down(true);
+    let report = run_pass(&mut w, Pass::Full, &mut cache);
+    assert!(!report.host_up, "down at the full pass");
+    assert_eq!(count(&w, "host-down"), 1, "logged down");
+    w.host.set_down(false);
+    let report = run_pass(&mut w, Pass::Fast, &mut cache);
+    assert!(report.host_up, "the fast pass asked again");
+    assert_eq!(count(&w, "host-up"), 1, "logged back");
+    let before = outside_calls(&w);
+    run_pass(&mut w, Pass::Fast, &mut cache);
+    assert_eq!(outside_calls(&w), before, "a host cached up is not asked");
+}
+
+#[test]
+fn the_dashboard_is_started_in_a_fast_pass_and_before_the_host_check() {
+    let mut w = world_off();
+    let mut cache = TickCache::default();
+    cache = {
+        run_pass(&mut w, Pass::Full, &mut cache);
+        cache
+    };
+    w.dash.serving.set(false);
+    w.dash.started.borrow_mut().clear();
+    let report = run_pass(&mut w, Pass::Fast, &mut cache);
+    assert_eq!(w.dash.started.borrow().len(), 1, "started by a fast pass");
+    let names: Vec<&str> = report.stages.iter().map(|s| s.stage.as_str()).collect();
+    assert_eq!(&names[..2], ["dash", "host_loss"], "dash comes first");
+}
+
 #[cfg(windows)]
 fn orphan_tail(pid: u32, image: &str) -> headwork_core::reap::Proc {
     headwork_core::reap::Proc {
