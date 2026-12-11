@@ -47,8 +47,6 @@ pub struct SessionClock {
     pub started_age_s: u64,
     /// Seconds since its last hook event, none when there was none.
     pub idle_age_s: Option<u64>,
-    /// A tool call is running.
-    pub tool_in_flight: bool,
     /// The rules version it last received.
     pub rules_seen: i64,
 }
@@ -219,19 +217,18 @@ impl Store {
     /// Returns a read error.
     pub fn session_clock(&self, session: &str) -> Result<SessionClock, StoreError> {
         let sql = format!(
-            "SELECT {}, CASE WHEN last_event_at IS NULL THEN NULL ELSE {} END, tool_in_flight IS NOT NULL, rules_seen
+            "SELECT {}, CASE WHEN last_event_at IS NULL THEN NULL ELSE {} END, rules_seen
              FROM sessions WHERE id = ?1",
             age_of("started_at"),
             age_of("last_event_at"),
         );
-        let (started, idle, tool, seen): (i64, Option<i64>, bool, i64) =
+        let (started, idle, seen): (i64, Option<i64>, i64) =
             self.conn.query_row(&sql, params![session], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
         Ok(SessionClock {
             started_age_s: seconds(started),
             idle_age_s: idle.map(seconds),
-            tool_in_flight: tool,
             rules_seen: seen,
         })
     }

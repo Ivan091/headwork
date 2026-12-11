@@ -2130,20 +2130,6 @@ fn a_held_stuck_finding_takes_a_new_cause_under_the_same_key() {
 }
 
 #[test]
-fn a_tool_in_flight_releases_a_held_stuck_finding() {
-    let mut w = world();
-    w.limits.stuck_after = 0;
-    let (_, session) = working(&mut w, "sand");
-    let surface = stuck_surface(&w, &session);
-    run_tick(&mut w);
-    run_tick(&mut w);
-    set_tool_in_flight(&w, &session);
-    w.host.set_screen(&surface, "a timer line changed");
-    run_tick(&mut w);
-    assert_eq!(count(&w, "finding-cleared"), 1, "the session is busy");
-}
-
-#[test]
 fn a_task_that_leaves_the_checked_states_loses_its_held_stuck_finding() {
     let mut w = world();
     w.limits.stuck_after = 0;
@@ -3012,15 +2998,6 @@ fn a_changed_screen_unmarks_an_idle_session() {
     assert!(!idle_marked(&w, &session), "the screen moved");
 }
 
-fn set_tool_in_flight(w: &World, session: &str) {
-    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
-    db.execute(
-        "UPDATE sessions SET tool_in_flight = 'Bash' WHERE id = ?1",
-        [session],
-    )
-    .unwrap();
-}
-
 #[test]
 fn fresh_activity_unmarks_an_idle_session() {
     let mut w = world();
@@ -3047,30 +3024,6 @@ fn fresh_activity_unmarks_an_idle_session() {
         !idle_marked(&w, &session),
         "a hook event reset its idle age"
     );
-}
-
-#[test]
-fn a_tool_in_flight_unmarks_an_idle_session() {
-    let mut w = world();
-    let (_, session) = idle_merged(&mut w, "sand");
-    set_tool_in_flight(&w, &session);
-    run_tick(&mut w);
-    assert!(!idle_marked(&w, &session), "a tool is in flight");
-}
-
-#[test]
-fn a_tool_in_flight_keeps_a_session_past_its_limit_unmarked() {
-    let mut w = world();
-    let task = merged(&mut w, "sand");
-    let session = w.store.session_of(task.id).unwrap().unwrap().id;
-    w.limits.idle_free_merged = Some(0);
-    set_tool_in_flight(&w, &session);
-    let mut freed = false;
-    for _ in 0..2 {
-        freed |= rules(&run_tick(&mut w)).contains(&(FindingId::IdleSlot, Status::Standing));
-    }
-    assert!(!idle_marked(&w, &session), "a tool runs");
-    assert!(!freed, "no idle-slot finding");
 }
 
 #[test]
