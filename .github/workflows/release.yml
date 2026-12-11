@@ -13,11 +13,29 @@ permissions:
 jobs:
   full-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: every merged pull request is in this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1 || true)
+          if [[ -n "$previous" ]]; then
+            since=$(git log -1 --format=%cI "$previous")
+            search="merged:>=${since}"
+          else
+            search="is:merged"
+          fi
+          gh pr list --repo "${{ github.repository }}" --base master --state merged --search "$search" \
+            --limit 500 --json number,mergeCommit > prs.json
+          bash scripts/release-ancestry.sh "${{ github.sha }}" prs.json
       - name: require a green full gate run
         env:
           GH_TOKEN: ${{ github.token }}
