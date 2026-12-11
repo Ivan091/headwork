@@ -66,7 +66,7 @@ gate inside it must pass; the release notes come from `headwork release-notes` (
    systems, so the `cfg(unix)` code is checked too, which the Windows-only local gate never does. `check.sh` takes the
    comment checker from `NO_COMMENTS_CHECK`; the workflow fetches or vendors it, or that step is skipped in CI with a
    note.
-2. **Publish**, after both: tag `v<year>.<month>.<n>` (`docs/decisions/2026-12-05-calendar-versions.md`) on the built commit and `gh release create` (the workflow's own
+2. **Publish**, after both: tag `v<year>.<MM>.<DD>.<n>` (`docs/decisions/2026-12-11-day-in-release-versions.md`) on the built commit and `gh release create` (the workflow's own
    `GITHUB_TOKEN`, `contents: write`) with `headwork-x86_64-pc-windows-msvc.exe`, `headwork-aarch64-apple-darwin` and
    `SHA256SUMS`, the commit and the merged pull requests in the notes. A run whose gate fails publishes nothing, so a
    broken master never becomes a release.
@@ -86,11 +86,11 @@ A hosted macOS job that no runner acquires (cancelled after 15 minutes, no step 
 Repository settings the user sets once: public visibility, immutable releases (so a published asset cannot be
 swapped), and Actions allowed to create releases.
 
-Versions: `CARGO_PKG_VERSION` stays `0.1.0`; the release's build sets `HEADWORK_VERSION=<year>.<month>.<n>` (a `version` job computes it) and
-`HEADWORK_COMMIT=<sha>`, read with `option_env!`, so `--version` prints `headwork 2026.12.1 (<sha>, schema 14)`. A local
+Versions: `CARGO_PKG_VERSION` stays `0.1.0`; the release's build sets `HEADWORK_VERSION=<year>.<MM>.<DD>.<n>` (a `version` job computes it) and
+`HEADWORK_COMMIT=<sha>`, read with `option_env!`, so `--version` prints `headwork 2026.12.11.1 (<sha>, schema 14)`. A local
 build prints `headwork 0.1.0 (dev, schema 14)`. No `build.rs`. The parser (`Version` in `core`) also reads four-part tags such as
-`v2026.12.10.1` (month and day zero-padded, a missing fourth number sorts lowest), ahead of the tag format switch of epic #592,
-so that installed binaries already follow it when releases change shape.
+`v2026.12.11.1` (month and day zero-padded, a missing fourth number sorts lowest); releases carry that shape from epic #592 on
+(`n` counts the UTC day's releases from 1), and the `version` job fails when the new tag would not sort above the newest one.
 
 ## Installing releases: `headwork update`
 
