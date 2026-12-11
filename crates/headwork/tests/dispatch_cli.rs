@@ -28,7 +28,7 @@ fn err(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-fn home() -> tempfile::TempDir {
+fn home() -> common::TestDir {
     let home = common::tempdir();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     std::fs::write(

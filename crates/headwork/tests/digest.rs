@@ -15,7 +15,7 @@ use headwork_core::{Actor, Config};
 use headwork_store::{EVENT_DIGEST_PUSHED, EventFilter, Store};
 
 struct Machine {
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 impl Machine {

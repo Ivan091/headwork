@@ -33,7 +33,7 @@ struct World {
     store: Store,
     host: FakeHost,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    _dir: tempfile::TempDir,
+    _dir: common::TestDir,
 }
 
 fn forward(path: &Path) -> String {

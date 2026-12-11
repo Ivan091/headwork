@@ -77,7 +77,7 @@ struct Install {
     repo: PathBuf,
     disks: FakeDisks,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 fn write(path: &Path, text: &str) {

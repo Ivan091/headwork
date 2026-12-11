@@ -186,7 +186,7 @@ struct Rig {
     disks: FakeDisks,
     host: FakeHost,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    _dir: tempfile::TempDir,
+    _dir: common::TestDir,
 }
 
 fn config_text(enabled: bool, main: &Path) -> String {

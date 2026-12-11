@@ -35,7 +35,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-fn home_with_fixture() -> tempfile::TempDir {
+fn home_with_fixture() -> common::TestDir {
     let home = common::tempdir();
     std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
     home

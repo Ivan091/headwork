@@ -16,7 +16,7 @@ use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
 
 /// A temporary git checkout to make sandbox homes in.
 struct Checkout {
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 impl Checkout {

@@ -30,7 +30,7 @@ struct World {
     store: Store,
     host: FakeHost,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    _dir: tempfile::TempDir,
+    _dir: common::TestDir,
 }
 
 fn world() -> World {
@@ -489,7 +489,7 @@ mod run_here {
     use headwork_store::Store;
 
     struct Here {
-        dir: tempfile::TempDir,
+        dir: common::TestDir,
     }
 
     impl Here {

@@ -36,7 +36,7 @@ fn forward(path: &Path) -> String {
 }
 
 struct Machine {
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 impl Machine {
@@ -463,7 +463,7 @@ struct World {
     host: FakeHost,
     brief: PathBuf,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 fn world() -> World {

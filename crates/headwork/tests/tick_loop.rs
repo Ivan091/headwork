@@ -18,7 +18,7 @@ mod common;
 const HOME_VAR: &str = "HEADWORK_HOME";
 
 struct Checkout {
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 impl Checkout {

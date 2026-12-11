@@ -32,8 +32,8 @@ struct Machine {
     origin: std::path::PathBuf,
     clone: std::path::PathBuf,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    home: tempfile::TempDir,
-    _root: tempfile::TempDir,
+    home: common::TestDir,
+    _root: common::TestDir,
 }
 
 impl Machine {

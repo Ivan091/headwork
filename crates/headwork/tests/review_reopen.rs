@@ -55,7 +55,7 @@ struct World {
     lead: TaskId,
     part: TaskId,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    home: tempfile::TempDir,
+    home: common::TestDir,
 }
 
 impl World {

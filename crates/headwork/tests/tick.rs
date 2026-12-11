@@ -60,7 +60,7 @@ struct World {
     dash: FakeDash,
     acting: &'static [TickStage],
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 /// Answers whether a dashboard is served and records the servers the tick starts instead of starting them.

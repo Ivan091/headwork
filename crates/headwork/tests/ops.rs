@@ -35,7 +35,7 @@ struct World {
     brief: PathBuf,
     shape: TaskShape<headwork_store::TaskId>,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 fn world(worktree_new: &str) -> World {

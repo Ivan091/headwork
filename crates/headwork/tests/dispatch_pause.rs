@@ -35,7 +35,7 @@ struct World {
     host: FakeHost,
     brief: PathBuf,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    _dir: tempfile::TempDir,
+    _dir: common::TestDir,
 }
 
 fn world() -> World {

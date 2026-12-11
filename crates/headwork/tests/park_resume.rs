@@ -43,7 +43,7 @@ struct World {
     brief: PathBuf,
     children: Vec<Child>,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 impl Drop for World {

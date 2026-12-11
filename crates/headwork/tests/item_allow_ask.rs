@@ -34,7 +34,7 @@ struct World {
     store: Store,
     host: FakeHost,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    _dir: tempfile::TempDir,
+    _dir: common::TestDir,
 }
 
 fn forward(path: &Path) -> String {
@@ -499,7 +499,7 @@ fn a_refused_dashboard_edit_leaves_the_allowed_commands_unchanged() {
 }
 
 struct Machine {
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 impl Machine {

@@ -16,5 +16,6 @@ before the tests (left by tests nextest killed on a timeout) and fails when a `.
 left after them. CI also fails when the runner's system temp gained a `.tmp*` folder (`scripts/system-temp.sh`); that
 check is CI only because other sessions write to the system temp on a work machine.
 
-If the leftover check flakes because a scanner briefly holds a file, the helper gets a guard type whose `Drop` retries
-the removal a few times; it is not needed yet.
+The leftover check did flake: after `close_reap` and `park_resume`, a killed child kept a folder busy for a moment and
+`TempDir::drop` ignored the failure. The integration tests' `common::tempdir()` therefore returns `common::TestDir`, a guard
+that dereferences to `TempDir` and whose `Drop` retries the removal for up to five seconds.
