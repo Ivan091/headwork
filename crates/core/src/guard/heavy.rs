@@ -32,6 +32,15 @@ pub(super) fn check_heavy(command: &SimpleCommand) -> Option<Decision> {
     is_heavy(command).then(|| Decision::deny(RuleId::HeavyUngated, HINT))
 }
 
+/// The whole `line` as one command of the cpu gate: `headwork gate run cpu -- bash -c '<line>'`, single quotes escaped.
+#[must_use]
+pub(super) fn gated_line(line: &str) -> String {
+    format!(
+        "headwork gate run cpu -- bash -c '{}'",
+        line.replace('\'', "'\\''")
+    )
+}
+
 /// `headwork gate run <class> -- <command>`, as `headwork` under any path or extension.
 fn is_gate_command(command: &SimpleCommand) -> bool {
     let args = command.args();
@@ -48,7 +57,14 @@ fn is_heavy_wrapper(command: &SimpleCommand) -> bool {
 
 /// `check.sh` by its file name (`precheck.sh` is not it), or a heavy cargo subcommand.
 fn is_heavy(command: &SimpleCommand) -> bool {
-    command.program_name() == "check.sh" || is_heavy_cargo(command)
+    (command.program_name() == "check.sh" && !asks_for_help(command)) || is_heavy_cargo(command)
+}
+
+fn asks_for_help(command: &SimpleCommand) -> bool {
+    command
+        .args()
+        .iter()
+        .any(|word| word == "--help" || word == "-h")
 }
 
 fn is_heavy_cargo(command: &SimpleCommand) -> bool {

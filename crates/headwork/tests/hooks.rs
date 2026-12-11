@@ -8631,3 +8631,59 @@ fn pr_reply_answers_a_routed_comment_only_for_the_task_it_is_routed_to() {
     assert!(!error, "{text}");
     assert_eq!(w.prs.posted().len(), 1, "posted once, for the new task");
 }
+
+#[test]
+fn a_heavy_bash_line_is_answered_with_updated_input_and_no_permission_decision() {
+    let mut w = world("", false);
+    w.start();
+    w.git = FixedGit::on("sand");
+    let input = json!({ "command": "cd crates && cargo test -p it's", "description": "run tests", "timeout": 5000 });
+    let reply = w.pre("Bash", &input);
+    assert_eq!(reply.exit, 0, "not blocked");
+    assert_eq!(reply.stderr, None, "no refusal text");
+    let body: Value = serde_json::from_str(&reply.stdout.unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": {
+                    "command": "headwork gate run cpu -- bash -c 'cd crates && cargo test -p it'\\''s'",
+                    "description": "run tests",
+                    "timeout": 5000
+                }
+            }
+        }),
+        "the original input with only the command replaced, and no permissionDecision"
+    );
+    let rewritten: Vec<_> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "heavy-rewritten")
+        .collect();
+    assert_eq!(rewritten.len(), 1, "one event");
+    assert_eq!(rewritten[0].data["old"], "cd crates && cargo test -p it's");
+    assert_eq!(
+        rewritten[0].data["new"],
+        "headwork gate run cpu -- bash -c 'cd crates && cargo test -p it'\\''s'"
+    );
+    assert_eq!(w.denies(), Vec::<(String, String)>::new(), "not a deny");
+    let gated = w.pre(
+        "Bash",
+        &json!({ "command": "headwork gate run cpu -- cargo test" }),
+    );
+    assert_eq!(
+        gated,
+        HookReply::default(),
+        "an already gated line is left alone"
+    );
+    let other = w.pre(
+        "Bash",
+        &json!({ "command": "cargo test && git push --force origin master" }),
+    );
+    assert_eq!(
+        other.stdout, None,
+        "another rule's deny wins over the rewrite"
+    );
+    assert_eq!(w.denies().len(), 1, "the other rule's deny is logged");
+}

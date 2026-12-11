@@ -2113,7 +2113,7 @@ fn the_unwatched_stop_names_the_exact_command() {
     };
     let reason = match check_stop(&facts) {
         Decision::Deny(verdict) => verdict.reason,
-        Decision::Allow => String::new(),
+        Decision::Allow | Decision::Rewrite(_) => String::new(),
     };
     assert!(
         reason.contains("`headwork wait --checks https://github.com/o/r/pull/157` (CI)")
@@ -2752,7 +2752,7 @@ fn a_worker_runs_heavy_commands_only_inside_a_gate() {
     let scope = worker("sand");
     for (command, expected) in table {
         let rule = match check_tool(&scope, &bash(command)) {
-            Decision::Allow => None,
+            Decision::Allow | Decision::Rewrite(_) => None,
             Decision::Deny(verdict) => Some(verdict.rule),
         };
         assert_eq!(rule, *expected, "{command}");
@@ -2764,7 +2764,7 @@ fn the_heavy_rule_names_the_gate_command_and_leaves_the_orchestrator_and_reviewe
 {
     let verdict = |scope: &Scope| match check_tool(scope, &bash("cargo test")) {
         Decision::Deny(verdict) => Some((verdict.rule, verdict.reason)),
-        Decision::Allow => None,
+        Decision::Allow | Decision::Rewrite(_) => None,
     };
     let (rule, reason) = verdict(&worker("sand")).unwrap_or((RuleId::UserOnly, String::new()));
     assert_eq!(rule, RuleId::HeavyUngated);
@@ -2808,7 +2808,7 @@ fn a_worker_or_an_explorer_never_runs_a_hook_from_its_shell() {
     for scope in [worker("sand"), explorer] {
         for (command, expected) in table {
             let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow => None,
+                Decision::Allow | Decision::Rewrite(_) => None,
                 Decision::Deny(verdict) => Some(verdict.rule),
             };
             assert_eq!(rule, *expected, "{command}");
@@ -2900,7 +2900,7 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
     for scope in [worker("sand"), explorer] {
         for (command, expected) in table {
             let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow => None,
+                Decision::Allow | Decision::Rewrite(_) => None,
                 Decision::Deny(verdict) => Some(verdict.rule),
             };
             assert_eq!(rule, *expected, "{command}");
@@ -3026,7 +3026,7 @@ fn a_worker_runs_no_headwork_dash_over_the_users_home() {
     for scope in [worker("sand"), explorer] {
         for (command, expected) in table {
             let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow => None,
+                Decision::Allow | Decision::Rewrite(_) => None,
                 Decision::Deny(verdict) => Some(verdict.rule),
             };
             assert_eq!(rule, *expected, "{command}");
@@ -3045,7 +3045,7 @@ fn a_worker_runs_no_headwork_dash_over_the_users_home() {
     ];
     for (command, expected) in powershell {
         let rule = match check_tool(&worker("sand"), &ToolCall::PowerShell { command }) {
-            Decision::Allow => None,
+            Decision::Allow | Decision::Rewrite(_) => None,
             Decision::Deny(verdict) => Some(verdict.rule),
         };
         assert_eq!(rule, *expected, "PowerShell: {command}");
@@ -3322,7 +3322,7 @@ fn a_worker_never_posts_to_the_dashboards_task_and_machine_actions_but_may_read_
     for scope in [worker("sand"), explorer] {
         for (command, expected) in table {
             let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow => None,
+                Decision::Allow | Decision::Rewrite(_) => None,
                 Decision::Deny(verdict) => Some(verdict.rule),
             };
             assert_eq!(rule, *expected, "{command}");
@@ -3402,7 +3402,7 @@ fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_toke
     for scope in [worker("sand"), explorer] {
         for (command, expected) in table {
             let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow => None,
+                Decision::Allow | Decision::Rewrite(_) => None,
                 Decision::Deny(verdict) => Some(verdict.rule),
             };
             assert_eq!(rule, *expected, "{command}");
@@ -3511,7 +3511,7 @@ fn the_dashboards_reads_and_plain_mentions_of_its_names_stay_open_to_a_worker() 
 #[test]
 fn only_a_plain_braced_name_is_one_word_so_commands_inside_an_expansion_are_seen() {
     let rule = |command: &str| match check_tool(&worker("sand"), &bash(command)) {
-        Decision::Allow => None,
+        Decision::Allow | Decision::Rewrite(_) => None,
         Decision::Deny(verdict) => Some(verdict.rule),
     };
     assert_eq!(
@@ -3558,7 +3558,7 @@ fn the_retired_ask_recommended_first_id_still_parses() {
 #[test]
 fn a_merge_ask_task_may_not_merge_before_the_review_answer() {
     let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
-        Decision::Allow => None,
+        Decision::Allow | Decision::Rewrite(_) => None,
         Decision::Deny(verdict) => Some(verdict.rule),
     };
     let refused = Some(RuleId::MergeAskUnanswered);
@@ -3585,7 +3585,7 @@ fn a_merge_ask_task_may_not_merge_before_the_review_answer() {
 #[test]
 fn an_ask_task_may_not_run_the_delivery_command_without_no_merge() {
     let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
-        Decision::Allow => None,
+        Decision::Allow | Decision::Rewrite(_) => None,
         Decision::Deny(verdict) => Some(verdict.rule),
     };
     let refused = Some(RuleId::MergeAskUnanswered);
@@ -4284,7 +4284,7 @@ fn stop_with_comments_of_the_user() {
 #[test]
 fn raw_pull_request_comments_are_refused_for_pr_reply() {
     let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
-        Decision::Allow => None,
+        Decision::Allow | Decision::Rewrite(_) => None,
         Decision::Deny(verdict) => Some(verdict.rule),
     };
     let refused = Some(RuleId::PrCommentRaw);
@@ -4396,5 +4396,83 @@ fn an_unanswered_comment_holds_a_merge_on_auto_like_a_review_ask() {
         check_tool(&commented, &bash("gh pr view 5")),
         Decision::Allow,
         "reading is allowed"
+    );
+}
+
+#[test]
+fn an_enforced_heavy_line_is_rewritten_into_one_gated_command() {
+    let scope = Scope {
+        enforced: vec![RuleId::HeavyUngated],
+        ..worker("sand")
+    };
+    let rewritten = |command: &str| match check_tool(&scope, &bash(command)) {
+        Decision::Rewrite(rewrite) => Some((rewrite.rule, rewrite.command)),
+        Decision::Allow | Decision::Deny(_) => None,
+    };
+    let table: &[(&str, &str)] = &[
+        (
+            "cargo test",
+            "headwork gate run cpu -- bash -c 'cargo test'",
+        ),
+        (
+            "cd crates/core && cargo test -p headwork-core",
+            "headwork gate run cpu -- bash -c 'cd crates/core && cargo test -p headwork-core'",
+        ),
+        (
+            "cargo fmt && cargo build && echo done",
+            "headwork gate run cpu -- bash -c 'cargo fmt && cargo build && echo done'",
+        ),
+        (
+            "cargo test -- 'it works'",
+            r"headwork gate run cpu -- bash -c 'cargo test -- '\''it works'\'''",
+        ),
+        (
+            "cargo test -- \"$(git rev-parse HEAD)\"",
+            "headwork gate run cpu -- bash -c 'cargo test -- \"$(git rev-parse HEAD)\"'",
+        ),
+        (
+            "cargo test <<EOF\nline\nEOF",
+            "headwork gate run cpu -- bash -c 'cargo test <<EOF\nline\nEOF'",
+        ),
+        (
+            "bash scripts/check.sh --quick",
+            "headwork gate run cpu -- bash -c 'bash scripts/check.sh --quick'",
+        ),
+        (
+            "headwork gate run cpu -- cargo test && cargo build",
+            "headwork gate run cpu -- bash -c 'headwork gate run cpu -- cargo test && cargo build'",
+        ),
+    ];
+    for (command, want) in table {
+        assert_eq!(
+            rewritten(command),
+            Some((RuleId::HeavyUngated, (*want).to_owned())),
+            "{command}"
+        );
+    }
+    for command in [
+        "headwork gate run cpu -- cargo test",
+        "bash scripts/heavy.sh cargo test",
+        "cargo fmt",
+        "bash scripts/check.sh --help",
+        "scripts/check.sh -h",
+    ] {
+        assert_eq!(rewritten(command), None, "{command} stays as it is");
+    }
+    assert_eq!(
+        rule(&check_tool(
+            &scope,
+            &bash("cargo test && git push --force origin master")
+        )),
+        Some(RuleId::WorkerDefaultBranch),
+        "another rule's deny wins"
+    );
+    let powershell = ToolCall::PowerShell {
+        command: "cargo test",
+    };
+    assert_eq!(
+        check_tool(&scope, &powershell),
+        check_tool(&worker("sand"), &powershell),
+        "PowerShell keeps its rules"
     );
 }

@@ -26,8 +26,8 @@ use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop};
 use headwork_core::guard::{
-    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope,
-    SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
+    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Rewrite,
+    Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
@@ -96,6 +96,9 @@ impl FromStr for HookEvent {
         })
     }
 }
+
+/// The event of a heavy Bash line the hook wrapped in the cpu gate, with its `old` and `new` command.
+pub const EVENT_HEAVY_REWRITTEN: &str = "heavy-rewritten";
 
 /// Tools whose calls `PostToolUse` records for the ask and stop checks.
 pub const TRACKED_TOOLS: &[&str] = &[
@@ -1144,6 +1147,9 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         }
         check_tool(&scope, &parsed)
     };
+    if let Decision::Rewrite(rewrite) = &decision {
+        return rewritten(store, call, tool, tool_input, rewrite);
+    }
     let reply = decide(
         store,
         call,
@@ -1974,6 +1980,42 @@ fn session_end(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let env = call.env.ops_env();
     lost::mark(store, &env, task.id, &session, LostCause::SessionEnded)?;
     Ok(HookReply::default())
+}
+
+/// Logs a `heavy-rewritten` event and answers with the tool input whose command is replaced, and no permission decision, so
+/// Claude Code checks the new command against the user's permission rules.
+fn rewritten(
+    store: &Store,
+    call: &Call<'_>,
+    tool: &str,
+    tool_input: &Value,
+    rewrite: &Rewrite,
+) -> Result<HookReply> {
+    store.append_event(
+        Actor::Hook,
+        call.session.task_id,
+        Some(&call.session.id),
+        EVENT_HEAVY_REWRITTEN,
+        &json!({
+            "hook": HookEvent::PreToolUse.claude_name(),
+            "tool": tool,
+            "rule": rewrite.rule,
+            "old": tool_input.get("command"),
+            "new": rewrite.command,
+            "cwd": call.cwd(),
+        }),
+    )?;
+    let mut updated = tool_input.clone();
+    if let Some(fields) = updated.as_object_mut() {
+        fields.insert("command".to_owned(), Value::String(rewrite.command.clone()));
+    }
+    let body = json!({
+        "hookSpecificOutput": { "hookEventName": HookEvent::PreToolUse.claude_name(), "updatedInput": updated }
+    });
+    Ok(HookReply {
+        stdout: Some(body.to_string()),
+        ..HookReply::default()
+    })
 }
 
 /// Logs a deny and turns it into the reply: blocking when enforced, silent in shadow mode.

@@ -3994,6 +3994,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
     let enforced = match &decision {
         Decision::Deny(verdict) => config.hooks.enforces(verdict.rule),
         Decision::Allow => config.hooks.enforce,
+        Decision::Rewrite(rewrite) => config.hooks.enforces(rewrite.rule),
     };
     let mode = if enforced { "enforced" } else { "shadow" };
     if json {
@@ -4009,10 +4010,15 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
                 "deny {} ({role}, {mode}): {}",
                 verdict.rule, verdict.reason
             )?,
+            Decision::Rewrite(rewrite) => writeln!(
+                out,
+                "rewrite {} ({role}, {mode}): {}",
+                rewrite.rule, rewrite.command
+            )?,
         }
     }
     Ok(match decision {
-        Decision::Allow => ExitCode::SUCCESS,
+        Decision::Allow | Decision::Rewrite(_) => ExitCode::SUCCESS,
         Decision::Deny(_) => ExitCode::FAILURE,
     })
 }
