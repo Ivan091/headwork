@@ -2466,6 +2466,38 @@ stop_presence_secs = 0",
 }
 
 #[test]
+fn a_task_notice_after_a_reminder_closes_background_work_without_a_new_turn() {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0",
+        false,
+    );
+    w.start();
+    let stop = json!({ "last_assistant_message": "Waiting for the agent." });
+    let notice = json!({ "prompt": "<system-reminder>
+Tools used before the summary.
+</system-reminder>
+<task-notification>
+<task-id>a1</task-id>
+<status>completed</status>
+</task-notification>" });
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    for _ in 0..2 {
+        w.hook(
+            HookEvent::PostToolUse,
+            &json!({ "tool_name": "Agent", "tool_input": { "run_in_background": true }, "tool_response": {} }),
+        );
+    }
+    w.hook(HookEvent::UserPromptSubmit, &notice);
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(
+        w.denies().len(),
+        0,
+        "the turn did not restart and one agent still runs"
+    );
+}
+
+#[test]
 fn subagent_hand_backs_close_background_work_one_by_one() {
     let mut w = world(
         "push_window_secs = 0
