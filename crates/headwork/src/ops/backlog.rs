@@ -1021,12 +1021,10 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Started> {
     let plan = store.backlog_plan(item.id)?;
     let request = planned_item_request(store, env, item, &plan)?;
-    let file = analysis_file(env, item);
     let output = store
         .item_outputs(item.id)?
         .newest(OutputKind::Plan)
         .map(|output| output.id);
-    let analysis = file.exported.then_some(file.path);
     let brief = plan
         .brief
         .filter(|brief| !brief.trim().is_empty())
@@ -1036,31 +1034,21 @@ pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Re
                 text: &item.draft.text,
                 notes: &item.draft.notes,
                 project: &item.draft.project,
-                analysis: analysis.as_deref(),
+                analysis: None,
                 analysis_output: output,
             })
         });
-    let brief = match (analysis.as_deref(), output) {
-        (Some(path), _) if !brief.contains(path) => {
-            format!(
-                "{}\n\nThe item's analysis, read only: {path}\n",
-                brief.trim_end()
-            )
-        }
-        (None, Some(output)) if !brief.contains("`plan` output") => format!(
+    let brief = match output {
+        Some(output) if !brief.contains("`plan` output") => format!(
             "{}\n\nThe item's analysis, read only: the `plan` output #{output} on its ticket (`item_show` on #{})\n",
             brief.trim_end(),
             item.id
         ),
         _ => brief,
     };
-    let report = analysis
-        .as_deref()
-        .filter(|_| request.kind == EXPLORE_KIND)
-        .map(|path| format!("{}-report.md", path.trim_end_matches(".md")));
-    let brief = runner_brief(&brief, report.as_deref());
+    let brief = runner_brief(&brief, None);
     let spawned = spawn_with_brief(store, env, request, &brief, (item.id, None, MoveVia::Spawn))?;
-    Ok(Started::of(item.id, analysis, spawned))
+    Ok(Started::of(item.id, None, spawned))
 }
 
 /// The task request of analyzed plain item `item`'s start from its stored `plan` ([`spawn_planned`]); it only reads.
@@ -1335,11 +1323,11 @@ pub fn analyze_text(results: &[AnalyzeResult]) -> String {
 
 /// Analyzes each of `ids` on its own (`docs/backlog.md`, section 15); one refusal does not stop the others.
 ///
-/// Each gets an `explore` analyzer linked to the item that writes its analysis to
-/// `<first [hooks] brief_writable root>/ideas/<id>-<slug>.md`.
+/// Each gets an `explore` analyzer linked to the item that writes its analysis to `<home>/ideas/<id>-<slug>.md`, a file
+/// that is never committed, with or without `[hooks] brief_writable`.
 ///
-/// An item of an epic, the user's own item, an item of a project headwork does not run, and a setup with no `[hooks]
-/// brief_writable` folder are refused before anything moves; then the status guard (from the backlog, or blocked for a
+/// An item of an epic, the user's own item and an item of a project headwork does not run are refused before anything
+/// moves; then the status guard (from the backlog, or blocked for a
 /// decision, a lost or a partial task: a re-analysis). `note`, the user's words, is quoted in the brief and added to the
 /// item as a note line once the analyzer is spawned, so a refused item keeps its notes. When the plan file exists, its fixed
 /// sections ([`backlog::previous_digest`]) go into the brief as the previous analysis.
@@ -1404,7 +1392,7 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
     )
     .with_via(MoveVia::Analyze);
     store.check_backlog_move(id, &check)?;
-    let previous = super::analysis::previous_analysis(store, id, &plan.path)?;
+    let previous = super::analysis::previous_analysis(store, id, &plan)?;
     let brief = analysis_brief(&AnalysisBrief {
         id,
         text: &item.draft.text,
@@ -1412,8 +1400,7 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
         project: project.as_str(),
         epic: item.kind == ItemKind::Epic,
         note,
-        plan_path: &plan.path,
-        exported: plan.exported,
+        plan_path: &plan,
         previous: previous.as_deref(),
     });
     let in_main = env
@@ -1446,7 +1433,7 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
         &brief,
         (id, Some(id), MoveVia::Analyze),
     )?;
-    let mut started = Started::of(id, Some(plan.path), spawned);
+    let mut started = Started::of(id, Some(plan), spawned);
     if let Some(line) = note {
         let append = BacklogEdit {
             append: Some(clean_note(line)),

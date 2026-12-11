@@ -596,7 +596,7 @@ fn plan_file(env: &Env<'_>, task: &Task, item: &BacklogItem) -> String {
     std::fs::read_to_string(&task.brief_path)
         .ok()
         .and_then(|brief| brief_writes(&brief).last().map(|path| (*path).to_owned()))
-        .unwrap_or_else(|| analysis_file(env, item).path)
+        .unwrap_or_else(|| analysis_file(env, item))
 }
 
 /// The fixed sections of the earlier analysis of item `id`, for a re-analysis brief: its `plan` output's `meta`, else that
