@@ -1347,6 +1347,54 @@ impl Store {
     }
 }
 
+impl Store {
+    /// The id of the newest event of `kind` that belongs to no task, with its data, or none when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_global_event(
+        &self,
+        kind: &str,
+    ) -> Result<Option<(i64, serde_json::Value)>, StoreError> {
+        let found: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, data FROM events WHERE type = ?1 AND task_id IS NULL ORDER BY id DESC LIMIT 1",
+                params![kind],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(found.map(|(id, data)| {
+            (
+                id,
+                serde_json::from_str(&data).unwrap_or(serde_json::Value::Null),
+            )
+        }))
+    }
+
+    /// The id of the task's newest transition into `state`, or none when it never made one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn transition_event_id(
+        &self,
+        task: TaskId,
+        state: TaskState,
+    ) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM events WHERE task_id = ?1 AND type = 'transition'
+                 AND json_extract(data, '$.to') = ?2 ORDER BY id DESC LIMIT 1",
+                params![task.0, state.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+}
+
 /// One event of a kind with its id and data, oldest first: [`Store::events_of_kind_after`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindEvent {

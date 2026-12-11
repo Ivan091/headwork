@@ -336,7 +336,7 @@ fn helper_sleeper() {
 }
 
 #[test]
-fn a_quiet_world_reports_nothing_and_a_second_tick_adds_no_events() {
+fn a_quiet_world_reports_nothing_and_asecond_tick_adds_no_events() {
     let mut w = world();
     working(&mut w, "sand");
     let first = run_tick(&mut w);
@@ -1402,7 +1402,7 @@ fn a_closing_task_whose_processes_are_gone_is_finished() {
 }
 
 #[test]
-fn a_second_finisher_leaves_a_claimed_close_alone() {
+fn asecond_finisher_leaves_a_claimed_close_alone() {
     let mut w = world();
     let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
     let folder = w.home.root().join("closing");
@@ -1980,7 +1980,7 @@ fn a_runaway_file_of_a_closing_task_ends_its_processes_only_when_enforcing() {
 }
 
 #[test]
-fn a_session_with_an_unchanging_screen_is_stuck_on_the_second_look() {
+fn a_session_with_an_unchanging_screen_is_stuck_on_thesecond_look() {
     let mut w = world();
     w.limits.stuck_after = 0;
     let (task, session) = working(&mut w, "sand");
@@ -7393,7 +7393,7 @@ fn retried(report: &TickReport) -> bool {
 }
 
 #[test]
-fn a_launch_that_timed_out_on_the_host_is_retried_after_sixty_seconds() {
+fn a_launch_that_timed_out_on_the_host_is_retried_after_sixtyseconds() {
     let mut w = world();
     let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 30);
     let report = run_tick(&mut w);
@@ -7852,7 +7852,7 @@ fn a_lead_is_resumed_before_its_part_and_a_part_waits_for_a_lead_that_is_not_bac
     assert_eq!(state(&w, &lead), TaskState::Interrupted);
     assert_eq!(state(&w, &part), TaskState::Interrupted);
     interrupted_for(&w, &part, 700);
-    interrupted_for(&w, &lead, 100);
+    interrupted_for(&w, &lead, 30);
     run_tick(&mut w);
     assert_eq!(
         state(&w, &part),
@@ -8202,9 +8202,17 @@ fn a_notice_made_while_the_host_is_down_is_sent_once_it_answers() {
     assert_eq!(count(&w, headwork::ops::tick::EVENT_NOTICE_HELD), 1, "held");
     w.host.set_down(false);
     run_tick(&mut w);
-    assert_eq!(told(&w, "demo-sand"), 1, "sent once the host answers");
+    assert_eq!(
+        told(&w, "demo-sand: its session did not start"),
+        1,
+        "sent once the host answers"
+    );
     run_tick(&mut w);
-    assert_eq!(told(&w, "demo-sand"), 1, "sent once");
+    assert_eq!(
+        told(&w, "demo-sand: its session did not start"),
+        1,
+        "sent once"
+    );
 }
 
 #[cfg(windows)]
@@ -9281,7 +9289,7 @@ mod comment_sessions {
     }
 
     #[test]
-    fn a_comment_on_a_merged_pr_of_a_closed_task_starts_one_follow_up_and_a_second_goes_to_it() {
+    fn a_comment_on_a_merged_pr_of_a_closed_task_starts_one_follow_up_and_asecond_goes_to_it() {
         let mut w = world();
         let old = closed_with_merged_pr(&mut w);
         w.git.set_comments(
@@ -9738,4 +9746,130 @@ mod comment_sessions {
         let routed = w.store.task_pr_comments(TaskId(current.id), None).unwrap();
         assert_eq!(routed.len(), 2, "both comments follow it");
     }
+}
+
+fn recent_auto_resume(w: &World, task: &Task) {
+    w.store
+        .append_event(
+            Actor::Tick,
+            Some(task.id),
+            None,
+            "auto-resume",
+            &serde_json::json!({ "outcome": "fresh" }),
+        )
+        .unwrap();
+}
+
+fn lose_two(w: &mut World) -> (Task, Task) {
+    let (first, _) = working(w, "sand");
+    let (second, _) = working(w, "clay");
+    close_pane(w, &first);
+    close_pane(w, &second);
+    run_tick(w);
+    (first, second)
+}
+
+#[test]
+fn a_host_that_comes_back_is_a_machine_loss_and_its_lost_task_resumes_over_the_cap() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    w.host.set_down(true);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "host-down"), 1, "told once");
+    assert_eq!(count(&w, "machine-loss"), 0, "still down");
+    close_pane(&w, &task);
+    w.host.set_down(false);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "machine-loss"), 1, "host back");
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "interrupted");
+    recent_auto_resume(&w, &task);
+    interrupted_for(&w, &task, 100);
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Spawning,
+        "resumed over the cap"
+    );
+    run_tick(&mut w);
+    assert_eq!(count(&w, "machine-loss"), 1, "logged once");
+}
+
+#[test]
+fn two_tasks_lost_in_one_pass_are_a_machine_loss_and_both_resume_after_a_minute() {
+    let mut w = world();
+    let (first, second) = lose_two(&mut w);
+    assert_eq!(count(&w, "machine-loss"), 1, "two lost");
+    recent_auto_resume(&w, &first);
+    recent_auto_resume(&w, &second);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &first), TaskState::Interrupted, "settling");
+    interrupted_for(&w, &first, 100);
+    interrupted_for(&w, &second, 100);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &first), TaskState::Spawning, "first resumed");
+    assert_eq!(state(&w, &second), TaskState::Spawning, "second resumed");
+}
+
+#[test]
+fn a_single_lost_task_keeps_the_ten_minute_settle_and_the_cap() {
+    let mut w = world();
+    let task = lost_task(&mut w, "sand");
+    assert_eq!(count(&w, "machine-loss"), 0, "one is no machine loss");
+    interrupted_for(&w, &task, 100);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "settling");
+    recent_auto_resume(&w, &task);
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "capped");
+}
+
+#[test]
+fn a_session_the_user_ended_is_not_resumed_after_a_machine_loss() {
+    let mut w = world();
+    let (ended, session) = working(&mut w, "sand");
+    w.store
+        .set_session_state(&session, SessionState::Ended, Actor::Hook)
+        .unwrap();
+    let (lost, _) = working(&mut w, "clay");
+    close_pane(&w, &lost);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "machine-loss"), 1, "two interrupted");
+    interrupted_for(&w, &ended, 100);
+    interrupted_for(&w, &lost, 100);
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &ended),
+        TaskState::Interrupted,
+        "left to the user"
+    );
+    assert_eq!(
+        state(&w, &lost),
+        TaskState::Spawning,
+        "the lost one resumes"
+    );
+}
+
+#[test]
+fn a_resume_that_failed_after_a_machine_loss_is_retried_once_at_any_age() {
+    let mut w = world();
+    let (first, second) = lose_two(&mut w);
+    interrupted_for(&w, &first, 100);
+    interrupted_for(&w, &second, 100);
+    std::fs::remove_dir_all(w.dir.path().join("demo-sand")).unwrap();
+    run_tick(&mut w);
+    assert_eq!(state(&w, &first), TaskState::Failed, "the resume failed");
+    sql_for(
+        &w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7200 seconds') WHERE task_id = {} AND
+             type = 'transition' AND json_extract(data, '$.to') = 'failed'",
+            first.id.0
+        ),
+    );
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "retried");
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "once");
 }

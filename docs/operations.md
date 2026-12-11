@@ -216,6 +216,8 @@ recovery and nobody may be there to answer. A task with no free room (no slot, f
 later tick. Launch retry: a task that failed at its first start on a host timeout or a spawn timeout is requeued once, 60 s to 1 h later
 (`docs/internals.md`).
 
+Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when the host was found down (event `host-down`, once) and answers again, or when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
+
 The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/decisions.md` (2026-11-14, the root
 parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`
 for how it once worked. A `headwork resume` started inside a pane it is about to close goes on as a detached process.
