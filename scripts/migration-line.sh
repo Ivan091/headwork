@@ -5,7 +5,8 @@ usage='usage: scripts/migration-line.sh <pull-request-body-file> <changed-files-
 body=${1:?$usage}
 changed=${2:?$usage}
 
-triggers='^(plugin/|crates/headwork/src/ops/(install|schedule|launchd)\.rs$|\.gitignore$)'
+triggers='^(plugin/|crates/headwork/src/ops/(install|schedule|launchd)\.rs$|\.gitignore$'
+triggers+='|^docs/reference\.md$|^crates/core/src/config\.rs$|^rules/|^flows/)'
 line=$(tr -d '\r' < "$body" | grep -m1 -E '^Migration:' || true)
 
 if [[ -z "$line" ]]; then
