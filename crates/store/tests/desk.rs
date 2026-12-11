@@ -33,10 +33,19 @@ fn ids(rows: Vec<SessionRow>) -> Vec<String> {
     rows.into_iter().map(|row| row.id).collect()
 }
 
+fn now() -> String {
+    rusqlite::Connection::open_in_memory()
+        .unwrap()
+        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
 fn usage_line(message: &str) -> UsageLine {
     UsageLine {
         message_id: message.to_owned(),
-        at: "2026-12-11T10:00:00Z".to_owned(),
+        at: now(),
         model: "claude-opus-5-5".to_owned(),
         effort: None,
         speed: None,
@@ -116,7 +125,7 @@ fn a_store_made_before_the_desk_upgrades_and_then_takes_desk_rows() {
     conn.execute(
         "INSERT INTO usage_daily (day, session_id, role, dir, model, responses, input, cache_write_5m, cache_write_1h,
              cache_read, output, thinking, web_searches, web_fetches)
-         VALUES ('2026-12-11', 'd-1', 'desk', '/home/desk', 'opus', 1, 1, 0, 0, 0, 0, 0, 0, 0)",
+         VALUES (date('now'), 'd-1', 'desk', '/home/desk', 'opus', 1, 1, 0, 0, 0, 0, 0, 0, 0)",
         [],
     )
     .unwrap();
