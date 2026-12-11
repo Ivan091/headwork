@@ -577,7 +577,7 @@ pub fn act(
                     &super::console::ConsoleStart {
                         new: *new,
                         project: project.clone(),
-                        ..super::console::ConsoleStart::default()
+                        ..super::console::ConsoleStart::from_config(&env.config.console)
                     },
                 )?
             };

@@ -60,8 +60,8 @@ use headwork_core::guard::{ToolCall, check_tool};
 use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::Limits;
 use headwork_core::{
-    Actor, CloseMode, Config, Decision, Effort, FindingId, MergeMode, Model, PermissionMode,
-    Platform, ProjectName, Role, Slug, TaskRequest,
+    Actor, CloseMode, Config, ConsoleConfig, Decision, Effort, FindingId, MergeMode, Model,
+    PermissionMode, Platform, ProjectName, Role, Slug, TaskRequest,
 };
 use headwork_store::{AskId, EventFilter, Store, TaskId};
 
@@ -527,12 +527,12 @@ enum Command {
     /// Open the console, a Claude session for steering headwork through its tools, in a host pane (`headwork console`
     /// workspace, one tab each); a live console is focused unless `--new` starts another (docs/operations.md, "The console").
     Console {
-        /// The model.
-        #[arg(long, default_value = "sonnet", value_parser = one_of::<Model>())]
-        model: Model,
-        /// The effort.
-        #[arg(long, default_value = "medium", value_parser = one_of::<Effort>())]
-        effort: Effort,
+        /// The model; `[console] model` in config.toml when absent, else haiku.
+        #[arg(long, value_parser = one_of::<Model>())]
+        model: Option<Model>,
+        /// The effort; `[console] effort` in config.toml when absent, else medium.
+        #[arg(long, value_parser = one_of::<Effort>())]
+        effort: Option<Effort>,
         /// Run the console in this terminal instead of a host pane; with a live console, name it and start none.
         #[arg(long)]
         here: bool,
@@ -1709,15 +1709,19 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             workspace,
             name,
         } => {
+            let home = Home::at(home)?;
+            let defaults = home
+                .load_config()
+                .map_or_else(|_| ConsoleConfig::default(), |config| config.console);
             let start = ConsoleStart {
-                model,
-                effort,
+                model: model.unwrap_or(defaults.model),
+                effort: effort.unwrap_or(defaults.effort),
                 resume,
                 new,
                 project,
             };
             return console_command(
-                &Home::at(home)?,
+                &home,
                 &start,
                 here,
                 json,
@@ -2341,21 +2345,7 @@ fn recap_command(
     name: &str,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let task = store
-        .find_task(name)?
-        .with_context(|| format!("no task named `{name}`"))?;
-    match store.latest_recap(task.id)? {
-        Some(recap) => write!(
-            out,
-            "{}{} ({}, {})\n\n{}\n",
-            headwork::ops::digest::section(store, config),
-            task.name,
-            recap.kind,
-            recap.created_at,
-            recap.body
-        )?,
-        None => writeln!(out, "{} has no recap", task.name)?,
-    }
+    out.write_all(headwork::ops::recap::newest_text(store, config, name)?.as_bytes())?;
     Ok(ExitCode::SUCCESS)
 }
 

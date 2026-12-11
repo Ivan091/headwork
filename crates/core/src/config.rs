@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lifecycle::MergePolicy;
 use crate::names::ProjectName;
-use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, RuleMode, Severity};
+use crate::vocabulary::{CloseMode, Effort, FindingId, Model, RuleId, RuleMode, Severity};
 
 /// Placeholders a command template may use.
 pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
@@ -395,6 +395,9 @@ pub struct Config {
     /// The dashboard's dispatch of tickets (`docs/backlog.md`, section 15).
     #[serde(default)]
     pub dispatch: DispatchConfig,
+    /// The console session's model and effort (`docs/operations.md`, "The console").
+    #[serde(default)]
+    pub console: ConsoleConfig,
     /// Projects by name.
     #[serde(default, rename = "project")]
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
@@ -1759,6 +1762,25 @@ impl Default for DispatchConfig {
         Self {
             start_now_kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
             max_analyzers: 1,
+        }
+    }
+}
+
+/// `[console]`: what a console runs on when `headwork console` is not given `--model` or `--effort`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ConsoleConfig {
+    /// The model.
+    pub model: Model,
+    /// The effort.
+    pub effort: Effort,
+}
+
+impl Default for ConsoleConfig {
+    fn default() -> Self {
+        Self {
+            model: Model::Haiku,
+            effort: Effort::Medium,
         }
     }
 }

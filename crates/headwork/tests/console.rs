@@ -11,11 +11,14 @@ use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::console::{
-    CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, focus_session, live_consoles, open, project_of,
+    CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, focus_session, launch_argv, live_consoles,
+    open, project_of,
 };
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
+use headwork_adapters::runtime::ClaudeLaunch;
 use headwork_core::{Actor, Role};
+use headwork_core::{ConsoleConfig, Effort, Model, PermissionMode};
 use headwork_store::{Launched, NewSession, Place, ProjectRow, Store};
 
 const EXE: &str = "S:/bin/headwork.exe";
@@ -153,7 +156,7 @@ fn the_pane_runs_console_here_with_the_default_model_and_effort() {
     let panes = w.host.panes().unwrap();
     let argv = panes.first().unwrap().command.clone();
     assert!(argv.contains("console --here"), "{argv}");
-    assert!(argv.contains("--model sonnet --effort medium"), "{argv}");
+    assert!(argv.contains("--model haiku --effort medium"), "{argv}");
     assert!(!argv.contains("--continue"), "{argv}");
 }
 
@@ -722,4 +725,140 @@ mod run_here {
             plain
         );
     }
+}
+
+fn argv_of(w: &World, start: &ConsoleStart) -> Vec<String> {
+    launch_argv(
+        &w.home,
+        Path::new(EXE),
+        start,
+        &ClaudeLaunch {
+            session_id: "s-1",
+            resume: start.resume,
+            name: "console",
+            remote_control: true,
+            model: Some(start.model),
+            effort: Some(start.effort),
+            permission_mode: PermissionMode::Auto,
+            plugin_dir: None,
+            prompt: "wait",
+        },
+    )
+    .unwrap()
+}
+
+fn after(argv: &[String], flag: &str) -> String {
+    let at = argv.iter().position(|word| word == flag).unwrap();
+    argv[at + 1].clone()
+}
+
+#[test]
+fn the_console_launches_on_haiku_in_auto_mode_with_only_ask_and_headwork_tools() {
+    let w = world();
+    let argv = argv_of(&w, &ConsoleStart::default());
+    assert_eq!(after(&argv, "--model"), "haiku", "{argv:?}");
+    assert_eq!(after(&argv, "--permission-mode"), "auto", "{argv:?}");
+    assert_eq!(after(&argv, "--effort"), "medium", "{argv:?}");
+    assert_eq!(after(&argv, "--tools"), "AskUserQuestion", "{argv:?}");
+    assert!(argv.contains(&"--strict-mcp-config".to_owned()), "{argv:?}");
+    assert_eq!(
+        after(&argv, "--allowedTools"),
+        "mcp__headwork__*",
+        "{argv:?}"
+    );
+    assert!(!argv.contains(&"--settings".to_owned()), "{argv:?}");
+    let mcp = std::fs::read_to_string(after(&argv, "--mcp-config")).unwrap();
+    let mcp: serde_json::Value = serde_json::from_str(&mcp).unwrap();
+    assert_eq!(mcp["mcpServers"].as_object().unwrap().len(), 1, "{mcp}");
+    assert_eq!(mcp["mcpServers"]["headwork"]["command"], EXE, "{mcp}");
+    assert_eq!(mcp["mcpServers"]["headwork"]["args"][0], "mcp", "{mcp}");
+    assert_eq!(argv[argv.len() - 2], "--", "{argv:?}");
+}
+
+#[test]
+fn the_launch_writes_the_pinned_settings_for_a_resume_outside_headwork() {
+    let w = world();
+    argv_of(
+        &w,
+        &ConsoleStart {
+            model: Model::Sonnet,
+            ..ConsoleStart::default()
+        },
+    );
+    let text =
+        std::fs::read_to_string(w.home.root().join("console/.claude/settings.json")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(settings["model"], "sonnet", "{text}");
+    assert_eq!(settings["permissions"]["defaultMode"], "auto", "{text}");
+}
+
+#[test]
+fn a_project_console_gets_the_pin_through_settings_and_nothing_in_the_checkout() {
+    let w = world();
+    let argv = argv_of(
+        &w,
+        &ConsoleStart {
+            project: Some("demo".to_owned()),
+            ..ConsoleStart::default()
+        },
+    );
+    let settings = after(&argv, "--settings");
+    assert!(settings.ends_with("console/settings.json"), "{settings}");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(text.contains("\"model\":\"haiku\""), "{text}");
+    assert!(text.contains("\"defaultMode\":\"auto\""), "{text}");
+}
+
+#[test]
+fn continue_passes_the_same_model_mode_and_forward_flags() {
+    let w = world();
+    let fresh = argv_of(&w, &ConsoleStart::default());
+    let resumed = argv_of(
+        &w,
+        &ConsoleStart {
+            resume: true,
+            ..ConsoleStart::default()
+        },
+    );
+    assert_eq!(resumed[1], "--resume", "{resumed:?}");
+    for flag in [
+        "--model",
+        "--permission-mode",
+        "--tools",
+        "--allowedTools",
+        "--mcp-config",
+    ] {
+        assert_eq!(after(&resumed, flag), after(&fresh, flag), "{flag}");
+    }
+    assert!(
+        resumed.contains(&"--strict-mcp-config".to_owned()),
+        "{resumed:?}"
+    );
+}
+
+#[test]
+fn config_and_flag_override_the_built_in_model() {
+    let config = ConsoleConfig {
+        model: Model::Opus,
+        effort: Effort::High,
+    };
+    let start = ConsoleStart::from_config(&config);
+    assert_eq!((start.model, start.effort), (Model::Opus, Effort::High));
+    let w = world();
+    let argv = argv_of(&w, &start);
+    assert_eq!(after(&argv, "--model"), "opus", "{argv:?}");
+    assert_eq!(after(&argv, "--effort"), "high", "{argv:?}");
+    let default = ConsoleStart::from_config(&ConsoleConfig::default());
+    assert_eq!(default, ConsoleStart::default());
+}
+
+#[test]
+fn a_pane_opened_from_config_passes_its_model_to_the_here_process() {
+    let mut w = world();
+    w.open_with(&ConsoleStart::from_config(&ConsoleConfig {
+        model: Model::Sonnet,
+        effort: Effort::Low,
+    }));
+    let argv = w.host.panes().unwrap().first().unwrap().command.clone();
+    assert!(argv.contains("--model sonnet --effort low"), "{argv}");
 }

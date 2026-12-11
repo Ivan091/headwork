@@ -15,6 +15,27 @@ use headwork_core::config::{TaskVars, WorktreeCommand};
 use headwork_core::{Effort, Model, PermissionMode};
 
 #[test]
+fn extra_flags_go_before_the_prompt_and_change_nothing_else() {
+    let launch = ClaudeLaunch {
+        session_id: "0f8e",
+        resume: false,
+        name: "n",
+        remote_control: false,
+        model: None,
+        effort: None,
+        permission_mode: PermissionMode::Auto,
+        plugin_dir: None,
+        prompt: "p",
+    };
+    let extra = ["--tools".to_owned(), "AskUserQuestion".to_owned()];
+    let mut expected = launch.argv();
+    let at = expected.len() - 2;
+    expected.splice(at..at, extra.iter().cloned());
+    assert_eq!(launch.argv_with(&extra), expected, "extra flags");
+    assert_eq!(launch.argv_with(&[]), launch.argv(), "none");
+}
+
+#[test]
 fn argv_for_a_new_worker() {
     let launch = ClaudeLaunch {
         session_id: "0f8e",

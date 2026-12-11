@@ -45,6 +45,12 @@ impl ClaudeLaunch<'_> {
     /// The argv, program first.
     #[must_use]
     pub fn argv(&self) -> Vec<String> {
+        self.argv_with(&[])
+    }
+
+    /// The argv with `extra` flags before the prompt, program first.
+    #[must_use]
+    pub fn argv_with(&self, extra: &[String]) -> Vec<String> {
         let mut argv = vec![CLAUDE.to_owned()];
         argv.push(
             if self.resume {
@@ -72,6 +78,7 @@ impl ClaudeLaunch<'_> {
         if let Some(dir) = self.plugin_dir {
             argv.extend(["--plugin-dir".to_owned(), dir.to_owned()]);
         }
+        argv.extend(extra.iter().cloned());
         argv.extend(["--".to_owned(), self.prompt.to_owned()]);
         argv
     }

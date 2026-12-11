@@ -14,7 +14,9 @@ use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_ROLE, ENV_SESSION};
 use headwork_core::process::Liveness;
-use headwork_core::{Actor, Config, Effort, Model, PermissionMode, ProjectName, Role};
+use headwork_core::{
+    Actor, Config, ConsoleConfig, Effort, Model, PermissionMode, ProjectName, Role,
+};
 use headwork_store::{Board, Launched, NewSession, Place, ProjectRow, SessionRow, Store};
 use serde::Serialize;
 
@@ -29,11 +31,23 @@ pub const CONSOLE_NAME: &str = "console";
 /// The consoles' folder under the headwork home.
 pub const CONSOLE_DIR: &str = "console";
 
-/// The console's model when none is named: steering is routine work.
-pub const CONSOLE_MODEL: Model = Model::Sonnet;
+/// The console's model when neither the flag nor `[console] model` names one: it only forwards the user's words.
+pub const CONSOLE_MODEL: Model = Model::Haiku;
 
 /// The console's effort when none is named.
 pub const CONSOLE_EFFORT: Effort = Effort::Medium;
+
+/// The console's MCP server in its own `--mcp-config`; its tools are `mcp__headwork__<tool>`.
+pub const CONSOLE_SERVER: &str = "headwork";
+
+/// The built-in tools a console keeps (`--tools`): only the question dialog.
+pub const CONSOLE_BUILTIN_TOOLS: &str = "AskUserQuestion";
+
+/// The tools a console may call without a prompt (`--allowedTools`): every tool of its MCP server.
+pub const CONSOLE_ALLOWED_TOOLS: &str = "mcp__headwork__*";
+
+/// The environment that loads every MCP tool up front, since `--tools` removes `ToolSearch`.
+pub const ENV_TOOL_SEARCH: &str = "ENABLE_TOOL_SEARCH";
 
 /// The first prompt of a new console.
 pub const CONSOLE_PROMPT: &str = "You are the headwork console. Read the state with your tools (board, inbox, status) \
@@ -52,6 +66,18 @@ pub struct ConsoleStart {
     pub new: bool,
     /// The project whose main checkout the console runs in; none runs it in `<home>/console/`.
     pub project: Option<String>,
+}
+
+impl ConsoleStart {
+    /// A start with the model and effort `[console]` names.
+    #[must_use]
+    pub fn from_config(config: &ConsoleConfig) -> Self {
+        Self {
+            model: config.model,
+            effort: config.effort,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for ConsoleStart {
@@ -396,7 +422,7 @@ fn start_claude(
         workspace,
     } = *running;
     store.set_session_dir(id, &super::slashed(dir))?;
-    store.set_session_mode(id, PermissionMode::Default, Actor::User)?;
+    store.set_session_mode(id, PermissionMode::Auto, Actor::User)?;
     let surface = config
         .machine
         .host
@@ -417,22 +443,26 @@ fn start_claude(
     }
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let plugin_dir = super::launch::plugin_dir(home, config);
-    let argv = ClaudeLaunch {
-        plugin_dir: plugin_dir.as_deref(),
-        session_id: id,
-        resume: start.resume,
-        name,
-        remote_control: true,
-        model: Some(start.model),
-        effort: Some(start.effort),
-        permission_mode: PermissionMode::Default,
-        prompt: if start.resume {
-            "The user opened the console again; wait for their words."
-        } else {
-            CONSOLE_PROMPT
+    let argv = launch_argv(
+        home,
+        &exe,
+        start,
+        &ClaudeLaunch {
+            plugin_dir: plugin_dir.as_deref(),
+            session_id: id,
+            resume: start.resume,
+            name,
+            remote_control: true,
+            model: Some(start.model),
+            effort: Some(start.effort),
+            permission_mode: PermissionMode::Auto,
+            prompt: if start.resume {
+                "The user opened the console again; wait for their words."
+            } else {
+                CONSOLE_PROMPT
+            },
         },
-    }
-    .argv();
+    )?;
     let (program, rest) = argv.split_first().context("an empty argv")?;
     let mut command = Command::new(program);
     command
@@ -441,7 +471,8 @@ fn start_claude(
         .env(ENV_SESSION, id)
         .env(ENV_ROLE, Role::Console.as_str())
         .env(ENV_HOME, home.root())
-        .env(ENV_EXE, &exe);
+        .env(ENV_EXE, &exe)
+        .env(ENV_TOOL_SEARCH, "false");
     proc::ignore_interrupts()?;
     let child = OwnedChild::spawn(&mut command)?;
     let tree = match child.ownership() {
@@ -451,6 +482,97 @@ fn start_claude(
     };
     super::launch::record_launch(store, id, &child, &tree)?;
     Ok(child)
+}
+
+/// The files a console launch reads, written under `<home>/console/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchFiles {
+    /// The MCP config naming only `headwork mcp`.
+    pub mcp_config: PathBuf,
+    /// The settings that pin the model and the auto mode, passed with `--settings` for a `--project` console.
+    pub settings: PathBuf,
+}
+
+/// The settings text that pins a console's model and auto mode: a project's settings beat the user's own, so a resume
+/// from the Claude app or Remote Control keeps both.
+#[must_use]
+pub fn pinned_settings(model: Model) -> String {
+    serde_json::json!({
+        "model": model.as_str(),
+        "permissions": { "defaultMode": PermissionMode::Auto.as_str() },
+    })
+    .to_string()
+}
+
+/// The MCP config text of a console: only `headwork mcp`, run by `exe`.
+#[must_use]
+pub fn console_mcp_config(exe: &Path) -> String {
+    serde_json::json!({
+        "mcpServers": {
+            CONSOLE_SERVER: { "command": super::slashed(exe), "args": ["mcp"] },
+        },
+    })
+    .to_string()
+}
+
+/// Writes the console's launch files: `<home>/console/.claude/settings.json` (the pin for a resume in that folder),
+/// `settings.json` and `mcp.json` beside it.
+///
+/// # Errors
+///
+/// Fails when a folder or file cannot be written.
+pub fn write_launch_files(home: &Home, exe: &Path, model: Model) -> Result<LaunchFiles> {
+    let dir = console_dir(home)?;
+    let pinned = pinned_settings(model);
+    let claude_dir = dir.join(".claude");
+    std::fs::create_dir_all(&claude_dir)
+        .with_context(|| format!("making {}", claude_dir.display()))?;
+    let write = |path: &Path, text: &str| {
+        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+    };
+    write(&claude_dir.join("settings.json"), &pinned)?;
+    let files = LaunchFiles {
+        mcp_config: dir.join("mcp.json"),
+        settings: dir.join("settings.json"),
+    };
+    write(&files.settings, &pinned)?;
+    write(&files.mcp_config, &console_mcp_config(exe))?;
+    Ok(files)
+}
+
+/// The flags that make a console forward only: the one built-in tool, headwork's MCP server alone with its tools allowed,
+/// and `--settings` for a console that runs in a project's checkout.
+#[must_use]
+pub fn forward_flags(files: &LaunchFiles, with_settings: bool) -> Vec<String> {
+    let mut flags = vec![
+        "--tools".to_owned(),
+        CONSOLE_BUILTIN_TOOLS.to_owned(),
+        "--strict-mcp-config".to_owned(),
+        "--mcp-config".to_owned(),
+        super::slashed(&files.mcp_config),
+        "--allowedTools".to_owned(),
+        CONSOLE_ALLOWED_TOOLS.to_owned(),
+    ];
+    if with_settings {
+        flags.push("--settings".to_owned());
+        flags.push(super::slashed(&files.settings));
+    }
+    flags
+}
+
+/// The argv of a console's `claude`: the launch plus the forward-only flags, after writing the launch files.
+///
+/// # Errors
+///
+/// Fails when the launch files cannot be written.
+pub fn launch_argv(
+    home: &Home,
+    exe: &Path,
+    start: &ConsoleStart,
+    launch: &ClaudeLaunch<'_>,
+) -> Result<Vec<String>> {
+    let files = write_launch_files(home, exe, start.model)?;
+    Ok(launch.argv_with(&forward_flags(&files, start.project.is_some())))
 }
 
 fn existing(
