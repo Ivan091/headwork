@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn install_creates_or_replaces_and_reports_which() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let exe = Path::new("C:/h.exe");
         let fresh = Fake::new(false, false);
         assert_eq!(
@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn the_installed_program_wins_when_it_exists() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let installed = dir.path().join("headwork.exe");
         let current = Path::new("S:/build/headwork.exe");
         assert_eq!(program(&installed, current), current, "not installed");

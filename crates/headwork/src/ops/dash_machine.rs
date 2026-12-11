@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_summary_is_read_only_from_the_recaps_folder() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let recaps = dir.path().join("recaps");
         std::fs::create_dir_all(&recaps).unwrap();
         let summary = recaps.join("7.md");
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_long_summary_is_cut() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let recaps = dir.path().join("recaps");
         std::fs::create_dir_all(&recaps).unwrap();
         let summary = recaps.join("8.md");

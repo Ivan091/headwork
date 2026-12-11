@@ -1039,7 +1039,7 @@ mod tests {
     }
 
     fn slots(fake: &Arc<Fake>) -> (tempfile::TempDir, Slots) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let slots = Slots::with_liveness(dir.path().to_path_buf(), liveness(fake));
         (dir, slots)
     }

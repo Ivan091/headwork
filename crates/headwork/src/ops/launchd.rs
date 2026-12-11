@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn install_writes_and_loads_a_fresh_agent() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let agent = agent(dir.path());
         let fresh = Fake::new(false, 0);
         let report = install(&fresh, &agent).unwrap();
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn install_boots_out_a_loaded_agent_and_reports_replaced() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let agent = agent(dir.path());
         let again = Fake::new(true, 0);
         assert_eq!(
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn install_retries_a_bootstrap_then_gives_up() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let agent = agent(dir.path());
         let slow = Fake::new(true, 2);
         install(&slow, &agent).unwrap();
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn uninstall_unloads_and_deletes_only_what_is_there() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let agent = agent(dir.path());
         let absent = Fake::new(false, 0);
         assert_eq!(

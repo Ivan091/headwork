@@ -19,17 +19,20 @@ use headwork_adapters::runtime::ClaudeLaunch;
 use headwork_core::{Actor, DeskConfig, Effort, Model, PermissionMode, Role};
 use headwork_store::{Launched, NewSession, Place, Store};
 
+mod common;
+
 const EXE: &str = "S:/bin/headwork.exe";
 
 struct World {
-    _dir: tempfile::TempDir,
     home: Home,
     store: Store,
     host: FakeHost,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    _dir: tempfile::TempDir,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))

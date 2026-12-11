@@ -62,7 +62,7 @@ mod tests {
     use super::*;
 
     fn checkout(config: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         std::fs::create_dir_all(dir.path().join(".git")).unwrap();
         std::fs::write(dir.path().join(".git/config"), config).unwrap();
         dir

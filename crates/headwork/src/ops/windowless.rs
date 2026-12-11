@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn the_launcher_is_written_beside_the_program_and_replaced() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let program = dir.path().join("headwork.exe");
         std::fs::write(&program, image(PE32_PLUS_MAGIC, SUBSYSTEM_CONSOLE)).unwrap();
         let launcher = write_launcher(&program).unwrap();
@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn the_log_starts_afresh_when_full() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let path = dir.path().join(LOG_NAME);
         std::fs::write(&path, b"old\n").unwrap();
         drop(open_log(dir.path()).unwrap());

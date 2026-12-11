@@ -1,2 +1,5 @@
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
+
+[env]
+HEADWORK_TEST_TMP = { value = "target/tmp", relative = true }

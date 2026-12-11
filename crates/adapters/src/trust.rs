@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn an_untrusted_folder_is_granted_and_nothing_else_changes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let before = concat!(
             r#"{"oauthAccount":{"token":"secret"},"numStartups":7,"projects":{"#,
             r#""S:/Code":{"hasTrustDialogAccepted":true,"allowedTools":[]},"#,
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_missing_entry_is_created() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let file = state_file(&dir, r#"{"projects":{}}"#);
         assert_eq!(
             ensure_trusted(&file, KEY).unwrap(),
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_trusted_folder_leaves_the_file_alone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let text = r#"{"projects":{"S:/Code/site/site":{"hasTrustDialogAccepted":true}}}"#;
         let file = state_file(&dir, text);
         assert_eq!(
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_created_with_the_one_entry() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let file = dir.path().join(".claude.json");
         assert!(!is_trusted(&file, KEY).unwrap(), "nothing trusted");
         assert_eq!(
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_broken_file_is_refused_without_its_text() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let text = r#"{"oauthAccount":"secret-token", oops"#;
         let file = state_file(&dir, text);
         let error = ensure_trusted(&file, KEY).unwrap_err().to_string();

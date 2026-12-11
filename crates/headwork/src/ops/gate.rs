@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_gate_never_migrates_the_store_of_a_home_this_build_may_not_migrate() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let root = dir.path().join(".headwork");
         std::fs::create_dir_all(&root).unwrap();
         let version = headwork_store::MIGRATIONS.len() - 1;

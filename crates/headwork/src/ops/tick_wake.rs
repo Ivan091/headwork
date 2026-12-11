@@ -25,16 +25,11 @@ pub fn take(root: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::unwrap_used,
-        reason = "tests fail loudly on an unexpected error"
-    )]
-
     use super::*;
 
     #[test]
     fn a_nudge_is_taken_once() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         assert!(!take(dir.path()), "none yet");
         nudge(dir.path());
         nudge(dir.path());

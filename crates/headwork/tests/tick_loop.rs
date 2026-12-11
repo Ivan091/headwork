@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
 use headwork_core::tick_loop::RESTART_EXIT;
 
+mod common;
+
 const HOME_VAR: &str = "HEADWORK_HOME";
 
 struct Checkout {
@@ -21,7 +23,7 @@ struct Checkout {
 
 impl Checkout {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir();
         let ran = Command::new("git")
             .args(["init", "-q"])
             .current_dir(dir.path())

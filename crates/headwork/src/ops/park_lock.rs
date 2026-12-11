@@ -160,7 +160,7 @@ mod tests {
     use super::*;
 
     fn home() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
+        crate::test_tmp::tempdir()
     }
 
     #[test]

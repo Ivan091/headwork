@@ -2822,7 +2822,7 @@ mod tests {
 
     #[test]
     fn a_saved_token_is_kept_per_port_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         assert_eq!(saved_token(dir.path(), 8740), None, "none yet");
         assert_eq!(
             open_target(dir.path(), 8740),
@@ -2890,7 +2890,7 @@ mod tests {
     #[test]
     fn the_token_file_is_readable_by_the_user_alone() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         save_token(dir.path(), 8740, &Token::random()).unwrap();
         let mode = std::fs::metadata(token_file(dir.path(), 8740))
             .unwrap()
@@ -2908,7 +2908,7 @@ mod tests {
 
     #[test]
     fn a_rotation_saves_a_fresh_token_that_a_running_server_adopts() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let first = Token::random();
         save_token(dir.path(), 8740, &first).unwrap();
         let writes = Writes::new(
@@ -2965,7 +2965,7 @@ mod tests {
 
     #[test]
     fn a_lost_token_file_is_saved_again_with_the_held_token() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let writes = Writes::new(Token::random(), dir.path().to_path_buf());
         assert_eq!(
             writes.follow_saved(8740).unwrap(),
@@ -3000,7 +3000,7 @@ mod tests {
 
     #[test]
     fn notes_are_appended_to_the_dashboards_log_with_their_time() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         log_note(dir.path(), 8740, "first");
         log_note(dir.path(), 8740, "second");
         let log = std::fs::read_to_string(log_file(dir.path(), 8740)).unwrap();
@@ -3030,7 +3030,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_token_file_is_left_alone_and_reported() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         std::fs::create_dir(token_file(dir.path(), 8740)).unwrap();
         let writes = Writes::new(Token::random(), dir.path().to_path_buf());
         assert!(
@@ -3049,7 +3049,7 @@ mod tests {
 
     #[test]
     fn a_failed_save_keeps_the_token_file_as_it_was() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let kept = Token::random();
         save_token(dir.path(), 8740, &kept).unwrap();
         let temp = dir.path().join(format!(
@@ -3515,7 +3515,7 @@ mod tests {
         reason = "each held answer is consumed by `respond` at the point the test checks the lock"
     )]
     fn a_write_is_answered_before_its_lock_is_released() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let writes = Writes::new(Token::random(), dir.path().to_path_buf());
         let hex = writes.token().hex();
         let written = post(&writes, &good(&hex));
@@ -3554,7 +3554,7 @@ mod tests {
         reason = "each held answer is consumed by `respond` at the point the test checks the lock"
     )]
     fn a_write_while_another_holds_the_lock_answers_503_at_once() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let writes = Writes::new(Token::random(), dir.path().to_path_buf());
         let hex = writes.token().hex();
         let first = post(&writes, &good(&hex));

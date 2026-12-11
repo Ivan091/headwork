@@ -17,6 +17,8 @@ pub mod shell;
 pub mod spawn;
 pub mod spawns;
 pub mod ssh;
+#[cfg(test)]
+mod test_tmp;
 pub mod timed;
 pub mod trust;
 pub mod worktree;

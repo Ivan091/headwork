@@ -430,7 +430,7 @@ mod tests {
     }
 
     fn fixture() -> (tempfile::TempDir, NoteRepo) {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_tmp::tempdir();
         let origin = root.path().join("origin");
         std::fs::create_dir_all(origin.join("migrations")).unwrap();
         git(&origin, &["init", "-q", "-b", "main"]);
@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn a_folder_without_origin_has_no_default_ref() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_tmp::tempdir();
         git(root.path(), &["init", "-q", "-b", "main"]);
         let repo = NoteRepo::new(root.path());
         assert!(

@@ -28,13 +28,14 @@ use headwork_store::{EventFilter, NewTask, Store};
 const EXE: &str = "S:/bin/headwork.exe";
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
     brief: PathBuf,
     shape: TaskShape<headwork_store::TaskId>,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: tempfile::TempDir,
 }
 
 fn world(worktree_new: &str) -> World {

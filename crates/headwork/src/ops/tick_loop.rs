@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_second_loop_cannot_take_the_life_lock() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let first = acquire(dir.path()).unwrap();
         assert!(first.is_some(), "the first takes it");
         assert!(
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn the_log_starts_afresh_only_past_the_limit() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         assert!(!start_log_afresh(dir.path()).unwrap(), "no log");
         let path = dir.path().join(LOG_NAME);
         std::fs::write(&path, b"small").unwrap();

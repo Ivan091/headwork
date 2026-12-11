@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn a_copy_is_made_once_a_day_and_is_a_whole_store() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let store = Store::open_in_memory().unwrap();
         let start = 10 * DAY_MS;
         let first = daily(&store, &dir(home.path()), Actor::Tick, start)
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn the_newest_seven_stay_and_migration_copies_are_left_alone() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let store = Store::open_in_memory().unwrap();
         let backups = dir(home.path());
         std::fs::create_dir_all(&backups).unwrap();
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_copy_that_fails_after_it_started_leaves_no_partial_file_and_the_old_copy() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let store = Store::open_in_memory().unwrap();
         let backups = dir(home.path());
         std::fs::create_dir_all(&backups).unwrap();
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_copy_with_another_schema_is_refused() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let store = Store::open_in_memory().unwrap();
         let copy = home.path().join("copy.db");
         store.copy_to(&copy).unwrap();
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn a_restore_puts_the_copy_in_place_and_keeps_the_replaced_store() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let live = home.path().join("state.db");
         let store = Store::open(&live).unwrap();
         let copy = daily(&store, &dir(home.path()), Actor::Tick, DAY_MS)
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_restore_of_a_bad_file_leaves_the_store_alone() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let live = home.path().join("state.db");
         std::fs::write(&live, "live").unwrap();
         let bad = home.path().join("daily-1.db");
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn the_store_itself_is_not_a_copy() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let live = home.path().join("state.db");
         drop(Store::open(&live).unwrap());
         let error = restore(&live, &live, 1).unwrap_err();
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_copy_from_before_a_migration_is_restored_and_a_newer_one_refused() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let live = home.path().join("state.db");
         let store = Store::open(&live).unwrap();
         let known = store.schema_version().unwrap();
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn a_failed_swap_puts_the_moved_files_back() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let live = home.path().join("state.db");
         let store = Store::open(&live).unwrap();
         let copy = daily(&store, &dir(home.path()), Actor::Tick, DAY_MS)
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn the_folder_is_the_configured_one_or_the_home_default() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         let home = Home::at(Some(home.path().to_path_buf())).unwrap();
         let mut config = Config::parse(
             "[machine]
@@ -503,7 +503,7 @@ host = \"wmux\"
 
     #[test]
     fn no_copy_has_no_age() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir();
         assert_eq!(newest_age_s(&dir(home.path()), 1), None, "empty");
     }
 }

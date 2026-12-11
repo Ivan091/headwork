@@ -36,13 +36,14 @@ const EXE: &str = "S:/bin/headwork.exe";
 const SLEEPER_ROLE: &str = "HEADWORK_PARK_ROLE";
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
     brief: PathBuf,
     children: Vec<Child>,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: tempfile::TempDir,
 }
 
 impl Drop for World {

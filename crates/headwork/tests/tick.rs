@@ -45,7 +45,6 @@ const SLEEPER_ROLE: &str = "HEADWORK_TICK_ROLE";
 
 struct World {
     shape: TaskShape<headwork_store::TaskId>,
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     config_text: String,
@@ -60,6 +59,8 @@ struct World {
     slots: headwork::ops::waiting::FakeSlots,
     dash: FakeDash,
     acting: &'static [TickStage],
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: tempfile::TempDir,
 }
 
 /// Answers whether a dashboard is served and records the servers the tick starts instead of starting them.

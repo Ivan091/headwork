@@ -177,7 +177,6 @@ impl Clock for FakeClock<'_> {
 }
 
 struct Rig {
-    _dir: tempfile::TempDir,
     home: Home,
     bin: PathBuf,
     main: PathBuf,
@@ -186,6 +185,8 @@ struct Rig {
     builds: FakeBuilds,
     disks: FakeDisks,
     host: FakeHost,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    _dir: tempfile::TempDir,
 }
 
 fn config_text(enabled: bool, main: &Path) -> String {

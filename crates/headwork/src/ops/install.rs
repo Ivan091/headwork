@@ -232,8 +232,8 @@ mod tests {
 
     #[test]
     fn a_first_install_copies_the_build() {
-        let src = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
+        let src = crate::test_tmp::tempdir();
+        let bin = crate::test_tmp::tempdir();
         let report = install(&build(src.path(), "v1"), bin.path(), |_| Ok(())).unwrap();
         assert_eq!(
             std::fs::read_to_string(&report.target).unwrap(),
@@ -251,8 +251,8 @@ mod tests {
 
     #[test]
     fn a_second_install_replaces_the_first_and_cleans_old_copies() {
-        let src = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
+        let src = crate::test_tmp::tempdir();
+        let bin = crate::test_tmp::tempdir();
         install(&build(src.path(), "v1"), bin.path(), |_| Ok(())).unwrap();
         std::fs::write(
             bin.path()
@@ -277,8 +277,8 @@ mod tests {
 
     #[test]
     fn a_failed_check_puts_the_old_copy_back() {
-        let src = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
+        let src = crate::test_tmp::tempdir();
+        let bin = crate::test_tmp::tempdir();
         install(&build(src.path(), "v1"), bin.path(), |_| Ok(())).unwrap();
         let error = install(&build(src.path(), "v2"), bin.path(), |_| {
             bail!("broken build")
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn installing_the_installed_copy_is_refused() {
-        let bin = tempfile::tempdir().unwrap();
+        let bin = crate::test_tmp::tempdir();
         let target = bin.path().join(program_name());
         std::fs::write(&target, "v1").unwrap();
         let error = install(&target, bin.path(), |_| Ok(())).unwrap_err();

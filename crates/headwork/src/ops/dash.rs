@@ -1941,7 +1941,7 @@ mod tests {
 
     #[test]
     fn a_dispatched_write_is_answered_while_its_lock_is_held_and_a_refusal_without_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let writes = Writes::new(Token::random(), dir.path().to_path_buf());
         let seen = std::cell::Cell::new(None);
         let probe = |token: Option<String>| Probe {
@@ -1982,7 +1982,7 @@ mod tests {
 
     #[test]
     fn a_dispatched_tailnet_write_needs_the_tailnet_origin() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let writes = Writes::new(Token::random(), dir.path().to_path_buf());
         let seen = std::cell::Cell::new(None);
         let probe = |origin: &str| Probe {
@@ -2230,7 +2230,7 @@ mod tests {
         };
         use headwork_store::{BacklogMove, NewTask};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         let mut store = Store::open(&db).unwrap();
         let fixture =
@@ -2294,7 +2294,7 @@ mod tests {
     fn a_change_stream_names_the_newest_event_now_and_when_the_log_grows() {
         use headwork_core::Actor;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         let store = Store::open(&db).unwrap();
         let first = store.last_event_id().unwrap();
@@ -2333,7 +2333,7 @@ mod tests {
 
     #[test]
     fn the_range_and_events_answer_from_a_store_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         drop(Store::open(&db).unwrap());
         let range = answer(&db, &Route::Range);
@@ -2350,7 +2350,7 @@ mod tests {
 
     #[test]
     fn the_gates_answer_lists_holders_and_waiters_of_a_fixture_folder() {
-        let home = std::env::temp_dir().join(format!("hw-dash-gates-{}", std::process::id()));
+        let home = crate::test_tmp::root().join(format!("hw-dash-gates-{}", std::process::id()));
         let slots = home.join("slots");
         let slot = slots.join("cpu").join("slot-1");
         std::fs::create_dir_all(&slot).unwrap();
@@ -2453,7 +2453,7 @@ mod tests {
     )]
     fn the_backlog_answer_holds_items_waiting_ids_and_today() {
         use headwork_core::backlog::BacklogStatus;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         let mut store = Store::open(&db).unwrap();
         let draft = |text: &str, owner, status| headwork_core::backlog::BacklogDraft {
@@ -2680,7 +2680,7 @@ mod tests {
             Route::MethodNotAllowed
         );
         assert_eq!(route("GET", "/api/snapshot.md", None, 8740), Route::BadHost);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         drop(Store::open(&db).unwrap());
         std::fs::copy(
@@ -2709,7 +2709,7 @@ mod tests {
 
     #[test]
     fn the_history_answer_pages_finished_items_and_the_board_strip_lists_the_recent_ones() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         let mut store = Store::open(&db).unwrap();
         let mut ids = Vec::new();
@@ -2851,7 +2851,7 @@ mod tests {
 
     #[test]
     fn the_backlog_answer_colours_every_epic_as_the_kanban_answer_does() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         let mut store = Store::open(&db).unwrap();
         for text in ["first", "second", "third"] {
@@ -2908,7 +2908,7 @@ mod tests {
 
     #[test]
     fn the_kanban_answer_has_columns_lanes_and_the_waiting_ids() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let db = dir.path().join("state.db");
         let mut store = Store::open(&db).unwrap();
         store
@@ -3221,7 +3221,7 @@ mod tests {
     }
 
     fn view_world() -> (tempfile::TempDir, PathBuf, Store, i64, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let notes = dir.path().join("notes");
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(
@@ -3502,7 +3502,7 @@ brief_writable = [\"{}\"]
     #[test]
     fn a_recorded_preview_is_served_with_its_media_type() {
         use headwork_core::backlog::OutputKind;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let (db, mut store, item) = file_store(dir.path());
         let shot = dir.path().join("shot.png");
         std::fs::write(&shot, b"png bytes").unwrap();
@@ -3516,7 +3516,7 @@ brief_writable = [\"{}\"]
     #[test]
     fn a_path_the_store_does_not_record_for_that_item_is_refused() {
         use headwork_core::backlog::OutputKind;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let (db, mut store, item) = file_store(dir.path());
         let secret = dir.path().join("secret.png");
         std::fs::write(&secret, b"x").unwrap();
@@ -3553,7 +3553,7 @@ brief_writable = [\"{}\"]
     #[test]
     fn only_images_and_video_are_served_even_when_recorded() {
         use headwork_core::backlog::OutputKind;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let (db, mut store, item) = file_store(dir.path());
         let page = dir.path().join("page.html");
         std::fs::write(&page, b"<script>1</script>").unwrap();
@@ -3564,7 +3564,7 @@ brief_writable = [\"{}\"]
     #[test]
     fn a_missing_file_is_answered_as_missing_and_the_ticket_marks_it() {
         use headwork_core::backlog::OutputKind;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let (db, mut store, item) = file_store(dir.path());
         let gone = slashed(&dir.path().join("gone.mp4"));
         let output = record(&mut store, item, OutputKind::Render, &gone);
@@ -3581,7 +3581,7 @@ brief_writable = [\"{}\"]
     #[test]
     fn the_review_panel_lists_current_files_newest_first_with_media_type_and_missing() {
         use headwork_core::backlog::OutputKind;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let (db, mut store, item) = file_store(dir.path());
         let old = dir.path().join("old.png");
         let new = dir.path().join("new.mp4");

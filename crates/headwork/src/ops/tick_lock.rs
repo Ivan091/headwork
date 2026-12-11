@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn only_the_own_hung_run_counts() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let hung_at = 10 + headwork_core::watch::TICK_HUNG_AFTER_S + 1;
         assert!(own_hang(dir.path(), 7, hung_at).is_none(), "no stamp");
         std::fs::write(dir.path().join(STAMP_FILE), "7 10\n").unwrap();

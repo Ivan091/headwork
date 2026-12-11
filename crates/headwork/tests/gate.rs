@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 const MACHINE: &str = "[machine]\nhost = \"wmux\"\n";
 
 struct Gate {
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     home: tempfile::TempDir,
     slots: tempfile::TempDir,
 }

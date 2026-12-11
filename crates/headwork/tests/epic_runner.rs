@@ -32,11 +32,12 @@ use headwork_store::{BacklogMove, ItemPlan, ItemShape, Store, Task, TaskId};
 const EXE: &str = "S:/bin/headwork.exe";
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: tempfile::TempDir,
 }
 
 /// The config lines that let a planned review start, so the flag table plans one.

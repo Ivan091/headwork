@@ -21,17 +21,20 @@ use headwork_core::{Actor, Role};
 use headwork_core::{ConsoleConfig, Effort, Model, PermissionMode};
 use headwork_store::{Launched, NewSession, Place, ProjectRow, Store};
 
+mod common;
+
 const EXE: &str = "S:/bin/headwork.exe";
 
 struct World {
-    _dir: tempfile::TempDir,
     home: Home,
     store: Store,
     host: FakeHost,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    _dir: tempfile::TempDir,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -491,7 +494,7 @@ mod run_here {
 
     impl Here {
         fn new(claude_script: Option<&str>) -> Self {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = common::tempdir();
             std::fs::create_dir_all(dir.path().join("home")).unwrap();
             std::fs::write(
                 dir.path().join("home/config.toml"),
