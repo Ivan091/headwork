@@ -17,12 +17,83 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  gate:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: checks without tests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check.sh --quick
+      - name: nextest archive
+        shell: bash
+        run: |
+          mkdir -p target/tmp/home
+          cargo nextest archive --workspace --locked --archive-file nextest.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-archive
+          path: |
+            nextest.tar.zst
+            target/debug/headwork.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  test-windows:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        partition: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-archive
+      - name: tests, partition ${{ matrix.partition }} of 3
+        shell: bash
+        run: bash scripts/check.sh --archive nextest.tar.zst --partition hash:${{ matrix.partition }}/3
+      - name: tests left the real home alone
+        if: always()
+        shell: bash
+        run: |
+          status=0
+          for home in "$HOME" "${USERPROFILE:-}"; do
+            [[ -n "$home" ]] || continue
+            for dir in .headwork .claude; do
+              if [[ -e "$home/$dir" ]]; then
+                printf 'a test wrote to the real home: %s/%s\n' "$home" "$dir" >&2
+                status=1
+              fi
+            done
+          done
+          exit "$status"
+      - name: junit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-windows-${{ matrix.partition }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+
+  macos:
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -37,8 +108,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
-        run: bash scripts/check.sh --tier "$TIER"
+        run: bash scripts/check.sh
       - name: tests left the real home alone
         shell: bash
         run: |
@@ -53,17 +123,26 @@ jobs:
             done
           done
           exit "$status"
-      - name: tier audit
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
-        run: bash scripts/test-tiers.sh "target/nextest/$TIER/junit.xml"
       - name: junit
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: junit-${{ matrix.os }}
-          path: target/nextest/${{ github.event_name == 'pull_request' && 'pr' || 'full' }}/junit.xml
+          name: junit-macos
+          path: target/nextest/ci/junit.xml
           if-no-files-found: warn
+
+  gate:
+    needs: [build-windows, test-windows, macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every job succeeded
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          printf 'results: %s\n' "$RESULTS"
+          for result in $RESULTS; do
+            [[ "$result" == success ]] || exit 1
+          done

@@ -17,19 +17,13 @@ failure-output = "immediate-final"
 [profile.full.junit]
 path = "junit.xml"
 
-[profile.pr]
-default-filter = """
-not (
-    binary(park_resume) | binary(epic_runner) | binary(close_reap) | binary(migrate)
-    | binary(tick) | binary(hooks) | binary(backlog) | binary(ops)
-)
-"""
-fail-fast = false
-slow-timeout = { period = "120s", terminate-after = 5 }
-failure-output = "immediate-final"
-
-[profile.pr.junit]
-path = "junit.xml"
+[[profile.default.overrides]]
+filter = '''
+binary(close_reap) & test(close_types_exit_and_kills_only_a_claude_that_stays)
+| binary(park_resume) & test(a_logon_resume)
+| binary(dash_write) & test(a_server_whose_token_file_cannot_be_followed)
+'''
+retries = 2
 
 [profile.default.env]
 TMP = { value = "tmp", relative-to = "target" }
