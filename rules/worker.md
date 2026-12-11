@@ -28,7 +28,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Regenerable data (build output, caches, logs) may go unasked.
 - Name a side request in your report for the backlog, unasked.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
-- Waiting on an outside event: file a `blocked --reason event` backlog item, then close.
+- Waiting on an outside event: `item_block` your own item with reason `event`, then `done`.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests and the gate, routine
   edits to a spec) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
   Keep design, integration and the final diff read yourself. Opus only for architecture, security, concurrency, audits or plans,

@@ -838,11 +838,17 @@ fn unblock(
                     cancelled: facts.cancelled_dependencies,
                 });
             }
-            Ok(moved(
-                Some(ItemStatus::Blocked),
-                block.before.backlog_status(),
-                MoveKind::Unblock,
-            ))
+            let back = if block.before == ReturnTo::InProgress
+                && facts.live_task.is_none()
+                && !facts.is_epic
+                && !facts.analysis_block
+                && matches!(block.reason, BlockReason::Decision | BlockReason::Event)
+            {
+                BacklogStatus::Backlog
+            } else {
+                block.before.backlog_status()
+            };
+            Ok(moved(Some(ItemStatus::Blocked), back, MoveKind::Unblock))
         }
         BacklogStatus::Blocked(_)
         | BacklogStatus::Backlog
@@ -852,8 +858,8 @@ fn unblock(
     }
 }
 
-/// Back to the backlog: a done or cancelled item reopened, or an item blocked by its analysis parked for later. Any other
-/// block (a churn block, a decision block by a worker or by hand) is refused.
+/// Back to the backlog: a done or cancelled item reopened, or an item blocked as `decision` or `event` with no live task
+/// parked for later. A `task_lost`, `partial` or dependency block is refused.
 fn to_backlog(
     from: &BacklogStatus,
     actor: BacklogActor,
@@ -867,12 +873,14 @@ fn to_backlog(
             Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Reopen))
         }
         BacklogStatus::Blocked(Block {
-            reason: BlockReason::Decision,
+            reason: BlockReason::Decision | BlockReason::Event,
             ..
-        }) if matches!(actor, A::User) && facts.analysis_block => facts.live_task.map_or_else(
-            || Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Later)),
-            |task| Err(MoveRefusal::TaskWorks(task.to_owned())),
-        ),
+        }) if matches!(actor, A::User) && (!facts.is_epic || facts.analysis_block) => {
+            facts.live_task.map_or_else(
+                || Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Later)),
+                |task| Err(MoveRefusal::TaskWorks(task.to_owned())),
+            )
+        }
         BacklogStatus::Backlog => Err(MoveRefusal::Already(ItemStatus::Backlog)),
         BacklogStatus::Done
         | BacklogStatus::Cancelled
