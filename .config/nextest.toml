@@ -35,3 +35,6 @@ path = "junit.xml"
 TMP = { value = "tmp", relative-to = "target" }
 TEMP = { value = "tmp", relative-to = "target" }
 TMPDIR = { value = "tmp", relative-to = "target" }
+HOME = { value = "tmp/home", relative-to = "target" }
+USERPROFILE = { value = "tmp/home", relative-to = "target" }
+HEADWORK_HOME = { value = "tmp/home/.headwork", relative-to = "target" }
