@@ -143,7 +143,10 @@ fn world_flagged(
          deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"Ivan091/demo\"]\n\
          user_only = [\"scripts/publish.sh\"]\n{project}\n"
     );
-    let config = Config::parse_tuned(&text, "test").unwrap();
+    let mut config = Config::parse_tuned(&text, "test").unwrap();
+    if hooks.contains("enforce = true") {
+        config.hooks.also_enforced = headwork_core::RuleId::ALL.to_vec();
+    }
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))

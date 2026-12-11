@@ -479,7 +479,7 @@ mode = \"workspaces\"
 }
 
 #[test]
-fn retired_enforce_rules_is_ignored_and_reported_and_enforce_blocks_every_rule() {
+fn retired_enforce_rules_and_enforce_are_ignored_and_reported() {
     use headwork_core::RuleId;
     let listed = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\", \"no-such-rule\"]\n";
     assert_eq!(
@@ -501,10 +501,16 @@ fn retired_enforce_rules_is_ignored_and_reported_and_enforce_blocks_every_rule()
         config.hooks.enforces(RuleId::UserOnly),
         "enforced by its mode in code"
     );
-    let all = Config::parse("[machine]\nhost = \"wmux\"\n[hooks]\nenforce = true\n", "t").unwrap();
+    let all = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce = true\n";
+    assert_eq!(
+        retired_paths(all),
+        vec!["hooks.enforce".to_owned()],
+        "reported once"
+    );
+    let all = Config::parse(all, "t").unwrap();
     assert!(
-        all.hooks.enforces(RuleId::AskPush),
-        "enforce covers every rule"
+        !all.hooks.enforces(RuleId::AskPush),
+        "the retired switch forces no rule"
     );
 }
 

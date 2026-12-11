@@ -274,15 +274,10 @@ fn a_wsl_shell_fails_and_the_default_does_not() {
 }
 
 #[test]
-fn a_missing_tick_warns_only_when_enforcing() {
+fn a_missing_tick_warns() {
     let install = install();
     let report = run(&install, &FakeProbe::default());
-    assert_eq!(status(&report, "tick"), Status::Ok, "shadow mode");
-    let config = install.home.root().join("config.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    write(&config, &format!("{text}\n[hooks]\nenforce = true\n"));
-    let report = run(&install, &FakeProbe::default());
-    assert_eq!(status(&report, "tick"), Status::Warn, "enforcing, no tick");
+    assert_eq!(status(&report, "tick"), Status::Warn, "no tick");
     install.home.open_store().unwrap().record_tick().unwrap();
     let report = run(&install, &FakeProbe::default());
     assert_eq!(status(&report, "tick"), Status::Ok, "a tick just ran");
@@ -307,7 +302,7 @@ fn macos_reports_the_tick_agent_and_the_last_tick() {
         "no launch agent on Windows"
     );
     let unloaded = run_on(&install, &FakeProbe::default(), Platform::MacOs);
-    assert_eq!(status(&unloaded, "tick-agent"), Status::Ok, "shadow mode");
+    assert_eq!(status(&unloaded, "tick-agent"), Status::Warn, "not loaded");
     let text = detail(&unloaded, "tick-agent");
     assert!(
         text.contains("gui/501/com.headwork.tick is not loaded"),
@@ -326,18 +321,8 @@ fn macos_reports_the_tick_agent_and_the_last_tick() {
         text.contains("is loaded and runs `tick --loop`; the last tick ran 0 min ago"),
         "{text}"
     );
-    let config = install.home.root().join("config.toml");
-    let config_text = std::fs::read_to_string(&config).unwrap();
-    write(
-        &config,
-        &format!("{config_text}\n[hooks]\nenforce = true\n"),
-    );
     let report = run_on(&install, &FakeProbe::default(), Platform::MacOs);
-    assert_eq!(
-        status(&report, "tick-agent"),
-        Status::Warn,
-        "enforcing, not loaded"
-    );
+    assert_eq!(status(&report, "tick-agent"), Status::Warn, "not loaded");
 }
 
 #[test]
@@ -349,7 +334,7 @@ fn windows_reports_whether_the_tick_task_runs_the_loop_through_the_launcher() {
         "no scheduled task on macOS"
     );
     let absent = run(&install, &FakeProbe::default());
-    assert_eq!(status(&absent, "tick-task"), Status::Ok, "shadow mode");
+    assert_eq!(status(&absent, "tick-task"), Status::Warn, "no task");
     assert!(
         detail(&absent, "tick-task").contains("is not there"),
         "absent"
@@ -425,7 +410,7 @@ fn the_tick_loop_check_says_whether_a_loop_holds_the_life_lock() {
     let install = install();
     install.home.open_store().unwrap().record_tick().unwrap();
     let free = run(&install, &FakeProbe::default());
-    assert_eq!(status(&free, "tick-loop"), Status::Ok, "shadow mode");
+    assert_eq!(status(&free, "tick-loop"), Status::Warn, "no loop");
     assert!(
         detail(&free, "tick-loop").contains("no loop holds tick-loop.lock"),
         "{}",
@@ -1048,21 +1033,11 @@ fn a_dashboard_that_accepts_the_token_passes() {
 }
 
 #[test]
-fn the_tick_loop_check_warns_when_enforcing_without_a_loop_or_with_an_unusable_lock() {
+fn the_tick_loop_check_warns_without_a_loop_or_with_an_unusable_lock() {
     let install = install();
     install.home.open_store().unwrap().record_tick().unwrap();
-    let config = install.home.root().join("config.toml");
-    let config_text = std::fs::read_to_string(&config).unwrap();
-    write(
-        &config,
-        &format!("{config_text}\n[hooks]\nenforce = true\n"),
-    );
     let free = run(&install, &FakeProbe::default());
-    assert_eq!(
-        status(&free, "tick-loop"),
-        Status::Warn,
-        "no loop, enforcing"
-    );
+    assert_eq!(status(&free, "tick-loop"), Status::Warn, "no loop");
     assert!(
         detail(&free, "tick-loop").contains("no loop holds tick-loop.lock"),
         "{}",

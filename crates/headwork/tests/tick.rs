@@ -33,6 +33,7 @@ use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::Limits;
+use headwork_core::watch::TickStage;
 use headwork_core::{
     Actor, Config, FindingId, MachineMode, Model, PermissionMode, ProjectName, SessionState, Slug,
     TaskRequest, TaskState, Trigger,
@@ -58,6 +59,7 @@ struct World {
     updates: FakeStarter,
     slots: headwork::ops::waiting::FakeSlots,
     dash: FakeDash,
+    acting: &'static [TickStage],
 }
 
 /// Answers whether a dashboard is served and records the servers the tick starts instead of starting them.
@@ -123,7 +125,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\nenforce = {enforce}\n\n\
+        "[machine]\nhost = \"wmux\"\n\n\
          [project.demo]\nmain = \"{main_text}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
          main_only = [\"probe\"]\nallowed_repos = [\"acme/demo\"]\n{extra}"
@@ -165,8 +167,19 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         updates: FakeStarter::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
         dash: FakeDash::default(),
+        acting: if enforce { ACTING_STAGES } else { &[] },
     }
 }
+
+const ACTING_STAGES: &[TickStage] = &[
+    TickStage::ReapStray,
+    TickStage::RunawayKill,
+    TickStage::StuckLadder,
+    TickStage::Nudge,
+    TickStage::DroppedClose,
+    TickStage::SpawnTimeout,
+    TickStage::ReviewWatch,
+];
 
 fn world() -> World {
     world_with(false)
@@ -233,6 +246,7 @@ fn run_tick(w: &mut World) -> TickReport {
             updates: &w.updates,
             slots: &w.slots,
             dash: &w.dash,
+            also_acting: w.acting,
         },
     )
     .unwrap()
@@ -8401,6 +8415,7 @@ fn run_pass(w: &mut World, pass: Pass, cache: &mut TickCache) -> TickReport {
             updates: &w.updates,
             slots: &w.slots,
             dash: &w.dash,
+            also_acting: w.acting,
         },
         pass,
         cache,

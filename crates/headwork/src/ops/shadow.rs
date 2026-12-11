@@ -1,6 +1,6 @@
 //! `shadow-report`: the would-deny events the hooks logged in shadow mode, grouped by rule id.
 //!
-//! The user reads it to see which denies are right and which would have been false before `hooks.enforce` is turned on
+//! The user reads it to see which denies are right and which would have been false before a rule's mode in code is raised to enforce
 //! (design section 7.3, step 2).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +33,7 @@ pub struct Sample {
 pub struct RuleHits {
     /// The rule id.
     pub rule: String,
-    /// Whether a deny by this rule blocks now: its mode in code, or the retired `hooks.enforce`.
+    /// Whether a deny by this rule blocks now: its mode in code.
     pub enforced: bool,
     /// How many times.
     pub count: usize,
@@ -50,9 +50,7 @@ pub struct RuleHits {
 /// The shadow log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShadowReport {
-    /// Whether the hooks enforce every rule now.
-    pub enforcing: bool,
-    /// The rules that block while `enforcing` is off: those whose mode in code enforces, and the retired list's.
+    /// The rules that block: those whose mode in code enforces.
     pub enforce_rules: Vec<String>,
     /// The start of the window, as an instant in UTC; none when the whole log is read.
     pub since: Option<String>,
@@ -145,7 +143,6 @@ pub fn shadow_report(
     let mut rules: Vec<RuleHits> = by_rule.into_values().collect();
     rules.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.rule.cmp(&b.rule)));
     Ok(ShadowReport {
-        enforcing: hooks.enforce,
         enforce_rules: RuleId::ALL
             .iter()
             .filter(|rule| hooks.enforces(**rule))

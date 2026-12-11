@@ -510,12 +510,7 @@ fn describe(event: &EventRecord) -> String {
 /// What a tick found and did.
 #[must_use]
 pub(crate) fn ticked(report: &TickReport) -> String {
-    let mode = if report.enforce {
-        "enforcing"
-    } else {
-        "shadow"
-    };
-    let mut text = format!("tick ({mode})");
+    let mut text = "tick".to_owned();
     if !report.host_up {
         text.push_str(", terminal host not running");
     }
@@ -833,18 +828,13 @@ pub(crate) fn installed(report: &InstallReport, sessions: &[SessionBuild]) -> St
 #[must_use]
 pub(crate) fn shadowed(report: &ShadowReport) -> String {
     let mut text = String::new();
-    let mode = if report.enforcing {
-        "enforcing"
-    } else {
-        "shadow"
-    };
     let window = report
         .since
         .as_ref()
         .map_or_else(String::new, |since| format!(" since {since}"));
     let _ = writeln!(
         text,
-        "{mode}: {} events{window} from {} sessions over {} days ({}), {} would-deny",
+        "shadow: {} events{window} from {} sessions over {} days ({}), {} would-deny",
         report.events,
         report.sessions,
         report.days.len(),

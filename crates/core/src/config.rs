@@ -572,9 +572,6 @@ impl Default for ModelsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HooksConfig {
-    /// Retired: each rule's mode is [`RuleId::mode`]. Still read, so a machine that sets it keeps its behaviour: on, every
-    /// rule blocks.
-    pub enforce: bool,
     /// The plugin folder the launcher passes to `claude --plugin-dir`; none starts sessions without the plugin, and
     /// the launcher then reports the session as started itself.
     pub plugin_dir: Option<String>,
@@ -583,6 +580,10 @@ pub struct HooksConfig {
     /// Folders where a worker may write the files its brief lists on a `Writes:` line, and commit them in the
     /// repository that holds them, such as a notes folder where audits leave their reports.
     pub brief_writable: Vec<String>,
+    /// Rules that block besides those whose [`RuleId::mode`] enforces; never read from a file, set by tests that exercise a
+    /// logging rule's block.
+    #[serde(skip)]
+    pub also_enforced: Vec<RuleId>,
     /// A prompt the user typed this recently means they are at the pane: an ask needs no push and a plain reply is no
     /// silent stop. `0` never presumes them there. A push for an ask counts by its own window: sent since the turn's
     /// prompt, at most ten minutes ago.
@@ -616,23 +617,23 @@ pub struct HooksConfig {
 pub const PUSH_SETTLE_MS_MAX: u32 = 5000;
 
 impl HooksConfig {
-    /// Whether a deny by this rule blocks the call: its mode in code, or the retired `enforce` key.
+    /// Whether a deny by this rule blocks the call: its mode in code.
     #[must_use]
     pub fn enforces(&self, rule: RuleId) -> bool {
-        rule.mode() == RuleMode::Enforce || self.enforce
+        rule.mode() == RuleMode::Enforce || self.also_enforced.contains(&rule)
     }
 }
 
 impl Default for HooksConfig {
     fn default() -> Self {
         Self {
-            enforce: false,
             plugin_dir: None,
             writable: vec![
                 "~/.claude/projects".to_owned(),
                 "~/.claude/plans".to_owned(),
             ],
             brief_writable: Vec::new(),
+            also_enforced: Vec::new(),
             push_window_secs: 120,
             push_settle_ms: 2000,
             stop_presence_secs: 300,
@@ -715,6 +716,11 @@ pub struct RetiredKey {
 
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
+    RetiredKey {
+        path: "hooks.enforce",
+        since: "2026-12-11",
+        replacement: None,
+    },
     RetiredKey {
         path: "project.*.migrations",
         since: "2026-12-10",
