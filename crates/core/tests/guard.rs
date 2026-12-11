@@ -2095,12 +2095,37 @@ fn stop_while_waiting_unwatched() {
         (
             StopFacts {
                 reported: true,
+                ..unwatched
+            },
+            None,
+            "the turn already reported done or blocked",
+        ),
+        (
+            StopFacts {
                 waiting_background: true,
+                ..unwatched
+            },
+            None,
+            "background work wakes the session",
+        ),
+        (
+            StopFacts {
                 waiting_part: true,
                 ..unwatched
             },
-            Some(RuleId::StopWaitUnwatched),
-            "a report, background work or a part does not replace the wait",
+            None,
+            "a lead waits on a part or its review part",
+        ),
+        (
+            StopFacts {
+                role: Role::Console,
+                last_message: Some("Which one?"),
+                task: None,
+                waiting_on: None,
+                ..unwatched
+            },
+            None,
+            "the console may end a turn with a plain question",
         ),
     ];
     for (facts, expected, what) in table {

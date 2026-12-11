@@ -96,12 +96,13 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
     if facts.blocked_in_row >= MAX_BLOCKS {
         return Decision::Allow;
     }
-    let question = facts.last_message.is_some_and(|message| {
-        message
-            .trim_end()
-            .trim_end_matches(['*', '_', '`'])
-            .ends_with('?')
-    });
+    let question = facts.role != Role::Console
+        && facts.last_message.is_some_and(|message| {
+            message
+                .trim_end()
+                .trim_end_matches(['*', '_', '`'])
+                .ends_with('?')
+        });
     if question {
         return Decision::deny(
             RuleId::StopPlainQuestion,
@@ -131,6 +132,9 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             Some(TaskState::Working | TaskState::InReview | TaskState::Merged)
         )
         && !facts.asked
+        && !facts.reported
+        && !facts.waiting_background
+        && !facts.waiting_part
         && !facts.user_present;
     if let Some(target) = facts.waiting_on.filter(|_| unwatched) {
         return Decision::deny(
