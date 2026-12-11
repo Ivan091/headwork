@@ -1147,6 +1147,63 @@ fn worker_admin_opens_headwork_home_for_a_sandbox_home_only() {
 }
 
 #[test]
+fn worker_admin_counts_headwork_home_outside_heredoc_bodies_and_builds() {
+    let allowed = [
+        "cat > t.rs <<'EOF'\n    .env(\"HEADWORK_HOME\", home)\nEOF\nheadwork gate run cpu -- cargo test -p headwork --test cli",
+        "python - <<'PY'\nimport os; p = os.environ['HEADWORK_HOME']\nPY\nheadwork board",
+        "cat >> docs/x.md <<-E\n\tHEADWORK_HOME=/x names the home\n\tE\nheadwork migrate check .",
+        "cat <<\"END\" > a.sh\nexport HEADWORK_HOME=/x\nEND\nheadwork board",
+        "python3 - <<PYEOF && cargo fmt\ns = s.replace('HEADWORK_HOME', 'home')\nPYEOF\ntarget/debug/headwork.exe board --json",
+        "sed -i 's|$HEADWORK_HOME|home|' src/home.rs && headwork wait --checks 410 --timeout 1h",
+        "sed -i 's/.env(\"HEADWORK_HOME\", home)/x/' tests/cli.rs && headwork gate run cpu -- cargo test -p headwork",
+        "grep -rn HEADWORK_HOME crates | head; headwork gate run cpu -- cargo build -p headwork",
+        "headwork migrate check . && grep -n HEADWORK_HOME docs/x.md",
+        "cat > f <<'EOF'\nHEADWORK_HOME=/x\nEOF\nHEADWORK_HOME=S:/Code/headwork/h/target/headwork-dev/sb headwork backlog show 10",
+        "cat > f <<'EOF'\nHEADWORK_HOME=/x\nEOF\nexport HEADWORK_HOME=/w/target/headwork-dev/sb\ntarget/debug/headwork.exe board",
+    ];
+    let refused = [
+        "HEADWORK_HOME=$d target/debug/headwork.exe backlog list",
+        "export HEADWORK_HOME=/tmp/h && cargo run -p headwork -- board",
+        "export HEADWORK_HOME=\"$PWD/target/headwork-dev/preview\" && cargo run -q -p headwork -- dev init preview",
+        "eval HEADWORK_HOME=/tmp/h; headwork board",
+        "builtin export HEADWORK_HOME=/tmp/h; headwork board",
+        "bash -c 'export HEADWORK_HOME=/tmp/h; headwork board'",
+        "export HEADWORK_HOME=/tmp/h; headwork gate run cpu -- headwork board",
+        "export HEADWORK_HOME=/tmp/h; headwork gate run cpu -- cargo run -p headwork -- board",
+        "export HEADWORK_HOME=/tmp/h; headwork gate run cpu -- bash -c 'headwork board'",
+        "export HEADWORK_HOME=/tmp/h; headwork gate run cpu -- env X=1 target/debug/headwork board",
+        "export HEADWORK_HOME=/tmp/h; headwork gate run cpu -- headwork gate run gpu -- headwork board",
+        "export HEADWORK_HOME=/tmp/h; headwork gate run cpu headwork board",
+        "export HEADWORK_HOME=/tmp/h; headwork wait --checks 1; headwork board",
+        "export HEADWORK_HOME=/tmp/h; headwork migrate list",
+        "read v <<EOF\nHEADWORK_HOME=/tmp/h\nEOF\nexport \"$v\"; headwork board",
+        "mapfile -t v <<EOF\nHEADWORK_HOME=/tmp/h\nEOF\nexport \"${v[0]}\"; headwork board",
+        "cat > f <<EOF\nexport HEADWORK_HOME=/tmp/h\nEOF\nsource f; headwork board",
+        ". /dev/stdin <<EOF\nexport HEADWORK_HOME=/tmp/h\nEOF\nheadwork board",
+        "builtin eval \"$(cat)\" <<EOF\nexport HEADWORK_HOME=/tmp/h\nEOF\nheadwork board",
+        "x=$(cat <<EOF\nHEADWORK_HOME=/tmp/h\nEOF\n); export \"$x\"; headwork board",
+        "bash <<EOF\nexport HEADWORK_HOME=/tmp/h; headwork board\nEOF",
+        "cat <<EOF > f\nbody\nEOF\nexport HEADWORK_HOME=/tmp/h; headwork board",
+        "cat <<EOF; export HEADWORK_HOME=/tmp/h; headwork board\nbody\nEOF",
+        "cat <<<HEADWORK_HOME; export HEADWORK_HOME=/tmp/h; headwork board",
+        "echo x # <<EOF\nexport HEADWORK_HOME=/tmp/h; headwork board\nEOF",
+        "echo '<<EOF'\nexport HEADWORK_HOME=/tmp/h; headwork board\nEOF",
+        "cat <<-EOF\n\tbody\n\tEOF\nexport HEADWORK_HOME=/tmp/h; headwork board",
+    ];
+    let scope = worker("sand");
+    for command in allowed {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+    for command in refused {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::WorkerAdmin),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn powershell_never_opens_headwork_home_for_a_sandbox_home() {
     check_worker_powershell(&[
         (

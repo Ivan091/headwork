@@ -1412,28 +1412,130 @@ fn heredoc_terminator(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
 /// Skips the bodies of the pending here-documents, each up to its terminator line.
 fn skip_heredocs(chars: &mut Peekable<Chars<'_>>, heredocs: &mut Vec<Heredoc>) {
     for heredoc in heredocs.drain(..) {
-        loop {
-            let mut line = String::new();
-            let mut ended = true;
-            for c in chars.by_ref() {
-                if c == '\n' {
-                    ended = false;
-                    break;
-                }
-                line.push(c);
-            }
-            let line = line.trim_end_matches('\r');
-            let line = if heredoc.strip_tabs {
-                line.trim_start_matches('\t')
-            } else {
-                line
-            };
-            if line == heredoc.terminator {
+        if !skip_heredoc(chars, &heredoc, None) {
+            return;
+        }
+    }
+}
+
+/// Reads one here-document's body up to and including its terminator line, copying what it reads into `kept` when given.
+/// False when the text ends before the terminator.
+fn skip_heredoc(
+    chars: &mut Peekable<Chars<'_>>,
+    heredoc: &Heredoc,
+    mut kept: Option<&mut String>,
+) -> bool {
+    loop {
+        let mut line = String::new();
+        let mut ended = true;
+        for c in chars.by_ref() {
+            if c == '\n' {
+                ended = false;
                 break;
             }
-            if ended {
-                return;
+            line.push(c);
+        }
+        if let Some(kept) = kept.as_deref_mut() {
+            kept.push_str(&line);
+            if !ended {
+                kept.push('\n');
             }
+        }
+        let line = line.trim_end_matches('\r');
+        let line = if heredoc.strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        };
+        if line == heredoc.terminator {
+            return true;
+        }
+        if ended {
+            return false;
+        }
+    }
+}
+
+/// A Bash line with its here-document bodies taken out, terminator lines included.
+///
+/// The bodies are those the reader skips when it reads commands ([`commands`]): `<<` and `<<-` outside quotes and
+/// comments start one, its terminator is read with quotes removed, and `<<-` strips leading tabs before comparing. A
+/// here-string `<<<` is kept. A body whose `<<` sits inside a command substitution (`$(`, backticks) or a process
+/// substitution (`<(`, `>(`) is kept too, since its text can come back to the line as words
+/// (`x=$(cat <<EOF ... EOF); export "$x"`).
+#[must_use]
+pub fn without_heredoc_bodies(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut quote = Quote::None;
+    let mut pending: Vec<(Heredoc, bool)> = Vec::new();
+    let mut parens: Vec<bool> = Vec::new();
+    let mut backtick = false;
+    let mut previous: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        match quote {
+            Quote::Single => {
+                if c == '\'' {
+                    quote = Quote::None;
+                }
+            }
+            Quote::Double => match c {
+                '"' => quote = Quote::None,
+                '\\' => out.extend(chars.next()),
+                _ => {}
+            },
+            Quote::None => match c {
+                '\'' => quote = Quote::Single,
+                '"' => quote = Quote::Double,
+                '\\' => out.extend(chars.next()),
+                '#' if previous
+                    .is_none_or(|before| before.is_whitespace() || ";&|()".contains(before)) =>
+                {
+                    for skipped in chars.by_ref() {
+                        out.push(skipped);
+                        if skipped == '\n' {
+                            break;
+                        }
+                    }
+                    take_bodies(&mut chars, &mut pending, &mut out);
+                }
+                '<' if chars.peek() == Some(&'<') => {
+                    out.extend(chars.next());
+                    if chars.peek() == Some(&'<') {
+                        out.extend(chars.next());
+                    } else {
+                        let mut ahead = chars.clone();
+                        let heredoc = heredoc_start(&mut ahead);
+                        let read = chars.clone().count().saturating_sub(ahead.clone().count());
+                        out.extend(chars.by_ref().take(read));
+                        let substituted = backtick || parens.iter().any(|&opened| opened);
+                        pending.extend(heredoc.map(|heredoc| (heredoc, substituted)));
+                    }
+                }
+                '\n' => take_bodies(&mut chars, &mut pending, &mut out),
+                '(' => parens.push(matches!(previous, Some('$' | '<' | '>'))),
+                ')' => {
+                    parens.pop();
+                }
+                '`' => backtick = !backtick,
+                _ => {}
+            },
+        }
+        previous = Some(c);
+    }
+    out
+}
+
+/// Reads the pending here-documents' bodies, copying into `out` only those marked to keep.
+fn take_bodies(
+    chars: &mut Peekable<Chars<'_>>,
+    pending: &mut Vec<(Heredoc, bool)>,
+    out: &mut String,
+) {
+    for (heredoc, keep) in pending.drain(..) {
+        if !skip_heredoc(chars, &heredoc, keep.then_some(&mut *out)) {
+            return;
         }
     }
 }
@@ -1685,6 +1787,54 @@ mod tests {
             ["cat cargo build"],
             "a here-string is not a here-document"
         );
+    }
+
+    #[test]
+    fn heredoc_bodies_come_out_of_the_line() {
+        for (line, left, why) in [
+            (
+                "cat <<'EOF' > a\nsecret\nEOF\nls",
+                "cat <<'EOF' > a\nls",
+                "a quoted terminator",
+            ),
+            (
+                "cat <<-END\n\tsecret\n\tEND\nls",
+                "cat <<-END\nls",
+                "a tab-stripped terminator",
+            ),
+            (
+                "cat <<A <<B\none\nA\ntwo\nB\nls",
+                "cat <<A <<B\nls",
+                "two bodies in order",
+            ),
+            (
+                "cat <<<\"secret\"\nls",
+                "cat <<<\"secret\"\nls",
+                "a here-string stays",
+            ),
+            (
+                "echo '<<EOF'\nsecret\nEOF",
+                "echo '<<EOF'\nsecret\nEOF",
+                "a quoted `<<` starts nothing",
+            ),
+            (
+                "echo # <<EOF\nsecret\nEOF",
+                "echo # <<EOF\nsecret\nEOF",
+                "a comment's `<<` starts nothing",
+            ),
+            (
+                "x=$(cat <<EOF\nsecret\nEOF\n)",
+                "x=$(cat <<EOF\nsecret\nEOF\n)",
+                "a substitution's body stays",
+            ),
+            (
+                "cat <<EOF\nsecret",
+                "cat <<EOF\n",
+                "an open body runs to the end",
+            ),
+        ] {
+            assert_eq!(without_heredoc_bodies(line), left, "{why}");
+        }
     }
 
     #[test]
