@@ -99,7 +99,16 @@ fn is_gate_run(command: &SimpleCommand) -> bool {
 
 /// A headwork CLI command that is not read only, which the console runs through its tools instead: only the commands of
 /// [`read_only`] pass, so a subcommand added later is refused until it is listed there.
-fn check_admin(command: &SimpleCommand) -> Option<Decision> {
+pub(super) fn check_admin(command: &SimpleCommand) -> Option<Decision> {
+    check_admin_as(command, RuleId::ConsoleAdmin, "console")
+}
+
+/// [`check_admin`] for another session kind: the rule it refuses under and how the message names the session.
+pub(super) fn check_admin_as(
+    command: &SimpleCommand,
+    rule: RuleId,
+    session: &str,
+) -> Option<Decision> {
     let args = headwork_args(command)?;
     if args
         .iter()
@@ -117,10 +126,10 @@ fn check_admin(command: &SimpleCommand) -> Option<Decision> {
         return None;
     }
     Some(Decision::deny(
-        RuleId::ConsoleAdmin,
+        rule,
         format!(
-            "`headwork {sub}` changes headwork outside the console's tools: {}",
-            admin_hint(sub)
+            "`headwork {sub}` changes headwork outside the {session}'s tools: {}",
+            admin_hint(sub).replace("the console", &format!("the {session}"))
         ),
     ))
 }

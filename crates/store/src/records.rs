@@ -271,6 +271,8 @@ pub struct Board {
     pub findings: Vec<crate::OpenFinding>,
     /// The console sessions that have not ended, newest first: sessions without a task (`headwork console`).
     pub console: Vec<SessionRow>,
+    /// The desk sessions that have not ended, newest first (`headwork desk`).
+    pub desk: Vec<SessionRow>,
 }
 
 /// An event from the log.

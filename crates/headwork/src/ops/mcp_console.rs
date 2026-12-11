@@ -6,7 +6,7 @@
 //! or to a named exclusion; a route added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
-use headwork_core::{Actor, Platform, Role};
+use headwork_core::{Platform, Role};
 use headwork_store::EventFilter;
 use serde_json::{Value, json};
 
@@ -483,6 +483,7 @@ pub const fn parity(path: WritePath) -> Parity {
             | ActionPath::DispatchPause
             | ActionPath::DispatchResume => Parity::Excluded(USER_OWN),
             ActionPath::Console => Parity::Excluded("opens the console itself"),
+            ActionPath::Desk => Parity::Excluded("opens a desk itself"),
         },
     }
 }
@@ -613,6 +614,7 @@ impl Server<'_> {
     pub(super) fn console_dispatch(
         &mut self,
         session: &str,
+        role: Role,
         name: &str,
         args: &Value,
     ) -> Result<String> {
@@ -633,7 +635,7 @@ impl Server<'_> {
             "item_output_list" => self.item_output_list(args),
             "backlog_list" => self.backlog_list(args),
             "migrate_list" => self.migrate_list(args),
-            "job_status" => self.job_status(session, Role::Console),
+            "job_status" => self.job_status(session, role),
             "status" => self.console_status(args),
             "log" => self.console_log(args),
             "usage" => self.console_usage(args),
@@ -679,7 +681,7 @@ impl Server<'_> {
         let new = word(args, "new_text").ok_or_else(|| anyhow!("`new_text` is required"))?;
         let outcome = super::config_file::edit(self.env.home, old, new, Platform::current());
         self.store.append_event(
-            Actor::Console,
+            self.identity.actor(),
             None,
             Some(session),
             "config-edit",

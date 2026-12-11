@@ -8,7 +8,7 @@ use std::io::Read as _;
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result};
-use headwork_core::MachineMode;
+use headwork_core::{MachineMode, Role};
 use headwork_store::Store;
 use serde::Serialize;
 
@@ -34,11 +34,13 @@ pub struct MachineView {
     pub asks: Vec<TickAsk>,
     /// The live consoles (`headwork console`), newest first; "Open console" focuses the newest, "New console" adds one.
     pub console: Vec<ConsoleView>,
-    /// The configured projects, for the New console pick.
+    /// The live desks (`headwork desk`), newest first, each with Focus; "New desk" adds one.
+    pub desk: Vec<ConsoleView>,
+    /// The configured projects, for the New console and New desk picks.
     pub projects: Vec<String>,
 }
 
-/// A live console, as the Machine panel shows it.
+/// A live console or desk, as the Machine panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConsoleView {
     /// Its session id.
@@ -152,23 +154,24 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         });
     }
     let project_rows = store.projects()?;
-    let mut console = Vec::new();
-    for row in store
-        .live_console_sessions()?
-        .into_iter()
-        .filter(super::console::launcher_alive)
-    {
-        let dir = store.session_dir(&row.id)?;
-        console.push(ConsoleView {
-            project: dir
-                .as_deref()
-                .and_then(|dir| super::console::project_of(&home, &project_rows, dir)),
-            age_s: store.session_age_s(&row.id)?,
-            title: row.rc_name,
-            surface: row.host_surface,
-            session: row.id,
-        });
-    }
+    let live_views = |rows: Vec<headwork_store::SessionRow>| -> Result<Vec<ConsoleView>> {
+        let mut views = Vec::new();
+        for row in rows.into_iter().filter(super::console::launcher_alive) {
+            let dir = store.session_dir(&row.id)?;
+            views.push(ConsoleView {
+                project: dir
+                    .as_deref()
+                    .and_then(|dir| super::console::project_of(&home, &project_rows, dir)),
+                age_s: store.session_age_s(&row.id)?,
+                title: row.rc_name,
+                surface: row.host_surface,
+                session: row.id,
+            });
+        }
+        Ok(views)
+    };
+    let console = live_views(store.live_console_sessions()?)?;
+    let desk = live_views(store.live_sessions_of(Role::Desk)?)?;
     let projects = project_rows
         .into_iter()
         .filter(|project| project.enabled)
@@ -187,6 +190,7 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         park,
         asks,
         console,
+        desk,
         projects,
     })
 }

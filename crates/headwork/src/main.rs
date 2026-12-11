@@ -59,8 +59,8 @@ use headwork_core::guard::{ToolCall, check_tool};
 use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::Limits;
 use headwork_core::{
-    Actor, CloseMode, Config, ConsoleConfig, Decision, Effort, FindingId, MergeMode, Model,
-    PermissionMode, Platform, ProjectName, Role, Slug, TaskRequest,
+    Actor, CloseMode, Config, ConsoleConfig, Decision, DeskConfig, Effort, FindingId, MergeMode,
+    Model, PermissionMode, Platform, ProjectName, Role, Slug, TaskRequest,
 };
 use headwork_store::{AskId, EventFilter, Store, TaskId};
 
@@ -539,6 +539,41 @@ enum Command {
         #[arg(long, hide = true, requires = "here")]
         workspace: Option<String>,
         /// The tab title the pane was opened with, for the console to record.
+        #[arg(long, hide = true, requires = "here")]
+        name: Option<String>,
+    },
+    /// Open the desk, a general Claude session for work across the projects and the machine (no task, no worktree), in a
+    /// host pane (`headwork desk` workspace, one tab each); a live desk is focused unless `--new` starts another
+    /// (docs/operations.md, "The desk").
+    Desk {
+        /// The model; `[desk] model` in config.toml when absent, else opus.
+        #[arg(long, value_parser = one_of::<Model>())]
+        model: Option<Model>,
+        /// The effort; `[desk] effort` in config.toml when absent, else high.
+        #[arg(long, value_parser = one_of::<Effort>())]
+        effort: Option<Effort>,
+        /// Run the desk in this terminal instead of a host pane; with a live desk, name it and start none.
+        #[arg(long)]
+        here: bool,
+        /// Continue the newest ended desk conversation instead of starting a new one.
+        #[arg(long = "continue")]
+        resume: bool,
+        /// Start another desk in its own tab even while one runs, instead of focusing the newest.
+        #[arg(long = "new")]
+        new: bool,
+        /// Run the desk in this project's main checkout instead of `<home>/desk/`.
+        #[arg(long)]
+        project: Option<String>,
+        /// Print JSON instead of text (not with --here).
+        #[arg(long, conflicts_with = "here")]
+        json: bool,
+        /// The headwork home; panes do not inherit the caller's environment.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
+        /// The host workspace the pane was opened in, for the desk to record.
+        #[arg(long, hide = true, requires = "here")]
+        workspace: Option<String>,
+        /// The tab title the pane was opened with, for the desk to record.
         #[arg(long, hide = true, requires = "here")]
         name: Option<String>,
     },
@@ -1703,6 +1738,40 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 resume,
                 new,
                 project,
+                ..ConsoleStart::default()
+            };
+            return console_command(
+                &home,
+                &start,
+                here,
+                json,
+                (workspace.as_deref(), name.as_deref()),
+                out,
+            );
+        }
+        Command::Desk {
+            model,
+            effort,
+            here,
+            resume,
+            new,
+            project,
+            json,
+            home,
+            workspace,
+            name,
+        } => {
+            let home = Home::at(home)?;
+            let defaults = home
+                .load_config()
+                .map_or_else(|_| DeskConfig::default(), |config| config.desk);
+            let start = ConsoleStart {
+                model: model.unwrap_or(defaults.model),
+                effort: effort.unwrap_or(defaults.effort),
+                resume,
+                new,
+                project,
+                role: Role::Desk,
             };
             return console_command(
                 &home,
@@ -2004,6 +2073,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::SelfExit { .. }
         | Command::Doctor { .. }
         | Command::Console { .. }
+        | Command::Desk { .. }
         | Command::Restore { .. }
         | Command::Gate { .. }
         | Command::Wait(_)
@@ -4279,7 +4349,8 @@ fn console_command(
             ConsoleHere::Running(row) => {
                 writeln!(
                     out,
-                    "a console runs already (session {}); use it, end it with /exit first, or start another with --new",
+                    "a {} runs already (session {}); use it, end it with /exit first, or start another with --new",
+                    start.profile().name,
                     row.id
                 )?;
                 Ok(ExitCode::SUCCESS)
@@ -4297,9 +4368,12 @@ fn console_command(
         return Ok(ExitCode::SUCCESS);
     }
     let line = match &opened {
-        ConsoleOpened::Focused { session } => format!("focused the console (session {session})"),
+        ConsoleOpened::Focused { session } => {
+            format!("focused the {} (session {session})", start.profile().name)
+        }
         ConsoleOpened::Running { session } => format!(
-            "a console runs already (session {session}) in a terminal headwork cannot focus; switch to it there"
+            "a {} runs already (session {session}) in a terminal headwork cannot focus; switch to it there",
+            start.profile().name
         ),
         ConsoleOpened::Opened {
             workspace,
@@ -4307,7 +4381,8 @@ fn console_command(
             title,
         } => {
             format!(
-                "opened {title} in workspace `headwork console` ({workspace}, surface {surface})"
+                "opened {title} in workspace `{}` ({workspace}, surface {surface})",
+                start.profile().workspace
             )
         }
     };

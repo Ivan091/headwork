@@ -1,7 +1,7 @@
 //! Sessions as the launcher sees them, and task worktrees.
 
 use headwork_core::process::ProcessIdentity;
-use headwork_core::{Actor, PermissionMode, PlaceKind};
+use headwork_core::{Actor, PermissionMode, PlaceKind, Role};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 /// Where the host put a session.
@@ -240,7 +240,16 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn live_console_sessions(&self) -> Result<Vec<SessionRow>, StoreError> {
-        self.console_sessions_where("state IN ('starting', 'live')")
+        self.live_sessions_of(Role::Console)
+    }
+
+    /// Every session of a task-less `role` that has not ended, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn live_sessions_of(&self, role: Role) -> Result<Vec<SessionRow>, StoreError> {
+        self.sessions_of_where(role, "state IN ('starting', 'live')")
     }
 
     /// The console's newest session in any state.
@@ -249,7 +258,10 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn last_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
-        Ok(self.console_sessions_where("1")?.into_iter().next())
+        Ok(self
+            .sessions_of_where(Role::Console, "1")?
+            .into_iter()
+            .next())
     }
 
     /// The newest console session that ended: the conversation `headwork console --continue` resumes.
@@ -258,19 +270,28 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn last_ended_console_session(&self) -> Result<Option<SessionRow>, StoreError> {
+        self.last_ended_session_of(Role::Console)
+    }
+
+    /// The newest session of `role` that ended: the conversation a `--continue` resumes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_ended_session_of(&self, role: Role) -> Result<Option<SessionRow>, StoreError> {
         Ok(self
-            .console_sessions_where("state IN ('ended', 'gone')")?
+            .sessions_of_where(role, "state IN ('ended', 'gone')")?
             .into_iter()
             .next())
     }
 
-    fn console_sessions_where(&self, filter: &str) -> Result<Vec<SessionRow>, StoreError> {
+    fn sessions_of_where(&self, role: Role, filter: &str) -> Result<Vec<SessionRow>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {SESSION_COLUMNS} FROM sessions WHERE role = 'console' AND {filter}
+            "SELECT {SESSION_COLUMNS} FROM sessions WHERE role = ?1 AND {filter}
              ORDER BY started_at DESC, rowid DESC"
         ))?;
         let raws = statement
-            .query_map([], read_session)?
+            .query_map(params![role.as_str()], read_session)?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter().map(into_row).collect()
     }

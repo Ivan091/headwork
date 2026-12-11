@@ -87,6 +87,7 @@ cargo run -p headwork -- report --status progress|review|blocked|done --summary 
 cargo run -p headwork -- restore [<copy>] [--json]   # list the daily store copies, or put one back as state.db (docs/store-backup.md)
 cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
 cargo run -p headwork -- console [--model M] [--effort E] [--here] [--continue]   # a Claude session that steers headwork with its tools, in a host pane; a live one is focused (docs/operations.md)
+cargo run -p headwork -- desk [--model M] [--effort E] [--here] [--continue] [--new] [--project P]   # a general Claude session for the projects and the machine (no task, no worktree; Opus high, no project edits); a live one is focused (docs/operations.md, "The desk")
 cargo run -p headwork -- dev init <name> [--empty] [--force] [--json]   # a sandbox home <checkout>/target/headwork-dev/<name> with demo data; over it only store commands run, on fake hosts (docs/operations.md)
 cargo run -p headwork -- config check | show [--origin | --defaults] | reference   # the hand-written ~/.headwork/config.toml: validate, show with origins (file, detected, default), reference (docs/decisions/2026-12-07-retire-config-sync.md)
 cargo run -p headwork -- flow check [<name>] [--json]   # validate the review flows (built-in and <home>/flows); exit 1 on a problem

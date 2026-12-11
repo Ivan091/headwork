@@ -125,21 +125,21 @@
     return startProcess("resume", "/api/resume", "resume");
   }
 
-  function consoleText(reply) {
+  function consoleText(reply, noun) {
     const body = reply.body || {};
     if (body.outcome === "focused") {
-      return "focused the console";
+      return "focused the " + noun;
     }
     if (body.outcome === "running") {
-      return "a console runs in a terminal headwork cannot focus: switch to it there";
+      return "a " + noun + " runs in a terminal headwork cannot focus: switch to it there";
     }
-    return "opened " + (body.title || "the console") + " in the workspace headwork console";
+    return "opened " + (body.title || "the " + noun) + " in the workspace headwork " + noun;
   }
 
-  async function openConsole(body) {
-    const reply = await write("console", "/api/console", body);
+  async function openConsole(body, noun) {
+    const reply = await write(noun || "console", "/api/" + (noun || "console"), body);
     if (reply) {
-      say("console", withWarning(consoleText(reply), reply), false);
+      say(noun || "console", withWarning(consoleText(reply, noun || "console"), reply), false);
       render();
       await load();
     }
@@ -155,9 +155,9 @@
     return (seconds / 3600).toFixed(1) + " h";
   }
 
-  function projectPick() {
+  function projectPick(noun) {
     const pick = make("select", "mc-pick");
-    pick.title = "the project whose main checkout the new console runs in";
+    pick.title = "the project whose main checkout the new " + (noun || "console") + " runs in";
     const none = make("option", "", "no project");
     none.value = "";
     pick.append(none);
@@ -425,6 +425,33 @@
     return box;
   }
 
+  function deskSection(can) {
+    const box = make("section", "mc-box");
+    box.append(make("h3", "", "Desk"));
+    const live = data.desk || [];
+    if (!live.length) {
+      box.append(make("div", "note", "no desk runs"));
+    }
+    live.forEach((item) => {
+      const where = item.project ? "in " + item.project : "no project";
+      const text = item.title + ", " + where + ", " + consoleAge(item.age_s) + (item.surface ? "" : ", in a terminal");
+      const row = [make("span", "", text)];
+      if (can) {
+        row.push(button("desk:" + item.session, "Focus", "bring this desk's tab to the front", () => openConsole({ session: item.session }, "desk")));
+      }
+      box.append(line(...row));
+    });
+    if (can) {
+      const pick = projectPick("desk");
+      box.append(line(
+        pick,
+        button("desk-new", "New desk", "start a general desk session in its own tab, in the picked project's main checkout", () => openConsole(pick.value ? { new: true, project: pick.value } : { new: true }, "desk")),
+        noticeOf("desk"),
+      ));
+    }
+    return box;
+  }
+
   function asksSection(can) {
     const box = make("section", "mc-box");
     box.append(make("h3", "", "Waiting asks (" + data.asks.length + ")"));
@@ -476,7 +503,7 @@
     if (reload) {
       root.append(reload);
     }
-    root.append(parkSection(can), consoleSection(can), asksSection(can), sweepSection(can));
+    root.append(parkSection(can), consoleSection(can), deskSection(can), asksSection(can), sweepSection(can));
   }
 
   async function load() {

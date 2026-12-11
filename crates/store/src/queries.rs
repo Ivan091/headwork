@@ -1357,6 +1357,7 @@ impl Store {
                 .collect(),
             findings: self.open_findings()?,
             console: self.live_console_sessions()?,
+            desk: self.live_sessions_of(Role::Desk)?,
         })
     }
 

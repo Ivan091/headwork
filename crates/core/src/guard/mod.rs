@@ -8,6 +8,7 @@ pub mod ask;
 mod backlog_cli;
 pub mod console;
 pub mod dash_write;
+pub mod desk;
 pub mod grants;
 mod heavy;
 mod hook_cli;
@@ -50,7 +51,7 @@ pub const BUILD_TOOLS: &[&str] = &[
 /// stays open.
 pub const ADMIN_COMMANDS: &[&str] = &[
     "spawn", "queue", "dispatch", "drop", "close", "park", "resume", "tick", "retitle", "launch",
-    "finish", "exited", "install", "update", "reap", "mcp", "console",
+    "finish", "exited", "install", "update", "reap", "mcp", "console", "desk",
 ];
 
 /// The variables that tell the headwork CLI and MCP server which session calls and which store it acts on.
@@ -261,6 +262,10 @@ pub struct Scope {
     pub extra_writable: Vec<GuardPath>,
     /// Delivery and worktree scripts the console may not run, such as `scripts/ship.sh`.
     pub scripts: Vec<String>,
+    /// The folders a desk may not change: every configured project's main checkout and every live task or helper worktree.
+    pub projects: Vec<GuardPath>,
+    /// The files a desk may not write: headwork's store and its journal files.
+    pub protected: Vec<GuardPath>,
     /// Commands only the user runs.
     pub user_only: Vec<String>,
     /// Commands that must run as registered jobs, never in the background.
@@ -367,6 +372,7 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             let denied = match role {
                 Role::Worker => dash_write::check_read(path),
                 Role::Console => dash_write::check_read(path).map(console::as_admin),
+                Role::Desk => dash_write::check_read(path).map(desk::as_admin),
             };
             denied.unwrap_or(Decision::Allow)
         }
@@ -374,6 +380,7 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             let denied = match role {
                 Role::Worker => check_worker_powershell(scope, command),
                 Role::Console => Some(check_console_powershell(scope, command)),
+                Role::Desk => Some(check_desk_powershell(scope, command)),
             };
             denied.unwrap_or(Decision::Allow)
         }
@@ -391,6 +398,9 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
     let target = scope.places.resolve(&scope.cwd, path);
     if role == Role::Console {
         return console::check_write(scope, tool, path, &target);
+    }
+    if role == Role::Desk {
+        return desk::check_write(scope, tool, path, &target);
     }
     if role == Role::Worker && scope.reviewer {
         let scratch = scope
@@ -454,7 +464,7 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
                 scope.cwd
             ),
         ),
-        Role::Worker | Role::Console => Decision::Allow,
+        Role::Worker | Role::Console | Role::Desk => Decision::Allow,
     }
 }
 
@@ -485,6 +495,13 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             dash_write::check_token_file(line)
                 .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash))
                 .map(console::as_admin),
+        );
+    }
+    if role == Role::Desk {
+        denies.extend(
+            dash_write::check_token_file(line)
+                .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash))
+                .map(desk::as_admin),
         );
     }
     if role == Role::Worker {
@@ -519,6 +536,10 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             ),
             Role::Console => dash_write::check_dash_write(command)
                 .map_or_else(|| console::check_command(scope, command), console::as_admin),
+            Role::Desk => dash_write::check_dash_write(command).map_or_else(
+                || desk::check_command(scope, command, cwd.as_deref()),
+                desk::as_admin,
+            ),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -1117,6 +1138,20 @@ fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
+fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
+    let denies: Vec<Decision> = dash_write::check_powershell(line)
+        .map(desk::as_admin)
+        .into_iter()
+        .chain(
+            powershell_commands(line)
+                .iter()
+                .map(|command| desk::check_command(scope, command, Some(scope.cwd.as_str())))
+                .filter(|decision| *decision != Decision::Allow),
+        )
+        .collect();
+    blocking_first(scope, denies).unwrap_or(Decision::Allow)
+}
+
 /// A worker's PowerShell line: the dashboard's rule, any mention of one of [`IDENTITY_VARIABLES`]
 /// ([`powershell_identity`]), a shell fed from stdin naming headwork, and per command the Bash reader finds in it the
 /// user-only commands, the identity variables, the admin commands, the backlog CLI and `headwork hook`, as in
@@ -1193,7 +1228,7 @@ fn plain_update(args: &[String]) -> bool {
 /// of `$HEADWORK_EXE` (the launcher's own program, quoted or not, with or without braces), or those after `--` of
 /// `cargo run` (or its alias `cargo r`) that names the package or binary `headwork`, or names none (in the headwork
 /// workspace that runs the one binary, headwork). `None` for anything else, `cargo run -p other` included.
-fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
+pub(super) fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
     match command.program_name().as_str() {
         "headwork"
         | "headworkw"
@@ -1389,7 +1424,11 @@ enum GitPlace {
 
 /// The folder a git command acts on: its working folder with each `-C` applied in turn, as git stacks them. `None`
 /// when it cannot be told: an unknown working folder, or `--git-dir` and `--work-tree`.
-fn git_folder(scope: &Scope, command: &SimpleCommand, cwd: Option<&str>) -> Option<GuardPath> {
+pub(super) fn git_folder(
+    scope: &Scope,
+    command: &SimpleCommand,
+    cwd: Option<&str>,
+) -> Option<GuardPath> {
     let mut folder = scope.places.resolve(&scope.cwd, cwd?);
     let mut words = command.args().iter();
     while let Some(word) = words.next() {
@@ -1409,7 +1448,7 @@ fn git_folder(scope: &Scope, command: &SimpleCommand, cwd: Option<&str>) -> Opti
 }
 
 /// Whether a git subcommand with these arguments changes a repository; listings and reads do not.
-fn is_git_write(sub: &str, args: &[String]) -> bool {
+pub(super) fn is_git_write(sub: &str, args: &[String]) -> bool {
     let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
     let first = args.first().map(String::as_str);
     match sub {
@@ -1565,7 +1604,7 @@ fn git_line(command: &SimpleCommand) -> Option<GitLine> {
 }
 
 /// The git subcommand and its arguments, past global options such as `-C <dir>` and `-c <key=value>`.
-fn git_subcommand(command: &SimpleCommand) -> Option<(String, Vec<String>)> {
+pub(super) fn git_subcommand(command: &SimpleCommand) -> Option<(String, Vec<String>)> {
     git_line(command).map(|line| (line.sub, line.args))
 }
 
@@ -1653,6 +1692,9 @@ fn check_skill(scope: &Scope, role: Role, name: &str) -> Decision {
     let base = name.rsplit(':').next().unwrap_or(name);
     if role == Role::Console {
         return console::check_skill(base);
+    }
+    if role == Role::Desk {
+        return desk::check_skill(scope, base);
     }
     if role == Role::Worker && scope.own_delivery && DELIVERY_SKILLS.contains(&base) {
         return Decision::deny(
