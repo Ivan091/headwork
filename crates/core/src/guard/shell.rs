@@ -1198,31 +1198,7 @@ fn split_numbered(line: &str, escapes: Escapes, first: usize) -> (Vec<Written>, 
                     out.end_word();
                     out.redirect_target = redirection(&mut chars);
                 }
-                '$' => {
-                    out.push('$');
-                    match braced_expansion(&chars) {
-                        Braced::No => {}
-                        Braced::Closed(inside) => {
-                            for _ in 0..inside.chars().count() + 2 {
-                                chars.next();
-                            }
-                            out.push('{');
-                            inside.chars().for_each(|inner| out.push(inner));
-                            out.push('}');
-                            if !is_plain_name(&inside) {
-                                out.substituted(&inside, escapes);
-                            }
-                        }
-                        Braced::Unclosed => {
-                            let rest: String = chars
-                                .by_ref()
-                                .filter(|c| !matches!(c, '\'' | '"'))
-                                .collect();
-                            out.end_command();
-                            out.substituted(&rest, escapes);
-                        }
-                    }
-                }
+                '$' => dollar(&mut chars, &mut out, escapes),
                 ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' => out.operator(c, &mut chars),
                 c if c.is_whitespace() => out.end_word(),
                 c => out.push(c),
@@ -1230,6 +1206,55 @@ fn split_numbered(line: &str, escapes: Escapes, first: usize) -> (Vec<Written>, 
         }
     }
     out.finish()
+}
+
+/// Reads what follows an unquoted `$`: an ANSI-C quote (`$'...'`, Bash only) or a `${...}` expansion, whose text the
+/// reader also reads as commands unless it names a plain variable; anything else leaves just the `$` in the word.
+fn dollar(chars: &mut Peekable<Chars<'_>>, out: &mut Builder, escapes: Escapes) {
+    if escapes == Escapes::Bash && chars.next_if_eq(&'\'').is_some() {
+        ansi_c_quote(chars, out);
+        return;
+    }
+    out.push('$');
+    match braced_expansion(chars) {
+        Braced::No => {}
+        Braced::Closed(inside) => {
+            for _ in 0..inside.chars().count() + 2 {
+                chars.next();
+            }
+            out.push('{');
+            inside.chars().for_each(|inner| out.push(inner));
+            out.push('}');
+            if !is_plain_name(&inside) {
+                out.substituted(&inside, escapes);
+            }
+        }
+        Braced::Unclosed => {
+            let rest: String = chars
+                .by_ref()
+                .filter(|c| !matches!(c, '\'' | '"'))
+                .collect();
+            out.end_command();
+            out.substituted(&rest, escapes);
+        }
+    }
+}
+
+/// Reads an ANSI-C quote's text into the word (`chars` stands just after `$'`) up to its closing `'`: a backslash takes
+/// the next character as written, so `\'` does not close it. Escapes such as `\n` are kept as the letter, enough to tell
+/// where the quote ends.
+fn ansi_c_quote(chars: &mut Peekable<Chars<'_>>, out: &mut Builder) {
+    out.in_word = true;
+    while let Some(inner) = chars.next() {
+        match inner {
+            '\'' => break,
+            '\\' => chars
+                .next()
+                .into_iter()
+                .for_each(|escaped| out.push(escaped)),
+            _ => out.push(inner),
+        }
+    }
 }
 
 /// What follows a `$`: no braces, a `${...}` that closes (the text between its braces), or one that never closes.
@@ -1436,6 +1461,86 @@ fn skip_heredocs(chars: &mut Peekable<Chars<'_>>, heredocs: &mut Vec<Heredoc>) {
             }
         }
     }
+}
+
+/// What makes a line too involved for [`without_heredoc_bodies`] to strip: substitutions and expansions whose text can
+/// come back as words or hide a `<<` (`$(`, backticks, `<(`, `>(`, `${`), ANSI-C quotes (`$'`), arithmetic (`((` and the
+/// legacy `$[`, where `<<` shifts) and a line continuation, which bash removes before it reads a terminator.
+const INVOLVED: [&str; 9] = ["$(", "`", "<(", ">(", "${", "$'", "((", "$[", "\\\n"];
+
+/// A Bash line with its here-document bodies taken out, terminator lines included; `None` when the line is too involved
+/// to tell where bodies are for sure.
+///
+/// `<<` and `<<-` outside quotes and comments start a body, as bash reads them; the terminator is read as the command
+/// reader reads it (quotes removed, `<<-` strips leading tabs, `<<<` is a here-string), and a body runs to its terminator
+/// line or the end. The answer is `None` when the line, outside its bodies, holds a substitution (`$(`, backticks, `<(`,
+/// `>(`), a `${`, an ANSI-C quote (`$'`), arithmetic (`((`, `$[`) or a word naming `BASH_ENV` or `ENV`, which make a shell read
+/// a file a body may have written, or anywhere a line continuation: a scanner that disagrees with bash must not take out
+/// text bash runs, so those lines count whole.
+#[must_use]
+pub fn without_heredoc_bodies(line: &str) -> Option<String> {
+    if line.contains("\\\n") {
+        return None;
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut quote = Quote::None;
+    let mut pending: Vec<Heredoc> = Vec::new();
+    let mut previous: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        match quote {
+            Quote::Single => {
+                if c == '\'' {
+                    quote = Quote::None;
+                }
+            }
+            Quote::Double => match c {
+                '"' => quote = Quote::None,
+                '\\' => out.extend(chars.next()),
+                _ => {}
+            },
+            Quote::None => match c {
+                '\'' => quote = Quote::Single,
+                '"' => quote = Quote::Double,
+                '\\' => out.extend(chars.next()),
+                '#' if previous
+                    .is_none_or(|before| before.is_whitespace() || ";&|()<>".contains(before)) =>
+                {
+                    for skipped in chars.by_ref() {
+                        out.push(skipped);
+                        if skipped == '\n' {
+                            break;
+                        }
+                    }
+                    skip_heredocs(&mut chars, &mut pending);
+                }
+                '<' if chars.peek() == Some(&'<') => {
+                    out.extend(chars.next());
+                    if chars.peek() == Some(&'<') {
+                        out.extend(chars.next());
+                    } else {
+                        let mut ahead = chars.clone();
+                        let heredoc = heredoc_start(&mut ahead);
+                        let read = chars.clone().count().saturating_sub(ahead.clone().count());
+                        out.extend(chars.by_ref().take(read));
+                        pending.extend(heredoc);
+                    }
+                }
+                '\n' => skip_heredocs(&mut chars, &mut pending),
+                _ => {}
+            },
+        }
+        previous = Some(c);
+    }
+    let involved = INVOLVED.iter().any(|mark| out.contains(mark))
+        || out
+            .split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c))
+            .any(|word| {
+                let name = word.split_once('=').map_or(word, |(name, _)| name);
+                name.eq_ignore_ascii_case("BASH_ENV") || name.eq_ignore_ascii_case("ENV")
+            });
+    (!involved).then_some(out)
 }
 
 #[cfg(test)]
@@ -1685,6 +1790,99 @@ mod tests {
             ["cat cargo build"],
             "a here-string is not a here-document"
         );
+    }
+
+    #[test]
+    fn ansi_c_quotes_escape_their_quote() {
+        assert_eq!(
+            programs("echo $'\\' <<EOF '\nheadwork board"),
+            ["echo ' <<EOF ", "headwork board"],
+            "`$'\\''` does not end the quote, so no here-document starts"
+        );
+    }
+
+    #[test]
+    fn heredoc_bodies_come_out_of_the_line() {
+        for (line, left, why) in [
+            (
+                "cat <<'EOF' > a\nsecret\nEOF\nls",
+                "cat <<'EOF' > a\nls",
+                "a quoted terminator",
+            ),
+            (
+                "cat <<-END\n\tsecret\n\tEND\nls",
+                "cat <<-END\nls",
+                "a tab-stripped terminator",
+            ),
+            (
+                "cat <<A <<B\none\nA\ntwo\nB\nls",
+                "cat <<A <<B\nls",
+                "two bodies in order",
+            ),
+            (
+                "cat <<<\"secret\"\nls",
+                "cat <<<\"secret\"\nls",
+                "a here-string stays",
+            ),
+            (
+                "echo '<<EOF'\nsecret\nEOF",
+                "echo '<<EOF'\nsecret\nEOF",
+                "a quoted `<<` starts nothing",
+            ),
+            (
+                "echo # <<EOF\nsecret\nEOF",
+                "echo # <<EOF\nsecret\nEOF",
+                "a comment's `<<` starts nothing",
+            ),
+            (
+                "echo a>#<<EOF\nsecret\nEOF",
+                "echo a>#<<EOF\nsecret\nEOF",
+                "a comment after `>` too",
+            ),
+            (
+                "case a in a) cat <<EOF\nsecret\nEOF\n;; esac",
+                "case a in a) cat <<EOF\n;; esac",
+                "a case branch",
+            ),
+            (
+                "cat <<EOF\nsecret",
+                "cat <<EOF\n",
+                "an open body runs to the end",
+            ),
+        ] {
+            assert_eq!(without_heredoc_bodies(line).as_deref(), Some(left), "{why}");
+        }
+        for line in [
+            "x=$(cat <<EOF\nsecret\nEOF\n)",
+            "x=`cat <<EOF\nsecret\nEOF\n`",
+            ": ${x:-<<EOF}\nsecret\nEOF",
+            "echo $'\\' <<EOF '\nsecret\nEOF",
+            "(( a << 2 ))\nsecret\n2",
+            "echo $[1<<2]\nsecret\n2]",
+            "cat <<\\\nEOF\nsecret\nEOF",
+            "diff <(cat <<EOF\nsecret\nEOF\n) b",
+            "cat > f <<EOF\nsecret\nEOF\nBASH_ENV=f bash -c true",
+            "cat > f <<EOF\nsecret\nEOF\nenv ENV=f sh -i",
+        ] {
+            assert_eq!(without_heredoc_bodies(line), None, "{line} counts whole");
+        }
+    }
+
+    #[test]
+    fn stripping_bodies_leaves_the_commands_the_reader_reads() {
+        for line in [
+            "cat <<'EOF' > notes.md\ncargo build --release\ngit push\nEOF\nls",
+            "cat <<-END\n\tnpm install\n\tEND\ncargo test",
+            "python - <<PY && echo done\nimport os\nPY\nwc -l x",
+            "cat <<A <<'B' | tee x\none\nA\ntwo\nB\ngit status; ls",
+            "case a in a) cat <<EOF\nrm -rf x\nEOF\n;; esac\necho end",
+            "cat <<\"END\"\nEND x\nEND\nheadwork board",
+        ] {
+            let stripped = without_heredoc_bodies(line)
+                .unwrap_or_default()
+                .replace("<<", "< ");
+            assert_eq!(programs(&stripped), programs(line), "{line}");
+        }
     }
 
     #[test]

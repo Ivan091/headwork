@@ -765,7 +765,9 @@ struct LineHome {
 /// of it names a sandbox home (`home.sandbox`, see [`writes_only_sandbox_homes`]) it is open to every command, so a worker
 /// runs any headwork command over a home made with `headwork dev init <name>`
 /// (`HEADWORK_HOME=target/headwork-dev/demo headwork board`); the binary confines what runs over such a home. Any other
-/// line with a headwork command other than `headwork dash` leaves it closed. `HEADWORK_SESSION` and `HEADWORK_ROLE` are
+/// line with a headwork command other than `headwork dash` leaves it closed to the writes this reads; the mere text
+/// mentions [`unaccounted_home`] counts are a separate, narrower check ([`runs_over_home`], [`home_mentions`];
+/// `docs/decisions/2026-12-11-worker-admin-heredocs.md`). `HEADWORK_SESSION` and `HEADWORK_ROLE` are
 /// never open: any command that sets or removes one of [`SESSION_VARIABLES`] is refused, headwork or not
 /// (`env -u HEADWORK_SESSION python x`).
 fn check_identity_env(command: &SimpleCommand, home: LineHome) -> Option<Decision> {
@@ -829,26 +831,68 @@ fn identity_deny(changed: &str) -> Decision {
     )
 }
 
-/// A worker's Bash line that runs a headwork command other than `headwork dash` and names `HEADWORK_HOME` (counted as
-/// [`writes_only_sandbox_homes`] counts) without every mention being a sandbox write. It catches the writes the reader
+/// A worker's Bash line that runs a headwork command over its home ([`runs_over_home`]) and names `HEADWORK_HOME`
+/// (counted as [`home_mentions`] counts) without every mention being a sandbox write. It catches the writes the reader
 /// does not see as such, so they cannot change the home of a later headwork command on the line:
 /// `eval HEADWORK_HOME=/x; headwork board`, `builtin export HEADWORK_HOME=/x; headwork board`.
 fn unaccounted_home(parsed: &[SimpleCommand], line: &str, home: LineHome) -> Option<Decision> {
-    let runs_headwork = parsed
-        .iter()
-        .any(|command| headwork_args(command).is_some() && !runs_dash(command));
-    (runs_headwork && !home.sandbox && home_mentions(line) > 0)
+    let runs_headwork = parsed.iter().any(runs_over_home);
+    (runs_headwork && !home.sandbox && home_mentions(line, parsed) > 0)
         .then(|| identity_deny(HOME_VARIABLE))
+}
+
+/// Whether a command runs headwork over the store `HEADWORK_HOME` names: any headwork command but `headwork dash` (the
+/// `worker-dash-write` rule's), `headwork wait` and `headwork migrate check`. `headwork migrate check` never locates a
+/// home; `headwork wait` opens the home's store only to read its target and to register its own wait there, so another
+/// home gives it no power over the real one. `headwork gate run` counts whatever it runs: it reads the gate's slot count,
+/// slot folder and program paths from the home's config.
+fn runs_over_home(command: &SimpleCommand) -> bool {
+    let Some(args) = headwork_args(command) else {
+        return false;
+    };
+    let mut words = args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| !arg.starts_with('-'));
+    !runs_dash(command)
+        && !matches!(
+            (words.next(), words.next()),
+            (Some("wait"), _) | (Some("migrate"), Some("check"))
+        )
 }
 
 /// How often `line` names `HEADWORK_HOME`, without case and with quotes, backslashes, line continuations and cmd's `^`
 /// carets dropped, so a name the reader puts together from escaped or quoted pieces (`HEADWORK_HO\ME`) counts too.
-fn home_mentions(line: &str) -> usize {
-    line.replace("\\\n", "")
+///
+/// Here-document bodies do not count ([`shell::without_heredoc_bodies`]): they are data for the command they feed
+/// (`cat <<EOF > test.rs`, `python - <<EOF`). The whole line counts when it is too involved to strip safely (a
+/// substitution, `${`, `$'`, `((`, a continuation, `BASH_ENV`), and when a command of the line loads text into the shell
+/// itself ([`loads_into_shell`]: `read`, `mapfile`, `source`, `eval`), since what a body holds or writes can come back
+/// there as a write; a shell fed its script from stdin is refused by [`check_stdin_shell`] whatever the body says.
+fn home_mentions(line: &str, parsed: &[SimpleCommand]) -> usize {
+    let counted = shell::without_heredoc_bodies(line)
+        .filter(|_| !parsed.iter().any(loads_into_shell))
+        .unwrap_or_else(|| line.to_owned());
+    counted
+        .replace("\\\n", "")
         .replace(['\\', '\'', '"', '^'], "")
         .to_ascii_lowercase()
         .matches("headwork_home")
         .count()
+}
+
+/// Whether the command reads text into the running shell, where it can become a write the reader never sees: `read`,
+/// `mapfile`, `readarray`, `source`, `.` or `eval`, also behind `builtin`, `command` or `exec`.
+fn loads_into_shell(command: &SimpleCommand) -> bool {
+    const LOADERS: [&str; 6] = ["read", "mapfile", "readarray", "source", ".", "eval"];
+    let name = command.program_name();
+    LOADERS.contains(&name.as_str())
+        || (matches!(name.as_str(), "builtin" | "command" | "exec")
+            && command
+                .args()
+                .iter()
+                .find(|arg| !arg.starts_with('-'))
+                .is_some_and(|arg| LOADERS.contains(&arg.to_lowercase().as_str())))
 }
 
 /// A command the reader could not see into ([`SimpleCommand::unreadable`]): a launcher or `bash -c` nested past
@@ -964,10 +1008,10 @@ fn assigns(before: &str, after: &str) -> bool {
 /// Forms the reader does not list as writes must not hide another one, so the line must name `HEADWORK_HOME` exactly as
 /// many times as it has such writes, counted without case and with quotes, backslashes, line continuations and cmd's `^`
 /// carets dropped, so `HEADWORK_HO\ME` counts too: `unset`, `env -u`, `read`, `declare`, `local`, `export -n`,
-/// `HEADWORK_HOME+=`, an array index, `eval`, `builtin export`, a nameref, a here-document, an assignment in front of
-/// `bash -c` and even a read such as `$HEADWORK_HOME` each add a mention no write accounts for. The line holds no
-/// backtick and no brace either: the reader ends a word at them where the shell does not, so the value it reads could be
-/// shorter than the one the shell assigns.
+/// `HEADWORK_HOME+=`, an array index, `eval`, `builtin export`, a nameref, an assignment in front of `bash -c` and even a
+/// read such as `$HEADWORK_HOME` each add a mention no write accounts for; a here-document body adds one only as
+/// [`home_mentions`] says. The line holds no backtick and no brace either: the reader ends a word at them where the
+/// shell does not, so the value it reads could be shorter than the one the shell assigns.
 fn writes_only_sandbox_homes(line: &str, parsed: &[SimpleCommand]) -> bool {
     if line.contains(['`', '{', '}']) {
         return false;
@@ -995,7 +1039,7 @@ fn writes_only_sandbox_homes(line: &str, parsed: &[SimpleCommand]) -> bool {
             writes += 1;
         }
     }
-    writes > 0 && home_mentions(line) == writes
+    writes > 0 && home_mentions(line, parsed) == writes
 }
 
 /// Whether the line runs `headwork dash` and no other headwork command.
