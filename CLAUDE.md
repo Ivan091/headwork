@@ -150,9 +150,8 @@ Never commit to `master`. Each change goes on a kebab-case branch, with single-l
 attribution, through a pull request, then is merged. Before pushing, run
 `headwork gate run cpu -- bash scripts/check.sh --quick` and `headwork gate run cpu -- cargo test -p <crate>` for the
 crates you changed; the guard rule `heavy-ungated` refuses the bare forms in worker sessions, though `check.sh` run bare
-also gates itself. The required gate is GitHub Actions: `.github/workflows/gate.yml` runs `scripts/check.sh --tier pr` on Windows and macOS for every pull request (nextest
-profile `pr`, without the nine slowest test binaries; read-only), `--tier full` on master pushes and nightly, and a ruleset on `master` refuses a merge
-until both `gate` jobs pass. Before merging, wait for them with `gh pr checks <url> --watch --fail-fast`; on a failure,
+also gates itself. The required gate is GitHub Actions: `.github/workflows/gate.yml` runs the same tests on every run, pull request or master: a `build-windows` job (`scripts/check.sh --quick`, then a nextest archive), a `test-windows` matrix of three hash partitions of that archive (nextest profile `ci`, junit per partition) and one `macos` job running the full `scripts/check.sh`, closed by a summary job `gate`; a ruleset on `master` refuses a merge
+until the `gate` check passes. Before merging, wait for it with `gh pr checks <url> --watch --fail-fast`; on a failure,
 read `gh run view <id> --log-failed`, fix, push and wait again. A push to `master` publishes nothing; a release is made only by hand (`gh workflow run release.yml --ref master`, then `gh run watch`), which gates, builds and publishes
 release `v<year>.<month>.<n>` with both binaries and `SHA256SUMS` (`.github/workflows/release.yml`, `docs/autoupdate.md`). `check.sh` reruns itself under `headwork gate run cpu` when the installed headwork knows `gate` (one of `[gates] cpu`, 3,
 slots in `%LOCALAPPDATA%/heavy-slots`) and says who holds them while it waits; CI and `HEADWORK_GATE_OFF=1` run it

@@ -322,8 +322,8 @@ A failure worth telling (deterministic at once, transient from its third attempt
 `update-failed` until a later release installs, and sends a host notification; the notifier and the dashboard carry it (no `update.json` notice is written any more). Each is told once.
 
 The release's first job, `full-gate`, lists the `gate.yml` runs of the commit being released (`gh run list --workflow gate.yml
---commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run `check.sh --tier full`, on Windows and
-macOS; pull requests run the `pr` tier, which does not count) concluded `success`. Every job of the run must pass for that
+--commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run the same jobs as a pull request: Windows in three partitions, and
+macOS; pull requests do not count) concluded `success`. Every job of the run must pass for that
 conclusion. Right after a merge the push run is still going, so wait for `gh run watch` on it, or rerun a failed one, before
 starting the release.
 

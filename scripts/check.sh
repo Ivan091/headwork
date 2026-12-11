@@ -5,27 +5,35 @@ cd "$(dirname "$0")/.."
 
 args=("$@")
 quick=false
-tier=
+partition=
+archive=
 bad=false
 while (( $# )); do
   case "$1" in
     --quick) quick=true ;;
     --tier)
-      tier=${2:-}
-      [[ -n "$tier" ]] || bad=true
+      [[ -n "${2:-}" ]] || bad=true
       shift || true
       ;;
-    --tier=*) tier=${1#--tier=} ;;
+    --tier=*) ;;
+    --partition)
+      partition=${2:-}
+      [[ -n "$partition" ]] || bad=true
+      shift || true
+      ;;
+    --partition=*) partition=${1#--partition=} ;;
+    --archive)
+      archive=${2:-}
+      [[ -n "$archive" ]] || bad=true
+      shift || true
+      ;;
+    --archive=*) archive=${1#--archive=} ;;
     *) bad=true ;;
   esac
   shift || true
 done
-case "$tier" in
-  "" | pr | full) ;;
-  *) bad=true ;;
-esac
 if [[ "$bad" == true ]]; then
-  printf "usage: scripts/check.sh [--quick] [--tier pr|full]
+  printf "usage: scripts/check.sh [--quick] [--partition hash:N/M] [--archive FILE]
 "
   exit 2
 fi
@@ -44,6 +52,46 @@ tests_tmp=$(cd target/tmp && { pwd -W 2>/dev/null || pwd; })
 export TMP="$tests_tmp" TEMP="$tests_tmp" TMPDIR="$tests_tmp"
 
 step() { printf '\n== %s\n' "$1"; }
+
+run_tests() {
+  export HOME="$tests_tmp/home" USERPROFILE="$tests_tmp/home" HEADWORK_HOME="$tests_tmp/home/.headwork"
+  local profile=default
+  if [[ -n "${CI:-}" ]]; then
+    profile=ci
+  fi
+  local extra=()
+  if [[ -n "$partition" ]]; then
+    extra+=(--partition "$partition")
+  fi
+  if cargo nextest --version > /dev/null 2>&1; then
+    if [[ -n "$archive" ]]; then
+      step "cargo nextest ($profile, archive $archive)"
+      cargo nextest run --archive-file "$archive" --workspace-remap . --profile "$profile" "${extra[@]}"
+    else
+      step "cargo nextest ($profile)"
+      cargo nextest run --workspace --locked --profile "$profile" "${extra[@]}"
+    fi
+  elif [[ -n "$archive" || -n "$partition" ]]; then
+    printf 'cargo-nextest is required for --archive and --partition\n' >&2
+    exit 1
+  else
+    printf 'cargo-nextest is not installed: running the tests with cargo test\n' >&2
+    step "cargo test"
+    cargo test --workspace --locked --lib --bins --tests
+  fi
+  if [[ -z "$partition" || "${partition##*:}" == 1/* ]]; then
+    step "cargo test --doc"
+    cargo test --workspace --locked --doc
+    step "rules text sizes"
+    cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1 | grep -E '^rules size:'
+  fi
+}
+
+if [[ -n "$archive" ]]; then
+  run_tests
+  printf '\narchive tests passed\n'
+  exit 0
+fi
 
 step "cargo fmt --check"
 cargo fmt --all --check
@@ -128,26 +176,7 @@ else
 fi
 
 if [[ "$quick" == false ]]; then
-  export HOME="$tests_tmp/home" USERPROFILE="$tests_tmp/home" HEADWORK_HOME="$tests_tmp/home/.headwork"
-  if cargo nextest --version > /dev/null 2>&1; then
-    profile=default
-    if [[ -n "${CI:-}" ]]; then
-      profile=ci
-    fi
-    if [[ -n "$tier" ]]; then
-      profile=$tier
-    fi
-    step "cargo nextest ($profile)"
-    cargo nextest run --workspace --locked --profile "$profile"
-  else
-    printf 'cargo-nextest is not installed: running the tests with cargo test\n' >&2
-    step "cargo test"
-    cargo test --workspace --locked --lib --bins --tests
-  fi
-  step "cargo test --doc"
-  cargo test --workspace --locked --doc
-  step "rules text sizes"
-  cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1 | grep -E '^rules size:'
+  run_tests
 fi
 
 if [[ "$quick" == true ]]; then
