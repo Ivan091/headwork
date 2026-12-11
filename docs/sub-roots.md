@@ -21,7 +21,7 @@ queue tasks through the CLI**, unguarded and recorded as the user (see Q1).
 
 ### Q1. What already works for a session that is not the root?
 
-- **MCP: no.** `spawn`, `drop`, `close`, `queue`, `rule_add`, `rule_retire`, `park`, `resume` carry `roles: ROOT`
+- **MCP: no.** `spawn`, `drop`, `close`, `queue`, `park`, `resume` carry `roles: ROOT`
   (`crates/headwork/src/ops/mcp.rs:63-65`, `:86`, `:117`); `dispatch` refuses them for a child (`mcp.rs:431`). Roles are
   a closed pair, `Role::Root | Role::Child` (`crates/core/src/vocabulary.rs`, `text_enum!(Role …)`).
 - **CLI: yes, and nothing stops it.** A child's Bash calls go through `check_child_command`
