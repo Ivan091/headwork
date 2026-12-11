@@ -71,6 +71,12 @@ end_temp_check() {
 
 run_tests() {
   begin_temp_check
+  local real_rustup="${RUSTUP_HOME:-$HOME/.rustup}" real_cargo="${CARGO_HOME:-$HOME/.cargo}"
+  if command -v cygpath > /dev/null 2>&1; then
+    real_rustup=$(cygpath -m "$real_rustup")
+    real_cargo=$(cygpath -m "$real_cargo")
+  fi
+  export RUSTUP_HOME="$real_rustup" CARGO_HOME="$real_cargo"
   export HOME="$tests_tmp/home" USERPROFILE="$tests_tmp/home" HEADWORK_HOME="$tests_tmp/home/.headwork"
   local profile=default
   if [[ -n "${CI:-}" ]]; then
@@ -80,7 +86,7 @@ run_tests() {
   if [[ -n "$partition" ]]; then
     extra+=(--partition "$partition")
   fi
-  if cargo nextest --version > /dev/null 2>&1; then
+  if command -v cargo-nextest > /dev/null 2>&1; then
     if [[ -n "$archive" ]]; then
       step "cargo nextest ($profile, archive $archive)"
       cargo nextest run --archive-file "$archive" --workspace-remap . --profile "$profile" ${extra[@]+"${extra[@]}"}
