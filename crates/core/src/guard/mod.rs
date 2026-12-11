@@ -49,8 +49,8 @@ pub const BUILD_TOOLS: &[&str] = &[
 /// Claude Code starts; from a worker's shell it is refused, while the hidden `mcp-missing` fallback is another word and
 /// stays open.
 pub const ADMIN_COMMANDS: &[&str] = &[
-    "spawn", "queue", "dispatch", "drop", "close", "park", "resume", "import", "tick", "retitle",
-    "launch", "finish", "exited", "install", "update", "reap", "mcp", "console",
+    "spawn", "queue", "dispatch", "drop", "close", "park", "resume", "tick", "retitle", "launch",
+    "finish", "exited", "install", "update", "reap", "mcp", "console",
 ];
 
 /// The variables that tell the headwork CLI and MCP server which session calls and which store it acts on.

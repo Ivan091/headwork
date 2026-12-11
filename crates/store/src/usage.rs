@@ -632,7 +632,7 @@ impl Store {
         Ok(inserted)
     }
 
-    /// Tags the unmanaged rows of sessions the store has learned since (`headwork import` adopting them) with their
+    /// Tags the unmanaged rows of sessions the store has learned since with their
     /// task and role; returns how many rows moved.
     ///
     /// # Errors

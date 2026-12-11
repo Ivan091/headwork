@@ -6,7 +6,6 @@ use std::fmt::Write;
 use headwork::ops::clean::{BranchOutcome, CleanReport, GcOutcome, Outcome as CleanOutcome};
 use headwork::ops::doctor::{DoctorReport, Status};
 use headwork::ops::flows::{FlowReport, Origin as FlowOrigin};
-use headwork::ops::import::ImportReport;
 use headwork::ops::install::InstallReport;
 use headwork::ops::park::{ParkReport, RecapSource};
 use headwork::ops::reap::{Outcome as ReapOutcome, ReapReport};
@@ -82,31 +81,6 @@ pub(crate) fn graph(graph: &Graph) -> String {
     }
     for skipped in &graph.skipped {
         let _ = writeln!(text, "skipped {}", printable(skipped));
-    }
-    text
-}
-
-/// What an import found and did.
-#[must_use]
-pub(crate) fn imported(added: &[String], report: &ImportReport, dry_run: bool) -> String {
-    let verb = if dry_run { "would adopt" } else { "adopted" };
-    let mut text = String::new();
-    if !added.is_empty() {
-        let what = if dry_run { "would add" } else { "added" };
-        let _ = writeln!(text, "{what} to config.toml: {}", added.join(", "));
-    }
-    let _ = writeln!(text, "{verb} {} running workers", report.adopted.len());
-    for name in &report.adopted {
-        let _ = writeln!(text, "  {name}");
-    }
-    for line in &report.skipped {
-        let _ = writeln!(text, "  skipped {line}");
-    }
-    if !report.stray_worktrees.is_empty() {
-        text.push_str("worktrees without a running worker\n");
-        for path in &report.stray_worktrees {
-            let _ = writeln!(text, "  {path}");
-        }
     }
     text
 }

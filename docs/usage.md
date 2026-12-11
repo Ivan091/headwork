@@ -138,7 +138,7 @@ CREATE TABLE usage_files (
   the last complete line, insert, move `read_to`. A file that shrank or whose mtime went back is read from the start
   (the key and the cut-off keep that safe).
 - A transcript whose session id is in the store is tagged with its task and role; any other is `unmanaged`. When the
-  store learns the id later (`headwork import` adopts it), its rows are re-tagged.
+  store learns the id later, its rows are re-tagged.
 - A subagent transcript's new lines also refresh its row in `agents` (migration 0020, for the agent graph,
   `docs/dashboard.md`) in the same transaction: type, description, model and depth from `agent-<id>.meta.json`, and the
   first and last response widened to the lines read. `--backfill` fills the descriptions of subagents read before.

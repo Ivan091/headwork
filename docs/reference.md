@@ -169,16 +169,6 @@ Answer an ask the tick raised (one no session's dialog takes, such as keeping or
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
-### `headwork import`
-
-Adopt the workers, projects and worktrees of the orchestrate scripts
-
-- `--projects-conf`: The orchestrate `projects.conf`; projects missing from `config.toml` are appended to it
-- `--claude-dir`: The Claude config folder
-- `--dry-run`: Show what would be adopted and appended, change nothing
-- `--json`: Print JSON instead of text
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
 ### `headwork tick`
 
 Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, runaway files, stuck sessions and asks. Meant to run every few minutes from a scheduler

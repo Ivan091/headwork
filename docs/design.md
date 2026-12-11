@@ -538,7 +538,7 @@ Today's flow keeps working until each step is proven.
 
 | Step | Change | Today's flow |
 |---|---|---|
-| 0 Shadow | Install the binary and plugin with `enforce = false`: hooks log "would deny" and record asks, the tick only reports. `agentctl import` adopts running children from `wmux agent list` labels. | unchanged |
+| 0 Shadow | Install the binary and plugin with `enforce = false`: hooks log "would deny" and record asks, the tick only reports. | unchanged |
 | 1 Spawn | `spawn-child.sh` and `close-child.sh` become two-line wrappers around `agentctl spawn` and `agentctl close`; `children.sh` around `agentctl board`. | same commands, tool underneath |
 | 2 Enforce | `enforce = true` after a week of shadow logs with no false denies left; the tick starts closing and removing. | prose rules still in AGENTS.md |
 | 3 Root on MCP | `root.md` points at the MCP tools; the orchestrate skill shrinks to "use agentctl"; the brief boilerplate (close yourself, ask format, report to root) moves into `rules/child.md`. | |
@@ -550,7 +550,7 @@ Each step is undone by setting the previous config. Edits to `~/.claude` in step
 
 ### Scope
 
-Windows with wmux, then cmux. Store, state machine, launcher, wmux and cmux adapters, gh adapter, hooks, MCP server, tick, park and resume with jobs, `doctor`, `import`, migration steps 0 to 3. Panes only.
+Windows with wmux, then cmux. Store, state machine, launcher, wmux and cmux adapters, gh adapter, hooks, MCP server, tick, park and resume with jobs, `doctor`, migration steps 0 to 3. Panes only.
 
 ### Crate layout
 
@@ -587,7 +587,7 @@ The comment ban applies: only `///` and `//!` doc comments; `scripts/check.sh` r
 | # | Milestone | Effort |
 |---|---|---|
 | 1 | Workspace, config, store with migrations, core state machine, `board`, `log` | 1.5 |
-| 2 | Launcher with job objects, wmux adapter, `spawn`, `close`, queue, `import` | 1.5 |
+| 2 | Launcher with job objects, wmux adapter, `spawn`, `close`, queue | 1.5 |
 | 3 | Plugin and hooks: rules injection, role guard, ask hooks, Stop, SessionEnd; shadow mode | 2 |
 | 4 | MCP server with root and child tools | 1 |
 | 5 | Tick: panes, processes, PRs via gh, worktrees, disk, runaway output, stuck | 1.5 |

@@ -303,7 +303,7 @@ What changed in the live setup:
 | What | Where |
 |---|---|
 | The binary, copied from `target/release/headwork.exe` | `~/.local/bin/headwork.exe` (on PATH) |
-| Config and store | `~/.headwork/config.toml`, `state.db` (`config.toml.import` is what `headwork import` wrote) |
+| Config and store | `~/.headwork/config.toml`, `state.db` |
 | The plugin, as a local marketplace pointing at `S:/Code/headwork/headwork` | `extraKnownMarketplaces.headwork` and `enabledPlugins."headwork@headwork"` in `~/.claude/settings.json` |
 
 The plugin does nothing in a session headwork did not start: its hooks run `${HEADWORK_EXE:-true}`, and only the
@@ -355,7 +355,7 @@ record its exit once a newer migration ran; `headwork close <name>` finishes suc
 **Legacy orchestrate scripts retired (2026-11-16).** The scripts in `~/.claude/skills/orchestrate/scripts` that headwork
 replaced (the spawn, close, list and root scripts, with their `*.legacy.sh` twins and the `engine` switch) are gone, and so is
 the undo path back to them. Spawning, closing and listing go through `headwork spawn`, `close` and `board` only.
-`projects.conf` stays; `headwork import` still reads it. See `docs/decisions.md` (2026-11-16, legacy scripts retired).
+`projects.conf` is gone. See `docs/decisions.md` (2026-11-16, legacy scripts retired).
 
 **Undo, step 0 (plugin and hooks):** delete the keys `extraKnownMarketplaces.headwork` and
 `enabledPlugins."headwork@headwork"` from `~/.claude/settings.json` (then `sync-config`). New sessions load no plugin.
@@ -489,7 +489,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `dev` | as everywhere |
 
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
-`import`, `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
+`tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
 `clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
 the default port, with `--open` or with `--takeover`.

@@ -59,7 +59,6 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Dispatch { .. }
         | Command::Close { .. }
         | Command::Answer { .. }
-        | Command::Import { .. }
         | Command::Tick { .. }
         | Command::Jobs { .. }
         | Command::Job { .. }
@@ -105,10 +104,6 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// dashboard off the default port without `--open` or `--takeover`, and `dev`. Over a sandbox home those run on the fake
 /// terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one flat match listing every subcommand"
-)]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
         Command::Dispatch {
@@ -183,7 +178,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Queue { .. } => Some("queue"),
         Command::Close { .. } => Some("close"),
         Command::Answer { .. } => Some("answer"),
-        Command::Import { .. } => Some("import"),
         Command::Tick { install: true, .. } => Some("tick --install"),
         Command::Tick {
             uninstall: true, ..
@@ -328,7 +322,6 @@ mod tests {
             ("queue", Some("queue")),
             ("close demo-app-search", Some("close")),
             ("answer 1 1", Some("answer")),
-            ("import", Some("import")),
             ("tick", None),
             ("tick --json", None),
             ("tick --install", Some("tick --install")),

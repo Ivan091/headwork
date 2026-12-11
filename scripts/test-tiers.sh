@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 junit=${1:-target/nextest/ci/junit.xml}
 slow_limit=${SHORT_TEST_LIMIT:-5}
 fast_limit=${LONG_BINARY_LIMIT:-0.5}
-long_binaries=${LONG_BINARIES:-park_resume epic_runner close_import migrate}
+long_binaries=${LONG_BINARIES:-park_resume epic_runner close_reap migrate}
 
 if [[ ! -f "$junit" ]]; then
   printf 'no JUnit file at %s: run the tests with the ci or full profile first\n' "$junit"
