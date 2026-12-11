@@ -277,17 +277,8 @@ impl Home {
         );
     }
 
-    /// Adds each project's `.headwork.toml` where the main checkout has one.
-    ///
-    /// # Errors
-    ///
-    /// Fails when an overlay is invalid.
-    pub fn with_overlays(&self, config: Config) -> Result<Config> {
-        self.detect_projects(config).map(|(config, _)| config)
-    }
-
-    /// [`Home::with_overlays`] that also fills the project keys the repository shows and returns the ones the config
-    /// sets to the same value, as `project.<name>.<key>`.
+    /// Adds each project's `.headwork.toml` where the main checkout has one, fills the project keys the repository shows and
+    /// returns the ones the config sets to the same value, as `project.<name>.<key>`.
     fn detect_projects(&self, mut config: Config) -> Result<(Config, Vec<String>)> {
         let mut droppable = Vec::new();
         for (name, project) in &mut config.projects {

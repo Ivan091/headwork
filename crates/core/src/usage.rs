@@ -268,15 +268,6 @@ pub fn agent_meta(meta: &str) -> Option<AgentMeta> {
     })
 }
 
-/// How many leading bytes of `bytes` are whole lines: up to and including the last newline.
-#[must_use]
-pub fn complete_len(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |at| at.saturating_add(1))
-}
-
 /// The usage role of a session headwork knows: by its task's shape a lead, a part or a worker.
 #[must_use]
 pub const fn usage_role(session: Role, lead: bool, part: bool) -> UsageRole {
@@ -902,14 +893,6 @@ mod tests {
             "control characters dropped"
         );
         assert_eq!(agent_meta("nope"), None, "not json");
-    }
-
-    #[test]
-    fn only_whole_lines_are_taken() {
-        assert_eq!(complete_len(b"a\nb\nc"), 4, "the half line is left");
-        assert_eq!(complete_len(b"a\n"), 2, "all whole");
-        assert_eq!(complete_len(b"abc"), 0, "nothing whole");
-        assert_eq!(complete_len(b""), 0, "empty");
     }
 
     #[test]

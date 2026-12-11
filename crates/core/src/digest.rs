@@ -10,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::FindingId;
 use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, LinkedTask};
 use crate::config::UnsettledFallback;
-use crate::guard::ask::plain_label;
 use crate::kanban::{item_stage, stage_name};
-use crate::names::kept_text;
 
 /// The header of a digest that holds lines.
 pub const HEADER: &str = "Needs you";
@@ -301,53 +299,6 @@ impl Digest {
     }
 }
 
-impl Digest {
-    /// The digest as text of at most `room` bytes: whole when it fits, else with fewer lines and a longer "more" line,
-    /// else a one-line count, else nothing.
-    #[must_use]
-    pub fn render_within(&self, room: usize) -> String {
-        let full = self.render();
-        if full.len() <= room {
-            return full;
-        }
-        if !self.decided.is_empty() {
-            let count = self.decided.len();
-            let mut brief = Self {
-                lines: self.lines.clone(),
-                more: self.more,
-                decided: vec![format!("{count} decision(s) made for you: headwork digest")],
-            };
-            if brief.render().len() <= room {
-                return brief.render();
-            }
-            brief.decided.clear();
-            if brief.render().len() <= room {
-                return brief.render();
-            }
-        }
-        for keep in (1..self.lines.len()).rev() {
-            let shorter = Self {
-                lines: self.lines.iter().take(keep).cloned().collect(),
-                more: self.more + self.lines.len() - keep,
-                decided: Vec::new(),
-            };
-            let text = shorter.render();
-            if text.len() <= room {
-                return text;
-            }
-        }
-        let count = format!(
-            "{HEADER}: {} waiting, run `headwork digest`\n",
-            self.lines.len() + self.more + self.decided.len()
-        );
-        if count.len() <= room {
-            count
-        } else {
-            String::new()
-        }
-    }
-}
-
 /// `text` cut to `limit` characters on its first line, with `...` when something was cut.
 #[must_use]
 pub fn shorten(text: &str, limit: usize) -> String {
@@ -392,38 +343,6 @@ fn lost_line(ask: &LostFact) -> String {
         age(ask.waited_s),
         ask.reason
     )
-}
-
-/// The first line of `text` that holds anything once [`kept_text`] has dropped its unsafe characters, cut like any other
-/// text to `limit`; none when no line does.
-fn clean_line(text: &str, limit: usize) -> Option<String> {
-    text.lines()
-        .find_map(|line| kept_text(line, usize::MAX))
-        .map(|line| shorten(&line, limit))
-}
-
-/// What the option labelled `Good` says to do.
-///
-/// That is its label without the `Good`, the separator and the recommended mark; `see the question` when no option is
-/// labelled `Good` or none says more. `Good` is the whole first word of the label, so `Goodbye` and `Goodness me` are not it.
-#[must_use]
-pub fn after_good(options: &[String]) -> String {
-    options
-        .iter()
-        .find_map(|label| {
-            let plain = plain_label(label);
-            let head = plain.get(..4)?;
-            let rest = plain.get(4..)?;
-            if !head.eq_ignore_ascii_case("good") || rest.starts_with(char::is_alphanumeric) {
-                return None;
-            }
-            Some(
-                rest.trim_matches(|c: char| c.is_whitespace() || ",:;-".contains(c))
-                    .to_owned(),
-            )
-        })
-        .and_then(|rest| clean_line(&rest, TEXT_LIMIT))
-        .unwrap_or_else(|| "see the question".to_owned())
 }
 
 /// The blocked items that wait on the user: a decision to make, a task lost, work left partial, a dependency cancelled.
@@ -959,30 +878,6 @@ mod tests {
     }
 
     #[test]
-    fn a_closing_paren_of_the_action_stays() {
-        let options = vec!["Good, merge (squash)".to_owned(), "Drop".to_owned()];
-        assert_eq!(after_good(&options), "merge (squash)");
-    }
-
-    #[test]
-    fn the_action_after_good_comes_from_the_good_option() {
-        let cases: [(&[&str], &str); 8] = [
-            (&["1. Good, ship it (Recommended)", "Drop"], "ship it"),
-            (&["Drop", "Good: merge #5"], "merge #5"),
-            (&["Good", "Drop"], "see the question"),
-            (&["Ship it", "Drop"], "see the question"),
-            (&["Goodness me", "Drop"], "see the question"),
-            (&["Goodbye, drop it", "Drop"], "see the question"),
-            (&["Good (Recommended)", "Drop"], "see the question"),
-            (&["2) good - ship", "Drop"], "ship"),
-        ];
-        for (options, expected) in cases {
-            let options: Vec<String> = options.iter().map(|option| (*option).to_owned()).collect();
-            assert_eq!(after_good(&options), expected, "{options:?}");
-        }
-    }
-
-    #[test]
     fn a_decision_made_for_the_user_is_listed_under_its_own_heading_with_how_to_reverse_it() {
         let mut given = facts();
         given.decided.push(DecidedFact {
@@ -1074,7 +969,7 @@ mod tests {
     }
 
     #[test]
-    fn many_decisions_are_capped_and_give_way_to_needs_you_lines_in_a_small_room() {
+    fn many_decisions_are_capped() {
         let mut given = facts();
         given.asks.push(ask(1, Some("demo-a"), "Pick one", 60));
         for finding in 1..=7 {
@@ -1095,16 +990,6 @@ mod tests {
             digest.decided[MAX_DECIDED].contains("3 more"),
             "{:?}",
             digest.decided
-        );
-        let room = digest.lines.iter().map(String::len).sum::<usize>() + 80;
-        let text = digest.render_within(room);
-        assert!(
-            text.contains("ask 1 demo-a"),
-            "the Needs you line stays: {text}"
-        );
-        assert!(
-            text.contains("decision(s) made for you"),
-            "the decisions shrink to a count: {text}"
         );
     }
 
@@ -1374,26 +1259,6 @@ second line",
             lines.contains(&"... and 3 more merged for you: headwork log".to_owned()),
             "{lines:?}"
         );
-    }
-
-    #[test]
-    fn a_digest_that_does_not_fit_loses_lines_then_becomes_a_count() {
-        let mut facts = facts();
-        facts.backlog_items = (1..=4)
-            .map(|id| item(id, "Item", BacklogOwner::User))
-            .collect();
-        let digest = build(&facts);
-        let full = digest.render();
-        assert_eq!(digest.render_within(full.len()), full, "fits whole");
-        let fewer = digest.render_within(full.len() - 1);
-        assert!(fewer.len() < full.len(), "shorter: {fewer}");
-        assert!(fewer.ends_with("more: headwork digest\n"), "{fewer}");
-        let count = digest.render_within(50);
-        assert_eq!(
-            count, "Needs you: 4 waiting, run `headwork digest`\n",
-            "a count"
-        );
-        assert_eq!(digest.render_within(5), "", "no room");
     }
 
     #[test]

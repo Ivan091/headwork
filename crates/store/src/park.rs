@@ -976,21 +976,4 @@ impl Store {
             .optional()?
             .flatten())
     }
-
-    /// The newest recap of a session, of any kind.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn latest_session_recap(&self, session: &str) -> Result<Option<RecapRow>, StoreError> {
-        self.conn
-            .query_row(
-                &format!("SELECT {RECAP_COLUMNS} FROM recaps WHERE session_id = ?1 ORDER BY id DESC LIMIT 1"),
-                params![session],
-                read_recap,
-            )
-            .optional()?
-            .map(into_recap)
-            .transpose()
-    }
 }

@@ -243,11 +243,10 @@ pub fn recheck_all(store: &mut Store, probe: &dyn SlotProbe, actor: Actor) -> Re
     Ok(freed)
 }
 
-/// A machine for tests: processes set by hand, and a count of the queue runs asked for.
+/// A machine for tests: processes set by hand.
 #[derive(Debug, Default)]
 pub struct FakeSlots {
     procs: std::sync::Mutex<Vec<Proc>>,
-    pumps: std::sync::atomic::AtomicU32,
 }
 
 impl FakeSlots {
@@ -290,12 +289,6 @@ impl FakeSlots {
             *held = procs;
         }
     }
-
-    /// How many queue runs were asked for.
-    #[must_use]
-    pub fn pumps(&self) -> u32 {
-        self.pumps.load(std::sync::atomic::Ordering::SeqCst)
-    }
 }
 
 /// The pid of the fake `claude`.
@@ -314,7 +307,6 @@ impl SlotProbe for FakeSlots {
     }
 
     fn pump(&self) -> Result<()> {
-        self.pumps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 }

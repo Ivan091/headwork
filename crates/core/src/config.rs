@@ -154,19 +154,6 @@ pub enum PushMode {
     None,
 }
 
-/// What resume does after a crash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CrashResume {
-    /// Asks the user (a finding the dashboard shows); the tick resumes it by itself.
-    #[default]
-    Ask,
-    /// Resume at logon.
-    Always,
-    /// Never resume by itself.
-    Never,
-}
-
 /// When a lost session may be resumed without the user at hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeOccasion {
@@ -176,17 +163,13 @@ pub enum ResumeOccasion {
     Tick,
 }
 
-impl CrashResume {
-    /// Whether a task whose session was lost to a crash is resumed by itself on `occasion`.
+impl ResumeOccasion {
+    /// Whether a task whose session was lost to a crash is resumed by itself on this occasion.
     ///
-    /// At logon only `always` resumes it; `ask` leaves it to the user. From the tick `always` and
-    /// `ask` both do, since the user asked for unattended recovery; `never` does not.
+    /// At logon it is left to the user; from the tick it is resumed, since the user asked for unattended recovery.
     #[must_use]
-    pub const fn allows(self, occasion: ResumeOccasion) -> bool {
-        match (self, occasion) {
-            (Self::Always, _) | (Self::Ask, ResumeOccasion::Tick) => true,
-            (Self::Ask, ResumeOccasion::Logon) | (Self::Never, _) => false,
-        }
+    pub const fn resumes_after_crash(self) -> bool {
+        matches!(self, Self::Tick)
     }
 }
 

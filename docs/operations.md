@@ -507,7 +507,7 @@ actor. The tools sort into three classes (`SANDBOX_REFUSED_TOOLS`, `SANDBOX_HOST
 a test that walks the tool table, so a new tool has to be placed:
 
 - Store tools run as usual: `board`, `status`, `usage`, `inbox`, `item_*` but `item_unblock`, `backlog_*` but the refused
-  ones, `plan_*`, `analysis_*`, `rules`, `rule_add`, `rule_retire`, `report`, `done`, `recap`, and `job_status`,
+  ones, `plan_*`, `analysis_*`, `report`, `done`, `recap`, and `job_status`,
   which does not refresh liveness by pid.
 - Host tools reach the fake terminal host, which runs nothing: `helper_tab`.
 - Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,

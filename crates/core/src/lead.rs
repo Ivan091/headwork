@@ -81,13 +81,6 @@ impl<P: Copy> TaskShape<P> {
     }
 }
 
-/// Whether a part still keeps its lead from closing: every state but `closed`. A dropped or failed part still holds
-/// its worktree and its tab until it is closed, so the lead waits for that too.
-#[must_use]
-pub const fn part_keeps_lead_open(state: TaskState) -> bool {
-    state.holds_name()
-}
-
 /// Where a task stands in the queue. A part queues under its lead's place: `lead` carries the lead's own entry key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueEntry<P> {

@@ -228,19 +228,6 @@ impl Store {
         Ok(DispatchChange::Changed)
     }
 
-    /// Marks a task as started despite the pause and logs [`EVENT_DISPATCH_OVERRIDE`]; the queue pump then lets it
-    /// start. Does nothing while dispatch is running.
-    ///
-    /// # Errors
-    ///
-    /// Returns the SQLite error.
-    pub fn override_dispatch(&mut self, task: TaskId, actor: Actor) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
-        override_in(&tx, task, actor)?;
-        tx.commit()?;
-        Ok(())
-    }
-
     /// The tasks waiting in the queue and the go-marked items waiting in the backlog, which a pause holds back.
     ///
     /// # Errors
