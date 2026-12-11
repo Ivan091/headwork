@@ -21,7 +21,7 @@ use headwork::ops::install::program_name;
 use headwork::ops::update::{
     Builds, Clock, Forward, PENDING_FILE, STATE_FILE, Started, ThisBuild, TriggeredBy, UpdateEnv,
     UpdateLock, UpdateOptions, UpdateReport, UpdateStarter, UpdateState, after, close_args,
-    doctor_summary, expected_hash, forward_checkout, trigger, update,
+    doctor_summary, expected_hash, forward_checkout, prune, trigger, update,
 };
 use headwork_adapters::disk::FakeDisks;
 use headwork_adapters::host::fake::FakeHost;
@@ -1187,4 +1187,33 @@ fn doctor_says_the_tick_polls_only_when_a_tick_is_running() {
         unscheduled.contains("only the close of a task"),
         "{unscheduled}"
     );
+}
+
+#[test]
+fn prune_keeps_the_newest_releases_by_number_across_tag_shapes() {
+    let dir = common::tempdir();
+    let tags = [
+        "v0.1.191",
+        "v2026.12.5",
+        "v2026.12.10.1",
+        "v2026.12.10.2",
+        "v2027.01.01.1",
+    ];
+    for tag in tags {
+        std::fs::create_dir(dir.path().join(tag)).unwrap();
+    }
+    std::fs::write(dir.path().join("update.json"), "{}").unwrap();
+    std::fs::create_dir(dir.path().join("scratch")).unwrap();
+    prune(dir.path(), Version::from_tag("v2027.01.01.1").unwrap());
+    for (tag, kept) in [
+        ("v0.1.191", false),
+        ("v2026.12.5", false),
+        ("v2026.12.10.1", true),
+        ("v2026.12.10.2", true),
+        ("v2027.01.01.1", true),
+        ("scratch", true),
+    ] {
+        assert_eq!(dir.path().join(tag).exists(), kept, "{tag}");
+    }
+    assert!(dir.path().join("update.json").exists(), "other files stay");
 }

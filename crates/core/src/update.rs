@@ -15,14 +15,17 @@ use serde::{Deserialize, Serialize};
 use crate::vocabulary::MachineMode;
 use crate::watch::DiskLevel;
 
-/// A release version, `<major>.<minor>.<patch>`, compared by number; releases up to `0.1.191` are `0.1.<run>`, later ones
-/// `<year>.<month>.<n>`, all tagged with a leading `v`.
+/// A release version, three or four numbers, compared by number with a missing fourth number lowest.
+///
+/// Releases up to `0.1.191` are `0.1.<run>`, then `<year>.<month>.<n>`, then
+/// `<year>.<MM>.<DD>.<n>` (month and day zero-padded in the tag), all tagged with a leading `v`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Version {
     major: u64,
     minor: u64,
     patch: u64,
+    build: Option<u64>,
 }
 
 impl Version {
@@ -33,31 +36,56 @@ impl Version {
             major,
             minor,
             patch,
+            build: None,
         }
     }
 
-    /// Reads `0.1.214`; `None` for anything else.
+    /// The four-part version `<major>.<minor>.<patch>.<build>`.
+    #[must_use]
+    pub const fn with_build(major: u64, minor: u64, patch: u64, build: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+            build: Some(build),
+        }
+    }
+
+    /// Reads `0.1.214`, `2026.12.5` or `2026.12.10.1` (leading zeros allowed); `None` for anything else.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        let mut fields = text.split('.');
-        let mut number = || -> Option<u64> {
-            let field = fields.next()?;
+        let number = |field: &str| -> Option<u64> {
             if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             field.parse().ok()
         };
-        let version = Self::new(number()?, number()?, number()?);
-        fields.next().is_none().then_some(version)
+        let fields: Vec<&str> = text.split('.').collect();
+        let (major, minor, patch, build) = match fields[..] {
+            [major, minor, patch] => (number(major)?, number(minor)?, number(patch)?, None),
+            [major, minor, patch, build] => (
+                number(major)?,
+                number(minor)?,
+                number(patch)?,
+                Some(number(build)?),
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            major,
+            minor,
+            patch,
+            build,
+        })
     }
 
-    /// Reads a release tag, `v0.1.214`; `None` for anything else.
+    /// Reads a release tag, `v0.1.214` or `v2026.12.10.1`; `None` for anything else.
     #[must_use]
     pub fn from_tag(tag: &str) -> Option<Self> {
         Self::parse(tag.strip_prefix('v')?)
     }
 
-    /// The release tag, `v0.1.214`.
+    /// The release tag as GitHub spells it, `v0.1.214` or `v2026.12.10.1`.
     #[must_use]
     pub fn tag(self) -> String {
         format!("v{self}")
@@ -66,7 +94,14 @@ impl Version {
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+        match self.build {
+            Some(build) => write!(
+                f,
+                "{}.{:02}.{:02}.{build}",
+                self.major, self.minor, self.patch
+            ),
+            None => write!(f, "{}.{}.{}", self.major, self.minor, self.patch),
+        }
     }
 }
 
@@ -76,7 +111,7 @@ impl TryFrom<String> for Version {
     fn try_from(text: String) -> Result<Self, Self::Error> {
         Self::from_tag(&text)
             .or_else(|| Self::parse(&text))
-            .ok_or_else(|| format!("`{text}` is not a release tag such as v0.1.7"))
+            .ok_or_else(|| format!("`{text}` is not a release tag such as v2026.12.10.1"))
     }
 }
 
@@ -89,7 +124,7 @@ impl From<Version> for String {
 /// What `headwork --version` prints after the program's name: `<version> (<commit>, schema <n>)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuildLine {
-    /// The version, `0.1.214`, or the package version `0.1.0` of a build the release workflow did not make.
+    /// The version, `2026.12.10.1`, or the package version `0.1.0` of a build the release workflow did not make.
     pub version: String,
     /// The commit, or `dev`.
     pub commit: String,
@@ -98,7 +133,7 @@ pub struct BuildLine {
 }
 
 impl BuildLine {
-    /// Reads `headwork 0.1.214 (<commit>, schema 14)`, the whole first line `--version` prints; `None` when it is not
+    /// Reads `headwork 2026.12.10.1 (<commit>, schema 14)`, the whole first line `--version` prints; `None` when it is not
     /// that.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -974,7 +1009,10 @@ mod tests {
             ("v0.1.0", Some(v(0))),
             ("0.1.7", None),
             ("v0.1", None),
-            ("v0.1.7.1", None),
+            ("v0.1.7.1", Some(Version::with_build(0, 1, 7, 1))),
+            ("v0.1.7.1.1", None),
+            ("v0.1.7.", None),
+            ("v0.1.7.x", None),
             ("v0.1.x", None),
             ("v0.1.+7", None),
             ("v0..7", None),
@@ -984,6 +1022,94 @@ mod tests {
         assert_eq!(Version::parse("0.1.7"), Some(v(7)), "plain version");
         assert_eq!(v(7).tag(), "v0.1.7", "tag");
         assert_eq!(v(7).to_string(), "0.1.7", "display");
+    }
+
+    #[test]
+    fn four_part_versions_parse_order_and_spell_like_their_tags() {
+        for (text, version) in [
+            ("v2026.12.10.1", Version::with_build(2026, 12, 10, 1)),
+            ("v2027.01.09.2", Version::with_build(2027, 1, 9, 2)),
+            ("v2027.1.9.2", Version::with_build(2027, 1, 9, 2)),
+            ("v2026.12.5", Version::new(2026, 12, 5)),
+            ("v0.1.191", v(191)),
+        ] {
+            assert_eq!(Version::from_tag(text), Some(version), "{text}");
+        }
+        assert_eq!(
+            Version::with_build(2027, 1, 9, 2).tag(),
+            "v2027.01.09.2",
+            "padded tag"
+        );
+        assert_eq!(
+            Version::new(2026, 12, 5).tag(),
+            "v2026.12.5",
+            "three-part tag"
+        );
+        for tag in [
+            "v0.1.191",
+            "v2026.12.5",
+            "v2026.12.10.1",
+            "v2026.12.10.2",
+            "v2027.01.01.1",
+        ] {
+            let version = Version::from_tag(tag);
+            assert_eq!(
+                version.map(Version::tag).as_deref(),
+                Some(tag),
+                "tag round trip"
+            );
+            assert_eq!(
+                version
+                    .map(String::from)
+                    .and_then(|text| Version::try_from(text).ok()),
+                version,
+                "string round trip"
+            );
+        }
+        let ascending = [
+            "v0.1.191",
+            "v2026.12.5",
+            "v2026.12.10.1",
+            "v2026.12.10.2",
+            "v2027.01.01.1",
+        ];
+        for pair in ascending.windows(2) {
+            assert!(
+                Version::from_tag(pair[0]) < Version::from_tag(pair[1]),
+                "{} < {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(
+            Version::from_tag("v2026.12.05.2") > Version::from_tag("v2026.12.05.1"),
+            "build"
+        );
+        assert!(
+            Version::from_tag("v2026.12.05.1") > Version::from_tag("v2026.12.5"),
+            "four parts above three"
+        );
+        assert!(
+            Version::from_tag("v2027.01.09.1") > Version::from_tag("v2026.12.31.4"),
+            "across months"
+        );
+    }
+
+    #[test]
+    fn a_four_part_release_is_newer_than_an_installed_three_part_one() {
+        let facts = UpdateFacts {
+            installed: Installed::Release(Version::new(2026, 12, 5)),
+            release: Some(Release {
+                version: Version::with_build(2026, 12, 10, 1),
+                published_ms: NOW - 10 * MIN,
+            }),
+            ..base()
+        };
+        assert!(
+            matches!(decide(&facts), UpdateStep::Install { .. }),
+            "{:?}",
+            decide(&facts)
+        );
     }
 
     #[test]

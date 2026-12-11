@@ -84,7 +84,9 @@ swapped), and Actions allowed to create releases.
 
 Versions: `CARGO_PKG_VERSION` stays `0.1.0`; the release's build sets `HEADWORK_VERSION=<year>.<month>.<n>` (a `version` job computes it) and
 `HEADWORK_COMMIT=<sha>`, read with `option_env!`, so `--version` prints `headwork 2026.12.1 (<sha>, schema 14)`. A local
-build prints `headwork 0.1.0 (dev, schema 14)`. No `build.rs`.
+build prints `headwork 0.1.0 (dev, schema 14)`. No `build.rs`. The parser (`Version` in `core`) also reads four-part tags such as
+`v2026.12.10.1` (month and day zero-padded, a missing fourth number sorts lowest), ahead of the tag format switch of epic #592,
+so that installed binaries already follow it when releases change shape.
 
 ## Installing releases: `headwork update`
 

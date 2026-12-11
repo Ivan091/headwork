@@ -427,7 +427,7 @@ enum Command {
         /// Ask GitHub once a minute, for up to this many minutes, until a release newer than the installed build appears.
         #[arg(long, value_name = "MINUTES", conflicts_with = "to")]
         wait: Option<u64>,
-        /// Install this release (such as v0.1.7), newer or older; refused when it knows an older store schema.
+        /// Install this release (such as v2026.12.10.1), newer or older; refused when it knows an older store schema.
         #[arg(long, value_name = "TAG", value_parser = parse_tag)]
         to: Option<headwork_core::update::Version>,
         /// The folder holding the installed `headwork`.
@@ -3753,7 +3753,7 @@ fn parse_scene_arg(text: &str) -> Result<String, headwork_core::backlog::SceneEr
 
 fn parse_tag(text: &str) -> Result<headwork_core::update::Version, String> {
     headwork_core::update::Version::from_tag(text)
-        .ok_or_else(|| format!("`{text}` is not a release tag such as v0.1.7"))
+        .ok_or_else(|| format!("`{text}` is not a release tag such as v2026.12.10.1"))
 }
 
 fn update_command(
