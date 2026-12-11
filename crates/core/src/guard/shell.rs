@@ -1464,9 +1464,9 @@ fn skip_heredocs(chars: &mut Peekable<Chars<'_>>, heredocs: &mut Vec<Heredoc>) {
 }
 
 /// What makes a line too involved for [`without_heredoc_bodies`] to strip: substitutions and expansions whose text can
-/// come back as words or hide a `<<` (`$(`, backticks, `<(`, `>(`, `${`), ANSI-C quotes (`$'`), arithmetic (`((`, where
-/// `<<` shifts) and a line continuation, which bash removes before it reads a terminator.
-const INVOLVED: [&str; 8] = ["$(", "`", "<(", ">(", "${", "$'", "((", "\\\n"];
+/// come back as words or hide a `<<` (`$(`, backticks, `<(`, `>(`, `${`), ANSI-C quotes (`$'`), arithmetic (`((` and the
+/// legacy `$[`, where `<<` shifts) and a line continuation, which bash removes before it reads a terminator.
+const INVOLVED: [&str; 9] = ["$(", "`", "<(", ">(", "${", "$'", "((", "$[", "\\\n"];
 
 /// A Bash line with its here-document bodies taken out, terminator lines included; `None` when the line is too involved
 /// to tell where bodies are for sure.
@@ -1474,7 +1474,7 @@ const INVOLVED: [&str; 8] = ["$(", "`", "<(", ">(", "${", "$'", "((", "\\\n"];
 /// `<<` and `<<-` outside quotes and comments start a body, as bash reads them; the terminator is read as the command
 /// reader reads it (quotes removed, `<<-` strips leading tabs, `<<<` is a here-string), and a body runs to its terminator
 /// line or the end. The answer is `None` when the line, outside its bodies, holds a substitution (`$(`, backticks, `<(`,
-/// `>(`), a `${`, an ANSI-C quote (`$'`), arithmetic (`((`) or a word naming `BASH_ENV` or `ENV`, which make a shell read
+/// `>(`), a `${`, an ANSI-C quote (`$'`), arithmetic (`((`, `$[`) or a word naming `BASH_ENV` or `ENV`, which make a shell read
 /// a file a body may have written, or anywhere a line continuation: a scanner that disagrees with bash must not take out
 /// text bash runs, so those lines count whole.
 #[must_use]
@@ -1858,6 +1858,7 @@ mod tests {
             ": ${x:-<<EOF}\nsecret\nEOF",
             "echo $'\\' <<EOF '\nsecret\nEOF",
             "(( a << 2 ))\nsecret\n2",
+            "echo $[1<<2]\nsecret\n2]",
             "cat <<\\\nEOF\nsecret\nEOF",
             "diff <(cat <<EOF\nsecret\nEOF\n) b",
             "cat > f <<EOF\nsecret\nEOF\nBASH_ENV=f bash -c true",

@@ -14,7 +14,7 @@ running headwork.
   `skip_heredocs` (quotes removed, `<<-` strips tabs, `<<<` is a here-string).
 - A second scanner that disagrees with bash must never take out text bash runs, so it fails closed: the whole line counts
   when it holds a command or process substitution (`$(`, backticks, `<(`, `>(`), a `${`, an ANSI-C quote (`$'`),
-  arithmetic (`((`, where `<<` shifts), a line continuation, or a word naming `BASH_ENV` or `ENV`. Those are also the ways
+  arithmetic (`((` or the legacy `$[`, where `<<` shifts), a line continuation, or a word naming `BASH_ENV` or `ENV`. Those are also the ways
   a body's text, or a file a body wrote, comes back to the shell as words (`x=$(cat <<EOF ...); export "$x"`,
   `export $(cat f)`, `env $(<f) headwork board`, `( export "$(cat)"; ... ) <<EOF`, `BASH_ENV=f bash -c ...`).
 - The whole line also counts when a command loads text into the running shell: `read`, `mapfile`, `readarray`, `source`,
