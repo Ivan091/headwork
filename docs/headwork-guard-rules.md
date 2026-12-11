@@ -22,7 +22,13 @@ reported as `console-admin`.
 
 `stop-pr-comment` is enforced from the start: it is not a prohibition but the delivery of a comment of the user's on the task's pull request through the Stop hook's refusal; shadowed, the comment would never arrive (`docs/decisions/2026-12-09-pr-comment-delivery.md`).
 
-`heavy-ungated` joined them with backlog #178 (`docs/decisions/2026-12-07-promote-heavy-ungated.md`).
+`heavy-ungated` joined them with backlog #178 (`docs/decisions/2026-12-07-promote-heavy-ungated.md`). Since 2026-12-11 it
+no longer refuses a worker's Bash line: the hook rewrites the whole line into `headwork gate run cpu -- bash -c '<line>'`
+(single quotes escaped as `'\''`) and answers with `updatedInput` and no permission decision, so Claude Code still checks the
+new command against the user's permission rules and the auto-mode classifier; a `heavy-rewritten` event keeps the old and
+new command. A line already gated or run through `heavy.sh` is left alone, `check.sh --help` and `-h` are not heavy, and
+where another rule denies the same line that deny wins. PowerShell lines keep the deny
+(`docs/decisions/2026-12-11-heavy-rewrite.md`).
 
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
 2026-12-04): `worker-admin` refuses the CLI commands that act outside a worker's task, `headwork mcp` among them, also behind a launcher

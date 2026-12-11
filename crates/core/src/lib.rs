@@ -52,7 +52,7 @@ pub use flags::{
     DecidedBy, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment, PlannedReview,
     TableFacts, check_merge,
 };
-pub use guard::{Decision, Verdict};
+pub use guard::{Decision, Rewrite, Verdict};
 pub use lead::{
     QueueEntry, QueueKey, ShapeError, StatusFacts, TaskShape, TaskStatus, queue_order, status,
 };

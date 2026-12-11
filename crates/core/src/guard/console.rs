@@ -35,7 +35,7 @@ pub fn admin_hint(sub: &str) -> &'static str {
 pub(super) fn as_admin(decision: Decision) -> Decision {
     match decision {
         Decision::Deny(verdict) => Decision::deny(RuleId::ConsoleAdmin, verdict.reason),
-        Decision::Allow => Decision::Allow,
+        other @ (Decision::Allow | Decision::Rewrite(_)) => other,
     }
 }
 

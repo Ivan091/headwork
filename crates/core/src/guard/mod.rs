@@ -165,6 +165,17 @@ pub enum Decision {
     Allow,
     /// A rule forbids it.
     Deny(Verdict),
+    /// A rule lets it run once rewritten: the hook answers with the new command and no permission decision.
+    Rewrite(Rewrite),
+}
+
+/// A command a rule rewrites instead of refusing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Rewrite {
+    /// The rule.
+    pub rule: RuleId,
+    /// The whole command line to run in place of the original.
+    pub command: String,
 }
 
 impl Decision {
@@ -179,7 +190,7 @@ impl Decision {
     #[must_use]
     pub const fn verdict(&self) -> Option<&Verdict> {
         match self {
-            Self::Allow => None,
+            Self::Allow | Self::Rewrite(_) => None,
             Self::Deny(verdict) => Some(verdict),
         }
     }
@@ -509,6 +520,25 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         };
         if decision != Decision::Allow {
             denies.push(decision);
+        }
+    }
+    if role == Role::Worker && scope.enforced.contains(&RuleId::HeavyUngated) {
+        let is_heavy = |decision: &Decision| {
+            decision
+                .verdict()
+                .is_some_and(|verdict| verdict.rule == RuleId::HeavyUngated)
+        };
+        if denies.iter().any(is_heavy) {
+            let others: Vec<Decision> = denies
+                .into_iter()
+                .filter(|decision| !is_heavy(decision))
+                .collect();
+            return blocking_first(scope, others).unwrap_or_else(|| {
+                Decision::Rewrite(Rewrite {
+                    rule: RuleId::HeavyUngated,
+                    command: heavy::gated_line(line),
+                })
+            });
         }
     }
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
