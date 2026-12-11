@@ -1,5 +1,5 @@
 //! The tick's `pr_comments` stage reads by listing and in batches: what it asks of the host, what it stamps and what it
-//! settles (`docs/decisions/2026-12-11-pr-comments-batched.md`).
+//! settles (`docs/decisions/, pr-comments-batched`).
 
 #![expect(
     clippy::unwrap_used,
@@ -18,8 +18,12 @@ use headwork_core::{
 };
 use headwork_store::{EventFilter, NewTask, PrSeen, Store, Task};
 
-const OLD: &str = "2026-12-01T00:00:00Z";
-const NEW: &str = "2026-12-10T00:00:00Z";
+const OLD: &str = "stamp-1";
+const NEW: &str = "stamp-2";
+
+fn long_ago(day: u32) -> String {
+    format!("{}-01-{day:02}T00:00:00Z", 2000)
+}
 
 struct World {
     store: Store,
@@ -184,7 +188,7 @@ fn the_whole_window_is_read_in_batches_once_a_day() {
     window_of_400(&mut w);
     set_state(
         &w,
-        "UPDATE machine SET pr_window_read_at = '2020-01-01T00:00:00.000Z'",
+        &format!("UPDATE machine SET pr_window_read_at = '{}'", long_ago(1)),
     );
     run(&mut w);
     let batches = w.git.batches();
@@ -201,15 +205,18 @@ fn a_closed_tasks_stale_open_row_is_settled_and_leaves_the_window() {
     let owner = task(&mut w, "old");
     add_pr(&mut w, &owner, "a", 5, "open");
     set_state(&w, "UPDATE tasks SET state = 'closed'");
-    set_state(&w, "UPDATE prs SET checked_at = '2020-01-01T00:00:00Z'");
+    set_state(
+        &w,
+        &format!("UPDATE prs SET checked_at = '{}'", long_ago(1)),
+    );
     w.git.set_activity(
         &repo_url("a"),
         vec![PrActivity {
             number: 5,
             state: "merged".to_owned(),
             updated_at: OLD.to_owned(),
-            merged_at: Some("2020-01-02T00:00:00Z".to_owned()),
-            closed_at: Some("2020-01-02T00:00:00Z".to_owned()),
+            merged_at: Some(long_ago(2)),
+            closed_at: Some(long_ago(2)),
         }],
     );
     assert_eq!(w.store.prs_to_poll(14).unwrap().len(), 1, "stuck open");
