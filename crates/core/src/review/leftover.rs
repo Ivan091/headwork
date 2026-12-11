@@ -47,13 +47,18 @@ pub struct UnstartedFacts {
     pub open_prs: usize,
     /// Its recorded pull requests last seen merged.
     pub merged_prs: usize,
+    /// Every pull request recorded for it, whatever its state.
+    pub recorded_prs: usize,
+    /// The review has waited past the give-up time.
+    pub given_up: bool,
 }
 
 /// Decides what happens to a review left `requested` with no reviewer part past the wait.
 ///
 /// A lead that is over is left to its close, which cancels the review. Merged work (the lead is `merged`, or a pull
-/// request merged and none is open) cancels the review. Only a lead `in_review` starts it: a `working` lead may still be
-/// fixing CI or feedback, and a review then would look at half-done work.
+/// request merged and none is open) cancels the review. A `working` lead with no pull request recorded, once the review
+/// has waited past the give-up time, has nothing to review: that cancels it too. Only a lead `in_review` starts it: a
+/// `working` lead may still be fixing CI or feedback, and a review then would look at half-done work.
 #[must_use]
 pub const fn unstarted_step(facts: UnstartedFacts) -> UnstartedStep {
     let pr_merged = facts.merged_prs > 0 && facts.open_prs == 0;
@@ -63,6 +68,7 @@ pub const fn unstarted_step(facts: UnstartedFacts) -> UnstartedStep {
         }
         TaskState::Merged => UnstartedStep::Cancel,
         _ if pr_merged => UnstartedStep::Cancel,
+        TaskState::Working if facts.recorded_prs == 0 && facts.given_up => UnstartedStep::Cancel,
         TaskState::InReview => UnstartedStep::Start,
         TaskState::Queued
         | TaskState::Spawning
@@ -118,6 +124,16 @@ mod tests {
             lead,
             open_prs,
             merged_prs,
+            recorded_prs: open_prs + merged_prs,
+            given_up: false,
+        }
+    }
+
+    fn given_up(lead: TaskState, recorded_prs: usize) -> UnstartedFacts {
+        UnstartedFacts {
+            given_up: true,
+            recorded_prs,
+            ..facts(lead, 0, 0)
         }
     }
 
@@ -168,6 +184,21 @@ mod tests {
                 facts(TaskState::Working, 0, 0),
                 UnstartedStep::Wait,
                 "working, no PR",
+            ),
+            (
+                given_up(TaskState::Working, 0),
+                UnstartedStep::Cancel,
+                "working, no PR, past the give-up time",
+            ),
+            (
+                given_up(TaskState::Working, 1),
+                UnstartedStep::Wait,
+                "working, a closed PR recorded, past the give-up time",
+            ),
+            (
+                given_up(TaskState::Interrupted, 0),
+                UnstartedStep::Wait,
+                "interrupted, no PR, past the give-up time",
             ),
             (
                 facts(TaskState::Interrupted, 1, 0),

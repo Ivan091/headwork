@@ -112,7 +112,7 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
     if let Some(decision) = check_pr_comments(facts) {
         return decision;
     }
-    if facts.review_requested {
+    if facts.review_requested && !facts.asked && !facts.reported {
         return Decision::deny(
             RuleId::ReviewUnstarted,
             "the user asked for a review: call the headwork `review_start` tool before you stop",

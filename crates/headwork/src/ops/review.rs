@@ -152,6 +152,23 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
     })
 }
 
+/// Whether the committed `HEAD` of `lead` holds nothing to review: no commit lies between the base and the head
+/// (`review-empty`). Any other failure to tell counts as not empty.
+#[must_use]
+pub fn nothing_to_review(env: &Env<'_>, lead: &Task) -> bool {
+    let Ok(dir) = env.task_dir(lead) else {
+        return false;
+    };
+    let Ok(worktrees) = env.worktrees(lead) else {
+        return false;
+    };
+    let Ok(head) = worktrees.resolve(&dir, "HEAD") else {
+        return false;
+    };
+    base_of(env, lead, &dir, &head)
+        .is_err_and(|error| format!("{error:#}").starts_with("review-empty"))
+}
+
 fn base_of(env: &Env<'_>, lead: &Task, dir: &Path, head: &str) -> Result<String> {
     let worktrees = env.worktrees(lead)?;
     worktrees.fetch_origin().ok();

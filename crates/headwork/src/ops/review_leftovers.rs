@@ -172,6 +172,8 @@ fn settle_unstarted(
         lead: lead.state,
         open_prs: count("open"),
         merged_prs: count("merged"),
+        recorded_prs: prs.len(),
+        given_up: give_up,
     });
     let outcome = match step {
         UnstartedStep::Wait => return Ok(None),
@@ -179,10 +181,22 @@ fn settle_unstarted(
             store,
             env,
             &lead,
-            "the work merged before the review started".to_owned(),
+            if lead.state == TaskState::Working {
+                format!(
+                    "the task has no pull request and nothing to review after {UNSTARTED_GIVE_UP_MIN} min"
+                )
+            } else {
+                "the work merged before the review started".to_owned()
+            },
         )?,
         UnstartedStep::Start => match start_in(store, env, &lead, StartMode::Auto) {
             Ok(started) => Unstarted::Started { part: started.part },
+            Err(error) if format!("{error:#}").starts_with("review-empty") => cancel(
+                store,
+                env,
+                &lead,
+                format!("there is nothing to review: {error:#}"),
+            )?,
             Err(error) if give_up => cancel(
                 store,
                 env,

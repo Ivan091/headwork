@@ -71,7 +71,7 @@ A planned review whose flow does not load falls back to the default flow `code`;
 On a match the hook stores a review in state `requested` (event `review-requested`, with flow, level, focus) and adds
 to the lead's context: "The user asked for a level-N review with the flow F. Call `review_start` now." Hooks do not
 start sessions (a spawn takes about 20 seconds); the lead's tool call does. The stop rule `review-unstarted` refuses a
-lead's stop while a requested review has not started.
+lead's stop while a requested review has not started, unless the turn holds an `AskUserQuestion` or a `blocked` report.
 
 A review starts only from a `requested` row: `review_start` is refused without one (`review-unrequested`). The row comes
 from the user's word or from a plan: since 2026-11-23 the user or a lead may plan a level per task at spawn
@@ -79,7 +79,11 @@ from the user's word or from a plan: since 2026-11-23 the user or a lead may pla
 `done` (`review-planned`), exactly as the user's command would, and starts it at once (`StartMode::Auto`): the committed
 `HEAD` is pinned even while the lead's tree is dirty (it may still be fixing CI), the report's `note` says the part
 started and tells the lead to keep working and wait for the findings, and `done` is refused with a note that the review
-runs and `done` waits for it. When the start fails, the note falls back to "call `review_start`" with the reason. The
+runs and `done` waits for it. When the start fails, the note falls back to "call `review_start`" with the reason. A task with nothing to review does not deadlock there (`docs/decisions/2026-12-11-empty-planned-review.md`): when no commit
+lies between base and head (`review-empty`), `done` cancels the task's requested review, or clears the plan when no pull
+request is recorded, logs `review-empty-dropped` and goes on to the checked close. The tick cancels an unstarted review
+whose start fails with `review-empty` at once, and one of a `working` lead with no recorded pull request after 60 minutes.
+The follow-up task a user's pull request comment files plans no review (`review` 0). The
 lead's own `review_start` keeps the `review-dirty` refusal. The user's words win: `review N` replaces the plan and
 `no review` clears it. A part is reviewed as a lead is (since 2026-12-06): its planned review starts at its own first
 review report or `done`, `review N` in its tab requests one, and it calls `review_start` and `review_resolve` itself. Its

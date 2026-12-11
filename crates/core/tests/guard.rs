@@ -2075,6 +2075,25 @@ fn stop_while_waiting_unwatched() {
         ),
         (
             StopFacts {
+                review_requested: true,
+                asked: true,
+                ..unwatched
+            },
+            None,
+            "an unstarted review yields to an ask",
+        ),
+        (
+            StopFacts {
+                review_requested: true,
+                reported: true,
+                waiting_on: None,
+                ..unwatched
+            },
+            None,
+            "an unstarted review yields to a blocked report",
+        ),
+        (
+            StopFacts {
                 reported: true,
                 waiting_background: true,
                 waiting_part: true,
@@ -2462,7 +2481,7 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
-        reported: true,
+        reported: false,
         keep: false,
         running_job: false,
         waiting_background: false,
