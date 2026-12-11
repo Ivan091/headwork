@@ -68,6 +68,12 @@ fn why_of(kind: &str, detail: &str) -> Option<String> {
     if kind == FindingId::EpicChildStalled.as_str() || kind == FindingId::ItemHeldLong.as_str() {
         return stalled_why(kind, detail);
     }
+    if kind == FindingId::MergedIdle.as_str() {
+        let facts: serde_json::Value = serde_json::from_str(detail).ok()?;
+        let age = facts.get("age_s")?.as_u64()?;
+        let refusal = facts.get("why")?.as_str()?;
+        return Some(headwork_core::digest::merged_idle_line(age, refusal));
+    }
     if kind != FindingId::Stuck.as_str() {
         return None;
     }

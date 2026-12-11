@@ -1150,6 +1150,75 @@ enabled = true
     );
 }
 
+fn merged_idle_why(w: &World) -> String {
+    let facts = w.store.digest_findings().unwrap();
+    let fact = facts
+        .iter()
+        .find(|fact| fact.kind == "merged-idle")
+        .unwrap();
+    fact.why.clone().unwrap()
+}
+
+#[test]
+fn the_digest_line_of_a_merged_idle_task_with_an_open_ask_says_to_answer_it() {
+    let mut w = world_extra(true, "\n[leads]\nenabled = true\n");
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    open_ask(&mut w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    w.limits.merged_idle = 0;
+    age_merge(&w, 2);
+    run_tick(&mut w);
+    let why = merged_idle_why(&w);
+    assert!(why.starts_with("PR merged 2h ago, not closed ("), "{why}");
+    assert!(why.contains("an ask of the task still waits"), "{why}");
+    assert!(why.ends_with("to clear: answer the ask"), "{why}");
+}
+
+#[test]
+fn the_digest_line_of_a_merged_idle_task_with_a_running_job_says_to_stop_or_wait() {
+    let mut w = world_extra(true, "\n[leads]\nenabled = true\n");
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    let mut child = sleeper();
+    let argv = vec!["train".to_owned()];
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: Some(&session.id),
+                project: "demo",
+                label: "training",
+                park_policy: ParkPolicy::Finish,
+                argv: &argv,
+                cwd: ".",
+                pid: Some(child.id()),
+                identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.limits.merged_grace = 0;
+    w.limits.merged_idle = 0;
+    age_merge(&w, 3);
+    run_tick(&mut w);
+    let why = merged_idle_why(&w);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(why.starts_with("PR merged 3h ago, not closed ("), "{why}");
+    assert!(why.contains("a job of the task still runs"), "{why}");
+    assert!(
+        why.ends_with("to clear: stop the job or wait for it to end"),
+        "{why}"
+    );
+}
+
 #[test]
 fn a_running_job_makes_a_merged_task_unclean() {
     let mut w = world_extra(
