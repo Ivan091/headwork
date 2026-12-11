@@ -42,8 +42,8 @@ pub use epic::{
     EpicLimits, EpicStep, ItemBrief, ReplanBrief, ReplanCause, ReplanTrigger, analysis_brief,
     analysis_slug, block_note_from_error, child_brief, child_kind_refusal, child_refusal,
     child_slug, counts_against_parallel, epic_step, holds_epic, holds_triggers, holds_writes_line,
-    is_github_origin, item_brief, item_slug, plan_file_name, replan_brief, replan_stuck_note,
-    runner_brief, short_slug,
+    item_brief, item_slug, plan_file_name, replan_brief, replan_stuck_note, runner_brief,
+    short_slug,
 };
 pub use hold::{
     HoldCandidate, HoldFacts, HoldKind, SCENE_MAX_CHARS, SceneError, StartHold, TaskHolds,

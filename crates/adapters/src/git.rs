@@ -96,11 +96,6 @@ pub struct PrComment {
 
 /// A git host that knows pull requests.
 pub trait GitHost: fmt::Debug {
-    /// Whether the host can be asked about a repository whose `origin` is `origin_url`.
-    fn serves_origin(&self, origin_url: &str) -> bool {
-        headwork_core::backlog::is_github_origin(origin_url)
-    }
-
     /// The newest pull request whose head is `branch`, looked up from the repository checked out in `dir`.
     ///
     /// # Errors
@@ -340,13 +335,6 @@ fn checks_state_of(rollup: &[RollupEntry]) -> ChecksState {
 /// tick or a close.
 pub const GH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long one `gh` call made inside a Claude Code hook may take.
-///
-/// A `gh pr merge` hook makes at most two such calls (the epic part's `gh pr checks` and the deletion rule's
-/// `gh pr diff`), and both together stay under the 15 seconds `plugin/hooks/hooks.json` gives the hook, so a slow `gh`
-/// ends as an error the guard refuses on, not as a killed hook that lets the call run.
-pub const HOOK_GH_TIMEOUT: Duration = Duration::from_secs(6);
-
 /// Turns what `gh pr view` left into the answer: the pull request, none when `gh` says there is none, or an error.
 ///
 /// # Errors
@@ -418,20 +406,6 @@ impl Gh {
         dir: Option<&Path>,
         pr: Option<&str>,
     ) -> Result<Vec<CheckInfo>, GitHostError> {
-        self.checks_within(dir, pr, GH_TIMEOUT)
-    }
-
-    /// [`Self::checks`], waiting at most `timeout`; a hook passes [`HOOK_GH_TIMEOUT`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GitHostError`] when `gh` cannot answer in time.
-    pub fn checks_within(
-        &self,
-        dir: Option<&Path>,
-        pr: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Vec<CheckInfo>, GitHostError> {
         let mut args = vec!["pr", "checks"];
         args.extend(pr);
         args.extend(["--json", "name,bucket"]);
@@ -441,7 +415,7 @@ impl Gh {
         if let Some(dir) = dir {
             command.current_dir(dir);
         }
-        let ran = timed::run(&mut command, timeout).map_err(|error| match error {
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
             TimedError::Start { source, .. } => GitHostError::Run(source),
             TimedError::TimedOut { .. } => GitHostError::Failed {
                 command: shown.clone(),
@@ -1151,10 +1125,6 @@ impl FakeGit {
 }
 
 impl GitHost for FakeGit {
-    fn serves_origin(&self, _origin_url: &str) -> bool {
-        true
-    }
-
     fn pr_for_branch(&self, _dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
         self.lookups.set(self.lookups.get() + 1);
         if self.lookups_down.get() {

@@ -91,7 +91,6 @@ fn the_tick_sees_a_pane_no_task_owns_in_the_real_host() {
                 exe: Path::new("headwork"),
             },
             slots: &headwork::ops::waiting::FakeSlots::default(),
-            branches: &headwork_adapters::branch_diff::FakeBranchDiff::new(),
             dash: &headwork::ops::dash::SystemDash,
         },
     );

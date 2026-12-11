@@ -2229,13 +2229,7 @@ pub struct TaskVars<'a> {
     pub main: &'a str,
     /// The task's worktree, empty until it is known.
     pub worktree: &'a str,
-    /// The ref the task's new branch starts from (`origin/<base branch>`); `{base}` is [`DEFAULT_BASE`] when there is none.
-    pub base: Option<&'a str>,
 }
-
-/// What `{base}` expands to for a task with no base of its own: the main checkout's `HEAD`, where the built-in command
-/// starts a branch.
-pub const DEFAULT_BASE: &str = "HEAD";
 
 impl<'a> TaskVars<'a> {
     /// The value of a placeholder.
@@ -2246,7 +2240,6 @@ impl<'a> TaskVars<'a> {
             "branch" => Some(self.branch),
             "main" => Some(self.main),
             "worktree" => Some(self.worktree),
-            "base" => Some(self.base.unwrap_or(DEFAULT_BASE)),
             _ => None,
         }
     }

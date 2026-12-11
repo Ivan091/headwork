@@ -414,7 +414,6 @@ fn task_templates_expand() {
         branch: "sand",
         main: "S:/Code/me-sim/me-sim",
         worktree: "",
-        base: None,
     };
     assert_eq!(
         vars.expand("{main}-{slug}").unwrap(),
@@ -645,31 +644,6 @@ host = \"cmux\"
         plain.models.for_part("task"),
         None,
         "other leads keep the default"
-    );
-}
-
-#[test]
-fn base_expands_to_the_task_base_or_head() {
-    let vars = TaskVars {
-        slug: "sand",
-        branch: "sand",
-        main: "S:/Code/me-sim/me-sim",
-        worktree: "",
-        base: None,
-    };
-    assert_eq!(
-        vars.expand("new {slug} {base}").unwrap(),
-        "new sand HEAD",
-        "no base"
-    );
-    let based = TaskVars {
-        base: Some("origin/epic-7-sand"),
-        ..vars
-    };
-    assert_eq!(
-        based.expand("new {slug} {base}").unwrap(),
-        "new sand origin/epic-7-sand",
-        "a base"
     );
 }
 

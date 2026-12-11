@@ -187,7 +187,6 @@ impl Env<'_> {
             branch: slug,
             main: &main_text,
             worktree: "",
-            base: None,
         };
         Ok(self.home.expand(&vars.expand(&project.worktree_path)?))
     }

@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use headwork_adapters::branch_diff::BranchDiff;
 use headwork_adapters::disk::{Disks, large_files, volume_of};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
@@ -179,8 +178,6 @@ pub struct TickEnv<'a> {
     /// The processes, to tell whether a session that waits on the user runs anything; [`super::waiting::LiveSlots`]
     /// in production.
     pub slots: &'a dyn super::waiting::SlotProbe,
-    /// The files a part's branch adds against its base; [`headwork_adapters::branch_diff::SystemBranchDiff`] in production.
-    pub branches: &'a dyn BranchDiff,
     /// Keeps the dashboard running; [`super::dash::SystemDash`] in production.
     pub dash: &'a dyn super::dash::DashStarter,
 }
