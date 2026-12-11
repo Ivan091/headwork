@@ -75,34 +75,21 @@ pub fn home_notes_dirs(home: &crate::home::Home) -> Vec<std::path::PathBuf> {
 /// How many slugs and brief file names a spawn tries before it gives up: `<base>`, then `-2` up to this.
 const SLUG_TRIES: usize = 100;
 
-/// A notes file of an item: where it lies and whether that is under a `[hooks] brief_writable` root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotesFile {
-    /// The file, with forward slashes.
-    pub path: String,
-    /// Whether it lies under the first `[hooks] brief_writable` root, where the analyzer commits and pushes it and
-    /// `analysis_finish` exports it; false for the home-local file under `<home>/<dir>`, which is never committed.
-    pub exported: bool,
-}
-
 /// A file for `item` under `dir` below the headwork home: `<home>/<dir>/<id>-<slug>.md`, never committed. The ticket holds
 /// the notes as an output; no `[hooks] brief_writable` root is written to.
 #[must_use]
-pub fn notes_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> NotesFile {
-    NotesFile {
-        path: format!(
-            "{}/{dir}/{}",
-            slashed(env.home.root()).trim_end_matches('/'),
-            plan_file_name(item.id, &item.draft.text)
-        ),
-        exported: false,
-    }
+pub fn notes_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> String {
+    format!(
+        "{}/{dir}/{}",
+        slashed(env.home.root()).trim_end_matches('/'),
+        plan_file_name(item.id, &item.draft.text)
+    )
 }
 
 /// The plan notes file of an epic: `<home>/epics/<id>-<slug>.md`.
 #[must_use]
 pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> String {
-    notes_file(env, PLAN_DIR, epic).path
+    notes_file(env, PLAN_DIR, epic)
 }
 
 /// The plan file of an epic as its explorers write it.
@@ -115,12 +102,12 @@ pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> String {
     if std::path::Path::new(&legacy).is_file() {
         return legacy;
     }
-    analysis_file(env, epic).path
+    analysis_file(env, epic)
 }
 
 /// The analysis file of an item: `<home>/ideas/<id>-<slug>.md`
 #[must_use]
-pub fn analysis_file(env: &Env<'_>, item: &BacklogItem) -> NotesFile {
+pub fn analysis_file(env: &Env<'_>, item: &BacklogItem) -> String {
     notes_file(env, IDEAS_DIR, item)
 }
 

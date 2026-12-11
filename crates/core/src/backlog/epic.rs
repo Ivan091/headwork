@@ -88,9 +88,6 @@ pub struct AnalysisBrief<'a> {
     pub note: Option<&'a str>,
     /// The plan file, on the brief's `Writes:` line.
     pub plan_path: &'a str,
-    /// Whether the plan file lies under a notes root, where the analyzer commits and pushes it; false for the home-local
-    /// file, which is never committed.
-    pub exported: bool,
     /// The fixed sections of an earlier analysis (`crate::backlog::previous_digest`, `crate::backlog::meta_digest`), for a
     /// re-analysis.
     pub previous: Option<&'a str>,
@@ -111,7 +108,6 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         epic,
         note,
         plan_path,
-        exported,
         previous,
     } = *brief;
     let mut out = format!(
@@ -188,15 +184,10 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
          headings and acts on the pick: Go starts the item (a plain item's task spawned from its plan, an epic's runner \
          once you close; refused with verdict `reject`), Park puts it back in the backlog, Drop cancels it (an epic with \
-         its open children). {after}, finish with `done` (refused before \
-         `analysis_finish`). No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
-         Writes: {plan_path}\n",
-        after = if exported {
-            "Commit and push the plan file, send the finished plan file again with `SendUserFile`"
-        } else {
-            "The plan file lies in headwork's home and is never committed: send the finished plan file again with \
-             `SendUserFile` and push nothing"
-        }
+         its open children). The plan file lies in headwork's home and is never committed: send the finished plan file \
+         again with `SendUserFile` and push nothing, then finish with `done` (refused before `analysis_finish`). No \
+         `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
+         Writes: {plan_path}\n"
     );
     out
 }

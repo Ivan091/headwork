@@ -411,7 +411,6 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         epic: false,
         note: None,
         plan_path: "S:/Code/notes/ideas/7-backlog-workflow-v2.md",
-        exported: true,
         previous: None,
     });
     assert!(
@@ -464,7 +463,6 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         epic: true,
         note: Some("split it in two"),
         plan_path: "/n/ideas/8-bare.md",
-        exported: true,
         previous: None,
     });
     assert!(!epic.contains("\n- first"), "{epic}");
@@ -495,7 +493,6 @@ fn a_re_analysis_brief_carries_the_previous_analysis_and_the_user_s_answers() {
         epic: false,
         note: Some("headwork is the default"),
         plan_path: "/n/ideas/9-voice-ideas.md",
-        exported: true,
         previous: Some(digest),
     });
     for part in [

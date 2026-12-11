@@ -556,7 +556,7 @@ Start an analyzed item: backlog to in progress. Refused for an item never analyz
 
 ### `headwork backlog analyze`
 
-Analyze items, each on its own: an `explore` analyzer linked to the item writes its analysis under the first `[hooks] brief_writable` folder (`ideas/<id>-<slug>.md`); when it ends, the item is blocked `decision` for your review (`backlog unblock` starts it, `backlog analyze` again re-analyzes, `backlog later` parks it)
+Analyze items, each on its own: an `explore` analyzer linked to the item writes its analysis to `<home>/ideas/<id>-<slug>.md`, a file that is never committed; when it ends, the item is blocked `decision` for your review (`backlog unblock` starts it, `backlog analyze` again re-analyzes, `backlog later` parks it)
 
 - `<ids>`: The items' ids
 - `--note`: Your words for a re-analysis, added to each item as a note line and quoted in the brief

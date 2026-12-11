@@ -1076,8 +1076,8 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
-    /// Analyze items, each on its own: an `explore` analyzer linked to the item writes its analysis under the first
-    /// `[hooks] brief_writable` folder (`ideas/<id>-<slug>.md`); when it ends, the item is blocked `decision` for your
+    /// Analyze items, each on its own: an `explore` analyzer linked to the item writes its analysis to
+    /// `<home>/ideas/<id>-<slug>.md`, a file that is never committed; when it ends, the item is blocked `decision` for your
     /// review (`backlog unblock` starts it, `backlog analyze` again re-analyzes, `backlog later` parks it).
     Analyze {
         /// The items' ids.
