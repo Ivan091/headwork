@@ -28,7 +28,7 @@ The conflict checks of `headwork:planning` and the orchestrator's relays for lea
   clears on edits; at most 100 characters; no control characters.
 - The guard sits in the store's `start_task`, beside the slot guard, as `Refusal::Held`: every start goes through it
   (the queue, the night runner, the epic runner, the dashboard's Start and Start now, a CLI spawn). A held task stays
-  queued and starts in the first pump after its holder closes. The `refused` event of a hold is logged once while the
+  queued and starts in the first pump after its holder merges or closes (`2026-12-11-holds-release-at-merged.md`). The `refused` event of a hold is logged once while the
   same hold repeats, as for a gone dependency.
 - `start_task` reads the hold inside an immediate transaction, so two processes starting two migration tasks of one
   project at once cannot both pass: the second waits for the first's write and then sees it live.
