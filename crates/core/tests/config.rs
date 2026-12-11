@@ -903,8 +903,8 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 20,
-        "the rules the machine already enforced, the five console rules, the PR comment delivery and the close after done"
+        enforced, 25,
+        "the rules the machine already enforced, the console and desk rules, the PR comment delivery and the close after done"
     );
 }
 
@@ -989,6 +989,28 @@ fn the_console_section_defaults_to_haiku_at_medium_and_reads_both_keys() {
 fn the_console_section_rejects_a_bad_model_effort_or_key() {
     for body in ["model = \"gpt\"", "effort = \"extreme\"", "tools = \"all\""] {
         let text = format!("[machine]\nhost = \"cmux\"\n[console]\n{body}\n");
+        assert!(Config::parse(&text, "bad").is_err(), "{body}");
+    }
+}
+
+#[test]
+fn the_desk_section_defaults_to_opus_at_high_and_reads_both_keys() {
+    let plain = Config::parse("[machine]\nhost = \"cmux\"\n", "plain").unwrap();
+    assert_eq!(plain.desk.model, Model::Opus);
+    assert_eq!(plain.desk.effort, headwork_core::Effort::High);
+    let set = Config::parse(
+        "[machine]\nhost = \"cmux\"\n[desk]\nmodel = \"sonnet\"\neffort = \"low\"\n",
+        "set",
+    )
+    .unwrap();
+    assert_eq!(set.desk.model, Model::Sonnet);
+    assert_eq!(set.desk.effort, headwork_core::Effort::Low);
+}
+
+#[test]
+fn the_desk_section_rejects_a_bad_model_effort_or_key() {
+    for body in ["model = \"gpt\"", "effort = \"extreme\"", "tools = \"all\""] {
+        let text = format!("[machine]\nhost = \"cmux\"\n[desk]\n{body}\n");
         assert!(Config::parse(&text, "bad").is_err(), "{body}");
     }
 }

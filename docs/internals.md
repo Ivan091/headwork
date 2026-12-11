@@ -351,7 +351,7 @@ A worker's `board` is scoped to its lead and parts; the CLI shows the whole mach
 
 ## Console tools
 
-A console session (role `console`, `headwork console`) lists only the console tier of the MCP server, and every other
+A console session (role `console`, `headwork console`) or a desk session (role `desk`, `headwork desk`, whose writes are logged as actor `desk`) lists only the console tier of the MCP server, and every other
 session is refused it (`ops/mcp_console.rs`). Read: `board`, `inbox`, `status`, `item_show`, `item_output_show`,
 `item_output_list`, `backlog_list`, `migrate_list`, `job_status`, `log`, `usage`, `digest`. Backlog: `backlog_add`,
 `backlog_edit` (never `allow_ask`), `backlog_depend`, `backlog_undepend`, `backlog_start` (`now` for the dashboard's start

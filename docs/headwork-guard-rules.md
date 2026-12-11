@@ -12,13 +12,30 @@ is `Log`. `[hooks] enforce_rules` is a retired key (2026-12-10): ignored with on
 ## Enforce
 
 `ask-option-count`, `ask-recommended-first` (retired, never fires), `ask-changes-option`, `ask-review-file` (met by an open recorded pull request, which stands for the file: `docs/decisions/2026-12-11-review-preview-pr.md`),
-`worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question` (not for the console, whose turns are the user's chat), `user-only`, `stop-unfinished`.
+`worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question` (not for the console, whose turns are the user's chat; it applies to the desk), `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
 `console-edit`, `console-git`, `console-build`, `console-delivery` and `console-admin` are enforced from the start, for the console
 role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the read-only CLI list are in `docs/internals.md`,
 "Console tools"). They also cover the console's PowerShell and Read, and its dashboard writes and token reads, which are
 reported as `console-admin`.
+
+`desk-edit`, `desk-git`, `desk-build`, `desk-delivery` and `desk-admin` are enforced from the start, for the desk role only
+(`docs/decisions/2026-12-11-desk-session.md`). The desk is open on the machine and closed on the projects:
+
+- `desk-edit`: Edit or Write inside a configured project's main checkout or a task or helper worktree, on headwork's
+  `state.db` (and its journal files) or on a dashboard token file. The scratchpad, `config.toml` and every other file are open.
+- `desk-git`: a git write (commit, push, merge, rebase, reset, branch or tag writes, `worktree add`...) or `gh pr create|merge`
+  in a project's folder, and a delivery skill (`commit`, `push`, `create-pr`, `contribute`, `ship`) run from one. Git reads are open.
+- `desk-build`: a build tool, a heavy command or `headwork gate run` in a project's folder.
+- `desk-delivery`: a project's delivery or worktree script (`scripts/ship.sh` and the like), wherever it runs.
+- `desk-admin`: the headwork CLI beyond its read-only subcommands (fail closed, as the console's), so `park`, `resume`,
+  `restart`, `update`, `tick --install`, `spawn`, `close` and the rest are the user's or go through the tools; the dashboard's
+  write routes (`/api/desk` included) and token reads. The refusal names the matching tool.
+
+The project's folders are the main checkouts of the configured projects and the recorded worktrees; a git, build or `gh`
+command is judged by the folder it runs in (the working folder followed through `cd`, or `git -C`), and a folder the guard
+cannot tell counts as a project's.
 
 `stop-pr-comment` is enforced from the start: it is not a prohibition but the delivery of a comment of the user's on the task's pull request through the Stop hook's refusal; shadowed, the comment would never arrive (`docs/decisions/2026-12-09-pr-comment-delivery.md`).
 

@@ -179,6 +179,30 @@ in `<home>/rules/console.md`).
   it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork
   board` shows them under "sessions without a task".
 
+## The desk
+
+`headwork desk [--model M] [--effort E] [--here] [--continue] [--new] [--project P]` opens a general Claude session with no
+task and no worktree, for work across the projects and the machine that is not a ticketed task (`docs/decisions/2026-12-11-desk-session.md`).
+It is the console's launcher over another profile (`ops::console::Profile`): a pane in the workspace `headwork desk`, tabs
+`desk`, `desk-2`, ..., the folder `<home>/desk/` (or `--project P`'s main checkout), the same `--here`, `--new`, `--continue`
+and focus rules, and the role `desk` in its environment.
+
+- **Model.** Opus at effort high unless named: the flag, else `[desk] model` and `effort` in `config.toml`, else opus and high
+  (the dashboard's New desk uses the config too). Auto mode. Each launch writes `<home>/desk/.claude/settings.json` with
+  `model`, `effortLevel` and `permissions.defaultMode: "auto"`, so a resume from the Claude app in that folder stays put; a
+  `--project` desk gets the same through `--settings <home>/desk/settings.json`, never a file in the checkout.
+- **Tools.** Every built-in tool, the plugin and the user's own MCP servers (no `--tools`, no `--strict-mcp-config`, tool
+  search on). headwork's MCP server gives it the console's tool set (`docs/internals.md`, "Console tools"), logged as actor
+  `desk`; `config_edit` keeps the same `config.toml.console-backup`.
+- **Guard.** `desk-edit` (no Edit or Write in a project's checkout or a worktree, nor `state.db` or the dashboard token),
+  `desk-git`, `desk-build`, `desk-delivery` and `desk-admin` (`docs/headwork-guard-rules.md`). A project change is a
+  backlog item. The stop rule's plain-question check applies. Rules: `rules/desk.md` (override `<home>/rules/desk.md`).
+- **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` and `leftovers` treat it as any managed session.
+- **Listings.** `headwork board` shows live desks under "sessions without a task" (and `desk` in its JSON), `headwork doctor`
+  has a `desk` check (information only), `headwork usage --by role` shows `desk`, and the dashboard's Machine panel lists
+  every live desk with Focus and has New desk with a project pick (`POST /api/desk`, `{new?, project?, session?}`, the
+  console route's twin, model and effort from `[desk]`).
+
 ## Restart: park, then resume
 
 `headwork restart` (below) does all of this in one go. Before restarting the computer, press Park in the dashboard's Machine panel (`docs/dashboard.md`, section 8c; Resume there after the restart), or run `headwork park` by hand; a finished park sends a notification saying whether it is safe to restart. It waits

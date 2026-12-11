@@ -1,0 +1,274 @@
+//! The desk's MCP tier against a temporary home, the fake host and an in-process store: it lists the console's tool set,
+//! and its writes run the dashboard's ops as the actor `desk`.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use std::path::Path;
+
+use headwork::home::Home;
+use headwork::ops::Env;
+use headwork::ops::identity::Identity;
+use headwork::ops::mcp::Server;
+use headwork::ops::mcp_console::CONSOLE_TOOL_NAMES;
+use headwork_adapters::git::FakeGit;
+use headwork_adapters::host::fake::FakeHost;
+use headwork_core::{Actor, Config, Role};
+use headwork_store::{EventFilter, NewSession, Store};
+use serde_json::{Value, json};
+
+const DESK: &str = "desk-session";
+const WORKER: &str = "worker-session";
+
+struct World {
+    _dir: tempfile::TempDir,
+    home: Home,
+    config: Config,
+    store: Store,
+    host: FakeHost,
+    git: FakeGit,
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("demo");
+    std::fs::create_dir(&main).unwrap();
+    let main_text = main.display().to_string().replace('\\', "/");
+    let text = format!(
+        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
+    );
+    let config = Config::parse_tuned(&text, "test").unwrap();
+    let home = Home::at(Some(dir.path().join("home")))
+        .unwrap()
+        .with_claude_json(dir.path().join(".claude.json"))
+        .with_claude_dir(dir.path().join(".claude"));
+    let mut store = home.open_store().unwrap();
+    store.sync_projects(&config).unwrap();
+    for (id, role) in [(DESK, Role::Desk), (WORKER, Role::Worker)] {
+        store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role,
+                    rc_name: id.to_owned(),
+                    host: "wmux".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::Hook,
+            )
+            .unwrap();
+    }
+    World {
+        _dir: dir,
+        home,
+        config,
+        store,
+        host: FakeHost::new(),
+        git: FakeGit::new(),
+    }
+}
+
+impl World {
+    fn request(&mut self, session: &str, role: Role, method: &str, params: &Value) -> Value {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::User,
+        };
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        Server::new(
+            &mut self.store,
+            env,
+            &self.git,
+            Identity::recorded(session, role),
+        )
+        .handle(&message)
+        .unwrap()["result"]
+            .clone()
+    }
+
+    fn call(&mut self, session: &str, role: Role, name: &str, arguments: &Value) -> (bool, String) {
+        let result = self.request(
+            session,
+            role,
+            "tools/call",
+            &json!({ "name": name, "arguments": arguments }),
+        );
+        (
+            result["isError"].as_bool().unwrap(),
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn desk(&mut self, name: &str, arguments: &Value) -> (bool, String) {
+        self.call(DESK, Role::Desk, name, arguments)
+    }
+
+    fn names(&mut self, session: &str, role: Role) -> Vec<String> {
+        self.request(session, role, "tools/list", &json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn last_event(&self) -> i64 {
+        self.store
+            .events(EventFilter {
+                task: None,
+                limit: 1000,
+            })
+            .unwrap()
+            .last()
+            .map_or(0, |event| event.id)
+    }
+
+    fn events_after(&self, mark: i64) -> Vec<headwork_store::EventRecord> {
+        self.store
+            .events(EventFilter {
+                task: None,
+                limit: 1000,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.id > mark)
+            .collect()
+    }
+}
+
+#[test]
+fn a_desk_session_lists_exactly_the_console_tool_set() {
+    let mut w = world();
+    let names = w.names(DESK, Role::Desk);
+    let expected: Vec<String> = CONSOLE_TOOL_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    assert_eq!(names, expected);
+    for wanted in [
+        "board",
+        "backlog_add",
+        "task_close",
+        "queue",
+        "answer",
+        "clean",
+        "reap",
+        "review_reopen",
+        "recap_show",
+        "review_show",
+        "config_show",
+        "config_edit",
+    ] {
+        assert!(names.contains(&wanted.to_owned()), "{wanted}");
+    }
+    for banned in [
+        "spawn",
+        "park",
+        "resume",
+        "report",
+        "done",
+        "recap",
+        "part_spawn",
+    ] {
+        assert!(!names.contains(&banned.to_owned()), "{banned}");
+    }
+}
+
+#[test]
+fn a_desk_session_is_refused_a_worker_tool() {
+    let mut w = world();
+    for name in [
+        "report",
+        "done",
+        "recap",
+        "part_spawn",
+        "job_start",
+        "spawn",
+    ] {
+        let (is_error, text) = w.desk(name, &json!({}));
+        assert!(
+            is_error && text.contains("not a console tool"),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
+fn the_read_tools_work_without_a_task_and_see_the_whole_machine() {
+    let mut w = world();
+    for name in [
+        "board",
+        "inbox",
+        "status",
+        "backlog_list",
+        "job_status",
+        "log",
+        "usage",
+        "digest",
+    ] {
+        let (is_error, text) = w.desk(name, &json!({}));
+        assert!(!is_error, "{name}: {text}");
+    }
+}
+
+#[test]
+fn a_desk_add_then_cancel_logs_every_event_as_the_desk() {
+    let mut w = world();
+    let mark = w.last_event();
+    let (is_error, text) = w.desk(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "a change for a task" }),
+    );
+    assert!(!is_error, "{text}");
+    let id = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()[0]
+        .id;
+    let (is_error, text) = w.desk(
+        "backlog_cancel",
+        &json!({ "ids": [id], "reason": "not needed" }),
+    );
+    assert!(!is_error, "{text}");
+    let events = w.events_after(mark);
+    assert!(events.len() >= 4, "{events:?}");
+    assert!(
+        events.iter().all(|event| event.actor == Actor::Desk),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|event| event.kind == "dash-write"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn config_edit_logs_as_the_desk() {
+    let mut w = world();
+    std::fs::write(
+        w.home.config_path(),
+        "[machine]\nhost = \"zellij\"\n\n[desk]\nmodel = \"opus\"\n",
+    )
+    .unwrap();
+    let mark = w.last_event();
+    let (is_error, text) = w.desk(
+        "config_edit",
+        &json!({ "old_text": "model = \"opus\"", "new_text": "model = \"sonnet\"" }),
+    );
+    assert!(!is_error, "{text}");
+    let events = w.events_after(mark);
+    let edit = events
+        .iter()
+        .find(|event| event.kind == "config-edit")
+        .unwrap();
+    assert_eq!(edit.actor, Actor::Desk);
+}

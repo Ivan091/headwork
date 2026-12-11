@@ -1,5 +1,9 @@
-//! `console`: the on-demand session the user opens to steer headwork (`docs/decisions/2026-12-09-console-session.md`,
-//! `docs/decisions/2026-12-10-several-consoles.md`).
+//! `console` and `desk`: the on-demand sessions the user opens (`docs/decisions/2026-12-09-console-session.md`,
+//! `docs/decisions/2026-12-10-several-consoles.md`, `docs/decisions/2026-12-11-desk-session.md`).
+//!
+//! One launcher serves both over a [`Profile`] (folder, workspace, tab titles, defaults, first prompt, argv shape). The
+//! rest of this header describes the console; the desk is the same session with no task and no worktree, in
+//! `<home>/desk/`, with every built-in tool and the user's MCP servers, on Opus at high effort.
 //!
 //! A console is a `sessions` row with the role `console` and no task. It runs `claude --remote-control` in
 //! `<home>/console/`, a folder with no repository, or in a project's main checkout with `--project`. Any number run at
@@ -15,7 +19,7 @@ use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_ROLE, ENV_SESSION};
 use headwork_core::process::Liveness;
 use headwork_core::{
-    Actor, Config, ConsoleConfig, Effort, Model, PermissionMode, ProjectName, Role,
+    Actor, Config, ConsoleConfig, DeskConfig, Effort, Model, PermissionMode, ProjectName, Role,
 };
 use headwork_store::{Board, Launched, NewSession, Place, ProjectRow, SessionRow, Store};
 use serde::Serialize;
@@ -53,9 +57,82 @@ pub const ENV_TOOL_SEARCH: &str = "ENABLE_TOOL_SEARCH";
 pub const CONSOLE_PROMPT: &str = "You are the headwork console. Read the state with your tools (board, inbox, status) \
      when the user asks, and wait for the user's words.";
 
-/// How a console starts.
+/// The host workspace the desks open in.
+pub const DESK_WORKSPACE: &str = "headwork desk";
+
+/// The first desk's session name, also its Remote Control name and tab title.
+pub const DESK_NAME: &str = "desk";
+
+/// The desks' folder under the headwork home.
+pub const DESK_DIR: &str = "desk";
+
+/// The desk's model when neither the flag nor `[desk] model` names one.
+pub const DESK_MODEL: Model = Model::Opus;
+
+/// The desk's effort when none is named.
+pub const DESK_EFFORT: Effort = Effort::High;
+
+/// The first prompt of a new desk.
+pub const DESK_PROMPT: &str = "You are the headwork desk: a general session for work across the projects and the machine. \
+     Wait for the user's words.";
+
+/// What differs between the sessions this launcher starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    /// The role the session is recorded with.
+    pub role: Role,
+    /// The first session's name and tab title; later ones add `-2`, `-3`, ...
+    pub name: &'static str,
+    /// The `headwork` subcommand that opens it.
+    pub command: &'static str,
+    /// The host workspace it opens in.
+    pub workspace: &'static str,
+    /// Its folder under the headwork home.
+    pub dir: &'static str,
+    /// The first prompt of a new session.
+    pub prompt: &'static str,
+    /// The prompt of a continued session.
+    pub resume_prompt: &'static str,
+}
+
+impl Profile {
+    /// The console's profile.
+    pub const CONSOLE: Self = Self {
+        role: Role::Console,
+        name: CONSOLE_NAME,
+        command: "console",
+        workspace: CONSOLE_WORKSPACE,
+        dir: CONSOLE_DIR,
+        prompt: CONSOLE_PROMPT,
+        resume_prompt: "The user opened the console again; wait for their words.",
+    };
+
+    /// The desk's profile.
+    pub const DESK: Self = Self {
+        role: Role::Desk,
+        name: DESK_NAME,
+        command: "desk",
+        workspace: DESK_WORKSPACE,
+        dir: DESK_DIR,
+        prompt: DESK_PROMPT,
+        resume_prompt: "The user opened the desk again; wait for their words.",
+    };
+
+    /// The profile of a task-less role; the worker has none and reads as the console's.
+    #[must_use]
+    pub const fn of(role: Role) -> Self {
+        match role {
+            Role::Desk => Self::DESK,
+            Role::Console | Role::Worker => Self::CONSOLE,
+        }
+    }
+}
+
+/// How a console or a desk starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsoleStart {
+    /// The session kind: [`Role::Console`] or [`Role::Desk`].
+    pub role: Role,
     /// The model.
     pub model: Model,
     /// The effort.
@@ -78,11 +155,29 @@ impl ConsoleStart {
             ..Self::default()
         }
     }
+
+    /// A desk start with the model and effort `[desk]` names.
+    #[must_use]
+    pub fn desk_from_config(config: &DeskConfig) -> Self {
+        Self {
+            role: Role::Desk,
+            model: config.model,
+            effort: config.effort,
+            ..Self::default()
+        }
+    }
+
+    /// The profile of the session this start opens.
+    #[must_use]
+    pub const fn profile(&self) -> Profile {
+        Profile::of(self.role)
+    }
 }
 
 impl Default for ConsoleStart {
     fn default() -> Self {
         Self {
+            role: Role::Console,
             model: CONSOLE_MODEL,
             effort: CONSOLE_EFFORT,
             resume: false,
@@ -123,7 +218,16 @@ pub enum ConsoleOpened {
 ///
 /// Fails when the folder cannot be made.
 pub fn console_dir(home: &Home) -> Result<PathBuf> {
-    let dir = home.root().join(CONSOLE_DIR);
+    profile_dir(home, &Profile::CONSOLE)
+}
+
+/// The folder a profile's workspace opens in, created when missing.
+///
+/// # Errors
+///
+/// Fails when the folder cannot be made.
+pub fn profile_dir(home: &Home, profile: &Profile) -> Result<PathBuf> {
+    let dir = home.root().join(profile.dir);
     std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
     Ok(dir)
 }
@@ -135,8 +239,18 @@ pub fn console_dir(home: &Home) -> Result<PathBuf> {
 /// Fails when the project is unknown (the message names the known ones), its main checkout is not a folder, or the
 /// console's folder cannot be made.
 pub fn run_dir(home: &Home, project: Option<&str>) -> Result<PathBuf> {
+    run_dir_of(home, &Profile::CONSOLE, project)
+}
+
+/// The folder a session of `profile` with this `project` runs in: the project's main checkout, or the profile's folder.
+///
+/// # Errors
+///
+/// Fails when the project is unknown (the message names the known ones), its main checkout is not a folder, or the
+/// profile's folder cannot be made.
+pub fn run_dir_of(home: &Home, profile: &Profile, project: Option<&str>) -> Result<PathBuf> {
     let Some(name) = project else {
-        return console_dir(home);
+        return profile_dir(home, profile);
     };
     let config = home.load_config()?;
     let known = || {
@@ -176,14 +290,21 @@ pub fn project_of(home: &Home, projects: &[ProjectRow], dir: &str) -> Option<Str
 /// The lowest free tab title among the live consoles: `console`, then `console-2`, `console-3`, ...
 #[must_use]
 pub fn next_title(live: &[SessionRow]) -> String {
+    next_title_of(&Profile::CONSOLE, live)
+}
+
+/// The lowest free tab title among the live sessions of `profile`: `desk`, then `desk-2`, `desk-3`, ...
+#[must_use]
+pub fn next_title_of(profile: &Profile, live: &[SessionRow]) -> String {
+    let name = profile.name;
     let taken = |title: &str| live.iter().any(|row| row.rc_name == title);
-    if !taken(CONSOLE_NAME) {
-        return CONSOLE_NAME.to_owned();
+    if !taken(name) {
+        return name.to_owned();
     }
     (2..=live.len() + 2)
-        .map(|number| format!("{CONSOLE_NAME}-{number}"))
+        .map(|number| format!("{name}-{number}"))
         .find(|title| !taken(title))
-        .unwrap_or_else(|| CONSOLE_NAME.to_owned())
+        .unwrap_or_else(|| name.to_owned())
 }
 
 /// The live console sessions, newest first: every console row not ended whose launcher still runs.
@@ -194,8 +315,17 @@ pub fn next_title(live: &[SessionRow]) -> String {
 ///
 /// Returns a store failure.
 pub fn live_consoles(store: &mut Store) -> Result<Vec<SessionRow>> {
+    live_sessions(store, Role::Console)
+}
+
+/// The live sessions of a task-less `role`, newest first, with the rows of dead launchers marked ended.
+///
+/// # Errors
+///
+/// Returns a store failure.
+pub fn live_sessions(store: &mut Store, role: Role) -> Result<Vec<SessionRow>> {
     let mut alive = Vec::new();
-    for row in store.live_console_sessions()? {
+    for row in store.live_sessions_of(role)? {
         if launcher_alive(&row) {
             alive.push(row);
         } else {
@@ -216,6 +346,7 @@ pub fn launcher_alive(row: &SessionRow) -> bool {
 /// Drops each of the board's consoles whose launcher is gone: the one liveness rule every reader of the board applies.
 pub fn live_only(board: &mut Board) {
     board.console.retain(launcher_alive);
+    board.desk.retain(launcher_alive);
 }
 
 /// Opens a console in the host, or brings the newest live one to the front.
@@ -233,19 +364,20 @@ pub fn open(
     exe: &Path,
     start: &ConsoleStart,
 ) -> Result<ConsoleOpened> {
-    let live = live_consoles(store)?;
+    let profile = start.profile();
+    let live = live_sessions(store, profile.role)?;
     if let Some(row) = existing(home, store, &live, start)? {
         return focus(host, &row);
     }
-    let dir = run_dir(home, start.project.as_deref())?;
+    let dir = run_dir_of(home, &profile, start.project.as_deref())?;
     host.ping().context("the terminal host is not running")?;
     let (workspace, fresh) = host
-        .ensure_workspace(CONSOLE_WORKSPACE, &console_dir(home)?)
-        .context("opening the console's workspace")?;
-    let title = next_title(&live);
+        .ensure_workspace(profile.workspace, &profile_dir(home, &profile)?)
+        .with_context(|| format!("opening the {}'s workspace", profile.name))?;
+    let title = next_title_of(&profile, &live);
     let mut argv = vec![
         super::slashed(exe),
-        "console".to_owned(),
+        profile.command.to_owned(),
         "--here".to_owned(),
         "--new".to_owned(),
         "--model".to_owned(),
@@ -269,7 +401,7 @@ pub fn open(
     let target = super::place::tab(host, &workspace, fresh).unwrap_or(Target::Tab);
     let pane = host
         .spawn(&workspace, &dir, &title, &argv, &target)
-        .context("starting the console's pane")?;
+        .with_context(|| format!("starting the {}'s pane", profile.name))?;
     host.focus(Some(&workspace), &pane.surface).ok();
     Ok(ConsoleOpened::Opened {
         workspace: workspace.as_str().to_owned(),
@@ -302,11 +434,25 @@ pub fn focus_session(
     host: &dyn TerminalHost,
     session: &str,
 ) -> Result<ConsoleOpened> {
-    let live = live_consoles(store)?;
+    focus_session_of(store, host, Role::Console, session)
+}
+
+/// Focuses the live session `session` of a task-less `role`, as the dashboard's Focus button asks.
+///
+/// # Errors
+///
+/// Fails when no such session runs or the host refuses the focus.
+pub fn focus_session_of(
+    store: &mut Store,
+    host: &dyn TerminalHost,
+    role: Role,
+    session: &str,
+) -> Result<ConsoleOpened> {
+    let live = live_sessions(store, role)?;
     let row = live
         .iter()
         .find(|row| row.id == session)
-        .with_context(|| format!("no console runs as session {session}"))?;
+        .with_context(|| format!("no {} runs as session {session}", Profile::of(role).name))?;
     focus(host, row)
 }
 
@@ -337,27 +483,33 @@ pub fn run_here(
 ) -> Result<ConsoleHere> {
     let config = home.load_config()?;
     let mut store = home.open_store()?;
-    let live = live_consoles(&mut store)?;
+    let profile = start.profile();
+    let live = live_sessions(&mut store, profile.role)?;
     if let Some(row) = existing(home, &store, &live, start)? {
         return Ok(ConsoleHere::Running(Box::new(row)));
     }
     let (id, title, dir) = if start.resume {
         let row = store
-            .last_ended_console_session()?
-            .context("no earlier console to continue: run `headwork console` without --continue")?;
-        let dir = resume_dir(home, &store, &row, start.project.as_deref())?;
+            .last_ended_session_of(profile.role)?
+            .with_context(|| {
+                format!(
+                    "no earlier {} to continue: run `headwork {}` without --continue",
+                    profile.name, profile.command
+                )
+            })?;
+        let dir = resume_dir(home, &profile, &store, &row, start.project.as_deref())?;
         store.session_resumed(&row.id, Actor::User)?;
-        let title = free_title(&live, name.or(Some(&row.rc_name)));
+        let title = free_title(&profile, &live, name.or(Some(&row.rc_name)));
         (row.id, title, dir)
     } else {
-        let dir = run_dir(home, start.project.as_deref())?;
+        let dir = run_dir_of(home, &profile, start.project.as_deref())?;
         let id = uuid::Uuid::new_v4().to_string();
-        let title = free_title(&live, name);
+        let title = free_title(&profile, &live, name);
         store.record_session(
             &NewSession {
                 id: id.clone(),
                 task_id: None,
-                role: Role::Console,
+                role: profile.role,
                 rc_name: title.clone(),
                 host: config.machine.host.as_str().to_owned(),
                 host_workspace: None,
@@ -443,6 +595,7 @@ fn start_claude(
     }
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let plugin_dir = super::launch::plugin_dir(home, config);
+    let profile = start.profile();
     let argv = launch_argv(
         home,
         &exe,
@@ -457,9 +610,9 @@ fn start_claude(
             effort: Some(start.effort),
             permission_mode: PermissionMode::Auto,
             prompt: if start.resume {
-                "The user opened the console again; wait for their words."
+                profile.resume_prompt
             } else {
-                CONSOLE_PROMPT
+                profile.prompt
             },
         },
     )?;
@@ -469,10 +622,17 @@ fn start_claude(
         .args(rest)
         .current_dir(dir)
         .env(ENV_SESSION, id)
-        .env(ENV_ROLE, Role::Console.as_str())
+        .env(ENV_ROLE, profile.role.as_str())
         .env(ENV_HOME, home.root())
         .env(ENV_EXE, &exe)
-        .env(ENV_TOOL_SEARCH, "false");
+        .env(
+            ENV_TOOL_SEARCH,
+            if profile.role == Role::Desk {
+                "true"
+            } else {
+                "false"
+            },
+        );
     proc::ignore_interrupts()?;
     let child = OwnedChild::spawn(&mut command)?;
     let tree = match child.ownership() {
@@ -571,8 +731,56 @@ pub fn launch_argv(
     start: &ConsoleStart,
     launch: &ClaudeLaunch<'_>,
 ) -> Result<Vec<String>> {
+    if start.role == Role::Desk {
+        let settings = write_desk_files(home, start.model, start.effort)?;
+        return Ok(launch.argv_with(&desk_flags(&settings, start.project.is_some())));
+    }
     let files = write_launch_files(home, exe, start.model)?;
     Ok(launch.argv_with(&forward_flags(&files, start.project.is_some())))
+}
+
+/// The settings text that pins a desk's model, effort and auto mode, as [`pinned_settings`] does for a console.
+#[must_use]
+pub fn pinned_desk_settings(model: Model, effort: Effort) -> String {
+    serde_json::json!({
+        "model": model.as_str(),
+        "effortLevel": effort.as_str(),
+        "permissions": { "defaultMode": PermissionMode::Auto.as_str() },
+    })
+    .to_string()
+}
+
+/// Writes the desk's pin and returns the path of `<home>/desk/settings.json`.
+///
+/// `<home>/desk/.claude/settings.json` is read by a resume in that folder; `settings.json` beside it is passed with
+/// `--settings` for a `--project` desk, so no file lands in the checkout.
+///
+/// # Errors
+///
+/// Fails when a folder or file cannot be written.
+pub fn write_desk_files(home: &Home, model: Model, effort: Effort) -> Result<PathBuf> {
+    let dir = profile_dir(home, &Profile::DESK)?;
+    let pinned = pinned_desk_settings(model, effort);
+    let claude_dir = dir.join(".claude");
+    std::fs::create_dir_all(&claude_dir)
+        .with_context(|| format!("making {}", claude_dir.display()))?;
+    let write = |path: &Path| {
+        std::fs::write(path, &pinned).with_context(|| format!("writing {}", path.display()))
+    };
+    write(&claude_dir.join("settings.json"))?;
+    let settings = dir.join("settings.json");
+    write(&settings)?;
+    Ok(settings)
+}
+
+/// The flags of a desk's `claude`: none that restrict tools or MCP servers; `--settings` for a `--project` desk.
+#[must_use]
+pub fn desk_flags(settings: &Path, with_settings: bool) -> Vec<String> {
+    if with_settings {
+        vec!["--settings".to_owned(), super::slashed(settings)]
+    } else {
+        Vec::new()
+    }
 }
 
 fn existing(
@@ -587,7 +795,7 @@ fn existing(
     let Some(project) = start.project.as_deref() else {
         return Ok(live.first().cloned());
     };
-    let dir = run_dir(home, Some(project))?;
+    let dir = run_dir_of(home, &start.profile(), Some(project))?;
     for row in live {
         if store
             .session_dir(&row.id)?
@@ -599,27 +807,29 @@ fn existing(
     Ok(None)
 }
 
-fn free_title(live: &[SessionRow], wanted: Option<&str>) -> String {
+fn free_title(profile: &Profile, live: &[SessionRow], wanted: Option<&str>) -> String {
     wanted
         .filter(|title| !live.iter().any(|row| row.rc_name == *title))
-        .map_or_else(|| next_title(live), ToOwned::to_owned)
+        .map_or_else(|| next_title_of(profile, live), ToOwned::to_owned)
 }
 
 fn resume_dir(
     home: &Home,
+    profile: &Profile,
     store: &Store,
     row: &SessionRow,
     project: Option<&str>,
 ) -> Result<PathBuf> {
     let Some(recorded) = store.session_dir(&row.id)? else {
-        return run_dir(home, project);
+        return run_dir_of(home, profile, project);
     };
     let recorded = PathBuf::from(recorded);
     if let Some(project) = project {
-        let wanted = run_dir(home, Some(project))?;
+        let wanted = run_dir_of(home, profile, Some(project))?;
         if !super::dash_machine::same_path(&recorded, &wanted) {
             bail!(
-                "the console to continue ran in {}; --continue cannot move it to the main checkout of `{project}`",
+                "the {} to continue ran in {}; --continue cannot move it to the main checkout of `{project}`",
+                profile.name,
                 recorded.display()
             );
         }

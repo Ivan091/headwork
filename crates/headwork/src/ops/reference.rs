@@ -23,6 +23,8 @@ const ENUM_KEYS: &[(&str, &[&str])] = &[
     ("machine.push", &["claude", "none"]),
     ("console.model", &["haiku", "sonnet", "opus", "fable"]),
     ("console.effort", &["low", "medium", "high", "xhigh", "max"]),
+    ("desk.model", &["haiku", "sonnet", "opus", "fable"]),
+    ("desk.effort", &["low", "medium", "high", "xhigh", "max"]),
     ("layout.mode", &["panes", "tabs", "workspaces"]),
     ("notify.push", &["all", "failures"]),
     ("project.<name>.merge", &["deliver", "human"]),

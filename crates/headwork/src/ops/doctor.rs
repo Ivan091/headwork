@@ -16,7 +16,7 @@ use headwork_adapters::trust::Trust;
 use headwork_adapters::{proc, shell};
 use headwork_core::config::RetiredHit;
 use headwork_core::vocabulary::RuleMode;
-use headwork_core::{Actor, Config, Platform, RuleId};
+use headwork_core::{Actor, Config, Platform, Role, RuleId};
 use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store};
 use serde::Serialize;
 use serde_json::Value;
@@ -266,6 +266,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
             checks.push(usage_prices_check(config, store));
             checks.push(leftovers_check(config, store));
             checks.push(console_check(store));
+            checks.push(desk_check(store));
         }
     }
     if let Ok(config) = &config {
@@ -354,7 +355,17 @@ fn trust_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check 
 
 /// Says whether a console runs (`headwork console`): information only, never a problem.
 fn console_check(store: &Store) -> Check {
-    match store.live_console_sessions() {
+    session_check(store, Role::Console)
+}
+
+/// Says whether a desk runs (`headwork desk`): information only, never a problem.
+fn desk_check(store: &Store) -> Check {
+    session_check(store, Role::Desk)
+}
+
+fn session_check(store: &Store, role: Role) -> Check {
+    let name = role.as_str();
+    match store.live_sessions_of(role) {
         Ok(rows) => {
             let alive: Vec<String> = rows
                 .iter()
@@ -373,17 +384,14 @@ fn console_check(store: &Store) -> Check {
                 .collect();
             if alive.is_empty() {
                 Check::ok(
-                    "console",
-                    "no console runs; open one with `headwork console`",
+                    name,
+                    format!("no {name} runs; open one with `headwork {name}`"),
                 )
             } else {
-                Check::ok(
-                    "console",
-                    format!("{} run: {}", alive.len(), alive.join("; ")),
-                )
+                Check::ok(name, format!("{} run: {}", alive.len(), alive.join("; ")))
             }
         }
-        Err(error) => Check::warn("console", format!("{error}"), "check the store"),
+        Err(error) => Check::warn(name, format!("{error}"), "check the store"),
     }
 }
 

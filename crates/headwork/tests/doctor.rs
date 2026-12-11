@@ -1112,6 +1112,43 @@ fn a_live_console_is_reported_as_an_ok_check_and_its_absence_too() {
 }
 
 #[test]
+fn a_live_desk_is_reported_as_an_ok_check_and_its_absence_too() {
+    let install = install();
+    let none = run(&install, &FakeProbe::default());
+    let check = none.checks.iter().find(|c| c.id == "desk").unwrap();
+    assert_eq!(check.status, Status::Ok, "{}", check.detail);
+    assert!(check.detail.contains("no desk runs"), "{}", check.detail);
+    let mut store = install.home.open_store().unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: "desk-1".to_owned(),
+                task_id: None,
+                role: Role::Desk,
+                rc_name: "desk".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .session_launched(
+            "desk-1",
+            std::process::id(),
+            std::process::id(),
+            "process-group",
+        )
+        .unwrap();
+    drop(store);
+    let report = run(&install, &FakeProbe::default());
+    let check = report.checks.iter().find(|c| c.id == "desk").unwrap();
+    assert_eq!(check.status, Status::Ok, "{}", check.detail);
+    assert!(check.detail.contains("desk-1"), "{}", check.detail);
+}
+
+#[test]
 fn a_store_behind_this_build_is_reported_and_never_migrated() {
     let install = install();
     let path = install.home.root().join("state.db");

@@ -21,6 +21,8 @@ fn worker(branch: &str) -> Scope {
         read_only: vec![GuardPath::new("S:/Code/me-studio")],
         extra_writable: Vec::new(),
         scripts: Vec::new(),
+        projects: Vec::new(),
+        protected: Vec::new(),
         user_only: vec!["scripts/publish-now.sh".to_owned()],
         long_jobs: vec![
             "scripts/rl-run.sh".to_owned(),
@@ -71,6 +73,8 @@ fn console() -> Scope {
             "scripts/ship.sh".to_owned(),
             "scripts/new-worktree.sh".to_owned(),
         ],
+        projects: Vec::new(),
+        protected: Vec::new(),
         deliver_command: None,
         user_only: vec!["scripts/publish-now.sh".to_owned()],
         long_jobs: Vec::new(),
@@ -94,6 +98,238 @@ fn console() -> Scope {
         explorer: false,
         merge_ask: MergeAsk::Clear,
         enforced: RuleId::ALL.to_vec(),
+    }
+}
+
+const ME_SIM: &str = "S:/Code/me-sim/me-sim";
+
+fn desk() -> Scope {
+    Scope {
+        role: Some(Role::Desk),
+        cwd: format!("{HEADWORK_HOME}/desk"),
+        writable: Vec::new(),
+        projects: vec![
+            GuardPath::new(ME_SIM),
+            GuardPath::new("S:/Code/headwork/headwork"),
+            GuardPath::new("S:/Code/me-sim/me-sim-sand"),
+        ],
+        protected: vec![
+            GuardPath::new(&format!("{HEADWORK_HOME}/state.db")),
+            GuardPath::new(&format!("{HEADWORK_HOME}/state.db-wal")),
+        ],
+        ..console()
+    }
+}
+
+fn desk_in(folder: &str) -> Scope {
+    Scope {
+        cwd: folder.to_owned(),
+        ..desk()
+    }
+}
+
+#[test]
+fn desk_write_table() {
+    let config = format!("{HEADWORK_HOME}/config.toml");
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\pad\\a.txt",
+            None,
+        ),
+        (&config, None),
+        ("C:/Users/User/.claude/CLAUDE.md", None),
+        ("C:/Users/User/.headwork/desk/notes.md", None),
+        ("S:/Code/other/notes.md", None),
+        ("S:/Youtube/Library/a.txt", None),
+        ("S:/Code/me-sim/me-sim/src/lib.rs", Some(RuleId::DeskEdit)),
+        ("S:/Code/me-sim/me-sim/README.md", Some(RuleId::DeskEdit)),
+        (
+            "S:/Code/me-sim/me-sim-sand/src/lib.rs",
+            Some(RuleId::DeskEdit),
+        ),
+        (
+            "S:/Code/headwork/headwork/CLAUDE.md",
+            Some(RuleId::DeskEdit),
+        ),
+        ("C:/Users/User/.headwork/state.db", Some(RuleId::DeskEdit)),
+        (
+            "C:/Users/User/.headwork/state.db-wal",
+            Some(RuleId::DeskEdit),
+        ),
+        (
+            "C:/Users/User/.headwork/dash-token-8740",
+            Some(RuleId::DeskEdit),
+        ),
+    ];
+    let scope = desk();
+    for (path, expected) in table {
+        for tool in ["Edit", "Write"] {
+            let call = ToolCall::Write { tool, path };
+            assert_eq!(rule(&check_tool(&scope, &call)), *expected, "{tool} {path}");
+        }
+    }
+}
+
+#[test]
+fn desk_bash_table() {
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        (ME_SIM, "git log --oneline -5", None),
+        (ME_SIM, "git status", None),
+        (ME_SIM, "git diff HEAD~1", None),
+        (ME_SIM, "git commit -m x", Some(RuleId::DeskGit)),
+        (ME_SIM, "git push", Some(RuleId::DeskGit)),
+        (ME_SIM, "git merge main", Some(RuleId::DeskGit)),
+        (ME_SIM, "git rebase main", Some(RuleId::DeskGit)),
+        (ME_SIM, "git reset --hard", Some(RuleId::DeskGit)),
+        (ME_SIM, "git branch -D x", Some(RuleId::DeskGit)),
+        (ME_SIM, "git tag v1", Some(RuleId::DeskGit)),
+        (ME_SIM, "git worktree add ../x", Some(RuleId::DeskGit)),
+        (ME_SIM, "gh pr view 12", None),
+        (ME_SIM, "gh pr merge 12", Some(RuleId::DeskGit)),
+        (ME_SIM, "cargo build", Some(RuleId::DeskBuild)),
+        (ME_SIM, "cargo test -p x", Some(RuleId::DeskBuild)),
+        (
+            ME_SIM,
+            "headwork gate run cpu -- bash scripts/check.sh",
+            Some(RuleId::DeskBuild),
+        ),
+        (ME_SIM, "bash scripts/ship.sh", Some(RuleId::DeskDelivery)),
+        (
+            ME_SIM,
+            "scripts/new-worktree.sh x",
+            Some(RuleId::DeskDelivery),
+        ),
+        (ME_SIM, "rg foo src", None),
+        (ME_SIM, "git -C S:/Code/other commit -m x", None),
+        (
+            USER,
+            "git -C S:/Code/me-sim/me-sim commit -m x",
+            Some(RuleId::DeskGit),
+        ),
+        (
+            USER,
+            "cd S:/Code/me-sim/me-sim && git push",
+            Some(RuleId::DeskGit),
+        ),
+        (
+            USER,
+            "cd S:/Code/me-sim/me-sim && cargo build",
+            Some(RuleId::DeskBuild),
+        ),
+        (USER, "git commit -m x", None),
+        (USER, "git -C C:/Users/User/.claude commit -am x", None),
+        (USER, "cargo install ripgrep", None),
+        (USER, "wevtutil qe System /c:5", None),
+        (USER, "reg query HKLM\\Software", None),
+        (USER, "headwork board", None),
+        (USER, "headwork log headwork-x", None),
+        (USER, "headwork backlog list", None),
+        (USER, "headwork park", Some(RuleId::DeskAdmin)),
+        (USER, "headwork resume", Some(RuleId::DeskAdmin)),
+        (USER, "headwork restart", Some(RuleId::DeskAdmin)),
+        (USER, "headwork update", Some(RuleId::DeskAdmin)),
+        (USER, "headwork tick --install", Some(RuleId::DeskAdmin)),
+        (USER, "headwork tick --uninstall", Some(RuleId::DeskAdmin)),
+        (USER, "headwork spawn headwork x b", Some(RuleId::DeskAdmin)),
+        (USER, "headwork close headwork-x", Some(RuleId::DeskAdmin)),
+        (
+            USER,
+            "headwork backlog refine --apply",
+            Some(RuleId::DeskAdmin),
+        ),
+        (USER, "headwork desk", Some(RuleId::DeskAdmin)),
+        (USER, "bash scripts/publish-now.sh", Some(RuleId::UserOnly)),
+        (
+            USER,
+            "cat C:/Users/User/.headwork/dash-token-8740",
+            Some(RuleId::DeskAdmin),
+        ),
+    ];
+    for (folder, command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&desk_in(folder), &bash(command))),
+            *expected,
+            "{folder}: {command}"
+        );
+    }
+}
+
+#[test]
+fn desk_powershell_and_read_table() {
+    let scope = desk_in(ME_SIM);
+    let powershell: &[(&str, Option<RuleId>)] = &[
+        ("git commit -m x; git push", Some(RuleId::DeskGit)),
+        ("cargo build", Some(RuleId::DeskBuild)),
+        ("Get-ChildItem", None),
+        ("headwork park", Some(RuleId::DeskAdmin)),
+    ];
+    for (command, expected) in powershell {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+            *expected,
+            "PowerShell: {command}"
+        );
+    }
+    for (path, expected) in [
+        (
+            "C:/Users/User/.headwork/dash-token-8740",
+            Some(RuleId::DeskAdmin),
+        ),
+        ("C:/Users/User/.headwork/config.toml", None),
+        ("S:/Code/me-sim/me-sim/src/lib.rs", None),
+    ] {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::Read { path })),
+            expected,
+            "Read: {path}"
+        );
+    }
+}
+
+#[test]
+fn desk_admin_refusals_name_the_tool_and_the_desk() {
+    let scope = desk();
+    for (command, hint) in [
+        ("headwork close headwork-x", "`task_close`"),
+        (
+            "headwork spawn headwork x b",
+            "the desk starts tasks only from tickets",
+        ),
+        ("headwork park", "! headwork"),
+    ] {
+        let decision = check_tool(&scope, &bash(command));
+        let reason = decision.verdict().map(|verdict| verdict.reason.clone());
+        assert!(
+            reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains(hint)),
+            "{command}: {reason:?}"
+        );
+    }
+}
+
+#[test]
+fn desk_uses_delivery_skills_only_inside_the_projects() {
+    let skill = |scope: &Scope, name| rule(&check_tool(scope, &ToolCall::Skill { name }));
+    assert_eq!(skill(&desk_in(ME_SIM), "ship"), Some(RuleId::DeskGit));
+    assert_eq!(skill(&desk_in(ME_SIM), "todo"), None);
+    assert_eq!(skill(&desk(), "ship"), None);
+}
+
+#[test]
+fn the_five_desk_rules_are_enforced() {
+    for rule in [
+        RuleId::DeskEdit,
+        RuleId::DeskGit,
+        RuleId::DeskBuild,
+        RuleId::DeskDelivery,
+        RuleId::DeskAdmin,
+    ] {
+        assert_eq!(
+            rule.mode(),
+            headwork_core::vocabulary::RuleMode::Enforce,
+            "{rule}"
+        );
     }
 }
 
@@ -1411,6 +1647,7 @@ fn reading_a_script_is_not_running_it() {
         let scope = match role {
             Role::Worker => worker("sand"),
             Role::Console => console(),
+            Role::Desk => desk(),
         };
         assert_eq!(
             rule(&check_tool(&scope, &bash(command))),
@@ -1455,6 +1692,7 @@ fn write_table() {
         let scope = match role {
             Role::Worker => worker("sand"),
             Role::Console => console(),
+            Role::Desk => desk(),
         };
         let call = ToolCall::Write { tool: "Edit", path };
         assert_eq!(rule(&check_tool(&scope, &call)), *expected, "{role} {path}");
@@ -2199,6 +2437,17 @@ fn stop_while_waiting_unwatched() {
             },
             None,
             "a lead waits on a part or its review part",
+        ),
+        (
+            StopFacts {
+                role: Role::Desk,
+                last_message: Some("Which one?"),
+                task: None,
+                waiting_on: None,
+                ..unwatched
+            },
+            Some(RuleId::StopPlainQuestion),
+            "the desk may not end a turn with a plain question",
         ),
         (
             StopFacts {

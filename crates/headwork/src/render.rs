@@ -176,9 +176,9 @@ pub(crate) fn board_with(
             task_line(&mut text, task, width, depth, prices, stages);
         }
     }
-    if !board.console.is_empty() {
+    if !board.console.is_empty() || !board.desk.is_empty() {
         text.push_str("\nsessions without a task\n");
-        for console in &board.console {
+        for console in board.console.iter().chain(&board.desk) {
             let _ = writeln!(
                 text,
                 "  {}  {}  {}",

@@ -3,7 +3,7 @@
 //! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel`, `/api/items/go`,
 //! `/api/items/order`, `/api/groom`, `/api/items/<id>/<action>`, `/api/items/<id>/outputs/<output id>/reread`,
 //! `/api/findings/<id>/reopen`, the task actions `/api/tasks/<id>/<action>`, `/api/asks/<id>/answer` and the machine
-//! actions `/api/clean`, `/api/reap`, `/api/park`, `/api/resume`, `/api/console`, `/api/dispatch/pause`,
+//! actions `/api/clean`, `/api/reap`, `/api/park`, `/api/resume`, `/api/console`, `/api/desk`, `/api/dispatch/pause`,
 //! `/api/dispatch/resume`) on 127.0.0.1, behind a
 //! token kept across server runs in the `dash-token-<port>` file of the headwork home. Those writes are the user's, from
 //! the dashboard page; a worker changes the backlog only through its backlog tools. The rule refuses three things:
@@ -125,6 +125,7 @@ const MACHINE_ROUTES: &[&str] = &[
     "/api/park",
     "/api/resume",
     "/api/console",
+    "/api/desk",
     "/api/dispatch/pause",
     "/api/dispatch/resume",
 ];

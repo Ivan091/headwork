@@ -48,6 +48,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::SelfExit { home, .. }
         | Command::Exited { home, .. }
         | Command::Console { home, .. }
+        | Command::Desk { home, .. }
         | Command::Launch { home, .. } => home.as_ref(),
         Command::Board { .. }
         | Command::Status { .. }
@@ -104,6 +105,10 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// dashboard off the default port without `--open` or `--takeover`, and `dev`. Over a sandbox home those run on the fake
 /// terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per command, so a new command does not build until it is placed"
+)]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
         Command::Dispatch {
@@ -200,6 +205,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::ReleaseNotes { .. } => Some("release-notes"),
         Command::Doctor { .. } => Some("doctor"),
         Command::Console { .. } => Some("console"),
+        Command::Desk { .. } => Some("desk"),
         Command::Clean { .. } => Some("clean"),
         Command::Reap { .. } => Some("reap"),
         Command::Leftovers { .. } => Some("leftovers"),

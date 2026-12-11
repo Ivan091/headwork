@@ -298,6 +298,8 @@ text_enum!(
         Hook => "hook",
         /// The console session, acting on the user's words in its pane (`headwork console`).
         Console => "console",
+        /// The desk session, acting on the user's words in its pane (`headwork desk`).
+        Desk => "desk",
     }
 );
 
@@ -662,6 +664,8 @@ text_enum!(
         Worker => "worker" | "child" | "orchestrator" | "root",
         /// The console: an on-demand session the user opens to steer headwork, with no task (`headwork console`).
         Console => "console",
+        /// The desk: an on-demand general session with no task and no worktree (`headwork desk`).
+        Desk => "desk",
     }
 );
 
@@ -717,6 +721,16 @@ text_enum!(
         ConsoleDelivery => "console-delivery",
         /// The console runs an admin command of the headwork CLI instead of its matching tool.
         ConsoleAdmin => "console-admin",
+        /// The desk edits a file inside a project's main checkout or a task worktree, or headwork's own store or token.
+        DeskEdit => "desk-edit",
+        /// The desk runs a git write in a project repository.
+        DeskGit => "desk-git",
+        /// The desk runs a build tool or a gate in a project checkout.
+        DeskBuild => "desk-build",
+        /// The desk runs a project's delivery or worktree script.
+        DeskDelivery => "desk-delivery",
+        /// The desk runs a user-only command of the headwork CLI or a publishing, upload, login or release command.
+        DeskAdmin => "desk-admin",
         /// A question has fewer than two or more than four options.
         AskOptionCount => "ask-option-count",
         /// An option means "needs changes"; the user types changes instead.
@@ -798,6 +812,11 @@ impl RuleId {
             | Self::ConsoleBuild
             | Self::ConsoleDelivery
             | Self::ConsoleAdmin
+            | Self::DeskEdit
+            | Self::DeskGit
+            | Self::DeskBuild
+            | Self::DeskDelivery
+            | Self::DeskAdmin
             | Self::StopPrComment => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
@@ -989,6 +1008,8 @@ text_enum!(
         Unmanaged => "unmanaged" | "orchestrator",
         /// The console session.
         Console => "console",
+        /// The desk session.
+        Desk => "desk",
     }
 );
 
@@ -1150,6 +1171,13 @@ mod tests {
             "console".parse::<UsageRole>(),
             Ok(UsageRole::Console),
             "console usage"
+        );
+        assert_eq!("desk".parse::<Role>(), Ok(Role::Desk), "desk role");
+        assert_eq!("desk".parse::<Actor>(), Ok(Actor::Desk), "desk actor");
+        assert_eq!(
+            "desk".parse::<UsageRole>(),
+            Ok(UsageRole::Desk),
+            "desk usage"
         );
         for rule in RuleId::ALL {
             assert_eq!(rule.as_str().parse::<RuleId>(), Ok(*rule), "{rule}");

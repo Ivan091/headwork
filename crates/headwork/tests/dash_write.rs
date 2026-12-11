@@ -2884,6 +2884,7 @@ fn every_action_route_is_refused_before_admission_and_logs_nothing() {
         ("/api/park", "{}"),
         ("/api/resume", "{}"),
         ("/api/console", "{}"),
+        ("/api/desk", "{}"),
     ];
     for (path, body) in routes {
         let route = WritePath::of(path).unwrap();
@@ -2967,6 +2968,7 @@ fn action_bodies_are_checked_before_anything_runs() {
         ),
         ("/api/resume", r#"{"x":1}"#, "resume takes no fields"),
         ("/api/console", r#"{"x":1}"#, "console takes no fields"),
+        ("/api/desk", r#"{"x":1}"#, "desk takes no fields"),
     ] {
         let answer = act(&mut w, path, body, &detach);
         assert_eq!(answer.status, 400, "{path} {why}: {}", answer.body);
@@ -4111,4 +4113,116 @@ fn the_machine_panel_reports_the_pause() {
     let view = headwork::ops::dash_machine::machine(&w.home.store_path()).unwrap();
     assert!(view.dispatch.paused);
     assert!(view.dispatch.line.unwrap().contains("by user: freeze"));
+}
+
+fn live_desk(w: &mut World, id: &str, title: &str, surface: Option<&str>) {
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: id.to_owned(),
+                task_id: None,
+                role: headwork_core::Role::Desk,
+                rc_name: title.to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .session_launched(id, std::process::id(), std::process::id(), "process-group")
+        .unwrap();
+    if let Some(surface) = surface {
+        w.store
+            .set_session_place(
+                id,
+                &headwork_store::Place {
+                    workspace: "ws-1",
+                    surface,
+                    pane: None,
+                    kind: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_desk_route_opens_a_desk_with_the_desk_config_then_focuses_it() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let opened = act(&mut w, "/api/desk", "{}", &detach);
+    assert_eq!(opened.status, 200, "{}", opened.body);
+    assert_eq!(opened.body["outcome"], "opened", "{}", opened.body);
+    assert_eq!(opened.body["title"], "desk", "{}", opened.body);
+    assert_eq!(last_dash_event(&w)["action"], "desk");
+    let panes = headwork_adapters::host::TerminalHost::panes(&w.host).unwrap();
+    let command = &panes.last().unwrap().command;
+    assert!(command.contains("desk --here"), "{command}");
+    assert!(command.contains("--model opus --effort high"), "{command}");
+    live_desk(&mut w, "desk-1", "desk", Some("surf-3"));
+    let focused = act(&mut w, "/api/desk", "{}", &detach);
+    assert_eq!(focused.body["outcome"], "focused", "{}", focused.body);
+    let again = act(&mut w, "/api/desk", r#"{"new":true}"#, &detach);
+    assert_eq!(again.body["title"], "desk-2", "{}", again.body);
+    let session = act(&mut w, "/api/desk", r#"{"session":"desk-1"}"#, &detach);
+    assert_eq!(session.status, 200, "{}", session.body);
+    assert_eq!(session.body["session"], "desk-1", "{}", session.body);
+}
+
+#[test]
+fn the_desk_route_takes_a_project_and_refuses_an_unknown_one_and_a_session_with_new() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let main = forward(&w.dir.path().join("demo"));
+    let project = act(
+        &mut w,
+        "/api/desk",
+        r#"{"new":true,"project":"demo"}"#,
+        &detach,
+    );
+    assert_eq!(project.status, 200, "{}", project.body);
+    let spawns: Vec<String> = w
+        .host
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("spawn "))
+        .collect();
+    assert!(
+        spawns.last().unwrap().contains(&format!(" in {main} ")),
+        "{spawns:?}"
+    );
+    let unknown = act(&mut w, "/api/desk", r#"{"project":"nope"}"#, &detach);
+    assert_ne!(unknown.status, 200, "{}", unknown.body);
+    assert!(
+        unknown.body.to_string().contains("known projects: demo"),
+        "{}",
+        unknown.body
+    );
+    let both = act(
+        &mut w,
+        "/api/desk",
+        r#"{"new":true,"session":"desk-1"}"#,
+        &detach,
+    );
+    assert_eq!(both.status, 400, "{}", both.body);
+}
+
+#[test]
+fn the_machine_view_lists_every_live_desk_apart_from_the_consoles() {
+    let mut w = analysis_world();
+    let db = w.home.store_path();
+    let view = headwork::ops::dash_machine::machine(&db).unwrap();
+    assert!(view.desk.is_empty(), "no desk yet");
+    live_console(&mut w, Some("surf-1"));
+    live_desk(&mut w, "desk-1", "desk", Some("surf-9"));
+    live_desk(&mut w, "desk-2", "desk-2", None);
+    let view = headwork::ops::dash_machine::machine(&db).unwrap();
+    assert_eq!(view.console.len(), 1, "{:?}", view.console);
+    assert_eq!(view.desk.len(), 2, "{:?}", view.desk);
+    assert_eq!(view.desk[0].title, "desk-2", "newest first");
+    assert_eq!(view.desk[1].session, "desk-1");
+    assert_eq!(view.desk[1].surface.as_deref(), Some("surf-9"));
 }

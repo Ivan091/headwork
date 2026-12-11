@@ -830,6 +830,10 @@ pub fn scope_for(
             ];
             scope.scripts = console_scripts(config);
         }
+        Role::Desk => {
+            writable = Vec::new();
+            desk_scope(&mut scope, store, env)?;
+        }
         Role::Worker => {
             if let Some(task) = task {
                 if let Some(dir) = task_dir(store, env, task)? {
@@ -883,6 +887,35 @@ pub fn scope_for(
     scope.enforced = enforced_rules(config);
     scope.writable = writable;
     Ok(scope)
+}
+
+/// What the desk's guard needs: the project folders it may not change (each main checkout and every recorded worktree), the
+/// store files it may not write and the delivery scripts it may not run.
+fn desk_scope(scope: &mut Scope, store: &Store, env: &HookEnv<'_>) -> Result<()> {
+    scope.scripts = console_scripts(env.config);
+    scope.projects = env
+        .config
+        .projects
+        .values()
+        .map(|project| GuardPath::new(&slashed(&env.home.expand(&project.main))))
+        .chain(
+            store
+                .recorded_worktrees()?
+                .iter()
+                .map(|(_, worktree, _)| GuardPath::new(&slashed(Path::new(&worktree.path)))),
+        )
+        .collect();
+    let root = env.home.root();
+    scope.protected = [
+        "state.db",
+        "state.db-wal",
+        "state.db-shm",
+        "state.db-journal",
+    ]
+    .iter()
+    .map(|file| GuardPath::new(&slashed(&root.join(file))))
+    .collect();
+    Ok(())
 }
 
 /// Whether `command` has `program` as a word of its own: the program itself or a path ending in it (`git`, `/usr/bin/git`,
@@ -1171,7 +1204,7 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         free_slot_while_asking(store, call)?;
     }
     if reply.exit == 0
-        && call.session.role == Role::Console
+        && matches!(call.session.role, Role::Console | Role::Desk)
         && let ToolCall::Write { path, .. } = tool_call(tool, tool_input)
     {
         keep_config_copy(store, call, path)?;
@@ -1221,7 +1254,7 @@ pub const UNSENT_REASON: &str = "headwork: no session takes this message (the co
      with `backlog_add`; any other worker names it in its report.";
 
 /// The addresses no session takes messages at.
-const UNSENT_ADDRESSES: &[&str] = &["console", "headwork"];
+const UNSENT_ADDRESSES: &[&str] = &["console", "desk", "headwork"];
 
 /// Stops a worker's session message to `console` or `headwork`: the console is not a channel and no session is
 /// `headwork`. The message is logged as [`EVENT_UNSENT`] and the call is refused with [`UNSENT_REASON`].

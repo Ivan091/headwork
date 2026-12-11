@@ -968,7 +968,7 @@ impl<'a> Server<'a> {
         let Some((_, role)) = self.identity.managed() else {
             return Vec::new();
         };
-        if role == Role::Console {
+        if matches!(role, Role::Console | Role::Desk) {
             return super::mcp_console::listed();
         }
         let lead = self.is_lead();
@@ -1029,8 +1029,8 @@ impl<'a> Server<'a> {
             bail!("this session is not managed by headwork: its tools are unavailable");
         };
         let session = session.to_owned();
-        if role == Role::Console {
-            return self.console_dispatch(&session, name, args);
+        if matches!(role, Role::Console | Role::Desk) {
+            return self.console_dispatch(&session, role, name, args);
         }
         if super::mcp_console::is_console_only(name) {
             bail!("`{name}` is a tool of the console; a worker does not call it");
@@ -1804,7 +1804,10 @@ impl<'a> Server<'a> {
     /// The tasks a session's `board` and `inbox` show: for a lead or a part, the lead and its parts; `None` for a plain
     /// worker, who sees the whole machine.
     fn group(&self, session: &str) -> Result<Option<Vec<TaskId>>> {
-        if matches!(self.identity.managed(), Some((_, Role::Console))) {
+        if matches!(
+            self.identity.managed(),
+            Some((_, Role::Console | Role::Desk))
+        ) {
             return Ok(None);
         }
         let task = self.own_task(session)?;

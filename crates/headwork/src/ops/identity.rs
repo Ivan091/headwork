@@ -171,6 +171,9 @@ impl Identity {
                 role: Role::Console,
                 ..
             } => Actor::Console,
+            Caller::Recorded {
+                role: Role::Desk, ..
+            } => Actor::Desk,
             Caller::User => Actor::User,
         }
     }

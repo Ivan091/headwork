@@ -13,8 +13,8 @@
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::GitHost;
-use headwork_core::MachineMode;
 use headwork_core::vocabulary::{park_refusal, resume_refusal};
+use headwork_core::{MachineMode, Role};
 use headwork_store::{AskId, Store, TaskId};
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,8 @@ pub enum ActionPath {
     Resume,
     /// `POST /api/console`: open a console, or focus one.
     Console,
+    /// `POST /api/desk`: open a desk, or focus one.
+    Desk,
     /// `POST /api/dispatch/pause`.
     DispatchPause,
     /// `POST /api/dispatch/resume`.
@@ -84,6 +86,7 @@ impl ActionPath {
             "/api/park" => return Some(Self::Park),
             "/api/resume" => return Some(Self::Resume),
             "/api/console" => return Some(Self::Console),
+            "/api/desk" => return Some(Self::Desk),
             "/api/dispatch/pause" => return Some(Self::DispatchPause),
             "/api/dispatch/resume" => return Some(Self::DispatchResume),
             _ => {}
@@ -123,11 +126,12 @@ impl ActionPath {
             Self::Console => 7,
             Self::DispatchPause => 8,
             Self::DispatchResume => 9,
+            Self::Desk => 10,
         }
     }
 
     /// How many actions there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
 
     /// One action of every kind, at the place of its [`Self::ordinal`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -141,6 +145,7 @@ impl ActionPath {
         Self::Console,
         Self::DispatchPause,
         Self::DispatchResume,
+        Self::Desk,
     ];
 
     /// The URL path that names this action. The match names every variant, so a new one does not compile until it has
@@ -156,6 +161,7 @@ impl ActionPath {
             Self::Park => "/api/park".to_owned(),
             Self::Resume => "/api/resume".to_owned(),
             Self::Console => "/api/console".to_owned(),
+            Self::Desk => "/api/desk".to_owned(),
             Self::DispatchPause => "/api/dispatch/pause".to_owned(),
             Self::DispatchResume => "/api/dispatch/resume".to_owned(),
         }
@@ -213,6 +219,15 @@ pub enum Action {
         /// The project whose main checkout the console runs in.
         project: Option<String>,
         /// The live console to focus instead of the newest.
+        session: Option<String>,
+    },
+    /// Open a desk in the host, or focus one (`headwork desk`), as [`Action::Console`] does for a console.
+    Desk {
+        /// Start another desk even while one runs.
+        new: bool,
+        /// The project whose main checkout the desk runs in.
+        project: Option<String>,
+        /// The live desk to focus instead of the newest.
         session: Option<String>,
     },
     /// Pause dispatch.
@@ -372,6 +387,21 @@ impl Action {
                     session,
                 })
             }
+            ActionPath::Desk => {
+                let desk: ConsoleBody = serde_json::from_slice(body).map_err(bad)?;
+                let project = words(desk.project)?;
+                let session = words(desk.session)?;
+                if session.is_some() && (desk.new || project.is_some()) {
+                    return Err(BadBody(
+                        "`session` focuses a live desk and excludes `new` and `project`".to_owned(),
+                    ));
+                }
+                Ok(Self::Desk {
+                    new: desk.new,
+                    project,
+                    session,
+                })
+            }
             ActionPath::DispatchPause => {
                 let pause: PauseBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::DispatchPause {
@@ -401,6 +431,7 @@ impl Action {
             Self::Park { .. } => "park",
             Self::Resume => "resume",
             Self::Console { .. } => "console",
+            Self::Desk { .. } => "desk",
             Self::DispatchPause { .. } => "dispatch-pause",
             Self::DispatchResume => "dispatch-resume",
         }
@@ -417,6 +448,7 @@ impl Action {
             | Self::Park { .. }
             | Self::Resume
             | Self::Console { .. }
+            | Self::Desk { .. }
             | Self::DispatchPause { .. }
             | Self::DispatchResume => None,
         }
@@ -565,25 +597,61 @@ pub fn act(
             new,
             project,
             session,
-        } => {
-            let opened = if let Some(session) = session {
-                super::console::focus_session(store, env.host, session)?
-            } else {
-                super::console::open(
-                    env.home,
-                    store,
-                    env.host,
-                    env.exe,
-                    &super::console::ConsoleStart {
-                        new: *new,
-                        project: project.clone(),
-                        ..super::console::ConsoleStart::from_config(&env.config.console)
-                    },
-                )?
-            };
-            Acted::of(&opened)
-        }
+        } => open_session(
+            store,
+            env,
+            Role::Console,
+            *new,
+            project.as_deref(),
+            session.as_deref(),
+        ),
+        Action::Desk {
+            new,
+            project,
+            session,
+        } => open_session(
+            store,
+            env,
+            Role::Desk,
+            *new,
+            project.as_deref(),
+            session.as_deref(),
+        ),
     }
+}
+
+/// Opens a console or a desk in the host, or focuses one: the live session `session` names, else the newest, else a new one
+/// (always a new one with `new`), with the model and effort of `[console]` or `[desk]`.
+fn open_session(
+    store: &mut Store,
+    env: &Env<'_>,
+    role: Role,
+    new: bool,
+    project: Option<&str>,
+    session: Option<&str>,
+) -> Result<Acted> {
+    let opened = if let Some(session) = session {
+        super::console::focus_session_of(store, env.host, role, session)?
+    } else {
+        let defaults = match role {
+            Role::Desk => super::console::ConsoleStart::desk_from_config(&env.config.desk),
+            Role::Console | Role::Worker => {
+                super::console::ConsoleStart::from_config(&env.config.console)
+            }
+        };
+        super::console::open(
+            env.home,
+            store,
+            env.host,
+            env.exe,
+            &super::console::ConsoleStart {
+                new,
+                project: project.map(ToOwned::to_owned),
+                ..defaults
+            },
+        )?
+    };
+    Acted::of(&opened)
 }
 
 /// Starts a park, or carries a stalled one on. Stricter than the op: [`super::park::park`] carries on any `parking`

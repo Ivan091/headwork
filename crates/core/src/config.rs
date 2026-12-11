@@ -381,6 +381,9 @@ pub struct Config {
     /// The console session's model and effort (`docs/operations.md`, "The console").
     #[serde(default)]
     pub console: ConsoleConfig,
+    /// The desk session's model and effort (`docs/operations.md`, "The desk").
+    #[serde(default)]
+    pub desk: DeskConfig,
     /// Projects by name.
     #[serde(default, rename = "project")]
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
@@ -1764,6 +1767,25 @@ impl Default for ConsoleConfig {
         Self {
             model: Model::Haiku,
             effort: Effort::Medium,
+        }
+    }
+}
+
+/// `[desk]`: what a desk runs on when `headwork desk` is not given `--model` or `--effort`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DeskConfig {
+    /// The model.
+    pub model: Model,
+    /// The effort.
+    pub effort: Effort,
+}
+
+impl Default for DeskConfig {
+    fn default() -> Self {
+        Self {
+            model: Model::Opus,
+            effort: Effort::High,
         }
     }
 }

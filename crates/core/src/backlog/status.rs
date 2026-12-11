@@ -256,7 +256,7 @@ impl BacklogActor {
     #[must_use]
     pub const fn from_actor(actor: crate::Actor, explorer: bool) -> Self {
         match actor {
-            crate::Actor::User | crate::Actor::Console => Self::User,
+            crate::Actor::User | crate::Actor::Console | crate::Actor::Desk => Self::User,
             crate::Actor::Worker if explorer => Self::Explorer,
             crate::Actor::Worker => Self::Worker,
             crate::Actor::Tick | crate::Actor::Hook => Self::Headwork,
