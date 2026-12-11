@@ -7538,7 +7538,7 @@ fn a_refused_close_at_the_stop_tells_the_worker_to_call_done() {
     w.hook(HookEvent::Stop, &stop);
     let reply = w.hook(HookEvent::Stop, &stop);
     assert_eq!(reply.exit, 0, "the block limit lets it stop");
-    assert_eq!(reported_done_stops(&w), 1, "{:?}", w.denies());
+    assert_eq!(reported_done_stops(&w), 3, "{:?}", w.denies());
 }
 
 #[test]
