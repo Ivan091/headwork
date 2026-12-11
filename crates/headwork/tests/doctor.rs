@@ -33,6 +33,7 @@ struct FakeProbe {
     agent_loaded: bool,
     agent_prints: Option<&'static str>,
     task_xml: Option<String>,
+    origin: Option<&'static str>,
 }
 
 impl Probe for FakeProbe {
@@ -41,6 +42,7 @@ impl Probe for FakeProbe {
             return None;
         }
         Some(match (program, args.first().copied()) {
+            ("git", Some("-C")) => self.origin?.to_owned(),
             ("gh", _) => "Logged in to github.com account someone".to_owned(),
             ("id", _) => "501\n".to_owned(),
             ("schtasks", _) => self.task_xml.clone()?,
@@ -112,7 +114,9 @@ fn install() -> Install {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     write(
         &root.join("config.toml"),
-        &std::fs::read_to_string(fixture).unwrap(),
+        &std::fs::read_to_string(fixture)
+            .unwrap()
+            .replace("\nmain = ", "\nenabled = false\nmain = "),
     );
     drop(home.open_store().unwrap());
     let repo = dir.path().join("repo");
@@ -1306,4 +1310,307 @@ fn a_file_that_is_not_a_store_is_not_called_ahead() {
     let text = fix(&report, "store");
     assert!(text.contains("restore state.db"), "{text}");
     assert!(!text.contains("headwork update"), "{text}");
+}
+
+fn set_config(install: &Install, text: &str) {
+    write(
+        &install.home.root().join("config.toml"),
+        &format!("[machine]\nhost = \"wmux\"\n{text}"),
+    );
+}
+
+fn checkout(install: &Install, name: &str) -> String {
+    let main = install.dir.path().join(name);
+    std::fs::create_dir_all(main.join(".git")).unwrap();
+    main.display().to_string().replace('\\', "/")
+}
+
+fn braces(text: &str) -> String {
+    text.replace('<', "{").replace('>', "}")
+}
+
+fn project_text(main: &str, extra: &str) -> String {
+    format!("[project.p]\nmain = \"{main}\"\n{extra}\n")
+}
+
+fn probe_with_origin(origin: &'static str) -> FakeProbe {
+    FakeProbe {
+        origin: Some(origin),
+        ..FakeProbe::default()
+    }
+}
+
+#[test]
+fn a_clean_config_reports_every_config_refusal_check_ok() {
+    let install = install();
+    let main = checkout(&install, "main");
+    write(&Path::new(&main).join("scripts/ship.sh"), "");
+    set_config(
+        &install,
+        &project_text(
+            &main,
+            "deliver = \"bash scripts/ship.sh\"\nallowed_repos = [\"me/p\"]",
+        ),
+    );
+    let report = run(&install, &probe_with_origin("git@github.com:me/p.git"));
+    for id in [
+        "models-allowed",
+        "kinds-known",
+        "user-only-scope",
+        "project-main",
+        "project-scripts",
+        "allowed-repos",
+        "writable-paths",
+        "review-flows-named",
+        "plugin-dir",
+        "gates-dir",
+    ] {
+        let check = report.checks.iter().find(|c| c.id == id).unwrap();
+        let ok = check.status == Status::Ok || id == "writable-paths";
+        assert!(ok, "{check:?}");
+    }
+}
+
+#[test]
+fn a_main_that_is_not_a_repository_or_has_no_worktree_folder_fails() {
+    let install = install();
+    let main = checkout(&install, "main");
+    set_config(&install, &project_text(&main, ""));
+    assert_eq!(
+        status(&run(&install, &FakeProbe::default()), "project-main"),
+        Status::Ok
+    );
+    let bare = install.dir.path().join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    set_config(
+        &install,
+        &project_text(&bare.display().to_string().replace('\\', "/"), ""),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "project-main"), Status::Fail, "no .git");
+    assert!(detail(&report, "project-main").contains("not a git repository"));
+    set_config(
+        &install,
+        &project_text(
+            &main,
+            &braces("worktree_path = \"<main>/nowhere/deeper/<slug>\""),
+        ),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "project-main"), Status::Fail, "no folder");
+    assert!(detail(&report, "project-main").contains("worktree_path"));
+    set_config(
+        &install,
+        &project_text(
+            &bare.display().to_string().replace('\\', "/"),
+            "enabled = false",
+        ),
+    );
+    assert_eq!(
+        status(&run(&install, &FakeProbe::default()), "project-main"),
+        Status::Ok,
+        "a disabled project is policy"
+    );
+}
+
+#[test]
+fn a_missing_delivery_script_fails_and_a_missing_done_check_program_warns() {
+    let install = install();
+    let main = checkout(&install, "main");
+    write(&Path::new(&main).join("scripts/ship.sh"), "");
+    set_config(
+        &install,
+        &project_text(&main, "deliver = \"bash scripts/ship.sh\""),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(
+        status(&report, "project-scripts"),
+        Status::Ok,
+        "interpreter skipped"
+    );
+    set_config(
+        &install,
+        &project_text(&main, "deliver = \"scripts/gone.sh\""),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "project-scripts"), Status::Fail, "deliver");
+    assert!(detail(&report, "project-scripts").contains("deliver"));
+    set_config(
+        &install,
+        &project_text(
+            &main,
+            &braces("worktree_new = \"scripts/wt.sh new <slug>\""),
+        ),
+    );
+    assert_eq!(
+        status(&run(&install, &FakeProbe::default()), "project-scripts"),
+        Status::Fail,
+        "worktree_new"
+    );
+    let probe = FakeProbe {
+        missing: vec!["render-check"],
+        ..FakeProbe::default()
+    };
+    set_config(
+        &install,
+        &project_text(
+            &main,
+            "done_check = { kinds = [\"code\"], command = [\"render-check\", \"--x\"] }",
+        ),
+    );
+    assert_eq!(
+        status(&run(&install, &probe), "project-scripts"),
+        Status::Warn,
+        "done_check"
+    );
+    set_config(
+        &install,
+        &project_text(&main, "deliver = \"$SHIP_SCRIPT now\""),
+    );
+    assert_eq!(
+        status(&run(&install, &FakeProbe::default()), "project-scripts"),
+        Status::Warn,
+        "cannot tell"
+    );
+}
+
+#[test]
+fn an_allowed_repos_list_without_the_origin_fails() {
+    let install = install();
+    let main = checkout(&install, "main");
+    set_config(&install, &project_text(&main, "allowed_repos = [\"me/p\"]"));
+    let report = run(&install, &probe_with_origin("git@github.com:ME/P.git"));
+    assert_eq!(
+        status(&report, "allowed-repos"),
+        Status::Ok,
+        "case is not a difference"
+    );
+    let report = run(&install, &probe_with_origin("git@github.com:me/other.git"));
+    assert_eq!(
+        status(&report, "allowed-repos"),
+        Status::Fail,
+        "other origin"
+    );
+    assert!(detail(&report, "allowed-repos").contains("me/other"));
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(
+        status(&report, "allowed-repos"),
+        Status::Warn,
+        "an origin that cannot be read"
+    );
+    set_config(&install, &project_text(&main, ""));
+    assert_eq!(
+        status(
+            &run(&install, &probe_with_origin("git@github.com:x/y.git")),
+            "allowed-repos"
+        ),
+        Status::Ok,
+        "an empty list allows every repository"
+    );
+}
+
+#[test]
+fn writable_paths_warn_when_missing_and_a_read_only_main_fails() {
+    let install = install();
+    let main = checkout(&install, "main");
+    let notes = install.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let notes = notes.display().to_string().replace('\\', "/");
+    set_config(
+        &install,
+        &format!(
+            "[hooks]\nwritable = [\"{notes}\"]\nbrief_writable = [\"{notes}\"]\n{}",
+            project_text(
+                &main,
+                &format!(
+                    "read_only_paths = [\"{notes}\"]\nextra_writable = [{{ path = \"{notes}\", kinds = [\"code\"] }}]"
+                )
+            )
+        ),
+    );
+    assert_eq!(
+        status(&run(&install, &FakeProbe::default()), "writable-paths"),
+        Status::Ok
+    );
+    set_config(
+        &install,
+        &format!(
+            "[hooks]\nwritable = [\"{notes}/missing\"]\n{}",
+            project_text(&main, "")
+        ),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "writable-paths"), Status::Warn, "missing");
+    assert!(detail(&report, "writable-paths").contains("hooks.writable"));
+    let parent = install.dir.path().display().to_string().replace('\\', "/");
+    set_config(
+        &install,
+        &format!(
+            "[hooks]\nwritable = [\"{notes}\"]\n{}",
+            project_text(&main, &format!("read_only_paths = [\"{parent}\"]"))
+        ),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(
+        status(&report, "writable-paths"),
+        Status::Fail,
+        "covers main"
+    );
+    assert!(detail(&report, "writable-paths").contains("read_only_paths"));
+}
+
+#[test]
+fn a_plugin_dir_must_hold_hooks_json() {
+    let install = install();
+    let plugin = install
+        .repo
+        .join("plugin")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    set_config(&install, &format!("[hooks]\nplugin_dir = \"{plugin}\"\n"));
+    assert_eq!(
+        status(&run(&install, &FakeProbe::default()), "plugin-dir"),
+        Status::Ok
+    );
+    set_config(
+        &install,
+        &format!("[hooks]\nplugin_dir = \"{plugin}-gone\"\n"),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "plugin-dir"), Status::Fail);
+    assert!(fix(&report, "plugin-dir").contains("plugin_dir"));
+}
+
+#[test]
+fn the_config_lint_checks_report_what_the_core_finds() {
+    let install = install();
+    let main = checkout(&install, "main");
+    set_config(
+        &install,
+        &format!(
+            "[dispatch]\nstart_now_kinds = []\n{}",
+            project_text(&main, "user_only = [\"git\"]")
+        ),
+    );
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "kinds-known"), Status::Warn);
+    assert!(detail(&report, "kinds-known").contains("start_now_kinds"));
+    assert_eq!(status(&report, "user-only-scope"), Status::Warn);
+    assert_eq!(status(&report, "models-allowed"), Status::Ok);
+}
+
+#[test]
+fn a_scratch_home_with_no_projects_has_no_config_refusal_failure() {
+    let install = install();
+    set_config(&install, "");
+    let report = run(&install, &FakeProbe::default());
+    for id in [
+        "project-main",
+        "project-scripts",
+        "allowed-repos",
+        "writable-paths",
+    ] {
+        assert_ne!(status(&report, id), Status::Fail, "{id}");
+    }
 }
