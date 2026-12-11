@@ -190,7 +190,7 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the session's newest `session-end` event carries a conversation-switch `reason` (`clear` or `resume`).
+    /// The `reason` of the session's newest `session-end` event, unless a `conversation-adopted` event came after it.
     ///
     /// # Errors
     ///
@@ -199,7 +199,8 @@ impl Store {
         let data: Option<String> = self
             .conn
             .query_row(
-                "SELECT data FROM events WHERE session_id = ?1 AND type = 'session-end' ORDER BY id DESC LIMIT 1",
+                "SELECT data FROM events WHERE session_id = ?1 AND type IN ('session-end', 'conversation-adopted') \
+                 ORDER BY id DESC LIMIT 1",
                 params![id],
                 |row| row.get(0),
             )

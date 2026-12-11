@@ -1748,3 +1748,77 @@ fn a_closer_that_does_not_start_ends_claude_at_once_and_leaves_the_close_to_the_
     launcher.kill().unwrap_or(());
     launcher.wait().unwrap();
 }
+
+fn interrupt(w: &mut World, task: &Task) {
+    use headwork_core::lifecycle::SessionFacts;
+    use headwork_core::{MachineMode, Trigger};
+    w.store
+        .transition(
+            task.id,
+            &Trigger::SessionStarted(SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+}
+
+#[test]
+fn closing_an_interrupted_task_records_the_merged_pull_request_of_its_branch() {
+    use headwork::ops::close::close_with_git;
+    use headwork_adapters::git::{FakeGit, PrState};
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "worked", false, false);
+    interrupt(&mut w, &task);
+    let git_host = FakeGit::new();
+    git_host.set("worked", merged_pr(PrState::Merged));
+    let env = env!(w);
+    close_with_git(&mut w.store, &env, &git_host, task.id, None).unwrap();
+    let recorded = w.store.recorded_prs(task.id).unwrap();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].state, "merged", "recorded as merged");
+}
+
+#[test]
+fn a_host_that_cannot_answer_is_logged_and_the_close_of_an_interrupted_task_goes_on() {
+    use headwork::ops::close::close_with_git;
+    use headwork_adapters::git::FakeGit;
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "worked", false, false);
+    interrupt(&mut w, &task);
+    let git_host = FakeGit::new();
+    git_host.set_lookups_down(true);
+    let env = env!(w);
+    close_with_git(&mut w.store, &env, &git_host, task.id, None).unwrap();
+    let kinds = event_kinds(&w.store, &task);
+    assert!(kinds.iter().any(|k| k == "pr-lookup-failed"), "{kinds:?}");
+    assert_eq!(
+        w.store.task(task.id).unwrap().state,
+        TaskState::Closed,
+        "closed anyway"
+    );
+}
+
+#[test]
+fn closing_a_working_task_does_not_look_up_its_pull_requests_first() {
+    use headwork::ops::close::close_with_git;
+    use headwork_adapters::git::FakeGit;
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "worked", false, false);
+    let git_host = FakeGit::new();
+    git_host.set_lookups_down(true);
+    let env = env!(w);
+    close_with_git(&mut w.store, &env, &git_host, task.id, None).unwrap();
+    let kinds = event_kinds(&w.store, &task);
+    assert!(!kinds.iter().any(|k| k == "pr-lookup-failed"), "{kinds:?}");
+}

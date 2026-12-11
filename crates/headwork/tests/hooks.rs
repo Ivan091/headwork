@@ -9124,6 +9124,53 @@ fn the_conversation_after_a_clear_counts_as_the_sessions_own() {
 }
 
 #[test]
+fn a_second_conversation_switch_is_adopted_after_resume_and_a_nested_one_is_not() {
+    let mut w = world("", false);
+    w.start();
+    let second = "99999999-2222-4333-8444-555555555555";
+    let third = "88888888-2222-4333-8444-555555555555";
+    let nested = "77777777-2222-4333-8444-555555555555";
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": w.session, "reason": "clear" }),
+    );
+    w.hook(
+        HookEvent::SessionStart,
+        &json!({ "session_id": second, "source": "clear" }),
+    );
+    let intruder = w.hook(
+        HookEvent::SessionStart,
+        &json!({ "session_id": nested, "source": "resume" }),
+    );
+    assert_eq!(intruder, HookReply::default(), "a nested resume is nested");
+    let session = w.store.hook_session(&w.session).unwrap().unwrap();
+    assert_eq!(session.conversation_id.as_deref(), Some(second), "kept");
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": second, "reason": "resume" }),
+    );
+    w.hook(
+        HookEvent::SessionStart,
+        &json!({ "session_id": third, "source": "resume" }),
+    );
+    let session = w.store.hook_session(&w.session).unwrap().unwrap();
+    assert_eq!(
+        session.conversation_id.as_deref(),
+        Some(third),
+        "resume switches"
+    );
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": third, "reason": "prompt_input_exit" }),
+    );
+    assert_eq!(
+        w.state(),
+        TaskState::Interrupted,
+        "the third conversation is the session's"
+    );
+}
+
+#[test]
 fn a_start_with_a_foreign_id_that_follows_no_switch_is_not_adopted() {
     let mut w = world("", false);
     w.start();
