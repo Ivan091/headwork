@@ -37,6 +37,7 @@ fn worker(branch: &str) -> Scope {
         ],
         fable_allowed: false,
         task_name: Some("me-sim-sand".to_owned()),
+        item_id: None,
         places: Places {
             home: Some(USER.to_owned()),
             temp: Some(TEMP.to_owned()),
@@ -81,6 +82,7 @@ fn console() -> Scope {
         remotes: Vec::new(),
         fable_allowed: false,
         task_name: None,
+        item_id: None,
         places: Places {
             home: Some(USER.to_owned()),
             temp: Some(TEMP.to_owned()),

@@ -75,7 +75,7 @@ prompt and no more than 600 s ago, and an identical re-ask within 120 s of its d
 finds no push looks again every 50 ms for up to `push_settle_ms` (2000, at most 5000; only while `ask-push` is enforced) before it is refused, since the
 `PreToolUse` hooks of one tool batch run at once (`docs/decisions/2026-12-01-ask-push-settle.md`).
 An ask whose first question is headed `Review` (`core/src/guard/ask.rs::is_review_header`, the one test for the stored kind and the
-`ask-review-file` rule, on the first question only) is raised and reminded like any ask: since 2026-12-08 Review asks are no longer
+`ask-review-file` rule, on the first question only; the rule is also met by an open recorded pull request of the task, which the hook stores as a `link` output titled `Pull request #N` on the task's item and quotes in the ask as `(preview: PR #N)`, `docs/decisions/2026-12-11-review-preview-pr.md`) is raised and reminded like any ask: since 2026-12-08 Review asks are no longer
 batched for a morning push (`docs/decisions/2026-12-08-stored-go-item-runner.md`; the batching was `docs/decisions/2026-11-29-morning-review-batch.md`).
 Migration 0053 dropped the `asks.batched_at` column and the digest, kanban and `ask-opened` event readers of it went too. The hook's
 `tool-used` event of `SendUserFile` carries the `paths` sent (at most 8, 512 characters each).

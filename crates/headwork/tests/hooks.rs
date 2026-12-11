@@ -7000,6 +7000,109 @@ fn the_review_file_is_demanded_for_a_first_question_review_only() {
     assert_eq!(denied_rules(&w), ["ask-review-file"], "the rule");
 }
 
+fn link_item_to_task(w: &mut World) -> i64 {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, MoveVia, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+    let draft = BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: "Worked item".to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let item = w
+        .store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape::default(),
+        )
+        .unwrap()
+        .id;
+    let start = BacklogMove {
+        link: Some(w.task.id),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(item, &start).unwrap();
+    item
+}
+
+#[test]
+fn an_open_pull_request_meets_the_review_file_rule_and_becomes_the_previews_link() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.post("PushNotification", &json!({}));
+    let item = link_item_to_task(&mut w);
+    record_pr(&mut w);
+    let first = two_questions("Review", "Other");
+    assert_eq!(
+        w.pre("AskUserQuestion", &first).exit,
+        0,
+        "the pull request is what is reviewed"
+    );
+    assert!(denied_rules(&w).is_empty(), "{:?}", denied_rules(&w));
+    let outputs = w.store.item_outputs(item).unwrap().current;
+    let link = outputs.iter().find(|output| output.kind == "link").unwrap();
+    assert_eq!(link.title, "Pull request #1");
+    assert_eq!(link.url.as_deref(), Some("https://github.com/o/r/pull/1"));
+    let ask = w
+        .events()
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "ask-opened")
+        .unwrap();
+    assert!(
+        ask.data.to_string().contains("(preview: PR #1)"),
+        "{}",
+        ask.data
+    );
+    w.pre("AskUserQuestion", &first);
+    let again = w.store.item_outputs(item).unwrap().current;
+    assert_eq!(
+        again.iter().filter(|output| output.kind == "link").count(),
+        1,
+        "the same pull request is stored once"
+    );
+}
+
+#[test]
+fn a_merged_pull_request_does_not_meet_the_review_file_rule() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.post("PushNotification", &json!({}));
+    record_pr(&mut w);
+    w.store
+        .record_pr(
+            w.task.id,
+            &headwork_store::PrSeen {
+                repo: "o/r",
+                number: 1,
+                url: "https://github.com/o/r/pull/1",
+                state: "merged",
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let first = two_questions("Review", "Other");
+    assert_eq!(
+        w.pre("AskUserQuestion", &first).exit,
+        2,
+        "nothing to review"
+    );
+    assert_eq!(denied_rules(&w), ["ask-review-file"], "the rule");
+}
+
 #[test]
 fn the_send_user_file_event_drops_unsafe_characters_from_the_paths() {
     let mut w = world("", false);
