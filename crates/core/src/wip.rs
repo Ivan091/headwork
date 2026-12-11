@@ -137,15 +137,6 @@ impl Wip {
         !self.at_limit(ColumnKey::InProgress) && !self.at_limit(ColumnKey::NeedsYou)
     }
 
-    /// Why a runner may not pull, or `None` when it may.
-    #[must_use]
-    pub fn pull_refusal(&self) -> Option<String> {
-        [ColumnKey::InProgress, ColumnKey::NeedsYou]
-            .into_iter()
-            .find(|column| self.at_limit(*column))
-            .map(|column| format!("{}: {}", column, self.fraction(column)))
-    }
-
     /// `count/limit` of `column`, or the bare count with no limit.
     #[must_use]
     pub fn fraction(&self, column: ColumnKey) -> String {
@@ -228,11 +219,6 @@ mod tests {
         assert!(wip(4, 0, &limits).pull_allowed());
         assert!(!wip(5, 0, &limits).pull_allowed());
         assert!(!wip(7, 0, &limits).pull_allowed());
-        assert!(wip(4, 0, &limits).pull_refusal().is_none());
-        assert_eq!(
-            wip(5, 0, &limits).pull_refusal().as_deref(),
-            Some("in_progress: 5/5")
-        );
     }
 
     #[test]
@@ -240,10 +226,6 @@ mod tests {
         let limits = [(ColumnKey::InProgress, 5), (ColumnKey::NeedsYou, 2)];
         assert!(wip(0, 1, &limits).pull_allowed());
         assert!(!wip(0, 2, &limits).pull_allowed());
-        assert_eq!(
-            wip(0, 3, &limits).pull_refusal().as_deref(),
-            Some("needs_you: 3/2")
-        );
     }
 
     #[test]

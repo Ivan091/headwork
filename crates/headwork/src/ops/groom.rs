@@ -18,9 +18,6 @@ use super::epic::spawn_with_brief;
 /// The text of every groom ticket.
 pub const GROOM_TEXT: &str = "Groom the open backlog";
 
-/// The kind word of a proposal's `meta` object: `{"groom": {"action": ..., ...}}`.
-pub const PROPOSAL_META_KEY: &str = "groom";
-
 /// The brief of the groom explorer for ticket `item` in `project`.
 #[must_use]
 pub fn groom_brief(item: i64, project: &str) -> String {

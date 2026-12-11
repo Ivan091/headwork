@@ -1766,15 +1766,6 @@ pub fn edit_with_allow_ask(
     Ok(changed(&[item]))
 }
 
-/// Whether item `id` has allowed commands, so a start that carries them keeps the merge an ask.
-///
-/// # Errors
-///
-/// Fails when the item is unknown or the store fails.
-pub fn has_allow_ask(store: &Store, id: i64) -> Result<bool> {
-    Ok(!store.item_allow_ask(id)?.is_empty())
-}
-
 /// The allowed commands a start for a backlog item takes from the item, and how many it leaves out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemCommands {

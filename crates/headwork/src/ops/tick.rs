@@ -18,7 +18,7 @@ use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
 use headwork_core::backlog::{
     BacklogActor, BlockReason, ItemStatus, Target, block_note_from_error,
 };
-use headwork_core::config::{CrashResume, ResumeOccasion};
+use headwork_core::config::ResumeOccasion;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::ladder::{self, LadderFacts, Rung};
@@ -47,11 +47,10 @@ use super::update::{self as updates, Triggered, TriggeredBy, UpdateStarter};
 use super::{Env, slashed};
 use headwork_core::removal::RemovalDecision;
 
-/// Seconds a finding must have stood quiet before a changed actionable cause is told.
-/// The rules of findings an older build raised and this one no longer does.
 /// How long a held item waits before `item-held-long` stands.
 const HELD_LONG_HOURS: u32 = 24;
 
+/// The rules of findings an older build raised and this one no longer does.
 const RETIRED_FINDINGS: [&str; 4] = [
     "config-stale",
     "config-drift",
@@ -1066,7 +1065,7 @@ impl<'b> Run<'_, 'b> {
     fn auto_resumes(&mut self) -> Result<()> {
         if self.over_sandbox()
             || !self.report.host_up
-            || !CrashResume::Ask.allows(ResumeOccasion::Tick)
+            || !ResumeOccasion::Tick.resumes_after_crash()
         {
             return Ok(());
         }

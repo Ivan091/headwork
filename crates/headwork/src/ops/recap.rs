@@ -10,9 +10,9 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use headwork_core::backlog::{ItemStatus, one_line_text};
+
 use headwork_core::{Actor, RecapKind};
-use headwork_store::{BacklogFilter, EVENT_TOOL, EventFilter, EventRecord, NewRecap, Store, Task};
+use headwork_store::{EVENT_TOOL, EventFilter, EventRecord, NewRecap, Store, Task};
 
 use super::Env;
 
@@ -183,28 +183,6 @@ pub fn mechanical(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Re
          read the brief, the branch's commits and its pull requests, and ask the user when something is unclear\n",
     );
     Ok(text)
-}
-
-/// The backlog items in progress, each as `#<id> <text> (task <name>, <state>)` on one line, in export order.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn in_progress_items(store: &Store) -> Result<Vec<String>> {
-    Ok(store
-        .backlog_items(&BacklogFilter {
-            statuses: vec![ItemStatus::InProgress],
-            ..BacklogFilter::default()
-        })?
-        .into_iter()
-        .map(|item| {
-            let task = item.task.as_ref().map_or_else(
-                || "no task".to_owned(),
-                |task| format!("task {}, {}", task.name, task.state),
-            );
-            format!("#{} {} ({task})", item.id, one_line_text(&item.draft.text))
-        })
-        .collect())
 }
 
 /// Records a mechanical recap of a task. A failure is logged as an event and never stops the caller.

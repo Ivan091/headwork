@@ -84,16 +84,6 @@ pub fn cadence_of(name: &str) -> Cadence {
         .map_or(Cadence::Slow, |(_, cadence)| *cadence)
 }
 
-/// The fast stages in run order.
-#[must_use]
-pub fn fast_stages() -> Vec<&'static str> {
-    STAGES
-        .iter()
-        .filter(|(_, cadence)| *cadence == Cadence::Fast)
-        .map(|(name, _)| *name)
-        .collect()
-}
-
 /// The pass to run now, given the second the next full pass is due, the second the next fast pass is due and whether the
 /// nudge file was touched. A full pass includes the fast stages, so it wins.
 #[must_use]
@@ -116,24 +106,6 @@ pub const fn fast_due_after(ended_s: u64, fast_s: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_fast_stages_are_the_store_only_ones() {
-        assert_eq!(
-            fast_stages(),
-            [
-                "spawn_timeouts",
-                "launch_retries",
-                "asks",
-                "waiting",
-                "queue",
-                "digest",
-                "push_outbox",
-                "held_notices"
-            ],
-            "fast stages"
-        );
-    }
 
     #[test]
     fn the_spawning_stages_are_slow() {

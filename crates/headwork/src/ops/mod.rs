@@ -209,12 +209,6 @@ impl Env<'_> {
         )?;
         Ok(Worktrees::new(self.shell(), self.main_path(task)?))
     }
-
-    /// Runs git commands in `project`'s main checkout, for work that has no task yet.
-    #[must_use]
-    pub fn project_worktrees(&self, project: &ProjectConfig) -> Worktrees {
-        Worktrees::new(self.shell(), self.home.expand(&project.main))
-    }
 }
 
 /// The terminal host the config names; the fake one over a sandbox home or a test scratch home.
@@ -353,15 +347,6 @@ pub fn stage_file(path: &Path, text: &str) -> Result<StagedFile> {
         }
     }
     bail!("no free temp file name next to {}", path.display())
-}
-
-/// Replaces `path` with `text` through a temp file and a rename, so a reader never sees half a file.
-///
-/// # Errors
-///
-/// Fails when the temp file cannot be written or the rename fails.
-pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
-    stage_file(path, text)?.commit()
 }
 
 /// The host label of a task's pane: `<project>/<slug>`.

@@ -1011,22 +1011,11 @@ fn only_a_lack_of_room_is_a_room_refusal() {
 }
 
 #[test]
-fn an_auto_resume_is_allowed_unless_resume_after_crash_is_never() {
-    use headwork_core::config::{CrashResume, ResumeOccasion};
-    let table = [
-        (CrashResume::Always, ResumeOccasion::Logon, true),
-        (CrashResume::Always, ResumeOccasion::Tick, true),
-        (CrashResume::Ask, ResumeOccasion::Logon, false),
-        (CrashResume::Ask, ResumeOccasion::Tick, true),
-        (CrashResume::Never, ResumeOccasion::Logon, false),
-        (CrashResume::Never, ResumeOccasion::Tick, false),
-    ];
-    for (setting, occasion, expected) in table {
-        assert_eq!(
-            setting.allows(occasion),
-            expected,
-            "{setting:?} {occasion:?}"
-        );
+fn a_crashed_session_is_resumed_by_the_tick_but_left_to_the_user_at_logon() {
+    use headwork_core::config::ResumeOccasion;
+    let table = [(ResumeOccasion::Logon, false), (ResumeOccasion::Tick, true)];
+    for (occasion, expected) in table {
+        assert_eq!(occasion.resumes_after_crash(), expected, "{occasion:?}");
     }
 }
 

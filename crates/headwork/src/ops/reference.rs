@@ -35,12 +35,6 @@ const ENUM_KEYS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The config keys that carry a fixed set of values, each with the values it accepts.
-#[must_use]
-pub const fn enum_keys() -> &'static [(&'static str, &'static [&'static str])] {
-    ENUM_KEYS
-}
-
 /// The default value of every config key, as TOML, keyed by dotted path. Project keys sit under `project.<name>`.
 ///
 /// # Errors

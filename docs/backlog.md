@@ -641,7 +641,7 @@ explorer's plan alone is no go for widening what a worker may do. One pure rule,
 for the runner and for `plan_add` and `plan_edit`, which refuse such a child with the same reason. Any other ready child is
 skipped and logged once per child as `epic-child-skipped` with the reason. A child of another project than its epic's runs
 on its own repository's default branch: a dependency of it never waits for the epic. `max_parallel` (default 3, 0 for no limit) counts children of every task kind but `explore`, including a child whose
-task waits in `queued`. With `many_sessions` set, a pass starts at most `many_sessions` minus the sessions live at
+task waits in `queued`. A pass starts at most the constant `many_sessions` (20) minus the sessions live at
 its start: the room is shared by every epic of the pass and lowered only by a start that leaves a task holding its child;
 when it leaves no room for a ready child the pass logs `epic-held` (reason `many-sessions`) once. Worker caps and gates
 apply as for any spawn.
@@ -1135,8 +1135,7 @@ the same way. Each start is a claim, then the start:
   that link is refused too, the item stays `in_progress` with no task and the stale-claim reconcile links it later; it is
   never blocked `task_lost` while its task runs, so a Retry cannot spawn a duplicate.
 
-The starts of one pass are also bounded by `many_sessions` minus the live sessions, as in the epic runner's pass
-(0 for no limit); worker caps, gates and start holds apply as to any spawn. The pass reads the board's column counts (`ops::kanban::wip`) and pulls no plain item while the In progress column holds at least
+The starts of one pass are also bounded by the constant `many_sessions` (20) minus the live sessions, as in the epic runner's pass; worker caps, gates and start holds apply as to any spawn. The pass reads the board's column counts (`ops::kanban::wip`) and pulls no plain item while the In progress column holds at least
 its limit or at least the Needs you limit of items wait on the user, instead of trying a claim for every remaining candidate; it reads them again
 after each claim. Every In progress card counts, not only the items with the go. A store error on one candidate before
 its claim is logged as `item-runner-error` and the pass goes on with the next.
@@ -1202,7 +1201,7 @@ Caps, all of which apply at once:
 - `[dispatch] max_analyzers` (default 1; 0 turns the runner off): the analyzers that hold a slot
   (`Store::analyzers_holding`): every live analyzer, whoever started it (the user's `backlog analyze` included), plus
   fresh claims no analyzer took yet;
-- `[watch] many_sessions` minus the live sessions bounds the starts of one pass;
+- the constant `many_sessions` (20) minus the live sessions bounds the starts of one pass;
 - the machine in `normal` mode only (not while parking or parked);
 - worker caps, gates and start holds, as for any spawn.
 

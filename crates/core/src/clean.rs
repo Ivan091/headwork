@@ -119,8 +119,6 @@ pub enum Plan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "why")]
 pub enum Leave {
-    /// It is the main checkout itself.
-    MainCheckout,
     /// No task of headwork owns it and it is no agent worktree.
     NoTask,
     /// Its task is neither merged nor closed.
@@ -149,7 +147,6 @@ pub enum Leave {
 impl std::fmt::Display for Leave {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MainCheckout => f.write_str("the main checkout"),
             Self::NoTask => f.write_str("no headwork task owns it"),
             Self::TaskActive { state } => write!(f, "its task is {state}"),
             Self::SessionLive => f.write_str("its task is merged but its session still runs"),

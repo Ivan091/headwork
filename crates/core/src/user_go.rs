@@ -48,12 +48,6 @@ impl AllowAsk {
     pub fn command(&self) -> &str {
         &self.command
     }
-
-    /// The user-only patterns it runs, never empty.
-    #[must_use]
-    pub fn patterns(&self) -> &[String] {
-        &self.patterns
-    }
 }
 
 /// Why a spawn may not carry its user-only commands.
@@ -767,7 +761,7 @@ mod tests {
             "the command as given"
         );
         assert_eq!(
-            asks.first().map(AllowAsk::patterns),
+            asks.first().map(|ask| ask.patterns.as_slice()),
             Some(strings(&["scripts/studio-publish.sh"]).as_slice()),
             "the pattern it runs"
         );

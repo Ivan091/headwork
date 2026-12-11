@@ -699,20 +699,6 @@ impl Store {
         u32::try_from(n).map_err(|_| StoreError::OutOfRange(n))
     }
 
-    /// The level of the task's newest review that is not cancelled, or none when it has none.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn newest_review_level(&self, task: TaskId) -> Result<Option<Level>, StoreError> {
-        Ok(self
-            .reviews_of(task)?
-            .into_iter()
-            .rev()
-            .find(|review| review.state != ReviewState::Cancelled)
-            .map(|review| review.level))
-    }
-
     /// Every review of a task, oldest first.
     ///
     /// # Errors

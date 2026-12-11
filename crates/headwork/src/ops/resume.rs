@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_core::backlog::{BacklogSection, render_backlog_section};
-use headwork_core::config::{CrashResume, HostKind, ParkPolicy, ResumeOccasion};
+use headwork_core::config::{HostKind, ParkPolicy, ResumeOccasion};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{JobState, MachineMode, PermissionMode, RecapKind, Role, TaskState};
@@ -409,7 +409,7 @@ fn restore_one(
             open_question: None,
         });
     }
-    if crash && opts.logon && !CrashResume::Ask.allows(ResumeOccasion::Logon) {
+    if crash && opts.logon && !ResumeOccasion::Logon.resumes_after_crash() {
         return Ok(ResumedTask {
             name: task.name.to_string(),
             outcome: TaskOutcome::Skipped {

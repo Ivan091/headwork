@@ -2,7 +2,7 @@
 //! imported from and exported to.
 //!
 //! `backlog_items.position` orders the export: an import keeps file order, a new item goes last. `backlog_items.notes` holds the
-//! sub-bullets one per line. `backlog_files` remembers, per path, when the file was imported and the hash and time of the
+//! sub-bullets one per line. the `backlog_files` table remembers, per path, when the file was imported and the hash and time of the
 //! last export, so an export can tell that the file was edited by hand since.
 
 use std::collections::HashSet;
@@ -2903,42 +2903,6 @@ impl Store {
                 },
             )
             .optional()?)
-    }
-
-    /// Every recorded `backlog.md` path, the one used last (exported, else imported) first.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn backlog_files(&self) -> Result<Vec<BacklogFile>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT path, imported_at, export_hash, exported_at, configured_at FROM backlog_files
-             ORDER BY coalesce(exported_at, imported_at) DESC, path",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(BacklogFile {
-                path: row.get(0)?,
-                imported_at: row.get(1)?,
-                export_hash: row.get(2)?,
-                exported_at: row.get(3)?,
-                configured_at: row.get(4)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// Records that `path` now holds the pointer line whose hash is `hash`, so pointing `[backlog] file` back at it later
-    /// overwrites the pointer without taking it for a hand edit.
-    ///
-    /// # Errors
-    ///
-    /// Returns the SQLite error.
-    pub fn record_backlog_pointer(&self, path: &str, hash: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE backlog_files SET export_hash = ?2 WHERE path = ?1",
-            params![path, hash],
-        )?;
-        Ok(())
     }
 
     /// Records an export of `hash` to `path` and logs `backlog-exported`; `configured` marks it an export of the

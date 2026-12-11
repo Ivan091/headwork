@@ -217,29 +217,6 @@ pub fn bare_address(address: &str) -> &str {
         .trim()
 }
 
-/// The session name a `claude` command line sets with `-n` or `--name`, before any `--`.
-#[must_use]
-pub fn session_name_in(command: &str) -> Option<&str> {
-    let mut words = command.split_whitespace();
-    let program = words.next()?.trim_matches('"');
-    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    if !(base == "claude" || base.eq_ignore_ascii_case("claude.exe")) {
-        return None;
-    }
-    while let Some(word) = words.next() {
-        match word {
-            "--" => return None,
-            "-n" | "--name" => return words.next().map(|name| name.trim_matches('"')),
-            other => {
-                if let Some(name) = other.strip_prefix("--name=") {
-                    return Some(name.trim_matches('"'));
-                }
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
 mod tests {
@@ -324,21 +301,6 @@ mod tests {
         assert!(
             TaskName::resolve("other-x", &projects).is_none(),
             "unknown project"
-        );
-    }
-
-    #[test]
-    fn reads_the_session_name_of_a_claude_command_line() {
-        assert_eq!(session_name_in("wmux -n me-sim-x"), None, "only claude");
-        assert_eq!(
-            session_name_in("C:/bin/claude.exe --name=\"me-sim-x\""),
-            Some("me-sim-x"),
-            "long form"
-        );
-        assert_eq!(
-            session_name_in("claude --remote-control me-sim-x -n me-sim-x -- \"tell -n root\""),
-            Some("me-sim-x"),
-            "short form before the prompt"
         );
     }
 }

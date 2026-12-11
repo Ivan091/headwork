@@ -7,7 +7,7 @@
 //! passes on only the user's pick through its `answer` tool. Either way the answer names one of the ask's options, is
 //! recorded with who gave it, and is carried out at once.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use headwork_core::{Actor, SessionState, TaskState};
 use headwork_store::{AskId, Store, StoredAsk};
 use serde::Serialize;
@@ -107,28 +107,6 @@ fn gone_session_of(store: &Store, ask: &StoredAsk) -> Result<Option<String>> {
         ask.id.0
     ))
     .into())
-}
-
-/// The one ask the tick raised that waits on an answer, for an answer that names no id.
-///
-/// # Errors
-///
-/// Fails when none waits, or when several do (the error lists their ids); also when the store fails.
-pub fn only_waiting(store: &Store) -> Result<AskId> {
-    let waiting = store.waiting_tick_asks()?;
-    match waiting.as_slice() {
-        [only] => Ok(*only),
-        [] => bail!("no ask the tick raised waits on an answer"),
-        several => bail!(
-            "{} asks wait on an answer ({}): name one with `ask`",
-            several.len(),
-            several
-                .iter()
-                .map(|id| id.0.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
 }
 
 /// The option `choice` names: its number from 1, or its whole text without regard to case.
