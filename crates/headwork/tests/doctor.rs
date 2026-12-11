@@ -72,11 +72,12 @@ fn fake_host(_config: &Config) -> anyhow::Result<Box<dyn TerminalHost>> {
 }
 
 struct Install {
-    dir: tempfile::TempDir,
     home: Home,
     claude: PathBuf,
     repo: PathBuf,
     disks: FakeDisks,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: common::TestDir,
 }
 
 fn write(path: &Path, text: &str) {
@@ -137,11 +138,11 @@ fn install() -> Install {
     let disks = FakeDisks::new();
     disks.set(dir.path(), 100 * GIB);
     Install {
-        dir,
         home,
         claude,
         repo,
         disks,
+        dir,
     }
 }
 

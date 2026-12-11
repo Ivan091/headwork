@@ -2158,7 +2158,7 @@ mod tests {
 
     #[test]
     fn a_hand_edit_is_copied_once_however_often_the_copy_is_asked_for() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let home = home_at(dir.path());
         let file = dir.path().join("backlog.md");
         std::fs::write(&file, "edited by hand\n").unwrap();
@@ -2178,7 +2178,7 @@ mod tests {
 
     #[test]
     fn a_held_lock_gives_up_and_a_stale_one_is_taken_over() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let home = home_at(dir.path());
         let held = take_export_lock(&home, Duration::ZERO, EXPORT_LOCK_STALE)
             .unwrap()

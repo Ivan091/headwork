@@ -28,12 +28,13 @@ use headwork_store::{BacklogFilter, BacklogMove, ItemShape, Store};
 use serde_json::{Value, json};
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
     prs: FakeGit,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: common::TestDir,
 }
 
 fn world() -> World {

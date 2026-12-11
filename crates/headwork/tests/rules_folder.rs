@@ -15,7 +15,7 @@ fn config() -> Config {
     Config::parse_tuned(include_str!("../../../tests/fixtures/config.toml"), "test").unwrap()
 }
 
-fn setup() -> (tempfile::TempDir, Home, Config) {
+fn setup() -> (common::TestDir, Home, Config) {
     let dir = common::tempdir();
     let home = Home::at(Some(dir.path().join("home"))).unwrap();
     (dir, home, config())
@@ -52,7 +52,7 @@ fn the_pointer_names_the_role_file_when_the_rules_are_too_long() {
     );
 }
 
-fn worker_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+fn worker_file(dir: &common::TestDir) -> std::path::PathBuf {
     dir.path().join("home/rules/worker.md")
 }
 

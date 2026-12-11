@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn a_sandbox_home_refuses_what_acts_outside_and_keeps_claude_files_inside() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let sandbox = Home::at(Some(dir.path().join("target/headwork-dev/demo"))).unwrap();
         assert!(sandbox.is_sandbox(), "a sandbox by its path");
         assert!(

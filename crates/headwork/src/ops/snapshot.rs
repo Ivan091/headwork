@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn collecting_leaves_the_store_and_the_event_count_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let home = Home::at(Some(dir.path().to_path_buf())).unwrap();
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_folder_target_gets_the_stamped_name_and_a_file_target_is_kept() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let home = Home::at(Some(dir.path().to_path_buf())).unwrap();
         let folder = target(&home, Some(dir.path()));
         assert_eq!(folder.parent().unwrap(), dir.path());

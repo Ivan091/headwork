@@ -82,7 +82,6 @@ impl GitProbe for FixedGit {
 }
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
@@ -92,6 +91,8 @@ struct World {
     task: Task,
     session: String,
     slots: FakeSlots,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: common::TestDir,
 }
 
 fn world(hooks: &str, keep: bool) -> World {

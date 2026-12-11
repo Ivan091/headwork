@@ -178,7 +178,7 @@ mod tests {
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn plain() -> (tempfile::TempDir, GitDirs) {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_tmp::tempdir();
         let git = root.path().join(".git");
         write(&git.join("HEAD"), "ref: refs/heads/feature\n");
         write(&git.join("refs/heads/feature"), &format!("{SHA}\n"));

@@ -26,6 +26,7 @@ struct Fixture {
     config: Config,
     db: rusqlite::Connection,
     lead: Task,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     _dir: tempfile::TempDir,
 }
 

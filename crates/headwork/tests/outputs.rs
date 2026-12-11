@@ -22,11 +22,12 @@ use headwork_core::{Actor, Config};
 use headwork_store::{ItemShape, Store, StoreError};
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: common::TestDir,
 }
 
 fn forward(path: &Path) -> String {

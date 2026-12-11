@@ -19,6 +19,8 @@ use headwork_store::{
     EpicClaim, EventFilter, ItemClaim, ItemShape, Store,
 };
 
+mod common;
+
 const fn limit(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
 }
@@ -125,7 +127,7 @@ fn a_limit_is_set_changed_and_cleared_with_an_event_each() {
 
 #[test]
 fn a_limit_survives_reopening_the_database_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
         let mut store = Store::open(&path).unwrap();

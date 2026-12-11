@@ -20,7 +20,7 @@ fn headwork(home: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn home_with_fixture() -> tempfile::TempDir {
+fn home_with_fixture() -> common::TestDir {
     let home = common::tempdir();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     std::fs::copy(fixture, home.path().join("config.toml")).unwrap();

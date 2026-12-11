@@ -443,13 +443,14 @@ mod tests {
     use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
 
     struct World {
-        _dir: tempfile::TempDir,
         store: Store,
         notes: PathBuf,
         outside: PathBuf,
         roots: NotesRoots,
         item: i64,
         other: i64,
+        /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+        _dir: tempfile::TempDir,
     }
 
     fn item(store: &mut Store, text: &str) -> i64 {
@@ -475,7 +476,7 @@ mod tests {
     }
 
     fn world() -> World {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let notes = dir.path().join("notes");
         let outside = dir.path().join("elsewhere");
         std::fs::create_dir_all(&notes).unwrap();

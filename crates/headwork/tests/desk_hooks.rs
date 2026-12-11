@@ -19,6 +19,8 @@ use headwork_core::{Actor, Config, Role};
 use headwork_store::{EventFilter, NewSession, Store};
 use serde_json::{Value, json};
 
+mod common;
+
 const EXE: &str = "S:/bin/headwork.exe";
 const SESSION: &str = "desk-1";
 const OLD_CONFIG: &str = "old = 1\n";
@@ -41,16 +43,17 @@ impl GitProbe for NoGit {
 }
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
     slots: FakeSlots,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: common::TestDir,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
     let main_text = main.display().to_string().replace('\\', "/");

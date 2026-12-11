@@ -95,6 +95,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: nextest-archive
+      - name: note the system temp
+        shell: bash
+        run: bash scripts/system-temp.sh snapshot
       - name: tests, partition ${{ matrix.partition }} of 3
         shell: bash
         run: bash scripts/check.sh --archive nextest.tar.zst --partition hash:${{ matrix.partition }}/3
@@ -113,6 +116,10 @@ jobs:
             done
           done
           exit "$status"
+      - name: tests left the system temp alone
+        if: always()
+        shell: bash
+        run: bash scripts/system-temp.sh check
       - name: junit
         if: always()
         uses: actions/upload-artifact@v4
@@ -133,6 +140,9 @@ jobs:
         with:
           shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: note the system temp
+        shell: bash
+        run: bash scripts/system-temp.sh snapshot
       - name: gate
         shell: bash
         env:
@@ -152,6 +162,10 @@ jobs:
             done
           done
           exit "$status"
+      - name: tests left the system temp alone
+        if: always()
+        shell: bash
+        run: bash scripts/system-temp.sh check
       - name: junit
         if: always()
         uses: actions/upload-artifact@v4

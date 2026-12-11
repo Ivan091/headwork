@@ -50,11 +50,12 @@ fn stderr(output: &Output) -> String {
 }
 
 struct World {
-    home: tempfile::TempDir,
     review: i64,
     findings: Vec<i64>,
     lead: TaskId,
     part: TaskId,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    home: common::TestDir,
 }
 
 impl World {

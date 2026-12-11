@@ -53,7 +53,24 @@ export TMP="$tests_tmp" TEMP="$tests_tmp" TMPDIR="$tests_tmp"
 
 step() { printf '\n== %s\n' "$1"; }
 
+leftover_marker="$tests_tmp/tests-started"
+
+begin_temp_check() {
+  find target/tmp -maxdepth 1 -name '.tmp*' -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+  touch "$leftover_marker"
+}
+
+end_temp_check() {
+  local left
+  left=$(find target/tmp -maxdepth 1 -name '.tmp*' -newer "$leftover_marker")
+  if [[ -n "$left" ]]; then
+    printf 'tests left temporary folders in target/tmp:\n%s\n' "$left" >&2
+    exit 1
+  fi
+}
+
 run_tests() {
+  begin_temp_check
   export HOME="$tests_tmp/home" USERPROFILE="$tests_tmp/home" HEADWORK_HOME="$tests_tmp/home/.headwork"
   local profile=default
   if [[ -n "${CI:-}" ]]; then
@@ -79,6 +96,8 @@ run_tests() {
     step "cargo test"
     cargo test --workspace --locked --lib --bins --tests
   fi
+  step "tests left no temporary folders"
+  end_temp_check
   if [[ -z "$partition" || "${partition##*:}" == 1/* ]]; then
     step "cargo test --doc"
     cargo test --workspace --locked --doc
@@ -143,6 +162,18 @@ fi
 step "generated reference"
 if ! cargo run -q --locked -p headwork -- config reference | diff -u docs/reference.md -; then
   printf 'docs/reference.md is stale: regenerate it with `headwork config reference > docs/reference.md`\n'
+  exit 1
+fi
+
+step "test temporary folders"
+bare=$(git ls-files -- 'crates/*.rs' | grep -vE '/test_tmp\.rs$|/tests/common/mod\.rs$' | xargs awk '
+  FNR == 1 { in_tests = (FILENAME ~ /\/tests\//) }
+  /^[[:space:]]*#!?\[cfg\(test\)\]/ { in_tests = 1 }
+  in_tests && /tempfile::tempdir\(|tempfile::tempfile\(|TempDir::new\(|Builder::new\(\)\.tempdir\(|NamedTempFile::new\(|env::temp_dir\(/ {
+    print FILENAME ":" FNR
+  }')
+if [[ -n "$bare" ]]; then
+  printf 'tests must take temporary folders from the test_tmp or common helper, under target/tmp:\n%s\n' "$bare"
   exit 1
 fi
 

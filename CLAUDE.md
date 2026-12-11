@@ -105,7 +105,12 @@ On either OS `[machine] host = "zellij"` selects Zellij; `docs/zellij.md` maps e
 
 `HEADWORK_SPAWN_LOG=<file>` makes every external command the crates start append one line to that file, program and first argument
 (`headwork_adapters::spawn`); count with `sort <file> | uniq -c | sort -rn`. Tests keep their temporary folders in
-`target/tmp` (`TMP`, `TEMP` and `TMPDIR` point there under `scripts/check.sh` and nextest) and take git repositories from
+`target/tmp` (`HEADWORK_TEST_TMP` in `.cargo/config.toml`, read by each crate's `#[cfg(test)]` `test_tmp::tempdir()`; the
+integration tests use `common::tempdir()`; never a bare `tempfile::tempdir()` or `env::temp_dir()`, `scripts/check.sh --quick`
+refuses them; `TMP`, `TEMP` and `TMPDIR` point there only under `scripts/check.sh` and nextest). A fixture declares its
+`TempDir` field last, so it drops after the `Store` and children that hold files open (Windows cannot remove an open
+folder). The test step fails when a run leaves a `.tmp*` folder in `target/tmp`
+(`docs/decisions/2026-12-11-test-temp-folders.md`). Tests take git repositories from
 `crates/headwork/tests/common` (`common::tempdir`, `common::git`, `common::new_repo`), which copy a template built once.
 The counts per test binary are in `docs/decisions/2026-12-09-spawn-budget.md`.
 

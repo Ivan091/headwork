@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn pruning_keeps_the_newest_copies_and_other_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         for at in [100, 400, 200, 300, 500] {
             std::fs::write(dir.path().join(format!("state-1-to-2-{at}-7.db")), "").unwrap();
         }

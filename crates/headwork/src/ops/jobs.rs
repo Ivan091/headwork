@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn the_shell_of_a_job_writes_its_output_to_the_log() {
         let shell = headwork_adapters::shell::default_shell();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let log = dir.path().join("job.log");
         let log_text = log.to_str().unwrap();
         let file = open_log(log_text).unwrap();
@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn the_log_is_opened_for_writing_and_appends() {
         use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let log = dir.path().join("job.log");
         std::fs::write(
             &log, "old
@@ -596,7 +596,7 @@ new
 
     #[test]
     fn a_large_log_rotates_and_the_oldest_copy_is_dropped() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let log = dir.path().join("job.log");
         std::fs::write(&log, "newest-content").unwrap();
         std::fs::write(dir.path().join("job.log.1"), "one").unwrap();
@@ -611,7 +611,7 @@ new
 
     #[test]
     fn a_small_log_stays() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let log = dir.path().join("job.log");
         std::fs::write(&log, "x").unwrap();
         rotate_log(&log, 10, 2);

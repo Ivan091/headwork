@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn sessions_are_classified_by_their_recorded_stamp() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let exe = dir.path().join("headwork.exe");
         std::fs::write(&exe, "v1").unwrap();
         let old = build_event(&exe);

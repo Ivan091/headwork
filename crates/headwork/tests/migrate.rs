@@ -29,10 +29,11 @@ fn forward(path: &Path) -> String {
 }
 
 struct Machine {
-    home: tempfile::TempDir,
     origin: std::path::PathBuf,
     clone: std::path::PathBuf,
-    _root: tempfile::TempDir,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    home: common::TestDir,
+    _root: common::TestDir,
 }
 
 impl Machine {

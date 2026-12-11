@@ -36,7 +36,7 @@ fn forward(path: &Path) -> String {
 }
 
 struct Machine {
-    dir: tempfile::TempDir,
+    dir: common::TestDir,
 }
 
 impl Machine {
@@ -457,12 +457,13 @@ fn a_file_that_is_not_utf8_is_not_imported_and_the_error_names_it() {
 }
 
 struct World {
-    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
     brief: PathBuf,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    dir: common::TestDir,
 }
 
 fn world() -> World {

@@ -17,11 +17,41 @@ use headwork_adapters::spawn::Logged;
 
 const TEMPLATE_VERSION: &str = "v1";
 
+/// A temporary folder inside the target folder whose removal is retried: a killed child process or a scanner can hold the
+/// folder for a moment after the test body ended, and `tempfile::TempDir` ignores that failure and leaves the folder behind.
+#[derive(Debug)]
+pub(crate) struct TestDir {
+    dir: Option<tempfile::TempDir>,
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = tempfile::TempDir;
+
+    fn deref(&self) -> &tempfile::TempDir {
+        self.dir.as_ref().unwrap()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let Some(dir) = self.dir.take() else { return };
+        let path = dir.keep();
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
 /// A temporary folder inside the target folder, so tests leave nothing in the system temporary folder.
-pub(crate) fn tempdir() -> tempfile::TempDir {
+pub(crate) fn tempdir() -> TestDir {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(root).unwrap();
-    tempfile::Builder::new().tempdir_in(root).unwrap()
+    TestDir {
+        dir: Some(tempfile::Builder::new().tempdir_in(root).unwrap()),
+    }
 }
 
 /// Runs `git` with `args` in `dir` under a fixed identity and returns its trimmed standard output; fails the test when git does.

@@ -18,6 +18,8 @@ use headwork_store::{
 };
 use rusqlite::Connection;
 
+mod common;
+
 fn store() -> (Store, Config) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     let config = Config::parse(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
@@ -232,8 +234,8 @@ fn the_gate_enum_lets_everything_but_paused_start() {
 
 #[test]
 fn a_part_starts_while_its_lead_is_live_and_waits_once_the_lead_is_over() {
-    let path = std::env::temp_dir().join(format!("dispatch-part-{}.db", std::process::id()));
-    std::fs::remove_file(&path).ok();
+    let dir = common::tempdir();
+    let path = dir.path().join("dispatch-part.db");
     let (_, config) = store();
     let mut store = Store::open(&path).unwrap();
     store.sync_projects(&config).unwrap();

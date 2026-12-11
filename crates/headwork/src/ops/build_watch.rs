@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn only_a_readable_different_build_counts_as_changed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let one = dir.path().join("one");
         std::fs::write(&one, b"a").unwrap();
         let two = dir.path().join("two");

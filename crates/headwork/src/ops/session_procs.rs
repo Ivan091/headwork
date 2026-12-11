@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_sandbox_home_sees_every_recorded_process_gone_and_ends_none() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let sandbox = Home::at(Some(dir.path().join("target/headwork-dev/demo"))).unwrap();
         let plain = Home::at(Some(dir.path().join("home"))).unwrap();
         let own = record_of_own_process();

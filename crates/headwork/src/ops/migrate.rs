@@ -1023,7 +1023,7 @@ mod tests {
 
     #[test]
     fn check_reads_the_working_tree() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir();
         let notes = dir.path().join(NOTES_DIR);
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(

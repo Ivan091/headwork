@@ -6,4 +6,6 @@
 pub mod detect;
 pub mod home;
 pub mod ops;
+#[cfg(test)]
+mod test_tmp;
 pub mod version;

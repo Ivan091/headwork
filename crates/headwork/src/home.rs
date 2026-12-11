@@ -680,7 +680,7 @@ mod tests {
     }
 
     fn folder() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
+        crate::test_tmp::tempdir()
     }
 
     fn programs(dir: &Path) -> (PathBuf, PathBuf) {

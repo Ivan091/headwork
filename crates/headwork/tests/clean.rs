@@ -31,7 +31,6 @@ const EXE: &str = "S:/bin/headwork.exe";
 const DEAD_PID: u32 = 999_999;
 
 struct World {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     main: PathBuf,
     home: Home,
@@ -39,6 +38,8 @@ struct World {
     store: Store,
     host: FakeHost,
     brief: PathBuf,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    _dir: common::TestDir,
 }
 
 fn branch_exists(main: &Path, branch: &str) -> bool {

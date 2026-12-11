@@ -29,12 +29,13 @@ use headwork_store::{BacklogEdit, Dispatch, ItemShape, LaunchFailure, Store, Tas
 const EXE: &str = "S:/bin/headwork.exe";
 
 struct World {
-    _dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
     host: FakeHost,
     brief: PathBuf,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    _dir: common::TestDir,
 }
 
 fn world() -> World {
