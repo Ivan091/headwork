@@ -1,9 +1,10 @@
 //! The `worker-backlog-cli` rule: a worker or an explorer changes no backlog item through the CLI.
 //!
 //! The CLI takes its backlog actor from the store's row of the session `HEADWORK_SESSION` names, so a worker's CLI acts
-//! as that worker; this rule also refuses every `headwork backlog` subcommand but `list` in a worker's session (fail
-//! closed: an unknown subcommand is refused too). Listing stays allowed, and an explorer adds its picked items through
-//! its `backlog_add` tool. The CLI itself refuses a writing command in a session that names a session the store does
+//! as that worker; this rule also refuses every `headwork backlog` subcommand but `list`, `show`, `output list` and
+//! `output add` on the worker's own item in a worker's session (fail closed: an unknown subcommand is refused too).
+//! Reading stays allowed, and an explorer adds its picked items through its `backlog_add` tool. The CLI itself refuses a
+//! writing command in a session that names a session the store does
 //! not know.
 //!
 //! A command that removes or changes `HEADWORK_SESSION` (`env -u HEADWORK_SESSION headwork backlog done 3`) would pass
@@ -21,11 +22,25 @@ use super::{Decision, RuleId};
 /// `--opt=value`.
 const VALUE_OPTIONS: &[&str] = &["--project", "--owner", "--status", "--state"];
 
-/// Refuses `headwork backlog` (also through its old name `todo`), passed as `args`, unless it only lists.
+/// The options `backlog output add` takes a value after, as clap reads them.
+const OUTPUT_ADD_VALUE_OPTIONS: &[&str] = &[
+    "--kind",
+    "--title",
+    "--body",
+    "--body-file",
+    "--path",
+    "--url",
+    "--meta",
+];
+
+/// Refuses `headwork backlog` (also through its old name `todo`), passed as `args`, unless it reads or stores an output on
+/// the worker's own item.
 ///
 /// Fail closed: the option values of [`VALUE_OPTIONS`] are skipped as clap skips them, and the first other word must be
-/// `list`, or there must be none (the bare `backlog` lists); any other subcommand word is denied.
-pub(super) fn check_backlog_cli(args: &[String]) -> Option<Decision> {
+/// `list`, `show`, `output list`, or there must be none (the bare `backlog` lists). `output add <id>` is allowed only when
+/// `<id>` is `own_item`, the item the worker's task is linked to; with no linked item it is refused. Any other subcommand
+/// word is denied.
+pub(super) fn check_backlog_cli(args: &[String], own_item: Option<i64>) -> Option<Decision> {
     let mut words = args.iter().map(String::as_str);
     let mut name = words.next();
     while name.is_some_and(|word| word.starts_with('-')) {
@@ -44,18 +59,62 @@ pub(super) fn check_backlog_cli(args: &[String]) -> Option<Decision> {
             Some(word) => break word,
         }
     };
-    (sub != "list").then(|| {
-        Decision::deny(
-            RuleId::WorkerBacklogCli,
-            format!(
-                "`headwork backlog {sub}` is not a listing: the backlog is the user's, so report what should change, \
-                 or use your backlog tools; `headwork backlog list` stays open to you"
-            ),
-        )
-    })
+    match sub {
+        "list" | "show" => return None,
+        "output" => {
+            let rest: Vec<&str> = words.collect();
+            match rest.iter().find(|word| !word.starts_with('-')) {
+                Some(&"list") => return None,
+                Some(&"add") if matches!((output_add_item(&rest), own_item), (Some(id), Some(own)) if id.parse() == Ok(own)) =>
+                {
+                    return None;
+                }
+                Some(&"add") => return Some(deny_add(own_item)),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    Some(Decision::deny(
+        RuleId::WorkerBacklogCli,
+        format!(
+            "`headwork backlog {sub}` changes the backlog: it is the user's, so report what should change, \
+             or use your backlog tools; `list`, `show` and `output list` stay open to you"
+        ),
+    ))
+}
+
+/// The item id `backlog output add` names: the first word after `add` that is not an option or an option's value.
+fn output_add_item<'a>(rest: &[&'a str]) -> Option<&'a str> {
+    let mut words = rest
+        .iter()
+        .copied()
+        .skip_while(|word| *word != "add")
+        .skip(1);
+    while let Some(word) = words.next() {
+        if OUTPUT_ADD_VALUE_OPTIONS.contains(&word) {
+            words.next();
+        } else if !word.starts_with('-') {
+            return Some(word);
+        }
+    }
+    None
+}
+
+fn deny_add(own_item: Option<i64>) -> Decision {
+    let reason = own_item.map_or_else(
+        || {
+            "your task is linked to no backlog item, so `headwork backlog output add` is refused"
+                .to_owned()
+        },
+        |item| {
+            format!("`headwork backlog output add` stores outputs only on your own item #{item}")
+        },
+    );
+    Decision::deny(RuleId::WorkerBacklogCli, reason)
 }
 
 /// The command's words after `headwork` when it is one.
-pub(super) fn backlog_command(command: &SimpleCommand) -> Option<Decision> {
-    super::headwork_args(command).and_then(check_backlog_cli)
+pub(super) fn backlog_command(command: &SimpleCommand, own_item: Option<i64>) -> Option<Decision> {
+    super::headwork_args(command).and_then(|args| check_backlog_cli(args, own_item))
 }

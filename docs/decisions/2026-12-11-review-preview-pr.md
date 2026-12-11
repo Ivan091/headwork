@@ -1,0 +1,5 @@
+# 2026-12-11: a worker reads the backlog through the CLI, and a pull request stands in for the Review file
+
+`worker-backlog-cli` refused every `headwork backlog` subcommand but `list`, yet most of its denies fell on reads (`show <id>`, `output list`). It now lets `list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the item the worker's task is linked to (`Scope::item_id`, the single item of `task_items`); a task with no linked item, any other id and every other subcommand stay refused (fail closed). The console reads as before.
+
+`ask-review-file` fired 40 times, 39 on tasks that already had a recorded pull request, since a hook cannot call `SendUserFile` and for a code task the pull request is what is reviewed. A task with an open recorded pull request now meets the precondition. When the ask opens with no file sent, the hook stores the pull request as a `link` output (`Pull request #N`, its URL) on the task's single item, once per URL, and appends `(preview: PR #N)` to the ask text, as `review_preview` does for a file. With no open pull request the deny stays; a merged or closed one does not count.

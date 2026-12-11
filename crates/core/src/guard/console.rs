@@ -152,7 +152,7 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
 
 /// `headwork backlog` that only reads: a listing, `show`, `output list` and `refine` without `--apply`.
 fn backlog_read(args: &[String]) -> bool {
-    if super::backlog_cli::check_backlog_cli(args).is_none() {
+    if super::backlog_cli::check_backlog_cli(args, None).is_none() {
         return true;
     }
     let words: Vec<&str> = args

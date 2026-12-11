@@ -930,6 +930,54 @@ pub fn attach_review_preview(
     Ok(Some(added.output))
 }
 
+/// Attaches the open pull request `pr` of the task to the item the task works on, as a `link` output titled
+/// `Pull request #<number>`, and returns it.
+///
+/// A current link to the same URL is not stored again; that output is returned. Nothing for a task with no single item.
+///
+/// # Errors
+///
+/// Fails when the store refuses the output.
+pub fn attach_pr_preview(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    pr: &headwork_store::RecordedPr,
+) -> Result<Option<ItemOutput>> {
+    let Some(item) = store.task_items(task.id.0)?.single() else {
+        return Ok(None);
+    };
+    let held = store
+        .item_outputs(item)?
+        .current
+        .into_iter()
+        .find(|output| {
+            output.kind == OutputKind::Link.as_str()
+                && output.url.as_deref() == Some(pr.url.as_str())
+        });
+    if held.is_some() {
+        return Ok(held);
+    }
+    let title = format!("Pull request #{}", pr.number);
+    let added = add(
+        store,
+        env,
+        &OutputRequest {
+            item_id: item,
+            task_id: Some(task.id.0),
+            kind: OutputKind::Link,
+            title: &title,
+            body: None,
+            path: None,
+            url: Some(&pr.url),
+            meta: None,
+            created_by: &task.name.to_string(),
+            replaces: headwork_store::Replaces::ByKind,
+        },
+    )?;
+    Ok(Some(added.output))
+}
+
 /// One file the backfill found for an item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BackfillCandidate {

@@ -832,6 +832,7 @@ pub fn scope_for(
                         .map(|helper| GuardPath::new(&slashed(Path::new(&helper.path)))),
                 );
                 task_facts(&mut scope, store, env, task, command)?;
+                scope.item_id = store.task_items(task.id.0)?.single();
                 if let Some(project) = config.project(task.project()) {
                     let main = env.home.expand(&project.main);
                     writable.push(GuardPath::new(&slashed(&main.join(SUBAGENT_WORKTREES))));
@@ -1295,7 +1296,11 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
                 Some(task) => store.path_output_within(task, window)?,
                 None => false,
             };
-            if sent || stored {
+            let pull_request = match call.session.task_id {
+                Some(task) => open_pr(store, task)?.is_some(),
+                None => false,
+            };
+            if sent || stored || pull_request {
                 Precondition::Met
             } else {
                 Precondition::Missing
@@ -1389,9 +1394,21 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
     Ok(())
 }
 
+/// The newest open pull request recorded for the task.
+fn open_pr(
+    store: &Store,
+    task: headwork_store::TaskId,
+) -> Result<Option<headwork_store::RecordedPr>> {
+    Ok(store
+        .recorded_prs(task)?
+        .into_iter()
+        .rfind(|pr| pr.state == "open"))
+}
+
 /// For a `Review` ask of a task linked to a backlog item, attaches the file the session sent last as a preview output of the
-/// item and returns the words that quote its id in the ask; `None` when the ask is not a review, the task has no single
-/// item, or nothing was sent within the file window.
+/// item and returns the words that quote its id in the ask; with no file sent, an open recorded pull request becomes a
+/// `link` output of the item and the words quote its number. `None` when the ask is not a review, the task has no single
+/// item, or there is neither a file sent within the file window nor an open pull request.
 fn review_preview(store: &mut Store, call: &Call<'_>, kind: AskKind) -> Result<Option<String>> {
     let Some(task) = call.task.filter(|_| kind == AskKind::Review) else {
         return Ok(None);
@@ -1399,7 +1416,11 @@ fn review_preview(store: &mut Store, call: &Call<'_>, kind: AskKind) -> Result<O
     let Some(sent) =
         store.latest_sent_path(&call.session.id, call.env.config.hooks.file_window_secs)?
     else {
-        return Ok(None);
+        let Some(pr) = open_pr(store, task.id)? else {
+            return Ok(None);
+        };
+        super::outputs::attach_pr_preview(store, &call.env.ops_env(), task, &pr)?;
+        return Ok(Some(format!("(preview: PR #{})", pr.number)));
     };
     let attached = super::outputs::attach_review_preview(store, &call.env.ops_env(), task, &sent)?;
     Ok(attached.map(|output| {
