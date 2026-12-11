@@ -88,8 +88,7 @@ impl Worktrees {
         self
     }
 
-    /// Makes the task's worktree: `git worktree add -b <branch> <worktree>` for `builtin`, else the template. A task with
-    /// a base ([`TaskVars::base`]) fetches `origin` first and starts its branch from that ref.
+    /// Makes the task's worktree: `git worktree add -b <branch> <worktree>` for `builtin`, else the template.
     ///
     /// A `builtin` worktree tries a new branch first. When git refuses because the branch exists, the worktree reuses a branch
     /// an earlier task left when it is empty (no commits beyond the main checkout's `HEAD` or its upstream): it is reset to
@@ -105,14 +104,7 @@ impl Worktrees {
     ) -> Result<(), WorktreeError> {
         match command {
             WorktreeCommand::Builtin => {
-                if vars.base.is_some() {
-                    self.fetch_origin()?;
-                }
-                let add = |flag| {
-                    let mut args = vec!["worktree", "add", flag, vars.branch, vars.worktree];
-                    args.extend(vars.base);
-                    args
-                };
+                let add = |flag| vec!["worktree", "add", flag, vars.branch, vars.worktree];
                 match self.git(&add("-b")) {
                     Err(refused @ WorktreeError::Failed { .. }) => {
                         if self.branch_exists(vars.branch)? && self.branch_is_empty(vars.branch)? {
@@ -125,12 +117,7 @@ impl Worktrees {
                     other => other,
                 }
             }
-            WorktreeCommand::Command(template) => {
-                if vars.base.is_some() {
-                    self.fetch_origin()?;
-                }
-                self.script(&vars.expand(template)?)
-            }
+            WorktreeCommand::Command(template) => self.script(&vars.expand(template)?),
         }
     }
 

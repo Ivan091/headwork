@@ -4092,7 +4092,6 @@ fn tick_run(
     let report = if ctx.home.is_sandbox() {
         let git = git_host(ctx.home);
         let slots = headwork::ops::waiting::FakeSlots::default();
-        let branches = headwork_adapters::branch_diff::FakeBranchDiff::new();
         ctx.with_actor(Actor::Tick, |env| {
             tick_pass(
                 store,
@@ -4104,7 +4103,6 @@ fn tick_run(
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &headwork::ops::update::NoUpdates,
                     slots: &slots,
-                    branches: &branches,
                     dash: &headwork::ops::dash::SystemDash,
                 },
                 pass,
@@ -4133,7 +4131,6 @@ fn tick_run(
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &updates,
                     slots: &slots,
-                    branches: &headwork_adapters::branch_diff::SystemBranchDiff,
                     dash: &headwork::ops::dash::SystemDash,
                 },
                 pass,

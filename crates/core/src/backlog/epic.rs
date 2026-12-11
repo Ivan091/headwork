@@ -488,23 +488,6 @@ pub struct EpicFacts {
     pub today: BacklogDate,
 }
 
-/// Whether the remote URL `url` is on GitHub.
-///
-/// The URL is `https://host/owner/name`, `ssh://git@host/owner/name` or `git@host:owner/name`; the host is `github.com` or
-/// a GitHub Enterprise one named `github.<domain>`. Only such a remote has pull requests to look for.
-#[must_use]
-pub fn is_github_origin(url: &str) -> bool {
-    let url = url.trim();
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = rest.split(['/', ':']).next().unwrap_or_default();
-    let host = authority
-        .rsplit('@')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    host == "github.com" || host.starts_with("github.")
-}
-
 /// The limits one runner pass works under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EpicLimits {

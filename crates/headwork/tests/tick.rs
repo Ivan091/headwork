@@ -57,7 +57,6 @@ struct World {
     children: Vec<Child>,
     updates: FakeStarter,
     slots: headwork::ops::waiting::FakeSlots,
-    branches: headwork_adapters::branch_diff::FakeBranchDiff,
     dash: FakeDash,
 }
 
@@ -165,7 +164,6 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         children: Vec::new(),
         updates: FakeStarter::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
-        branches: headwork_adapters::branch_diff::FakeBranchDiff::new(),
         dash: FakeDash::default(),
     }
 }
@@ -238,7 +236,6 @@ fn run_tick(w: &mut World) -> TickReport {
             limits: w.limits,
             updates: &w.updates,
             slots: &w.slots,
-            branches: &w.branches,
             dash: &w.dash,
         },
     )
@@ -8371,7 +8368,6 @@ fn run_pass(w: &mut World, pass: Pass, cache: &mut TickCache) -> TickReport {
             limits: w.limits,
             updates: &w.updates,
             slots: &w.slots,
-            branches: &w.branches,
             dash: &w.dash,
         },
         pass,

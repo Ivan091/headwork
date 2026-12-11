@@ -180,7 +180,6 @@ fn builtin_worktrees_are_made_listed_and_removed() {
         branch: "sand",
         main: &main_text,
         worktree: &worktree_text,
-        base: None,
     };
     let worktrees = Worktrees::new("bash", &main);
     worktrees.create(&WorktreeCommand::Builtin, &vars).unwrap();
@@ -205,7 +204,6 @@ fn a_failing_script_is_reported() {
         branch: "sand",
         main: "",
         worktree: "",
-        base: None,
     };
     let error = Worktrees::new("bash", &main)
         .create(
@@ -222,7 +220,6 @@ const fn script_vars() -> TaskVars<'static> {
         branch: "sand",
         main: "",
         worktree: "",
-        base: None,
     }
 }
 
@@ -282,116 +279,4 @@ fn porcelain_and_paths() {
         same_path(Path::new("S:\\Code\\X\\"), Path::new("s:/code/x")),
         "same path"
     );
-}
-
-fn repo_with_origin() -> tempfile::TempDir {
-    let dir = repo();
-    let main = dir.path().join("main");
-    let origin = dir.path().join("origin.git");
-    std::fs::create_dir(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
-    git(
-        &main,
-        &["remote", "add", "origin", &origin.display().to_string()],
-    );
-    git(&main, &["push", "-q", "origin", "master"]);
-    git(&main, &["fetch", "-q", "origin"]);
-    dir
-}
-
-fn head_of(dir: &Path, reference: &str) -> String {
-    let output = Command::new("git")
-        .args(["rev-parse", reference])
-        .current_dir(dir)
-        .output_logged()
-        .unwrap();
-    assert!(output.status.success(), "{reference}");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-#[test]
-fn a_worktree_with_a_base_starts_its_branch_from_the_fetched_ref() {
-    let dir = repo_with_origin();
-    let main = dir.path().join("main");
-    let other = dir.path().join("other");
-    git(
-        dir.path(),
-        &[
-            "clone",
-            "-q",
-            &dir.path().join("origin.git").display().to_string(),
-            "other",
-        ],
-    );
-    git(&other, &["checkout", "-q", "-b", "epic-1-sand"]);
-    git(
-        &other,
-        &["commit", "-q", "--allow-empty", "-m", "on the epic"],
-    );
-    git(&other, &["push", "-q", "origin", "epic-1-sand"]);
-    let worktree = dir.path().join("main-part");
-    let (main_text, worktree_text) = (main.display().to_string(), worktree.display().to_string());
-    let vars = TaskVars {
-        slug: "part",
-        branch: "part",
-        main: &main_text,
-        worktree: &worktree_text,
-        base: Some("origin/epic-1-sand"),
-    };
-    Worktrees::new("bash", &main)
-        .create(&WorktreeCommand::Builtin, &vars)
-        .unwrap();
-    assert_eq!(
-        head_of(&worktree, "HEAD"),
-        head_of(&other, "HEAD"),
-        "started from the epic branch, fetched on the way"
-    );
-}
-
-#[test]
-fn a_template_gets_the_base_and_a_fetch() {
-    let dir = repo_with_origin();
-    let main = dir.path().join("main");
-    let marker = dir.path().join("marker");
-    let vars = TaskVars {
-        base: Some("origin/epic-2"),
-        ..script_vars()
-    };
-    Worktrees::new(default_shell(), &main)
-        .create(
-            &WorktreeCommand::Command("echo {base} > ../marker".to_owned()),
-            &vars,
-        )
-        .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(&marker).unwrap().trim(),
-        "origin/epic-2"
-    );
-}
-
-#[test]
-fn the_default_branch_is_read_from_origin_after_a_fetch() {
-    let dir = repo_with_origin();
-    let main = dir.path().join("main");
-    let worktrees = Worktrees::new("bash", &main);
-    worktrees.fetch_origin().unwrap();
-    assert_eq!(worktrees.default_branch().unwrap(), "master");
-}
-
-#[test]
-fn the_default_branch_falls_back_to_main_and_a_missing_origin_fails() {
-    let dir = repo();
-    let main = dir.path().join("main");
-    let worktrees = Worktrees::new("bash", &main);
-    assert!(worktrees.fetch_origin().is_err(), "no origin");
-    let origin = dir.path().join("origin.git");
-    std::fs::create_dir(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
-    git(
-        &main,
-        &["remote", "add", "origin", &origin.display().to_string()],
-    );
-    git(&main, &["push", "-q", "origin", "master:refs/heads/main"]);
-    git(&main, &["fetch", "-q", "origin"]);
-    assert_eq!(worktrees.default_branch().unwrap(), "main");
 }
