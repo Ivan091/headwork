@@ -2,7 +2,7 @@ name: gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches: [master]
   schedule:
@@ -11,12 +11,29 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  issues: read
 
 concurrency:
   group: gate-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  master-green:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: master is green or this pull request fixes it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --label master-red --state open --json number --jq '.[].number')"
+          if [ -n "$open" ] && [[ ",$LABELS," != *",fixes-master-red,"* ]]; then
+            echo "master is red (issue #$open); merge only a pull request labelled fixes-master-red" >&2
+            exit 1
+          fi
+
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 30

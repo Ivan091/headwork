@@ -329,14 +329,24 @@ starting the release.
 
 ### Master red
 
-`master-red.yml` runs when a `gate` run of `push` or `schedule` on master ends in failure (per-SHA concurrency, no cancel).
-The first failure re-runs the failed jobs once (`gh run rerun --failed`), which absorbs a flake. If the re-run (attempt 2) fails
-too, `scripts/master-red.sh` opens one `master-red` issue naming the commit, the failing jobs and tests, and the culprit pull
-request (`gh api repos/<repo>/commits/<sha>/pulls`), and comments on that pull request. A later failing run of the same
-commit adds nothing.
+`master-red.yml` runs when a `gate` run of `push` or `schedule` on master ends, in failure or in success (per-SHA
+concurrency, no cancel). `scripts/master-red.sh` does the work:
 
-Rule: merge nothing else into master until the issue is closed by a fix or a revert. To revert, branch from master and run
-`git revert -m 1 <merge sha>`, then ship it through a pull request like any change.
+- A run whose failed jobs all got no runner is left to `rerun-unacquired`.
+- The first failure re-runs the failed jobs once (`gh run rerun --failed`), which absorbs a flake.
+- If the re-run (attempt 2) fails too, there is one rolling issue labelled `master-red`: the first red commit opens
+  `master red since <short>`; later red runs comment on it with the sha, run, failing tests (nextest `FAIL`, `SIGABRT`,
+  `SIGSEGV`, `TIMEOUT` lines of the failed log, one per `bin test`; `scripts/failing-tests.sh`, tested by
+  `scripts/test-master-red.sh`) and the culprit.
+- The culprit is the first pull request merged after the last master commit with a green gate (push or schedule), not the
+  newest one; it gets a comment linking the issue.
+- A successful master gate closes the open `master-red` issue with a comment naming the green sha and run.
+- The `master-green` job of `gate.yml` fails a pull request while a `master-red` issue is open, unless the pull request has
+  the label `fixes-master-red`. It is a required check once it is in the `gate required` ruleset.
+
+To unblock: label the fixing or reverting pull request `fixes-master-red`; its merge turns master green and the issue closes
+itself. To revert, branch from master and run `git revert -m 1 <merge sha>`, then ship it through a pull request like any
+change.
 
 A hand build plus `install` stays for trying a build before it merges (a later release replaces it only once one is
 published after it was installed):

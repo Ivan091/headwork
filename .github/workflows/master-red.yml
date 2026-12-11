@@ -18,15 +18,18 @@ concurrency:
 
 jobs:
   master-red:
-    if: github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.conclusion == 'failure'
+    if: >-
+      github.event.workflow_run.event != 'pull_request' &&
+      contains(fromJSON('["failure","success"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: re-run once, then raise the issue
+      - name: re-run once, then raise or update the issue, or close it when green
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: bash scripts/master-red.sh
