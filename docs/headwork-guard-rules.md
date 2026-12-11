@@ -12,7 +12,7 @@ is `Log`. `[hooks] enforce_rules` is a retired key (2026-12-10): ignored with on
 ## Enforce
 
 `ask-option-count`, `ask-recommended-first` (retired, never fires), `ask-changes-option`, `ask-review-file`,
-`worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question`, `user-only`, `stop-unfinished`.
+`worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question` (not for the console, whose turns are the user's chat), `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
 `console-edit`, `console-git`, `console-build`, `console-delivery` and `console-admin` are enforced from the start, for the console
@@ -46,7 +46,8 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `worker-edit-outside`, `worker-default-branch`, `worker-force-push`, `worker-fable`, `subagent-opus`, `worker-long-job` | |
 | `worker-backlog-cli`, `worker-dash-write` | `worker-backlog-cli` does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. `worker-dash-write` lets a `headwork dash` (also `cargo run` with or without `--`) through only when a throwaway `HEADWORK_HOME` reaches that command: in front of it or a launcher of it, or set earlier in its own shell or an enclosing one; an assignment in front of another command, after the dash, in a pipeline, subshell or child shell, or undone by `unset`, `export -n`, `env -u` or `env -i` does not count (backlog #467, `docs/decisions/2026-12-07-dash-home-reach.md`) |
 | `stop-merged-not-done` | `Log` mode, checked after the enforced `stop-unfinished`; tells a worker whose pull request merged and whose task has nothing left open (no job, part, review, wait or ask) to call `done`; `stop-wait-unwatched` no longer fires for a pull request the git host says merged (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`) |
-| `stop-wait-unwatched`, `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `merge-ask-unanswered` | |
+| `stop-wait-unwatched` | `Log` mode; does not fire once the turn reported `done` or `blocked`, while background work waits for its notification (background `Bash`, `Monitor`, `Agent`), or while a lead waits on a part, its review part included (`docs/decisions/2026-12-11-stop-gate-exemptions.md`) |
+| `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `merge-ask-unanswered` | |
 | `merge-auto-deletes` | retired 2026-12-09 (one merge flow, `docs/decisions/2026-12-09-one-merge-flow.md`): the id still parses, nothing produces it |
 | `merge-auto-comment` | `gh pr merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Review` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
 | `pr-comment-raw` | a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |

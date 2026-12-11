@@ -213,6 +213,17 @@ fn reading_commands_are_allowed() {
 }
 
 #[test]
+fn the_console_may_end_a_turn_with_a_plain_question() {
+    let mut w = world();
+    let reply = w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Which project should I look at?" }),
+    );
+    assert_eq!(reply.exit, 0, "{reply:?}");
+    assert!(w.rules().is_empty(), "{:?}", w.rules());
+}
+
+#[test]
 fn session_start_injects_the_console_rules_and_no_worker_rules() {
     let mut w = world();
     let reply = w.hook(
