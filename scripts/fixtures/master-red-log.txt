@@ -1,0 +1,5 @@
+gate (windows-latest)	UNKNOWN STEP	2026-12-10T14:43:23.6060411Z         PASS [   0.012s] (   1/2888) headwork ops::analysis::tests::only_a_single_select_go_park_drop_question_picks
+gate (windows-latest)	UNKNOWN STEP	2026-12-10T14:43:23.6061325Z         PASS [   0.013s] (   2/2888) headwork detect::tests::scripts_and_migrations_are_found
+gate (windows-latest)	UNKNOWN STEP	2026-12-10T14:46:34.3161810Z         FAIL [   0.077s] (1409/2888) headwork::tick low_disk_space_warns_once_and_clears_when_space_returns
+gate (windows-latest)	UNKNOWN STEP	2026-12-10T14:47:37.7839869Z         FAIL [   0.077s] (1409/2888) headwork::tick low_disk_space_warns_once_and_clears_when_space_returns
+gate (windows-latest)	UNKNOWN STEP	2026-12-10T14:46:35.0000000Z error: test run failed
