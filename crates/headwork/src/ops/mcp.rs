@@ -2093,6 +2093,39 @@ impl<'a> Server<'a> {
         })
     }
 
+    /// Frees a `done` that a planned review would deadlock: with nothing between base and head there is nothing to
+    /// review, so a requested review of the task is cancelled, and a plan of a task with no recorded pull request is
+    /// cleared.
+    fn drop_empty_review(&mut self, task: Task, session: &str) -> Result<Task> {
+        if task.state == TaskState::Merged {
+            return Ok(task);
+        }
+        let requested = self.store.open_review(task.id)?.is_some_and(|review| {
+            review.task_id == task.id && review.state == headwork_core::ReviewState::Requested
+        });
+        let planned = task.review_plan.is_some() && self.store.recorded_prs(task.id)?.is_empty();
+        if !(requested || planned) || !super::review::nothing_to_review(&self.env, &task) {
+            return Ok(task);
+        }
+        let what = if requested {
+            review_loop::cancel_open(self.store, &task, self.env.actor)?;
+            "requested review cancelled"
+        } else {
+            "planned review cleared"
+        };
+        if planned {
+            self.store.clear_review_plan(task.id)?;
+        }
+        self.store.append_event(
+            self.env.actor,
+            Some(task.id),
+            Some(session),
+            "review-empty-dropped",
+            &json!({ "why": "review-empty: nothing between base and head", "what": what }),
+        )?;
+        Ok(self.store.task(task.id)?)
+    }
+
     fn pr_reply(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
         let id = args
             .get("comment_id")
@@ -2195,6 +2228,7 @@ impl<'a> Server<'a> {
                 return Err(refusal);
             }
         };
+        let task = self.drop_empty_review(task, session)?;
         let outcome = if task.state == TaskState::Merged {
             super::flags::PlannedOutcome::None
         } else {

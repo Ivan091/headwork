@@ -4771,8 +4771,54 @@ fn done_with_a_planned_review_starts_it_and_is_refused() {
 }
 
 #[test]
+fn done_with_a_planned_review_and_nothing_to_review_closes() {
+    let mut w = planned_world(Level::Standard);
+    w.reported();
+    let (is_error, text) = w.tool(
+        worker_identity(&w),
+        "done",
+        &json!({ "summary": "nothing to change" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(w.store.task(w.task.id).unwrap().review_plan, None);
+    assert!(w.store.open_review(w.task.id).unwrap().is_none());
+    assert!(
+        w.events()
+            .iter()
+            .any(|event| event.kind == "review-empty-dropped"),
+        "the reason is logged"
+    );
+}
+
+#[test]
+fn done_with_a_requested_review_and_nothing_to_review_cancels_it_and_closes() {
+    let mut w = planned_world(Level::Standard);
+    w.store
+        .request_review(w.task.id, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    w.reported();
+    let (is_error, text) = w.tool(
+        worker_identity(&w),
+        "done",
+        &json!({ "summary": "nothing to change" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(w.store.open_review(w.task.id).unwrap().is_none());
+    assert!(
+        w.events()
+            .iter()
+            .any(|event| event.kind == "review-empty-dropped"),
+        "the reason is logged"
+    );
+}
+
+#[test]
 fn done_with_a_planned_review_that_cannot_start_asks_for_review_start() {
     let mut w = planned_world(Level::Standard);
+    let tree = w.worktree();
+    std::fs::write(tree.join("change.txt"), "committed").unwrap();
+    git(&tree, &["add", "change.txt"]);
+    git(&tree, &["commit", "-q", "-m", "change"]);
     std::fs::create_dir_all(w.dir.path().join("demo-sand-review")).unwrap();
     let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
     assert!(

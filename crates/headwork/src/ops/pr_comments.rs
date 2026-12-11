@@ -496,6 +496,7 @@ fn follow_up_one(
             plan: ItemPlan {
                 brief: Some(brief.clone()),
                 task_kind: Some(DEFAULT_CHILD_KIND.to_owned()),
+                review: Some(0),
                 ..ItemPlan::default()
             },
             ..ItemShape::default()

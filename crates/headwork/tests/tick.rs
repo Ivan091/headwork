@@ -6169,6 +6169,41 @@ unsettled_timeout_min = 0
     }
 
     #[test]
+    fn a_review_requested_over_an_hour_ago_is_cancelled_when_the_lead_has_no_pull_request() {
+        let mut w = world_extra(false, REVIEWS);
+        let lead = working_lead(&mut w);
+        requested_review(&mut w, &lead, 61);
+        let report = run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Cancelled,
+            "{:?}",
+            report.lines
+        );
+    }
+
+    #[test]
+    fn a_review_with_nothing_to_review_is_cancelled_at_once() {
+        let mut w = world_extra(false, REVIEWS);
+        let lead = spawn_task(&mut w, "plan");
+        let child = sleeper();
+        let pid = child.id();
+        w.children.push(child);
+        start(&mut w, &lead, pid, pid);
+        w.git.set("plan", pr(PrState::Open));
+        run_tick(&mut w);
+        assert_eq!(state(&w, &lead), TaskState::InReview, "in review");
+        requested_review(&mut w, &lead, 31);
+        let report = run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Cancelled,
+            "{:?}",
+            report.lines
+        );
+    }
+
+    #[test]
     fn a_review_requested_five_minutes_ago_is_left_even_with_an_open_pull_request() {
         let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
@@ -9058,6 +9093,29 @@ mod comment_sessions {
 
     fn items(w: &World) -> Vec<headwork_core::backlog::BacklogItem> {
         w.store.backlog_items(&BacklogFilter::default()).unwrap()
+    }
+
+    #[test]
+    fn a_follow_up_for_a_pr_comment_plans_no_review() {
+        let mut w = world_extra(
+            false,
+            "\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n",
+        );
+        closed_with_merged_pr(&mut w);
+        w.git.set_comments(
+            PR_URL,
+            vec![remark("IC_1", "Ivan091", "the retry is wrong")],
+        );
+        run_tick(&mut w);
+        let filed = items(&w);
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(w.store.backlog_plan(filed[0].id).unwrap().review, Some(0));
+        let linked = filed[0].task.clone().unwrap();
+        assert_eq!(
+            w.store.task(TaskId(linked.id)).unwrap().review_plan,
+            None,
+            "the follow-up task plans no review"
+        );
     }
 
     #[test]
