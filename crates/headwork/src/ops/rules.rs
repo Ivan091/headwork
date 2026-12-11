@@ -548,11 +548,7 @@ pub fn without_section(text: &str, heading: &str) -> String {
 
 fn fill(text: &str, config: &Config, exe: &Path, card: Option<&Card<'_>>) -> String {
     let exe_text = slashed(exe);
-    let mode = if config.hooks.enforce {
-        "enforced"
-    } else {
-        "enforced or only logged, rule by rule"
-    };
+    let mode = "enforced or only logged, rule by rule";
     let mut out = text
         .replace(&slot("exe"), &exe_text)
         .replace(&slot("mode"), mode);

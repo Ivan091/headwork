@@ -1,0 +1,14 @@
+id = "2026-12-11-retire-hooks-enforce"
+title = "Drop hooks.enforce from config.toml: rules and tick stages follow their mode in code"
+since = "2026-12-11"
+requires = ["headwork"]
+why = """`[hooks] enforce` is retired: headwork loads a config that still sets it with one warning and ignores it. A guard rule \
+now blocks only by its mode in code (`RuleId::mode`) and each tick stage acts or shadows by its mode in code (`TickStage`). A \
+machine that set `enforce = true` loses the force-all switch: rules in log mode only log would-deny events again, and reaping, \
+runaway kills, nudges and the close of dropped tasks stay in shadow mode. Delete the key from ~/.headwork/config.toml to \
+silence the warning."""
+check = '! grep -q "^enforce *=" ~/.headwork/config.toml'
+
+[[step]]
+kind = "confirm"
+run = "headwork config check"

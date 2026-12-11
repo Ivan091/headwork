@@ -58,7 +58,7 @@ cargo run -p headwork -- close <name> [--force]   # close a task, verified; --fo
 cargo run -p headwork -- answer <ask-id> <choice>  # answer an ask the tick raised (e.g. keep or delete a worktree) by option number or text
 cargo run -p headwork -- retitle [<name>]   # set the pane titles (name, model, effort) of live sessions
 cargo run -p headwork -- rule test "<cmd>" [--task N] [--branch B] [--background]   # would the guard deny it?
-cargo run -p headwork -- tick [--json]                 # reconcile the store with panes, processes, PRs, disks; shadow unless hooks.enforce
+cargo run -p headwork -- tick [--json]                 # reconcile the store with panes, processes, PRs, disks; each stage acts or shadows by its `TickStage` mode
 cargo run -p headwork -- tick --install | --uninstall  # create or remove the Windows task "headwork tick" or the macOS launch agent (after the user's Allow tap)
 cargo run -p headwork -- reap [--dry-run] [--json]     # end what ended sessions left running and orphaned idle tail/bash
 cargo run -p headwork -- leftovers [--all] [--json] | clear (<rc name or session id>... | --all)   # ended sessions that left no `/exit`, still listed in the Claude app; clear after archiving them there

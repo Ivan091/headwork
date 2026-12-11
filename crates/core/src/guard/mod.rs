@@ -306,7 +306,7 @@ pub struct Scope {
     pub explorer: bool,
     /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`).
     pub merge_ask: MergeAsk,
-    /// The rules whose denies block (their `RuleId::mode`, or the retired `[hooks] enforce`). Where two
+    /// The rules whose denies block (their `RuleId::mode`). Where two
     /// rules refuse one command, the blocking one is reported, so a shadow rule never hides an enforced one.
     pub enforced: Vec<RuleId>,
 }

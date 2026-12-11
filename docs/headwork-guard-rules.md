@@ -7,7 +7,7 @@ config edit on each machine.
 
 The retired `[hooks] enforce` key is still read: on, every rule blocks even where its mode
 is `Log`. `[hooks] enforce_rules` is a retired key (2026-12-10): ignored with one warning. The rules text keeps its
-`{mode}` placeholder, filled with "enforced or only logged, rule by rule" (or "enforced" under `hooks.enforce`).
+`{mode}` placeholder, filled with "enforced or only logged, rule by rule".
 
 ## Enforce
 

@@ -246,7 +246,7 @@ fn rule_test_decides_a_command_without_a_task() {
     );
     let output = headwork(home.path(), &["rule", "test", "git status && gh pr list"]);
     assert!(output.status.success(), "{}", stdout(&output));
-    assert_eq!(stdout(&output), "allow (worker, shadow)\n", "allowed");
+    assert_eq!(stdout(&output), "allow (worker)\n", "allowed");
     let output = headwork(
         home.path(),
         &["rule", "test", "scripts/publish-now.sh", "--json"],
@@ -266,7 +266,7 @@ fn rule_test_decides_a_command_without_a_task() {
 }
 
 #[test]
-fn tick_runs_in_shadow_mode_on_an_empty_store() {
+fn tick_runs_on_an_empty_store() {
     let home = common::tempdir();
     let config = fixture("config.toml")
         .replace(
@@ -284,7 +284,10 @@ fn tick_runs_in_shadow_mode_on_an_empty_store() {
     let output = headwork(home.path(), &["tick", "--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let json: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
-    assert_eq!(json["enforce"], false, "shadow by default");
+    assert!(
+        json.get("enforce").is_none(),
+        "the report has no enforce switch"
+    );
     assert_eq!(json["host_up"], false, "the host is not there");
     assert!(home.path().join("tick.lock").exists(), "the lock file");
 }

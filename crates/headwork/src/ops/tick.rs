@@ -3,10 +3,10 @@
 //!
 //! Recording what happened is bookkeeping and always runs: a spawn that timed out, a pane that vanished, a pull
 //! request that merged, the queue, answers to the tick's own asks. Ending things (processes, merged tasks past their
-//! grace, runaway writers) is enforcement and runs only with `hooks.enforce`; in shadow mode the tick reports each as
+//! grace, runaway writers) is enforcement and runs only for a [`TickStage`] that acts; in shadow mode the tick reports each as
 //! a `shadow` finding and acts on none. The exceptions are the stages of [`TickStage`], fixed in code: the checked
-//! close of a merged task past its grace and the ending of a closing task's own session act whatever `hooks.enforce`
-//! says. A finding that stands is logged once and cleared when it ends.
+//! close of a merged task past its grace and the ending of a closing task's own session act; the others stay in shadow
+//! mode. A finding that stands is logged once and cleared when it ends.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -193,6 +193,8 @@ pub struct TickEnv<'a> {
     pub slots: &'a dyn super::waiting::SlotProbe,
     /// Keeps the dashboard running; [`super::dash::SystemDash`] in production.
     pub dash: &'a dyn super::dash::DashStarter,
+    /// Stages that act besides those [`TickStage::acts`] fixes in code; empty in production, set by tests that exercise an acting stage.
+    pub also_acting: &'a [TickStage],
 }
 
 /// Event: the tick took away a gate slot or waiter file whose process is gone.
@@ -232,8 +234,6 @@ pub struct Line {
 /// What one tick did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TickReport {
-    /// Whether enforcement was on.
-    pub enforce: bool,
     /// Whether the terminal host answered.
     pub host_up: bool,
     /// The queue was held back because a disk is nearly full.
@@ -290,12 +290,10 @@ pub fn tick_pass(
         store,
         t: tick_env,
         limits: tick_env.limits,
-        enforce: env.config.hooks.enforce,
         pass,
         seen: BTreeMap::new(),
         stopped: Vec::new(),
         report: TickReport {
-            enforce: env.config.hooks.enforce,
             host_up,
             queue_paused: pass == Pass::Fast && cache.queue_paused,
             lines: Vec::new(),
@@ -356,11 +354,16 @@ pub fn tick_pass(
     Ok(run.report)
 }
 
+impl Run<'_, '_> {
+    fn acts(&self, stage: TickStage) -> bool {
+        stage.acts() || self.t.also_acting.contains(&stage)
+    }
+}
+
 struct Run<'a, 'b> {
     store: &'a mut Store,
     t: &'a TickEnv<'b>,
     limits: Limits,
-    enforce: bool,
     pass: Pass,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
@@ -941,7 +944,7 @@ impl<'b> Run<'_, 'b> {
             if let Some(session) = &session {
                 self.store
                     .set_session_state(&session.id, SessionState::Gone, actor)?;
-                if self.enforce {
+                if self.acts(TickStage::SpawnTimeout) {
                     let shape = self.store.task(id)?.shape;
                     self.end_session(id, shape, session)?;
                 }
@@ -1674,7 +1677,7 @@ impl<'b> Run<'_, 'b> {
             }
             let mut facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
             let key = format!("merged-grace:{}", task.name);
-            if !TickStage::MergedGrace.acts(self.enforce) {
+            if !self.acts(TickStage::MergedGrace) {
                 let ready = headwork_core::apply(&task.snapshot(), &Trigger::Close(facts)).is_ok();
                 if ready {
                     self.standing(
@@ -1784,7 +1787,7 @@ impl<'b> Run<'_, 'b> {
     fn reported_done(&mut self) -> Result<()> {
         for id in self.store.tasks_in(TaskState::Working)? {
             let task = self.store.task(id)?;
-            if task.keep || !TickStage::ReportedDone.acts(self.enforce) {
+            if task.keep || !self.acts(TickStage::ReportedDone) {
                 continue;
             }
             let Some(age) = self.store.done_report_age_s(id)? else {
@@ -1863,7 +1866,7 @@ impl<'b> Run<'_, 'b> {
                 "keep".to_owned()
             } else {
                 merged_idle_reason(
-                    TickStage::MergedGrace.acts(self.enforce),
+                    self.acts(TickStage::MergedGrace),
                     headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
                         .err()
                         .map(|refusal| refusal.to_string()),
@@ -1888,7 +1891,7 @@ impl<'b> Run<'_, 'b> {
 
     fn closing(&mut self) -> Result<()> {
         let actor = self.actor();
-        if self.enforce {
+        if self.acts(TickStage::DroppedClose) {
             let dropped = self.store.tasks_in(TaskState::Dropped)?;
             let mut parts_first = Vec::with_capacity(dropped.len());
             for id in dropped {
@@ -1925,8 +1928,7 @@ impl<'b> Run<'_, 'b> {
             if age < self.limits.closing_grace {
                 return Ok(());
             }
-            if let Some(session) = session.filter(|_| TickStage::ClosingSession.acts(self.enforce))
-            {
+            if let Some(session) = session.filter(|_| self.acts(TickStage::ClosingSession)) {
                 let exited = self.exit_claude(id, &session)?;
                 if exited && let Some(launcher) = session.launcher() {
                     super::close::wait_until(LAUNCHER_AFTER_EXIT, || {
@@ -1998,7 +2000,8 @@ impl<'b> Run<'_, 'b> {
     /// `review-failed` until the lead gets a newer review or ends.
     fn reviews(&mut self) -> Result<()> {
         let env = self.env();
-        let watched = super::review_watch::watch(self.store, env, self.enforce)?;
+        let watched =
+            super::review_watch::watch(self.store, env, self.acts(TickStage::ReviewWatch))?;
         for (id, error) in &watched.errors {
             self.error(&format!("review-watch:{id}"), None, error)?;
         }
@@ -2102,7 +2105,7 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Settles every review an older build left in `asking`, on every tick and whatever `[hooks] enforce` says: disputes
+    /// Settles every review an older build left in `asking`, on every tick: disputes
     /// no longer ask the user, so each asked finding is kept, one finding at a time so the digest can list it.
     fn asking_reviews(&mut self, env: &Env<'_>) -> Result<()> {
         let watched = super::review_watch::settle_asking(self.store, env)?;
@@ -2484,7 +2487,7 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Finds what ended sessions left running and orphaned idle `tail` and `bash` (`headwork reap`). Under `hooks.enforce`
+    /// Finds what ended sessions left running and orphaned idle `tail` and `bash` (`headwork reap`). Under `TickStage::ReapStray`
     /// it ends them and tells each as an applied `reap-stray` finding; otherwise each stands as a shadow finding
     /// `reap-stray:<pid>` and nothing is ended.
     fn reap(&mut self) -> Result<()> {
@@ -2493,7 +2496,7 @@ impl<'b> Run<'_, 'b> {
         }
         let (procs, shells_known) = self.t.slots.snapshot();
         let options = super::reap::ReapOptions {
-            dry_run: !self.enforce,
+            dry_run: !self.acts(TickStage::ReapStray),
         };
         let report =
             super::reap::reap_snapshot(self.store, self.env(), options, &procs, shells_known)?;
@@ -2581,7 +2584,7 @@ impl<'b> Run<'_, 'b> {
             )
         });
         let wants_end = task.is_some() && (!live || volume_stopped);
-        let (status, ended) = match (&task, wants_end, self.enforce) {
+        let (status, ended) = match (&task, wants_end, self.acts(TickStage::RunawayKill)) {
             (Some(task), true, true) => match self.store.session_of(task.id)? {
                 Some(session) => (
                     Status::Applied,
@@ -2773,7 +2776,7 @@ impl<'b> Run<'_, 'b> {
         let detail = serde_json::json!({
             "rung": rung.word(), "cause": verdict.word, "task": task.name.to_string(), "model": task.model,
         });
-        if !self.enforce {
+        if !self.acts(TickStage::StuckLadder) {
             let logged = self
                 .store
                 .seconds_since_event(id, "would-ladder")?
@@ -3044,7 +3047,7 @@ impl<'b> Run<'_, 'b> {
 
     /// Types the cause's nudge line into a quiet session's pane, once per cause per episode (the words already nudged
     /// ride in the finding's detail), only while the screen shows the idle prompt, and never into a session that is not a task's. In
-    /// shadow mode it logs a `would-nudge` event instead; under `hooks.enforce` it sends the line and logs `nudge`.
+    /// shadow mode it logs a `would-nudge` event instead; under `TickStage::Nudge` it sends the line and logs `nudge`.
     /// The verdict a `stuck` finding of this session would carry on this look, with the words already nudged in the
     /// episode carried over from the open finding's detail. A detail that does not parse starts the memory afresh.
     fn stuck_verdict(
@@ -3081,7 +3084,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Types the nudge due for the cause into the session's pane (see `StuckVerdict::nudge_due`) and returns whether it
-    /// did. In shadow mode it logs a `would-nudge` event instead; under `hooks.enforce` it sends the line and Enter and
+    /// did. In shadow mode it logs a `would-nudge` event instead; under `TickStage::Nudge` it sends the line and Enter and
     /// logs `nudge`. The word counts as nudged once the line is in the pane, even when Enter then fails, so a stranded
     /// line is reported as a tick error and never typed twice; a line that could not be typed is tried again later.
     fn nudge(
@@ -3098,7 +3101,7 @@ impl<'b> Run<'_, 'b> {
         };
         let word = cause.word();
         let actor = self.actor();
-        if !self.enforce {
+        if !self.acts(TickStage::Nudge) {
             verdict.nudged.push(word.to_owned());
             let data = serde_json::json!({ "cause": word, "text": line });
             self.store.append_event(
@@ -3154,7 +3157,7 @@ impl<'b> Run<'_, 'b> {
         };
         let mut notice = format!("{name} looks stuck{place}: {}", verdict.line());
         if nudged {
-            notice.push_str(if self.enforce {
+            notice.push_str(if self.acts(TickStage::Nudge) {
                 " (nudged)"
             } else {
                 " (would nudge)"
@@ -3307,7 +3310,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Starts a detached `headwork update` when a poll is due ([`headwork_core::update::poll_due`]); the tick never asks
-    /// GitHub itself. Autoupdate is not enforcement: it runs whatever `[hooks] enforce` says.
+    /// GitHub itself. Autoupdate is not enforcement: it always runs.
     fn update(&mut self) -> Result<()> {
         let env = self.env();
         if !env.config.update.enabled {

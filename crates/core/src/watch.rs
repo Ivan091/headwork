@@ -299,7 +299,7 @@ pub fn idle_prompt(screen: &str) -> bool {
 
 /// An acting stage of the tick whose mode is fixed in code, as `RuleId::mode` fixes a guard rule's.
 ///
-/// Every other acting stage (reaping strays, ending runaway writers, nudges) stays behind `hooks.enforce`.
+/// A stage that does not act in shadow mode: it records a shadow finding or a `would-` event and changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickStage {
     /// The checked close of a merged task whose session idled through the merged grace.
@@ -308,16 +308,36 @@ pub enum TickStage {
     ReportedDone,
     /// The ending of a closing task's own session and processes.
     ClosingSession,
+    /// The ending of what ended sessions left running and orphaned idle `tail` and `bash`.
+    ReapStray,
+    /// The ending of a session that writes a runaway file or whose volume is full.
+    RunawayKill,
+    /// The ladder step taken on a stuck session.
+    StuckLadder,
+    /// The line typed into a stuck session's pane.
+    Nudge,
+    /// The close of dropped tasks, with their sessions and worktrees.
+    DroppedClose,
+    /// The ending of a session that never started within the spawn timeout.
+    SpawnTimeout,
+    /// The handling of a review part that went silent or never connected.
+    ReviewWatch,
 }
 
 impl TickStage {
-    /// Whether the stage acts, given `hooks.enforce`: the stages listed here always act, being the same checked close
-    /// `done` makes and touching only the task's own session and worktree.
+    /// Whether the stage acts: the closing stages do, being the same checked close `done` makes and touching only the task's
+    /// own session and worktree; every other stage stays in shadow mode.
     #[must_use]
-    pub const fn acts(self, enforce: bool) -> bool {
-        let _ = enforce;
+    pub const fn acts(self) -> bool {
         match self {
             Self::MergedGrace | Self::ReportedDone | Self::ClosingSession => true,
+            Self::ReapStray
+            | Self::RunawayKill
+            | Self::StuckLadder
+            | Self::Nudge
+            | Self::DroppedClose
+            | Self::SpawnTimeout
+            | Self::ReviewWatch => false,
         }
     }
 }
@@ -394,14 +414,13 @@ impl TickStamp {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_closing_stages_act_without_enforce() {
+    fn the_closing_stages_act() {
         for stage in [
             TickStage::MergedGrace,
             TickStage::ReportedDone,
             TickStage::ClosingSession,
         ] {
-            assert!(stage.acts(false), "{stage:?} acts in shadow");
-            assert!(stage.acts(true), "{stage:?} acts under enforce");
+            assert!(stage.acts(), "{stage:?} acts");
         }
     }
 

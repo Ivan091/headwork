@@ -226,11 +226,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
                 "{} projects, host {}, {}",
                 config.projects.len(),
                 config.machine.host.as_str(),
-                if config.hooks.enforce {
-                    "enforcing"
-                } else {
-                    "rule modes in code"
-                }
+                "rule modes in code"
             ),
         )),
         Err(error) => checks.push(Check::fail(
@@ -259,7 +255,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     checks.push(claude_check(d));
     checks.extend(plugin_checks(d, config.as_ref().ok()));
     if let Ok(config) = &config {
-        checks.push(enforce_check(config));
+        checks.push(enforce_check());
         checks.push(plan_folder_check(config));
         checks.push(disk_check(d, config));
         checks.push(update_check(d, config, store.as_ref()));
@@ -283,20 +279,15 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     }
     if let Some(store) = &store {
         checks.extend(store_checks(d, store));
-        let enforce = config.as_ref().is_ok_and(|config| config.hooks.enforce);
-        checks.push(tick_check(
-            store,
-            enforce,
-            tick_stale_s(config.as_ref().ok()),
-        ));
+        checks.push(tick_check(store, tick_stale_s(config.as_ref().ok())));
         checks.push(tick_hung_check(d));
-        checks.push(tick_loop_check(d, store, enforce));
+        checks.push(tick_loop_check(d, store));
         checks.push(store_backup_check(d, config.as_ref().ok()));
         if d.platform == Platform::MacOs {
-            checks.push(tick_agent_check(d.probe, store, enforce));
+            checks.push(tick_agent_check(d.probe, store));
         }
         if d.platform == Platform::Windows {
-            checks.push(tick_task_check(d.probe, enforce));
+            checks.push(tick_task_check(d.probe));
         }
     }
     DoctorReport { checks }
@@ -961,24 +952,17 @@ fn loaded_check(d: &Doctor<'_>) -> Check {
     }
 }
 
-fn enforce_check(config: &Config) -> Check {
+fn enforce_check() -> Check {
     let enforced = RuleId::ALL
         .iter()
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
-    if config.hooks.enforce {
-        Check::ok(
-            "enforce",
-            "hooks.enforce = true (retired key): every rule blocks the call; the tick closes and removes",
-        )
-    } else {
-        Check::ok(
-            "enforce",
-            format!(
-                "{enforced} rules block the call by their mode in code, the rest only log would-deny events (`headwork shadow-report`)"
-            ),
-        )
-    }
+    Check::ok(
+        "enforce",
+        format!(
+            "{enforced} rules block the call by their mode in code, the rest only log would-deny events (`headwork shadow-report`)"
+        ),
+    )
 }
 
 fn disk_check(d: &Doctor<'_>, config: &Config) -> Check {
@@ -1222,7 +1206,7 @@ fn store_backup_check(d: &Doctor<'_>, config: Option<&Config>) -> Check {
     }
 }
 
-fn tick_check(store: &Store, enforce: bool, stale_s: u64) -> Check {
+fn tick_check(store: &Store, stale_s: u64) -> Check {
     let age = match store.last_tick_age_s() {
         Ok(age) => age,
         Err(error) => return Check::warn("tick", format!("{error}"), "check the store"),
@@ -1233,18 +1217,10 @@ fn tick_check(store: &Store, enforce: bool, stale_s: u64) -> Check {
     );
     match age {
         Some(age) if age <= stale_s => Check::ok("tick", when),
-        _ if enforce => Check::warn(
+        _ => Check::warn(
             "tick",
-            format!(
-                "{when}: with enforcement on, nothing moves merged tasks, interrupted sessions or the queue"
-            ),
+            format!("{when}: nothing moves merged tasks, interrupted sessions or the queue"),
             "run `headwork tick --install` (docs/operations.md, Scheduling the tick)",
-        ),
-        _ => Check::ok(
-            "tick",
-            format!(
-                "{when}; nothing schedules it in shadow mode, which is expected until enforcement is turned on"
-            ),
         ),
     }
 }
@@ -1253,7 +1229,7 @@ const TICK_INSTALL_FIX: &str = "run `headwork tick --install` after the user's `
 
 /// Whether the launch agent that runs the tick on macOS is loaded, and whether it runs the loop rather than an old
 /// single run every few minutes.
-fn tick_agent_check(probe: &dyn Probe, store: &Store, enforce: bool) -> Check {
+fn tick_agent_check(probe: &dyn Probe, store: &Store) -> Check {
     let label = super::launchd::LABEL;
     let when = match store.last_tick_age_s() {
         Ok(Some(age)) => format!("the last tick ran {} min ago", age / 60),
@@ -1288,11 +1264,7 @@ fn tick_agent_check(probe: &dyn Probe, store: &Store, enforce: bool) -> Check {
         );
     }
     let detail = format!("{service} is not loaded; {when}");
-    if enforce {
-        Check::warn("tick-agent", detail, TICK_INSTALL_FIX)
-    } else {
-        Check::ok("tick-agent", format!("{detail}; not needed in shadow mode"))
-    }
+    Check::warn("tick-agent", detail, TICK_INSTALL_FIX)
 }
 
 /// Whether what `launchctl print` shows is the old agent: an interval and no `--loop`.
@@ -1347,15 +1319,11 @@ fn task_problems(xml: &str) -> Vec<String> {
 
 /// Whether the scheduled task that runs the tick on Windows exists and runs the windowless launcher with
 /// `tick --loop`, with no time limit and no stop on battery.
-fn tick_task_check(probe: &dyn Probe, enforce: bool) -> Check {
+fn tick_task_check(probe: &dyn Probe) -> Check {
     let task = super::schedule::TASK_NAME;
     let Some(xml) = probe.run("schtasks", &["/Query", "/TN", task, "/XML"]) else {
         let detail = format!("the scheduled task \"{task}\" is not there");
-        return if enforce {
-            Check::warn("tick-task", detail, TICK_INSTALL_FIX)
-        } else {
-            Check::ok("tick-task", format!("{detail}; not needed in shadow mode"))
-        };
+        return Check::warn("tick-task", detail, TICK_INSTALL_FIX);
     };
     let problems = task_problems(&xml);
     if problems.is_empty() {
@@ -1374,7 +1342,7 @@ fn tick_task_check(probe: &dyn Probe, enforce: bool) -> Check {
 }
 
 /// Whether a loop holds `tick-loop.lock`, and when a tick last ran.
-fn tick_loop_check(d: &Doctor<'_>, store: &Store, enforce: bool) -> Check {
+fn tick_loop_check(d: &Doctor<'_>, store: &Store) -> Check {
     let when = match store.last_tick_age_s() {
         Ok(Some(age)) => format!("the last tick ran {} min ago", age / 60),
         Ok(None) => "no tick has run".to_owned(),
@@ -1382,14 +1350,10 @@ fn tick_loop_check(d: &Doctor<'_>, store: &Store, enforce: bool) -> Check {
     };
     match super::tick_loop::acquire(d.home.root()) {
         Ok(None) => Check::ok("tick-loop", format!("a loop holds tick-loop.lock; {when}")),
-        Ok(Some(_free)) if enforce => Check::warn(
+        Ok(Some(_free)) => Check::warn(
             "tick-loop",
             format!("no loop holds tick-loop.lock; {when}"),
             "the scheduler starts one at logon and every few minutes if it is gone; if none comes, run `headwork tick --install`",
-        ),
-        Ok(Some(_free)) => Check::ok(
-            "tick-loop",
-            format!("no loop holds tick-loop.lock; {when}; not needed in shadow mode"),
         ),
         Err(error) => Check::warn("tick-loop", format!("{error:#}"), "check the home folder"),
     }

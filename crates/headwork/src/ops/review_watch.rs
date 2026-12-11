@@ -118,8 +118,8 @@ pub struct Watched {
 /// Looks at every open review with a reviewer part and replaces or fails the ones whose part is gone.
 ///
 /// Only a `failed` part is dead: a dropped, closing or closed one belongs to the close path, which cancels its review. A
-/// dead part is handled whatever `enforce` says, as a spawn timeout is. A silent one is handled only when `enforce` is
-/// on; otherwise it is reported as [`Outcome::Stalled`]. One review's failure does not stop the others.
+/// dead part is always handled. A silent one is handled only when `enforce` (the stage `TickStage::ReviewWatch` acts) is
+/// true; otherwise it is reported as [`Outcome::Stalled`]. One review's failure does not stop the others.
 ///
 /// # Errors
 ///
@@ -163,7 +163,7 @@ pub struct AskingWatch {
     pub errors: Vec<(i64, String)>,
 }
 
-/// Settles every open review left in `asking` by an older build, at once and whatever `[hooks] enforce` says.
+/// Settles every open review left in `asking` by an older build, at once.
 ///
 /// Disputes no longer ask the user (#290): each `asked` finding becomes `reviewer-kept` with a `review-unsettled` event,
 /// the reviewer part's open ask is answered, and the review moves on. One review's failure does not stop the others.

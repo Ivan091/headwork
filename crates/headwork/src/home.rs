@@ -621,7 +621,7 @@ fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
     let Ok(table) = text.parse::<toml::Table>() else {
         return Vec::new();
     };
-    let mut droppable = hooks_droppable(&table, config);
+    let mut droppable = Vec::new();
     let Some(machine) = table.get("machine").and_then(toml::Value::as_table) else {
         return droppable;
     };
@@ -634,17 +634,6 @@ fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
         && normal(shell) == normal(&headwork_adapters::shell::default_shell().to_string_lossy())
     {
         droppable.push("machine.shell".to_owned());
-    }
-    droppable
-}
-
-fn hooks_droppable(table: &toml::Table, config: &Config) -> Vec<String> {
-    let Some(hooks) = table.get("hooks").and_then(toml::Value::as_table) else {
-        return Vec::new();
-    };
-    let mut droppable = Vec::new();
-    if hooks.contains_key("enforce") && !config.hooks.enforce {
-        droppable.push("hooks.enforce".to_owned());
     }
     droppable
 }

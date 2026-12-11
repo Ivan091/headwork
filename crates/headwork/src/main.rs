@@ -3962,12 +3962,12 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         }
     };
     let decision = check_tool(&scope, &call);
-    let enforced = match &decision {
-        Decision::Deny(verdict) => config.hooks.enforces(verdict.rule),
-        Decision::Allow => config.hooks.enforce,
-        Decision::Rewrite(rewrite) => config.hooks.enforces(rewrite.rule),
+    let mode = match &decision {
+        Decision::Deny(verdict) if config.hooks.enforces(verdict.rule) => "enforced",
+        Decision::Rewrite(rewrite) if config.hooks.enforces(rewrite.rule) => "enforced",
+        Decision::Deny(_) | Decision::Rewrite(_) => "shadow",
+        Decision::Allow => "allowed",
     };
-    let mode = if enforced { "enforced" } else { "shadow" };
     if json {
         json_out(
             out,
@@ -3975,7 +3975,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         )?;
     } else {
         match &decision {
-            Decision::Allow => writeln!(out, "allow ({role}, {mode})")?,
+            Decision::Allow => writeln!(out, "allow ({role})")?,
             Decision::Deny(verdict) => writeln!(
                 out,
                 "deny {} ({role}, {mode}): {}",
@@ -4085,6 +4085,7 @@ fn tick_run(
                     updates: &headwork::ops::update::NoUpdates,
                     slots: &slots,
                     dash: &headwork::ops::dash::SystemDash,
+                    also_acting: &[],
                 },
                 pass,
                 cache,
@@ -4113,6 +4114,7 @@ fn tick_run(
                     updates: &updates,
                     slots: &slots,
                     dash: &headwork::ops::dash::SystemDash,
+                    also_acting: &[],
                 },
                 pass,
                 cache,

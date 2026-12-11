@@ -1,8 +1,8 @@
 //! `headwork hook <event>`: what each Claude Code hook decides (design section 3.2).
 //!
 //! A hook reads the event's JSON from stdin and its session's identity from `HEADWORK_SESSION`; a session without it,
-//! or unknown to the store, is unmanaged and always allowed. Every deny is logged with its rule id. In shadow mode
-//! (`hooks.enforce = false`) the call still goes ahead; enforced, the hook exits 2 with the reason on stderr, the
+//! or unknown to the store, is unmanaged and always allowed. Every deny is logged with its rule id. A rule in shadow mode
+//! (`RuleId::mode`) lets the call go ahead; an enforced one, the hook exits 2 with the reason on stderr, the
 //! form that blocks in every permission mode.
 
 use headwork_adapters::spawn::Logged;
