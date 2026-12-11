@@ -141,9 +141,48 @@ fn allowed_rows() -> Vec<Row> {
             in_review.clone(),
             Target::Unblock,
             actor,
-            FRESH,
+            IN_REVIEW,
             S::InProgress,
             MoveKind::Unblock,
+        ));
+    }
+    for (from, facts, want, kind) in [
+        (
+            blocked(R::Decision, ReturnTo::InProgress),
+            FRESH,
+            S::Backlog,
+            MoveKind::Unblock,
+        ),
+        (
+            blocked(R::Event, ReturnTo::InProgress),
+            FRESH,
+            S::Backlog,
+            MoveKind::Unblock,
+        ),
+        (
+            blocked(R::Decision, ReturnTo::InProgress),
+            MoveFacts {
+                live_task: Some("headwork-x"),
+                ..FRESH
+            },
+            S::InProgress,
+            MoveKind::Unblock,
+        ),
+    ] {
+        rows.push((from, Target::Unblock, A::User, facts, want, kind));
+    }
+    for from in [
+        blocked(R::Decision, ReturnTo::InProgress),
+        blocked(R::Event, ReturnTo::InProgress),
+        blocked(R::Event, ReturnTo::Backlog),
+    ] {
+        rows.push((
+            from,
+            Target::Backlog,
+            A::User,
+            FRESH,
+            S::Backlog,
+            MoveKind::Later,
         ));
     }
     rows.push((
@@ -402,23 +441,6 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
             MoveRefusal::TaskWorks("headwork-x".to_owned()),
         ),
         (
-            in_review.clone(),
-            Target::Backlog,
-            A::User,
-            FRESH,
-            not(A::User, "blocked", "backlog"),
-        ),
-        (
-            in_review.clone(),
-            Target::Backlog,
-            A::User,
-            MoveFacts {
-                is_epic: true,
-                ..FRESH
-            },
-            not(A::User, "blocked", "backlog"),
-        ),
-        (
             in_review,
             Target::Backlog,
             A::Headwork,
@@ -426,11 +448,21 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
             not(A::Headwork, "blocked", "backlog"),
         ),
         (
-            blocked(R::Event, ReturnTo::InProgress),
+            blocked(R::Partial, ReturnTo::InProgress),
             Target::Backlog,
             A::User,
             FRESH,
             not(A::User, "blocked", "backlog"),
+        ),
+        (
+            blocked(R::Event, ReturnTo::InProgress),
+            Target::Backlog,
+            A::User,
+            MoveFacts {
+                live_task: Some("headwork-x"),
+                ..FRESH
+            },
+            MoveRefusal::TaskWorks("headwork-x".to_owned()),
         ),
         (
             blocked(R::TaskLost, ReturnTo::InProgress),

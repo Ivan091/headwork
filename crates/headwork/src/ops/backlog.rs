@@ -1446,7 +1446,7 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
     Ok(started)
 }
 
-/// Parks an item blocked for a decision (an analysis under review) back in the backlog, its link ended; refused while a live
+/// Parks an item blocked for a decision or an event (an analysis under review, a worker's block) back in the backlog; refused while a live
 /// task works on it.
 ///
 /// # Errors

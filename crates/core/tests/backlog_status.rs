@@ -56,6 +56,12 @@ const OWN: MoveFacts<'static> = MoveFacts {
     ..PLAIN
 };
 
+const OWN_LIVE: MoveFacts<'static> = MoveFacts {
+    linked_to_actor: true,
+    live_task: Some("headwork-x"),
+    ..PLAIN
+};
+
 const EPIC: MoveFacts<'static> = MoveFacts {
     in_actor_epic: true,
     ..PLAIN
@@ -335,9 +341,57 @@ fn allowed_rows() -> Vec<Row> {
             Some(event_progress()),
             Target::Unblock,
             A::Worker,
-            OWN,
+            OWN_LIVE,
             S::InProgress,
             MoveKind::Unblock,
+        ),
+        (
+            Some(event_progress()),
+            Target::Unblock,
+            A::User,
+            PLAIN,
+            S::Backlog,
+            MoveKind::Unblock,
+        ),
+        (
+            Some(blocked(R::Decision, ReturnTo::InProgress)),
+            Target::Unblock,
+            A::User,
+            PLAIN,
+            S::Backlog,
+            MoveKind::Unblock,
+        ),
+        (
+            Some(blocked(R::Decision, ReturnTo::InProgress)),
+            Target::Unblock,
+            A::User,
+            LIVE,
+            S::InProgress,
+            MoveKind::Unblock,
+        ),
+        (
+            Some(blocked(R::Decision, ReturnTo::InProgress)),
+            Target::Backlog,
+            A::User,
+            PLAIN,
+            S::Backlog,
+            MoveKind::Later,
+        ),
+        (
+            Some(event_progress()),
+            Target::Backlog,
+            A::User,
+            PLAIN,
+            S::Backlog,
+            MoveKind::Later,
+        ),
+        (
+            Some(blocked(R::Event, ReturnTo::Backlog)),
+            Target::Backlog,
+            A::User,
+            PLAIN,
+            S::Backlog,
+            MoveKind::Later,
         ),
         (
             Some(decided_backlog()),
@@ -514,6 +568,8 @@ fn refused_rows() -> Vec<(
     };
     let task = || "headwork-x".to_owned();
     let lost = || blocked(R::TaskLost, ReturnTo::InProgress);
+    let partial = || blocked(R::Partial, ReturnTo::InProgress);
+    let event_progress = || blocked(R::Event, ReturnTo::InProgress);
     vec![
         (
             None,
@@ -895,6 +951,27 @@ fn refused_rows() -> Vec<(
             A::User,
             PLAIN,
             not(A::User, "blocked", "backlog"),
+        ),
+        (
+            Some(partial()),
+            Target::Backlog,
+            A::User,
+            PLAIN,
+            not(A::User, "blocked", "backlog"),
+        ),
+        (
+            Some(event_progress()),
+            Target::Backlog,
+            A::User,
+            LIVE,
+            MoveRefusal::TaskWorks(task()),
+        ),
+        (
+            Some(event_progress()),
+            Target::Backlog,
+            A::Worker,
+            OWN,
+            not(A::Worker, "blocked", "backlog"),
         ),
         (
             Some(S::Done),

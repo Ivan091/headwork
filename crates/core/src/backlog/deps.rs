@@ -62,7 +62,9 @@ pub enum DepRefusal {
         status: ItemStatus,
     },
     /// An item blocked out of progress, which takes no dependency.
-    #[error("#{0} is blocked from in progress: an item in progress takes no dependency")]
+    #[error(
+        "#{0} is blocked from in progress: an item in progress takes no dependency; move it to the backlog first (Later)"
+    )]
     BlockedInProgress(i64),
     /// A dependency that was cancelled and will never be done.
     #[error("#{0} is cancelled and will never be done")]

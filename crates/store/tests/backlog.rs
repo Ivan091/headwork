@@ -230,7 +230,11 @@ fn finishing_cancelling_and_reopening_go_through_the_guard() {
         })
     );
     let unblocked = by_user(&mut store, one.id, Target::Unblock, None).unwrap();
-    assert_eq!(unblocked.draft.status, BacklogStatus::InProgress);
+    assert_eq!(
+        unblocked.draft.status,
+        BacklogStatus::Backlog,
+        "no live task: back to the backlog"
+    );
     let cancelled = store
         .move_backlog_item(
             one.id,
@@ -262,8 +266,8 @@ fn finishing_cancelling_and_reopening_go_through_the_guard() {
             pair("done", "backlog", "user"),
             pair("backlog", "in_progress", "user"),
             pair("in_progress", "blocked", "user"),
-            pair("blocked", "in_progress", "user"),
-            pair("in_progress", "cancelled", "user"),
+            pair("blocked", "backlog", "user"),
+            pair("backlog", "cancelled", "user"),
         ],
         "each move logs backlog-moved, in order"
     );
@@ -727,7 +731,7 @@ fn a_blocked_item_loses_its_link_and_keeps_its_block_when_the_task_ends() {
     let unblocked = by_user(&mut store, id, Target::Unblock, None).unwrap();
     assert_eq!(
         (unblocked.draft.status, unblocked.task),
-        (BacklogStatus::InProgress, None)
+        (BacklogStatus::Backlog, None)
     );
     let next = task(&mut store, &config, "next");
     let relinked = link(&mut store, id, next.id).unwrap();

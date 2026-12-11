@@ -368,7 +368,7 @@ fn an_unblock_of_an_analysis_block_takes_the_item_back_to_in_progress() {
 }
 
 #[test]
-fn a_decision_block_by_hand_is_no_analysis_block() {
+fn a_decision_block_by_hand_is_no_analysis_block_but_a_later_parks_it() {
     let (mut store, _) = store();
     let id = plain(&mut store, "Decide it");
     let block = BacklogMove::new(
@@ -384,9 +384,11 @@ fn a_decision_block_by_hand_is_no_analysis_block() {
     assert!(!store.analysis_blocked(id).unwrap());
     assert!(!store.item_analyzed(id).unwrap());
     let later = BacklogMove::new(Target::Backlog, BacklogActor::User, Actor::User, true);
-    assert!(
-        refusal(store.move_backlog_item(id, &later)).contains("may not move"),
-        "a later parks only an analysis block"
+    let parked = store.move_backlog_item(id, &later).unwrap();
+    assert_eq!(
+        parked.draft.status,
+        BacklogStatus::Backlog,
+        "a later parks any decision block with no live task"
     );
 }
 

@@ -274,7 +274,7 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | `backlog` | `in_progress` | user (`backlog start`), headwork; refused for an item whose project headwork does not run; a bare start (`via plain`) by the user of an item never analyzed is refused (`NotAnalyzed`), a spawn (`via spawn`) and headwork pass (section 15) |
 | `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user: `backlog analyze` (`via analyze`, move kind `analyze`, section 15); headwork, the analysis runner, only from `backlog` and only for an item never analyzed (section 17a) |
 | `in_progress` | `blocked` (`decision`) | headwork at the end of the item's analyzer, a worker on its own item (`via analysis`, move kind `analysis`, the link ended, section 15) |
-| `blocked` (`decision`) by an analysis (the newest move into the block is of kind `analysis`) | `backlog` | user (`backlog later`, `backlog_later`), refused while a live task is linked; the link ended (move kind `later`, section 15); any other `decision` block (the runner's churn block, a worker's or a hand block) is refused |
+| `blocked` (`decision` or `event`), from `in_progress` or `backlog` | `backlog` | user (`backlog later`, `backlog_later`), refused while a live task is linked (`TaskWorks`); move kind `later`, section 15; a `task_lost`, `partial` or dependency block is refused (they respawn), and so is an epic's block other than an analysis block |
 | `in_progress` (an epic) | `done` | its explorer (`plan_finish`), only while none of its children is open; the link to the explorer ends |
 | `in_progress` (no live task) | `in_progress` | user, headwork: a new task linked |
 | `in_progress` | `done` | headwork: the task-end table |
@@ -289,7 +289,7 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | any open item with no live task | `blocked` (`paused`) | user (`backlog block --reason paused --note "<why>"`); never a worker (`item_block` does not offer it); a blocked item may be paused too, and its earlier block is kept in the event (see Paused) |
 | `blocked` (`paused`) | the block before the pause, else the status before | user (`backlog unblock`); a worker's `item_unblock` and headwork are refused (`PausedByUser`) |
 | `blocked` (`depends`, `dep_cancelled`) | `blocked` (`dep_paused`), and back | headwork only, keeping the status before the block (section 11) |
-| `blocked` | the status before | user (`backlog unblock`), worker on its own item (`item_unblock`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
+| `blocked` | the status before; but `backlog` for a `decision` or `event` block that came from `in_progress` when no live task is linked (not an epic, not an analysis block) | user (`backlog unblock`), worker on its own item (`item_unblock`, its own task is live, so it returns to `in_progress`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
 | `blocked` (`task_lost`, `partial`) | `in_progress` | user, headwork: a respawn |
 | `backlog`, `in_progress`, `blocked` with no live task | `cancelled` | user (`backlog cancel`); explorer on its epic's `backlog` and `blocked` children (`plan_cancel`) |
 | `done`, `cancelled` | `backlog` | user (`backlog reopen`, `backlog_reopen`), clearing `done_on` and `done_note` and ending the link (a done item may still be linked to its merged task) |
@@ -830,7 +830,7 @@ the user and asks at its grill (below), so nothing else pushes when `analysis_fi
 | `backlog` (never analyzed) | `in_progress` with `via plain` | user: refused, `NotAnalyzed` ("it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`") | |
 | `backlog` | `in_progress` with `via spawn`, or by headwork | as section 10 | `start` |
 | `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), the analyzer on its own item (`analysis_finish`) | `analysis` (ends the link) |
-| `blocked` (`decision`) by an analysis (`MoveFacts::analysis_block`: the newest move into the block is of kind `analysis`, `Store::analysis_blocked`) | `backlog` | user; refused with `TaskWorks` while a live task is linked; any other `decision` block (the runner's churn block, a worker's or a hand block) is `NotAllowed` | `later` (ends the link) |
+| `blocked` (`decision` or `event`; for an epic only a `decision` block by its analysis, `MoveFacts::analysis_block`, `Store::analysis_blocked`) | `backlog` | user; refused with `TaskWorks` while a live task is linked; `task_lost` and `partial` are `NotAllowed` | `later` (ends the link) |
 | `blocked` (`decision`) by its own analysis (`analysis_block`, and the block's move names the acting task: `MoveFacts::made_analysis_block`) | `backlog` with `via grill` | the analyzer (`Worker`), a Park at the grill; refused with `TaskWorks` while a live task is linked | `later` |
 | the same | back to its status before the block (`unblock`, `in_progress`) with `via grill` | the analyzer (`Worker`), a Go at the grill, only while the acting task's newest pick on the item since its analyze move is Go (`MoveFacts::grill_go`, read from the `analysis-picked` events in the move's own transaction), else `GoNotPicked`; `TaskWorks` as above | `unblock` |
 | the same | `cancelled` with `via grill` | the analyzer (`Worker`), a Drop at the grill, with a reason that is not empty (`ReasonRequired`); `TaskWorks` as above | `cancel` |
@@ -1001,8 +1001,9 @@ drop, a session without the plugin) reaches this table.
   the result (`spawn_failed`); the item stays `in_progress` and `spawn --backlog` links a task to it. Any other block
   unblocks as before.
 - **Re-analyze** is `backlog analyze` of the item while it is blocked `decision`, `task_lost` or `partial`.
-- **Later** is `backlog later <id>` (`backlog_later`): an analysis block to `backlog`, the link ended; refused for any other
-  block.
+- **Later** is `backlog later <id>` (`backlog_later`): a `decision` or `event` block, an analysis block included, to
+  `backlog`, the link ended; refused while a live task is linked and for `task_lost`, `partial` and dependency blocks
+  (`docs/decisions/2026-12-11-later-and-unblock-without-task.md`).
 - **Cancel** is `backlog cancel`, as before.
 
 `backlog start` (`backlog_start`) on an analyzed item in the backlog (after a later) does the same as a start from Review:
