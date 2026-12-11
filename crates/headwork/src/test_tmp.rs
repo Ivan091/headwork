@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// The shared test temporary root, `target/tmp` of the workspace, created on first use.
 pub(crate) fn root() -> PathBuf {
-    let root = PathBuf::from(env!("HEADWORK_TEST_TMP"));
+    let root = PathBuf::from(env!("HEADWORK_TEST_TMP").replace('/', std::path::MAIN_SEPARATOR_STR));
     std::fs::create_dir_all(&root).unwrap();
     root
 }
