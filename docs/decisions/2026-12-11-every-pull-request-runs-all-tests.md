@@ -11,7 +11,7 @@ master runs had passed their pull request. It supersedes the tier split of the g
   check the `gate required` ruleset requires, in place of `gate (windows-latest)` and `gate (macos-latest)`.
 - `check.sh` gains `--partition <spec>` and `--archive <file>` (runs `cargo nextest run --archive-file`, tests only, no
   build). `--tier` stays accepted and ignored for one release so old callers keep working; `--tier` is removed after it.
-- The three known flaky tests (`close_types_exit_and_kills_only_a_claude_that_stays`, `a_logon_resume*`,
+- The three known flaky tests (`close_types_exit_and_kills_only_a_claude_that_stays` in `close_reap`, `a_logon_resume*`,
   `a_server_whose_token_file_cannot_be_followed*`) get `retries = 2` in the default profile's overrides; nextest still marks
   them FLAKY in the junit.
 - Tests keep the same `TMP`/`HOME` environment from the archive: `check.sh` exports it and the profile env sets it.
