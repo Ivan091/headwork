@@ -99,12 +99,18 @@ pub struct RulesVersion {
 
 /// What a session did since its last prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent fact the stop gate reads"
+)]
 pub struct TurnSoFar {
     /// It asked with `AskUserQuestion`.
     pub asked: bool,
     /// It reported: `done` or `blocked` through the MCP `report` tool, or a `report` output on its ticket. A message
     /// to another session is no report.
     pub reported: bool,
+    /// It reported `done` through the MCP `report` tool.
+    pub reported_done: bool,
     /// It started background work (a background `Bash`, `Monitor`, `Agent` or `Workflow`) and awaits its notification.
     pub background: bool,
     /// Stops denied (or that would have been) since the prompt.
@@ -497,6 +503,12 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
+        let reported_done: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
+                 AND json_extract(data, '$.status') = 'done')",
+            params![session, since, crate::EVENT_REPORT],
+            |row| row.get(0),
+        )?;
         let started: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
                  AND json_extract(data, '$.background') = 1",
@@ -515,6 +527,7 @@ impl Store {
         Ok(TurnSoFar {
             background,
             reported,
+            reported_done,
             asked: used("AskUserQuestion")?,
             stops_denied: u32::try_from(stops).map_err(|_| StoreError::OutOfRange(stops))?,
         })

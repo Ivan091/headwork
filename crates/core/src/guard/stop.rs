@@ -27,6 +27,11 @@ pub struct StopFacts<'a> {
     /// Since the last prompt it reported: `done` or `blocked` through the MCP `report` tool, or a `report` output on its
     /// ticket. A message to another session is not a report.
     pub reported: bool,
+    /// Since the last prompt it reported `done` through the MCP `report` tool.
+    pub reported_done: bool,
+    /// Why the checked close the stop made for a task that reported `done` was refused; `None` before the close ran or
+    /// when it went through.
+    pub close_refusal: Option<&'a str>,
     /// The task is a standing role that does not close when idle.
     pub keep: bool,
     /// The task has a registered job whose process still runs: the worker is waiting on it, not stopping silently.
@@ -90,6 +95,27 @@ fn check_pr_comments(facts: &StopFacts<'_>) -> Option<Decision> {
     None
 }
 
+/// Whether the stop of a worker that reported `done` closes its task.
+///
+/// It does when the task is working with no ask, job, part or wait left and the stop would otherwise be allowed; the stop
+/// hook then runs the checked close of the `done` tool.
+#[must_use]
+pub fn closes_on_stop(facts: &StopFacts<'_>) -> bool {
+    facts.role == Role::Worker
+        && !facts.keep
+        && facts.task == Some(TaskState::Working)
+        && facts.reported_done
+        && facts.close_refusal.is_none()
+        && !facts.asked
+        && !facts.running_job
+        && !facts.waiting_part
+        && !facts.waiting_background
+        && !facts.wait_running
+        && !facts.reviewer_busy
+        && facts.blocked_in_row < MAX_BLOCKS
+        && check_stop(facts) == Decision::Allow
+}
+
 /// Decides a stop.
 #[must_use]
 pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
@@ -143,6 +169,17 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
                 "you are waiting on {} and nothing will wake you: run {} with run_in_background before you stop",
                 target.thing(),
                 target.command()
+            ),
+        );
+    }
+    if let Some(refusal) = facts.close_refusal
+        && facts.role == Role::Worker
+        && facts.task == Some(TaskState::Working)
+    {
+        return Decision::deny(
+            RuleId::StopReportedDone,
+            format!(
+                "you reported done: call the headwork `done` tool, which closes the task. The close was refused: {refusal}"
             ),
         );
     }

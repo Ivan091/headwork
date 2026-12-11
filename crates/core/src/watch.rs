@@ -305,6 +305,8 @@ pub fn idle_prompt(screen: &str) -> bool {
 pub enum TickStage {
     /// The checked close of a merged task whose session idled through the merged grace.
     MergedGrace,
+    /// The checked close of a working task that reported `done` and idled through the same grace.
+    ReportedDone,
     /// The ending of a closing task's own session and processes.
     ClosingSession,
 }
@@ -316,7 +318,7 @@ impl TickStage {
     pub const fn acts(self, enforce: bool) -> bool {
         let _ = enforce;
         match self {
-            Self::MergedGrace | Self::ClosingSession => true,
+            Self::MergedGrace | Self::ReportedDone | Self::ClosingSession => true,
         }
     }
 }
@@ -403,7 +405,11 @@ impl TickStamp {
 mod tests {
     #[test]
     fn the_closing_stages_act_without_enforce() {
-        for stage in [TickStage::MergedGrace, TickStage::ClosingSession] {
+        for stage in [
+            TickStage::MergedGrace,
+            TickStage::ReportedDone,
+            TickStage::ClosingSession,
+        ] {
             assert!(stage.acts(false), "{stage:?} acts in shadow");
             assert!(stage.acts(true), "{stage:?} acts under enforce");
         }

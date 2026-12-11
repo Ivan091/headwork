@@ -553,6 +553,7 @@ fn shows_at_once(kind: &str) -> bool {
         FindingId::GateHeldLong,
         FindingId::GateStarved,
         FindingId::MergedIdle,
+        FindingId::ReportedIdle,
         FindingId::EpicChildStalled,
         FindingId::ItemHeldLong,
     ]

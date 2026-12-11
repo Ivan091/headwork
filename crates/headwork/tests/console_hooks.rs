@@ -13,6 +13,7 @@ use headwork::ops::hook::{
     CONSOLE_CONFIG_BACKUP, GitProbe, HookEnv, HookEvent, HookReply, run_hook,
 };
 use headwork::ops::waiting::FakeSlots;
+use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::{Actor, Config, Role};
 use headwork_store::{EventFilter, NewSession, Store};
@@ -100,6 +101,7 @@ impl World {
             config: &self.config,
             host: &self.host,
             git: &NoGit,
+            prs: &FakeGit::new(),
             exe: Path::new(EXE),
             temp: &temp,
             slots: &self.slots,

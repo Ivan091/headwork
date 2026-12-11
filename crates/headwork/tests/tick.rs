@@ -1288,6 +1288,107 @@ fn a_merged_grace_waits_for_its_time() {
     assert_eq!(state(&w, &task), TaskState::Merged, "ten minutes not over");
 }
 
+#[test]
+fn a_working_task_that_reported_done_is_closed_after_the_grace() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    reported(&w, &task, &session);
+    w.limits.merged_grace = 0;
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::ReportedDone, Status::Applied)),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(state(&w, &task), TaskState::Closing, "closing");
+}
+
+#[test]
+fn a_working_task_that_reported_done_waits_for_the_grace() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    reported(&w, &task, &session);
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::ReportedDone),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(state(&w, &task), TaskState::Working, "ten minutes not over");
+}
+
+#[test]
+fn a_working_task_whose_report_is_not_done_stays_open() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    w.store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(&session),
+            "report",
+            &serde_json::json!({ "status": "blocked" }),
+        )
+        .unwrap();
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Working, "still working");
+}
+
+#[test]
+fn a_refused_close_of_a_task_that_reported_done_leaves_a_finding() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    reported(&w, &task, &session);
+    w.limits.merged_grace = 0;
+    let mut child = sleeper();
+    let argv = vec!["train".to_owned()];
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: Some(&session),
+                project: "demo",
+                label: "training",
+                park_policy: ParkPolicy::Finish,
+                argv: &argv,
+                cwd: ".",
+                pid: Some(child.id()),
+                identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Working, "the job still runs");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::ReportedIdle).unwrap(),
+        ["reported-idle:demo-sand"],
+        "the refusal stands"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    run_tick(&mut w);
+    assert_ne!(
+        state(&w, &task),
+        TaskState::Working,
+        "closing once it ended"
+    );
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::ReportedIdle)
+            .unwrap()
+            .is_empty(),
+        "the finding cleared"
+    );
+}
+
 fn closing_with(w: &mut World, slug: &str, launcher: u32) -> Task {
     let task = spawn_task(w, slug);
     start(w, &task, launcher, launcher);
