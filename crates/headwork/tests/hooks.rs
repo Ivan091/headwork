@@ -221,6 +221,7 @@ impl World {
             config: &self.config,
             host: &self.host,
             git: &self.git,
+            prs: &self.prs,
             exe: Path::new(EXE),
             temp: &temp,
             slots: &self.slots,
@@ -7484,6 +7485,81 @@ fn a_merged_task_is_told_to_call_done() {
         &json!({ "last_assistant_message": "Merged." }),
     );
     assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
+}
+
+fn reported_done_stops(w: &World) -> usize {
+    w.denies()
+        .iter()
+        .filter(|(_, rule)| rule == "stop-reported-done")
+        .count()
+}
+
+#[test]
+fn a_worker_that_reported_done_and_stops_closes_its_task() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.reported();
+    let reply = w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Done." }),
+    );
+    assert_eq!(reply.exit, 0, "the stop is allowed");
+    assert_eq!(w.state(), TaskState::Closing, "closing");
+    assert!(w.denies().is_empty(), "{:?}", w.denies());
+}
+
+#[test]
+fn a_refused_close_at_the_stop_tells_the_worker_to_call_done() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.reported();
+    w.prs.set("sand", pr(PrState::Open));
+    let stop = json!({ "last_assistant_message": "Done." });
+    let reply = w.hook(HookEvent::Stop, &stop);
+    assert_eq!(reply.exit, 2, "the stop is denied");
+    assert_eq!(reported_done_stops(&w), 1, "{:?}", w.denies());
+    assert_eq!(w.state(), TaskState::Working, "left as it was");
+    let reason = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "deny")
+        .unwrap()
+        .data["reason"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        reason.contains("call the headwork `done` tool") && reason.contains("still open"),
+        "{reason}"
+    );
+    w.hook(HookEvent::Stop, &stop);
+    w.hook(HookEvent::Stop, &stop);
+    let reply = w.hook(HookEvent::Stop, &stop);
+    assert_eq!(reply.exit, 0, "the block limit lets it stop");
+    assert_eq!(reported_done_stops(&w), 3, "{:?}", w.denies());
+}
+
+#[test]
+fn a_blocked_report_closes_nothing_at_the_stop() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.store
+        .append_event(
+            Actor::Worker,
+            Some(w.task.id),
+            Some(&w.session),
+            "report",
+            &json!({ "status": "blocked" }),
+        )
+        .unwrap();
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Blocked." }),
+    );
+    assert_eq!(w.state(), TaskState::Working, "still working");
 }
 
 fn merged_world() -> World {

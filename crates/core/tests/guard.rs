@@ -1,7 +1,7 @@
 //! Table tests of the hook rules: the tool guard by role, the ask checks and the stop gate.
 
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
-use headwork_core::guard::stop::{MAX_BLOCKS, StopFacts, check_stop};
+use headwork_core::guard::stop::{MAX_BLOCKS, StopFacts, check_stop, closes_on_stop};
 use headwork_core::guard::{
     DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool,
     repo_from_url,
@@ -1680,6 +1680,8 @@ fn stop_table() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: false,
@@ -1737,6 +1739,8 @@ fn stop_table() {
         (
             StopFacts {
                 reported: true,
+                reported_done: false,
+                close_refusal: None,
                 ..base
             },
             None,
@@ -1800,6 +1804,8 @@ fn stop_while_waiting_on_background_work() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: true,
@@ -1842,6 +1848,8 @@ fn stop_while_a_job_runs() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: true,
         waiting_background: false,
@@ -1880,6 +1888,8 @@ fn stop_after_the_pull_request_merged() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: false,
@@ -1911,6 +1921,8 @@ fn stop_after_the_pull_request_merged() {
         (
             StopFacts {
                 reported: true,
+                reported_done: false,
+                close_refusal: None,
                 ..merged
             },
             None,
@@ -1982,6 +1994,8 @@ fn stop_while_waiting_unwatched() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: false,
@@ -2212,6 +2226,8 @@ fn the_unwatched_stop_names_the_exact_command() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: false,
@@ -2482,6 +2498,8 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: false,
@@ -2578,6 +2596,8 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: false,
@@ -2624,6 +2644,8 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         blocked_in_row: 0,
         asked: false,
         reported: true,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         merged_pr: false,
@@ -4318,6 +4340,8 @@ fn stop_with_comments_of_the_user() {
         blocked_in_row: 0,
         asked: false,
         reported: false,
+        reported_done: false,
+        close_refusal: None,
         keep: false,
         running_job: false,
         waiting_background: false,
@@ -4590,4 +4614,121 @@ fn an_enforced_heavy_line_is_rewritten_into_one_gated_command() {
         check_tool(&worker("sand"), &powershell),
         "PowerShell keeps its rules"
     );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table of every stop case")]
+fn stop_after_reporting_done() {
+    let reported = StopFacts {
+        role: Role::Worker,
+        task: Some(TaskState::Working),
+        blocked_in_row: 0,
+        asked: false,
+        reported: true,
+        reported_done: true,
+        close_refusal: None,
+        keep: false,
+        running_job: false,
+        waiting_background: false,
+        waiting_part: false,
+        user_present: false,
+        merged_pr: false,
+        review_requested: false,
+        reviewer_busy: false,
+        waiting_on: None,
+        wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
+        last_message: Some("Done."),
+    };
+    let refused = Some("a job still runs");
+    let table: &[(StopFacts<'_>, bool, Option<RuleId>, &str)] = &[
+        (reported, true, None, "a clean stop closes the task"),
+        (
+            StopFacts {
+                close_refusal: refused,
+                ..reported
+            },
+            false,
+            Some(RuleId::StopReportedDone),
+            "a refused close denies the stop",
+        ),
+        (
+            StopFacts {
+                close_refusal: refused,
+                blocked_in_row: MAX_BLOCKS,
+                ..reported
+            },
+            false,
+            None,
+            "the block limit lets it stop",
+        ),
+        (
+            StopFacts {
+                reported_done: false,
+                ..reported
+            },
+            false,
+            None,
+            "a blocked report closes nothing",
+        ),
+        (
+            StopFacts {
+                running_job: true,
+                ..reported
+            },
+            false,
+            None,
+            "a running job holds the close",
+        ),
+        (
+            StopFacts {
+                waiting_part: true,
+                ..reported
+            },
+            false,
+            None,
+            "a live part holds the close",
+        ),
+        (
+            StopFacts {
+                asked: true,
+                ..reported
+            },
+            false,
+            None,
+            "an ask holds the close",
+        ),
+        (
+            StopFacts {
+                keep: true,
+                ..reported
+            },
+            false,
+            None,
+            "a keep task never closes",
+        ),
+        (
+            StopFacts {
+                last_message: Some("Done, ok?"),
+                ..reported
+            },
+            false,
+            Some(RuleId::StopPlainQuestion),
+            "a plain question still stops first",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::InReview),
+                ..reported
+            },
+            false,
+            None,
+            "only a working task closes at the stop",
+        ),
+    ];
+    for (facts, closes, expected, why) in table {
+        assert_eq!(closes_on_stop(facts), *closes, "closes: {why}");
+        assert_eq!(stop(*facts), *expected, "{why}");
+    }
 }

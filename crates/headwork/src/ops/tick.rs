@@ -304,6 +304,7 @@ pub fn tick_pass(
     run.stage("pr_comments", Run::pr_comments)?;
     run.stage("merged_grace", Run::merged_grace)?;
     run.stage("merged_idle", Run::merged_idle)?;
+    run.stage("reported_done", Run::reported_done)?;
     run.stage("closing", Run::closing)?;
     run.stage("parts", Run::parts)?;
     run.stage("reviews", Run::reviews)?;
@@ -1650,6 +1651,78 @@ impl<'b> Run<'_, 'b> {
             },
         )?;
         Ok(())
+    }
+
+    /// Closes through the checked close of the `done` tool each working task whose newest report is `done` and whose session
+    /// idled for `[watch] merged_grace_min` minutes with no pull request or review open; a refusal stands as the finding
+    /// `reported-idle` with its reason.
+    fn reported_done(&mut self) -> Result<()> {
+        for id in self.store.tasks_in(TaskState::Working)? {
+            let task = self.store.task(id)?;
+            if task.keep || !TickStage::ReportedDone.acts(self.enforce) {
+                continue;
+            }
+            let Some(age) = self.store.done_report_age_s(id)? else {
+                continue;
+            };
+            let open_pr = self
+                .store
+                .recorded_prs(id)?
+                .iter()
+                .any(|pr| pr.state == PullState::Open.as_str());
+            if open_pr || self.store.open_review(id)?.is_some() {
+                continue;
+            }
+            let session = match self.store.session_of(id)? {
+                Some(session)
+                    if matches!(session.state, SessionState::Starting | SessionState::Live) =>
+                {
+                    let clock = self.store.session_clock(&session.id)?;
+                    MergedSession::Live {
+                        idle_s: clock.idle_age_s,
+                        tool_in_flight: clock.tool_in_flight,
+                    }
+                }
+                Some(_) | None => MergedSession::Gone,
+            };
+            if !watch::merged_grace_over(age, session, &self.limits) {
+                continue;
+            }
+            let env = self.env();
+            match super::close::begin_own_close(self.store, env, self.t.git, id) {
+                Ok(()) => {
+                    self.applied(
+                        FindingId::ReportedDone,
+                        Some(id),
+                        serde_json::json!({ "age_s": age }),
+                    )?;
+                    self.tell_user(
+                        FindingId::ReportedDone,
+                        &format!(
+                            "the tick began closing {} after it reported done and went idle.",
+                            task.name
+                        ),
+                    )?;
+                }
+                Err(error) => {
+                    let why = format!("{error:#}");
+                    let text = format!(
+                        "{} reported done {} min ago and is still open ({why})",
+                        task.name,
+                        age / 60
+                    );
+                    self.standing(
+                        &format!("reported-idle:{}", task.name),
+                        FindingId::ReportedIdle,
+                        Some(id),
+                        Status::Standing,
+                        &serde_json::json!({ "age_s": age, "why": why }),
+                        Some(&text),
+                    )?;
+                }
+            }
+        }
+        self.sweep(FindingId::ReportedIdle)
     }
 
     /// Raises the standing finding `merged-idle` for each task whose pull request merged more than `[watch]

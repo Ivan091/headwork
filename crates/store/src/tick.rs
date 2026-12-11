@@ -506,6 +506,39 @@ impl Store {
         )?)
     }
 
+    /// Seconds since the task's newest `report` event when its status is `done` and no prompt reached the task's sessions
+    /// since; none when the newest report is of another status, there is none, or a prompt followed it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn done_report_age_s(&self, task: TaskId) -> Result<Option<u64>, StoreError> {
+        let sql = format!(
+            "SELECT {}, json_extract(data, '$.status'), id FROM events WHERE task_id = ?1 AND type = ?2
+             ORDER BY id DESC LIMIT 1",
+            age_of("at")
+        );
+        let newest: Option<(i64, Option<String>, i64)> = self
+            .conn
+            .query_row(&sql, params![task.0, crate::EVENT_REPORT], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?;
+        let Some((age, status, id)) = newest else {
+            return Ok(None);
+        };
+        if status.as_deref() != Some("done") {
+            return Ok(None);
+        }
+        let prompted: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND id > ?2 AND type = ?3
+                 AND NOT COALESCE(json_extract(data, '$.notification'), 0))",
+            params![task.0, id, EVENT_PROMPT],
+            |row| row.get(0),
+        )?;
+        Ok((!prompted).then(|| seconds(age)))
+    }
+
     /// Whether the user gave the task's lead its go to close: an answered ask headed `Close`, recorded by the hook as a
     /// `close-go` event.
     ///

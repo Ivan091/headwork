@@ -733,6 +733,8 @@ text_enum!(
         StopWaitUnwatched => "stop-wait-unwatched",
         /// A worker stops although its pull request merged and its task has nothing left open, without calling `done`.
         StopMergedNotDone => "stop-merged-not-done",
+        /// A worker stops after reporting `done` and the checked close of its task was refused.
+        StopReportedDone => "stop-reported-done",
         /// A session ends its turn with a plain-text question.
         StopPlainQuestion => "stop-plain-question",
         /// A reviewer lead (a part of kind `review`) edits a file outside the scratchpad, or runs a git write or a build.
@@ -787,6 +789,7 @@ impl RuleId {
             | Self::StopPlainQuestion
             | Self::UserOnly
             | Self::StopUnfinished
+            | Self::StopReportedDone
             | Self::WorkerAdmin
             | Self::HeavyUngated
             | Self::WorkerHookCli
@@ -916,6 +919,11 @@ text_enum!(
         /// The item runner's newest pass failed (an `item-runner-error` event not followed by `item-runner-ok`), key
         /// `item-runner-error`.
         ItemRunnerError => "item-runner-error",
+        /// A working task that reported `done` and idled through the merged grace was closed by the tick.
+        ReportedDone => "reported-done",
+        /// A working task that reported `done` and idled through the merged grace is still open because the checked close
+        /// refused it, key `reported-idle:<task>`.
+        ReportedIdle => "reported-idle",
         /// A task whose pull request merged is still open after `[watch] merged_idle_min` minutes, because the tick's
         /// merged-grace close cannot take it (an ask, a job, a live part, a missing go, `keep`), key `merged-idle:<task>`.
         MergedIdle => "merged-idle",
@@ -1061,6 +1069,7 @@ mod tests {
             FindingId::IdleSlot,
             FindingId::RulesStale,
             FindingId::MergedIdle,
+            FindingId::ReportedIdle,
         ] {
             assert!(!failures.pushes(rule), "{rule} is digest-only");
             assert!(all.pushes(rule), "{rule} pushes by default");

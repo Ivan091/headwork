@@ -24,7 +24,7 @@ use headwork_core::config::{
 use headwork_core::guard::ask::is_review_header;
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
-use headwork_core::guard::stop::{StopFacts, check_stop};
+use headwork_core::guard::stop::{StopFacts, check_stop, closes_on_stop};
 use headwork_core::guard::{
     ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Rewrite,
     Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
@@ -210,6 +210,8 @@ pub struct HookEnv<'a> {
     pub host: &'a dyn TerminalHost,
     /// Git facts.
     pub git: &'a dyn GitProbe,
+    /// The git host, for the checked close a stop makes of a task that reported `done`.
+    pub prs: &'a dyn GitHost,
     /// The `headwork` program, named in the rules.
     pub exe: &'a Path,
     /// The temp folder, where Claude's scratchpad lives.
@@ -1871,6 +1873,29 @@ fn unwatched_wait<'a>(
     (merged_pr, waiting_on)
 }
 
+/// The checked close of the `done` tool for a worker that reported `done` and stops; the refusal's text when it refuses.
+fn close_after_done(store: &mut Store, call: &Call<'_>, facts: &StopFacts<'_>) -> Option<String> {
+    let task = call.task?;
+    if !closes_on_stop(facts) || call.env.home.is_sandbox() {
+        return None;
+    }
+    let env = call.env.ops_env();
+    super::close::begin_own_close(store, &env, call.env.prs, task.id)
+        .err()
+        .map(|error| format!("{error:#}"))
+}
+
+/// Whether the task is a lead with a live part, or a part's lead whose review runs in a part.
+fn waits_for_part(store: &Store, task: Option<&Task>) -> Result<bool> {
+    Ok(match task {
+        Some(task) if task.shape.is_lead() => store.live_parts(task.id)? > 0,
+        Some(task) if super::review::reviewable(task) => store
+            .open_review(task.id)?
+            .is_some_and(|review| review.task_id == task.id && review.part_id.is_some()),
+        Some(_) | None => false,
+    })
+}
+
 fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let turn = store.turn_so_far(&call.session.id)?;
     let transcript_message = if call.text("last_assistant_message").is_none() {
@@ -1913,19 +1938,15 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         blocked_in_row: turn.stops_denied,
         asked: turn.asked,
         reported: turn.reported,
+        reported_done: turn.reported_done,
+        close_refusal: None,
         keep: call.task.is_some_and(|task| task.keep),
         running_job: match call.task {
             Some(task) => super::jobs::has_running_job(store, task.id)?,
             None => false,
         },
         waiting_background: turn.background,
-        waiting_part: match call.task {
-            Some(task) if task.shape.is_lead() => store.live_parts(task.id)? > 0,
-            Some(task) if super::review::reviewable(task) => store
-                .open_review(task.id)?
-                .is_some_and(|review| review.task_id == task.id && review.part_id.is_some()),
-            Some(_) | None => false,
-        },
+        waiting_part: waits_for_part(store, call.task)?,
         user_present: store.user_prompted_within(
             &call.session.id,
             call.env
@@ -1955,6 +1976,11 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         new_comments: listed.as_deref(),
         unanswered_comments: u32::try_from(unanswered).unwrap_or(u32::MAX),
         last_message,
+    };
+    let refusal = close_after_done(store, call, &facts);
+    let facts = StopFacts {
+        close_refusal: refusal.as_deref(),
+        ..facts
     };
     let decision = check_stop(&facts);
     let delivers = decision

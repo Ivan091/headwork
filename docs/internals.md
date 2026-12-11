@@ -26,6 +26,14 @@ does). Events: `exit-asked` (`attempt`, `step`, `mode`), `exit-ignored`, `exit-u
 that finds the claim held waits up to two minutes for that finisher and reports how it ended. A closed task's waiting
 asks are superseded, at close and by the tick. An ask whose session ended or is gone is superseded with the reason `session-lost` (no loss in the digest): by `ops/lost.rs` when it marks the loss (the question goes into the interrupted recap as `- ask this again after the resume: ...`), by `resume_task` before the new session starts, and by a tick sweep (`Store::supersede_dead_session_asks`, dead sessions that are not the task's newest; topic asks stay). `headwork answer` refuses an ask of a live or starting session and takes one of an ended or gone session, saying the session is gone. The stuck finding, the digest and `ask-stale` skip such asks; the close guard `has_waiting_ask` stays strict. A running task whose session ended or whose launcher is gone
 becomes `interrupted` through `ops/lost.rs`, called by the `SessionEnd` hook, `board` and the tick alike.
+A worker that sends `report` status `done` and never calls `done` is closed two ways (`docs/decisions/2026-12-11-report-done-closes.md`):
+the `Stop` hook (`ops/hook.rs`, `closes_on_stop` in `core/src/guard/stop.rs`) runs the checked close `begin_own_close` for a working
+task with no ask, job, part, wait or open review when the stop would otherwise be allowed, and on a refusal denies the stop with the
+`Enforce` rule `stop-reported-done` ("you reported done: call the headwork `done` tool" plus the refusal), under the usual `MAX_BLOCKS`
+escape; and the tick stage `reported_done` closes through the same checked close a working task whose newest report is `done` (no
+prompt since), with no open pull request or review, idle with no tool in flight for `[watch] merged_grace_min` (finding
+`reported-done`; a refusal stands as `reported-idle:<task>` with its reason). The stage acts without `hooks.enforce`
+(`TickStage::ReportedDone`).
 Two recoveries need no user (`docs/decisions/2026-11-30-launch-retry-and-night-resume.md`; the resume now runs at any hour, `docs/decisions/2026-12-08-stored-go-item-runner.md`). Tick stage `launch_retries`: a task that
 failed at its first start (no `state_before_park`) on a typed host timeout (`host_timeout: true` in its newest `launch-error`, the one right
 before the move to `failed`) or by a `spawn-timeout` (`docs/decisions/2026-12-09-retry-spawn-timeout.md`) and has stood failed between 60 s and 1 h is put back in the queue once ever. In one store transaction it
