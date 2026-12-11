@@ -398,7 +398,7 @@ fn the_console_lists_the_config_and_read_tools() {
     }
 }
 
-const CONFIG: &str = "[machine]\nhost = \"wmux\"\n\n[console]\nmodel = \"haiku\"\n";
+const CONFIG: &str = "[machine]\nhost = \"zellij\"\n\n[console]\nmodel = \"haiku\"\n";
 
 fn write_config(w: &World) {
     std::fs::write(w.home.config_path(), CONFIG).unwrap();
