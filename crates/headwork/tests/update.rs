@@ -19,15 +19,15 @@ use anyhow::Result;
 use headwork::home::Home;
 use headwork::ops::install::program_name;
 use headwork::ops::update::{
-    Builds, Clock, Forward, PENDING_FILE, STATE_FILE, Started, ThisBuild, TriggeredBy, UpdateEnv,
-    UpdateLock, UpdateOptions, UpdateReport, UpdateStarter, UpdateState, after, close_args,
-    doctor_summary, expected_hash, forward_checkout, prune, trigger, update,
+    Builds, Clock, Forward, PENDING_FILE, RestoreStore, STATE_FILE, Started, ThisBuild,
+    TriggeredBy, UpdateEnv, UpdateLock, UpdateOptions, UpdateReport, UpdateStarter, UpdateState,
+    after, close_args, doctor_summary, expected_hash, forward_checkout, prune, trigger, update,
 };
 use headwork_adapters::disk::FakeDisks;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::release::{Asset, FakeReleases, ReleaseError, ReleaseInfo, SUMS_NAME};
 use headwork_core::update::{FailureKind, Version, parse_utc};
-use headwork_core::{Actor, Config};
+use headwork_core::{Actor, Config, MachineMode};
 use headwork_store::{EventFilter, MIGRATIONS, Store};
 use sha2::{Digest, Sha256};
 
@@ -249,8 +249,12 @@ impl Rig {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "each test builds its options in the call"
+    )]
     fn run(&self, clock: &FakeClock<'_>, opts: UpdateOptions) -> UpdateReport {
-        update(&self.env(clock), opts).unwrap()
+        update(&self.env(clock), &opts).unwrap()
     }
 
     fn installed(&self) -> String {
@@ -1217,4 +1221,408 @@ fn prune_keeps_the_newest_releases_by_number_across_tag_shapes() {
         assert_eq!(dir.path().join(tag).exists(), kept, "{tag}");
     }
     assert!(dir.path().join("update.json").exists(), "other files stay");
+}
+
+const NOW: &str = "2026-11-22T12:00:00Z";
+
+fn old_line(schema_offset: usize) -> String {
+    format!(
+        "headwork 0.1.4 (abc000, schema {})",
+        schema() - schema_offset
+    )
+}
+
+fn rolling_back(restore: RestoreStore) -> UpdateOptions {
+    UpdateOptions {
+        to: Version::from_tag("v0.1.4"),
+        restore_store: Some(restore),
+        ..UpdateOptions::default()
+    }
+}
+
+fn live_path(rig: &Rig) -> PathBuf {
+    rig.home.root().join("state.db")
+}
+
+fn minutes_ago(minutes: u128) -> u128 {
+    u128::from(parse_utc(NOW).unwrap()) - minutes * 60_000
+}
+
+fn migration_copy(rig: &Rig, minutes: u128, schema_version: usize) -> PathBuf {
+    let name = format!(
+        "state-{schema_version}-to-{}-{}-1.db",
+        schema_version + 1,
+        minutes_ago(minutes)
+    );
+    copy_named(rig, "backups", &name, schema_version)
+}
+
+fn daily_copy(rig: &Rig, minutes: u128, schema_version: usize) -> PathBuf {
+    let name = format!("daily-{}.db", minutes_ago(minutes));
+    copy_named(rig, "backups", &name, schema_version)
+}
+
+fn copy_named(rig: &Rig, folder: &str, name: &str, schema_version: usize) -> PathBuf {
+    let dir = rig.home.root().join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let store = Store::open(&live_path(rig)).unwrap();
+    store.copy_to(&path).unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", i64::try_from(schema_version).unwrap())
+        .unwrap();
+    path
+}
+
+fn park_live(rig: &Rig, parked: bool) {
+    let mut store = Store::open(&live_path(rig)).unwrap();
+    if parked {
+        store
+            .set_machine_mode(MachineMode::Parked, Actor::User)
+            .unwrap();
+    }
+    store
+        .append_event(Actor::User, None, None, "marker", &serde_json::json!({}))
+        .unwrap();
+}
+
+fn events_in(path: &Path, kind: &str) -> Vec<serde_json::Value> {
+    Store::open(path)
+        .unwrap()
+        .events(EventFilter {
+            task: None,
+            limit: u32::MAX,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .map(|event| event.data)
+        .collect()
+}
+
+fn rollback_rig(old_schema_offset: usize) -> Rig {
+    let rig = Rig::new(&line("0.1.5", "aaa111"));
+    drop(Store::open(&live_path(&rig)).unwrap());
+    publish(
+        &rig.releases,
+        "v0.1.4",
+        "2026-11-20T11:00:00Z",
+        &old_line(old_schema_offset),
+    );
+    publish(
+        &rig.releases,
+        "v0.1.5",
+        "2026-11-21T11:00:00Z",
+        &line("0.1.5", "aaa111"),
+    );
+    rig
+}
+
+fn assert_untouched(rig: &Rig) {
+    assert_eq!(
+        rig.installed(),
+        line("0.1.5", "aaa111"),
+        "nothing installed"
+    );
+    assert!(
+        !events_in(&live_path(rig), "marker").is_empty(),
+        "the live store is the one that was there"
+    );
+    assert!(rig.state().last_failure.is_none(), "no hold");
+    assert!(rig.builds.started.borrow().is_empty(), "no hand-over");
+}
+
+#[test]
+fn a_rollback_across_a_migration_is_refused_unless_the_machine_is_parked() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    migration_copy(&rig, 30, schema() - 1);
+    park_live(&rig, false);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    assert!(
+        matches!(&report, UpdateReport::Refused { reason, .. } if reason.contains("headwork park") && reason.contains("headwork resume")),
+        "{report:?}"
+    );
+    assert_eq!(
+        rig.installed(),
+        line("0.1.5", "aaa111"),
+        "nothing installed"
+    );
+    assert!(rig.state().last_failure.is_none(), "no hold");
+}
+
+#[test]
+fn a_rollback_is_refused_when_no_copy_is_one_the_release_can_open() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    migration_copy(&rig, 30, schema());
+    park_live(&rig, true);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    assert!(
+        matches!(&report, UpdateReport::Refused { reason, .. } if reason.contains("no copy of the store")),
+        "{report:?}"
+    );
+    assert!(report.failed(), "exits non-zero");
+    assert_untouched(&rig);
+}
+
+#[test]
+fn a_rollback_puts_back_the_newest_copy_the_release_can_open_and_keeps_the_replaced_store() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    migration_copy(&rig, 300, schema() - 1);
+    let newest = migration_copy(&rig, 100, schema() - 1);
+    migration_copy(&rig, 10, schema());
+    daily_copy(&rig, 5, schema() - 1);
+    park_live(&rig, true);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    let UpdateReport::RolledBack(done) = &report else {
+        unreachable!("rolled back: {report:?}")
+    };
+    assert_eq!(done.tag, "v0.1.4", "tag");
+    assert!(
+        done.copy
+            .ends_with(newest.file_name().unwrap().to_str().unwrap()),
+        "the newest migration copy at most the release's schema: {}",
+        done.copy
+    );
+    assert_eq!(done.copy_age_s, Some(100 * 60), "the age of the copy");
+    assert_eq!(
+        done.copy_schema,
+        i64::try_from(schema() - 1).unwrap(),
+        "its schema"
+    );
+    assert_eq!(rig.installed(), old_line(1), "the old build is installed");
+    assert_eq!(
+        Store::schema_of(&live_path(&rig)).unwrap(),
+        i64::try_from(schema() - 1).unwrap(),
+        "the live store is the copy"
+    );
+    let kept = PathBuf::from(done.kept_store.clone().unwrap());
+    assert!(
+        kept.is_file(),
+        "the replaced store is kept: {}",
+        kept.display()
+    );
+    assert_eq!(
+        events_in(&kept, "marker").len(),
+        1,
+        "with what was written after the copy"
+    );
+    let logged = events_in(&kept, "update-rolled-back");
+    assert_eq!(
+        logged.len(),
+        1,
+        "update-rolled-back is logged in the kept store"
+    );
+    assert_eq!(logged[0]["tag"], "v0.1.4", "event tag");
+    assert_eq!(logged[0]["copy_age_s"], 100 * 60, "event copy age");
+    assert_eq!(logged[0]["copy"], done.copy, "event copy");
+    assert!(done.event_error.is_none(), "{:?}", done.event_error);
+    let doctors = rig.builds.doctors.borrow();
+    assert_eq!(doctors.len(), 1, "only the old build ran doctor");
+    assert_eq!(
+        doctors[0].0,
+        rig.home.root().join("updates/v0.1.4").join(ASSET),
+        "the downloaded old release"
+    );
+    assert!(
+        doctors[0].1 && doctors[0].2,
+        "on a scratch home with the config and the copy: {doctors:?}"
+    );
+    let started = rig.builds.started.borrow();
+    assert_eq!(started.len(), 1, "one hand-over");
+    assert_eq!(
+        started[0].1[..2],
+        ["update".to_owned(), "--after".to_owned()],
+        "the old build finishes the update"
+    );
+    assert_eq!(started[0].1[2], done.from, "with the version it replaced");
+    let state = rig.state();
+    let held = state.last_failure.unwrap();
+    assert_eq!(
+        held.step, "rollback",
+        "the release rolled away from is held back"
+    );
+    assert_eq!(held.kind, FailureKind::Deterministic, "deterministically");
+    assert_eq!(held.tag, Version::from_tag("v0.1.5"), "by its tag");
+}
+
+#[test]
+fn an_explicit_copy_wins_over_a_newer_one() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    let older = migration_copy(&rig, 300, schema() - 1);
+    migration_copy(&rig, 10, schema() - 1);
+    park_live(&rig, true);
+    let name = older.file_name().unwrap().into();
+    let report = rig.run(&clock, rolling_back(RestoreStore::Copy(name)));
+    let UpdateReport::RolledBack(done) = &report else {
+        unreachable!("rolled back: {report:?}")
+    };
+    assert!(
+        done.copy
+            .ends_with(older.file_name().unwrap().to_str().unwrap()),
+        "{}",
+        done.copy
+    );
+    assert_eq!(done.copy_age_s, Some(300 * 60), "its age");
+}
+
+#[test]
+fn an_explicit_copy_the_release_cannot_open_is_refused() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    let newer = migration_copy(&rig, 10, schema());
+    park_live(&rig, true);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Copy(newer)));
+    assert!(
+        matches!(&report, UpdateReport::Refused { reason, .. } if reason.contains("newer than")),
+        "{report:?}"
+    );
+    assert_untouched(&rig);
+}
+
+#[test]
+fn a_rollback_whose_smoke_test_fails_on_the_copy_changes_nothing() {
+    let rig = Rig::new(&line("0.1.5", "aaa111"));
+    drop(Store::open(&live_path(&rig)).unwrap());
+    let clock = FakeClock::new(&rig.releases);
+    publish(
+        &rig.releases,
+        "v0.1.4",
+        "2026-11-20T11:00:00Z",
+        &format!("{}\nsmoke-fail", old_line(1)),
+    );
+    migration_copy(&rig, 30, schema() - 1);
+    park_live(&rig, true);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    assert!(
+        matches!(&report, UpdateReport::Refused { reason, .. } if reason.contains("store check")),
+        "{report:?}"
+    );
+    assert_untouched(&rig);
+}
+
+#[test]
+fn a_rollback_dry_run_names_the_copy_and_changes_nothing() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    migration_copy(&rig, 90, schema() - 1);
+    let report = rig.run(
+        &clock,
+        UpdateOptions {
+            dry_run: true,
+            ..rolling_back(RestoreStore::Newest)
+        },
+    );
+    let UpdateReport::WouldRollBack(plan) = &report else {
+        unreachable!("would roll back: {report:?}")
+    };
+    assert_eq!(plan.copy_age_s, Some(90 * 60), "the age of the copy");
+    assert_eq!(
+        plan.copy_schema,
+        i64::try_from(schema() - 1).unwrap(),
+        "its schema"
+    );
+    assert!(!plan.parked, "the machine is not parked");
+    assert!(report.to_string().contains("dry run"), "{report}");
+    assert!(rig.builds.doctors.borrow().is_empty(), "no smoke test");
+    assert_eq!(
+        rig.installed(),
+        line("0.1.5", "aaa111"),
+        "nothing installed"
+    );
+    assert_eq!(
+        Store::schema_of(&live_path(&rig)).unwrap(),
+        i64::try_from(schema()).unwrap(),
+        "the store is as it was"
+    );
+    assert!(rig.state().last_failure.is_none(), "no hold");
+    assert!(rig.builds.started.borrow().is_empty(), "no hand-over");
+}
+
+#[test]
+fn a_failed_install_puts_the_replaced_store_back() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    migration_copy(&rig, 30, schema() - 1);
+    park_live(&rig, true);
+    let blocker = rig
+        .bin
+        .join(format!("headwork.new{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(blocker.join("inner")).unwrap();
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    assert!(
+        matches!(&report, UpdateReport::Refused { reason, .. } if reason.contains("replaced store is back")),
+        "{report:?}"
+    );
+    assert_untouched(&rig);
+    assert_eq!(
+        Store::schema_of(&live_path(&rig)).unwrap(),
+        i64::try_from(schema()).unwrap(),
+        "the live store is the replaced one again"
+    );
+}
+
+#[test]
+fn a_rolled_back_release_is_held_until_a_newer_one_appears() {
+    let rig = rollback_rig(0);
+    let clock = FakeClock::new(&rig.releases);
+    migration_copy(&rig, 30, schema());
+    park_live(&rig, true);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    assert!(matches!(&report, UpdateReport::RolledBack(_)), "{report:?}");
+    assert_eq!(rig.installed(), old_line(0), "rolled back");
+    let held = UpdateState::load(&rig.home).last_failure.unwrap();
+    assert_eq!(
+        held.tag,
+        Version::from_tag("v0.1.5"),
+        "the release rolled away from"
+    );
+    let skipped = rig.run(&clock, plain());
+    assert!(
+        matches!(&skipped, UpdateReport::Skipped { .. }),
+        "the held release is not installed again: {skipped:?}"
+    );
+    assert_eq!(rig.installed(), old_line(0), "still the old build");
+    publish(
+        &rig.releases,
+        "v0.1.6",
+        "2026-11-22T11:30:00Z",
+        &line("0.1.6", "ccc333"),
+    );
+    let newer = rig.run(&clock, plain());
+    assert!(
+        matches!(&newer, UpdateReport::Installed { tag, .. } if tag == "v0.1.6"),
+        "{newer:?}"
+    );
+}
+
+#[test]
+fn to_an_older_schema_without_the_flag_is_refused_with_the_copy_it_would_use() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    let copy = migration_copy(&rig, 30, schema() - 1);
+    let report = rig.run(
+        &clock,
+        UpdateOptions {
+            to: Version::from_tag("v0.1.4"),
+            ..UpdateOptions::default()
+        },
+    );
+    let UpdateReport::Refused { reason, .. } = &report else {
+        unreachable!("refused: {report:?}")
+    };
+    assert!(reason.contains("--restore-store"), "{reason}");
+    assert!(
+        reason.contains(copy.file_name().unwrap().to_str().unwrap()),
+        "{reason}"
+    );
+    assert_eq!(
+        rig.installed(),
+        line("0.1.5", "aaa111"),
+        "nothing installed"
+    );
 }

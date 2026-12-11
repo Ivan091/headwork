@@ -43,6 +43,8 @@ use sha2::{Digest, Sha256};
 use super::install;
 use crate::home::{CLAUDE_JSON_VAR, HOME_VAR, Home};
 
+mod rollback;
+
 /// How long the close trigger's update waits for the release of the merge that closed the task, in minutes.
 pub const CLOSE_WAIT_MIN: u64 = 30;
 /// The folder holding the installed `headwork` unless `--dir` names another.
@@ -399,8 +401,17 @@ impl UpdateEnv<'_> {
     }
 }
 
+/// Which store copy a rollback with `--restore-store` puts back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreStore {
+    /// The newest copy the release can open: a migration copy first, else a daily one.
+    Newest,
+    /// This copy: a path, or a file name in the backup folders.
+    Copy(PathBuf),
+}
+
 /// What `update` was asked to do.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpdateOptions {
     /// Print the decision and change nothing.
     pub dry_run: bool,
@@ -408,6 +419,9 @@ pub struct UpdateOptions {
     pub wait_min: Option<u64>,
     /// Install this release, newer or older.
     pub to: Option<Version>,
+    /// With `to`: also put back a store copy the release can open, which lets `to` name a release that knows an older
+    /// store schema than the store has.
+    pub restore_store: Option<RestoreStore>,
 }
 
 /// What `update` did.
@@ -468,6 +482,10 @@ pub enum UpdateReport {
         /// What went wrong.
         error: String,
     },
+    /// A dry run of a rollback with `--restore-store`.
+    WouldRollBack(rollback::Plan),
+    /// The release is installed and the store copy is back; the new build took over.
+    RolledBack(Box<rollback::Done>),
     /// The release asked for with `--to` cannot be installed.
     Refused {
         /// The release.
@@ -551,6 +569,8 @@ impl fmt::Display for UpdateReport {
                     kind.as_str()
                 )
             }
+            Self::WouldRollBack(plan) => plan.fmt(f),
+            Self::RolledBack(done) => done.fmt(f),
             Self::Refused { tag, reason } => write!(f, "{tag} is not installed: {reason}"),
         }
     }
@@ -609,7 +629,10 @@ struct Local {
 ///
 /// Fails when the installed build cannot be read, the store cannot be opened, or the state cannot be written; a
 /// failed download, check or install is a [`UpdateReport::Failed`], not an error.
-pub fn update(env: &UpdateEnv<'_>, opts: UpdateOptions) -> Result<UpdateReport> {
+pub fn update(env: &UpdateEnv<'_>, opts: &UpdateOptions) -> Result<UpdateReport> {
+    if opts.restore_store.is_some() && opts.to.is_none() {
+        bail!("--restore-store needs --to <tag>");
+    }
     let lock = if opts.dry_run {
         None
     } else {
@@ -723,13 +746,16 @@ fn carry_out(
     mut store: Store,
     lock: Option<UpdateLock>,
     state: &mut UpdateState,
-    opts: UpdateOptions,
+    opts: &UpdateOptions,
     local: &Local,
     step: UpdateStep,
     release: &ReleaseInfo,
 ) -> Result<UpdateReport> {
     let installed_text = text_of(&local.installed_line);
     match step {
+        UpdateStep::Install { tag } if opts.restore_store.is_some() => {
+            rollback::run(env, store, lock, state, opts, local, tag, release)
+        }
         UpdateStep::Install { tag } if opts.dry_run => Ok(UpdateReport::WouldInstall {
             tag: tag.tag(),
             installed: installed_text,
@@ -755,7 +781,7 @@ fn gather(
     env: &UpdateEnv<'_>,
     store: &Store,
     state: &UpdateState,
-    opts: UpdateOptions,
+    opts: &UpdateOptions,
 ) -> Result<Local> {
     let installed_path = env.installed();
     let printed = env.builds.version(&installed_path).with_context(|| {
@@ -859,7 +885,7 @@ fn finish_without_install(
     env: &UpdateEnv<'_>,
     store: &mut Store,
     state: &mut UpdateState,
-    opts: UpdateOptions,
+    opts: &UpdateOptions,
     step: UpdateStep,
     installed: &str,
     newest: Option<&str>,
@@ -1014,7 +1040,7 @@ fn install_release(
     store: Store,
     lock: Option<UpdateLock>,
     state: &mut UpdateState,
-    opts: UpdateOptions,
+    opts: &UpdateOptions,
     local: &Local,
     tag: Version,
     release: &ReleaseInfo,
@@ -1102,6 +1128,29 @@ fn fetch_and_check(
     tag: Version,
     release: &ReleaseInfo,
 ) -> Result<Downloaded, StepFailure> {
+    let (downloaded, dir) = download(env, tag, release)?;
+    let line = &downloaded.line;
+    if !update::knows_store(line.schema, local.store_schema) {
+        return Err(StepFailure::deterministic(
+            "schema",
+            format!(
+                "it knows store schema {}, older than this store's {}; the store cannot go back. {}",
+                line.schema,
+                local.store_schema,
+                rollback::hint(env, line.schema)
+            ),
+        ));
+    }
+    smoke(env, store, &dir, &downloaded.program)?;
+    Ok(downloaded)
+}
+
+/// Downloads a release's program and `SHA256SUMS` into its folder, checks the hash and reads its `--version`.
+fn download(
+    env: &UpdateEnv<'_>,
+    tag: Version,
+    release: &ReleaseInfo,
+) -> Result<(Downloaded, PathBuf), StepFailure> {
     let dir = env.updates_dir().join(tag.tag());
     std::fs::create_dir_all(&dir).map_err(|error| {
         StepFailure::transient("download", format!("creating {}: {error}", dir.display()))
@@ -1131,17 +1180,7 @@ fn fetch_and_check(
             format!("the downloaded build's --version printed {printed:?}"),
         )
     })?;
-    if !update::knows_store(line.schema, local.store_schema) {
-        return Err(StepFailure::deterministic(
-            "schema",
-            format!(
-                "it knows store schema {}, older than this store's {}; the store cannot go back",
-                line.schema, local.store_schema
-            ),
-        ));
-    }
-    smoke(env, store, &dir, &program)?;
-    Ok(Downloaded { program, line })
+    Ok((Downloaded { program, line }, dir))
 }
 
 fn check_hash(program: &Path, sums: &Path, name: &str) -> Result<(), StepFailure> {

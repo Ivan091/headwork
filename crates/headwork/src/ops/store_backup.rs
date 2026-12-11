@@ -119,6 +119,38 @@ pub fn restore(from: &Path, live: &Path, now_ms: u128) -> Result<Restored> {
     })
 }
 
+/// Undoes [`restore`]: deletes the restored store `live`, with its `-wal` and `-shm`, and moves the replaced store back.
+///
+/// # Errors
+///
+/// Fails when a file cannot be deleted or moved; what was moved before stays moved.
+pub fn put_back(restored: &Restored, live: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let file = sibling(live, suffix);
+        if file.exists() {
+            std::fs::remove_file(&file)
+                .with_context(|| format!("removing the restored {}", file.display()))?;
+        }
+    }
+    if let Some(kept) = &restored.kept_as {
+        for suffix in ["", "-wal", "-shm"] {
+            let aside = sibling(kept, suffix);
+            if aside.exists() {
+                std::fs::rename(&aside, sibling(live, suffix))
+                    .with_context(|| format!("moving {} back", aside.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// When a copy was made, in milliseconds since the Unix epoch, from its name (a daily copy or a migration copy); `None`
+/// for any other file.
+#[must_use]
+pub fn copy_made_ms(path: &Path) -> Option<u128> {
+    made_at(path).or_else(|| headwork_store::migration_copy_made_at(path))
+}
+
 fn swap(
     live: &Path,
     staged: &Path,

@@ -343,7 +343,8 @@ Install headwork's newest release from GitHub, smoke-tested against a copy of th
 
 - `--dry-run`: Print the decision and change nothing
 - `--wait`: Ask GitHub once a minute, for up to this many minutes, until a release newer than the installed build appears
-- `--to`: Install this release (such as v2026.12.10.1), newer or older; refused when it knows an older store schema
+- `--to`: Install this release (such as v2026.12.10.1), newer or older; refused when it knows an older store schema, unless `--restore-store` puts back a store copy it can open
+- `--restore-store`: With `--to`: roll back across a migration. Needs `headwork park` first. Puts back the newest store copy the release can open, or the copy named (a path, or a file name in the backup folders); the replaced store is kept
 - `--dir`: The folder holding the installed `headwork`
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused

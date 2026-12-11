@@ -95,7 +95,7 @@ so that installed binaries already follow it when releases change shape.
 ## Installing releases: `headwork update`
 
 ```text
-headwork update [--dry-run] [--wait <minutes>] [--to <tag>] [--json]
+headwork update [--dry-run] [--wait <minutes>] [--to <tag> [--restore-store [<copy>]]] [--json]
 ```
 
 Run from the installed binary. Steps:
@@ -131,8 +131,35 @@ Run from the installed binary. Steps:
 
 `--wait <minutes>` polls once a minute until a release newer than the installed build appears, then goes on; it is
 what the close trigger uses, because a release lands some minutes after its merge. `--to <tag>` installs that
-release, newer or older (a rollback), and is refused when that release knows an older schema than the store has.
-`--dry-run` prints the decision and changes nothing.
+release, newer or older (a rollback), and is refused when that release knows an older schema than the store has; the
+refusal names `--restore-store` and the copy it would put back. `--dry-run` prints the decision and changes nothing.
+
+#### Rolling back across a migration: `--to <tag> --restore-store [<copy>]`
+
+When a newer release migrated the store, the older build is refused by it (`SchemaTooNew`). `--restore-store` puts back
+a store copy the older release can open and installs that release, in this order (`ops/update/rollback.rs`):
+
+1. It takes `update.lock` and the tick lock, and refuses unless the machine mode is `parked`: run `headwork park`
+   before and `headwork resume` after, so no session or tick holds the store while it is swapped.
+2. It downloads the release, checks the hash and reads its `--version`, whose schema is `S`.
+3. It picks the copy: the one named (a path, or a file name in `<home>/backups` or `backup_dir`), else the newest
+   `state-*` migration copy in `<home>/backups` whose schema is at most `S`, else the newest such daily copy in
+   `backup_dir`. It refuses when none qualifies, or when a named copy is newer than `S`.
+4. It smoke-tests the release: `doctor --json` on a scratch home holding the live config and a file copy of the chosen
+   copy; the release fails it when its `store` check fails. There is no comparison with the installed build, which
+   would migrate the scratch copy.
+5. It holds back the release rolled away from: `update.json` gets a deterministic `last_failure` on that release with
+   step `rollback`, a field older builds read too, so `update` skips it until a newer release appears. A step that
+   fails afterwards restores the previous value.
+6. It reads the live store (only reading) for the tasks parked in it, then `restore`s the copy (the replaced store
+   stays beside it as `state.db.before-restore-<millis>`), then installs the old build; when the install fails, the
+   replaced store is moved back. The old build takes over with `update --after`, as for any install.
+
+The report (and `--json`) names the copy, its age (the writes since then are not in the restored store, they stay in
+the kept store), the kept store, and the parked tasks of the replaced store, which the restored copy may not know.
+`update-rolled-back` (tag, from, copy, copy age, kept store) is logged in the kept store, because the newer build does
+not open the restored one for writing. `--dry-run` downloads the release and shows the copy, its schema and age, and
+changes nothing else. Without a park, in a dry run, the report says so.
 
 ### Plugin files
 

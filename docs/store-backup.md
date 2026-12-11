@@ -16,4 +16,9 @@ The store (`~/.headwork/state.db`) holds the backlog, tasks, asks and the event 
   `restore` holds the tick lock, so a running tick makes it refuse. The copy must be a store of a schema this build knows or an older one (the next open migrates it); a step that fails moves everything back; the replaced `state.db` and its `-wal` and `-shm` files are moved
   to `state.db.before-restore-<millis>*`, never deleted.
 
+`headwork update --to <tag> --restore-store [<copy>]` uses these copies to roll back to a release that knows an older
+schema: it picks the newest migration copy, else the newest daily copy, the release can open and puts it back
+(`docs/autoupdate.md`, "Rolling back across a migration"). It restores through the same code and keeps the replaced
+store as `state.db.before-restore-<millis>`.
+
 No store migration. The config key is `[machine] backup_dir`.

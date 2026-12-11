@@ -59,7 +59,7 @@ pub use backlog::{
     EVENT_ITEM_ALLOW_ASK, EVENT_ITEM_PROPOSED, EVENT_TASK_EPIC, FinishedAnalysis, ImportCounts,
     ItemPlan, ItemShape, LostItem, Proposal,
 };
-pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup};
+pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup, migration_copies, migration_copy_made_at};
 pub use column_limits::{EVENT_COLUMN_LIMIT_CLEARED, EVENT_COLUMN_LIMIT_SET, EVENT_WIP_OVER};
 pub use digest::{
     CLOSED_FOR_YOU_HOURS, EVENT_AUTO_CLOSED, EVENT_BACKLOG_REFINED, EVENT_DIGEST_PUSHED,
