@@ -24,10 +24,10 @@ fn facts_row(row: &Row<'_>) -> rusqlite::Result<HoldFacts> {
     })
 }
 
-/// The facts of every task that is neither queued nor over, the tasks a start can be held by.
+/// The facts of every task that is neither queued, merged nor over, the tasks a start can be held by.
 pub(crate) fn live_hold_facts(conn: &Connection) -> Result<Vec<HoldFacts>, StoreError> {
     let mut statement = conn.prepare(&format!(
-        "SELECT {FACT_COLUMNS} FROM tasks t WHERE t.state NOT IN ('queued', 'closed', 'dropped', 'failed')"
+        "SELECT {FACT_COLUMNS} FROM tasks t WHERE t.state NOT IN ('queued', 'merged', 'closed', 'dropped', 'failed')"
     ))?;
     let rows = statement.query_map([], facts_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -130,7 +130,7 @@ impl Store {
              JOIN item_tasks l ON l.task_id = t.id AND l.role IN ('worker', 'respawn', 'replan')
              JOIN backlog_items i ON i.id = l.item_id
              WHERE t.project = ?1 AND i.id <> ?2 AND i.touches IS NOT NULL
-               AND t.state NOT IN ('queued', 'closed', 'dropped', 'failed')",
+               AND t.state NOT IN ('queued', 'merged', 'closed', 'dropped', 'failed')",
         )?;
         let rows = statement.query_map(params![project, except], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))

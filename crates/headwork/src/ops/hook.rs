@@ -510,6 +510,11 @@ impl Notice {
         if trimmed.starts_with("<task-notification") {
             return Some(Self::Task(tag_between(trimmed, "<task-id>", "</task-id>")));
         }
+        if trimmed.starts_with("<system-reminder>")
+            && let Some((_, rest)) = trimmed.split_once("<task-notification")
+        {
+            return Some(Self::Task(tag_between(rest, "<task-id>", "</task-id>")));
+        }
         let relayed = trimmed
             .strip_prefix("Another Claude session sent a message:")
             .map(str::trim_start);

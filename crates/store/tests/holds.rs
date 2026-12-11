@@ -11,6 +11,7 @@ use std::path::Path;
 use headwork_core::backlog::{BacklogActor, BacklogStatus, ItemKind, TaskHolds, parse};
 use headwork_core::lifecycle::CleanupFacts;
 use headwork_core::lifecycle::WorktreeEnd;
+use headwork_core::lifecycle::{MergePolicy, MergeSource, SessionFacts};
 use headwork_core::{
     Actor, Config, PermissionMode, ProjectName, Refusal, Slug, TaskRequest, TaskState, Trigger,
 };
@@ -106,6 +107,22 @@ fn close(store: &mut Store, task: &Task) {
         .unwrap();
 }
 
+fn merge(store: &mut Store, task: &Task) {
+    for trigger in [
+        Trigger::SessionStarted(SessionFacts {
+            session_matches: true,
+            launcher_alive: true,
+        }),
+        Trigger::ReviewOpened { repo_allowed: true },
+        Trigger::Merged {
+            source: MergeSource::GitHost,
+            policy: MergePolicy::Deliver,
+        },
+    ] {
+        store.transition(task.id, &trigger, Actor::Tick).unwrap();
+    }
+}
+
 fn assert_held(store: &mut Store, task: &Task, holder: &Task) {
     let refused = store.start_task(task.id, Actor::Tick).unwrap_err();
     let holder_of = if let StoreError::Refused {
@@ -121,7 +138,7 @@ fn assert_held(store: &mut Store, task: &Task, holder: &Task) {
 }
 
 #[test]
-fn a_second_migration_waits_for_the_first_to_close() {
+fn a_second_migration_waits_for_the_first_to_merge() {
     let (mut store, config) = store();
     let migration = TaskHolds::new(true, None);
     let first = create(&mut store, &config, "first", &migration);
@@ -132,7 +149,47 @@ fn a_second_migration_waits_for_the_first_to_close() {
     }
     assert_eq!(refusals(&store, &second), 1, "the refusal is logged once");
     assert_eq!(store.task(second.id).unwrap().state, TaskState::Queued);
-    close(&mut store, &first);
+    merge(&mut store, &first);
+    store.start_task(second.id, Actor::Tick).unwrap();
+    assert_eq!(store.task(second.id).unwrap().state, TaskState::Spawning);
+}
+
+#[test]
+fn a_hold_is_released_at_merged_and_not_before() {
+    let (mut store, config) = store();
+    let migration = TaskHolds::new(true, None);
+    let first = create(&mut store, &config, "first", &migration);
+    let second = create(&mut store, &config, "second", &migration);
+    store.start_task(first.id, Actor::Tick).unwrap();
+    store
+        .transition(
+            first.id,
+            &Trigger::SessionStarted(SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    store
+        .transition(
+            first.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_held(&mut store, &second, &first);
+    store
+        .transition(
+            first.id,
+            &Trigger::Merged {
+                source: MergeSource::GitHost,
+                policy: MergePolicy::Deliver,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(store.task(first.id).unwrap().state, TaskState::Merged);
     store.start_task(second.id, Actor::Tick).unwrap();
     assert_eq!(store.task(second.id).unwrap().state, TaskState::Spawning);
 }

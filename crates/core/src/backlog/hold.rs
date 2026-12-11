@@ -134,12 +134,12 @@ impl fmt::Display for StartHold {
         match &self.kind {
             HoldKind::Migration => write!(
                 f,
-                "held: task {} holds a planned store migration in project {}; this task starts when it closes",
+                "held: task {} holds a planned store migration in project {}; this task starts when it is merged",
                 self.holder, self.project
             ),
             HoldKind::Scene(scene) => write!(
                 f,
-                "held: task {} works on scene {scene} in project {}; this task starts when it closes",
+                "held: task {} works on scene {scene} in project {}; this task starts when it is merged",
                 self.holder, self.project
             ),
         }

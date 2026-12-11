@@ -120,7 +120,7 @@ fn the_candidate_itself_is_ignored_and_the_text_names_the_holder() {
     .expect("held");
     assert_eq!(
         hold.to_string(),
-        "held: task p-t2 holds a planned store migration in project p; this task starts when it closes"
+        "held: task p-t2 holds a planned store migration in project p; this task starts when it is merged"
     );
     let hold = start_hold(
         &HoldCandidate::from(&facts(1, "p", false, Some("sand"))),
@@ -129,7 +129,7 @@ fn the_candidate_itself_is_ignored_and_the_text_names_the_holder() {
     .expect("held");
     assert_eq!(
         hold.to_string(),
-        "held: task p-t2 works on scene sand in project p; this task starts when it closes"
+        "held: task p-t2 works on scene sand in project p; this task starts when it is merged"
     );
 }
 
