@@ -292,6 +292,9 @@ pub fn run_hook(
 /// session's nor its current conversation.
 pub const EVENT_NESTED_SESSION: &str = "nested-session";
 
+/// The event that consumes a conversation switch: a later `SessionStart` needs a new `session-end` to be adopted.
+pub const EVENT_CONVERSATION_ADOPTED: &str = "conversation-adopted";
+
 /// Adopts the conversation a `/clear` or `/resume` switched to: a `SessionStart` with source `clear` or `resume` right
 /// after a `session-end` with a switch reason, carrying an id the session does not own yet.
 fn adopt_conversation(
@@ -316,6 +319,13 @@ fn adopt_conversation(
         .is_some_and(|reason| CONVERSATION_SWITCH.contains(&reason.as_str()));
     if after_switch {
         store.set_session_conversation(&session.id, id)?;
+        store.append_event(
+            Actor::Hook,
+            session.task_id,
+            Some(&session.id),
+            EVENT_CONVERSATION_ADOPTED,
+            &json!({ "conversation": id }),
+        )?;
         session.conversation_id = Some(id.to_owned());
     }
     Ok(())

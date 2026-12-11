@@ -122,7 +122,36 @@ pub fn close(
         )
         .into());
     }
-    close_now(store, env, id, own_session)
+    close_with_git(
+        store,
+        env,
+        super::git_host(env.home).as_ref(),
+        id,
+        own_session,
+    )
+}
+
+/// [`close`] with the git host that answers the pull request lookup of a task closed from `interrupted` or `parked`.
+///
+/// # Errors
+///
+/// As [`close`].
+pub fn close_with_git(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: TaskId,
+    own_session: Option<&str>,
+) -> Result<CloseReport> {
+    super::sandbox::refuse_outside(env.home, "closing a task")?;
+    if env.actor == Actor::Worker {
+        return Err(Refusal::guard(
+            "a worker does not force-close a task: finish your own task with `done` or `headwork close <your name>`, \
+             and ask the user to close anything else",
+        )
+        .into());
+    }
+    close_now(store, env, git, id, own_session)
 }
 
 /// What a drop and its close did.
@@ -204,12 +233,13 @@ pub fn close_dropped_part(
     if task.state != TaskState::Dropped {
         bail!("{} is {}, not dropped", task.name, task.state);
     }
-    close_now(store, env, part, None)
+    close_now(store, env, super::git_host(env.home).as_ref(), part, None)
 }
 
 fn close_now(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     id: TaskId,
     own_session: Option<&str>,
 ) -> Result<CloseReport> {
@@ -228,7 +258,7 @@ fn close_now(
         );
     }
     if matches!(before.state, TaskState::Interrupted | TaskState::Parked) {
-        record_prs_before_close(store, env, &before)?;
+        record_prs_before_close(store, env, git, &before)?;
     }
     begin_closing(store, env, id)?;
     end_closing(store, env, id, own_session, OwnExit::Detached)
@@ -237,9 +267,13 @@ fn close_now(
 /// Records the pull requests of a task closed from `interrupted` or `parked`, which no pass of its own watched, before
 /// its worktree goes: a merged one on the checked-out branch then ends the backlog item `done`, not `task_lost`. A host
 /// that cannot answer is logged and the close goes on.
-fn record_prs_before_close(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<()> {
-    let git = super::git_host(env.home);
-    if let Err(error) = super::prs::lookup(store, env, git.as_ref(), task) {
+fn record_prs_before_close(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    task: &Task,
+) -> Result<()> {
+    if let Err(error) = super::prs::lookup(store, env, git, task) {
         store.append_event(
             env.actor,
             Some(task.id),
