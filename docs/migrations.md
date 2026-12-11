@@ -145,7 +145,7 @@ The validator refuses a note that puts a login, secret, `schtasks`, `launchctl`,
 |---|---|---|
 | `headwork migrate check [<path>]` | validates the note files (schema, ids, step kinds, banned commands in `agent`) | **yes**, in headwork's `check.sh` and the others' ship scripts |
 | PR body line `Migration:` | `create-pr`, `contribute`, `ship-pr` skills and me-sim / me-studio `ship.sh` refuse a PR without it | **yes** |
-| Trigger heuristic | `scripts/migration-line.sh` fails when the PR says `none` without a reason while the change touches `plugin/`, `crates/headwork/src/ops/install.rs`, `schedule.rs`, `launchd.rs` or `.gitignore` at the root (the store's own `migrations/` is no trigger) | **yes**, in headwork's CI gate (a pull request run, also when the body is edited); locally the line is not checked |
+| Trigger heuristic | `scripts/migration-line.sh` fails when the PR says `none` without a reason while the change touches `plugin/`, `crates/headwork/src/ops/install.rs`, `schedule.rs`, `launchd.rs`, `.gitignore` at the root, `docs/reference.md`, `crates/core/src/config.rs`, `rules/` or `flows/` (the store's own `migrations/` is no trigger) | **yes**, in headwork's CI gate (a pull request run, also when the body is edited); locally the line is not checked |
 | headwork guard rule | a worker's `done` with a merged PR whose body lacks `Migration:` | **later**: shadow first, after the line exists everywhere |
 | `AGENTS.md` | the rule in one place; `migrate_local.py` becomes a step of a note | **yes** |
 
