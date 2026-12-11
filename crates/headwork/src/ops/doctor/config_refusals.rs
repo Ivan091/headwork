@@ -237,7 +237,8 @@ fn project_scripts(d: &Doctor<'_>, config: &Config) -> Check {
             let program = program_of(command.iter().map(String::as_str));
             if resolve(d, program, &main) != Resolved::Found {
                 findings.warn(format!(
-                    "project `{name}`: `done_check.command` `{}` does not resolve in {main_text} or on PATH, so the check answers only Unsure",
+                    "project `{name}`: `done_check.command` `{}` does not resolve in {main_text} or on PATH, \
+                     so the check answers only Unsure",
                     command.join(" ")
                 ));
             }
@@ -246,7 +247,8 @@ fn project_scripts(d: &Doctor<'_>, config: &Config) -> Check {
     findings.into_check(
         "project-scripts",
         "the delivery, worktree and done-check programs resolve",
-        "fix `deliver`, `worktree_new`, `worktree_remove` or `done_check.command` under `[project.<name>]`, or add the script to the main checkout",
+        "fix `deliver`, `worktree_new`, `worktree_remove` or `done_check.command` under `[project.<name>]`, \
+         or add the script to the main checkout",
     )
 }
 
