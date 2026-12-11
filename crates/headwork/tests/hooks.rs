@@ -1602,28 +1602,71 @@ const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\
 #[test]
 fn every_role_text_stays_five_percent_under_the_hook_limit() {
     let mut sizes: Vec<(String, usize)> = Vec::new();
-    for (label, hooks, kind, part) in [
-        ("worker", "", "task", false),
-        ("lead", LEADS, "task", false),
-        ("review", "", "review", false),
-        ("explore", EXPLORE_HOOKS, "explore", false),
-        ("part of a lead", LEADS, "task", true),
+    let live_dir =
+        Path::new("S:/Code/headwork/headwork-e602-617-every-explore-session-with-a-long-slug");
+    let live_exe = Path::new("C:/Users/User/AppData/Local/Programs/headwork/bin/headwork.exe");
+    for (label, hooks, kind, part, analyzer, epic, auto) in [
+        ("worker", "", "task", false, false, false, false),
+        ("worker merge auto", "", "task", false, false, false, true),
+        ("lead", LEADS, "task", false, false, false, false),
+        ("lead merge auto", LEADS, "task", false, false, false, true),
+        ("review", "", "review", false, false, false, false),
+        (
+            "explore",
+            EXPLORE_HOOKS,
+            "explore",
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            "explore analyzer",
+            EXPLORE_HOOKS,
+            "explore",
+            false,
+            true,
+            false,
+            false,
+        ),
+        (
+            "explore epic",
+            EXPLORE_HOOKS,
+            "explore",
+            false,
+            false,
+            true,
+            false,
+        ),
+        (
+            "explore merge auto",
+            EXPLORE_HOOKS,
+            "explore",
+            false,
+            false,
+            false,
+            true,
+        ),
+        ("part of a lead", LEADS, "task", true, false, false, false),
     ] {
         let mut w = world_of(hooks, "", false, kind);
         let files = RuleFiles::load(&w.home, &w.config).unwrap();
-        let task = if part {
+        let mut task = if part {
             part_session(&mut w, "part-sizes")
         } else {
             w.task.clone()
         };
+        if auto {
+            task.merge = MergeMode::Auto;
+        }
         let card = headwork::ops::rules::Card {
             task: &task,
-            dir: Path::new("S:/x"),
+            dir: live_dir,
             parent: part.then_some("demo-sand"),
-            epic: false,
-            analyzer: false,
+            epic,
+            analyzer,
         };
-        let text = files.render(Role::Worker, &w.config, Path::new(EXE), Some(&card));
+        let text = files.render(Role::Worker, &w.config, live_exe, Some(&card));
         sizes.push((label.to_owned(), text.len()));
     }
     let limit = CONTEXT_LIMIT * (100 - SIZE_MARGIN_PERCENT) / 100;

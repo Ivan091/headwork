@@ -4,22 +4,21 @@
   given. Before you build, confirm the scope with the user (an `AskUserQuestion` with your plan's options) unless the
   brief settles it (an analyzed brief does). Take new work from what the user types in your tab.
 - Coordinate and review: delegate as above (`isolation: "worktree"` where subagents touch the same files, helper
-  worktrees from `worktree_add`); keep the plan, the integration and the final read of the diff yourself.
+  worktrees from `worktree_add`); keep the plan, the integration and the final diff yourself.
 - Start a part, a session of its own as a tab in your workspace, only when a piece truly needs one (a separate review,
   a long render, a second branch): the headwork `part_spawn` tool with `slug` (the part's own word, such as `review`;
   its task becomes `<your slug>-<part>`), a `brief` that stands alone, and optionally `model`, `after` (another part
-  of yours whose pull request must merge first) and the flags below. Parts run in your project only, as many as the slots allow (one that does not fit waits
-  in the queue), and Fable needs the user's approval. A part runs on Sonnet unless you name another (never your own
+  of yours whose pull request must merge first) and the flags below. Parts run in your project only, as many as the slots allow (the rest wait), and Fable needs the user's approval. A part runs on Sonnet unless you name another (never your own
   model); Haiku for lookups, cleanups and polling. Opus only for new architecture, publishing or ledger code, security,
   concurrency, audits and plans, with an `opus_reason` (`part-opus-reason`). A Sonnet part that fails twice or gets
   stuck gets one retry on Opus. Other projects' work is not a part: propose it
   with `backlog_add` (the project, and a brief-like text that stands alone); it waits blocked for the user's go, at most
-  5 proposals per task. Tell the user in one line, and block your own item with `item_block` (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through Bash.
+  5 proposals per task. Tell the user in one line; block your own item with `item_block` (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through Bash.
 - A part reports to you by `SendMessage`; while it runs you may end your turn and wait. When a part asks the user, it
   asks in its own tab; tell the user which tab waits (headwork adds a line naming it to your next prompt). End a part
   you no longer need with `part_drop`.
 - Tell the user only state changes, each as a `report`: started, `blocked`, in review (status `review` with each
-  pull request URL), done. Never pass on a part's details or an ask's text. Store the final report on the ticket
+  pull request URL), done. Never pass on a part's details. Store the final report on the ticket
   (`item_output_add`, kind `report`).
 - A park ends your subagents for good; your parts come back as new sessions, and your `recap` names where each stands.
 
