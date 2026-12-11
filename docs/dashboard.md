@@ -253,9 +253,11 @@ board scrolls sideways when the six columns no longer fit.
   (`core::kanban::UnreadEntry`, the title and project filled by `ops/kanban.rs`; `core::backlog::unread_items` stays pure). The page
   shows a blue `● unread` chip on a Finished card whose item is listed, an "Unread results (N)" strip above the Finished strip
   (a `details`, shown only when N > 0 and whatever the age of the items; each row is the project and id, the title, the kind
-  and the age, and a click opens the ticket), and a blue circle with N in the header (`#unread-circle`, hidden at 0, kept
-  current in every view) whose click opens the board with the strip expanded. A GET never marks anything read: only the two
-  POST routes of section 8a do.
+  and the age, and a click opens the ticket; with a token its first line is a `Mark all read (N)` button, N the full unread count
+  whatever the search filter shows: it asks `window.confirm("Mark N results read?")`, is disabled while its post runs, posts
+  `/api/items/read-all` and reloads the board, so the strip goes at 0), and a blue circle with N in the header (`#unread-circle`, hidden at 0, kept
+  current in every view) whose click opens the board with the strip expanded. A GET never marks anything read: only the
+  POST routes of section 8a do (the two per-item ones and `read-all`).
 
 With a ticket open, the board outlines its dependencies: the open card is ringed, its upstream cards (what it waits on) are marked ↑ blue, its downstream cards (what waits on it) ↓ amber, every other card is dimmed, and a strip above the columns counts them. The outline is page state, not in the URL: a click on the board outside any card, strip, button or toolbar control hides it (the press and the click must both land there, so a text selection or divider drag that ends on the board does not count) and the panel stays open; a press inside the panel, opening a ticket (card click, Enter, `#item=`) brings it back, and closing the ticket (`Esc`, `✕`) removes it at once through the `dash-ticket` document event.
 
@@ -462,6 +464,7 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
 | `/api/items/<id>/reopen` | `{}` | `backlog reopen` |
 | `/api/items/<id>/read` | `{}` | `ops::unread::read` (actor user): marks the item's results read, an epic's children with it; logged as a `dash-write` of action `read`, and the store logs `item-read`. The ticket's `Mark read` button, and opening a report, plan or decision output on an unread item |
+| `/api/items/read-all` | `{}` (any field is 400) | `ops::unread::read` with `ReadTarget::All` (actor user): marks every result unread at the time of the post read, as `headwork read --all` does, and answers `{marked: [ids]}` (empty when nothing was unread); logged as a `dash-write` of action `read-all`, and the store logs one `item-read` per item. The Unread results strip's `Mark all read (N)` button, after its confirm. The worker guard refuses it like the other bulk routes |
 | `/api/items/<id>/unread` | `{}` | `ops::unread::unread` (actor user): clears the mark; logged as action `unread`, and the store logs `item-unread` (the ticket's `Mark unread` button) |
 | `/api/findings/<id>/reopen` | `{note?}` | `ops::review_reopen::reopen`, the op of `headwork review reopen` (`docs/review-flows.md`, section 19), for one finding the review decided without the user; logged as a `dash-write` event of action `reopen-finding` with no items; the op's refusals (unknown finding, one that cannot move, a drop on a finished review) are 409 with its text |
 

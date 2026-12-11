@@ -153,6 +153,25 @@
     unreadCircle.title = count + " unread " + (count === 1 ? "result" : "results") + ": show them";
   }
 
+  let markingAll = false;
+
+  async function markAllRead(total) {
+    if (markingAll || (window.confirm && !window.confirm("Mark " + total + " results read?"))) {
+      return;
+    }
+    markingAll = true;
+    render();
+    try {
+      await window.headworkWrite("/api/items/read-all", {});
+    } catch (error) {
+      markingAll = false;
+      render();
+      return;
+    }
+    markingAll = false;
+    load();
+  }
+
   function unreadStrip(text) {
     const entries = unreadList().filter((entry) => !text || ["#" + entry.item, entry.title, entry.project].join(" ").toLowerCase().includes(text));
     if (!unreadList().length) {
@@ -165,6 +184,15 @@
     });
     box.append(make("summary", "", "Unread results (" + unreadList().length + ")"));
     const list = make("div", "kb-unread-list");
+    if (writable()) {
+      const total = unreadList().length;
+      const markAll = make("button", "kb-unread-all", "Mark all read (" + total + ")");
+      markAll.type = "button";
+      markAll.title = "mark every unread result read";
+      markAll.disabled = markingAll;
+      markAll.addEventListener("click", () => markAllRead(total));
+      list.append(markAll);
+    }
     entries.forEach((entry) => {
       const row = make("button", "kb-unread-item");
       row.type = "button";

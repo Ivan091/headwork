@@ -924,6 +924,122 @@ fn read_and_unread_move_the_mark_and_log_the_write() {
     last_event(&w, "unread", &[id]);
 }
 
+fn explored_item(w: &mut World, explorer: i64, text: &str) -> i64 {
+    let id = add_item(w, text);
+    let env = env!(w);
+    backlog::finish(&mut w.store, &env, id, Some("done")).unwrap();
+    w.store
+        .add_output(
+            &NewOutput {
+                item_id: id,
+                task_id: Some(explorer),
+                kind: OutputKind::Report,
+                title: "findings",
+                body: "body",
+                url: None,
+                path: None,
+                meta: None,
+                created_by: "explorer",
+            },
+            Actor::User,
+        )
+        .unwrap();
+    id
+}
+
+fn read_events(w: &World) -> Vec<i64> {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_ITEM_READ)
+        .map(|event| event.data["item"].as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn read_all_marks_every_unread_result_with_one_event_each_and_a_worker_is_refused() {
+    let mut w = analysis_world();
+    let ticket = write(
+        &mut w,
+        &WriteAction::Groom {
+            project: "demo".to_owned(),
+        },
+    );
+    let explorer = w
+        .store
+        .find_task(ticket.body["spawned"]["task"].as_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .id
+        .0;
+    let first = explored_item(&mut w, explorer, "First explored");
+    let second = explored_item(&mut w, explorer, "Second explored");
+    assert_eq!(w.store.unread_results().unwrap().len(), 2, "two unread");
+
+    let env = Env {
+        actor: Actor::Worker,
+        ..env!(w)
+    };
+    let refused = dash_write::run(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &RecordDetach::default(),
+        &post("/api/items/read-all", "{}"),
+    );
+    assert_ne!(refused.status, 200, "{}", refused.body);
+    assert_eq!(w.store.unread_results().unwrap().len(), 2, "nothing marked");
+    assert!(read_events(&w).is_empty(), "no event");
+
+    let answer = write(&mut w, &post("/api/items/read-all", "{}"));
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let mut marked: Vec<i64> = answer.body["marked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_i64().unwrap())
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(marked, vec![first, second], "{}", answer.body);
+    assert!(w.store.unread_results().unwrap().is_empty(), "all read");
+    let mut events = read_events(&w);
+    events.sort_unstable();
+    assert_eq!(events, vec![first, second], "one item-read each");
+
+    let again = write(&mut w, &post("/api/items/read-all", "{}"));
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(again.body["marked"], serde_json::json!([]), "nothing left");
+    assert_eq!(read_events(&w).len(), 2, "no new event");
+}
+
+#[test]
+fn read_all_takes_an_empty_body_only_and_needs_the_token() {
+    assert_eq!(refused_body("/api/items/read-all", r#"{"id":3}"#), 400);
+    assert_eq!(refused_body("/api/items/read-all", r#"{"all":true}"#), 400);
+    let (w, port, token, _db) = serve_world();
+    let hex = token.hex();
+    let path = "/api/items/read-all";
+    let without_token = send(
+        port,
+        &request(
+            "POST",
+            path,
+            port,
+            &without(good(port, &hex), "X-Headwork-Token"),
+            "{}",
+        ),
+    );
+    assert_eq!(without_token.status, 403, "{}", without_token.body);
+    let ok = send(port, &request("POST", path, port, &good(port, &hex), "{}"));
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert!(ok.body.contains("\"marked\""), "{}", ok.body);
+    drop(w);
+}
+
 #[test]
 fn the_go_button_sets_the_go_of_an_analyzed_item_and_starts_an_idea_never_analyzed() {
     let mut w = analysis_world();
@@ -1397,6 +1513,8 @@ fn the_new_paths_name_their_writes() {
         ("/api/items/go", true),
         ("/api/groom", true),
         ("/api/items/order", true),
+        ("/api/items/read-all", true),
+        ("/api/items/read-all/x", false),
         ("/api/items/4/edit", true),
         ("/api/items/4/depend", true),
         ("/api/items/4/undepend", true),

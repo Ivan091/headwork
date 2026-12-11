@@ -1415,7 +1415,8 @@ more than three days earlier read. A cancelled item never counts, and an epic st
 `headwork_core::backlog::unread_items` is the pure rule.
 
 - `headwork read <id>` marks an item (an epic's children with it) read, `headwork read --all` every unread result,
-  `headwork unread <id>` clears the mark. Workers refuse both; each logs `item-read` or `item-unread`.
+  `headwork unread <id>` clears the mark. Workers refuse both; each logs `item-read` or `item-unread`. The console's
+  `backlog_read` takes `id` (with `unread` to clear) or `all: true` for every unread result, exactly one of the two.
 - Answering counts as reading: when the user's answer to an ask (the dialog pick the hook records, `headwork answer`, or the
   the dashboard's Answer button) stores a `decision` output on the item its task works on, `Store::answer_ask`
   marks that item read in the same transaction (never its epic or children) and logs `item-read` with
@@ -1426,7 +1427,9 @@ more than three days earlier read. A cancelled item never counts, and an epic st
   their status; the digest has a line `unread #<id> <title>: <kind> <age>` inside its ten-line cap; `headwork board` ends with
   `unread results: N`; `/api/kanban` has an `unread` list (item, kind, created_at, title, project).
 - The dashboard shows it (`docs/dashboard.md`, section 7a): a blue dot on the Finished card and in the ticket header, an
-  "Unread results (N)" strip, a header circle with N, and `POST /api/items/<id>/read` and `/unread` (section 8a). The ticket
+  "Unread results (N)" strip, a header circle with N, and `POST /api/items/<id>/read` and `/unread` (section 8a). The strip's
+  `Mark all read (N)` button (with a token; N is the full count) asks `Mark N results read?` and posts
+  `POST /api/items/read-all` with `{}`, which marks every unread result read and answers `{marked: [ids]}`. The ticket
   buttons `Mark read` and `Mark unread` call them, and so does opening a report, plan or decision output of an unread item
   (once, with a token). A GET never changes the mark.
 
