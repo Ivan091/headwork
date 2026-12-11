@@ -89,7 +89,9 @@ pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
-pub use pr_comments::{CommentCounts, PolledPr, PrCommentRow, SeenComment};
+pub use pr_comments::{
+    CommentCounts, EVENT_PR_STATE_SETTLED, PolledPr, PrCommentRow, SeenComment, Settled,
+};
 pub use queries::{
     EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter,
     FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,

@@ -513,7 +513,8 @@ pub fn run(
 )]
 mod tests {
     use headwork_adapters::git::{
-        CheckBucket, CheckInfo, FakeGit, GitHostError, PrComment, PrInfo, PrState,
+        CheckBucket, CheckInfo, FakeGit, GitHostError, PrActivity, PrBatchRead, PrComment, PrInfo,
+        PrState,
     };
 
     use super::*;
@@ -643,6 +644,14 @@ mod tests {
             Err(down())
         }
 
+        fn pr_activity(&self, _: &str, _: Option<&str>) -> Result<Vec<PrActivity>, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_comments_many(&self, _: &str, _: &[i64]) -> Result<Vec<PrBatchRead>, GitHostError> {
+            Err(down())
+        }
+
         fn post_pr_reply(&self, _: &str, _: Option<&str>, _: &str) -> Result<String, GitHostError> {
             Err(down())
         }
@@ -726,6 +735,14 @@ mod tests {
         }
 
         fn pr_comments(&self, _: &str) -> Result<Vec<PrComment>, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_activity(&self, _: &str, _: Option<&str>) -> Result<Vec<PrActivity>, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_comments_many(&self, _: &str, _: &[i64]) -> Result<Vec<PrBatchRead>, GitHostError> {
             Err(down())
         }
 
