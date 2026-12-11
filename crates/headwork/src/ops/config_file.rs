@@ -64,6 +64,52 @@ pub fn check(home: &Home, platform: Platform) -> CheckReport {
     }
 }
 
+/// The text of `config.toml`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read.
+pub fn read_text(home: &Home) -> Result<String> {
+    let path = home.config_path();
+    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Replaces `old_text` with `new_text` in `config.toml`, which must hold it exactly once.
+///
+/// The file is copied to [`crate::ops::hook::CONSOLE_CONFIG_BACKUP`] first and written back as it was when [`check`]
+/// fails afterwards.
+///
+/// # Errors
+///
+/// Fails when `old_text` is empty, missing or found more than once, the file cannot be read or written, or the check of
+/// the edited file fails (the message holds the check's problems and says the edit was rolled back).
+pub fn edit(home: &Home, old_text: &str, new_text: &str, platform: Platform) -> Result<String> {
+    let before = read_text(home)?;
+    if old_text.is_empty() {
+        anyhow::bail!("`old_text` is empty; name the text to replace");
+    }
+    match before.matches(old_text).count() {
+        0 => anyhow::bail!(
+            "`old_text` is not in config.toml; read it with `config_show` and copy it exactly"
+        ),
+        1 => {}
+        many => anyhow::bail!(
+            "`old_text` occurs {many} times in config.toml; add surrounding lines so it occurs once"
+        ),
+    }
+    let path = home.config_path();
+    let backup = path.with_file_name(crate::ops::hook::CONSOLE_CONFIG_BACKUP);
+    std::fs::write(&backup, &before).with_context(|| format!("writing {}", backup.display()))?;
+    std::fs::write(&path, before.replacen(old_text, new_text, 1))
+        .with_context(|| format!("writing {}", path.display()))?;
+    let report = check(home, platform);
+    if report.ok {
+        return Ok(report.to_string());
+    }
+    std::fs::write(&path, &before).with_context(|| format!("restoring {}", path.display()))?;
+    anyhow::bail!("config.toml was put back as it was; the check said:\n{report}")
+}
+
 /// A line per leaf of the effective config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShownKey {

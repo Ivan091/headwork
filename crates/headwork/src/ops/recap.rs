@@ -16,6 +16,28 @@ use headwork_store::{BacklogFilter, EVENT_TOOL, EventFilter, EventRecord, NewRec
 
 use super::Env;
 
+/// A task's newest recap as `headwork recap <name>` prints it: the digest section, then the recap with its kind and time.
+///
+/// # Errors
+///
+/// Fails when no task has this name or the store cannot be read.
+pub fn newest_text(store: &Store, config: &headwork_core::Config, name: &str) -> Result<String> {
+    let task = store
+        .find_task(name)?
+        .with_context(|| format!("no task named `{name}`"))?;
+    Ok(match store.latest_recap(task.id)? {
+        Some(recap) => format!(
+            "{}{} ({}, {})\n\n{}\n",
+            super::digest::section(store, config),
+            task.name,
+            recap.kind,
+            recap.created_at,
+            recap.body
+        ),
+        None => format!("{} has no recap\n", task.name),
+    })
+}
+
 /// How many changed files a recap lists.
 const FILE_LIMIT: usize = 20;
 

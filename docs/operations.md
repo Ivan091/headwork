@@ -152,7 +152,16 @@ in `<home>/rules/console.md`).
 
 - By default it opens a pane in the host, in the workspace `headwork console`, running `headwork console --here` there;
   `--here` runs it in the current terminal. The session is `claude --remote-control` (the phone reaches it in the Claude
-  app), Sonnet at effort medium unless named, in `<home>/console/`, with the role `console` in its environment.
+  app), Haiku in auto mode at effort medium unless named, in `<home>/console/`, with the role `console` in its environment.
+  The model and effort are the flag, else `[console] model` and `effort` in `config.toml`, else haiku and medium
+  (`docs/decisions/2026-12-11-console-haiku-forwarder.md`); the dashboard's New console uses the config too.
+- It forwards and nothing else. `claude` starts with `--tools AskUserQuestion` (no Bash, Read, Edit, Write, Grep, WebFetch or
+  Agent), `--strict-mcp-config` with `<home>/console/mcp.json` naming only `headwork mcp` (so no plugin or claude.ai
+  connector server), `--allowedTools mcp__headwork__*` (no call prompts) and `ENABLE_TOOL_SEARCH=false` (every tool loads up
+  front). Each launch writes `<home>/console/.claude/settings.json` with the model and `permissions.defaultMode: "auto"`, so a
+  resume from the Claude app or Remote Control in that folder stays on that model instead of the user's own; a `--project`
+  console gets the same through `--settings <home>/console/settings.json`, never a file in the checkout. The guard's five
+  console rules stay as a second layer.
 - Several consoles run at once, each in its own tab titled `console`, `console-2`, ... (the lowest free number). Asked again,
   headwork focuses the newest live one (with `--here`, names its session) and starts none; `--new` starts another
   (`docs/decisions/2026-12-10-several-consoles.md`). `--project P` runs it in P's main checkout instead of `<home>/console/`, so
@@ -160,8 +169,11 @@ in `<home>/rules/console.md`).
   project is an error naming the known ones.
   The dashboard's Machine panel lists every live console with Focus, and has New console with a project pick (`POST /api/console`).
 - `--continue` resumes the newest ended console conversation in the folder it ran in (`--project` with a different folder is refused), under the title the opener chose or, when a live console holds it, the lowest free one; without it every console starts fresh. Close it with `/exit`.
-- It has read tools, the backlog's tools and the task actions (close, drop, cancel, queue, answer, clean, reap, review
-  reopen), and no spawn: work starts from a backlog item. Park, resume, restart, update, `tick --install`, publishing and
+- It has read tools (also `recap_show`, a task's newest recap, and `review_show`, a review's findings), the backlog's tools
+  and the task actions (close, drop, cancel, queue, answer, clean, reap, review reopen), and no spawn: work starts from a
+  backlog item. `config_show` gives the text of `config.toml` and its check; `config_edit` (`old_text` to `new_text`, which
+  must occur exactly once) copies the file to `config.toml.console-backup`, writes, runs the check and puts the file back
+  when it fails, logging `config-edit` as actor `console`; the rules ask the user first. Park, resume, restart, update, `tick --install`, publishing and
   logins stay the user's: type them in its pane as `! headwork park`.
 - Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` and `leftovers` treat
   it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork

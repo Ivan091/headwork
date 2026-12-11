@@ -1,6 +1,6 @@
 # 2026-12-09: The console, an on-demand session for steering headwork
 
-Superseded in part by `2026-12-10-several-consoles.md`: consoles are no longer one at a time, and `--project` can run one in a main checkout.
+Superseded in part by `2026-12-11-console-haiku-forwarder.md` (the model, the open reading and the config edit steps) and by `2026-12-10-several-consoles.md`: consoles are no longer one at a time, and `--project` can run one in a main checkout.
 
 Backlog #90. With the orchestrator gone (`2026-12-08-remove-orchestrator.md`), the user steers headwork from the
 dashboard or by typing CLI commands. Two gaps remained: the dashboard can be unreachable (tick down, port taken, phone off

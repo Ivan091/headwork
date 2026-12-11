@@ -996,3 +996,25 @@ fn the_fast_interval_defaults_to_a_minute_and_stays_in_range() {
         assert!(Config::parse(&text, "t").is_err(), "{bad} is refused");
     }
 }
+
+#[test]
+fn the_console_section_defaults_to_haiku_at_medium_and_reads_both_keys() {
+    let plain = Config::parse("[machine]\nhost = \"cmux\"\n", "plain").unwrap();
+    assert_eq!(plain.console.model, Model::Haiku);
+    assert_eq!(plain.console.effort, headwork_core::Effort::Medium);
+    let set = Config::parse(
+        "[machine]\nhost = \"cmux\"\n[console]\nmodel = \"opus\"\neffort = \"high\"\n",
+        "set",
+    )
+    .unwrap();
+    assert_eq!(set.console.model, Model::Opus);
+    assert_eq!(set.console.effort, headwork_core::Effort::High);
+}
+
+#[test]
+fn the_console_section_rejects_a_bad_model_effort_or_key() {
+    for body in ["model = \"gpt\"", "effort = \"extreme\"", "tools = \"all\""] {
+        let text = format!("[machine]\nhost = \"cmux\"\n[console]\n{body}\n");
+        assert!(Config::parse(&text, "bad").is_err(), "{body}");
+    }
+}

@@ -21,6 +21,8 @@ const PLATFORM_UNINSTALL_HELP: &str =
 const ENUM_KEYS: &[(&str, &[&str])] = &[
     ("machine.host", &["wmux", "cmux", "zellij"]),
     ("machine.push", &["claude", "none"]),
+    ("console.model", &["haiku", "sonnet", "opus", "fable"]),
+    ("console.effort", &["low", "medium", "high", "xhigh", "max"]),
     ("layout.mode", &["panes", "tabs", "workspaces"]),
     ("notify.push", &["all", "failures"]),
     ("project.<name>.merge", &["deliver", "human"]),

@@ -382,3 +382,139 @@ fn task_close_and_drop_reach_the_ops_as_the_console() {
         "{events:?}"
     );
 }
+
+#[test]
+fn the_console_lists_the_config_and_read_tools() {
+    let mut w = world();
+    let names = w.names(CONSOLE, Role::Console);
+    for name in ["recap_show", "review_show", "config_show", "config_edit"] {
+        assert!(names.contains(&name.to_owned()), "{name}");
+    }
+    let worker = w.names(WORKER, Role::Worker);
+    for name in ["recap_show", "review_show", "config_show", "config_edit"] {
+        assert!(!worker.contains(&name.to_owned()), "{name}");
+        let (is_error, text) = w.call(WORKER, Role::Worker, name, &json!({}));
+        assert!(is_error && text.contains("console"), "{name}: {text}");
+    }
+}
+
+const CONFIG: &str = "[machine]\nhost = \"zellij\"\n\n[console]\nmodel = \"haiku\"\n";
+
+fn write_config(w: &World) {
+    std::fs::write(w.home.config_path(), CONFIG).unwrap();
+}
+
+#[test]
+fn config_show_gives_the_text_and_the_check() {
+    let mut w = world();
+    write_config(&w);
+    let (is_error, text) = w.console("config_show", &json!({}));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("model = \"haiku\""), "{text}");
+    assert!(text.contains("config.toml is valid"), "{text}");
+}
+
+#[test]
+fn config_edit_replaces_once_keeps_a_backup_and_logs_as_the_console() {
+    let mut w = world();
+    write_config(&w);
+    let mark = w.last_event();
+    let (is_error, text) = w.console(
+        "config_edit",
+        &json!({ "old_text": "model = \"haiku\"", "new_text": "model = \"sonnet\"" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(text.contains("valid"), "{text}");
+    let now = std::fs::read_to_string(w.home.config_path()).unwrap();
+    assert!(now.contains("model = \"sonnet\""), "{now}");
+    let backup = w
+        .home
+        .config_path()
+        .with_file_name(headwork::ops::hook::CONSOLE_CONFIG_BACKUP);
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), CONFIG);
+    let events = w.events_after(mark);
+    let edit = events
+        .iter()
+        .find(|event| event.kind == "config-edit")
+        .unwrap();
+    assert_eq!(edit.actor, Actor::Console);
+}
+
+#[test]
+fn config_edit_that_fails_the_check_is_put_back() {
+    let mut w = world();
+    write_config(&w);
+    let (is_error, text) = w.console(
+        "config_edit",
+        &json!({ "old_text": "model = \"haiku\"", "new_text": "model = \"gpt\"" }),
+    );
+    assert!(is_error, "{text}");
+    assert!(
+        text.contains("put back") && text.contains("problem"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.home.config_path()).unwrap(),
+        CONFIG
+    );
+}
+
+#[test]
+fn config_edit_refuses_text_that_is_missing_or_occurs_twice() {
+    let mut w = world();
+    let doubled = format!("{CONFIG}\n[dash]\nport = 1\n# model = \"haiku\"\n");
+    std::fs::write(w.home.config_path(), &doubled).unwrap();
+    let (is_error, text) = w.console(
+        "config_edit",
+        &json!({ "old_text": "nowhere", "new_text": "x" }),
+    );
+    assert!(is_error && text.contains("not in config.toml"), "{text}");
+    let (is_error, text) = w.console(
+        "config_edit",
+        &json!({ "old_text": "model = \"haiku\"", "new_text": "x" }),
+    );
+    assert!(is_error && text.contains("2 times"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(w.home.config_path()).unwrap(),
+        doubled
+    );
+}
+
+#[test]
+fn recap_show_reads_a_tasks_newest_recap_and_review_show_a_review() {
+    let mut w = world();
+    let task = plain_task(&mut w, "talk");
+    let (is_error, text) = w.console("recap_show", &json!({ "task": task.name.to_string() }));
+    assert!(!is_error && text.contains("has no recap"), "{text}");
+    w.store
+        .add_recap(
+            &headwork_store::NewRecap {
+                task_id: Some(task.id),
+                session_id: None,
+                kind: headwork_core::RecapKind::Session,
+                body: "next: ship it",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    let (is_error, text) = w.console("recap_show", &json!({ "task": task.name.to_string() }));
+    assert!(!is_error && text.contains("next: ship it"), "{text}");
+    let (is_error, text) = w.console("recap_show", &json!({ "task": "demo-nothing" }));
+    assert!(is_error && text.contains("no task named"), "{text}");
+    let review = w
+        .store
+        .request_review(
+            task.id,
+            "code",
+            headwork_core::review::Level::Standard,
+            "",
+            Actor::User,
+        )
+        .unwrap();
+    let (is_error, text) = w.console("review_show", &json!({ "review": review.id }));
+    assert!(!is_error, "{text}");
+    let shown: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(shown["review"], review.id, "{text}");
+    let (is_error, text) = w.console("review_show", &json!({ "review": 9999 }));
+    assert!(is_error && text.contains("no review"), "{text}");
+}

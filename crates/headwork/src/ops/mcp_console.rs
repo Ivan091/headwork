@@ -6,7 +6,7 @@
 //! or to a named exclusion; a route added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
-use headwork_core::Role;
+use headwork_core::{Actor, Platform, Role};
 use headwork_store::EventFilter;
 use serde_json::{Value, json};
 
@@ -52,6 +52,10 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "clean",
     "reap",
     "review_reopen",
+    "recap_show",
+    "review_show",
+    "config_show",
+    "config_edit",
 ];
 
 fn id_schema(what: &str) -> Value {
@@ -345,6 +349,48 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
             )
         },
     },
+    ToolDef {
+        name: "recap_show",
+        description: "A task's newest recap, by its name. Read only.",
+        schema: || {
+            object(
+                json!({ "task": { "type": "string", "description": "The task, as <project>-<slug>." } }),
+                &["task"],
+            )
+        },
+    },
+    ToolDef {
+        name: "review_show",
+        description: "A review's findings with the history of each resolution. Read only.",
+        schema: || {
+            object(
+                json!({ "review": id_schema("The review's id.") }),
+                &["review"],
+            )
+        },
+    },
+    ToolDef {
+        name: "config_show",
+        description: "The text of config.toml and what `config check` says of it. Read only.",
+        schema: || object(json!({}), &[]),
+    },
+    ToolDef {
+        name: "config_edit",
+        description: concat!(
+            "Replace `old_text` with `new_text` in config.toml; `old_text` must occur exactly once. The file is backed up, ",
+            "checked after the edit and put back when the check fails. Ask the user first, in your own question, naming ",
+            "the change, and call it only after their yes."
+        ),
+        schema: || {
+            object(
+                json!({
+                    "old_text": { "type": "string", "description": "The text to replace, copied exactly from `config_show`." },
+                    "new_text": { "type": "string", "description": "What it becomes." },
+                }),
+                &["old_text", "new_text"],
+            )
+        },
+    },
 ];
 
 fn definition(name: &str) -> Option<&'static ToolDef> {
@@ -593,6 +639,10 @@ impl Server<'_> {
             "usage" => self.console_usage(args),
             "digest" => to_text(&super::digest::digest(self.store, self.env.config)?),
             "queue" => self.console_queue(args),
+            "recap_show" => self.console_recap(args),
+            "review_show" => self.console_review(args),
+            "config_show" => self.console_config_show(),
+            "config_edit" => self.console_config_edit(session, args),
             other => bail!("unknown tool `{other}`"),
         }
     }
@@ -605,6 +655,37 @@ impl Server<'_> {
             bail!("{}", to_text(&answer.body)?);
         }
         to_text(&answer.body)
+    }
+
+    fn console_recap(&self, args: &Value) -> Result<String> {
+        let name = word(args, "task").ok_or_else(|| anyhow!("`task` is required"))?;
+        super::recap::newest_text(self.store, self.env.config, name)
+    }
+
+    fn console_review(&self, args: &Value) -> Result<String> {
+        let mut shown = Vec::new();
+        super::review_show::show(self.store, integer(args, "review")?, true, &mut shown)?;
+        Ok(String::from_utf8(shown)?)
+    }
+
+    fn console_config_show(&self) -> Result<String> {
+        let text = super::config_file::read_text(self.env.home)?;
+        let report = super::config_file::check(self.env.home, Platform::current());
+        Ok(format!("{text}\n---\ncheck: {report}"))
+    }
+
+    fn console_config_edit(&self, session: &str, args: &Value) -> Result<String> {
+        let old = word(args, "old_text").ok_or_else(|| anyhow!("`old_text` is required"))?;
+        let new = word(args, "new_text").ok_or_else(|| anyhow!("`new_text` is required"))?;
+        let outcome = super::config_file::edit(self.env.home, old, new, Platform::current());
+        self.store.append_event(
+            Actor::Console,
+            None,
+            Some(session),
+            "config-edit",
+            &json!({ "ok": outcome.is_ok(), "old_text": old, "new_text": new }),
+        )?;
+        outcome
     }
 
     fn console_status(&mut self, args: &Value) -> Result<String> {
