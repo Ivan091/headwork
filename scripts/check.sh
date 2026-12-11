@@ -66,10 +66,10 @@ run_tests() {
   if cargo nextest --version > /dev/null 2>&1; then
     if [[ -n "$archive" ]]; then
       step "cargo nextest ($profile, archive $archive)"
-      cargo nextest run --archive-file "$archive" --workspace-remap . --profile "$profile" "${extra[@]}"
+      cargo nextest run --archive-file "$archive" --workspace-remap . --profile "$profile" ${extra[@]+"${extra[@]}"}
     else
       step "cargo nextest ($profile)"
-      cargo nextest run --workspace --locked --profile "$profile" "${extra[@]}"
+      cargo nextest run --workspace --locked --profile "$profile" ${extra[@]+"${extra[@]}"}
     fi
   elif [[ -n "$archive" || -n "$partition" ]]; then
     printf 'cargo-nextest is required for --archive and --partition\n' >&2

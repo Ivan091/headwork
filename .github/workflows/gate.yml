@@ -42,7 +42,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: nextest-archive
-          path: nextest.tar.zst
+          path: |
+            nextest.tar.zst
+            target/debug/headwork.exe
           retention-days: 1
           if-no-files-found: error
 
