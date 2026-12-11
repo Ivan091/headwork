@@ -133,6 +133,31 @@ pub struct FindingFact {
     pub why: Option<String>,
 }
 
+/// The one-line cause and action of a `merged-idle` finding: how long ago the pull request merged, the refusal the close
+/// met, and what clears it.
+#[must_use]
+pub fn merged_idle_line(age_s: u64, refusal: &str) -> String {
+    let action = if refusal == "keep" || refusal.contains("keep task") {
+        "clear keep or close it with `headwork close`"
+    } else if refusal.contains("ask of the task") {
+        "answer the ask"
+    } else if refusal.contains("job of the task") {
+        "stop the job or wait for it to end"
+    } else if refusal.contains("lead-close-unasked") {
+        "give the close go"
+    } else if refusal.contains("lead-parts-live") {
+        "close the lead's parts"
+    } else if refusal.contains("analysis-unfinished") {
+        "finish or drop the analysis"
+    } else {
+        "close it with `headwork close`"
+    };
+    format!(
+        "PR merged {}h ago, not closed ({refusal}); to clear: {action}",
+        age_s / SECONDS_PER_HOUR
+    )
+}
+
 /// Who made a decision the digest lists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

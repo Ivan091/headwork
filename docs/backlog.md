@@ -187,7 +187,10 @@ Paused and `dep_paused` items never show here, whatever their owner or date (sec
    findings; nothing is fetched, so a machine whose tick never ran lists none).
 4. `pr <task>: <urls>`: open pull requests waiting for the user (definition below).
 5. `finding <kind> <task> (open 5h)`: standing tick findings older than `finding_hours` (default 3), except
-   pending notes. Gate findings and `merged-idle` show at once.
+   pending notes. Gate findings and `merged-idle` show at once. A `merged-idle` line ends with the cause and the action:
+   `: PR merged 2h ago, not closed (<the close's refusal>); to clear: answer the ask` (or stop the job or wait for it,
+   give the close go, close the lead's parts, finish the analysis, clear `keep`). Nothing is force-closed; the same text
+   is in `digest --json` under `lines`.
 6. `backlog #<id>: <text>`: the other open items of owner `user`.
 7. `merged for you <task>: <urls> - <outcome>`: the headline of what happened without the user. One line per task whose pull
    requests merged while it was on `merge: auto`, or that closed without the user's go because it was clean (close mode
