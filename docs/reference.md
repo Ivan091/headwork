@@ -749,7 +749,7 @@ Print the release notes (`docs/release-notes.md`) for the pull requests merged s
 
 - `<from_tag>`: The previous release tag; the range starts after it
 - `--to`: The end of the range: a tag, branch or commit
-- `--no-store`: Read items from no store: the pull requests and their `item-<id>-` branch names only
+- `--no-store`: Read items from no store: the pull requests and their `item-<id>-` or `e<epic>-<id>-` branch names only
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork restore`

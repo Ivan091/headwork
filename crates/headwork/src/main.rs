@@ -500,7 +500,7 @@ enum Command {
         /// The end of the range: a tag, branch or commit.
         #[arg(long, default_value = "origin/master")]
         to: String,
-        /// Read items from no store: the pull requests and their `item-<id>-` branch names only.
+        /// Read items from no store: the pull requests and their `item-<id>-` or `e<epic>-<id>-` branch names only.
         #[arg(long)]
         no_store: bool,
     },
