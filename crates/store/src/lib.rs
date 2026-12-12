@@ -243,7 +243,7 @@ impl Store {
     }
 
     /// Opens an existing store for reading only: the connection is read-only and `query_only`, so nothing written
-    /// through it can change the store, and it never migrates. `headwork dash` reads through it.
+    /// through it can change the store, and it never migrates.
     ///
     /// # Errors
     ///

@@ -1,11 +1,10 @@
-//! The write operations behind the console's tools and the dashboard.
+//! The write operations behind the console's tools and the CLI.
 //!
 //! [`WriteAction`] and [`Action`] each run as one of the backlog's or the task and machine ops, and each run logs an
 //! [`EVENT_DASH_WRITE`] event.
 //!
-//! Nothing here knows HTTP, a token or a lock: the dashboard's server (`ops::dash_write`, `ops::dash_actions`) reads a
-//! request into a [`WriteAction`] and calls [`run`]; the console's tools build one and call [`run`] as the console. The
-//! answer carries the HTTP-style status the dashboard sends back, which the console keeps as its result code.
+//! Nothing here knows HTTP, a token or a lock: the console's tools build a [`WriteAction`] and call [`run`] as the console.
+//! The answer carries an HTTP-style status, which the console keeps as its result code.
 
 use anyhow::{Context, Result};
 use headwork_adapters::gate::GateError;
@@ -933,7 +932,7 @@ fn act(
     action: &WriteAction,
 ) -> Result<WriteAnswer> {
     if action.spawns() {
-        super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
+        super::sandbox::refuse_outside(env.home, &format!("the {}", action.name()))?;
     }
     if action.starts_work() {
         super::dispatch::refuse_while_paused(store)?;
@@ -1039,12 +1038,7 @@ fn act(
             cancelled(&outcomes)
         }
         WriteAction::CancelTask { id } => {
-            let report = super::close::drop_and_close(
-                store,
-                env,
-                TaskId(*id),
-                "cancelled from the dashboard",
-            )?;
+            let report = super::close::drop_and_close(store, env, TaskId(*id), "cancelled")?;
             let body = serde_json::json!({
                 "task": report.task,
                 "state": report.close.state.to_string(),
@@ -1331,7 +1325,7 @@ pub fn act_action(
     detach: &dyn Detach,
     action: &Action,
 ) -> Result<Acted> {
-    super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
+    super::sandbox::refuse_outside(env.home, &format!("the {}", action.name()))?;
     match action {
         Action::Answer { ask, choice } => {
             let report = super::answer::answer(store, env, AskId(*ask), choice)?;
@@ -1353,7 +1347,7 @@ pub fn act_action(
             Ok(acted.pumped(pump(store, env)))
         }
         Action::Drop { task, reason } => {
-            let words = reason.as_deref().unwrap_or("dropped from the dashboard");
+            let words = reason.as_deref().unwrap_or("dropped");
             let report = super::close::drop_and_close(store, env, TaskId(*task), words)?;
             Ok(Acted::of(&report)?.pumped(pump(store, env)))
         }

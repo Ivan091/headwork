@@ -154,7 +154,7 @@ fn report_line(report: &ItemReport) -> String {
     )
 }
 
-/// The Activity entries of `view`, newest first, as the dashboard's `entriesOf` in `dash/ticket.js` builds them: an ask at
+/// The Activity entries of `view`, newest first, as one list: an ask at
 /// its answer time, a review at its finish time, a recap merged with the first unused report of the same task within
 /// [`MERGE_WINDOW_MS`], any other report alone.
 fn activity(view: &ItemView) -> Vec<String> {
@@ -218,7 +218,7 @@ fn description(view: &ItemView) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-/// The plain-text ticket page of `view`, .
+/// The plain-text ticket page of `view`.
 ///
 /// The first line is `#id title` (the text when there is no title). Fields always prints; Description, Dependencies,
 /// Children, Tasks, Pull requests, Activity (asks, reviews, recaps and reports in one list, newest first), and the output

@@ -163,6 +163,18 @@ fn retired_paths(text: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_dash_table_loads_as_retired_and_is_ignored() {
+    let text = "[machine]
+host = \"wmux\"
+[dash]
+enabled = true
+port = 8740
+";
+    Config::parse(text, "retired").unwrap();
+    assert_eq!(retired_paths(text), ["dash"], "the table is named once");
+}
+
+#[test]
 fn the_backlog_export_and_notes_repository_keys_load_as_retired() {
     let text = "[machine]
 host = \"wmux\"
