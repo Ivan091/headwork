@@ -106,7 +106,7 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   `git cat-file --batch` as the notes). The repository it applies to is the one whose clone resolves that commit, so
   headwork's own checkout; every other project's notes are unchanged. An unsettled note the build does not carry is
   `unreleased` (not `pending`): `migrate list` says "comes with the next release: `headwork update`", and it stays out of
-  the tick finding, digest, dashboard and `doctor`. A dev build (no commit) and a commit no clone resolves hold nothing back.
+  the tick finding, digest and `doctor`. A dev build (no commit) and a commit no clone resolves hold nothing back.
   The read cache is keyed on the installed commit too, so the first read after `headwork update` sees the change. The
   note's `check` decides, and only `apply` runs it.
 - A note whose commit is not in the local `HEAD` yet gets an implicit first agent step: `git pull --ff-only` in that
@@ -121,7 +121,7 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   `apply` runs it, which records it applied without running a step; `mark` does the same by hand.
 - Surfacing: `doctor` check `migrations-pending` (warn); tick finding `migration-pending` (reports only, never runs
   steps, like the standing findings; a repository that cannot be fetched or read is a `tick-error` finding with the reason,
-  and one whose notes cannot be read keeps its standing findings); the finding reaches the user through the notifier, and the digest and the dashboard list the pending notes under "Needs you"
+  and one whose notes cannot be read keeps its standing findings); the finding reaches the user through the notifier, and the digest lists the pending notes under "Needs you"
   (the `update.json` notices and the orchestrator's next prompt were removed on 2026-12-08).
 - Who applies them: the user starts one main-folder task per repository (`<project>-migrate`; the orchestrator did before
   2026-12-08), which runs
@@ -186,7 +186,7 @@ me-sim-site: exempt, no machine state.
 | Applied record: table `migrations_applied` (repo, note id, state, actor, at, output, reason), events `migration-applied` and `migration-skipped` | `crates/store/migrations/0023_migrations_applied.sql`, `crates/store/src/migrations.rs` |
 | Reading a repository: `git fetch` of the default branch in batch ssh mode, `git ls-tree` and `git show` on `origin/<default>:migrations/`, never the working tree | `crates/adapters/src/notes.rs` |
 | Sources, list, apply, mark, check, announcements | `crates/headwork/src/ops/migrate.rs` |
-| Surfacing | `doctor` check `migrations-pending` (no fetch), tick stage `migrations` with the standing finding `migration-pending` (fetches, runs nothing; reaches the user through the notifier), the digest and the dashboard |
+| Surfacing | `doctor` check `migrations-pending` (no fetch), tick stage `migrations` with the standing finding `migration-pending` (fetches, runs nothing; reaches the user through the notifier) and the digest |
 | MCP | `migrate_list` (workers); `migrate_mark` was the orchestrator's and is gone |
 | Gate | `scripts/check.sh` step "migration notes": `migrate check .`, and on a pull request the `Migration:` line (`scripts/migration-line.sh`, `.github/pull_request_template.md`) |
 | Release | `scripts/release-migration-notes.sh`, called by `release.yml`, appends a "Migration notes" section |

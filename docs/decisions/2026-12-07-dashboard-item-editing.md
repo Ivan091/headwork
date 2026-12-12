@@ -1,5 +1,7 @@
 # 2026-12-07: grooming edits are dashboard routes over the existing ops, ordered by the existing `position`
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Epic #223 child C5: the backlog edits grooming made through the orchestrator are dashboard writes (`docs/dashboard.md`,
 section 8a): `edit`, `depend`, `undepend`, `block`, `night` (several items) and `order`. Each runs the op the CLI runs
 (`backlog::edit`, `depend`, `undepend`, `block`, and the new `backlog::order`) as the user, under the same token, origin

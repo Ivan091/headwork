@@ -1,5 +1,7 @@
 # 2026-12-07: Task and machine actions in the dashboard
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Backlog #374 (epic #223, child C4; plan `S:/Code/notes/ideas/223-vision-user-2026-11.md`, rows 6 to 8). The operations
 only the orchestrator ran (answer a tick ask, close, force-close, drop, `clean`, `reap`, `park`, `resume`, the night
 switch) are dashboard routes now (`docs/dashboard.md`, section 8c). Choices the brief left open:

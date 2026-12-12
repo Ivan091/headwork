@@ -1,5 +1,7 @@
 # 2026-11-28: the kanban Analysis column is derived, with no migration
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Superseded by `2026-11-29-board-columns.md`: the derived Analysis column and `needs_analysis` are gone.
 
 Backlog #228, phase K4. The first column, Analysis, holds the Backlog items no agent has analyzed yet. "Analyzed" is not

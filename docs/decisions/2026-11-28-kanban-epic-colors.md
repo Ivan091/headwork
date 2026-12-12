@@ -1,5 +1,7 @@
 # 2026-11-28: kanban epics are coloured chips, grouping by epic is a switch, columns are capped
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 The board opens on project lanes; the "group by epic" switch (off, page state only) brings the epic lanes back. The server
 sends every card both lanes (`lane`, `project_lane`) and `epics` with a `color`.
 

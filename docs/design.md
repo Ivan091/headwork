@@ -2,7 +2,7 @@
 
 > **Renamed.** The tool was designed as `agentctl` and is built as `headwork` (`~/.headwork`, `HEADWORK_HOME`, `headwork.exe`; see `decisions.md`, 2026-11-13). Every `agentctl` below means `headwork`, and root and child mean orchestrator and worker. The text keeps the old words so it stays the approved design.
 
-> **The root is gone.** On 2026-12-08 the orchestrator (the root of this design) was removed (`decisions/2026-12-08-orchestrator-off.md`, `decisions/2026-12-08-remove-orchestrator.md`): the dashboard takes the user's requests, the tick's notifications reach the user, and every duty the root had in this design runs in code or is a command the user runs. Read the root below as design history.
+> **The root is gone.** On 2026-12-08 the orchestrator (the root of this design) was removed (`decisions/2026-12-08-orchestrator-off.md`, `decisions/2026-12-08-remove-orchestrator.md`): the console and the CLI take the user's requests (the web dashboard that took them for a while was removed on 2026-12-12, `decisions/2026-12-12-dashboard-removed.md`), the tick's notifications reach the user, and every duty the root had in this design runs in code or is a command the user runs. Read the root below as design history.
 
 Design of 2026-11-13, built on `research.md` and the four trials in `trials/`. **Approved by the user on 2026-11-13; the tool is named `headwork`** (section 9). The text below still says `agentctl`; read it as `headwork`. Since 2026-11-14 the root is called the **orchestrator** and its children **workers** (`decisions.md`); the text below keeps the old words. Marks: **[V]** verified in a trial or in source, **[U]** not verified yet.
 
@@ -33,7 +33,7 @@ Design of 2026-11-13, built on `research.md` and the four trials in `trials/`. *
 | child | A session that does one task, in its own pane, named `<project>-<slug>`. |
 | task | A unit of work with a lifecycle (section 2). One task has at most one live child session. |
 | keep task | A standing role (car training, night queue, scene builder) that does not close when idle. Flag `keep`. |
-| main-only kind | A task kind that must run in the project's main checkout (car training, pro render, publish, release, dashboard). |
+| main-only kind | A task kind that must run in the project's main checkout (car training, pro render, publish, release). |
 | launcher | `agentctl launch <task>`: the process a pane runs. It sets the identity, starts `claude`, owns its process tree, records the exit. |
 | host | The terminal multiplexer: wmux on Windows, cmux on macOS. |
 | ask | Anything waiting on the user: a question, a review, a permission prompt, a tool decision. |
@@ -446,7 +446,7 @@ worktree_remove = "scripts/worktree.sh remove {slug}"
 worktree_path = "{main}-{slug}"
 deliver = "scripts/ship.sh"
 merge = "deliver"
-main_only = ["dashboard", "library-import"]
+main_only = ["release", "library-import"]
 allowed_repos = ["Ivan091/me-studio"]
 read_only_paths = ["S:/Code/me-sim"]
 review = { send_file = true }

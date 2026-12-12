@@ -622,7 +622,7 @@ refused as a guard refusal), settle it (`ops/review_settle.rs`, `docs/decisions/
   a review with no open finding. A finished review is refused.
 
 The lead rule: a lead that will not fix a kept finding reports `blocked` naming `headwork review drop <id>` (`rules/lead.md`).
-The dashboard has no button for these yet: the writes need the console tool parity of `ops/mcp_console.rs`, a follow-up.
+There is no console tool for these yet: the writes need the console tool parity of `ops/mcp_console.rs`, a follow-up.
 
 ## Deferred
 

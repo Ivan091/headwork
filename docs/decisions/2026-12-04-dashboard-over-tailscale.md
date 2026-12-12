@@ -1,5 +1,7 @@
 # 2026-12-04: the phone reaches the dashboard through `tailscale serve`, admitted by Tailscale's login header
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Superseded in part by `2026-12-04-dashboard-token-persists.md`: the token is kept across server runs, so "the token stays
 per run" below no longer holds.
 

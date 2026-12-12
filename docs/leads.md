@@ -4,7 +4,7 @@ Status: plan of 2026-11-21; L1 (store and core), L2 (placement), L3 (MCP tools a
 convention) into a role headwork knows, and changes who the user talks to. Research behind it: `docs/cmux.md`
 ("Workspace groups", "Tabs in one workspace"), and the wmux notes below.
 
-Note of 2026-12-08: this plan is design history. The orchestrator session it names was removed (`docs/decisions/2026-12-08-remove-orchestrator.md`). Read "the orchestrator" below as the user working in the dashboard or the CLI (tasks, the queue, status, forced close, drop, park and resume), the tick (`clean`, `reap`, stalls, notices) and the notifier (what reaches the user unprompted). A lead's state reports go through `report` and the ticket; a lead proposes other work with `backlog_add`. `rules/orchestrator.md` and `{orchestrator}` no longer exist; `{parent}` names a part's lead.
+Note of 2026-12-08: this plan is design history. The orchestrator session it names was removed (`docs/decisions/2026-12-08-remove-orchestrator.md`). Read "the orchestrator" below as the user working in the console or the CLI (tasks, the queue, status, forced close, drop, park and resume), the tick (`clean`, `reap`, stalls, notices) and the notifier (what reaches the user unprompted). A lead's state reports go through `report` and the ticket; a lead proposes other work with `backlog_add`. `rules/orchestrator.md` and `{orchestrator}` no longer exist; `{parent}` names a part's lead.
 
 ## 1. The model
 
@@ -160,7 +160,7 @@ failed), `stray-tab` (a part's surface outside its lead's workspace). The tick s
 also gets a line in the lead's next prompt (the `UserPromptSubmit` hook already injects rules; it adds "part `<name>`
 waits for the user").
 
-**board and status.** `board` prints each lead with its parts indented under it, each with its tab. The dashboard's and the
+**board and status.** `board` prints each lead with its parts indented under it, each with its tab. The console's and the
 CLI's `board` stay machine-wide; a lead's `board` and `inbox` show only itself and its parts. A new `status` (CLI) prints one line per top-level task, rolled up from its parts: `<task>: working`, `needs you`,
 `in review <PR URLs>`, `finished`, `failed`. That line is the one-line status of a task.
 
@@ -176,7 +176,7 @@ rest through Bash):
 | `part_spawn {slug, brief, model?, after?, migration?, scene?}` | a lead | its own project; a part waits behind its lead only for a main-only kind, an unmerged dependency or a start hold (two parts of one lead on one scene hold each other; a lead never holds its own part, a deliberate exception to the one-agent-per-scene rule: the lead hands its scene to the part and coordinates instead of editing it); the model within `[models] allowed` (Fable still needs the user); `after` names another part of the same lead |
 | `part_drop {name}` | a lead | its own parts |
 | `board`, `inbox` | a lead | itself and its parts |
-| `backlog_list`, `backlog_add` | a lead | `backlog_add` is a proposal: owner agent, blocked `decision` naming the lead, at most 5 per task (`PROPOSE_CAP`); the user unblocks or starts it in the dashboard |
+| `backlog_list`, `backlog_add` | a lead | `backlog_add` is a proposal: owner agent, blocked `decision` naming the lead, at most 5 per task (`PROPOSE_CAP`); the user unblocks or starts it in the console |
 
 **Slots.** Sessions are not capped (`docs/decisions/2026-11-26-no-part-limit.md`; the cap keys are retired, `docs/decisions/2026-12-03-remove-dead-config-keys.md`), so a part takes a slot like every task and waits only for a main-only kind, a dependency or a start hold (another live task of the project on its scene or with a planned store migration, `docs/backlog.md`, section 22). A part that does not
 fit waits in the queue right behind its lead's `queue_rank`, ahead of tasks queued later, so a started task finishes

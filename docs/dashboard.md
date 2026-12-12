@@ -1,3 +1,5 @@
+> **Retired.** The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`). This document is kept as history; `headwork graph`, the console tools and the `headwork backlog` commands replace what it describes.
+
 # Dashboard: a live graph of the agents working together
 
 Status: plan of 2026-11-22; D1 built 2026-11-23 (`headwork graph`), D2 built 2026-11-23 (`headwork dash`), D3 built

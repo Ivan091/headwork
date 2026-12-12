@@ -1,5 +1,7 @@
 # worker-dash-write: what the rule reads
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Extended by `2026-12-04-dashboard-token-persists.md`: the rule also refuses a worker's `headwork dash` over the user's home.
 
 - The rule refuses a worker's or explorer's Bash command line that holds a path whose last segment is `dash-token-` and a
