@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
-use headwork_adapters::git::{GitHost, PrComment};
+use headwork_adapters::git::{
+    COMMENTS_BATCH, GitHost, PrActivity, PrComment, number_of_url, repo_url_of,
+};
 use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, MoveVia};
 use headwork_core::config::PrCommentsConfig;
@@ -12,7 +14,9 @@ use headwork_core::pr_comments::{Delivered, EVENT_PR_COMMENT_FOLLOWUP, counting}
 use headwork_core::pr_comments::{DeliveredVia, EVENT_PR_COMMENT_RELAUNCH, takes_comments};
 use headwork_core::watch;
 use headwork_core::{Actor, MachineMode, TaskState};
-use headwork_store::{ItemPlan, ItemShape, PrCommentRow, SeenComment, Store, TaskId};
+use headwork_store::{
+    ItemPlan, ItemShape, PolledPr, PrCommentRow, SeenComment, Settled, Store, TaskId,
+};
 
 use super::backlog::{AddRequest, add_item_for, planned_item_project, planned_item_request};
 use super::epic::spawn_with_brief;
@@ -67,13 +71,75 @@ fn users(
     Ok(vec![login.to_owned()])
 }
 
-/// Reads the comments of every pull request in the window and stores them.
+/// A pull request whose comments are to be read, one per URL.
+struct Wanted {
+    url: String,
+    number: i64,
+}
+
+fn failure_of(pr: &PolledPr, message: &str) -> Failure {
+    Failure {
+        key: format!("pr-comments:{}:{}", pr.task.0, pr.url),
+        task: Some(pr.task),
+        message: message.to_owned(),
+    }
+}
+
+fn record_comments(
+    store: &mut Store,
+    pr: &PolledPr,
+    comments: &[PrComment],
+    users: &[String],
+    actor: Actor,
+) -> Result<usize> {
+    let mut counted = 0;
+    for comment in comments {
+        let own = store.comment_is_own(pr.pr_id, &comment.id)?;
+        let verdict = counting(&comment.author, &comment.body, users, own);
+        let seen = SeenComment {
+            gh_id: &comment.id,
+            database_id: comment.database_id,
+            kind: comment.kind,
+            thread_id: comment.thread_id.as_deref(),
+            resolved: comment.resolved,
+            author: &comment.author,
+            body: &comment.body,
+            path: comment.path.as_deref(),
+            line: comment.line,
+            created_at: &comment.created_at,
+            counting: verdict,
+        };
+        if store.record_pr_comment(pr.pr_id, &seen, actor)? {
+            counted += 1;
+        }
+    }
+    Ok(counted)
+}
+
+/// The oldest time the listing of one repository has to reach: the oldest stamp of its window; none when a pull request was
+/// never read, so the whole history is listed until it has been.
+fn listing_floor(rows: &[&PolledPr]) -> Option<String> {
+    let mut floor: Option<&str> = None;
+    for pr in rows {
+        let mark = pr.comments_updated_at.as_deref()?;
+        if floor.is_none_or(|floor| mark < floor) {
+            floor = Some(mark);
+        }
+    }
+    floor.map(str::to_owned)
+}
+
+/// Reads the comments of the pull requests in the window that need it and stores them (`docs/internals.md`, "PR comments").
 ///
-/// The window is every open pull request and every merged or closed one within `after_merge_days`,
-/// whatever its task's state. Each new comment that counts is logged as `pr-comment-seen`.
+/// The window is every open pull request and every merged or closed one within `after_merge_days`, whatever its task's
+/// state. Per repository one listing says which of them changed since their comments were last read (the host's
+/// `updatedAt` against the stored stamp); only those are read, up to 20 to a request. The pull requests of live tasks are
+/// read on every call, and the whole window once a day. A closed task's row the host contradicts is settled first
+/// (`pr-state-settled`) and leaves the window when its pull request is over. Each new comment that counts is logged as
+/// `pr-comment-seen`.
 ///
-/// A pull request two tasks record is read once and stored under both. A failing read is a [`Failure`], and the rest
-/// are still read.
+/// A pull request two tasks record is read once and stored under both. A failing listing or read is a [`Failure`], leaves
+/// the stamps of what it could not read, and the rest are still read.
 ///
 /// # Errors
 ///
@@ -96,44 +162,165 @@ pub fn poll(
             return Ok(polled);
         }
     };
-    let mut fetched: BTreeMap<String, Result<Vec<PrComment>, String>> = BTreeMap::new();
-    for pr in prs {
-        let read = fetched
-            .entry(pr.url.clone())
-            .or_insert_with(|| git.pr_comments(&pr.url).map_err(|error| error.to_string()));
-        let comments = match read {
-            Ok(comments) => comments,
-            Err(message) => {
-                polled.failures.push(Failure {
-                    key: format!("pr-comments:{}:{}", pr.task.0, pr.url),
-                    task: Some(pr.task),
-                    message: message.clone(),
-                });
-                continue;
-            }
+    let daily = store.pr_window_due()?;
+    let mut by_repo: BTreeMap<Option<String>, Vec<&PolledPr>> = BTreeMap::new();
+    for pr in &prs {
+        by_repo.entry(repo_url_of(&pr.url)).or_default().push(pr);
+    }
+    let mut reads = Reads::default();
+    for (repo, rows) in &by_repo {
+        read_repo(
+            store,
+            git,
+            config,
+            (repo.as_deref(), rows),
+            daily,
+            &mut reads,
+            &mut polled,
+            actor,
+        )?;
+    }
+    let mut clean = polled.failures.is_empty();
+    for pr in &prs {
+        let Some(read) = reads.fetched.get(&pr.url) else {
+            continue;
         };
-        for comment in comments.iter() {
-            let own = store.comment_is_own(pr.pr_id, &comment.id)?;
-            let verdict = counting(&comment.author, &comment.body, &users, own);
-            let seen = SeenComment {
-                gh_id: &comment.id,
-                database_id: comment.database_id,
-                kind: comment.kind,
-                thread_id: comment.thread_id.as_deref(),
-                resolved: comment.resolved,
-                author: &comment.author,
-                body: &comment.body,
-                path: comment.path.as_deref(),
-                line: comment.line,
-                created_at: &comment.created_at,
-                counting: verdict,
-            };
-            if store.record_pr_comment(pr.pr_id, &seen, actor)? {
-                polled.counted += 1;
+        match read {
+            Ok(comments) => {
+                polled.counted += record_comments(store, pr, comments, &users, actor)?;
+                if let Some(Some(mark)) = reads.stamps.get(&pr.url) {
+                    store.set_comments_stamp(&pr.url, mark)?;
+                }
+            }
+            Err(message) => {
+                clean = false;
+                polled.failures.push(failure_of(pr, message));
             }
         }
     }
+    if daily && clean {
+        store.mark_pr_window_read()?;
+    }
     Ok(polled)
+}
+
+/// What the reads of one poll came back with, by pull request URL.
+#[derive(Default)]
+struct Reads {
+    fetched: BTreeMap<String, Result<Vec<PrComment>, String>>,
+    stamps: BTreeMap<String, Option<String>>,
+}
+
+/// Settles, picks and reads the pull requests of one repository (`None`: URLs of no known repository, read one by one).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one step of poll, with the state it fills"
+)]
+fn read_repo(
+    store: &mut Store,
+    git: &dyn GitHost,
+    config: &PrCommentsConfig,
+    (repo, rows): (Option<&str>, &[&PolledPr]),
+    daily: bool,
+    reads: &mut Reads,
+    polled: &mut Polled,
+    actor: Actor,
+) -> Result<()> {
+    let mut listed: BTreeMap<i64, PrActivity> = BTreeMap::new();
+    if let Some(repo) = repo {
+        match git.pr_activity(repo, listing_floor(rows).as_deref()) {
+            Ok(list) => {
+                listed.extend(list.into_iter().map(|activity| (activity.number, activity)));
+            }
+            Err(error) => polled.failures.push(Failure {
+                key: format!("pr-comments:list:{repo}"),
+                task: None,
+                message: error.to_string(),
+            }),
+        }
+    }
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for pr in rows {
+        let number = number_of_url(&pr.url);
+        let activity = number.and_then(|number| listed.get(&number));
+        if pr.task_closed
+            && let Some(activity) = activity
+        {
+            let host = Settled {
+                state: &activity.state,
+                merged_at: activity.merged_at.as_deref(),
+                closed_at: activity.closed_at.as_deref(),
+            };
+            if store.settle_pr(pr.pr_id, pr.task, &host, actor)?
+                && !store.pr_in_window(pr.pr_id, config.after_merge_days)?
+            {
+                continue;
+            }
+        }
+        if reads.fetched.contains_key(&pr.url) || wanted.iter().any(|w| w.url == pr.url) {
+            continue;
+        }
+        let Some(number) = number else {
+            reads.fetched.insert(
+                pr.url.clone(),
+                git.pr_comments(&pr.url).map_err(|error| error.to_string()),
+            );
+            continue;
+        };
+        let changed = match (&pr.comments_updated_at, activity) {
+            (None, _) => true,
+            (Some(stamp), Some(activity)) => activity.updated_at.as_str() > stamp.as_str(),
+            (Some(_), None) => false,
+        };
+        if changed || pr.task_live || daily {
+            wanted.push(Wanted {
+                url: pr.url.clone(),
+                number,
+            });
+        }
+    }
+    if let Some(repo) = repo {
+        read_batches(git, repo, &wanted, &listed, reads);
+    }
+    Ok(())
+}
+
+fn read_batches(
+    git: &dyn GitHost,
+    repo: &str,
+    wanted: &[Wanted],
+    listed: &BTreeMap<i64, PrActivity>,
+    reads: &mut Reads,
+) {
+    for chunk in wanted.chunks(COMMENTS_BATCH) {
+        let numbers: Vec<i64> = chunk.iter().map(|w| w.number).collect();
+        match git.pr_comments_many(repo, &numbers) {
+            Ok(answers) => {
+                for want in chunk {
+                    let answer = answers.iter().find(|answer| answer.number == want.number);
+                    let mark = answer
+                        .and_then(|answer| answer.updated_at.clone())
+                        .or_else(|| listed.get(&want.number).map(|a| a.updated_at.clone()));
+                    let result = answer
+                        .and_then(|answer| answer.comments.clone())
+                        .ok_or(())
+                        .or_else(|()| {
+                            git.pr_comments(&want.url)
+                                .map_err(|error| error.to_string())
+                        });
+                    reads.stamps.insert(want.url.clone(), mark);
+                    reads.fetched.insert(want.url.clone(), result);
+                }
+            }
+            Err(error) => {
+                for want in chunk {
+                    reads
+                        .fetched
+                        .insert(want.url.clone(), Err(error.to_string()));
+                }
+            }
+        }
+    }
 }
 
 /// A stored comment as it is handed to the agent.

@@ -11,6 +11,9 @@ use headwork_core::pr_comments::{
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::queries::insert_event;
+
+/// The event logged when the host's word settles a closed task's pull request row.
+pub const EVENT_PR_STATE_SETTLED: &str = "pr-state-settled";
 use crate::{NOW, Store, StoreError, TaskId};
 
 /// A pull request the tick reads the comments of.
@@ -22,6 +25,29 @@ pub struct PolledPr {
     pub task: TaskId,
     /// Its URL.
     pub url: String,
+    /// The state the row stores: `open`, `merged` or `closed`.
+    pub state: String,
+    /// When it merged, as stored.
+    pub merged_at: Option<String>,
+    /// When the row's state was last checked, or settled to the close time.
+    pub checked_at: Option<String>,
+    /// The host's `updatedAt` at the last successful read of its comments.
+    pub comments_updated_at: Option<String>,
+    /// Whether its task is working, in review or merged.
+    pub task_live: bool,
+    /// Whether its task is closed.
+    pub task_closed: bool,
+}
+
+/// What the host says a pull request's row should be settled to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled<'a> {
+    /// `open`, `merged` or `closed`.
+    pub state: &'a str,
+    /// When it merged.
+    pub merged_at: Option<&'a str>,
+    /// When it closed.
+    pub closed_at: Option<&'a str>,
 }
 
 /// A comment as the tick read it from the host, and whether it counts.
@@ -177,20 +203,135 @@ impl Store {
     /// Returns a read error.
     pub fn prs_to_poll(&self, after_merge_days: u32) -> Result<Vec<PolledPr>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, task_id, url FROM prs
-             WHERE state = 'open'
-                OR COALESCE(merged_at, checked_at) IS NULL
-                OR julianday('now') - julianday(COALESCE(merged_at, checked_at)) <= ?1
-             ORDER BY id",
+            "SELECT p.id, p.task_id, p.url, p.state, p.merged_at, p.checked_at, p.comments_updated_at,
+                    t.state IN ('working', 'in_review', 'merged'), t.state = 'closed'
+             FROM prs p JOIN tasks t ON t.id = p.task_id
+             WHERE p.state = 'open'
+                OR COALESCE(p.merged_at, p.checked_at) IS NULL
+                OR julianday('now') - julianday(COALESCE(p.merged_at, p.checked_at)) <= ?1
+             ORDER BY p.id",
         )?;
         let rows = statement.query_map(params![i64::from(after_merge_days)], |row| {
             Ok(PolledPr {
                 pr_id: row.get(0)?,
                 task: TaskId(row.get(1)?),
                 url: row.get(2)?,
+                state: row.get(3)?,
+                merged_at: row.get(4)?,
+                checked_at: row.get(5)?,
+                comments_updated_at: row.get(6)?,
+                task_live: row.get(7)?,
+                task_closed: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether the row `pr_id` is inside the window [`Self::prs_to_poll`] reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn pr_in_window(&self, pr_id: i64, after_merge_days: u32) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT state = 'open'
+                OR COALESCE(merged_at, checked_at) IS NULL
+                OR julianday('now') - julianday(COALESCE(merged_at, checked_at)) <= ?2
+             FROM prs WHERE id = ?1",
+            params![pr_id, i64::from(after_merge_days)],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Brings the row `pr_id` of a closed task to what the host says, with no task transition and no finding: its state,
+    /// its merge time and, for a pull request that is over, its close time as the time the window counts from. Returns
+    /// whether anything changed; that is logged as `pr-state-settled` with the old and new state.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn settle_pr(
+        &mut self,
+        pr_id: i64,
+        task: TaskId,
+        host: &Settled<'_>,
+        actor: Actor,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let (state, merged_at, checked_at): (String, Option<String>, Option<String>) = tx
+            .query_row(
+                "SELECT state, merged_at, checked_at FROM prs WHERE id = ?1",
+                params![pr_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let over = host.state != "open";
+        let over_at = host.merged_at.or(host.closed_at);
+        let merged_differs = host.state == "merged" && merged_at.as_deref() != host.merged_at;
+        let undated = over && checked_at.is_none() && over_at.is_some();
+        if state == host.state && !merged_differs && !undated {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE prs SET state = ?2, merged_at = COALESCE(?3, merged_at),
+                 checked_at = CASE WHEN ?4 IS NULL THEN checked_at ELSE ?4 END WHERE id = ?1",
+            params![
+                pr_id,
+                host.state,
+                host.merged_at,
+                over.then_some(over_at).flatten()
+            ],
+        )?;
+        insert_event(
+            &tx,
+            actor,
+            Some(task),
+            None,
+            EVENT_PR_STATE_SETTLED,
+            &serde_json::json!({ "pr": pr_id, "from": state, "to": host.state, "merged_at": host.merged_at }),
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Stamps the pull request at `url`, on every row that names it, with the host's `updatedAt` at a successful read of its
+    /// comments.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn set_comments_stamp(&mut self, url: &str, updated_at: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE prs SET comments_updated_at = ?2 WHERE url = ?1",
+            params![url, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the whole window is due its daily re-read: it was never read, or last more than a day ago.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn pr_window_due(&self) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT pr_window_read_at IS NULL OR julianday('now') - julianday(pr_window_read_at) >= 1
+             FROM machine WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Records that the whole window was just re-read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn mark_pr_window_read(&mut self) -> Result<(), StoreError> {
+        self.conn.execute(
+            &format!("UPDATE machine SET pr_window_read_at = {NOW} WHERE id = 1"),
+            [],
+        )?;
+        Ok(())
     }
 
     /// Whether headwork posted the comment `gh_id` on the pull request `pr_id` itself.

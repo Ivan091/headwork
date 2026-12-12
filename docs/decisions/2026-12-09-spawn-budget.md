@@ -125,3 +125,12 @@ home, unless the config names a `host_bin` (the tests that point it at a missing
 
 The spawn budget for the `claude` launch and for `wmux` is zero: a test binary's spawn log has no `claude` and no `node`
 (wmux) line. `doctor` still builds the configured host (`configured_host`) because its tests exercise a missing host binary.
+
+## The tick's `pr_comments` stage, per full pass (2026-12-11)
+
+Not a test count: the spawns of the running tick. Before, three `gh api graphql` calls for each of the ~423 pull requests in
+the window, about 1,270 spawns a pass. After (`2026-12-11-pr-comments-batched.md`): one listing page per repository per 100
+pull requests back to the oldest stamp (about 5-6 for the three repositories), plus one batched read per 20 pull requests that
+changed or belong to a live task (usually one or two), plus the paged read of any pull request with more than a page of
+comments. `crates/headwork/tests/pr_comments_batched.rs` pins it on `FakeGit`: a window of 400 across three repositories costs
+3 listings and 1 batched read with two changed, and 3 listings with none.

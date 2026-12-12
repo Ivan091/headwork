@@ -1,0 +1,293 @@
+//! The tick's `pr_comments` stage reads by listing and in batches: what it asks of the host, what it stamps and what it
+//! settles (`docs/decisions/, pr-comments-batched`).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+mod common;
+
+use std::path::Path;
+
+use headwork::ops::pr_comments::poll;
+use headwork_adapters::git::{FakeGit, PrActivity, PrComment};
+use headwork_core::pr_comments::CommentKind;
+use headwork_core::{
+    Actor, CloseMode, Config, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest,
+};
+use headwork_store::{EventFilter, NewTask, PrSeen, Store, Task};
+
+const OLD: &str = "stamp-1";
+const NEW: &str = "stamp-2";
+
+fn long_ago(day: u32) -> String {
+    format!("{}-01-{day:02}T00:00:00Z", 2000)
+}
+
+struct World {
+    store: Store,
+    config: Config,
+    git: FakeGit,
+    home: common::TestDir,
+}
+
+fn world() -> World {
+    let home = common::tempdir();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    let mut config =
+        Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap();
+    config.pr_comments.users = vec!["me".to_owned()];
+    let mut store = Store::open(&home.path().join("state.db")).unwrap();
+    store.sync_projects(&config).unwrap();
+    let git = FakeGit::new();
+    World {
+        store,
+        config,
+        git,
+        home,
+    }
+}
+
+fn task(w: &mut World, slug: &str) -> Task {
+    let request = NewTask {
+        request: TaskRequest {
+            project: ProjectName::new("me-sim").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: "scene".to_owned(),
+            model: None,
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: MergeMode::Ask,
+        },
+        brief_path: format!("briefs/me-sim-{slug}.md"),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape: headwork_core::TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    w.store
+        .create_task(&w.config, &request, Actor::User)
+        .unwrap()
+}
+
+fn repo_url(repo: &str) -> String {
+    format!("https://github.com/o/{repo}")
+}
+
+fn url(repo: &str, number: i64) -> String {
+    format!("{}/pull/{number}", repo_url(repo))
+}
+
+fn add_pr(w: &mut World, task: &Task, repo: &str, number: i64, state: &str) {
+    let url = url(repo, number);
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: &format!("o/{repo}"),
+                number,
+                url: &url,
+                state,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+}
+
+fn activity(number: i64, updated_at: &str) -> PrActivity {
+    PrActivity {
+        number,
+        state: "merged".to_owned(),
+        updated_at: updated_at.to_owned(),
+        merged_at: Some(updated_at.to_owned()),
+        closed_at: Some(updated_at.to_owned()),
+    }
+}
+
+fn remark(id: &str, body: &str) -> PrComment {
+    PrComment {
+        id: id.to_owned(),
+        database_id: Some(1),
+        kind: CommentKind::Issue,
+        thread_id: None,
+        resolved: false,
+        author: "me".to_owned(),
+        body: body.to_owned(),
+        path: None,
+        line: None,
+        created_at: OLD.to_owned(),
+    }
+}
+
+fn run(w: &mut World) -> headwork::ops::pr_comments::Polled {
+    poll(&mut w.store, &w.git, &w.config.pr_comments, Actor::Tick).unwrap()
+}
+
+fn stamp_all(w: &mut World) {
+    for pr in w.store.prs_to_poll(36500).unwrap() {
+        w.store.set_comments_stamp(&pr.url, OLD).unwrap();
+    }
+    w.store.mark_pr_window_read().unwrap();
+}
+
+fn set_state(w: &World, sql: &str) {
+    rusqlite::Connection::open(w.home.path().join("state.db"))
+        .unwrap()
+        .execute(sql, [])
+        .unwrap();
+}
+
+fn window_of_400(w: &mut World) {
+    for (repo, count) in [("a", 200), ("b", 150), ("c", 50)] {
+        let owner = task(w, &format!("task-{repo}"));
+        let list: Vec<PrActivity> = (1..=count).rev().map(|n| activity(n, OLD)).collect();
+        for n in 1..=count {
+            add_pr(w, &owner, repo, n, "merged");
+        }
+        w.git.set_activity(&repo_url(repo), list);
+    }
+    stamp_all(w);
+}
+
+#[test]
+fn a_window_of_400_costs_three_listings_and_one_read_for_two_changed_pull_requests() {
+    let mut w = world();
+    window_of_400(&mut w);
+    let mut changed = vec![activity(200, NEW), activity(199, NEW)];
+    changed.extend((1..=198).rev().map(|n| activity(n, OLD)));
+    w.git.set_activity(&repo_url("a"), changed);
+    w.git
+        .set_comments(&url("a", 199), vec![remark("IC_1", "one")]);
+    let polled = run(&mut w);
+    assert_eq!(polled.counted, 1, "{polled:?}");
+    assert_eq!(w.git.listings(), 3);
+    let batches = w.git.batches();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(batches[0].1, [199, 200]);
+}
+
+#[test]
+fn nothing_changed_costs_only_the_listings() {
+    let mut w = world();
+    window_of_400(&mut w);
+    let polled = run(&mut w);
+    assert_eq!(polled.counted, 0);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    assert_eq!(w.git.listings(), 3);
+    assert!(w.git.batches().is_empty(), "{:?}", w.git.batches());
+}
+
+#[test]
+fn the_whole_window_is_read_in_batches_once_a_day() {
+    let mut w = world();
+    window_of_400(&mut w);
+    set_state(
+        &w,
+        &format!("UPDATE machine SET pr_window_read_at = '{}'", long_ago(1)),
+    );
+    run(&mut w);
+    let batches = w.git.batches();
+    assert_eq!(batches.iter().map(|b| b.1.len()).sum::<usize>(), 400);
+    assert!(batches.iter().all(|b| b.1.len() <= 20));
+    assert!(!w.store.pr_window_due().unwrap(), "marked");
+    run(&mut w);
+    assert_eq!(w.git.batches().len(), batches.len(), "not again today");
+}
+
+#[test]
+fn a_closed_tasks_stale_open_row_is_settled_and_leaves_the_window() {
+    let mut w = world();
+    let owner = task(&mut w, "old");
+    add_pr(&mut w, &owner, "a", 5, "open");
+    set_state(&w, "UPDATE tasks SET state = 'closed'");
+    set_state(
+        &w,
+        &format!("UPDATE prs SET checked_at = '{}'", long_ago(1)),
+    );
+    w.git.set_activity(
+        &repo_url("a"),
+        vec![PrActivity {
+            number: 5,
+            state: "merged".to_owned(),
+            updated_at: OLD.to_owned(),
+            merged_at: Some(long_ago(2)),
+            closed_at: Some(long_ago(2)),
+        }],
+    );
+    assert_eq!(w.store.prs_to_poll(14).unwrap().len(), 1, "stuck open");
+    let polled = run(&mut w);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    assert!(w.store.prs_to_poll(14).unwrap().is_empty(), "settled out");
+    assert!(w.git.batches().is_empty(), "nothing read for it");
+    let events: Vec<_> = w
+        .store
+        .events(EventFilter {
+            task: Some(owner.id),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "pr-state-settled")
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data["from"], "open");
+    assert_eq!(events[0].data["to"], "merged");
+}
+
+#[test]
+fn a_pull_request_with_more_than_a_page_falls_back_to_the_paged_read() {
+    let mut w = world();
+    let owner = task(&mut w, "long");
+    add_pr(&mut w, &owner, "a", 1, "open");
+    add_pr(&mut w, &owner, "a", 2, "open");
+    w.git.set_long_pull(&url("a", 2));
+    w.git
+        .set_comments(&url("a", 1), vec![remark("IC_1", "short")]);
+    w.git
+        .set_comments(&url("a", 2), vec![remark("IC_2", "long")]);
+    w.git
+        .set_activity(&repo_url("a"), vec![activity(2, NEW), activity(1, OLD)]);
+    let polled = run(&mut w);
+    assert_eq!(polled.counted, 2, "{polled:?}");
+    assert_eq!(w.git.batches().len(), 1);
+    assert_eq!(w.git.comment_reads(&url("a", 2)), 2, "batch, then paged");
+    assert_eq!(w.git.comment_reads(&url("a", 1)), 1);
+}
+
+#[test]
+fn a_failed_batched_read_leaves_the_stamps_and_the_next_pass_reads_again() {
+    let mut w = world();
+    let owner = task(&mut w, "flaky");
+    add_pr(&mut w, &owner, "a", 1, "open");
+    add_pr(&mut w, &owner, "a", 2, "open");
+    w.git
+        .set_activity(&repo_url("a"), vec![activity(2, NEW), activity(1, NEW)]);
+    w.git.set_comments(&url("a", 1), vec![remark("IC_1", "x")]);
+    w.git.set_batches_down(true);
+    let polled = run(&mut w);
+    assert_eq!(polled.failures.len(), 2, "{:?}", polled.failures);
+    assert_eq!(polled.counted, 0);
+    assert!(
+        w.store
+            .prs_to_poll(14)
+            .unwrap()
+            .iter()
+            .all(|pr| pr.comments_updated_at.is_none())
+    );
+    w.git.set_batches_down(false);
+    let polled = run(&mut w);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    assert_eq!(polled.counted, 1);
+    assert!(
+        w.store
+            .prs_to_poll(14)
+            .unwrap()
+            .iter()
+            .all(|pr| pr.comments_updated_at.as_deref() == Some(NEW))
+    );
+}

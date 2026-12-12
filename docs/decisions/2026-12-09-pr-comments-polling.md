@@ -1,5 +1,7 @@
 # 2026-12-09: PR comments are polled, and the loop guard is a marker plus own ids
 
+Partly superseded by `2026-12-11-pr-comments-batched.md`: one call per pull request and "proportional to the open work".
+
 Epic #501 (#535). The tick reads the comments of every task's pull request with one GraphQL call each; there is no
 webhook, because headwork runs on a laptop behind the tailnet and has no public endpoint, and the tick already visits
 every open pull request every five minutes. A comment is seen at most one tick late.
