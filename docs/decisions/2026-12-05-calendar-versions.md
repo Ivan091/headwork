@@ -12,3 +12,5 @@ the start of `release.yml`.
 - Earlier tags stay as they are; the notes' previous-tag lookup takes the newest `v<n>.<n>.<n>` tag.
 - `CARGO_PKG_VERSION` stays `0.1.0`; the release build sets `HEADWORK_VERSION`.
 - A release built twice in one month gets `.1`, `.2`, and so on; a workflow re-run reuses its first number.
+
+Superseded by `2026-12-11-day-in-release-versions.md`: the tag now carries the day.
