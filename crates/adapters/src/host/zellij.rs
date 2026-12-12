@@ -18,8 +18,8 @@ use serde_json::Value;
 use crate::timed::{self, TimedError};
 
 use super::{
-    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, SurfaceId, SurfaceState, Target,
-    TerminalHost, Workspace, WorkspaceId, command_line,
+    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId, SurfaceState,
+    Target, TerminalHost, Workspace, WorkspaceId, command_line,
 };
 
 /// Runs Zellij commands and returns what they printed.
@@ -1015,7 +1015,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         Ok(states)
     }
 
-    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<String, HostError> {
+    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
         let screen = self.act_on(surface, &["dump-screen", "--full"])?;
         let mut kept: Vec<&str> = screen.lines().map(str::trim_end).collect();
         while kept.last().is_some_and(|line| line.is_empty()) {
@@ -1023,7 +1023,9 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         }
         let wanted = usize::try_from(lines).unwrap_or(usize::MAX);
         let skip = kept.len().saturating_sub(wanted);
-        Ok(kept.get(skip..).unwrap_or_default().join("\n"))
+        Ok(Screen::plain(
+            kept.get(skip..).unwrap_or_default().join("\n"),
+        ))
     }
 
     fn send_text(&self, surface: &SurfaceId, text: &str) -> Result<(), HostError> {

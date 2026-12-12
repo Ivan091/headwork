@@ -13,6 +13,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+pub use headwork_core::watch::{Cursor, Screen};
+
 impl HostError {
     /// Whether the host did not answer in time: the pane may exist though the command failed.
     #[must_use]
@@ -360,12 +362,12 @@ pub trait TerminalHost: fmt::Debug {
     /// Returns the host's failure.
     fn surface_states(&self) -> Result<Vec<SurfaceState>, HostError>;
 
-    /// The last `lines` lines of a surface's screen.
+    /// The last `lines` lines of a surface's screen, with the cursor where the host tells it.
     ///
     /// # Errors
     ///
     /// Returns the host's failure.
-    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<String, HostError>;
+    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError>;
 
     /// Types text into a surface, without Enter.
     ///

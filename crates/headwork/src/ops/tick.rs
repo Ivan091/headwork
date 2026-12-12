@@ -1327,7 +1327,7 @@ impl<'b> Run<'_, 'b> {
                     continue;
                 }
             };
-            if !watch::trust_prompt(&screen) {
+            if !watch::trust_prompt(&screen.text) {
                 self.retire_trust_ask(id, &surface)?;
                 continue;
             }
@@ -2707,7 +2707,7 @@ impl<'b> Run<'_, 'b> {
                         continue;
                     }
                 };
-                let hash = format!("{:016x}", fnv1a(screen.as_bytes()));
+                let hash = format!("{:016x}", fnv1a(screen.text.as_bytes()));
                 let unchanged = self
                     .store
                     .screen_sample(&session.id)?
@@ -3008,7 +3008,7 @@ impl<'b> Run<'_, 'b> {
         id: TaskId,
         session: &SessionRow,
         busy: WaitFacts,
-        (surface, screen): (&SurfaceId, &str),
+        (surface, screen): (&SurfaceId, &watch::Screen),
         idle_age_s: Option<u64>,
     ) -> Result<()> {
         let park_after = watch::idle_park_after(state, &self.limits);
@@ -3112,7 +3112,7 @@ impl<'b> Run<'_, 'b> {
         id: TaskId,
         session: &SessionRow,
         busy: WaitFacts,
-        screen: &str,
+        screen: &watch::Screen,
     ) -> Result<bool> {
         let (cause, verdict) = self.stuck_verdict(id, session, busy)?;
         Ok(verdict.nudge_due(&cause, state, screen).is_some())
@@ -3129,7 +3129,7 @@ impl<'b> Run<'_, 'b> {
         session: &SessionRow,
         cause: &StuckCause,
         verdict: &mut StuckVerdict,
-        (surface, screen): (&SurfaceId, &str),
+        (surface, screen): (&SurfaceId, &watch::Screen),
     ) -> Result<bool> {
         let Some(line) = verdict.nudge_due(cause, state, screen) else {
             return Ok(false);
@@ -3175,7 +3175,7 @@ impl<'b> Run<'_, 'b> {
         id: TaskId,
         session: &SessionRow,
         busy: WaitFacts,
-        look: Option<(&SurfaceId, &str)>,
+        look: Option<(&SurfaceId, &watch::Screen)>,
     ) -> Result<()> {
         let name = self.name(id)?;
         let key = stuck_key(&session.id);

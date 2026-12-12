@@ -272,29 +272,135 @@ const BUSY_SCREEN_LINES: [&str; 5] = [
     "enter to confirm",
 ];
 
+/// Where a terminal's cursor sits on a [`Screen`]: a line of its text and a column (in characters) on that line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    /// The index of the line, counted from the first line of the screen's text.
+    pub line: usize,
+    /// The number of characters left of the cursor on that line.
+    pub column: usize,
+}
+
+/// What a host read off a surface: its text and, when the host can tell and the cursor falls inside the text, the cursor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Screen {
+    /// The visible text, lines joined by `\n`.
+    pub text: String,
+    /// The cursor, when known.
+    pub cursor: Option<Cursor>,
+}
+
+impl Screen {
+    /// A screen of plain text whose cursor is unknown.
+    #[must_use]
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            cursor: None,
+        }
+    }
+}
+
+/// How many lines above the top border of the input box the busy phrases are looked for (the spinner line, queued
+/// messages, a todo list).
+const BUSY_WINDOW_ABOVE: usize = 4;
+
+/// The prompt markers of Claude Code's input line.
+const PROMPT_MARKERS: [char; 2] = ['>', '❯'];
+
+fn prompt_rest(line: &str) -> Option<&str> {
+    let line = line
+        .trim()
+        .trim_start_matches('│')
+        .trim_end_matches('│')
+        .trim();
+    line.strip_prefix(PROMPT_MARKERS)
+}
+
+/// Whether the cursor stands on `line` right after its prompt marker, so what follows is a suggestion and no draft.
+fn cursor_after_marker(line: &str, cursor: Cursor) -> bool {
+    let before: String = line.chars().take(cursor.column).collect();
+    let before = before.trim_matches(|c: char| c.is_whitespace() || c == '│');
+    before.chars().count() == 1 && before.starts_with(PROMPT_MARKERS)
+}
+
 /// Whether a screen shows Claude Code at its idle prompt.
 ///
-/// That is an empty input line (`>` or `❯`, inside a box border or not) as the last such line on the screen, with no
-/// turn running and no dialog open, so a line typed into the pane starts a new turn and lands in no draft. Earlier
-/// prompt lines (the transcript's own, or an empty one above a draft) do not count.
+/// That is an input line (`>` or `❯`, inside a box border or not) as the last such line on the screen whose rest is
+/// blank (U+00A0 counts as blank), or whose rest is a dim suggestion: the cursor stands on that line right after the
+/// marker. With no turn running and no dialog open, a line typed into the pane then starts a new turn and lands in no
+/// draft. Earlier prompt lines (the transcript's own, or an empty one above a draft) do not count. The busy phrases
+/// count only from a few lines above the last prompt line to the bottom, so old text in the transcript does not block.
 #[must_use]
-pub fn idle_prompt(screen: &str) -> bool {
-    let lower = screen.to_lowercase();
-    if trust_prompt(screen) || BUSY_SCREEN_LINES.iter().any(|line| lower.contains(line)) {
-        return false;
+pub fn idle_prompt(screen: &Screen) -> bool {
+    prompt_state(screen) == PromptState::Idle
+}
+
+/// What the bottom of a screen shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptState {
+    /// The folder trust dialog is open.
+    Trust,
+    /// No input line is on the screen.
+    Absent,
+    /// A busy phrase stands in the prompt window.
+    Busy,
+    /// The input line holds a draft: its text.
+    Draft(String),
+    /// The input line is empty or shows only a suggestion.
+    Idle,
+}
+
+/// The busy phrase found in the prompt window of `screen`, if any.
+#[must_use]
+pub fn busy_phrase(screen: &Screen) -> Option<&'static str> {
+    let lines: Vec<&str> = screen.text.lines().collect();
+    let last = lines.iter().rposition(|line| prompt_rest(line).is_some());
+    let from = last.map_or(0, |index| {
+        let top = lines
+            .get(..index)
+            .and_then(|above| {
+                above
+                    .iter()
+                    .rposition(|line| line.trim_start().starts_with('─'))
+            })
+            .unwrap_or(index);
+        top.saturating_sub(BUSY_WINDOW_ABOVE)
+    });
+    let window = lines
+        .get(from..)
+        .unwrap_or_default()
+        .join("\n")
+        .to_lowercase();
+    BUSY_SCREEN_LINES
+        .iter()
+        .find(|line| window.contains(**line))
+        .copied()
+}
+
+/// Classifies the bottom of a screen: see [`idle_prompt`].
+#[must_use]
+pub fn prompt_state(screen: &Screen) -> PromptState {
+    if trust_prompt(&screen.text) {
+        return PromptState::Trust;
     }
-    screen
-        .lines()
-        .rev()
-        .find_map(|line| {
-            let line = line
-                .trim()
-                .trim_start_matches('│')
-                .trim_end_matches('│')
-                .trim();
-            line.strip_prefix('>').or_else(|| line.strip_prefix('❯'))
-        })
-        .is_some_and(|rest| rest.trim().is_empty())
+    let lines: Vec<&str> = screen.text.lines().collect();
+    let Some(index) = lines.iter().rposition(|line| prompt_rest(line).is_some()) else {
+        return PromptState::Absent;
+    };
+    if busy_phrase(screen).is_some() {
+        return PromptState::Busy;
+    }
+    let line = lines.get(index).copied().unwrap_or_default();
+    let rest = prompt_rest(line).unwrap_or_default().trim();
+    let suggestion = screen
+        .cursor
+        .is_some_and(|cursor| cursor.line == index && cursor_after_marker(line, cursor));
+    if rest.is_empty() || suggestion {
+        PromptState::Idle
+    } else {
+        PromptState::Draft(rest.to_owned())
+    }
 }
 
 /// An acting stage of the tick whose mode is fixed in code, as `RuleId::mode` fixes a guard rule's.
@@ -740,7 +846,7 @@ Is this a project you created or one you trust?
 ╰────╯",
         ];
         for screen in screens {
-            assert!(idle_prompt(screen), "{screen:?}");
+            assert!(idle_prompt(&Screen::plain(screen)), "{screen:?}");
         }
     }
 
@@ -766,31 +872,95 @@ and more output",
             "",
         ];
         for screen in screens {
-            assert!(!idle_prompt(screen), "{screen:?}");
+            assert!(!idle_prompt(&Screen::plain(screen)), "{screen:?}");
         }
     }
 
     #[test]
     fn only_the_last_prompt_line_decides_idleness() {
         assert!(
-            !idle_prompt(
+            !idle_prompt(&Screen::plain(
                 "────
 > 
 ────
 > half typed
 ────"
-            ),
+            )),
             "an empty prompt above a draft is not idle"
         );
         assert!(
-            idle_prompt(
+            idle_prompt(&Screen::plain(
                 "> some old prompt
 an answer
 ────
 > 
 ────"
-            ),
+            )),
             "a transcript prompt above an empty one is idle"
+        );
+    }
+
+    fn at(text: &str, line: usize, column: usize) -> Screen {
+        Screen {
+            text: text.to_owned(),
+            cursor: Some(Cursor { line, column }),
+        }
+    }
+
+    #[test]
+    fn a_suggestion_after_the_marker_is_idle_only_with_the_cursor_right_after_it() {
+        let suggestion = "────\n>\u{a0}close the task\n────\n  ? for shortcuts";
+        let boxed = "│ >\u{a0}close the task │";
+        let draft = "────\n> half typed\n────";
+        let rows = [
+            (Screen::plain(suggestion), false, "no cursor"),
+            (at(suggestion, 1, 2), true, "cursor after marker"),
+            (at(suggestion, 1, 5), false, "cursor inside the text"),
+            (at(suggestion, 2, 2), false, "cursor on another line"),
+            (at(boxed, 0, 3), true, "boxed, cursor after marker"),
+            (
+                at(draft, 1, 2),
+                true,
+                "accepted: a draft with the cursor at its start",
+            ),
+            (at(draft, 1, 14), false, "cursor at the end of a draft"),
+            (
+                Screen::plain("────\n>\u{a0}\n────"),
+                true,
+                "non-breaking space is blank",
+            ),
+        ];
+        for (screen, want, label) in rows {
+            assert_eq!(idle_prompt(&screen), want, "{label}");
+        }
+    }
+
+    #[test]
+    fn busy_phrases_count_only_near_the_last_prompt_line() {
+        let old = "Do you want to merge it?\nyes\n1\n2\n3\n4\n5\n────\n> \n────\n  ? for shortcuts";
+        assert!(idle_prompt(&Screen::plain(old)), "old transcript text");
+        let spinner = "1\n2\n✻ Working (esc to interrupt)\n\n────\n> \n────";
+        assert!(
+            !idle_prompt(&Screen::plain(spinner)),
+            "spinner above the box"
+        );
+        assert_eq!(
+            busy_phrase(&Screen::plain(spinner)),
+            Some("esc to interrupt"),
+            "phrase"
+        );
+        let tall = "✻ Working (esc to interrupt)\n1\n2\n3\n────\n> \n────";
+        assert!(
+            !idle_prompt(&Screen::plain(tall)),
+            "spinner four lines above the box border"
+        );
+        let taller = "✻ Working (esc to interrupt)\n1\n2\n3\n4\n────\n> \n────";
+        assert!(idle_prompt(&Screen::plain(taller)), "beyond the window");
+        let footer = "────\n> \n────\n  auto mode on · esc to interrupt";
+        assert!(!idle_prompt(&Screen::plain(footer)), "footer below the box");
+        assert!(
+            !idle_prompt(&Screen::plain("Do you want to proceed?\n❯ 1. Yes\n  2. No")),
+            "dialog"
         );
     }
 }

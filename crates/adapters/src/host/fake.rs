@@ -8,8 +8,8 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use super::{
-    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, SurfaceId, SurfaceState, Target,
-    TerminalHost, Workspace, WorkspaceId, command_line,
+    AgentId, Choice, Cursor, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
+    SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
 };
 
 #[derive(Debug, Default)]
@@ -20,7 +20,7 @@ struct State {
     panes: Vec<Pane>,
     states: Vec<SurfaceState>,
     calls: Vec<String>,
-    screens: Vec<(SurfaceId, String)>,
+    screens: Vec<(SurfaceId, Screen)>,
     unreadable: Vec<SurfaceId>,
     refusing_keys: Vec<SurfaceId>,
     refusing_texts: Vec<SurfaceId>,
@@ -181,7 +181,26 @@ impl FakeHost {
     pub fn set_screen(&self, surface: &SurfaceId, text: &str) {
         let mut state = self.state.borrow_mut();
         state.screens.retain(|(s, _)| s != surface);
-        state.screens.push((surface.clone(), text.to_owned()));
+        state.screens.push((surface.clone(), Screen::plain(text)));
+    }
+
+    /// Sets what a surface's screen shows, with the cursor on line `line` of the text after `column` characters.
+    pub fn set_screen_with_cursor(
+        &self,
+        surface: &SurfaceId,
+        text: &str,
+        line: usize,
+        column: usize,
+    ) {
+        let mut state = self.state.borrow_mut();
+        state.screens.retain(|(s, _)| s != surface);
+        state.screens.push((
+            surface.clone(),
+            Screen {
+                text: text.to_owned(),
+                cursor: Some(Cursor { line, column }),
+            },
+        ));
     }
 
     /// Makes reading this surface's screen fail from now on, as a host that errors on one pane does.
@@ -493,7 +512,7 @@ impl TerminalHost for FakeHost {
         Ok(state.states.clone())
     }
 
-    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<String, HostError> {
+    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
         self.record(format!("read-screen {surface} {lines}"));
         if self.state.borrow().unreadable.contains(surface) {
             return Err(HostError::Failed {
@@ -507,7 +526,7 @@ impl TerminalHost for FakeHost {
             .screens
             .iter()
             .find(|(s, _)| s == surface)
-            .map(|(_, text)| text.clone())
+            .map(|(_, screen)| screen.clone())
             .unwrap_or_default())
     }
 

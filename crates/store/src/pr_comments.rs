@@ -812,7 +812,10 @@ impl Store {
     pub fn digest_pr_comments(&self, minutes: u32) -> Result<Vec<CommentFact>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT t.project || '-' || t.slug, COUNT(*),
-                    CAST((julianday('now') - julianday(MIN(c.seen_at))) * 86400 AS INTEGER)
+                    CAST((julianday('now') - julianday(MIN(c.seen_at))) * 86400 AS INTEGER),
+                    (SELECT json_extract(h.data, '$.reason') FROM events h
+                     WHERE h.task_id = t.id AND h.type = 'pr-comment-held' AND json_valid(h.data)
+                     ORDER BY h.id DESC LIMIT 1)
              FROM pr_comments c JOIN prs p ON p.id = c.pr_id
              JOIN tasks t ON t.id = COALESCE(c.routed_task, p.task_id)
              WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
@@ -826,6 +829,7 @@ impl Store {
                 task: row.get(0)?,
                 count: row.get::<_, i64>(1)?.try_into().unwrap_or(0),
                 waiting_s: row.get::<_, i64>(2)?.try_into().unwrap_or(0),
+                reason: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

@@ -453,6 +453,27 @@ impl Store {
         Ok(age.map(seconds))
     }
 
+    /// The data of the newest event of `kind` of the task, when there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_task_event_data(
+        &self,
+        task: TaskId,
+        kind: &str,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let data: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT data FROM events WHERE task_id = ?1 AND type = ?2 ORDER BY id DESC LIMIT 1",
+                params![task.0, kind],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(data.and_then(|data| serde_json::from_str(&data).ok()))
+    }
+
     /// Whether the user chose the task's merge mode: a `flags-set` event the user made names a merge mode decided by the
     /// user (their `merge ask` or `merge auto` in the tab, or `spawn --merge`). A mode the table defaulted, a plan
     /// named or a hook set is not.

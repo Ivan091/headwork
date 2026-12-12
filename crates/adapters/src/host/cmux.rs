@@ -20,8 +20,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, SurfaceId, SurfaceState, Target,
-    TerminalHost, Workspace, WorkspaceId,
+    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId, SurfaceState,
+    Target, TerminalHost, Workspace, WorkspaceId,
 };
 
 /// Runs one cmux command and returns what it printed.
@@ -774,12 +774,12 @@ impl<R: Runner> TerminalHost for Cmux<R> {
             .collect())
     }
 
-    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<String, HostError> {
+    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
         let screen: ScreenText = self.rpc(
             "surface.read_text",
             &json!({ "surface_id": surface.as_str(), "lines": lines, "scrollback": true }),
         )?;
-        Ok(screen.text)
+        Ok(Screen::plain(screen.text))
     }
 
     fn send_text(&self, surface: &SurfaceId, text: &str) -> Result<(), HostError> {

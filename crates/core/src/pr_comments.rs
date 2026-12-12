@@ -18,6 +18,12 @@ pub const EVENT_PR_COMMENT_SEEN: &str = "pr-comment-seen";
 /// The event that records a counting comment was delivered to the task's agent.
 pub const EVENT_PR_COMMENT_DELIVERED: &str = "pr-comment-delivered";
 
+/// The event that records the tick held a waiting counting comment back from a task's pane.
+///
+/// Its data: `comments` (the row ids),
+/// `reason` (`state`, `no-session`, `session-ended`, `no-surface`, `busy`, `draft`, `no-prompt`) and `detail`.
+pub const EVENT_PR_COMMENT_HELD: &str = "pr-comment-held";
+
 /// The event that records the agent answered a counting comment.
 pub const EVENT_PR_COMMENT_ANSWERED: &str = "pr-comment-answered";
 

@@ -8992,6 +8992,144 @@ mod comment_lines {
         assert_eq!(typed(&w).len(), 1, "typed once the pane is idle");
     }
 
+    #[test]
+    fn a_pane_showing_a_suggestion_under_the_cursor_gets_the_line_typed() {
+        let (mut w, _task, surface) = comment_world();
+        w.host.set_screen_with_cursor(
+            &surface,
+            "────\n>\u{a0}close the task\n────\n  ? for shortcuts",
+            1,
+            2,
+        );
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "typed");
+        assert_eq!(count(&w, "pr-comment-delivered"), 1);
+    }
+
+    #[test]
+    fn each_held_reason_logs_one_event_across_two_passes() {
+        let screens = [
+            (BUSY_SCREEN, "busy"),
+            ("────\n> half typed\n────", "draft"),
+            ("just output", "no-prompt"),
+        ];
+        for (screen, reason) in screens {
+            let (mut w, task, surface) = comment_world();
+            w.host.set_screen(&surface, screen);
+            w.git
+                .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+            run_tick(&mut w);
+            run_tick(&mut w);
+            assert!(typed(&w).is_empty(), "{reason}");
+            assert_eq!(count(&w, "pr-comment-held"), 1, "{reason}");
+            let held = w
+                .store
+                .last_task_event_data(task.id, "pr-comment-held")
+                .unwrap()
+                .unwrap();
+            assert_eq!(held["reason"], reason, "reason");
+            let facts = w.store.digest_pr_comments(0).unwrap();
+            assert_eq!(facts[0].reason.as_deref(), Some(reason), "digest");
+        }
+    }
+
+    #[test]
+    fn a_new_comment_or_a_new_reason_logs_the_hold_again() {
+        let (mut w, _task, surface) = comment_world();
+        w.host.set_screen(&surface, BUSY_SCREEN);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "Ivan091", "rename"),
+                remark("IC_2", "Ivan091", "again"),
+            ],
+        );
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-held"), 2, "a new comment");
+        w.host.set_screen(&surface, "────\n> half typed\n────");
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-held"), 3, "a new reason");
+    }
+
+    fn held_reason(w: &World, task: &Task) -> String {
+        w.store
+            .last_task_event_data(task.id, "pr-comment-held")
+            .unwrap()
+            .unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn sql(w: &World, statement: &str) {
+        let conn = rusqlite::Connection::open(w.home.root().join("state.db")).unwrap();
+        conn.execute_batch(statement).unwrap();
+    }
+
+    #[test]
+    fn an_ended_session_holds_the_comment_as_session_ended() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, BUSY_SCREEN);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(held_reason(&w, &task), "busy", "first reason");
+        sql(&w, "UPDATE sessions SET state = 'ended'");
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::Tick,
+        };
+        headwork::ops::pr_comments::type_new(&mut w.store, &env, Actor::Tick).unwrap();
+        assert_eq!(held_reason(&w, &task), "session-ended", "reason");
+        assert!(typed(&w).is_empty(), "nothing typed");
+    }
+
+    #[test]
+    fn a_session_without_a_surface_holds_the_comment_as_no_surface() {
+        let (mut w, task, _surface) = comment_world();
+        sql(&w, "UPDATE sessions SET host_surface = NULL");
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(held_reason(&w, &task), "no-surface", "reason");
+    }
+
+    #[test]
+    fn a_task_without_a_session_holds_the_comment_as_no_session() {
+        let (mut w, task, _surface) = comment_world();
+        sql(&w, "PRAGMA foreign_keys = OFF; DELETE FROM sessions;");
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(held_reason(&w, &task), "no-session", "reason");
+    }
+
+    #[test]
+    fn the_trust_dialog_holds_the_comment_as_no_prompt() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(
+            &surface,
+            "Do you trust this folder?\n❯ 1. Yes, I trust this folder",
+        );
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        let held = w
+            .store
+            .last_task_event_data(task.id, "pr-comment-held")
+            .unwrap()
+            .unwrap();
+        assert_eq!(held["reason"], "no-prompt", "reason");
+    }
+
     fn line_error(w: &World, task: &Task) -> bool {
         let session = w.store.session_of(task.id).unwrap().unwrap().id;
         w.store

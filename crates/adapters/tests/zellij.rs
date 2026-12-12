@@ -595,7 +595,8 @@ fn the_screen_is_the_last_lines_without_trailing_blanks() {
     let screen = host(&recorder, labels.path())
         .read_screen(&surface(2), 2)
         .unwrap();
-    assert_eq!(screen, "two\nthree", "last two");
+    assert_eq!(screen.text, "two\nthree", "last two");
+    assert_eq!(screen.cursor, None, "cursor");
     assert_eq!(
         recorder.calls(),
         ["-s hw action dump-screen --full --pane-id terminal_2"],
