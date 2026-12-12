@@ -119,17 +119,29 @@ fn copy(conn: &Connection, dir: &Path, from: i64, to: i64) -> Result<Option<Path
     }
 }
 
-/// Deletes all but the newest [`BACKUPS_KEPT`] copies in `dir`; a copy that cannot be deleted stays.
-fn prune(dir: &Path) {
+/// The migration copies in `dir` as `(made_ms, path)`, newest first; an unreadable folder holds none.
+#[must_use]
+pub fn migration_copies(dir: &Path) -> Vec<(u128, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
     let mut copies: Vec<(u128, PathBuf)> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter_map(|path| made_at(&path).map(|at| (at, path)))
         .collect();
     copies.sort_by(|a, b| b.cmp(a));
-    for (_, path) in copies.into_iter().skip(BACKUPS_KEPT) {
+    copies
+}
+
+/// When a migration copy was made, in milliseconds since the Unix epoch, from its name; `None` for any other file.
+#[must_use]
+pub fn migration_copy_made_at(path: &Path) -> Option<u128> {
+    made_at(path)
+}
+
+/// Deletes all but the newest [`BACKUPS_KEPT`] copies in `dir`; a copy that cannot be deleted stays.
+fn prune(dir: &Path) {
+    for (_, path) in migration_copies(dir).into_iter().skip(BACKUPS_KEPT) {
         let _ignored: std::io::Result<()> = std::fs::remove_file(path);
     }
 }

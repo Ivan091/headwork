@@ -774,6 +774,23 @@ fn a_project_that_installs_lets_its_workers_run_a_plain_update_only() {
     }
 }
 
+#[test]
+fn restore_store_stays_the_users_even_in_a_project_that_installs() {
+    let mut scope = worker("sand");
+    scope.may_install = true;
+    for command in [
+        "headwork update --to v0.1.4 --restore-store",
+        "headwork update --to v0.1.4 --restore-store state-1-to-2-3-4.db --dry-run",
+        "headwork update --restore-store",
+    ] {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::WorkerAdmin),
+            "{command}"
+        );
+    }
+}
+
 fn rule(decision: &Decision) -> Option<RuleId> {
     decision.verdict().map(|verdict| verdict.rule)
 }

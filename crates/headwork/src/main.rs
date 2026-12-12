@@ -44,8 +44,8 @@ use headwork::ops::tick_lock::{self, Acquired};
 use headwork::ops::tick_loop::{self, LoopOptions};
 use headwork::ops::tick_wake;
 use headwork::ops::update::{
-    LOCK_WAIT, SystemBuilds, SystemClock, ThisBuild, UpdateEnv, UpdateLock, UpdateOptions, after,
-    update,
+    LOCK_WAIT, RestoreStore, SystemBuilds, SystemClock, ThisBuild, UpdateEnv, UpdateLock,
+    UpdateOptions, after, update,
 };
 use headwork::ops::usage::{self, UsageOptions};
 use headwork::ops::wait::Target as WaitTarget;
@@ -411,9 +411,14 @@ enum Command {
         /// Ask GitHub once a minute, for up to this many minutes, until a release newer than the installed build appears.
         #[arg(long, value_name = "MINUTES", conflicts_with = "to")]
         wait: Option<u64>,
-        /// Install this release (such as v2026.12.10.1), newer or older; refused when it knows an older store schema.
+        /// Install this release (such as v2026.12.10.1), newer or older; refused when it knows an older store schema,
+        /// unless `--restore-store` puts back a store copy it can open.
         #[arg(long, value_name = "TAG", value_parser = parse_tag)]
         to: Option<headwork_core::update::Version>,
+        /// With `--to`: roll back across a migration. Needs `headwork park` first. Puts back the newest store copy the
+        /// release can open, or the copy named (a path, or a file name in the backup folders); the replaced store is kept.
+        #[arg(long, value_name = "COPY", num_args = 0..=1, default_missing_value = "", requires = "to", conflicts_with = "wait")]
+        restore_store: Option<PathBuf>,
         /// The folder holding the installed `headwork`.
         #[arg(long, default_value = headwork::ops::update::DEFAULT_DIR)]
         dir: String,
@@ -1664,6 +1669,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             dry_run,
             wait,
             to,
+            restore_store,
             dir,
             after,
             json,
@@ -1672,8 +1678,15 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 dry_run,
                 wait_min: wait,
                 to,
+                restore_store: restore_store.map(|copy| {
+                    if copy.as_os_str().is_empty() {
+                        RestoreStore::Newest
+                    } else {
+                        RestoreStore::Copy(copy)
+                    }
+                }),
             };
-            return update_command(&dir, opts, after.as_deref(), json, out);
+            return update_command(&dir, &opts, after.as_deref(), json, out);
         }
         Command::Tick {
             install,
@@ -3727,7 +3740,7 @@ fn parse_tag(text: &str) -> Result<headwork_core::update::Version, String> {
 
 fn update_command(
     dir: &str,
-    opts: UpdateOptions,
+    opts: &UpdateOptions,
     after_from: Option<&str>,
     json: bool,
     out: &mut impl Write,

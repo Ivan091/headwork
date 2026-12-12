@@ -92,7 +92,7 @@ cargo run -p headwork -- dev init <name> [--empty] [--force] [--json]   # a sand
 cargo run -p headwork -- config check | show [--origin | --defaults] | reference   # the hand-written ~/.headwork/config.toml: validate, show with origins (file, detected, default), reference (docs/decisions/2026-12-07-retire-config-sync.md)
 cargo run -p headwork -- flow check [<name>] [--json]   # validate the review flows (built-in and <home>/flows); exit 1 on a problem
 cargo run -p headwork -- migrate list [--json] [--no-fetch] | show <note> | apply <note> [--from N --confirmed] [--machine M] | mark <note> applied|skipped --reason "..." | check [<path>]   # migration notes (docs/migrations.md)
-cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG] [--json]   # install the newest GitHub release, smoke-tested (docs/autoupdate.md)
+cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG [--restore-store [COPY]]] [--json]   # install the newest GitHub release, smoke-tested; --restore-store rolls back across a migration, parked machine only (docs/autoupdate.md)
 target/release/headwork.exe install       # install this build into ~/.local/bin while the old one runs
 cargo run -p headwork -- clean [--dry-run] [--gc]   # remove worktrees of merged/closed tasks, finished agent worktrees and closed tasks' close locks; gc quiet main checkouts
 cargo run -p headwork -- limit [show] [--json] | set <column> <n> | clear <column>   # the WIP limits of the board columns, kept in the store (In progress: 5 at first); `board` and `status` print `In progress 4/5` (docs/decisions/2026-12-10-column-wip-limits.md)
