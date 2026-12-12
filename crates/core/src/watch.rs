@@ -949,12 +949,12 @@ an answer
             Some("esc to interrupt"),
             "phrase"
         );
-        let tall = "✻ Working (esc to interrupt)\n1\n2\n3\n4\n────\n> \n────";
+        let tall = "✻ Working (esc to interrupt)\n1\n2\n3\n────\n> \n────";
         assert!(
             !idle_prompt(&Screen::plain(tall)),
             "spinner four lines above the box border"
         );
-        let taller = "✻ Working (esc to interrupt)\n1\n2\n3\n4\n5\n6\n────\n> \n────";
+        let taller = "✻ Working (esc to interrupt)\n1\n2\n3\n4\n────\n> \n────";
         assert!(idle_prompt(&Screen::plain(taller)), "beyond the window");
         let footer = "────\n> \n────\n  auto mode on · esc to interrupt";
         assert!(!idle_prompt(&Screen::plain(footer)), "footer below the box");
