@@ -1,7 +1,7 @@
 //! The groom ticket (`docs/backlog.md`, section 21).
 //!
 //! An explorer reads the open backlog and the notes and stores its proposals as outputs on a ticket of its own. It edits no
-//! item; the user applies each proposal in the dashboard.
+//! item; the user applies each proposal through the console.
 
 use anyhow::Result;
 use headwork_core::EXPLORE_KIND;
@@ -32,8 +32,8 @@ pub fn groom_brief(item: i64, project: &str) -> String {
          - the order the open items should run in: propose moves.\n\
          \n\
          Store each proposal as its own output on ticket #{item} with `item_output_add`: kind `note`, a one-line title \
-         starting `Proposal:`, the reason in the body, and a `meta` JSON object of one of these shapes (the dashboard \
-         shows a button that applies it through its own actions):\n\
+         starting `Proposal:`, the reason in the body, and a `meta` JSON object of one of these shapes (the console \
+         applies it with its backlog tools):\n\
          - `{{\"groom\": {{\"action\": \"cancel\", \"ids\": [1, 2], \"reason\": \"...\"}}}}`\n\
          - `{{\"groom\": {{\"action\": \"depend\", \"item\": 3, \"on\": [1]}}}}`\n\
          - `{{\"groom\": {{\"action\": \"edit\", \"item\": 3, \"fields\": {{\"parent\": 9}}}}}}`\n\

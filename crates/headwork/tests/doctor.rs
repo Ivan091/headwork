@@ -13,7 +13,7 @@ use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 
 use headwork::home::Home;
-use headwork::ops::doctor::{DashProbe, Doctor, DoctorReport, Probe, Status, doctor};
+use headwork::ops::doctor::{Doctor, DoctorReport, Probe, Status, doctor};
 use headwork::ops::schedule::task_xml;
 use headwork::ops::shadow::shadow_report;
 use headwork_adapters::disk::FakeDisks;
@@ -160,7 +160,7 @@ fn run_on(install: &Install, probe: &FakeProbe, platform: Platform) -> DoctorRep
         disks: &install.disks,
         host: fake_host,
         platform,
-        dash: NO_DASH,
+        smoke: false,
     })
 }
 
@@ -185,11 +185,7 @@ fn a_complete_install_is_healthy() {
         disks: &install.disks,
         host: fake_host,
         platform: Platform::Windows,
-        dash: DashProbe {
-            accepted: |_, _| Some(headwork::ops::dash_write::Token::random()),
-            serving: |_| true,
-            smoke: false,
-        },
+        smoke: false,
     });
     assert!(report.healthy(), "{:?}", report.checks);
     assert_eq!(status(&report, "plugin"), Status::Ok, "plugin");
@@ -956,15 +952,8 @@ fn a_stale_daily_store_copy_is_a_warning_and_a_fresh_one_is_fine() {
     assert_eq!(status(&report, "store-backup"), Status::Ok, "fresh");
 }
 
-/// A machine where no dashboard runs.
-const NO_DASH: DashProbe = DashProbe {
-    accepted: |_, _| None,
-    serving: |_| false,
-    smoke: false,
-};
-
 #[test]
-fn doctor_checks_the_notifier_and_the_dashboard() {
+fn doctor_checks_the_notifier() {
     let install = install();
     let report = run(&install, &FakeProbe::default());
     assert_eq!(
@@ -972,17 +961,6 @@ fn doctor_checks_the_notifier_and_the_dashboard() {
         Status::Ok,
         "the fake host answers"
     );
-    assert_eq!(
-        status(&report, "dash"),
-        Status::Fail,
-        "nothing serves the port"
-    );
-    assert!(
-        detail(&report, "dash").contains("no dashboard serves port"),
-        "{}",
-        detail(&report, "dash")
-    );
-    assert!(!report.healthy(), "a missing dashboard fails doctor");
 }
 
 fn silent_host(_config: &Config) -> anyhow::Result<Box<dyn TerminalHost>> {
@@ -1001,36 +979,9 @@ fn a_host_that_does_not_answer_fails_the_notifier() {
         disks: &install.disks,
         host: silent_host,
         platform: Platform::Windows,
-        dash: NO_DASH,
+        smoke: false,
     });
     assert_eq!(status(&report, "notifier"), Status::Fail);
-}
-
-#[test]
-fn a_dashboard_that_accepts_the_token_passes() {
-    let install = install();
-    let exe = std::env::current_exe().unwrap();
-    let report = doctor(&Doctor {
-        home: &install.home,
-        exe: &exe,
-        claude_dir: &install.claude,
-        probe: &FakeProbe::default(),
-        disks: &install.disks,
-        host: fake_host,
-        platform: Platform::Windows,
-        dash: DashProbe {
-            accepted: |_, _| Some(headwork::ops::dash_write::Token::random()),
-            serving: |_| true,
-            smoke: false,
-        },
-    });
-    assert_eq!(
-        status(&report, "dash"),
-        Status::Ok,
-        "{}",
-        detail(&report, "dash")
-    );
-    assert_eq!(status(&report, "notifier"), Status::Ok);
 }
 
 #[test]
@@ -1161,7 +1112,7 @@ fn run_over(home: &Home, install: &Install, smoke: bool) -> DoctorReport {
         disks: &install.disks,
         host: fake_host,
         platform: Platform::Windows,
-        dash: DashProbe { smoke, ..NO_DASH },
+        smoke,
     })
 }
 

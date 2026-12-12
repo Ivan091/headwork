@@ -246,7 +246,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Add an item to the backlog list, last. Text that starts with ",
             "`For you` is the user's. A lead's add is a proposal: a plain item for an agent, added blocked for the user's go ",
-            "(they unblock or start it in the dashboard), at most 5 per task; full brief-like text and the project it belongs to.",
+            "(they unblock or start it with the console or `headwork backlog`), at most 5 per task; full brief-like text and the ",
+            "project it belongs to.",
         ),
         schema: || {
             object(

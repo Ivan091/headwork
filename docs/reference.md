@@ -192,7 +192,7 @@ Prepare for a restart: every session writes a recap, registered jobs stop at a c
 
 ### `headwork restart`
 
-Restart headwork in full: park every session and job, stop the tick and dashboard processes, name what holds a task folder, start the tick again and resume what was parked
+Restart headwork in full: park every session and job, stop the tick processes, name what holds a task folder, start the tick again and resume what was parked
 
 - `--deadline`: Seconds the park waits for recaps and checkpoints before forcing what is left
 - `--wait`: Seconds the resume waits for the terminal host to answer
@@ -704,17 +704,6 @@ Print the config, or each key with where it came from: `file`, `detected` or `de
 
 Print `docs/reference.md`: every config key with its default and allowed values, every command and flag
 
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
-### `headwork dash`
-
-Serve the agent graph as a web page on loopback until stopped; backlog writes need the page's token, which is kept across runs (docs/dashboard.md, section 8a). With --tailnet, print the running page's address for the phone instead; with --rotate-token, replace the token
-
-- `--port`: The port to listen on
-- `--bind`: The address to bind; loopback only
-- `--open`: Open the page in the default browser, with its token, once the server listens; when a server already runs on the port, open its page with the token it saved (read only when none is saved) instead of starting another
-- `--tailnet`: Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to the port) with the saved token, once the running server accepts it, to open on the phone; starts and opens nothing, so it does not go with --bind, --open, --takeover or --keep-token (docs/dashboard.md, section 8b)
-- `--rotate-token`: Replace the token saved for this port with a fresh one and wait for the running server, if any, to take it: every page and phone link opened with the old token turns read only. Starts and opens nothing and prints no token; open the page again with --open or --tailnet (docs/dashboard.md, section 8a)
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork gate`

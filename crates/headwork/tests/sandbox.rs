@@ -159,7 +159,7 @@ fn commands_that_act_outside_the_store_are_refused_over_a_sandbox_home() {
     let brief = checkout.dir.path().join("brief.md");
     std::fs::write(&brief, "a brief\n").unwrap();
     let brief = brief.display().to_string();
-    let table: [&[&str]; 8] = [
+    let table: [&[&str]; 7] = [
         &["spawn", "demo-app", "new-thing", &brief],
         &["tick", "--install"],
         &["tick", "--uninstall"],
@@ -167,7 +167,6 @@ fn commands_that_act_outside_the_store_are_refused_over_a_sandbox_home() {
         &["install", "--dir", "bin"],
         &["close", "demo-app-search"],
         &["backlog", "start", "5"],
-        &["dash"],
     ];
     for args in table {
         let output = checkout.run(Some(&home), args);

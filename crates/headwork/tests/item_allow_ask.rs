@@ -241,11 +241,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
     let mut w = world();
     let id = add_item(&mut w, "Publish the wheel video");
     let body = serde_json::json!({ "allow_ask": [COMMAND], "append": "a note" }).to_string();
-    let action = WriteAction::parse(
-        WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
-        body.as_bytes(),
-    )
-    .unwrap();
+    let action = WriteAction::parse(WritePath::Edit { id }, body.as_bytes()).unwrap();
     let env = env_of!(w, Actor::User);
     let answer = actions::run(
         &mut w.store,
@@ -256,11 +252,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(w.store.item_allow_ask(id).unwrap(), allow(&[COMMAND]));
-    let kept = WriteAction::parse(
-        WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
-        br#"{"append":"another"}"#,
-    )
-    .unwrap();
+    let kept = WriteAction::parse(WritePath::Edit { id }, br#"{"append":"another"}"#).unwrap();
     let answer = actions::run(
         &mut w.store,
         &env,
@@ -274,11 +266,8 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         allow(&[COMMAND]),
         "an edit that names none leaves them"
     );
-    let bad = WriteAction::parse(
-        WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
-        br#"{"allow_ask":["cargo test"]}"#,
-    )
-    .unwrap();
+    let bad =
+        WriteAction::parse(WritePath::Edit { id }, br#"{"allow_ask":["cargo test"]}"#).unwrap();
     let answer = actions::run(
         &mut w.store,
         &env,
@@ -287,11 +276,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         &bad,
     );
     assert_ne!(answer.status, 200, "{}", answer.body);
-    let clear = WriteAction::parse(
-        WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
-        br#"{"allow_ask":[]}"#,
-    )
-    .unwrap();
+    let clear = WriteAction::parse(WritePath::Edit { id }, br#"{"allow_ask":[]}"#).unwrap();
     let answer = actions::run(
         &mut w.store,
         &env,
@@ -482,11 +467,7 @@ fn a_refused_dashboard_edit_leaves_the_allowed_commands_unchanged() {
     backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
     let body =
         serde_json::json!({ "allow_ask": ["scripts/publish.sh --all"], "go": true }).to_string();
-    let action = WriteAction::parse(
-        WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
-        body.as_bytes(),
-    )
-    .unwrap();
+    let action = WriteAction::parse(WritePath::Edit { id }, body.as_bytes()).unwrap();
     let answer = actions::run(
         &mut w.store,
         &env,
@@ -767,11 +748,7 @@ fn a_later_dashboard_edit_of_the_kind_is_refused_while_commands_are_stored() {
     backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
     let run = |w: &mut World, body: &str| {
         let env = env_of!(w, Actor::User);
-        let action = WriteAction::parse(
-            WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
-            body.as_bytes(),
-        )
-        .unwrap();
+        let action = WriteAction::parse(WritePath::Edit { id }, body.as_bytes()).unwrap();
         actions::run(
             &mut w.store,
             &env,

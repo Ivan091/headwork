@@ -1,12 +1,9 @@
-//! The read-only text viewer of a ticket's outputs (`docs/dashboard.md`, section 8): what
-//! `GET /api/items/<id>/outputs/<output id>/view` serves.
+//! Reading a ticket's text output again from its file, and the checks every read of such a file passes.
 //!
-//! The stored body is served from the store; when the row also records a path, that file is read through the same checks
-//! only to tell whether it still holds the body. A text output whose body is blank falls back to its file, and only when
-//! every check of [`read_inside`] holds: an absolute `.md` or `.txt` path with no `..`, no UNC or device prefix, lexically
-//! inside a `[hooks] brief_writable` root before anything touches the disk; then a regular file, no symlink, canonicalized
-//! strictly inside a canonicalized root, at most [`MAX_OUTPUT_FILE_BYTES`], and UTF-8. The path always comes from the store
-//! row of that item, never from the request.
+//! A file is read only when every check of [`read_inside`] holds: an absolute `.md` or `.txt` path with no `..`, no UNC or
+//! device prefix, lexically inside a `[hooks] brief_writable` root before anything touches the disk; then a regular file,
+//! no symlink, canonicalized strictly inside a canonicalized root, at most [`MAX_OUTPUT_FILE_BYTES`], and UTF-8. The path
+//! always comes from the store row of that item, never from the request.
 
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -26,84 +23,6 @@ use crate::home::Home;
 
 /// The file extensions the disk fallback serves.
 pub const TEXT_EXTENSIONS: [&str; 2] = ["md", "txt"];
-
-/// Where the served text came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// The output's stored body.
-    Store,
-    /// The file its stored path names, read because the body is blank.
-    Disk,
-}
-
-impl Source {
-    /// The word sent in the `X-Headwork-Source` header.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Store => "store",
-            Self::Disk => "disk",
-        }
-    }
-}
-
-/// How the file an output names compares with the text served.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiskState {
-    /// The output names no file.
-    NoPath,
-    /// The file holds the served text (CRLF read as LF).
-    Same,
-    /// The file's hash differs from the stored body's: edited since, or rewritten by a newer output.
-    Changed,
-    /// The file is not found.
-    Missing,
-    /// The file is there but cannot be read now (locked, denied, another I/O error).
-    Unreadable,
-    /// The notes folders are unknown because the config did not load, so the file was not compared.
-    Unknown,
-    /// The file is one the checks refuse (outside the notes folders, a symlink, not a regular file, another extension,
-    /// too large or not UTF-8), so it was not compared.
-    NotServed,
-}
-
-impl DiskState {
-    /// The word sent in the `X-Headwork-Disk` header.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NoPath => "none",
-            Self::Same => "same",
-            Self::Changed => "changed",
-            Self::Missing => "missing",
-            Self::Unreadable => "unreadable",
-            Self::Unknown => "unknown",
-            Self::NotServed => "not-served",
-        }
-    }
-
-    fn of_compare(read: Result<String, Refusal>, body: &str) -> Self {
-        match read {
-            Ok(text) if content_hash(&text) == content_hash(body) => Self::Same,
-            Ok(_) => Self::Changed,
-            Err(Refusal::Missing) => Self::Missing,
-            Err(Refusal::Unreadable(_)) => Self::Unreadable,
-            Err(Refusal::Config(_)) => Self::Unknown,
-            Err(_) => Self::NotServed,
-        }
-    }
-}
-
-/// The text an output shows, where it came from and how its file compares.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextView {
-    /// The text, Markdown or plain.
-    pub body: String,
-    /// Where it came from.
-    pub source: Source,
-    /// How the file the output names compares with it.
-    pub disk: DiskState,
-}
 
 /// Why an output's text is not served.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,51 +121,6 @@ impl NotesRoots {
             Err(error) => Self::Unknown(format!("{error:#}")),
         }
     }
-}
-
-/// The text of output `output` of item `item`: its stored body, or, when that is blank and its kind carries text read from
-/// a file, the file its stored path names, read through [`read_inside`] the `roots`.
-///
-/// # Errors
-///
-/// Refuses an output of another item, an unknown one, a preview or render, one with neither text nor a file it may read,
-/// and a file [`read_inside`] refuses.
-pub fn view(
-    store: &Store,
-    roots: &NotesRoots,
-    item: i64,
-    output: i64,
-) -> Result<TextView, Refusal> {
-    let found = match store.output(output) {
-        Ok(found) if found.item_id == item => found,
-        Ok(_) | Err(StoreError::UnknownOutput(_)) => return Err(Refusal::NoSuchOutput),
-        Err(error) => return Err(Refusal::Store(error.to_string())),
-    };
-    let Some(kind) = found
-        .kind
-        .parse::<OutputKind>()
-        .ok()
-        .filter(|kind| !is_file_kind(*kind))
-    else {
-        return Err(Refusal::NoSuchOutput);
-    };
-    let path = found.path.as_deref().filter(|path| !path.trim().is_empty());
-    if !found.body.trim().is_empty() {
-        let disk = path.map_or(DiskState::NoPath, |path| {
-            DiskState::of_compare(read_inside(path, roots), &found.body)
-        });
-        return Ok(TextView {
-            body: found.body,
-            source: Source::Store,
-            disk,
-        });
-    }
-    let path = path.filter(|_| carries_text(kind)).ok_or(Refusal::NoText)?;
-    read_inside(path, roots).map(|body| TextView {
-        body,
-        source: Source::Disk,
-        disk: DiskState::Same,
-    })
 }
 
 /// What a re-read did.
@@ -448,7 +322,6 @@ mod tests {
         outside: PathBuf,
         roots: NotesRoots,
         item: i64,
-        other: i64,
         /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
         _dir: tempfile::TempDir,
     }
@@ -483,7 +356,6 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let mut store = Store::open_in_memory().unwrap();
         let item_id = item(&mut store, "the item");
-        let other = item(&mut store, "another item");
         let roots = NotesRoots::new(std::slice::from_ref(&notes));
         World {
             _dir: dir,
@@ -492,7 +364,6 @@ mod tests {
             outside,
             roots,
             item: item_id,
-            other,
         }
     }
 
@@ -523,77 +394,15 @@ mod tests {
         path
     }
 
-    #[test]
-    fn the_stored_body_is_served_and_compared_with_its_file_by_hash() {
-        let mut w = world();
-        let same = file(&w.notes, "same.md", "# Report\r\nbody\r\n");
-        let changed = file(&w.notes, "changed.md", "# Edited by hand\n");
-        let gone = w.notes.join("gone.md");
-        let away = file(&w.outside, "away.md", "# Report\nbody\n");
-        for (path, disk) in [
-            (None, DiskState::NoPath),
-            (Some(same.as_path()), DiskState::Same),
-            (Some(changed.as_path()), DiskState::Changed),
-            (Some(gone.as_path()), DiskState::Missing),
-            (Some(away.as_path()), DiskState::NotServed),
-        ] {
-            let output = add(
-                &mut w.store,
-                w.item,
-                OutputKind::Report,
-                "# Report\nbody\n",
-                path,
-            );
-            let shown = view(&w.store, &w.roots, w.item, output).unwrap();
-            assert_eq!(shown.body, "# Report\nbody\n", "{path:?}");
-            assert_eq!(shown.source, Source::Store, "{path:?}");
-            assert_eq!(shown.disk, disk, "{path:?}");
-        }
-    }
-
-    #[test]
-    fn an_empty_body_falls_back_to_a_text_file_inside_the_notes_folders() {
-        let mut w = world();
-        for name in ["old.md", "old.TXT"] {
-            let path = file(&w.notes, name, "from disk");
-            let output = add(&mut w.store, w.item, OutputKind::Note, "", Some(&path));
-            assert_eq!(
-                view(&w.store, &w.roots, w.item, output),
-                Ok(TextView {
-                    body: "from disk".to_owned(),
-                    source: Source::Disk,
-                    disk: DiskState::Same,
-                }),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn another_items_output_an_unknown_one_and_a_file_kind_are_refused() {
-        let mut w = world();
-        let report = add(&mut w.store, w.item, OutputKind::Report, "text", None);
-        let shot = file(&w.notes, "shot.md", "not an image");
-        let preview = add(&mut w.store, w.item, OutputKind::Preview, "", Some(&shot));
-        let render = add(
-            &mut w.store,
-            w.item,
-            OutputKind::Render,
-            "a body",
-            Some(&shot),
-        );
-        for (item, output, why) in [
-            (w.other, report, "another item's output"),
-            (w.item, 9999, "an unknown output"),
-            (w.item, preview, "a preview"),
-            (w.item, render, "a render, even with a body"),
-        ] {
-            assert_eq!(
-                view(&w.store, &w.roots, item, output),
-                Err(Refusal::NoSuchOutput),
-                "{why}"
-            );
-        }
+    fn view(store: &Store, roots: &NotesRoots, item: i64, output: i64) -> Result<String, Refusal> {
+        let Ok(found) = store.output(output) else {
+            return Err(Refusal::NoSuchOutput);
+        };
+        assert_eq!(found.item_id, item, "the output belongs to the item");
+        let Some(path) = found.path.as_deref() else {
+            return Err(Refusal::NoText);
+        };
+        read_inside(path, roots)
     }
 
     #[test]
@@ -665,89 +474,6 @@ mod tests {
             read_inside(&inside.to_string_lossy(), &broken),
             Err(Refusal::Config("config.toml: bad".to_owned())),
             "a config that did not load says so"
-        );
-    }
-
-    #[test]
-    fn only_a_file_not_found_reads_as_missing_and_other_io_errors_as_unreadable() {
-        use std::io::{Error, ErrorKind};
-        assert_eq!(
-            io_refusal(&Error::from(ErrorKind::NotFound)),
-            Refusal::Missing
-        );
-        for kind in [
-            ErrorKind::PermissionDenied,
-            ErrorKind::WouldBlock,
-            ErrorKind::Other,
-        ] {
-            assert!(
-                matches!(io_refusal(&Error::from(kind)), Refusal::Unreadable(_)),
-                "{kind:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_blank_body_falls_back_and_a_link_never_reads_its_file() {
-        let mut w = world();
-        let path = file(&w.notes, "blank.md", "from disk");
-        let blank = add(
-            &mut w.store,
-            w.item,
-            OutputKind::Report,
-            "  \t ",
-            Some(&path),
-        );
-        assert_eq!(
-            view(&w.store, &w.roots, w.item, blank).map(|shown| (shown.body, shown.source)),
-            Ok(("from disk".to_owned(), Source::Disk)),
-            "a whitespace body counts as empty"
-        );
-        let link = w
-            .store
-            .add_output(
-                &headwork_store::NewOutput {
-                    item_id: w.item,
-                    task_id: None,
-                    kind: OutputKind::Link,
-                    title: "Link",
-                    body: "",
-                    url: Some("https://example.com"),
-                    path: Some(&path.to_string_lossy()),
-                    meta: None,
-                    created_by: "user",
-                },
-                headwork_core::Actor::User,
-            )
-            .unwrap()
-            .id;
-        let url_only = w
-            .store
-            .add_output(
-                &headwork_store::NewOutput {
-                    item_id: w.item,
-                    task_id: None,
-                    kind: OutputKind::Link,
-                    title: "Plain link",
-                    body: "",
-                    url: Some("https://example.com"),
-                    path: None,
-                    meta: None,
-                    created_by: "user",
-                },
-                headwork_core::Actor::User,
-            )
-            .unwrap()
-            .id;
-        assert_eq!(
-            view(&w.store, &w.roots, w.item, url_only),
-            Err(Refusal::NoText),
-            "an empty body and no path: nothing to show"
-        );
-        assert_eq!(
-            view(&w.store, &w.roots, w.item, link),
-            Err(Refusal::NoText),
-            "a link points, it is not read"
         );
     }
 
@@ -896,22 +622,16 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
-    fn a_config_that_did_not_load_leaves_the_disk_state_unknown() {
-        let mut w = world();
-        let path = file(&w.notes, "stored.md", "as stored");
-        let output = add(
-            &mut w.store,
-            w.item,
-            OutputKind::Report,
-            "as stored",
-            Some(&path),
-        );
-        let broken = NotesRoots::Unknown("config.toml: bad".to_owned());
-        assert_eq!(
-            view(&w.store, &broken, w.item, output).map(|shown| shown.disk),
-            Ok(DiskState::Unknown)
-        );
+    fn a_locked_file_is_unreadable() {
+        let w = world();
+        let note = file(&w.notes, "locked.md", "text");
+        let _held = lock(&note);
+        assert!(matches!(
+            read_inside(&note.to_string_lossy(), &w.roots),
+            Err(Refusal::Unreadable(_))
+        ));
     }
 
     /// Holds `path` open with no sharing, so no other open can read it while the returned handle lives.
@@ -923,49 +643,5 @@ mod tests {
             .share_mode(0)
             .open(path)
             .unwrap()
-    }
-
-    /// Takes every permission off `path`, so an account other than root cannot read it.
-    #[cfg(unix)]
-    fn lock(path: &Path) {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    }
-
-    #[test]
-    fn a_locked_file_is_unreadable_both_as_fallback_and_when_compared() {
-        let mut w = world();
-        let fallback = file(&w.notes, "fallback.md", "text");
-        let compared = file(&w.notes, "compared.md", "text");
-        let from_disk = add(
-            &mut w.store,
-            w.item,
-            OutputKind::Report,
-            "",
-            Some(&fallback),
-        );
-        let with_body = add(
-            &mut w.store,
-            w.item,
-            OutputKind::Report,
-            "text",
-            Some(&compared),
-        );
-        let _held = (lock(&fallback), lock(&compared));
-        if std::fs::read(&fallback).is_ok() {
-            return;
-        }
-        assert!(
-            matches!(
-                view(&w.store, &w.roots, w.item, from_disk),
-                Err(Refusal::Unreadable(_))
-            ),
-            "the fallback"
-        );
-        assert_eq!(
-            view(&w.store, &w.roots, w.item, with_body).map(|shown| shown.disk),
-            Ok(DiskState::Unreadable),
-            "the comparison"
-        );
     }
 }

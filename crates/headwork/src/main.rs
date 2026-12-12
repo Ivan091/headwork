@@ -206,7 +206,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Restart headwork in full: park every session and job, stop the tick and dashboard processes, name what holds a
+    /// Restart headwork in full: park every session and job, stop the tick processes, name what holds a
     /// task folder, start the tick again and resume what was parked.
     Restart {
         /// Seconds the park waits for recaps and checkpoints before forcing what is left.
@@ -447,38 +447,6 @@ enum Command {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
-    },
-    /// Serve the agent graph as a web page on loopback until stopped; backlog writes need the page's token, which is kept
-    /// across runs (docs/dashboard.md, section 8a). With --tailnet, print the running page's address for the phone instead;
-    /// with --rotate-token, replace the token.
-    Dash {
-        /// The port to listen on.
-        #[arg(long, default_value_t = headwork::ops::dash::DEFAULT_PORT)]
-        port: u16,
-        /// The address to bind; loopback only.
-        #[arg(long, default_value = "127.0.0.1")]
-        bind: std::net::IpAddr,
-        /// Open the page in the default browser, with its token, once the server listens; when a server already runs on the
-        /// port, open its page with the token it saved (read only when none is saved) instead of starting another.
-        #[arg(long)]
-        open: bool,
-        /// Keep trying to take the port from the server this one replaces after an update.
-        #[arg(long, hide = true)]
-        takeover: bool,
-        /// Accepted and ignored: every server now takes the token saved for its port; older servers still pass it to the
-        /// replacement they start after an update.
-        #[arg(long, hide = true)]
-        keep_token: bool,
-        /// Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to
-        /// the port) with the saved token, once the running server accepts it, to open on the phone; starts and opens
-        /// nothing, so it does not go with --bind, --open, --takeover or --keep-token (docs/dashboard.md, section 8b).
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["bind", "open", "takeover", "keep_token"])]
-        tailnet: Option<String>,
-        /// Replace the token saved for this port with a fresh one and wait for the running server, if any, to take it: every
-        /// page and phone link opened with the old token turns read only. Starts and opens nothing and prints no token; open
-        /// the page again with --open or --tailnet (docs/dashboard.md, section 8a).
-        #[arg(long, conflicts_with_all = ["bind", "open", "takeover", "keep_token", "tailnet"])]
-        rotate_token: bool,
     },
     /// Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots
     /// (`docs/decisions/2026-11-26-gates-in-headwork.md`).
@@ -1808,23 +1776,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
         Command::Wait(args) => return wait_command(&args, out),
-        Command::Dash {
-            port,
-            bind,
-            open,
-            takeover,
-            keep_token: _,
-            tailnet,
-            rotate_token,
-        } => {
-            if let Some(name) = tailnet {
-                return dash_tailnet_command(port, &name, out);
-            }
-            if rotate_token {
-                return dash_rotate_command(port, out);
-            }
-            return dash_command(port, bind, open, takeover, out);
-        }
         Command::Flow {
             action: FlowAction::Check { name, json },
         } => return flow_check_command(name.as_deref(), json, out),
@@ -2101,7 +2052,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Restore { .. }
         | Command::Gate { .. }
         | Command::Wait(_)
-        | Command::Dash { .. }
         | Command::Flow { .. }
         | Command::Config { .. }
         | Command::Migrate { .. }
@@ -2427,12 +2377,6 @@ struct Ctx<'a> {
     exe: &'a Path,
 }
 
-const fn viewer_of(ctx: &Ctx<'_>) -> headwork::ops::ticket::Viewer {
-    headwork::ops::ticket::Viewer {
-        port: ctx.config.dash.port,
-    }
-}
-
 impl Ctx<'_> {
     /// Moves running tasks whose session is gone to `interrupted` ([`headwork::ops::lost::reconcile`]); over a sandbox
     /// home nothing, since its sessions are made up and their pids are no business of the store.
@@ -2569,107 +2513,6 @@ fn status_command(
             headwork::ops::limits::line(&headwork::ops::kanban::wip(store)?)
         )?;
     }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{saved_token, tailnet_url, token_accepted, token_file};
-    if !headwork::ops::dash::is_tailnet_host(name) {
-        bail!(
-            "{name} is not a tailnet name: give <machine>.<tailnet>.ts.net (leave out :443), as `tailscale serve status` shows it"
-        );
-    }
-    if !headwork::ops::dash::is_serving(port) {
-        bail!("nothing serves port {port}: start the dashboard with `headwork dash` first");
-    }
-    let home = Home::locate()?;
-    let file = token_file(home.root(), port);
-    let Some(token) = saved_token(home.root(), port) else {
-        bail!(
-            "no readable token is saved in {}: the server on port {port} has not saved one (its save failed, or it is still \
-             starting); try again in a moment, else stop that server and start `headwork dash` again",
-            file.display()
-        );
-    };
-    if !token_accepted(port, &token) {
-        bail!(
-            "the server on port {port} does not accept the token in {} (a token from an earlier server, or no answer to \
-             the probe within a second): try again in a moment, else stop that server and start `headwork dash` again",
-            file.display()
-        );
-    }
-    writeln!(out, "{}", tailnet_url(name, &token))?;
-    Ok(ExitCode::SUCCESS)
-}
-
-fn dash_rotate_command(port: u16, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{rotate_token, token_accepted, token_file};
-    let home = Home::locate()?;
-    let token = rotate_token(home.root(), port)?;
-    let file = token_file(home.root(), port);
-    if !headwork::ops::dash::is_serving(port) {
-        writeln!(
-            out,
-            "rotated the token in {}; no server runs on port {port}, the next `headwork dash` takes it",
-            file.display()
-        )?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let deadline = std::time::Instant::now() + headwork::ops::dash::TOKEN_POLL * 4;
-    while !token_accepted(port, &token) {
-        if std::time::Instant::now() >= deadline {
-            bail!(
-                "rotated the token in {}, but the server on port {port} has not taken it yet (a build from before tokens \
-                 were kept, or it is busy): stop that server and start `headwork dash` again",
-                file.display()
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    writeln!(
-        out,
-        "rotated the token: the server on port {port} took it, pages and phone links with the old one are read only now; \
-         open the page again with `headwork dash --open` or `headwork dash --tailnet <name>`"
-    )?;
-    Ok(ExitCode::SUCCESS)
-}
-
-fn dash_command(
-    port: u16,
-    bind: std::net::IpAddr,
-    open: bool,
-    takeover: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{
-        Saved, Writes, open_target, read_saved, starting_token, token_file,
-    };
-    let home = Home::locate()?;
-    home.open_store()?;
-    if open && headwork::ops::dash::is_serving(port) {
-        let target = open_target(home.root(), port);
-        headwork::ops::dash::open_in_browser(target.url());
-        writeln!(out, "{}", target.message(port))?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let saved = match read_saved(home.root(), port) {
-        Ok(Saved::Holds(token)) => Some(token),
-        Ok(Saved::Missing | Saved::Garbled) => None,
-        Err(error) => bail!(
-            "cannot read {} ({error}), so the server would start on a token no page holds: try again in a moment (a \
-             scanner may hold the file)",
-            token_file(home.root(), port).display()
-        ),
-    };
-    let options = headwork::ops::dash::DashOptions {
-        bind,
-        port,
-        db: home.store_path(),
-        takeover,
-        open,
-        writes: Writes::new(starting_token(saved), home.root().to_path_buf()),
-    };
-    headwork::ops::dash::serve(&options, out)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2933,7 +2776,7 @@ fn backlog_command(
             if json {
                 json_out(out, &view)?;
             } else {
-                out.write_all(headwork::ops::ticket::render(&view, viewer_of(ctx)).as_bytes())?;
+                out.write_all(headwork::ops::ticket::render(&view).as_bytes())?;
             }
         }
         BacklogAction::Output { action } => backlog_output_command(store, ctx, action, out)?,
@@ -3063,7 +2906,7 @@ fn backlog_output_command(
             if json {
                 json_out(out, &found)?;
             } else {
-                let page = headwork::ops::ticket::render_outputs(&found, viewer_of(ctx));
+                let page = headwork::ops::ticket::render_outputs(&found);
                 if page.is_empty() {
                     writeln!(out, "no outputs")?;
                 } else {
@@ -4161,7 +4004,6 @@ fn tick_run(
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &headwork::ops::update::NoUpdates,
                     slots: &slots,
-                    dash: &headwork::ops::dash::SystemDash,
                     also_acting: &[],
                 },
                 pass,
@@ -4190,7 +4032,6 @@ fn tick_run(
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &updates,
                     slots: &slots,
-                    dash: &headwork::ops::dash::SystemDash,
                     also_acting: &[],
                 },
                 pass,
@@ -4485,9 +4326,7 @@ fn doctor_command(
         disks: &SystemDisks,
         host: headwork::ops::configured_host,
         platform: Platform::current(),
-        dash: headwork::ops::doctor::DashProbe::system(std::env::var_os(
-            headwork::ops::doctor::SMOKE_VAR,
-        )),
+        smoke: std::env::var_os(headwork::ops::doctor::SMOKE_VAR).is_some_and(|value| value == "1"),
     });
     if json {
         json_out(out, &report)?;

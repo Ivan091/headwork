@@ -7,7 +7,6 @@
 pub mod ask;
 mod backlog_cli;
 pub mod console;
-pub mod dash_write;
 pub mod desk;
 pub mod grants;
 mod heavy;
@@ -59,16 +58,15 @@ pub const ADMIN_COMMANDS: &[&str] = &[
 /// A worker's command line never sets or removes them for a headwork command, and never exports or unsets them: the
 /// role comes from the store's row of the named session, so naming another session or another store is the one way left
 /// to act as someone else (`docs/decisions/2026-12-04-role-from-the-store.md`). `HEADWORK_HOME` stays open to
-/// `headwork dash`, whose preview over a scratch home the `worker-dash-write` rule governs, and to any headwork command
-/// when the line points it only at a sandbox home (`headwork dev init`, [`crate::sandbox`]), which the binary confines.
+/// any headwork command when the line points it only at a sandbox home (`headwork dev init`, [`crate::sandbox`]), which
+/// the binary confines.
 pub const IDENTITY_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE", "HEADWORK_HOME"];
 
 /// The identity variables a worker's line never writes, whatever program it runs: naming another session or role has no
-/// use outside forgery, while `HEADWORK_HOME` also points tests and the dashboard at a scratch store.
+/// use outside forgery, while `HEADWORK_HOME` also points tests at a scratch store.
 const SESSION_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE"];
 
-/// The identity variable that names the store, the one [`IDENTITY_VARIABLES`] entry a worker may point at a dashboard
-/// preview's or a sandbox home.
+/// The identity variable that names the store, the one [`IDENTITY_VARIABLES`] entry a worker may point at a sandbox home.
 const HOME_VARIABLE: &str = "HEADWORK_HOME";
 
 /// The identity variable that names the calling session, the one [`SESSION_VARIABLES`] entry a worker may set, and only
@@ -368,14 +366,6 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             command,
             background,
         } => check_bash(scope, role, command, background),
-        ToolCall::Read { path } => {
-            let denied = match role {
-                Role::Worker => dash_write::check_read(path),
-                Role::Console => dash_write::check_read(path).map(console::as_admin),
-                Role::Desk => dash_write::check_read(path).map(desk::as_admin),
-            };
-            denied.unwrap_or(Decision::Allow)
-        }
         ToolCall::PowerShell { command } => {
             let denied = match role {
                 Role::Worker => check_worker_powershell(scope, command),
@@ -390,7 +380,7 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             model,
             reason,
         } => check_agent(scope, role, tool, model, reason),
-        ToolCall::Other => Decision::Allow,
+        ToolCall::Read { .. } | ToolCall::Other => Decision::Allow,
     }
 }
 
@@ -477,7 +467,6 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         .any(|mark| line.contains(mark));
     let parsed = commands(line);
     let home = LineHome {
-        dash: only_dash(&parsed),
         sandbox: writes_only_sandbox_homes(line, &parsed),
         sessions: 0,
     };
@@ -490,25 +479,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         ..home
     };
     let mut denies = Vec::new();
-    if role == Role::Console {
-        denies.extend(
-            dash_write::check_token_file(line)
-                .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash))
-                .map(console::as_admin),
-        );
-    }
-    if role == Role::Desk {
-        denies.extend(
-            dash_write::check_token_file(line)
-                .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash))
-                .map(desk::as_admin),
-        );
-    }
     if role == Role::Worker {
-        denies.extend(
-            dash_write::check_token_file(line)
-                .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash)),
-        );
         denies.extend(check_stdin_shell(&parsed, line));
         denies.extend(written_session(line, home.sessions));
         denies.extend(unaccounted_home(&parsed, line, home));
@@ -534,12 +505,8 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 substituted,
                 home,
             ),
-            Role::Console => dash_write::check_dash_write(command)
-                .map_or_else(|| console::check_command(scope, command), console::as_admin),
-            Role::Desk => dash_write::check_dash_write(command).map_or_else(
-                || desk::check_command(scope, command, cwd.as_deref()),
-                desk::as_admin,
-            ),
+            Role::Console => console::check_command(scope, command),
+            Role::Desk => desk::check_command(scope, command, cwd.as_deref()),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -626,9 +593,6 @@ fn check_worker_command(
         return decision;
     }
     if let Some(decision) = hook_cli::hook_command(command) {
-        return decision;
-    }
-    if let Some(decision) = dash_write::check_dash_write(command) {
         return decision;
     }
     if scope.reviewer
@@ -789,7 +753,7 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     Some(Decision::deny(
         RuleId::WorkerAdmin,
         format!(
-            "`headwork {sub}` is the user's: ask the user to do it, or to start it from the dashboard; \
+            "`headwork {sub}` is the user's: ask the user to do it; \
              a worker only closes itself, with `headwork close <its own name>`"
         ),
     ))
@@ -798,8 +762,6 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
 /// What a line lets its commands do with `HEADWORK_HOME` ([`check_identity_env`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LineHome {
-    /// The line's headwork commands are all `headwork dash` ([`only_dash`]).
-    dash: bool,
     /// Every write of `HEADWORK_HOME` on the line points it at a sandbox home ([`writes_only_sandbox_homes`]).
     sandbox: bool,
     /// How many `HEADWORK_SESSION` writes the line makes in headwork commands that carry a sandbox `HEADWORK_HOME` of their
@@ -812,20 +774,18 @@ struct LineHome {
 /// assignments alone naming one (`HEADWORK_SESSION=x; headwork mcp`, which changes the exported variable), or a builtin
 /// such as `export` or `unset` naming one. Names compare without case, as Windows reads its environment.
 ///
-/// `HEADWORK_HOME` opens in two cases. On a line whose headwork commands are all `headwork dash` (`home.dash`), it stays
-/// open to those dash commands, to assignments alone and to builtins (`export HEADWORK_HOME=... && headwork dash`),
-/// whatever their order; the `worker-dash-write` rule governs which home the dash reads. On a Bash line whose every write
+/// `HEADWORK_HOME` opens in one case: on a Bash line whose every write
 /// of it names a sandbox home (`home.sandbox`, see [`writes_only_sandbox_homes`]) it is open to every command, so a worker
 /// runs any headwork command over a home made with `headwork dev init <name>`
 /// (`HEADWORK_HOME=target/headwork-dev/demo headwork board`); the binary confines what runs over such a home. Any other
-/// line with a headwork command other than `headwork dash` leaves it closed to the writes this reads; the mere text
+/// line with a headwork command leaves it closed to the writes this reads; the mere text
 /// mentions [`unaccounted_home`] counts are a separate, narrower check ([`runs_over_home`], [`home_mentions`];
 /// `docs/decisions/2026-12-11-worker-admin-heredocs.md`). `HEADWORK_SESSION` and `HEADWORK_ROLE` are
 /// never open: any command that sets or removes one of [`SESSION_VARIABLES`] is refused, headwork or not
 /// (`env -u HEADWORK_SESSION python x`).
 fn check_identity_env(command: &SimpleCommand, home: LineHome) -> Option<Decision> {
     let args = headwork_args(command);
-    let home_open = home.sandbox || (home.dash && (args.is_none() || runs_dash(command)));
+    let home_open = home.sandbox;
     let session_open = args.is_some() && session_writes_accounted(command, home);
     let identity = |name: &str| {
         IDENTITY_VARIABLES
@@ -894,11 +854,11 @@ fn unaccounted_home(parsed: &[SimpleCommand], line: &str, home: LineHome) -> Opt
         .then(|| identity_deny(HOME_VARIABLE))
 }
 
-/// Whether a command runs headwork over the store `HEADWORK_HOME` names: any headwork command but `headwork dash` (the
-/// `worker-dash-write` rule's), `headwork wait` and `headwork migrate check`. `headwork migrate check` never locates a
-/// home; `headwork wait` opens the home's store only to read its target and to register its own wait there, so another
-/// home gives it no power over the real one. `headwork gate run` counts whatever it runs: it reads the gate's slot count,
-/// slot folder and program paths from the home's config.
+/// Whether a command runs headwork over the store `HEADWORK_HOME` names: any headwork command but `headwork wait` and
+/// `headwork migrate check`. `headwork migrate check` never locates a home; `headwork wait` opens the home's store only to
+/// read its target and to register its own wait there, so another home gives it no power over the real one.
+/// `headwork gate run` counts whatever it runs: it reads the gate's slot count, slot folder and program paths from the
+/// home's config.
 fn runs_over_home(command: &SimpleCommand) -> bool {
     let Some(args) = headwork_args(command) else {
         return false;
@@ -907,11 +867,10 @@ fn runs_over_home(command: &SimpleCommand) -> bool {
         .iter()
         .map(String::as_str)
         .filter(|arg| !arg.starts_with('-'));
-    !runs_dash(command)
-        && !matches!(
-            (words.next(), words.next()),
-            (Some("wait"), _) | (Some("migrate"), Some("check"))
-        )
+    !matches!(
+        (words.next(), words.next()),
+        (Some("wait"), _) | (Some("migrate"), Some("check"))
+    )
 }
 
 /// How often `line` names `HEADWORK_HOME`, without case and with quotes, backslashes, line continuations and cmd's `^`
@@ -1095,21 +1054,6 @@ fn writes_only_sandbox_homes(line: &str, parsed: &[SimpleCommand]) -> bool {
     writes > 0 && home_mentions(line, parsed) == writes
 }
 
-/// Whether the line runs `headwork dash` and no other headwork command.
-fn only_dash(parsed: &[SimpleCommand]) -> bool {
-    parsed.iter().any(runs_dash)
-        && parsed
-            .iter()
-            .all(|command| headwork_args(command).is_none() || runs_dash(command))
-}
-
-/// Whether the command is `headwork dash`.
-fn runs_dash(command: &SimpleCommand) -> bool {
-    headwork_args(command)
-        .and_then(|args| args.iter().find(|arg| !arg.starts_with('-')))
-        .is_some_and(|sub| sub == "dash")
-}
-
 /// A worker's line with a shell that reads its script from stdin ([`SimpleCommand::reads_stdin`]: `echo ... | bash`,
 /// `bash <<'EOF'`) and that names headwork anywhere, here-document bodies included: the reader does not parse what such
 /// a shell runs, so the line is refused whole. Every identity variable's name holds `headwork` too.
@@ -1123,45 +1067,33 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
         })
 }
 
-/// A console's PowerShell line: the dashboard's rule and, on every command, the console's rules as in Bash.
+/// A console's PowerShell line: on every command, the console's rules as in Bash.
 fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
-    let denies: Vec<Decision> = dash_write::check_powershell(line)
-        .map(console::as_admin)
-        .into_iter()
-        .chain(
-            powershell_commands(line)
-                .iter()
-                .map(|command| console::check_command(scope, command))
-                .filter(|decision| *decision != Decision::Allow),
-        )
+    let denies: Vec<Decision> = powershell_commands(line)
+        .iter()
+        .map(|command| console::check_command(scope, command))
+        .filter(|decision| *decision != Decision::Allow)
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
 fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
-    let denies: Vec<Decision> = dash_write::check_powershell(line)
-        .map(desk::as_admin)
-        .into_iter()
-        .chain(
-            powershell_commands(line)
-                .iter()
-                .map(|command| desk::check_command(scope, command, Some(scope.cwd.as_str())))
-                .filter(|decision| *decision != Decision::Allow),
-        )
+    let denies: Vec<Decision> = powershell_commands(line)
+        .iter()
+        .map(|command| desk::check_command(scope, command, Some(scope.cwd.as_str())))
+        .filter(|decision| *decision != Decision::Allow)
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
-/// A worker's PowerShell line: the dashboard's rule, any mention of one of [`IDENTITY_VARIABLES`]
+/// A worker's PowerShell line: any mention of one of [`IDENTITY_VARIABLES`]
 /// ([`powershell_identity`]), a shell fed from stdin naming headwork, and per command the Bash reader finds in it the
 /// user-only commands, the identity variables, the admin commands, the backlog CLI and `headwork hook`, as in
 /// Bash. A sandbox home never opens `HEADWORK_HOME` here: workers run dev builds from Bash.
 fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
     let parsed = powershell_commands(line);
-    let line_dash = only_dash(&parsed);
-    let mut denies: Vec<Decision> = dash_write::check_powershell(line)
+    let mut denies: Vec<Decision> = powershell_identity(line)
         .into_iter()
-        .chain(powershell_identity(line, line_dash))
         .chain(check_stdin_shell(&parsed, line))
         .collect();
     for command in &parsed {
@@ -1170,7 +1102,6 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
         denies.extend(check_identity_env(
             command,
             LineHome {
-                dash: line_dash,
                 sandbox: false,
                 sessions: 0,
             },
@@ -1185,13 +1116,11 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
 /// A PowerShell line that names one of [`IDENTITY_VARIABLES`] anywhere, without case: PowerShell sets and removes a
 /// variable in too many forms to list (`$env:NAME=`, `${env:NAME}`, `Remove-Item Env:\NAME`, `Set-Content env:NAME`,
 /// `SetEnvironmentVariable('NAME', ...)`, `@{NAME=...}`), and workers use Bash, so a mention is refused outright, a read
-/// too. `HEADWORK_HOME` stays open to a line whose headwork commands are all `headwork dash` (`line_dash`), as in Bash;
-/// unlike Bash, a sandbox home does not open it.
-fn powershell_identity(line: &str, line_dash: bool) -> Option<Decision> {
+/// too. Unlike Bash, a sandbox home does not open `HEADWORK_HOME`.
+fn powershell_identity(line: &str) -> Option<Decision> {
     let lower = line.to_lowercase();
     let named = IDENTITY_VARIABLES
         .iter()
-        .filter(|name| !(line_dash && **name == "HEADWORK_HOME"))
         .find(|name| lower.contains(&name.to_lowercase()))?;
     Some(Decision::deny(
         RuleId::WorkerAdmin,

@@ -2,25 +2,17 @@
 //!
 //! The desk is the general session the user opens for work across the projects and the machine (`headwork desk`). It
 //! owns no project code: Edit and Write inside a configured project's main checkout or a task or helper worktree are
-//! refused, as are headwork's own store and the dashboard's token file, so a project change becomes a backlog item.
+//! refused, as is headwork's own store, so a project change becomes a backlog item.
 //! A git write, a build or gate, or a delivery script is refused in a project's folders, and headwork changes only
 //! through the MCP tools, never the admin CLI. Everything else (the scratchpad, the machine, `config.toml`, files outside
 //! the projects) is open, and git reads are open everywhere.
 
 use super::shell::SimpleCommand;
 use super::{
-    BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, console, dash_write, git_folder,
-    git_subcommand, heavy, is_git_write, user_only,
+    BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, console, git_folder, git_subcommand,
+    heavy, is_git_write, user_only,
 };
 use crate::RuleId;
-
-/// A dashboard write or token read denied under the desk's admin rule, with the reason kept.
-pub(super) fn as_admin(decision: Decision) -> Decision {
-    match decision {
-        Decision::Deny(verdict) => Decision::deny(RuleId::DeskAdmin, verdict.reason),
-        other @ (Decision::Allow | Decision::Rewrite(_)) => other,
-    }
-}
 
 fn in_project(scope: &Scope, folder: Option<&GuardPath>) -> bool {
     folder.is_none_or(|folder| scope.projects.iter().any(|root| folder.is_within(root)))
@@ -99,9 +91,6 @@ pub(super) fn check_write(scope: &Scope, tool: &str, path: &str, target: &GuardP
                 "{tool} on {path} is headwork's own store: change it through the headwork tools"
             ),
         );
-    }
-    if let Some(Decision::Deny(verdict)) = dash_write::check_read(path) {
-        return Decision::deny(RuleId::DeskEdit, verdict.reason);
     }
     if scope.projects.iter().any(|root| target.is_within(root)) {
         return Decision::deny(

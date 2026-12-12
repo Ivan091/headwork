@@ -1,4 +1,5 @@
-//! The dashboard write API: each route through `dash_write::run` against the fake host, and the live server over raw HTTP.
+//! The shared write ops (`ops::actions`) against the fake host: each write the console tools and the CLI run, named by the
+//! path form the tests spell it in.
 
 #![expect(
     clippy::unwrap_used,
@@ -8,21 +9,16 @@
 
 mod common;
 
-use headwork_adapters::spawn::Logged;
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::actions::{
-    self, EVENT_DASH_WRITE, ItemVerb, WriteAction, WriteAnswer, WritePath,
+    self, ActionPath, EVENT_DASH_WRITE, ItemVerb, WriteAction, WriteAnswer, WritePath,
 };
 use headwork::ops::backlog::{self, AddRequest};
-use headwork::ops::dash::{self, DashOptions};
-use headwork::ops::dash_write::{self, Token, WriteHeaders, Writes};
 use headwork::ops::detached::Detach;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
@@ -41,6 +37,92 @@ struct World {
     host: FakeHost,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     dir: common::TestDir,
+}
+
+fn positive_id(id: &str) -> Option<i64> {
+    if id.is_empty() || id.len() > 18 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok().filter(|id| *id > 0)
+}
+
+fn action_path_of(path: &str) -> Option<ActionPath> {
+    match path {
+        "/api/clean" => return Some(ActionPath::Clean),
+        "/api/reap" => return Some(ActionPath::Reap),
+        "/api/park" => return Some(ActionPath::Park),
+        "/api/resume" => return Some(ActionPath::Resume),
+        "/api/console" => return Some(ActionPath::Console),
+        "/api/desk" => return Some(ActionPath::Desk),
+        "/api/dispatch/pause" => return Some(ActionPath::DispatchPause),
+        "/api/dispatch/resume" => return Some(ActionPath::DispatchResume),
+        _ => {}
+    }
+    if let Some(rest) = path.strip_prefix("/api/asks/") {
+        let (id, verb) = rest.split_once('/')?;
+        return (verb == "answer")
+            .then(|| positive_id(id))
+            .flatten()
+            .map(|ask| ActionPath::Answer { ask });
+    }
+    let (id, verb) = path.strip_prefix("/api/tasks/")?.split_once('/')?;
+    let task = positive_id(id)?;
+    match verb {
+        "close" => Some(ActionPath::Close { task }),
+        "drop" => Some(ActionPath::Drop { task }),
+        _ => None,
+    }
+}
+
+fn write_path_of(path: &str) -> Option<WritePath> {
+    if let Some(action) = action_path_of(path) {
+        return Some(WritePath::Action(action));
+    }
+    match path {
+        "/api/items" => return Some(WritePath::Add),
+        "/api/items/analyze" => return Some(WritePath::Analyze),
+        "/api/items/cancel" => return Some(WritePath::Cancel),
+        "/api/groom" => return Some(WritePath::Groom),
+        "/api/items/go" => return Some(WritePath::Go),
+        "/api/items/order" => return Some(WritePath::Order),
+        "/api/items/read-all" => return Some(WritePath::ReadAll),
+        _ => {}
+    }
+    if let Some(rest) = path.strip_prefix("/api/tasks/") {
+        let (id, verb) = rest.split_once('/')?;
+        return (verb == "cancel")
+            .then(|| positive_id(id))
+            .flatten()
+            .map(|id| WritePath::CancelTask { id });
+    }
+    if let Some(rest) = path.strip_prefix("/api/findings/") {
+        let (id, verb) = rest.split_once('/')?;
+        return (verb == "reopen")
+            .then(|| positive_id(id))
+            .flatten()
+            .map(|id| WritePath::ReopenFinding { id });
+    }
+    let (id, verb) = path.strip_prefix("/api/items/")?.split_once('/')?;
+    let id = positive_id(id)?;
+    match verb {
+        "reanalyze" => return Some(WritePath::Reanalyze { id }),
+        "edit" => return Some(WritePath::Edit { id }),
+        "depend" => return Some(WritePath::Depend { id }),
+        "undepend" => return Some(WritePath::Undepend { id }),
+        "block" => return Some(WritePath::Block { id }),
+        _ => {}
+    }
+    if let Some(rest) = verb.strip_prefix("outputs/") {
+        let (output, action) = rest.split_once('/')?;
+        return (action == "reread")
+            .then(|| positive_id(output))
+            .flatten()
+            .map(|output| WritePath::RereadOutput { item: id, output });
+    }
+    Some(WritePath::Item {
+        id,
+        verb: ItemVerb::of(verb)?,
+    })
 }
 
 fn forward(path: &Path) -> String {
@@ -1017,30 +1099,6 @@ fn read_all_marks_every_unread_result_with_one_event_each_and_a_worker_is_refuse
 }
 
 #[test]
-fn read_all_takes_an_empty_body_only_and_needs_the_token() {
-    assert_eq!(refused_body("/api/items/read-all", r#"{"id":3}"#), 400);
-    assert_eq!(refused_body("/api/items/read-all", r#"{"all":true}"#), 400);
-    let (w, port, token, _db) = serve_world();
-    let hex = token.hex();
-    let path = "/api/items/read-all";
-    let without_token = send(
-        port,
-        &request(
-            "POST",
-            path,
-            port,
-            &without(good(port, &hex), "X-Headwork-Token"),
-            "{}",
-        ),
-    );
-    assert_eq!(without_token.status, 403, "{}", without_token.body);
-    let ok = send(port, &request("POST", path, port, &good(port, &hex), "{}"));
-    assert_eq!(ok.status, 200, "{}", ok.body);
-    assert!(ok.body.contains("\"marked\""), "{}", ok.body);
-    drop(w);
-}
-
-#[test]
 fn the_go_button_sets_the_go_of_an_analyzed_item_and_starts_an_idea_never_analyzed() {
     let mut w = analysis_world();
     let analyzed = in_review(&mut w, "Analyzed");
@@ -1067,7 +1125,7 @@ fn the_go_button_sets_the_go_of_an_analyzed_item_and_starts_an_idea_never_analyz
     assert_eq!(started.status, 200, "{}", started.body);
     assert_eq!(status(&w, idea), BacklogStatus::InProgress);
     assert!(
-        WritePath::of("/api/items/1/groom").is_none(),
+        write_path_of("/api/items/1/groom").is_none(),
         "the groom item action is gone"
     );
 }
@@ -1126,11 +1184,11 @@ fn start_deps_analyzes_the_idea_on_the_frontier_and_refuses_an_id_off_it() {
 }
 
 fn post(path: &str, body: &str) -> WriteAction {
-    WriteAction::parse(WritePath::of(path).unwrap(), body.as_bytes()).unwrap()
+    WriteAction::parse(write_path_of(path).unwrap(), body.as_bytes()).unwrap()
 }
 
 fn refused_body(path: &str, body: &str) -> u16 {
-    WriteAction::parse(WritePath::of(path).unwrap(), body.as_bytes())
+    WriteAction::parse(write_path_of(path).unwrap(), body.as_bytes())
         .unwrap_err()
         .status
 }
@@ -1508,598 +1566,6 @@ fn a_groom_ticket_whose_explorer_cannot_start_is_cancelled_not_left_open() {
 }
 
 #[test]
-fn the_new_paths_name_their_writes() {
-    for (path, ok) in [
-        ("/api/items/go", true),
-        ("/api/groom", true),
-        ("/api/items/order", true),
-        ("/api/items/read-all", true),
-        ("/api/items/read-all/x", false),
-        ("/api/items/4/edit", true),
-        ("/api/items/4/depend", true),
-        ("/api/items/4/undepend", true),
-        ("/api/items/4/block", true),
-        ("/api/items/0/edit", false),
-        ("/api/items/4/edit/x", false),
-        ("/api/items/go/x", false),
-    ] {
-        assert_eq!(WritePath::of(path).is_some(), ok, "{path}");
-    }
-}
-
-struct Reply {
-    status: u16,
-    head: String,
-    body: String,
-}
-
-fn send(port: u16, request: &[u8]) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    drop(stream.write_all(request));
-    let mut raw = Vec::new();
-    drop(stream.read_to_end(&mut raw));
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or(0);
-    Reply {
-        status,
-        head: head.to_ascii_lowercase(),
-        body: body.to_owned(),
-    }
-}
-
-type Headers = Vec<(&'static str, String)>;
-
-fn request(method: &str, path: &str, port: u16, extra: &Headers, body: &str) -> Vec<u8> {
-    let mut lines = vec![format!("{method} {path} HTTP/1.1")];
-    if !extra
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
-    {
-        lines.push(format!("Host: 127.0.0.1:{port}"));
-    }
-    lines.extend(extra.iter().map(|(name, value)| format!("{name}: {value}")));
-    lines.push(format!("Content-Length: {}", body.len()));
-    lines.push("Connection: close".to_owned());
-    let text = format!("{}\r\n\r\n{body}", lines.join("\r\n"));
-    text.into_bytes()
-}
-
-fn good(port: u16, token: &str) -> Headers {
-    vec![
-        ("Content-Type", "application/json".to_owned()),
-        ("X-Headwork-Token", token.to_owned()),
-        ("Origin", format!("http://127.0.0.1:{port}")),
-    ]
-}
-
-fn without(mut headers: Headers, name: &str) -> Headers {
-    headers.retain(|(field, _)| !field.eq_ignore_ascii_case(name));
-    headers
-}
-
-fn with(mut headers: Headers, name: &'static str, value: &str) -> Headers {
-    headers.retain(|(field, _)| !field.eq_ignore_ascii_case(name));
-    headers.push((name, value.to_owned()));
-    headers
-}
-
-fn count(db: &Path) -> usize {
-    Store::open_read_only(db)
-        .unwrap()
-        .backlog_items(&BacklogFilter::default())
-        .unwrap()
-        .len()
-}
-
-fn serve_world() -> (World, u16, Token, PathBuf) {
-    serve_world_holding(Token::random())
-}
-
-fn serve_world_holding(token: Token) -> (World, u16, Token, PathBuf) {
-    let w = analysis_world();
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let db = w.home.store_path();
-    let options = DashOptions {
-        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        port,
-        db: db.clone(),
-        takeover: false,
-        open: false,
-        writes: Writes::new(token.clone(), w.home.root().to_path_buf()),
-    };
-    std::thread::spawn(move || {
-        drop(dash::serve(&options, &mut std::io::sink()));
-    });
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !dash::is_serving(port) {
-        assert!(Instant::now() < deadline, "the server did not start");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    (w, port, token, db)
-}
-
-#[test]
-fn the_live_server_admits_only_a_page_write_and_never_answers_cors() {
-    let (w, port, token, db) = serve_world();
-    let hex = token.hex();
-    let page = send(port, &request("GET", "/", port, &Vec::new(), ""));
-    assert_eq!(page.status, 200, "{}", page.head);
-    assert!(!page.body.contains(&hex), "the page holds no token");
-    let listing = send(port, &request("GET", "/api/backlog", port, &Vec::new(), ""));
-    assert_eq!(listing.status, 200, "{}", listing.head);
-    assert!(
-        !listing.body.contains(&hex),
-        "no GET answer holds the token"
-    );
-    assert!(
-        !page.head.contains("access-control-allow-origin"),
-        "{}",
-        page.head
-    );
-    assert_eq!(dash_write::saved_token(w.home.root(), port), Some(token));
-    assert_eq!(
-        std::fs::read_to_string(dash_write::token_file(w.home.root(), port))
-            .unwrap()
-            .trim(),
-        hex
-    );
-
-    let json = r#"{"project":"demo","text":"From the page"}"#;
-    let before = count(&db);
-    let ok = send(
-        port,
-        &request("POST", "/api/items", port, &good(port, &hex), json),
-    );
-    assert_eq!(ok.status, 200, "{} {}", ok.head, ok.body);
-    assert!(
-        !ok.head.contains("access-control-allow-origin"),
-        "{}",
-        ok.head
-    );
-    assert_eq!(count(&db), before + 1);
-
-    refused_writes(port, &hex, &db);
-    drop(w);
-}
-
-fn first_status(port: u16, request: &[u8]) -> u16 {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    stream.write_all(request).unwrap();
-    let mut line = Vec::new();
-    let mut byte = [0_u8; 1];
-    while !line.ends_with(b"\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
-        line.push(byte[0]);
-    }
-    String::from_utf8_lossy(&line)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or(0)
-}
-
-#[test]
-fn the_live_server_takes_a_tailnet_request_only_with_the_login_and_its_own_origin() {
-    let (w, port, token, db) = serve_world();
-    let hex = token.hex();
-    let name = "pc.tail1234.ts.net";
-    let json = r#"{"project":"demo","text":"From the phone"}"#;
-    let tailnet = vec![
-        ("Host", name.to_owned()),
-        ("Tailscale-User-Login", "user@example.com".to_owned()),
-        ("Content-Type", "application/json".to_owned()),
-        ("X-Headwork-Token", hex),
-        ("Origin", format!("https://{name}")),
-        ("Sec-Fetch-Site", "same-origin".to_owned()),
-    ];
-    let page = send(port, &request("GET", "/", port, &tailnet, ""));
-    assert_eq!(page.status, 200, "{}", page.head);
-    let funnel = without(tailnet.clone(), "Tailscale-User-Login");
-    assert_eq!(
-        send(port, &request("GET", "/", port, &funnel, "")).status,
-        403,
-        "no login: Funnel traffic or a rebound name"
-    );
-    assert_eq!(
-        first_status(port, &request("GET", "/api/stream", port, &tailnet, "")),
-        200,
-        "the live stream through the tailnet"
-    );
-    assert_eq!(
-        first_status(port, &request("GET", "/api/stream", port, &funnel, "")),
-        403,
-        "no stream without the login"
-    );
-    let before = count(&db);
-    let written = send(port, &request("POST", "/api/items", port, &tailnet, json));
-    assert_eq!(written.status, 200, "{} {}", written.head, written.body);
-    assert_eq!(count(&db), before + 1, "the tailnet write ran");
-    let stale = send(
-        port,
-        &request(
-            "POST",
-            "/api/items",
-            port,
-            &with(tailnet.clone(), "X-Headwork-Token", &"0".repeat(64)),
-            json,
-        ),
-    );
-    assert_eq!(stale.status, 403, "{}", stale.body);
-    assert!(
-        stale
-            .body
-            .contains(&format!("headwork dash --port {port} --tailnet {name}")),
-        "a stale phone token names the command that gives a new one: {}",
-        stale.body
-    );
-    let refused: Vec<(&str, Headers)> = vec![
-        ("no login", without(tailnet.clone(), "Tailscale-User-Login")),
-        (
-            "empty login",
-            with(tailnet.clone(), "Tailscale-User-Login", " "),
-        ),
-        (
-            "loopback origin",
-            with(
-                tailnet.clone(),
-                "Origin",
-                &format!("http://127.0.0.1:{port}"),
-            ),
-        ),
-        (
-            "plain http origin",
-            with(tailnet.clone(), "Origin", &format!("http://{name}")),
-        ),
-        (
-            "upper-case origin",
-            with(tailnet.clone(), "Origin", "https://PC.tail1234.ts.net"),
-        ),
-        (
-            "another tailnet's origin",
-            with(tailnet.clone(), "Origin", "https://pc.other.ts.net"),
-        ),
-        ("no token", without(tailnet.clone(), "X-Headwork-Token")),
-        (
-            "not a tailnet name",
-            with(tailnet.clone(), "Host", "pc.evil.example"),
-        ),
-        (
-            "loopback Host with a tailnet origin",
-            with(tailnet.clone(), "Host", &format!("127.0.0.1:{port}")),
-        ),
-    ];
-    for (what, headers) in refused {
-        let reply = send(port, &request("POST", "/api/items", port, &headers, json));
-        assert_eq!(reply.status, 403, "{what}: {}", reply.body);
-    }
-    assert_eq!(count(&db), before + 1, "no refused request wrote");
-    drop(w);
-}
-
-fn dash_cli(home: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(std::env!("CARGO_BIN_EXE_headwork"))
-        .args(args)
-        .env("HEADWORK_HOME", home)
-        .output_logged()
-        .unwrap()
-}
-
-#[test]
-fn dash_tailnet_prints_the_phone_address_only_with_a_token_the_server_accepts() {
-    let (w, port, token, _db) = serve_world();
-    let home = w.home.root().to_path_buf();
-    let port_text = port.to_string();
-    let name = "pc.tail1234.ts.net";
-    let printed = dash_cli(&home, &["dash", "--port", &port_text, "--tailnet", name]);
-    assert!(
-        printed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&printed.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&printed.stdout).trim(),
-        format!("https://{name}/#t={}", token.hex()),
-        "the accepted token in the fragment"
-    );
-    let on_port = dash_cli(
-        &home,
-        &[
-            "dash",
-            "--port",
-            &port_text,
-            "--tailnet",
-            "pc.tail1234.ts.net:8443",
-        ],
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&on_port.stdout).trim(),
-        format!("https://pc.tail1234.ts.net:8443/#t={}", token.hex()),
-        "a serve on another HTTPS port keeps it in the address"
-    );
-    let bad_name = dash_cli(
-        &home,
-        &["dash", "--port", &port_text, "--tailnet", "pc.evil.example"],
-    );
-    assert!(
-        !bad_name.status.success(),
-        "a name outside ts.net is refused"
-    );
-    assert!(String::from_utf8_lossy(&bad_name.stderr).contains("not a tailnet name"));
-    let with_open = dash_cli(
-        &home,
-        &["dash", "--port", &port_text, "--tailnet", name, "--open"],
-    );
-    assert!(
-        !with_open.status.success(),
-        "--tailnet starts and opens nothing, so --open is refused"
-    );
-    let free = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let idle = dash_cli(
-        &home,
-        &["dash", "--port", &free.to_string(), "--tailnet", name],
-    );
-    assert!(!idle.status.success(), "nothing serves the port");
-    assert!(String::from_utf8_lossy(&idle.stderr).contains("nothing serves port"));
-    let other = common::tempdir();
-    let other_home = other.path().to_path_buf();
-    std::fs::write(dash_write::token_file(&other_home, port), "0".repeat(64)).unwrap();
-    let stale = dash_cli(
-        &other_home,
-        &["dash", "--port", &port_text, "--tailnet", name],
-    );
-    assert!(
-        !stale.status.success(),
-        "a token the server does not hold is never printed"
-    );
-    assert!(
-        String::from_utf8_lossy(&stale.stderr).contains("does not accept the token"),
-        "{}",
-        String::from_utf8_lossy(&stale.stderr)
-    );
-    assert!(stale.stdout.is_empty(), "nothing printed");
-    std::fs::remove_file(dash_write::token_file(&other_home, port)).unwrap();
-    let unsaved = dash_cli(
-        &other_home,
-        &["dash", "--port", &port_text, "--tailnet", name],
-    );
-    assert!(!unsaved.status.success(), "no saved token");
-    assert!(
-        String::from_utf8_lossy(&unsaved.stderr).contains("no readable token is saved"),
-        "{}",
-        String::from_utf8_lossy(&unsaved.stderr)
-    );
-    drop(w);
-}
-
-type Case = (&'static str, Vec<u8>, &'static [u16]);
-
-fn refusal_cases(port: u16, hex: &str) -> Vec<Case> {
-    let json = r#"{"project":"demo","text":"From the page"}"#;
-    let wrong = "0".repeat(64);
-    vec![
-        (
-            "no token",
-            request(
-                "POST",
-                "/api/items",
-                port,
-                &without(good(port, hex), "X-Headwork-Token"),
-                json,
-            ),
-            &[403],
-        ),
-        (
-            "wrong token",
-            request(
-                "POST",
-                "/api/items",
-                port,
-                &with(good(port, hex), "X-Headwork-Token", &wrong),
-                json,
-            ),
-            &[403],
-        ),
-        (
-            "foreign origin",
-            request(
-                "POST",
-                "/api/items",
-                port,
-                &with(good(port, hex), "Origin", "http://evil.example"),
-                json,
-            ),
-            &[403],
-        ),
-        (
-            "cross-site fetch",
-            request(
-                "POST",
-                "/api/items",
-                port,
-                &with(good(port, hex), "Sec-Fetch-Site", "cross-site"),
-                json,
-            ),
-            &[403],
-        ),
-    ]
-}
-
-fn transport_cases(port: u16, hex: &str) -> Vec<Case> {
-    let json = r#"{"project":"demo","text":"From the page"}"#;
-    let big = format!("{json}{}", " ".repeat(17 * 1024));
-    let form = "project=demo&text=cross-site";
-    let rebinding = {
-        let mut headers = good(port, hex);
-        headers.push(("Host", format!("evil.example:{port}")));
-        headers
-    };
-    let preflight: Headers = vec![
-        ("Access-Control-Request-Method", "POST".to_owned()),
-        ("Origin", "http://evil.example".to_owned()),
-    ];
-    let form_headers: Headers = vec![(
-        "Content-Type",
-        "application/x-www-form-urlencoded".to_owned(),
-    )];
-    vec![
-        (
-            "form post",
-            request("POST", "/api/items", port, &form_headers, form),
-            &[415, 403],
-        ),
-        (
-            "text/plain",
-            request(
-                "POST",
-                "/api/items",
-                port,
-                &with(good(port, hex), "Content-Type", "text/plain"),
-                json,
-            ),
-            &[415],
-        ),
-        (
-            "rebinding host",
-            request("POST", "/api/items", port, &rebinding, json),
-            &[403],
-        ),
-        (
-            "oversized body",
-            request("POST", "/api/items", port, &good(port, hex), &big),
-            &[413],
-        ),
-        (
-            "preflight",
-            request("OPTIONS", "/api/items", port, &preflight, ""),
-            &[405],
-        ),
-        (
-            "post to a read route",
-            request("POST", "/api/graph", port, &good(port, hex), "{}"),
-            &[405],
-        ),
-        (
-            "get on a write path",
-            request("GET", "/api/items/1/start", port, &Vec::new(), ""),
-            &[404, 405],
-        ),
-    ]
-}
-
-fn refused_writes(port: u16, hex: &str, db: &Path) {
-    let before = count(db);
-    for (name, bytes, expected) in refusal_cases(port, hex)
-        .into_iter()
-        .chain(transport_cases(port, hex))
-    {
-        let reply = send(port, &bytes);
-        assert!(
-            expected.contains(&reply.status),
-            "{name}: {} {}",
-            reply.head,
-            reply.body
-        );
-        assert!(
-            !reply.head.contains("access-control-allow-origin"),
-            "{name}: {}",
-            reply.head
-        );
-        assert!(
-            !reply.body.contains(hex),
-            "{name}: the token is never echoed"
-        );
-    }
-    assert_eq!(count(db), before, "no refused request changed the store");
-    let written = Store::open_read_only(db)
-        .unwrap()
-        .events(EventFilter {
-            task: None,
-            limit: 100,
-        })
-        .unwrap()
-        .into_iter()
-        .filter(|event| event.kind == EVENT_DASH_WRITE)
-        .count();
-    assert_eq!(written, 1, "only the admitted write was logged");
-}
-
-const fn page_headers(hex: &str) -> WriteHeaders<'_> {
-    WriteHeaders {
-        despite_pause: false,
-        origin: None,
-        fetch_site: Some("same-origin"),
-        content_type: Some("application/json"),
-        token: Some(hex),
-        tailnet: None,
-    }
-}
-
-fn post_item(writes: &Writes, hex: &str, text: &str) -> WriteAnswer {
-    let body = format!(r#"{{"project":"demo","text":"{text}"}}"#);
-    writes.answer(WritePath::Add, &page_headers(hex), 8740, body.as_bytes())
-}
-
-#[test]
-fn a_write_while_the_lock_is_held_answers_503_at_once_and_lands_after_the_release() {
-    let w = analysis_world();
-    let token = Token::random();
-    let hex = token.hex();
-    let db = w.home.store_path();
-    let writes = Writes::new(token, w.home.root().to_path_buf());
-    let events = dash_events(&w).len();
-
-    let guard = writes.hold();
-    let refused = post_item(&writes, &hex, "one");
-    assert_eq!(refused.status, 503, "{}", refused.body);
-    assert_eq!(refused.body["error"], "another write is running; try again");
-    assert_eq!(count(&db), 0, "the held lock keeps the write out");
-    assert_eq!(dash_events(&w).len(), events, "a 503 logs no event");
-    drop(guard);
-
-    let landed = post_item(&writes, &hex, "one");
-    assert_eq!(landed.status, 200, "{}", landed.body);
-    assert_eq!(count(&db), 1);
-
-    let mut threads = Vec::new();
-    for text in ["two", "three"] {
-        let writes = writes.clone();
-        let hex = hex.clone();
-        threads.push(std::thread::spawn(move || post_item(&writes, &hex, text)));
-    }
-    let statuses: Vec<u16> = threads
-        .into_iter()
-        .map(|thread| thread.join().unwrap().status)
-        .collect();
-    assert!(
-        statuses.iter().all(|status| matches!(status, 200 | 503)),
-        "{statuses:?}"
-    );
-    let landed = statuses.iter().filter(|status| **status == 200).count();
-    assert!(landed >= 1, "{statuses:?}");
-    assert_eq!(
-        count(&db),
-        1 + landed,
-        "each 200 is one item, each 503 none"
-    );
-}
-
-#[test]
 fn start_whose_spawn_fails_after_the_unblock_answers_500_and_logs_the_error() {
     let mut w = analysis_world();
     let text = "Break the plan";
@@ -2147,131 +1613,6 @@ fn start_whose_spawn_fails_after_the_unblock_answers_500_and_logs_the_error() {
     assert_eq!(last["error"], error.as_str(), "{last}");
 }
 
-#[derive(Clone, Default)]
-struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_| std::io::Error::other("poisoned"))?
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
-#[test]
-fn open_target_is_writable_only_with_a_token_the_running_server_accepts() {
-    let (w, port, token, db) = serve_world();
-    let home = w.home.root();
-    let items = count(&db);
-    let events = dash_events(&w).len();
-    let other = Token::random();
-    std::fs::write(dash_write::token_file(home, port), other.hex()).unwrap();
-    assert!(
-        !dash_write::token_accepted(port, &other),
-        "a stale token is refused"
-    );
-    assert!(
-        matches!(
-            dash_write::open_target(home, port),
-            dash_write::OpenTarget::ReadOnly(_)
-        ),
-        "a stale saved token opens the read-only page"
-    );
-    std::fs::write(dash_write::token_file(home, port), token.hex()).unwrap();
-    assert!(dash_write::token_accepted(port, &token), "the real token");
-    assert_eq!(
-        dash_write::open_target(home, port),
-        dash_write::OpenTarget::Writable(dash_write::page_url(port, &token)),
-        "the server's own token opens the writable page"
-    );
-    assert_eq!(count(&db), items, "the probe added no item");
-    assert_eq!(dash_events(&w).len(), events, "the probe logged no event");
-}
-
-#[test]
-fn a_server_whose_token_file_cannot_be_followed_says_so_logs_it_and_opens_read_only() {
-    let w = analysis_world();
-    let port = free_port();
-    std::fs::create_dir_all(dash_write::token_file(w.home.root(), port)).unwrap();
-    let out = Capture::default();
-    let options = DashOptions {
-        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        port,
-        db: w.home.store_path(),
-        takeover: false,
-        open: false,
-        writes: Writes::new(Token::random(), w.home.root().to_path_buf()),
-    };
-    let mut sink = out.clone();
-    std::thread::spawn(move || {
-        drop(dash::serve(&options, &mut sink));
-    });
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !dash::is_serving(port) {
-        assert!(Instant::now() < deadline, "the server did not start");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let printed = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
-    assert!(printed.contains("cannot follow port"), "{printed}");
-    assert!(
-        !printed.contains("token was not saved"),
-        "the old wording is gone: {printed}"
-    );
-    let log = std::fs::read_to_string(dash_write::log_file(w.home.root(), port)).unwrap();
-    assert!(
-        log.contains("cannot follow port"),
-        "a server with no console leaves the note in its log: {log}"
-    );
-    assert_eq!(
-        log.matches("cannot follow port").count(),
-        1,
-        "the startup failure is noted once, not again by the watcher: {log}"
-    );
-    assert!(
-        matches!(
-            dash_write::open_target(w.home.root(), port),
-            dash_write::OpenTarget::ReadOnly(_)
-        ),
-        "no usable token is saved"
-    );
-    std::thread::sleep(dash::TOKEN_POLL * 2);
-    let later = std::fs::read_to_string(dash_write::log_file(w.home.root(), port)).unwrap();
-    assert_eq!(
-        later.matches("cannot follow port").count(),
-        1,
-        "the watcher does not repeat a failure the startup already noted: {later}"
-    );
-}
-
-#[test]
-fn nothing_listening_means_no_token_is_accepted_and_the_page_is_read_only() {
-    let dir = common::tempdir();
-    let port = free_port();
-    let token = Token::random();
-    dash_write::save_token(dir.path(), port, &token).unwrap();
-    let started = Instant::now();
-    assert!(!dash_write::token_accepted(port, &token), "no server");
-    assert!(
-        matches!(
-            dash_write::open_target(dir.path(), port),
-            dash_write::OpenTarget::ReadOnly(_)
-        ),
-        "read only without a server"
-    );
-    assert!(started.elapsed() < Duration::from_secs(5), "no hang");
-}
-
 fn board_of(w: &World) -> headwork_core::kanban::Kanban {
     headwork::ops::kanban::kanban(
         &w.home.open_store().unwrap(),
@@ -2308,573 +1649,6 @@ fn the_board_shows_an_item_under_analysis_in_analyzing_and_the_finished_one_in_r
     assert_eq!(column_of(&board, id), Some("needs_you"));
     let review = board.columns.iter().find(|c| c.key == "needs_you").unwrap();
     assert!(review.cards[0].analysis_ready, "told from other decisions");
-}
-
-#[test]
-fn the_analysis_answer_serves_the_plan_file_its_analyzer_was_told_to_write() {
-    let mut w = analysis_world();
-    let id = in_review(&mut w, "Plan me");
-    let db = w.home.store_path();
-    let missing = dash::answer(
-        &db,
-        &dash::route(
-            "GET",
-            "/api/items/9999/analysis",
-            Some("127.0.0.1:8740"),
-            8740,
-        ),
-    );
-    assert_eq!(missing.status, 404, "no such item");
-    let route = dash::route(
-        "GET",
-        &format!("/api/items/{id}/analysis"),
-        Some("127.0.0.1:8740"),
-        8740,
-    );
-    let bare = dash::answer(&db, &route);
-    assert_eq!(bare.status, 200, "{}", String::from_utf8_lossy(&bare.body));
-    let body: serde_json::Value = serde_json::from_slice(&bare.body).unwrap();
-    assert_eq!(body["review"], "analysis");
-    assert!(body["plan"].is_null(), "no plan file yet");
-    assert!(
-        body["plan_error"]
-            .as_str()
-            .unwrap()
-            .contains("reading the plan file"),
-        "the reason a plan is missing: {body}"
-    );
-    assert_eq!(body["brief"], "Goal: Plan me.");
-    let task = w.store.analyzer_task(id).unwrap().unwrap();
-    let brief = std::fs::read_to_string(w.store.task(task).unwrap().brief_path).unwrap();
-    let file = headwork_core::guard::grants::brief_writes(&brief)
-        .last()
-        .map(|path| (*path).to_owned())
-        .unwrap();
-    std::fs::create_dir_all(Path::new(&file).parent().unwrap()).unwrap();
-    std::fs::write(
-        &file,
-        concat!(
-            "# Plan me
-
-## Summary
-
-Do it.
-
-## Verdict
-
-single
-
-",
-            "## Estimate
-
-S, 1M tokens
-
-## Questions
-
-1. Which one?
-2. When?
-
-",
-            "## Risks
-
-none
-"
-        ),
-    )
-    .unwrap();
-    let full = dash::answer(&db, &route);
-    let body: serde_json::Value = serde_json::from_slice(&full.body).unwrap();
-    assert_eq!(
-        body["plan"]["source"], "file",
-        "no stored plan: read from the file"
-    );
-    assert_eq!(body["plan"]["summary"], "Do it.");
-    assert_eq!(body["plan"]["verdict"], "single");
-    assert_eq!(body["plan"]["estimate"], "S, 1M tokens");
-    assert_eq!(
-        body["plan"]["questions"],
-        serde_json::json!(["Which one?", "When?"])
-    );
-    assert!(body["plan"]["text"].as_str().unwrap().contains("## Risks"));
-    assert_eq!(body["analyzer"]["id"], task.0);
-}
-
-#[test]
-fn the_analysis_route_rejects_ids_that_are_not_positive_numbers_or_carry_a_query() {
-    for url in [
-        "/api/items/0/analysis",
-        "/api/items/-3/analysis",
-        "/api/items/x/analysis",
-        "/api/items/4/analysis?y=1",
-    ] {
-        let route = dash::route("GET", url, Some("127.0.0.1:8740"), 8740);
-        assert!(
-            matches!(route, dash::Route::BadRequest(_)),
-            "{url}: {route:?}"
-        );
-    }
-}
-
-#[test]
-fn the_guards_write_routes_are_the_servers() {
-    use headwork_core::guard::dash_write::{is_write_path, write_route_samples};
-    for path in write_route_samples() {
-        assert!(WritePath::of(&path).is_some(), "{path}");
-        assert!(is_write_path(&path), "{path}");
-    }
-    for path in dash_write::route_samples() {
-        assert!(WritePath::of(&path).is_some(), "{path}");
-        assert!(
-            is_write_path(&path),
-            "the guard does not know the server's {path}"
-        );
-    }
-    for path in [
-        "/api/items/",
-        "/api/items/4",
-        "/api/items/4/analysis",
-        "/api/items/4/start/x",
-        "/api/items/x/start",
-        "/api/items/0/start",
-        "/api/items/analyze/x",
-        "/api/graph",
-        "/api/backlog",
-        "/api/itemsx",
-        "/api/findings",
-        "/api/findings/4",
-        "/api/findings/4/reopen/x",
-        "/api/findings/4/drop",
-        "/api/findings/0/reopen",
-        "/api/findings/x/reopen",
-        "/api/findings/-3/reopen",
-        "/api/findingsx/4/reopen",
-        "/api/findings/99999999999999999999/reopen",
-        "/api/tasks/4",
-        "/api/tasks/4/close/x",
-        "/api/tasks/0/drop",
-        "/api/tasks/4/start",
-        "/api/asks/4",
-        "/api/asks/0/answer",
-        "/api/asks/4/close",
-        "/api/clean/x",
-        "/api/parks",
-        "/api/machine",
-    ] {
-        assert_eq!(is_write_path(path), WritePath::of(path).is_some(), "{path}");
-    }
-}
-
-#[test]
-fn the_item_route_serves_the_ticket_page_and_refuses_what_is_not_an_item() {
-    let mut w = analysis_world();
-    let id = in_review(&mut w, "Page me");
-    let db = w.home.store_path();
-    let get = |url: &str| dash::route("GET", url, Some("127.0.0.1:8740"), 8740);
-    let missing = dash::answer(&db, &get("/api/items/9999"));
-    assert_eq!(missing.status, 404, "no such item");
-    let page = dash::answer(&db, &get(&format!("/api/items/{id}")));
-    assert_eq!(page.status, 200, "{}", String::from_utf8_lossy(&page.body));
-    let body: serde_json::Value = serde_json::from_slice(&page.body).unwrap();
-    assert_eq!(body["id"], id);
-    assert_eq!(body["text"], "Page me");
-    assert_eq!(body["tasks"][0]["role"], "analyzer");
-    for url in [
-        "/api/items/0",
-        "/api/items/-3",
-        "/api/items/x",
-        "/api/items/4?y=1",
-    ] {
-        let route = get(url);
-        assert!(
-            matches!(route, dash::Route::BadRequest(_)),
-            "{url}: {route:?}"
-        );
-    }
-    assert!(matches!(
-        get(&format!("/api/items/{id}/analysis")),
-        dash::Route::Analysis(_)
-    ));
-}
-
-#[test]
-fn a_stored_plan_output_is_served_from_the_store_whatever_the_file_holds() {
-    let mut w = analysis_world();
-    let id = in_review(&mut w, "Plan me");
-    let analyzer = w.store.analyzer_task(id).unwrap().unwrap();
-    let stored = w
-        .store
-        .add_output(
-            &NewOutput {
-                item_id: id,
-                task_id: Some(analyzer.0),
-                kind: OutputKind::Plan,
-                title: "Analysis plan",
-                body: "# Plan me
-
-## Summary
-
-From the store.
-
-## Verdict
-
-single
-",
-                url: None,
-                path: Some("S:/gone/plan.md"),
-                meta: None,
-                created_by: "demo-plan",
-            },
-            Actor::Worker,
-        )
-        .unwrap();
-    let db = w.home.store_path();
-    let get = |url: &str| dash::route("GET", url, Some("127.0.0.1:8740"), 8740);
-    let answer = dash::answer(&db, &get(&format!("/api/items/{id}/analysis")));
-    assert_eq!(
-        answer.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&answer.body)
-    );
-    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
-    assert_eq!(body["plan"]["source"], "store", "{body}");
-    assert_eq!(body["plan"]["output"], stored.id, "{body}");
-    assert_eq!(body["plan"]["summary"], "From the store.", "{body}");
-    assert!(body["plan_error"].is_null(), "no error: {body}");
-    let page = dash::answer(&db, &get(&format!("/api/items/{id}")));
-    let page: serde_json::Value = serde_json::from_slice(&page.body).unwrap();
-    assert_eq!(
-        page["outputs"]["current"][0]["id"], stored.id,
-        "the ticket page lists outputs: {page}"
-    );
-    assert_eq!(page["outputs"]["current"][0]["kind"], "plan", "{page}");
-}
-
-#[test]
-fn only_the_analyzers_plan_output_is_served_as_the_plan() {
-    use headwork_core::backlog::OutputKind;
-    let mut w = analysis_world();
-    let id = in_review(&mut w, "Plan me");
-    let analyzer = w.store.analyzer_task(id).unwrap().unwrap();
-    let task = w.store.task(analyzer).unwrap();
-    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
-    let file = headwork_core::guard::grants::brief_writes(&brief)
-        .last()
-        .map(|path| (*path).to_owned())
-        .unwrap();
-    std::fs::create_dir_all(Path::new(&file).parent().unwrap()).unwrap();
-    std::fs::write(
-        &file,
-        "# Plan me
-
-## Summary
-
-From the file.
-",
-    )
-    .unwrap();
-    let mut store = |kind, title, task_id, body| {
-        w.store
-            .add_output(
-                &NewOutput {
-                    item_id: id,
-                    task_id,
-                    kind,
-                    title,
-                    body,
-                    url: None,
-                    path: None,
-                    meta: None,
-                    created_by: "someone",
-                },
-                Actor::Worker,
-            )
-            .unwrap();
-    };
-    store(
-        OutputKind::Report,
-        "Exploration report",
-        Some(analyzer.0),
-        "## Summary
-
-A report.
-",
-    );
-    store(
-        OutputKind::Plan,
-        "Analysis plan",
-        None,
-        "## Summary
-
-A plan from nobody.
-",
-    );
-    let db = w.home.store_path();
-    let route = dash::route(
-        "GET",
-        &format!("/api/items/{id}/analysis"),
-        Some("127.0.0.1:8740"),
-        8740,
-    );
-    let answer = dash::answer(&db, &route);
-    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
-    assert_eq!(
-        body["plan"]["source"], "file",
-        "a report or a foreign plan is not the plan: {body}"
-    );
-    assert_eq!(body["plan"]["summary"], "From the file.", "{body}");
-}
-
-#[test]
-fn the_live_server_follows_a_rotated_token_and_saves_its_own_again_when_the_file_is_lost() {
-    let (w, port, token, _db) = serve_world();
-    assert!(dash_write::token_accepted(port, &token), "the first token");
-    let rotated = dash_write::rotate_token(w.home.root(), port).unwrap();
-    let deadline = Instant::now() + dash::TOKEN_POLL * 5;
-    while !dash_write::token_accepted(port, &rotated) {
-        assert!(
-            Instant::now() < deadline,
-            "the server did not adopt the rotated token"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        !dash_write::token_accepted(port, &token),
-        "the old token is refused"
-    );
-    std::fs::remove_file(dash_write::token_file(w.home.root(), port)).unwrap();
-    let deadline = Instant::now() + dash::TOKEN_POLL * 5;
-    while dash_write::saved_token(w.home.root(), port).is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "the server did not save its token again"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(
-        dash_write::saved_token(w.home.root(), port),
-        Some(rotated),
-        "the held token, saved again"
-    );
-    drop(w);
-}
-
-#[test]
-fn dash_rotate_token_replaces_the_saved_token_and_the_running_server_takes_it() {
-    let (w, port, token, _db) = serve_world();
-    let home = w.home.root().to_path_buf();
-    let rotated = dash_cli(
-        &home,
-        &["dash", "--port", &port.to_string(), "--rotate-token"],
-    );
-    let stdout = String::from_utf8_lossy(&rotated.stdout);
-    assert!(
-        rotated.status.success(),
-        "{}",
-        String::from_utf8_lossy(&rotated.stderr)
-    );
-    assert!(stdout.contains("took it"), "{stdout}");
-    let saved = dash_write::saved_token(&home, port).unwrap();
-    assert_ne!(saved, token, "a fresh token");
-    assert!(!stdout.contains(&saved.hex()), "no token printed");
-    assert!(
-        dash_write::token_accepted(port, &saved),
-        "the server holds the new one"
-    );
-    assert!(
-        !dash_write::token_accepted(port, &token),
-        "the old one is refused"
-    );
-    let with_open = dash_cli(
-        &home,
-        &[
-            "dash",
-            "--port",
-            &port.to_string(),
-            "--rotate-token",
-            "--open",
-        ],
-    );
-    assert!(!with_open.status.success(), "--rotate-token opens nothing");
-    let idle_home = common::tempdir();
-    let free = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let idle = dash_cli(
-        idle_home.path(),
-        &["dash", "--port", &free.to_string(), "--rotate-token"],
-    );
-    assert!(
-        idle.status.success(),
-        "{}",
-        String::from_utf8_lossy(&idle.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&idle.stdout).contains("the next `headwork dash` takes it"),
-        "{}",
-        String::from_utf8_lossy(&idle.stdout)
-    );
-    assert!(
-        dash_write::saved_token(idle_home.path(), free).is_some(),
-        "saved for the next start"
-    );
-    drop(w);
-}
-
-#[test]
-fn a_starting_server_takes_a_token_saved_after_it_read_the_file() {
-    let held = Token::random();
-    let (w, port, _, _db) = serve_world_rotated_before_bind(held.clone(), free_port());
-    let rotated = dash_write::saved_token(w.home.root(), port).unwrap();
-    assert_ne!(rotated, held, "the file holds the rotation");
-    assert!(
-        dash_write::token_accepted(port, &rotated),
-        "the server took the rotation at once"
-    );
-    assert!(
-        !dash_write::token_accepted(port, &held),
-        "not the token it was started with"
-    );
-    drop(w);
-}
-
-fn serve_world_rotated_before_bind(held: Token, port: u16) -> (World, u16, Token, PathBuf) {
-    let w = analysis_world();
-    dash_write::rotate_token(w.home.root(), port).unwrap();
-    let db = w.home.store_path();
-    let options = DashOptions {
-        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        port,
-        db: db.clone(),
-        takeover: false,
-        open: false,
-        writes: Writes::new(held.clone(), w.home.root().to_path_buf()),
-    };
-    std::thread::spawn(move || {
-        drop(dash::serve(&options, &mut std::io::sink()));
-    });
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !dash::is_serving(port) {
-        assert!(Instant::now() < deadline, "the server did not start");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    (w, port, held, db)
-}
-
-#[test]
-fn dash_rotate_token_refuses_every_flag_it_conflicts_with_and_keep_token_still_parses() {
-    let home = common::tempdir();
-    let port = free_port().to_string();
-    for extra in [
-        &["--bind", "127.0.0.1"][..],
-        &["--open"],
-        &["--takeover"],
-        &["--keep-token"],
-        &["--tailnet", "pc.tail1234.ts.net"],
-    ] {
-        let mut args = vec!["dash", "--port", &port, "--rotate-token"];
-        args.extend_from_slice(extra);
-        let refused = dash_cli(home.path(), &args);
-        assert!(!refused.status.success(), "{extra:?}");
-        assert!(
-            String::from_utf8_lossy(&refused.stderr).contains("cannot be used with"),
-            "{extra:?}: {}",
-            String::from_utf8_lossy(&refused.stderr)
-        );
-    }
-    let older = dash_cli(
-        home.path(),
-        &[
-            "dash",
-            "--port",
-            &port,
-            "--keep-token",
-            "--takeover",
-            "--bind",
-            "0.0.0.0",
-        ],
-    );
-    let stderr = String::from_utf8_lossy(&older.stderr);
-    assert!(
-        stderr.contains("loopback only"),
-        "the arguments an older server passes its replacement still parse: {stderr}"
-    );
-}
-
-#[test]
-fn dash_rotate_token_replaces_a_stale_file_and_fails_without_deleting_it_or_when_nothing_takes_it()
-{
-    let home = common::tempdir();
-    let port = free_port();
-    let stale = Token::random();
-    dash_write::save_token(home.path(), port, &stale).unwrap();
-    let rotated = dash_cli(
-        home.path(),
-        &["dash", "--port", &port.to_string(), "--rotate-token"],
-    );
-    assert!(
-        rotated.status.success(),
-        "{}",
-        String::from_utf8_lossy(&rotated.stderr)
-    );
-    let fresh = dash_write::saved_token(home.path(), port).unwrap();
-    assert_ne!(fresh, stale, "a stale file with no server is replaced");
-
-    let not_a_home = home.path().join("file");
-    std::fs::write(&not_a_home, "x").unwrap();
-    let failed = dash_cli(
-        &not_a_home,
-        &["dash", "--port", &port.to_string(), "--rotate-token"],
-    );
-    assert!(
-        !failed.status.success(),
-        "a home that is a file cannot hold the token"
-    );
-    assert_eq!(
-        dash_write::saved_token(home.path(), port),
-        Some(fresh),
-        "the other home's file is untouched"
-    );
-
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let silent_port = silent.local_addr().unwrap().port();
-    let timed_out = dash_cli(
-        home.path(),
-        &["dash", "--port", &silent_port.to_string(), "--rotate-token"],
-    );
-    assert!(
-        !timed_out.status.success(),
-        "a listener that never takes the token"
-    );
-    assert!(
-        String::from_utf8_lossy(&timed_out.stderr).contains("has not taken it yet"),
-        "{}",
-        String::from_utf8_lossy(&timed_out.stderr)
-    );
-    assert!(
-        dash_write::saved_token(home.path(), silent_port).is_some(),
-        "the rotated token stays saved for the next start"
-    );
-    drop(silent);
-}
-
-#[test]
-fn dash_refuses_to_start_when_the_token_file_exists_but_cannot_be_read() {
-    let home = common::tempdir();
-    let port = free_port();
-    std::fs::create_dir(dash_write::token_file(home.path(), port)).unwrap();
-    let refused = dash_cli(home.path(), &["dash", "--port", &port.to_string()]);
-    assert!(
-        !refused.status.success(),
-        "no server on a token no page holds"
-    );
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("cannot read"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
-    assert!(!dash::is_serving(port), "nothing was started");
 }
 
 fn spawn_lead(w: &mut World, slug: &str) -> headwork_store::Task {
@@ -2936,7 +1710,7 @@ fn post_with_git(
     detach: &RecordDetach,
     git: &headwork_adapters::git::FakeGit,
 ) -> WriteAnswer {
-    let path = WritePath::of(path).unwrap();
+    let path = write_path_of(path).unwrap();
     match WriteAction::parse(path, body.as_bytes()) {
         Ok(action) => write_with_git(w, &action, detach, git),
         Err(refused) => WriteAnswer {
@@ -2986,80 +1760,6 @@ fn dropped_closing_with_ask(
         .unwrap();
     let ask = worktree_ask_of(w, &task);
     (task, ask)
-}
-
-#[test]
-fn every_action_route_is_refused_before_admission_and_logs_nothing() {
-    let w = analysis_world();
-    let token = Token::random();
-    let hex = token.hex();
-    let writes = Writes::new(token, w.home.root().to_path_buf());
-    let routes = [
-        ("/api/asks/3/answer", r#"{"choice":"1"}"#),
-        ("/api/tasks/4/close", "{}"),
-        ("/api/tasks/4/drop", "{}"),
-        ("/api/clean", r#"{"dry_run":true}"#),
-        ("/api/reap", r#"{"dry_run":true}"#),
-        ("/api/park", "{}"),
-        ("/api/resume", "{}"),
-        ("/api/console", "{}"),
-        ("/api/desk", "{}"),
-    ];
-    for (path, body) in routes {
-        let route = WritePath::of(path).unwrap();
-        let good = page_headers(&hex);
-        let wrong = "0".repeat(64);
-        let cases = [
-            (
-                "foreign origin",
-                WriteHeaders {
-                    origin: Some("http://evil.example"),
-                    ..good
-                },
-                403,
-            ),
-            (
-                "cross-site",
-                WriteHeaders {
-                    fetch_site: Some("cross-site"),
-                    ..good
-                },
-                403,
-            ),
-            (
-                "form content type",
-                WriteHeaders {
-                    content_type: Some("application/x-www-form-urlencoded"),
-                    ..good
-                },
-                415,
-            ),
-            (
-                "no token",
-                WriteHeaders {
-                    token: None,
-                    ..good
-                },
-                403,
-            ),
-            (
-                "wrong token",
-                WriteHeaders {
-                    token: Some(wrong.as_str()),
-                    ..good
-                },
-                403,
-            ),
-        ];
-        for (name, headers, status) in cases {
-            let answer = writes.answer(route, &headers, 8740, body.as_bytes());
-            assert_eq!(answer.status, status, "{path} {name}: {}", answer.body);
-        }
-    }
-    assert!(
-        dash_events(&w).is_empty(),
-        "a refused request logs no event"
-    );
 }
 
 #[test]
@@ -3389,72 +2089,6 @@ fn clean_and_reap_dry_runs_answer_200_change_nothing_and_log_their_own_names() {
     );
 }
 
-#[test]
-fn park_and_resume_start_the_detached_commands_and_log_detached() {
-    let mut w = analysis_world();
-    let detach = RecordDetach {
-        db: Some(w.home.store_path()),
-        ..RecordDetach::default()
-    };
-    let park = act(&mut w, "/api/park", r#"{"deadline_s":120}"#, &detach);
-    assert_eq!(park.status, 200, "{}", park.body);
-    assert_eq!(park.body["started"], "park", "{}", park.body);
-    assert_eq!(park.body["pid"], 4242, "{}", park.body);
-    assert!(
-        park.body["log"].as_str().unwrap().ends_with("park.log"),
-        "{}",
-        park.body
-    );
-    assert_eq!(
-        *detach.modes.borrow(),
-        ["normal"],
-        "the process, not the dashboard, begins the park"
-    );
-    assert_eq!(last_dash_event(&w)["action"], "park");
-    assert_eq!(
-        events_of(&w, "park-begun"),
-        0,
-        "the dashboard records no park"
-    );
-    assert_eq!(
-        machine_view(&w)["park_running"],
-        true,
-        "{}",
-        machine_view(&w)
-    );
-    let record = w.store.begin_park(120, Actor::User).unwrap();
-    w.store.finish_park(record.id, Actor::User).unwrap();
-    let resume = act(&mut w, "/api/resume", "{}", &detach);
-    assert_eq!(resume.status, 200, "{}", resume.body);
-    assert_eq!(resume.body["started"], "resume", "{}", resume.body);
-    assert_eq!(last_dash_event(&w)["action"], "resume");
-    let started = detach.started.borrow().clone();
-    assert_eq!(started.len(), 2, "{started:?}");
-    for (argv, word) in started.iter().zip(["park", "resume"]) {
-        assert!(argv.iter().any(|arg| arg == word), "{word}: {argv:?}");
-        assert!(argv.iter().any(|arg| arg == "--home"), "{word}: {argv:?}");
-    }
-    assert!(
-        started[0].iter().any(|arg| arg == "120"),
-        "the deadline is passed on: {:?}",
-        started[0]
-    );
-    let detached: Vec<_> = w
-        .store
-        .events(EventFilter {
-            task: None,
-            limit: 500,
-        })
-        .unwrap()
-        .into_iter()
-        .filter(|event| event.kind == "detached")
-        .collect();
-    assert_eq!(detached.len(), 2, "one detached event per start");
-    assert_eq!(detached[0].data["command"], "park");
-    assert_eq!(detached[0].data["via"], "dashboard");
-    assert_eq!(detached[1].data["command"], "resume");
-}
-
 fn events_of(w: &World, kind: &str) -> usize {
     w.store
         .events(EventFilter {
@@ -3494,62 +2128,6 @@ fn backdate_park_marker(w: &World) {
         .unwrap()
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
         .unwrap();
-}
-
-#[test]
-fn a_double_click_on_park_starts_one_process_and_the_marker_shows_it_running() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let first = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(first.status, 200, "{}", first.body);
-    let second = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(second.status, 409, "{}", second.body);
-    assert!(
-        error_of(&second).contains("running or starting"),
-        "{}",
-        second.body
-    );
-    assert_eq!(detach.started.borrow().len(), 1, "one process started");
-    assert_eq!(
-        events_of(&w, "park-begun"),
-        0,
-        "the dashboard records no park"
-    );
-    assert_eq!(events_of(&w, "park-start-failed"), 0);
-    assert_eq!(
-        w.store.machine_mode().unwrap(),
-        headwork_core::MachineMode::Normal
-    );
-    assert_eq!(
-        machine_view(&w)["park_running"],
-        true,
-        "a park starting is running: {}",
-        machine_view(&w)
-    );
-}
-
-#[test]
-fn a_click_from_normal_after_the_starting_marker_went_stale_starts_again() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let first = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(first.status, 200, "{}", first.body);
-    backdate_park_marker(&w);
-    assert_eq!(
-        machine_view(&w)["park_running"],
-        false,
-        "{}",
-        machine_view(&w)
-    );
-    let second = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(second.status, 200, "{}", second.body);
-    assert_eq!(detach.started.borrow().len(), 2, "a second process started");
-    assert_eq!(
-        events_of(&w, "park-begun"),
-        0,
-        "the dashboard records no park"
-    );
-    assert_eq!(events_of(&w, "park-start-failed"), 0);
 }
 
 #[test]
@@ -3595,33 +2173,6 @@ fn hold_park_lock(w: &World) -> headwork::ops::park_lock::ParkLock {
     headwork::ops::park_lock::acquire(w.home.root(), Duration::ZERO)
         .unwrap()
         .expect("the park lock is free")
-}
-
-#[test]
-fn a_park_is_stalled_when_no_process_holds_the_lock_whatever_the_deadline() {
-    let mut w = analysis_world();
-    w.store.begin_park(3600, Actor::User).unwrap();
-    assert_eq!(
-        machine_view(&w)["park"]["stalled"],
-        true,
-        "a free lock inside the deadline is a dead process: {}",
-        machine_view(&w)
-    );
-    let lock = hold_park_lock(&w);
-    let id = w.store.current_park().unwrap().unwrap().id;
-    w.store.extend_park(id, 0).unwrap();
-    assert_eq!(
-        machine_view(&w)["park"]["stalled"],
-        false,
-        "a held lock is a live process even after the deadline: {}",
-        machine_view(&w)
-    );
-    drop(lock);
-    assert_eq!(
-        machine_view(&w)["park"]["stalled"],
-        true,
-        "the lock is free again"
-    );
 }
 
 #[test]
@@ -3728,68 +2279,6 @@ fn park_while_parked_and_resume_while_parking_are_409_and_start_nothing() {
     let event = last_dash_event(&w);
     assert_eq!(event["action"], "resume", "{event}");
     assert_eq!(event["status"], 409, "{event}");
-}
-
-fn machine_view(w: &World) -> serde_json::Value {
-    let route = dash::route("GET", "/api/machine", Some("127.0.0.1:8740"), 8740);
-    let answer = dash::answer(&w.home.store_path(), &route);
-    assert_eq!(
-        answer.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&answer.body)
-    );
-    serde_json::from_slice(&answer.body).unwrap()
-}
-
-#[test]
-fn the_machine_route_shows_the_mode_a_waiting_tick_ask_and_the_parks_summary() {
-    let mut w = analysis_world();
-    let quiet = machine_view(&w);
-    assert_eq!(quiet["mode"], "normal", "{quiet}");
-    assert_eq!(quiet["asks"], serde_json::json!([]), "{quiet}");
-    assert!(quiet["park"].is_null(), "{quiet}");
-
-    let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
-    let park = w.store.begin_park(60, Actor::User).unwrap();
-    w.store.finish_park(park.id, Actor::User).unwrap();
-    let recaps = w.home.recaps_dir();
-    std::fs::create_dir_all(&recaps).unwrap();
-    let summary = recaps.join(format!("{}.md", park.id));
-    std::fs::write(&summary, "# Resumed\n\nAll back.\n").unwrap();
-    w.store
-        .finish_resume(
-            Some(park.id),
-            &summary.display().to_string().replace('\\', "/"),
-            Actor::User,
-        )
-        .unwrap();
-
-    let view = machine_view(&w);
-    assert_eq!(view["mode"], "normal", "{view}");
-    assert_eq!(view["asks"][0]["id"], ask.0, "{view}");
-    assert_eq!(view["asks"][0]["task"], task.name.to_string(), "{view}");
-    assert_eq!(view["asks"][0]["task_id"], task.id.0, "{view}");
-    assert_eq!(view["asks"][0]["topic"], "worktree", "{view}");
-    assert_eq!(
-        view["asks"][0]["options"],
-        serde_json::json!([
-            headwork::ops::tick::KEEP_WORKTREE,
-            headwork::ops::tick::DELETE_WORKTREE
-        ]),
-        "{view}"
-    );
-    assert_eq!(view["park"]["id"], park.id, "{view}");
-    assert_eq!(
-        view["park"]["summary_text"], "# Resumed\n\nAll back.\n",
-        "{view}"
-    );
-    assert_eq!(view["park"]["summary_truncated"], false, "{view}");
-
-    w.store
-        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::User)
-        .unwrap();
-    assert_eq!(machine_view(&w)["mode"], "parked");
 }
 
 fn drop_reasons(w: &World, task: headwork_store::TaskId) -> usize {
@@ -4068,7 +2557,7 @@ fn live_console_as(w: &mut World, id: &str, title: &str, surface: Option<&str>) 
 fn the_console_route_takes_an_empty_body_and_opens_then_focuses_the_console() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
-    let path = WritePath::of("/api/console").unwrap();
+    let path = write_path_of("/api/console").unwrap();
     assert!(
         WriteAction::parse(path, b"{}").is_ok(),
         "an empty object parses"
@@ -4154,24 +2643,6 @@ fn the_console_route_refuses_an_unknown_project_and_a_session_with_new() {
 }
 
 #[test]
-fn the_machine_view_lists_every_live_console_and_the_projects_to_pick() {
-    let mut w = analysis_world();
-    let db = w.home.store_path();
-    let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    assert!(view.console.is_empty(), "no console yet");
-    assert_eq!(view.projects, vec!["demo".to_owned()], "the project pick");
-    let first = live_console(&mut w, Some("surf-9"));
-    live_console_as(&mut w, "console-2", "console-2", None);
-    let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    assert_eq!(view.console.len(), 2, "{:?}", view.console);
-    assert_eq!(view.console[0].title, "console-2", "newest first");
-    assert_eq!(view.console[0].project, None);
-    assert_eq!(view.console[1].session, first);
-    assert_eq!(view.console[1].surface.as_deref(), Some("surf-9"));
-    assert_eq!(view.console[1].title, "console");
-}
-
-#[test]
 fn a_dispatch_pause_refuses_the_dashboards_starts_until_confirmed_and_the_routes_toggle_it() {
     let mut w = analysis_world();
     let idea = add_item(&mut w, "Weigh me while paused");
@@ -4222,16 +2693,6 @@ fn a_dispatch_pause_refuses_the_dashboards_starts_until_confirmed_and_the_routes
     let resumed = act(&mut w, "/api/dispatch/resume", "{}", &detach);
     assert_eq!(resumed.status, 200, "{}", resumed.body);
     assert!(w.store.dispatch().unwrap().is_running());
-}
-
-#[test]
-fn the_machine_panel_reports_the_pause() {
-    let w = analysis_world();
-    let mut store = w.home.open_store().unwrap();
-    store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
-    let view = headwork::ops::dash_machine::machine(&w.home.store_path()).unwrap();
-    assert!(view.dispatch.paused);
-    assert!(view.dispatch.line.unwrap().contains("by user: freeze"));
 }
 
 fn live_desk(w: &mut World, id: &str, title: &str, surface: Option<&str>) {
@@ -4327,21 +2788,4 @@ fn the_desk_route_takes_a_project_and_refuses_an_unknown_one_and_a_session_with_
         &detach,
     );
     assert_eq!(both.status, 400, "{}", both.body);
-}
-
-#[test]
-fn the_machine_view_lists_every_live_desk_apart_from_the_consoles() {
-    let mut w = analysis_world();
-    let db = w.home.store_path();
-    let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    assert!(view.desk.is_empty(), "no desk yet");
-    live_console(&mut w, Some("surf-1"));
-    live_desk(&mut w, "desk-1", "desk", Some("surf-9"));
-    live_desk(&mut w, "desk-2", "desk-2", None);
-    let view = headwork::ops::dash_machine::machine(&db).unwrap();
-    assert_eq!(view.console.len(), 1, "{:?}", view.console);
-    assert_eq!(view.desk.len(), 2, "{:?}", view.desk);
-    assert_eq!(view.desk[0].title, "desk-2", "newest first");
-    assert_eq!(view.desk[1].session, "desk-1");
-    assert_eq!(view.desk[1].surface.as_deref(), Some("surf-9"));
 }

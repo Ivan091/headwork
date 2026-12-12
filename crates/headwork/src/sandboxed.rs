@@ -80,7 +80,6 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Migrate { .. }
         | Command::Backlog(_)
         | Command::Config { .. }
-        | Command::Dash { .. }
         | Command::Gate { .. }
         | Command::Wait(_)
         | Command::ReleaseNotes { .. }
@@ -101,14 +100,9 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 ///
 /// Allowed: reading the store (`board`, `status`, `graph`, `log`, `digest`, `snapshot`, `recap`, `jobs`, `review show`,
 /// `shadow-report`, `usage` from what is stored, `restore` listing, `flow check`, `config show` and `reference`, `rule
-/// test`), changing it (`backlog` but the subcommands that spawn or ask git, `review reopen`), the
-/// dashboard off the default port without `--open` or `--takeover`, and `dev`. Over a sandbox home those run on the fake
-/// terminal and git hosts, as the user, with every folder they write to inside the home.
+/// test`), changing it (`backlog` but the subcommands that spawn or ask git, `review reopen`), and `dev`. Over a sandbox home those run on
+/// the fake terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per command, so a new command does not build until it is placed"
-)]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
         Command::Dispatch {
@@ -158,22 +152,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
             ConfigAction::Show { .. } | ConfigAction::Reference => None,
             ConfigAction::Check { .. } => Some("config check"),
         },
-        Command::Dash {
-            port,
-            open,
-            takeover,
-            ..
-        } => {
-            if *port == headwork::ops::dash::DEFAULT_PORT {
-                Some("dash on the default port (give --port)")
-            } else if *open {
-                Some("dash --open")
-            } else if *takeover {
-                Some("dash --takeover")
-            } else {
-                None
-            }
-        }
         Command::Usage { backfill: true, .. } => Some("usage --backfill"),
         Command::Restore { copy: Some(_), .. } => Some("restore <copy>"),
         Command::Job {
@@ -294,11 +272,6 @@ mod tests {
             ("config check", Some("config check")),
             ("rule test ls", None),
             ("dev init demo", None),
-            ("dash --port 8799", None),
-            ("dash --port 8799 --rotate-token", None),
-            ("dash", Some("dash on the default port (give --port)")),
-            ("dash --port 8799 --open", Some("dash --open")),
-            ("dash --port 8799 --takeover", Some("dash --takeover")),
             ("backlog", None),
             ("backlog list --json", None),
             ("backlog show 1", None),

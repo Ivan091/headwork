@@ -1,11 +1,10 @@
-//! The write operations behind the console's tools and the dashboard.
+//! The write operations behind the console's tools and the CLI.
 //!
 //! [`WriteAction`] and [`Action`] each run as one of the backlog's or the task and machine ops, and each run logs an
 //! [`EVENT_DASH_WRITE`] event.
 //!
-//! Nothing here knows HTTP, a token or a lock: the dashboard's server (`ops::dash_write`, `ops::dash_actions`) reads a
-//! request into a [`WriteAction`] and calls [`run`]; the console's tools build one and call [`run`] as the console. The
-//! answer carries the HTTP-style status the dashboard sends back, which the console keeps as its result code.
+//! Nothing here knows HTTP, a token or a lock: the console's tools build a [`WriteAction`] and call [`run`] as the console.
+//! The answer carries an HTTP-style status, which the console keeps as its result code.
 
 use anyhow::{Context, Result};
 use headwork_adapters::gate::GateError;
@@ -47,63 +46,63 @@ pub const EVENT_DASH_WRITE: &str = "dash-write";
 /// A write a path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WritePath {
-    /// `POST /api/items`: add an idea.
+    /// Add an idea.
     Add,
-    /// `POST /api/items/analyze`: analyze items.
+    /// Analyze items.
     Analyze,
-    /// `POST /api/items/cancel`: cancel items.
+    /// Cancel items.
     Cancel,
-    /// `POST /api/groom`: add a groom ticket and start its explorer.
+    /// Add a groom ticket and start its explorer.
     Groom,
-    /// `POST /api/items/go`: set or clear the go of several items.
+    /// Set or clear the go of several items.
     Go,
-    /// `POST /api/items/order`: put an item before another, or last.
+    /// Put an item before another, or last.
     Order,
-    /// `POST /api/items/read-all`: mark the results of every unread item read.
+    /// Mark the results of every unread item read.
     ReadAll,
-    /// `POST /api/items/<id>/edit`: change an item's fields.
+    /// Change an item's fields.
     Edit {
         /// The item.
         id: i64,
     },
-    /// `POST /api/items/<id>/depend`: make an item depend on others.
+    /// Make an item depend on others.
     Depend {
         /// The item.
         id: i64,
     },
-    /// `POST /api/items/<id>/undepend`: remove one dependency.
+    /// Remove one dependency.
     Undepend {
         /// The item.
         id: i64,
     },
-    /// `POST /api/items/<id>/block`: block an item for a decision or an event.
+    /// Block an item for a decision or an event.
     Block {
         /// The item.
         id: i64,
     },
-    /// `POST /api/tasks/<id>/cancel`: drop a task and close it.
+    /// Drop a task and close it.
     CancelTask {
         /// The task.
         id: i64,
     },
-    /// `POST /api/items/<id>/reanalyze`: analyze an item again with the user's note and answers.
+    /// Analyze an item again with the user's note and answers.
     Reanalyze {
         /// The item.
         id: i64,
     },
-    /// `POST /api/findings/<id>/reopen`: reverse a review finding decided without the user.
+    /// Reverse a review finding decided without the user.
     ReopenFinding {
         /// The finding.
         id: i64,
     },
-    /// `POST /api/items/<id>/outputs/<output id>/reread`: store the text of the file an output names again.
+    /// Store the text of the file an output names again.
     RereadOutput {
         /// The item.
         item: i64,
         /// The output.
         output: i64,
     },
-    /// `POST /api/items/<id>/<verb>`, a verb without a body.
+    /// An item verb without a body.
     Item {
         /// The item.
         id: i64,
@@ -559,36 +558,36 @@ impl WriteAction {
 /// A task or machine action a path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionPath {
-    /// `POST /api/asks/<id>/answer`.
+    /// Answer an ask.
     Answer {
         /// The ask.
         ask: i64,
     },
-    /// `POST /api/tasks/<id>/close`.
+    /// Close a task.
     Close {
         /// The task.
         task: i64,
     },
-    /// `POST /api/tasks/<id>/drop`.
+    /// Drop a task.
     Drop {
         /// The task.
         task: i64,
     },
-    /// `POST /api/clean`.
+    /// Clean.
     Clean,
-    /// `POST /api/reap`.
+    /// Reap.
     Reap,
-    /// `POST /api/park`.
+    /// Park.
     Park,
-    /// `POST /api/resume`.
+    /// Resume.
     Resume,
-    /// `POST /api/console`: open a console, or focus one.
+    /// Open a console, or focus one.
     Console,
-    /// `POST /api/desk`: open a desk, or focus one.
+    /// Open a desk, or focus one.
     Desk,
-    /// `POST /api/dispatch/pause`.
+    /// Pause dispatch.
     DispatchPause,
-    /// `POST /api/dispatch/resume`.
+    /// Resume dispatch.
     DispatchResume,
 }
 
@@ -933,7 +932,7 @@ fn act(
     action: &WriteAction,
 ) -> Result<WriteAnswer> {
     if action.spawns() {
-        super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
+        super::sandbox::refuse_outside(env.home, &format!("the {}", action.name()))?;
     }
     if action.starts_work() {
         super::dispatch::refuse_while_paused(store)?;
@@ -1039,12 +1038,7 @@ fn act(
             cancelled(&outcomes)
         }
         WriteAction::CancelTask { id } => {
-            let report = super::close::drop_and_close(
-                store,
-                env,
-                TaskId(*id),
-                "cancelled from the dashboard",
-            )?;
+            let report = super::close::drop_and_close(store, env, TaskId(*id), "cancelled")?;
             let body = serde_json::json!({
                 "task": report.task,
                 "state": report.close.state.to_string(),
@@ -1331,7 +1325,7 @@ pub fn act_action(
     detach: &dyn Detach,
     action: &Action,
 ) -> Result<Acted> {
-    super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
+    super::sandbox::refuse_outside(env.home, &format!("the {}", action.name()))?;
     match action {
         Action::Answer { ask, choice } => {
             let report = super::answer::answer(store, env, AskId(*ask), choice)?;
@@ -1353,7 +1347,7 @@ pub fn act_action(
             Ok(acted.pumped(pump(store, env)))
         }
         Action::Drop { task, reason } => {
-            let words = reason.as_deref().unwrap_or("dropped from the dashboard");
+            let words = reason.as_deref().unwrap_or("dropped");
             let report = super::close::drop_and_close(store, env, TaskId(*task), words)?;
             Ok(Acted::of(&report)?.pumped(pump(store, env)))
         }

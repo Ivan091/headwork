@@ -12,8 +12,12 @@ mod common;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use headwork::ops::actions::WritePath;
-use headwork::ops::dash_write::{Token, WriteHeaders, Writes};
+use headwork::home::Home;
+use headwork::ops::Env;
+use headwork::ops::actions::{self, WriteAction, WriteAnswer, WritePath};
+use headwork::ops::detached::SystemDetach;
+use headwork_adapters::git::FakeGit;
+use headwork_adapters::host::fake::FakeHost;
 use headwork_core::review::{Instance, Level, NodeId, ReviewTrigger};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, NodeState, PermissionMode, ProjectName, Resolution,
@@ -40,6 +44,27 @@ fn headwork(home: &Path, args: &[&str]) -> Output {
         .env_remove(headwork_adapters::runtime::ENV_SESSION)
         .output()
         .unwrap()
+}
+
+fn reopen_write(w: &World, id: i64, body: &[u8]) -> WriteAnswer {
+    let config = Config::parse_tuned(&fixture("config.toml"), "config.toml").unwrap();
+    let home = Home::at(Some(w.home.path().to_path_buf())).unwrap();
+    let host = FakeHost::new();
+    let env = Env {
+        home: &home,
+        config: &config,
+        host: &host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    };
+    let action = WriteAction::parse(WritePath::ReopenFinding { id }, body).unwrap();
+    actions::run(
+        &mut w.store(),
+        &env,
+        &FakeGit::new(),
+        &SystemDetach,
+        &action,
+    )
 }
 
 fn stdout(output: &Output) -> String {
@@ -692,30 +717,18 @@ fn a_refused_link_to_the_reviewed_item_files_the_item_unlinked_with_a_note() {
 }
 
 #[test]
-fn the_dashboard_route_reopens_a_finding_like_the_cli_and_refuses_what_the_op_refuses() {
+fn the_reopen_write_reopens_a_finding_like_the_cli_and_refuses_what_the_op_refuses() {
     let w = world(
         MergeMode::Ask,
         &[Resolution::ReviewerKept, Resolution::Fixed],
         ReviewTrigger::Deliver,
     );
-    let token = Token::random();
-    let hex = token.hex();
-    let writes = Writes::new(token, w.home.path().to_path_buf());
-    let headers = WriteHeaders {
-        despite_pause: false,
-        origin: Some("http://127.0.0.1:8740"),
-        fetch_site: Some("same-origin"),
-        content_type: Some("application/json"),
-        token: Some(&hex),
-        tailnet: None,
-    };
-    let post =
-        |id: i64, body: &[u8]| writes.answer(WritePath::ReopenFinding { id }, &headers, 8740, body);
+    let post = |id: i64, body: &[u8]| reopen_write(&w, id, body);
 
     assert_eq!(
         headwork::ops::review_reopen::check(&w.store(), w.findings[0]).unwrap(),
         Resolution::UserDropped,
-        "the page's check names the move"
+        "the check names the move"
     );
     assert!(
         headwork::ops::review_reopen::check(&w.store(), w.findings[1]).is_err(),
@@ -837,30 +850,14 @@ fn annotate_names_the_move_or_the_refusal_of_each_decided_finding() {
 }
 
 #[test]
-fn the_dashboard_route_reopens_an_accepted_finding_of_a_done_review_through_the_backlog() {
+fn the_reopen_write_reopens_an_accepted_finding_of_a_done_review_through_the_backlog() {
     let w = world(
         MergeMode::Ask,
         &[Resolution::CitedAccepted],
         ReviewTrigger::Finish,
     );
     merged_pr(&w);
-    let token = Token::random();
-    let hex = token.hex();
-    let writes = Writes::new(token, w.home.path().to_path_buf());
-    let headers = WriteHeaders {
-        despite_pause: false,
-        origin: None,
-        fetch_site: None,
-        content_type: Some("application/json"),
-        token: Some(&hex),
-        tailnet: None,
-    };
-    let answer = writes.answer(
-        WritePath::ReopenFinding { id: w.findings[0] },
-        &headers,
-        8740,
-        b"{}".as_slice(),
-    );
+    let answer = reopen_write(&w, w.findings[0], b"{}");
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(answer.body[0]["to"], "user-kept");
     assert_eq!(answer.body[0]["route"], "backlog");

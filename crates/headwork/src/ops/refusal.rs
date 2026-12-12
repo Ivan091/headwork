@@ -72,7 +72,7 @@ impl Refusal {
                 format!(
                     "this shell carries session `{id}` (the environment variable HEADWORK_SESSION), so it acts as that \
                      worker, and a worker does not {verb}: the user runs it from a plain terminal that does not carry \
-                     HEADWORK_SESSION, or from the dashboard if it offers it"
+                     HEADWORK_SESSION"
                 )
             },
         );

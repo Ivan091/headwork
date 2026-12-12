@@ -34,8 +34,7 @@ impl Pass {
 }
 
 /// The stages in run order with their cadence. A stage missing here is slow.
-pub const STAGES: [(&str, Cadence); 39] = [
-    ("dash", Cadence::Fast),
+pub const STAGES: [(&str, Cadence); 38] = [
     ("host_loss", Cadence::Fast),
     ("rules", Cadence::Slow),
     ("trust_prompts", Cadence::Slow),
@@ -128,11 +127,9 @@ mod tests {
     }
 
     #[test]
-    fn the_dashboard_and_the_host_check_run_in_every_pass_and_come_first() {
-        assert_eq!(cadence_of("dash"), Cadence::Fast, "dash");
+    fn the_host_check_runs_in_every_pass_and_comes_first() {
         assert_eq!(cadence_of("host_loss"), Cadence::Fast, "host_loss");
-        assert_eq!(STAGES[0].0, "dash", "the dashboard is first");
-        assert_eq!(STAGES[1].0, "host_loss", "then the host check");
+        assert_eq!(STAGES[0].0, "host_loss", "the host check is first");
     }
 
     #[test]

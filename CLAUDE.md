@@ -33,7 +33,7 @@ docs/                   design, research, trials, decisions; reference.md is gen
 ```
 
 Per-feature detail (MCP tools, close and exit ladders, leads, reviews, explorations, backlog, gates, jobs, usage, migration
-notes, the dashboard) is in `docs/internals.md`. How headwork runs on this machine (the tick schedule, panes and titles,
+notes) is in `docs/internals.md`. How headwork runs on this machine (the tick schedule, panes and titles,
 folder trust, park and resume, the step-0 migration and its undo) is in `docs/operations.md`. Read them before changing
 those areas.
 
@@ -48,9 +48,6 @@ cargo run -p headwork -- board             # projects, tasks (parts indented und
 cargo run -p headwork -- status [--all] [--json]   # one line per top-level task, rolled up from its parts
 cargo run -p headwork -- log [<name>]      # the event log, all or one task
 cargo run -p headwork -- graph [--json] [--at T] [--all | --task <name>]   # the agents working together as nodes and edges (docs/dashboard.md)
-cargo run -p headwork -- dash [--port 8740] [--open]   # the agent graph as a web page on http://127.0.0.1:8740/#t=<token>, backlog writes behind the token (kept across runs), until Ctrl+C
-cargo run -p headwork -- dash --tailnet <machine>.<tailnet>.ts.net   # the running page's address for the phone, behind `tailscale serve` (docs/dashboard.md, section 8b)
-cargo run -p headwork -- dash [--port P] --rotate-token   # replace the dashboard's kept token; old pages and phone links turn read only (section 8a)
 cargo run -p headwork -- spawn <project> <slug> <brief> [--main] [--model M] [--close confirm|silent] [--review N --decided-by user|judged --reason "..."] [--allow-ask "<cmd>"]... [--backlog ID] [--migration] [--scene ID]   # a task in its own pane, or queued
 cargo run -p headwork -- queue [--order a,b]   # order the queue, start every queued task that fits
 cargo run -p headwork -- dispatch [status] [--json] | pause [--note N] | resume   # the dispatch pause: nothing new starts and nothing stopped comes back; `--despite-pause` on a start by hand overrides it for that one task (docs/internals.md)
@@ -71,7 +68,7 @@ cargo run -p headwork -- backlog import [--file P] [--dry-run] | export [--file 
 cargo run -p headwork -- digest [--json]   # "Needs you": asks, backlog items due, migration notes, waiting pull requests, old findings (docs/backlog.md, section 8)
 cargo run -p headwork -- snapshot [--out P | --stdout] [--all] [--json]   # the board and the backlog as one Markdown file to share; read only, default <home>/snapshots/<stamp>.md (docs/internals.md, "The snapshot")
 cargo run -p headwork -- park [--deadline S]   # recaps, jobs stopped at checkpoints, panes closed: safe to restart
-cargo run -p headwork -- restart [--deadline S] [--wait S]   # park, end the tick and dash processes, name what holds a task folder, start the tick, resume (docs/operations.md)
+cargo run -p headwork -- restart [--deadline S] [--wait S]   # park, end the tick processes, name what holds a task folder, start the tick, resume (docs/operations.md)
 cargo run -p headwork -- resume [--logon] [--wait S]   # after the restart: panes back with their recaps, jobs restarted
 cargo run -p headwork -- gate run cpu|gpu -- <cmd...>   # wait for a machine-wide slot, run the command holding it, exit with its code
 cargo run -p headwork -- gate status [--json]   # each gate class: count, holders (task, command, age, stale), waiters

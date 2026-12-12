@@ -1,0 +1,27 @@
+id = "2026-12-12-dashboard-removed"
+title = "The web dashboard is gone: drop [dash] from the config, end the old server, turn off the Tailscale forward"
+since = "2026-12-12"
+requires = ["headwork"]
+why = """headwork no longer has a web dashboard: the `headwork dash` command, its page, its write token, the tick stage that \
+kept it running, the `doctor` check, the `worker-dash-write` guard rule and the `[dash]` config keys are removed. The console \
+(its MCP tools, also from the Claude app over Remote Control) and the CLI replace it; go, park, resume and dispatch \
+pause or resume are the grill's Go pick or typed `headwork ...` commands. A config that still has a `[dash]` table loads \
+with one warning and the table is ignored; delete it from ~/.headwork/config.toml and from the machine profile's versioned \
+headwork.toml. A `headwork dash` process still running from before the update ends by itself when it tries to hand over to the \
+new build (the new binary has no `dash` command); the agent step ends one that is left over and deletes the saved page tokens. \
+If the phone reached the page through `tailscale serve` on port 8740, turn that forward off."""
+
+[[step]]
+kind = "confirm"
+run = "bash scripts/drop-dash-config.sh ~/.headwork/config.toml ~/.claude/machines/{machine}/headwork.toml"
+backup = "cp ~/.headwork/config.toml ~/.headwork/config.toml.pre-dash-removed"
+
+[[step]]
+kind = "user"
+say = """On the machine where the phone reached the dashboard, turn the Tailscale forward off: run `tailscale serve status`, \
+and if it forwards port 8740, run `tailscale serve --https=443 off` (or `tailscale serve reset` when nothing else is served). \
+Skip this on a machine that never set it up."""
+
+[[step]]
+kind = "agent"
+run = "bash scripts/end-old-dash.sh"

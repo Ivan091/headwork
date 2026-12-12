@@ -1,4 +1,4 @@
-//! What `headwork restart` decides on: which running programs are headwork's own tick and dashboard, and which
+//! What `headwork restart` decides on: which running programs are headwork's own tick, and which
 //! programs hold a task's folder. Pure: the binary reads the processes and acts on the answer.
 
 use serde::Serialize;
@@ -24,8 +24,6 @@ pub struct Seen {
 pub enum DaemonKind {
     /// `headwork tick`, run by the scheduled task.
     Tick,
-    /// `headwork dash`, the web dashboard.
-    Dash,
 }
 
 impl DaemonKind {
@@ -34,7 +32,6 @@ impl DaemonKind {
     pub const fn word(self) -> &'static str {
         match self {
             Self::Tick => "tick",
-            Self::Dash => "dash",
         }
     }
 }
@@ -104,7 +101,7 @@ fn home_of(args: &[String]) -> Option<String> {
     })
 }
 
-/// The headwork tick and dashboard processes to end.
+/// The headwork tick processes to end.
 ///
 /// Never `own` or any of its ancestors, never an MCP server or a session's launcher (the park already ended them), and
 /// never one that names another headwork home than `home`. The windowless launcher `headworkw` counts, and comes first: it
@@ -137,7 +134,6 @@ pub fn daemons(seen: &[Seen], own: u32, home: &str) -> Vec<Daemon> {
                 .as_str()
             {
                 "tick" => DaemonKind::Tick,
-                "dash" => DaemonKind::Dash,
                 _ => return None,
             };
             Some((stem(&s.image) != "headworkw", Daemon { pid: s.pid, kind }))
@@ -214,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn ticks_and_dashboards_are_daemons() {
+    fn only_ticks_are_daemons() {
         let all = [
             seen(1, None, "headwork.exe", &["headwork", "restart"], None),
             seen(2, None, "headwork.exe", &["headwork", "tick"], None),
@@ -251,14 +247,14 @@ mod tests {
         ];
         let found = daemons(&all, 1, "s:/h/");
         let pids: Vec<u32> = found.iter().map(|d| d.pid).collect();
-        assert_eq!(pids, vec![2, 3, 6], "{found:?}");
-        assert_eq!(found[1].kind, DaemonKind::Dash);
+        assert_eq!(pids, vec![2, 6], "{found:?}");
+        assert_eq!(found[1].kind, DaemonKind::Tick);
     }
 
     #[test]
     fn the_restart_and_every_ancestor_are_never_ended_and_a_cycle_ends_the_walk() {
         let all = [
-            seen(1, Some(2), "headwork.exe", &["headwork", "dash"], None),
+            seen(1, Some(2), "headwork.exe", &["headwork", "tick"], None),
             seen(2, Some(3), "headwork.exe", &["headwork", "tick"], None),
             seen(3, Some(2), "headwork.exe", &["headwork", "tick"], None),
             seen(4, Some(1), "headwork.exe", &["headwork", "restart"], None),

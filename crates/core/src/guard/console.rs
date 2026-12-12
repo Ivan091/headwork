@@ -31,14 +31,6 @@ pub fn admin_hint(sub: &str) -> &'static str {
     }
 }
 
-/// A dashboard write or token read denied under the console's admin rule, with the reason kept.
-pub(super) fn as_admin(decision: Decision) -> Decision {
-    match decision {
-        Decision::Deny(verdict) => Decision::deny(RuleId::ConsoleAdmin, verdict.reason),
-        other @ (Decision::Allow | Decision::Rewrite(_)) => other,
-    }
-}
-
 /// Decides one simple command of the console's Bash line.
 pub(super) fn check_command(scope: &Scope, command: &SimpleCommand) -> Decision {
     if let Some(decision) = user_only(scope, command) {
@@ -154,7 +146,6 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
         "rule" => next == Some("test"),
         "restore" => rest.is_empty(),
         "reap" | "clean" => flag("--dry-run"),
-        "dash" => flag("--tailnet") && !flag("--rotate-token"),
         _ => false,
     }
 }

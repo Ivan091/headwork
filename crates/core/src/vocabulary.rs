@@ -698,12 +698,10 @@ text_enum!(
         WorkerBacklogCli => "worker-backlog-cli",
         /// A worker or an explorer runs `headwork hook ...` from its shell instead of leaving hooks to Claude Code.
         WorkerHookCli => "worker-hook-cli",
-        /// A worker or an explorer reads a dashboard token file or sends a write to the dashboard's loopback API.
-        WorkerDashWrite => "worker-dash-write",
         /// A worker runs an admin command of the headwork CLI (spawn, queue, park, close of another task...) or the
         /// MCP server (`headwork mcp`), directly or behind a launcher (`cmd /c`, `powershell -Command`, `Start-Process`,
-        /// `iex`, `bash -c`) or a wrapper (`nice`, `timeout`, ...); changes `HEADWORK_HOME` for headwork (open to a line
-        /// of `headwork dash` alone and to sandbox homes; a mention in a here-document body, or on a line whose only
+        /// `iex`, `bash -c`) or a wrapper (`nice`, `timeout`, ...); changes `HEADWORK_HOME` for headwork (open to sandbox homes;
+        /// a mention in a here-document body, or on a line whose only
         /// headwork commands are `headwork wait` or `headwork migrate check`, is not a change); writes
         /// `HEADWORK_SESSION` or `HEADWORK_ROLE` anywhere on the line, whatever the program, or removes one; names any
         /// of the three on a PowerShell line, a read too; hides a headwork command in a shell fed from stdin;
@@ -825,7 +823,6 @@ impl RuleId {
             | Self::SubagentOpus
             | Self::WorkerLongJob
             | Self::WorkerBacklogCli
-            | Self::WorkerDashWrite
             | Self::WorkerGitOutside
             | Self::AskPush
             | Self::StopWaitUnwatched

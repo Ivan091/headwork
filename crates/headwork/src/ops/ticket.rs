@@ -4,14 +4,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use headwork_core::backlog::{OutputKind, is_file_kind};
 use headwork_core::update::parse_utc;
 use headwork_store::{ItemOutput, ItemOutputs, ItemRef, ItemReport, ItemView};
 
 const RECAP_LINES: usize = 10;
 
-/// How far apart a recap and a report of the same task may be, in milliseconds, to show as one Activity entry. The same
-/// 600 seconds as `entriesOf` in `dash/ticket.js`; change them together.
+/// How far apart a recap and a report of the same task may be, in milliseconds, to show as one Activity entry: 600 seconds.
 const MERGE_WINDOW_MS: u64 = 600_000;
 
 const HIDDEN_KINDS: [&str; 2] = ["decision", "review_summary"];
@@ -133,34 +131,6 @@ fn review_lines(view: &ItemView) -> Vec<String> {
         .collect()
 }
 
-/// The dashboard a ticket page points at: the loopback port `headwork dash` serves on (`[dash] port`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Viewer {
-    /// The port.
-    pub port: u16,
-}
-
-impl Viewer {
-    fn base(self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
-    }
-
-    fn panel(self, item: i64) -> String {
-        format!("{}/#item={item}", self.base())
-    }
-
-    fn output_url(self, output: &ItemOutput) -> Option<String> {
-        let kind = output.kind.parse::<OutputKind>().ok()?;
-        let route = if is_file_kind(kind) { "file" } else { "view" };
-        Some(format!(
-            "{}/api/items/{}/outputs/{}/{route}",
-            self.base(),
-            output.item_id,
-            output.id
-        ))
-    }
-}
-
 fn millis(stamp: &str) -> u64 {
     parse_utc(stamp).unwrap_or(0)
 }
@@ -184,7 +154,7 @@ fn report_line(report: &ItemReport) -> String {
     )
 }
 
-/// The Activity entries of `view`, newest first, as the dashboard's `entriesOf` in `dash/ticket.js` builds them: an ask at
+/// The Activity entries of `view`, newest first, as one list: an ask at
 /// its answer time, a review at its finish time, a recap merged with the first unused report of the same task within
 /// [`MERGE_WINDOW_MS`], any other report alone.
 fn activity(view: &ItemView) -> Vec<String> {
@@ -248,13 +218,13 @@ fn description(view: &ItemView) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-/// The plain-text ticket page of `view`, following the dashboard's ticket panel (`docs/dashboard.md`, section 7e).
+/// The plain-text ticket page of `view`.
 ///
 /// The first line is `#id title` (the text when there is no title). Fields always prints; Description, Dependencies,
 /// Children, Tasks, Pull requests, Activity (asks, reviews, recaps and reports in one list, newest first), and the output
-/// sections print only when they have lines. The page ends with the panel's link on `viewer`.
+/// sections print only when they have lines.
 #[must_use]
-pub fn render(view: &ItemView, viewer: Viewer) -> String {
+pub fn render(view: &ItemView) -> String {
     let head = if view.title.trim().is_empty() {
         &view.text
     } else {
@@ -347,12 +317,11 @@ pub fn render(view: &ItemView, viewer: Viewer) -> String {
         .collect();
     section(&mut text, "PR comments", &comments);
     section(&mut text, "Activity", &activity(view));
-    text.push_str(&render_outputs(&view.outputs, viewer));
-    let _ = writeln!(text, "\npanel: {}", viewer.panel(view.id));
+    text.push_str(&render_outputs(&view.outputs));
     text
 }
 
-fn output_line(output: &ItemOutput, item: bool, viewer: Viewer) -> String {
+fn output_line(output: &ItemOutput, item: bool) -> String {
     let at = output
         .path
         .as_deref()
@@ -375,12 +344,8 @@ fn output_line(output: &ItemOutput, item: bool, viewer: Viewer) -> String {
     } else {
         format!(" ({} lines)", output.body.lines().count())
     };
-    let link = viewer
-        .output_url(output)
-        .map(|url| format!("\n    view: {url}"))
-        .unwrap_or_default();
     format!(
-        "{on}{} [{}] {}{size}{at}{gone} by {by}, {}{link}",
+        "{on}{} [{}] {}{size}{at}{gone} by {by}, {}",
         output.id, output.kind, output.title, output.created_at
     )
 }
@@ -393,13 +358,12 @@ fn shown(outputs: &[ItemOutput]) -> impl Iterator<Item = &ItemOutput> {
 
 /// The sections Reports, Replaced outputs and (for an epic) Children's outputs, each only when it has lines.
 ///
-/// `decision` and `review_summary` outputs are left out, as in the panel: Activity already shows them. A text output gets
-/// the `view:` URL of its viewer, a preview or render the URL of its `file` route.
+/// `decision` and `review_summary` outputs are left out, Activity already shows them.
 #[must_use]
-pub fn render_outputs(outputs: &ItemOutputs, viewer: Viewer) -> String {
+pub fn render_outputs(outputs: &ItemOutputs) -> String {
     let mut text = String::new();
     let current: Vec<String> = shown(&outputs.current)
-        .map(|output| output_line(output, false, viewer))
+        .map(|output| output_line(output, false))
         .collect();
     section(&mut text, "Reports", &current);
     let history: Vec<String> = shown(&outputs.history)
@@ -408,12 +372,12 @@ pub fn render_outputs(outputs: &ItemOutputs, viewer: Viewer) -> String {
                 .superseded_by
                 .map(|id| format!(" (replaced by {id})"))
                 .unwrap_or_default();
-            format!("{}{by}", output_line(output, false, viewer))
+            format!("{}{by}", output_line(output, false))
         })
         .collect();
     section(&mut text, "Replaced outputs", &history);
     let children: Vec<String> = shown(&outputs.children)
-        .map(|output| output_line(output, true, viewer))
+        .map(|output| output_line(output, true))
         .collect();
     section(&mut text, "Children's outputs", &children);
     text
@@ -443,10 +407,6 @@ mod tests {
     use headwork_store::{
         ItemAsk, ItemOutput, ItemOutputs, ItemPr, ItemRecap, ItemReport, ItemView,
     };
-
-    use super::Viewer;
-
-    const VIEWER: Viewer = Viewer { port: 8740 };
 
     fn pr() -> ItemPr {
         ItemPr {
@@ -571,31 +531,27 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_ticket_prints_fields_and_the_panel_link_and_no_none() {
-        let page = super::render(&view(), VIEWER);
+    fn an_empty_ticket_prints_fields_and_no_none() {
+        let page = super::render(&view());
         assert!(page.starts_with("#5 Short title\n"), "{page}");
         assert!(page.contains("\nFields\n"), "{page}");
         assert!(!page.contains("none"), "{page}");
         for heading in ["Description", "Activity", "Reports", "Tasks", "Children"] {
             assert!(!page.contains(heading), "{heading}: {page}");
         }
-        assert!(
-            page.ends_with("panel: http://127.0.0.1:8740/#item=5\n"),
-            "{page}"
-        );
     }
 
     #[test]
     fn the_header_uses_the_title_and_a_longer_text_becomes_the_description() {
         let mut item = view();
         item.text = "Short title\nwith the long story".to_owned();
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         assert!(
             page.contains("\nDescription\n  Short title\n  with the long story\n"),
             "{page}"
         );
         item.title = String::new();
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         assert!(
             page.starts_with("#5 Short title\nwith the long story\n"),
             "{page}"
@@ -610,7 +566,7 @@ mod tests {
             .push(recap("headwork-x", "2026-12-01T10:00:00Z"));
         item.reports
             .push(report("headwork-x", "2026-12-01T10:09:59Z"));
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         assert_eq!(page.matches("recap headwork-x").count(), 1, "{page}");
         assert!(page.contains("[done] shipped"), "{page}");
         assert!(!page.contains(" report headwork-x"), "{page}");
@@ -625,7 +581,7 @@ mod tests {
             .push(report("headwork-x", "2026-12-01T10:10:01Z"));
         item.reports
             .push(report("headwork-y", "2026-12-01T10:00:30Z"));
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         assert!(page.contains(" report headwork-x [done]"), "{page}");
         assert!(page.contains(" report headwork-y [done]"), "{page}");
         assert!(!page.contains("(close) 2026-12-01T10:10:01Z"), "{page}");
@@ -640,7 +596,7 @@ mod tests {
             .push(recap("headwork-x", "2026-12-01T10:01:00Z"));
         item.reports
             .push(report("headwork-x", "2026-12-01T10:00:30Z"));
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         assert_eq!(page.matches("[done] shipped").count(), 1, "{page}");
     }
 
@@ -655,7 +611,7 @@ mod tests {
             .push(recap("headwork-x", "2026-12-01T09:30:00Z"));
         item.reports
             .push(report("headwork-z", "2026-12-01T11:00:00Z"));
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         let ask_at = page.find("ask #1").unwrap();
         let report_at = page.find("report headwork-z").unwrap();
         let recap_at = page.find("recap headwork-x").unwrap();
@@ -672,7 +628,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         item.recaps.push(long);
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         assert!(
             page.contains("line 10") && !page.contains("line 11"),
             "{page}"
@@ -689,7 +645,7 @@ mod tests {
         for (id, kind) in [(1, "decision"), (2, "review_summary"), (3, "report")] {
             item.outputs.current.push(output(id, kind));
         }
-        let page = super::render(&item, VIEWER);
+        let page = super::render(&item);
         assert!(page.contains("\nReports\n"), "{page}");
         assert!(page.contains("3 [report]"), "{page}");
         assert!(
@@ -700,28 +656,7 @@ mod tests {
             current: vec![output(1, "decision")],
             ..ItemOutputs::default()
         };
-        assert_eq!(super::render_outputs(&only_hidden, VIEWER), "");
-    }
-
-    #[test]
-    fn a_text_output_gets_its_view_url_and_a_file_output_its_file_url() {
-        let outputs = ItemOutputs {
-            current: vec![output(7, "plan"), output(8, "preview"), output(9, "render")],
-            ..ItemOutputs::default()
-        };
-        let page = super::render_outputs(&outputs, VIEWER);
-        assert!(
-            page.contains("view: http://127.0.0.1:8740/api/items/5/outputs/7/view"),
-            "{page}"
-        );
-        assert!(
-            page.contains("view: http://127.0.0.1:8740/api/items/5/outputs/8/file"),
-            "{page}"
-        );
-        assert!(
-            page.contains("view: http://127.0.0.1:8740/api/items/5/outputs/9/file"),
-            "{page}"
-        );
+        assert_eq!(super::render_outputs(&only_hidden), "");
     }
 
     #[test]

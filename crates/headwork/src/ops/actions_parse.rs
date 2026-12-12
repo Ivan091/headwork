@@ -821,13 +821,6 @@ mod tests {
             let refused = WriteAction::parse(WritePath::Add, body).unwrap_err();
             assert_eq!(refused.status, 400, "{}", String::from_utf8_lossy(body));
         }
-        assert_eq!(
-            WritePath::of("/api/items/7/start-now"),
-            Some(WritePath::Item {
-                id: 7,
-                verb: ItemVerb::StartNow
-            })
-        );
         assert!(
             WriteAction::Item {
                 id: 7,
