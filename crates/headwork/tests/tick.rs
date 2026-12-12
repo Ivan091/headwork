@@ -9056,25 +9056,60 @@ mod comment_lines {
         assert_eq!(count(&w, "pr-comment-held"), 3, "a new reason");
     }
 
+    fn held_reason(w: &World, task: &Task) -> String {
+        w.store
+            .last_task_event_data(task.id, "pr-comment-held")
+            .unwrap()
+            .unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn sql(w: &World, statement: &str) {
+        let conn = rusqlite::Connection::open(w.home.root().join("state.db")).unwrap();
+        conn.execute_batch(statement).unwrap();
+    }
+
     #[test]
-    fn an_ended_session_holds_the_comment_with_its_reason() {
-        let (mut w, task, _surface) = comment_world();
-        let mut child = w.children.remove(0);
-        child.kill().unwrap();
-        child.wait().unwrap();
+    fn an_ended_session_holds_the_comment_as_session_ended() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, BUSY_SCREEN);
         w.git
             .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
         run_tick(&mut w);
-        let held = w
-            .store
-            .last_task_event_data(task.id, "pr-comment-held")
-            .unwrap()
-            .unwrap();
-        assert!(
-            ["session-ended", "state"].contains(&held["reason"].as_str().unwrap()),
-            "{held}"
-        );
+        assert_eq!(held_reason(&w, &task), "busy", "first reason");
+        sql(&w, "UPDATE sessions SET state = 'ended'");
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::Tick,
+        };
+        headwork::ops::pr_comments::type_new(&mut w.store, &env, Actor::Tick).unwrap();
+        assert_eq!(held_reason(&w, &task), "session-ended", "reason");
         assert!(typed(&w).is_empty(), "nothing typed");
+    }
+
+    #[test]
+    fn a_session_without_a_surface_holds_the_comment_as_no_surface() {
+        let (mut w, task, _surface) = comment_world();
+        sql(&w, "UPDATE sessions SET host_surface = NULL");
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(held_reason(&w, &task), "no-surface", "reason");
+    }
+
+    #[test]
+    fn a_task_without_a_session_holds_the_comment_as_no_session() {
+        let (mut w, task, _surface) = comment_world();
+        sql(&w, "PRAGMA foreign_keys = OFF; DELETE FROM sessions;");
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(held_reason(&w, &task), "no-session", "reason");
     }
 
     #[test]
