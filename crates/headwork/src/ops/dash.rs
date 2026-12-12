@@ -2129,6 +2129,32 @@ mod tests {
     }
 
     #[test]
+    fn read_all_is_post_only_on_loopback_and_tailnet_hosts() {
+        let url = "/api/items/read-all";
+        let expected = Route::Write(WritePath::ReadAll);
+        assert_eq!(route("POST", url, HOST, 8740), expected, "loopback");
+        assert_eq!(
+            route_reached("POST", url, Some(Reach::Tailnet("pc.tail1234.ts.net"))),
+            expected,
+            "tailnet"
+        );
+        for method in ["GET", "PUT", "DELETE"] {
+            assert!(
+                matches!(
+                    route(method, url, HOST, 8740),
+                    Route::MethodNotAllowed | Route::NotFound | Route::BadRequest(_)
+                ),
+                "{method}"
+            );
+        }
+        assert_eq!(
+            route("POST", url, Some("evil.example:8740"), 8740),
+            Route::BadHost,
+            "foreign host"
+        );
+    }
+
+    #[test]
     fn the_crossing_reducer_is_served_as_script_and_loaded_before_the_page_script() {
         let asset = ASSETS
             .iter()

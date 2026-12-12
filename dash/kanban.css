@@ -594,6 +594,22 @@ body[data-view="board"] #board {
   background: var(--surface);
 }
 
+.kb-unread-all {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px solid var(--blue);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  cursor: pointer;
+}
+
+.kb-unread-all:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .unread-dot-mark {
   color: var(--blue);
 }

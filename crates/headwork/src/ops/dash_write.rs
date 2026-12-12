@@ -383,6 +383,8 @@ pub enum WritePath {
     Go,
     /// `POST /api/items/order`: put an item before another, or last.
     Order,
+    /// `POST /api/items/read-all`: mark the results of every unread item read.
+    ReadAll,
     /// `POST /api/items/<id>/edit`: change an item's fields.
     Edit {
         /// The item.
@@ -542,6 +544,7 @@ impl WritePath {
             "/api/groom" => return Some(Self::Groom),
             "/api/items/go" => return Some(Self::Go),
             "/api/items/order" => return Some(Self::Order),
+            "/api/items/read-all" => return Some(Self::ReadAll),
             _ => {}
         }
         if let Some(rest) = path.strip_prefix("/api/tasks/") {
@@ -606,11 +609,12 @@ impl WritePath {
             Self::RereadOutput { .. } => 13,
             Self::Item { .. } => 14,
             Self::Action(_) => 15,
+            Self::ReadAll => 16,
         }
     }
 
     /// How many kinds of write there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
 
     /// One write of every kind, at the place of its [`Self::ordinal`].
     pub const KINDS: [Self; Self::COUNT] = [
@@ -633,6 +637,7 @@ impl WritePath {
             verb: ItemVerb::Start,
         },
         Self::Action(ActionPath::Clean),
+        Self::ReadAll,
     ];
 
     /// The URL path that names this write. The match names every variant, so a new one does not compile until it has
@@ -646,6 +651,7 @@ impl WritePath {
             Self::Groom => "/api/groom".to_owned(),
             Self::Go => "/api/items/go".to_owned(),
             Self::Order => "/api/items/order".to_owned(),
+            Self::ReadAll => "/api/items/read-all".to_owned(),
             Self::Edit { id } => format!("/api/items/{id}/edit"),
             Self::Depend { id } => format!("/api/items/{id}/depend"),
             Self::Undepend { id } => format!("/api/items/{id}/undepend"),
@@ -683,6 +689,7 @@ pub fn route_samples() -> Vec<String> {
             | WritePath::Groom
             | WritePath::Go
             | WritePath::Order
+            | WritePath::ReadAll
             | WritePath::Edit { .. }
             | WritePath::Depend { .. }
             | WritePath::Undepend { .. }
@@ -835,6 +842,10 @@ struct AddBody {
     migration: Option<bool>,
     scene: Option<String>,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadAllBody {}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1086,6 +1097,8 @@ pub enum WriteAction {
         /// The item it goes before; last when absent.
         before: Option<i64>,
     },
+    /// Mark the results of every unread item read.
+    ReadAll,
     /// Start the dependencies of an item (`ids` absent: the whole frontier minus the paused and the held).
     StartDeps {
         /// The item that waits.
@@ -1148,6 +1161,7 @@ impl WriteAction {
             | Self::Block { .. }
             | Self::Go { .. }
             | Self::Order { .. }
+            | Self::ReadAll
             | Self::ReopenFinding { .. }
             | Self::RereadOutput { .. }
             | Self::Item {
@@ -1227,6 +1241,10 @@ impl WriteAction {
                     ids: ids(go.ids)?,
                     on: go.on,
                 })
+            }
+            WritePath::ReadAll => {
+                let _: ReadAllBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::ReadAll)
             }
             WritePath::Order => {
                 let order: OrderBody = serde_json::from_slice(body).map_err(bad)?;
@@ -1350,6 +1368,7 @@ impl WriteAction {
             Self::Block { .. } => "block",
             Self::Go { .. } => "go",
             Self::Order { .. } => "order",
+            Self::ReadAll => "read-all",
             Self::CancelTask { .. } => "cancel-task",
             Self::Reanalyze { .. } => "reanalyze",
             Self::ReopenFinding { .. } => "reopen-finding",
@@ -1372,6 +1391,7 @@ impl WriteAction {
             | Self::Groom { .. }
             | Self::Go { .. }
             | Self::Order { .. }
+            | Self::ReadAll
             | Self::Edit { .. }
             | Self::Depend { .. }
             | Self::Undepend { .. }
@@ -1388,6 +1408,7 @@ impl WriteAction {
         match self {
             Self::Add { .. }
             | Self::Groom { .. }
+            | Self::ReadAll
             | Self::ReopenFinding { .. }
             | Self::CancelTask { .. }
             | Self::Action(_) => Vec::new(),
@@ -1834,6 +1855,10 @@ fn act(
         WriteAction::Undepend { id, on } => changed(&backlog::undepend(store, env, *id, *on)?),
         WriteAction::Block { id, reason, note } => {
             changed(&backlog::block(store, env, None, *id, *reason, Some(note))?)
+        }
+        WriteAction::ReadAll => {
+            let marked = unread::read(store, env.actor, unread::ReadTarget::All)?;
+            done(&serde_json::json!({ "marked": marked }))
         }
         WriteAction::Order { id, before } => changed(&backlog::order(store, env, *id, *before)?),
         WriteAction::Go { ids, on } => {

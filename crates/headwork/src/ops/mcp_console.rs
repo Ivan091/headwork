@@ -263,11 +263,16 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_read",
-        description: "Mark the results of a finished item read, or unread with `unread`.",
+        description: "Mark the results of a finished item read, or unread with `unread`; or with `all` mark every \
+            unread result read. Give exactly one of `id` or `all`.",
         schema: || {
             object(
-                json!({ "id": id_schema("The backlog item."), "unread": { "type": "boolean" } }),
-                &["id"],
+                json!({
+                    "id": id_schema("The backlog item."),
+                    "all": { "type": "boolean", "description": "Mark every unread result read." },
+                    "unread": { "type": "boolean" }
+                }),
+                &[],
             )
         },
     },
@@ -449,6 +454,7 @@ pub const fn parity(path: WritePath) -> Parity {
             Parity::Excluded("go is only the user's word: the op refuses any other actor")
         }
         WritePath::Order => Parity::Tool("backlog_order"),
+        WritePath::ReadAll => Parity::Tool("backlog_read"),
         WritePath::Edit { .. } => Parity::Tool("backlog_edit"),
         WritePath::Depend { .. } => Parity::Tool("backlog_depend"),
         WritePath::Undepend { .. } => Parity::Tool("backlog_undepend"),
@@ -506,6 +512,27 @@ fn integer(args: &Value, key: &str) -> Result<i64> {
 
 fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn read_route(
+    args: &Value,
+    item: impl Fn(ItemVerb) -> Result<(WritePath, Value)>,
+) -> Result<(WritePath, Value)> {
+    let all = flag(args, "all");
+    let has_id = args.get("id").is_some_and(|id| !id.is_null());
+    match (all, has_id) {
+        (true, true) => bail!("give either `id` or `all`, not both"),
+        (false, false) => bail!("give `id` for one item or `all: true` for every unread result"),
+        (true, false) if flag(args, "unread") => {
+            bail!("`all` marks read only: `unread` needs an `id`")
+        }
+        (true, false) => Ok((WritePath::ReadAll, json!({}))),
+        (false, true) => item(if flag(args, "unread") {
+            ItemVerb::Unread
+        } else {
+            ItemVerb::Read
+        }),
+    }
 }
 
 fn word<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -573,11 +600,7 @@ fn route(name: &str, args: &Value) -> Result<Option<(WritePath, Value)>> {
         "backlog_retry" => item(ItemVerb::Retry)?,
         "backlog_cancel" => (WritePath::Cancel, args.clone()),
         "backlog_order" => (WritePath::Order, args.clone()),
-        "backlog_read" => item(if flag(args, "unread") {
-            ItemVerb::Unread
-        } else {
-            ItemVerb::Read
-        })?,
+        "backlog_read" => read_route(args, item)?,
         "task_close" => task_action(|task| ActionPath::Close { task }, &["task"])?,
         "task_drop" => {
             let (path, mut body) = task_action(|task| ActionPath::Drop { task }, &["task"])?;
@@ -797,6 +820,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn backlog_read_takes_exactly_one_of_id_or_all() {
+        let (path, body) = route("backlog_read", &json!({ "all": true }))
+            .unwrap()
+            .unwrap();
+        assert_eq!(path, WritePath::ReadAll);
+        assert_eq!(body, json!({}));
+        let (path, _) = route("backlog_read", &json!({ "id": 4 })).unwrap().unwrap();
+        assert_eq!(
+            path,
+            WritePath::Item {
+                id: 4,
+                verb: ItemVerb::Read
+            }
+        );
+        let (path, _) = route("backlog_read", &json!({ "id": 4, "unread": true }))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            path,
+            WritePath::Item {
+                id: 4,
+                verb: ItemVerb::Unread
+            }
+        );
+        let both = route("backlog_read", &json!({ "id": 4, "all": true })).unwrap_err();
+        assert!(both.to_string().contains("not both"), "{both}");
+        let neither = route("backlog_read", &json!({})).unwrap_err();
+        assert!(neither.to_string().contains("`all: true`"), "{neither}");
+        let unread_all =
+            route("backlog_read", &json!({ "all": true, "unread": true })).unwrap_err();
+        assert!(
+            unread_all.to_string().contains("`unread` needs an `id`"),
+            "{unread_all}"
+        );
+        assert_eq!(parity(WritePath::ReadAll), Parity::Tool("backlog_read"));
     }
 
     #[test]

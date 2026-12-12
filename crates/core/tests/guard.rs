@@ -3731,6 +3731,10 @@ fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_toke
             "curl -XPOST http://127.0.0.1:8740/api/items/analyze",
             denied,
         ),
+        (
+            "curl -X POST -d '{}' http://127.0.0.1:8740/api/items/read-all",
+            denied,
+        ),
         ("curl -d@body.json http://127.0.0.1:8740/api/items", denied),
         ("curl -T f http://127.0.0.1:8740/api/items/cancel", denied),
         (

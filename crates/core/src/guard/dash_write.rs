@@ -77,7 +77,7 @@ const FINDINGS_ROUTE: &str = "/api/findings";
 const FINDING_ACTION: &str = "reopen";
 
 /// The routes under [`ITEMS_ROUTE`] that take no id.
-const BULK_ACTIONS: &[&str] = &["analyze", "cancel", "go", "order"];
+const BULK_ACTIONS: &[&str] = &["analyze", "cancel", "go", "order", "read-all"];
 
 /// The folder and action of an output's write route, `/api/items/<id>/outputs/<output id>/reread`.
 const OUTPUTS_FOLDER: &str = "outputs";

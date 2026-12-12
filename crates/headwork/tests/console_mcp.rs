@@ -16,8 +16,9 @@ use headwork::ops::mcp_console::CONSOLE_TOOL_NAMES;
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::AskKind;
+use headwork_core::backlog::{BacklogActor, OutputKind, Target};
 use headwork_core::{Actor, Config, Role};
-use headwork_store::{EventFilter, NewAsk, NewSession, Store};
+use headwork_store::{BacklogMove, EventFilter, NewAsk, NewOutput, NewSession, Store};
 use serde_json::{Value, json};
 
 mod common;
@@ -291,6 +292,78 @@ fn backlog_edit_never_takes_allowed_commands_or_go() {
     assert!(!is_error, "{text}");
 }
 
+fn unread_explored_item(w: &mut World, slug: &str) -> i64 {
+    let explorer = explore_task(w, slug);
+    w.console("backlog_add", &json!({ "project": "demo", "text": slug }));
+    let id = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|item| item.draft.text == slug)
+        .unwrap()
+        .id;
+    w.store
+        .move_backlog_item(
+            id,
+            &BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    w.store
+        .add_output(
+            &NewOutput {
+                item_id: id,
+                task_id: Some(explorer.id.0),
+                kind: OutputKind::Report,
+                title: "findings",
+                body: "body",
+                url: None,
+                path: None,
+                meta: None,
+                created_by: "explorer",
+            },
+            Actor::User,
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn backlog_read_all_marks_every_unread_result_as_the_console() {
+    let mut w = world();
+    let first = unread_explored_item(&mut w, "first");
+    let second = unread_explored_item(&mut w, "second");
+    assert_eq!(w.store.unread_results().unwrap().len(), 2, "unread");
+    let (is_error, text) = w.console("backlog_read", &json!({ "id": first, "all": true }));
+    assert!(is_error && text.contains("not both"), "{text}");
+    let (is_error, text) = w.console("backlog_read", &json!({}));
+    assert!(is_error && text.contains("`all: true`"), "{text}");
+    assert_eq!(
+        w.store.unread_results().unwrap().len(),
+        2,
+        "refusals mark nothing"
+    );
+    let mark = w.last_event();
+    let (is_error, text) = w.console("backlog_read", &json!({ "all": true }));
+    assert!(!is_error, "{text}");
+    assert!(w.store.unread_results().unwrap().is_empty(), "all read");
+    let reads: Vec<_> = w
+        .events_after(mark)
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_ITEM_READ)
+        .collect();
+    let mut items: Vec<i64> = reads
+        .iter()
+        .map(|event| event.data["item"].as_i64().unwrap())
+        .collect();
+    items.sort_unstable();
+    assert_eq!(items, vec![first, second], "one item-read each");
+    assert!(
+        reads.iter().all(|event| event.actor == Actor::Console),
+        "{reads:?}"
+    );
+}
+
 #[test]
 fn clean_and_reap_need_dry_run_named() {
     let mut w = world();
@@ -332,7 +405,15 @@ fn answer_goes_through_the_ops_answer_as_the_console() {
     );
 }
 
+fn explore_task(w: &mut World, slug: &str) -> headwork_store::Task {
+    task_of_kind(w, slug, "explore")
+}
+
 fn plain_task(w: &mut World, slug: &str) -> headwork_store::Task {
+    task_of_kind(w, slug, "task")
+}
+
+fn task_of_kind(w: &mut World, slug: &str, kind: &str) -> headwork_store::Task {
     w.store
         .create_task(
             &w.config,
@@ -340,7 +421,7 @@ fn plain_task(w: &mut World, slug: &str) -> headwork_store::Task {
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("demo").unwrap(),
                     slug: headwork_core::Slug::new(slug).unwrap(),
-                    kind: "task".to_owned(),
+                    kind: kind.to_owned(),
                     model: Some(headwork_core::Model::Sonnet),
                     effort: None,
                     in_main: false,
