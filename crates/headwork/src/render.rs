@@ -509,8 +509,9 @@ fn describe(event: &EventRecord) -> String {
 
 /// What a tick found and did.
 #[must_use]
-pub(crate) fn ticked(report: &TickReport) -> String {
-    let mut text = "tick".to_owned();
+pub(crate) fn ticked(report: &TickReport, at: Option<&str>) -> String {
+    let mut text = at.map_or_else(String::new, |time| format!("{time} "));
+    text.push_str("tick");
     if !report.host_up {
         text.push_str(", terminal host not running");
     }

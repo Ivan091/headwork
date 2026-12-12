@@ -26,10 +26,10 @@ run is a `tick-loop-run` event in `headwork log`. When the installed program is 
 schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build: the Windows launcher, at once, and launchd.
 
 The loop runs two kinds of pass. A full pass (every stage) runs every `[tick] every_s`; a fast pass runs only the stages that start no
-child process when nothing is due (`asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
+child process when nothing is due (`dash`, `host_loss`, `asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
 `launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
 `headwork tick --nudge` does it, and so do the stop and session-end hooks and a dashboard write that starts a task or answers an ask.
-Each pass prints `tick-pass: full|fast <n> spawns <ms> ms` to `tick.log`; the spawns of an hour are those of the full passes, a fast
+The dashboard is the first stage, so it is served within a fast pass of the loop starting. A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log`, and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state. `runaway` keeps dividing by the time since the last full pass, its own last run.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh`, wmux and

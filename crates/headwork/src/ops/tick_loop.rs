@@ -22,6 +22,7 @@ use headwork_store::{Store, StoreError};
 use crate::home::Home;
 use crate::ops::build_watch::{build_changed, build_stamp, installed_beside};
 use crate::ops::install::Stamp;
+use crate::ops::tick::{StageTime, slowest};
 use crate::ops::tick_lock::{self, now_s};
 use crate::ops::tick_wake;
 use crate::ops::windowless::{LOG_LIMIT, LOG_NAME};
@@ -164,16 +165,26 @@ fn pass_once<W: Write>(
     store: &mut Store,
     config: &Config,
     pass: Pass,
-    once: &mut impl FnMut(&mut Store, &Config, Pass, &mut W) -> Result<()>,
+    once: &mut impl FnMut(&mut Store, &Config, Pass, &mut W) -> Result<Vec<StageTime>>,
     out: &mut W,
 ) -> Result<bool> {
     let before = spawns::started();
     let began = Instant::now();
     let result = once(store, config, pass, out);
     let used = spawns::started().saturating_sub(before);
+    let at = headwork_store::local_time_now()
+        .and_then(|now| now.split(' ').nth(1).map(str::to_owned))
+        .unwrap_or_default();
+    let stages = result.as_deref().unwrap_or_default();
+    let tail = slowest(stages, 3);
+    let tail = if tail.is_empty() {
+        String::new()
+    } else {
+        format!("; slowest {tail}")
+    };
     writeln!(
         out,
-        "tick-pass: {} {used} spawns {} ms",
+        "{at} tick-pass: {} {used} spawns {} ms{tail}",
         if pass == Pass::Fast { "fast" } else { "full" },
         began.elapsed().as_millis()
     )?;
@@ -215,7 +226,7 @@ fn hand_over<W: Write>(
 pub fn run<W: Write>(
     home: &Home,
     options: LoopOptions,
-    mut once: impl FnMut(&mut Store, &Config, Pass, &mut W) -> Result<()>,
+    mut once: impl FnMut(&mut Store, &Config, Pass, &mut W) -> Result<Vec<StageTime>>,
     out: &mut W,
 ) -> Result<ExitCode> {
     let Some(_life) = acquire(home.root())? else {

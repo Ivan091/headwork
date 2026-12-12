@@ -248,6 +248,32 @@ pub struct TickReport {
     pub usage: Option<super::usage::IngestReport>,
     /// The per-response rows older than `[usage] keep_days` this run summed per day, when there were any.
     pub usage_rolled_up: Option<headwork_store::RolledUp>,
+    /// The stages this pass ran, in run order, with their time and spawns.
+    pub stages: Vec<StageTime>,
+}
+
+/// How long one stage of a pass took and how many child processes it started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StageTime {
+    /// The stage's name.
+    pub stage: String,
+    /// Milliseconds the stage ran.
+    pub ms: u64,
+    /// Child processes it started.
+    pub spawns: u64,
+}
+
+/// The `n` slowest of `stages`, slowest first, as `name spawns/ms ms` joined by commas; empty when no stage ran.
+#[must_use]
+pub fn slowest(stages: &[StageTime], n: usize) -> String {
+    let mut sorted: Vec<&StageTime> = stages.iter().collect();
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.ms));
+    sorted
+        .iter()
+        .take(n)
+        .map(|s| format!("{} {}/{} ms", s.stage, s.spawns, s.ms))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Runs one tick.
@@ -283,7 +309,7 @@ pub fn tick_pass(
 ) -> Result<TickReport> {
     let env = tick_env.env;
     let host_up = match (pass, cache.host_up) {
-        (Pass::Fast, Some(up)) => up,
+        (Pass::Fast, Some(true)) => true,
         _ => env.host.ping().is_ok(),
     };
     let mut run = Run {
@@ -301,8 +327,10 @@ pub fn tick_pass(
             update: None,
             usage: None,
             usage_rolled_up: None,
+            stages: Vec::new(),
         },
     };
+    run.stage("dash", Run::dash)?;
     run.stage("host_loss", Run::host_loss)?;
     run.stage("rules", Run::rules)?;
     run.stage("trust_prompts", Run::trust_prompts)?;
@@ -342,7 +370,6 @@ pub fn tick_pass(
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
     run.stage("held_notices", Run::held_notices)?;
-    run.stage("dash", Run::dash)?;
     run.stage("usage", Run::usage)?;
     cache.host_up = Some(run.report.host_up);
     cache.queue_paused = run.report.queue_paused;
@@ -839,7 +866,15 @@ impl<'b> Run<'_, 'b> {
         if !self.pass.runs(name) {
             return Ok(());
         }
-        match stage(self) {
+        let spawns_before = headwork_adapters::spawns::started();
+        let began = std::time::Instant::now();
+        let result = stage(self);
+        self.report.stages.push(StageTime {
+            stage: name.to_owned(),
+            ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            spawns: headwork_adapters::spawns::started().saturating_sub(spawns_before),
+        });
+        match result {
             Ok(()) => Ok(()),
             Err(error) => self.error(&format!("stage:{name}"), None, &format!("{error:#}")),
         }
