@@ -1,7 +1,7 @@
 //! The release notes: grouping, the fallback to branch names, the breaking section and the pull requests no item owns.
 
 use headwork::ops::release_notes::{
-    AddedMigration, Facts, MergedPr, is_breaking, item_of_branch, render,
+    AddedMigration, BranchItem, Facts, MergedPr, branch_item, is_breaking, render,
 };
 use headwork_store::DeliveredItem;
 
@@ -26,15 +26,57 @@ fn delivered(pr: i64, id: i64, title: &str, epic: Option<&str>) -> DeliveredItem
 
 #[test]
 fn branch_names_give_item_ids() {
+    let item = |item| Some(BranchItem { item, epic: None });
+    let child = |epic, item| {
+        Some(BranchItem {
+            item,
+            epic: Some(epic),
+        })
+    };
     let cases = [
-        ("Ivan091/item-466-release-notes", Some(466)),
-        ("item-7", Some(7)),
+        ("Ivan091/item-466-release-notes", item(466)),
+        ("item-7", item(7)),
+        ("Ivan091/e639-641-the-tick-s-pr", child(639, 641)),
+        ("e592-651-headwork-s-mcp", child(592, 651)),
+        ("e592-651", child(592, 651)),
         ("item-x-1", None),
+        ("item-x", None),
+        ("item-466x", None),
+        ("e2e-tests", None),
+        ("e639-x", None),
+        ("e639-641x", None),
+        ("idea-654-foo", None),
         ("store-restore-review-fixes", None),
     ];
     for (branch, expected) in cases {
-        assert_eq!(item_of_branch(branch), expected, "branch {branch}");
+        assert_eq!(branch_item(branch), expected, "branch {branch}");
     }
+}
+
+#[test]
+fn epic_children_group_under_their_epic_without_the_store() {
+    let facts = Facts {
+        prs: vec![
+            pr(641, "feat: a", Some("Ivan091/e639-641-a")),
+            pr(642, "feat: b", Some("Ivan091/e639-642-b")),
+            pr(10, "fix: c", Some("Ivan091/item-10-c")),
+        ],
+        ..Facts::default()
+    };
+    let text = render(&facts);
+    assert!(
+        text.contains("### Epic #639\n\n- #641 feat: a (PR #641)\n- #642 feat: b (PR #642)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("### Other items\n\n- #10 fix: c (PR #10)\n"),
+        "{text}"
+    );
+    assert!(
+        text.find("### Epic #639") < text.find("### Other items"),
+        "{text}"
+    );
+    assert!(!text.contains("Pull requests without an item"), "{text}");
 }
 
 #[test]

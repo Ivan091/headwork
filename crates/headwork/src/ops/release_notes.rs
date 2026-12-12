@@ -4,8 +4,10 @@
 //! delivered.
 //!
 //! The pull requests come from the first-parent history of the range (merge commits and squash commits); a pull request is
-//! tied to an item through the store, and without the store through an `item-<id>-` branch name. The store only adds the
-//! item's title and its epic, so the same range gives the same lines on a machine without one, such as the release runner.
+//! tied to an item through the store, and without the store through an `item-<id>-` or `e<epic>-<id>-` branch name. The
+//! store only adds the item's title and its epic (a branch-found epic child is
+//! grouped under `Epic #<epic>`), so the same range gives the same lines on a machine without one, such as the release
+//! runner.
 
 use headwork_adapters::spawn::Logged;
 use std::collections::BTreeMap;
@@ -57,15 +59,43 @@ pub struct Facts {
     pub notes: Vec<AddedMigration>,
 }
 
-/// The item id in a branch named `item-<id>-<slug>`.
-#[must_use]
-pub fn item_of_branch(branch: &str) -> Option<i64> {
-    let name = branch.rsplit('/').next().unwrap_or(branch);
-    let digits = name.strip_prefix("item-")?;
-    let end = digits
+/// The item a branch names, and for an epic child its epic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BranchItem {
+    /// The item id.
+    pub item: i64,
+    /// The epic id, for a branch named `e<epic>-<item>-<slug>`.
+    pub epic: Option<i64>,
+}
+
+fn leading_number(text: &str) -> Option<(i64, &str)> {
+    let end = text
         .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(digits.len());
-    digits.get(..end)?.parse().ok()
+        .unwrap_or(text.len());
+    let number = text.get(..end)?.parse().ok()?;
+    let rest = text.get(end..)?;
+    Some((number, rest))
+}
+
+fn ends_name(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with('-')
+}
+
+/// The item (and epic) in a branch named `item-<id>[-<slug>]` or `e<epic>-<id>[-<slug>]`, after the last `/`.
+#[must_use]
+pub fn branch_item(branch: &str) -> Option<BranchItem> {
+    let name = branch.rsplit('/').next().unwrap_or(branch);
+    if let Some(tail) = name.strip_prefix("item-") {
+        let (item, rest) = leading_number(tail)?;
+        return ends_name(rest).then_some(BranchItem { item, epic: None });
+    }
+    let tail = name.strip_prefix('e')?;
+    let (epic, rest) = leading_number(tail)?;
+    let (item, rest) = leading_number(rest.strip_prefix('-')?)?;
+    ends_name(rest).then_some(BranchItem {
+        item,
+        epic: Some(epic),
+    })
 }
 
 /// Whether a title or commit body marks a breaking change or a retired feature.
@@ -108,10 +138,14 @@ pub fn render(facts: &Facts) -> String {
         if seen_prs.contains(&pr.number) {
             continue;
         }
-        if let Some(id) = pr.branch.as_deref().and_then(item_of_branch) {
-            let entry = by_item
-                .entry(id)
-                .or_insert_with(|| (pr.title.clone(), None, Vec::new()));
+        if let Some(found) = pr.branch.as_deref().and_then(branch_item) {
+            let entry = by_item.entry(found.item).or_insert_with(|| {
+                (
+                    pr.title.clone(),
+                    found.epic.map(|epic| format!("Epic #{epic}")),
+                    Vec::new(),
+                )
+            });
             entry.2.push(pr.number);
             seen_prs.push(pr.number);
         }

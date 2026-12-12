@@ -18,7 +18,10 @@ headwork release-notes v0.1.190 --to origin/master
   replan tasks merged it. The line is `#<id> <item title> (PR #n)`, grouped under the item's epic, else its backlog section,
   else "Other items".
 - Without the store (`--no-store`, and on the release runner, which has none), a branch named `item-<id>-...` names the
-  item, and the pull request's title is the line text.
+  item (grouped under "Other items") and a branch named `e<epic>-<id>-...`, an epic child, names the item and its epic
+  (grouped under `Epic #<epic>`); the id must end at a `-` or the end of the name, so `item-466x` and `e2e-tests` name
+  nothing. The pull request's title is the line text. The store knows the epic's title and the item's section, so a
+  store preview and a `--no-store` one differ in headings.
 - The sections are, in order: Delivered, Migrations (store migrations by number, then the notes under `migrations/` with
   their titles), Breaking or retired (pull requests whose title has `!:`, a `BREAKING CHANGE` in the commit message or the
   words remove and retire), and Pull requests without an item. Empty sections are left out.
