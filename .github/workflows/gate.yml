@@ -173,6 +173,10 @@ jobs:
           name: junit-macos
           path: target/nextest/ci/junit.xml
           if-no-files-found: warn
+      - name: drop the test home from the cache
+        if: always()
+        shell: bash
+        run: rm -rf target/tmp
 
   gate:
     needs: [base-is-master, build-windows, test-windows, macos]
