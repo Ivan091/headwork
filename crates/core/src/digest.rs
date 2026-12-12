@@ -90,6 +90,8 @@ pub struct CommentFact {
     pub count: usize,
     /// Seconds the oldest has waited.
     pub waiting_s: u64,
+    /// Why the tick last held them back (the `reason` of the newest `pr-comment-held` event), when it logged one.
+    pub reason: Option<String>,
 }
 
 /// A task that closed without the user's go because it was clean.
@@ -486,8 +488,13 @@ fn comment_line(fact: &CommentFact) -> String {
     } else {
         "comments"
     };
+    let held = fact
+        .reason
+        .as_ref()
+        .map(|reason| format!(", held: {reason}"))
+        .unwrap_or_default();
     format!(
-        "pr {noun} {}: {} not delivered (waiting {})",
+        "pr {noun} {}: {} not delivered (waiting {}{held})",
         fact.task,
         fact.count,
         age(fact.waiting_s)
@@ -822,18 +829,20 @@ mod tests {
                 task: "demo-sand".to_owned(),
                 count: 1,
                 waiting_s: 2 * SECONDS_PER_HOUR,
+                reason: None,
             },
             CommentFact {
                 task: "demo-silt".to_owned(),
                 count: 3,
                 waiting_s: 600,
+                reason: Some("busy".to_owned()),
             },
         ];
         assert_eq!(
             build(&waiting).lines,
             vec![
                 "pr comment demo-sand: 1 not delivered (waiting 2h)".to_owned(),
-                "pr comments demo-silt: 3 not delivered (waiting 10m)".to_owned()
+                "pr comments demo-silt: 3 not delivered (waiting 10m, held: busy)".to_owned()
             ]
         );
     }

@@ -8992,6 +8992,70 @@ mod comment_lines {
         assert_eq!(typed(&w).len(), 1, "typed once the pane is idle");
     }
 
+    #[test]
+    fn a_pane_showing_a_suggestion_under_the_cursor_gets_the_line_typed() {
+        let (mut w, _task, surface) = comment_world();
+        w.host.set_screen_with_cursor(
+            &surface,
+            "────\n>\u{a0}close the task\n────\n  ? for shortcuts",
+            1,
+            2,
+        );
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "typed");
+        assert_eq!(count(&w, "pr-comment-delivered"), 1);
+    }
+
+    #[test]
+    fn each_held_reason_logs_one_event_across_two_passes() {
+        let screens = [
+            (BUSY_SCREEN, "busy"),
+            ("────\n> half typed\n────", "draft"),
+            ("just output", "no-prompt"),
+        ];
+        for (screen, reason) in screens {
+            let (mut w, task, surface) = comment_world();
+            w.host.set_screen(&surface, screen);
+            w.git
+                .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+            run_tick(&mut w);
+            run_tick(&mut w);
+            assert!(typed(&w).is_empty(), "{reason}");
+            assert_eq!(count(&w, "pr-comment-held"), 1, "{reason}");
+            let held = w
+                .store
+                .last_task_event_data(task.id, "pr-comment-held")
+                .unwrap()
+                .unwrap();
+            assert_eq!(held["reason"], reason, "reason");
+            let facts = w.store.digest_pr_comments(0).unwrap();
+            assert_eq!(facts[0].reason.as_deref(), Some(reason), "digest");
+        }
+    }
+
+    #[test]
+    fn a_new_comment_or_a_new_reason_logs_the_hold_again() {
+        let (mut w, _task, surface) = comment_world();
+        w.host.set_screen(&surface, BUSY_SCREEN);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "Ivan091", "rename"),
+                remark("IC_2", "Ivan091", "again"),
+            ],
+        );
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-held"), 2, "a new comment");
+        w.host.set_screen(&surface, "────\n> half typed\n────");
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-held"), 3, "a new reason");
+    }
+
     fn line_error(w: &World, task: &Task) -> bool {
         let session = w.store.session_of(task.id).unwrap().unwrap().id;
         w.store

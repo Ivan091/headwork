@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::digest::age;
 use crate::vocabulary::{ReviewState, TaskState};
-use crate::watch::idle_prompt;
+use crate::watch::{Screen, idle_prompt};
 use crate::{ChecksState, Mergeable};
 
 /// Seconds after which a stall that needs an action is told to the user again.
@@ -132,7 +132,12 @@ impl StuckVerdict {
     /// is closed by the tick, a closing one is being ended), and the screen shows the
     /// idle prompt.
     #[must_use]
-    pub fn nudge_due(&self, cause: &StuckCause, state: TaskState, screen: &str) -> Option<String> {
+    pub fn nudge_due(
+        &self,
+        cause: &StuckCause,
+        state: TaskState,
+        screen: &Screen,
+    ) -> Option<String> {
         let line = cause.nudge()?;
         let due = matches!(state, TaskState::Working | TaskState::InReview)
             && !self.nudged.iter().any(|done| done == cause.word())
@@ -837,7 +842,7 @@ mod tests {
             if was_nudged {
                 verdict.nudged = vec!["pr-merged".to_owned()];
             }
-            let got = verdict.nudge_due(&pr, state, screen);
+            let got = verdict.nudge_due(&pr, state, &Screen::plain(screen.to_owned()));
             assert_eq!(got, want.then(|| due.clone()).flatten(), "{label}");
         }
     }
@@ -847,7 +852,7 @@ mod tests {
         let own_job = StuckCause::OwnJob;
         let got = own_job
             .verdict()
-            .nudge_due(&own_job, TaskState::Working, "> ");
+            .nudge_due(&own_job, TaskState::Working, &Screen::plain("> "));
         assert_eq!(got, None, "no line");
     }
 

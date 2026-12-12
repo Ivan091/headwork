@@ -15,8 +15,8 @@ use serde::Deserialize;
 use crate::timed::{self, TimedError};
 
 use super::{
-    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, SurfaceId, SurfaceState, Target,
-    TerminalHost, Workspace, WorkspaceId, command_line,
+    AgentId, Choice, Cursor, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
+    SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
 };
 
 /// Runs one wmux command and returns what it printed.
@@ -377,6 +377,45 @@ pub fn parse_surfaces(text: &str) -> Result<Vec<SurfaceId>, serde_json::Error> {
         .collect())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawScreen {
+    text: String,
+    rows: Option<usize>,
+    cursor_y: Option<usize>,
+    cursor_x: Option<usize>,
+}
+
+/// Parses the answer of `wmux read-screen`.
+///
+/// A JSON object whose `text` is the screen, with the terminal's `rows` and
+/// the cursor's `cursorX` and `cursorY` (a row of the terminal, of which the text holds the last ones).
+///
+/// An answer that does not start with `{` is plain text, as older wmux printed it, and has no cursor. The cursor is
+/// given only when its row falls on a line of the text.
+///
+/// # Errors
+///
+/// Fails when an answer that starts with `{` is not a JSON object with a `text`.
+pub fn parse_screen(answer: &str) -> Result<Screen, serde_json::Error> {
+    if !answer.trim_start().starts_with('{') {
+        return Ok(Screen::plain(answer));
+    }
+    let raw: RawScreen = serde_json::from_str(answer)?;
+    let count = raw.text.split('\n').count();
+    let cursor = match (raw.rows, raw.cursor_x, raw.cursor_y) {
+        (Some(rows), Some(column), Some(row)) => row
+            .checked_sub(rows.saturating_sub(count))
+            .filter(|line| *line < count)
+            .map(|line| Cursor { line, column }),
+        _ => None,
+    };
+    Ok(Screen {
+        text: raw.text,
+        cursor,
+    })
+}
+
 /// Parses `wmux agent-state` without a surface.
 ///
 /// # Errors
@@ -567,15 +606,20 @@ impl<R: Runner> TerminalHost for Wmux<R> {
         })
     }
 
-    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<String, HostError> {
+    fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
         let lines = lines.to_string();
-        self.runner.run(&[
+        let args = [
             "read-screen",
             "--lines",
             &lines,
             "--surface",
             surface.as_str(),
-        ])
+        ];
+        let answer = self.runner.run(&args)?;
+        parse_screen(&answer).map_err(|source| HostError::Parse {
+            command: "read-screen".to_owned(),
+            source,
+        })
     }
 
     fn send_text(&self, surface: &SurfaceId, text: &str) -> Result<(), HostError> {

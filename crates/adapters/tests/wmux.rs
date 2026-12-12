@@ -7,7 +7,8 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use headwork_adapters::host::wmux::{
-    Runner, Wmux, parse_agents, parse_states, parse_surfaces, parse_tree, parse_workspaces,
+    Runner, Wmux, parse_agents, parse_screen, parse_states, parse_surfaces, parse_tree,
+    parse_workspaces,
 };
 use headwork_adapters::host::{
     Choice, HostError, Key, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId, command_line,
@@ -301,5 +302,63 @@ fn rename_surface_sets_the_custom_title() {
         recorder.calls.borrow().first().unwrap(),
         "rename-surface surf-1 me-sim-cars - opus high",
         "command"
+    );
+}
+
+#[test]
+fn a_read_screen_answer_gives_its_text_and_the_cursor_on_its_line() {
+    let screen = parse_screen(&fixture("read-screen-suggestion.json")).unwrap();
+    assert!(screen.text.starts_with('\n'), "text");
+    let cursor = screen.cursor.unwrap();
+    assert_eq!((cursor.line, cursor.column), (4, 2), "cursor");
+    assert!(
+        screen
+            .text
+            .lines()
+            .nth(cursor.line)
+            .unwrap()
+            .starts_with('>'),
+        "the cursor line is the prompt line"
+    );
+}
+
+#[test]
+fn a_read_screen_answer_of_the_whole_terminal_maps_the_cursor_row_directly() {
+    let answer = r#"{"text":"a\nb\nc","rows":3,"cursorX":1,"cursorY":2}"#;
+    let cursor = parse_screen(answer).unwrap().cursor.unwrap();
+    assert_eq!((cursor.line, cursor.column), (2, 1), "cursor");
+}
+
+#[test]
+fn a_cursor_above_the_returned_lines_is_dropped() {
+    let answer = r#"{"text":"a\nb","rows":57,"cursorX":1,"cursorY":2}"#;
+    assert_eq!(parse_screen(answer).unwrap().cursor, None, "cursor");
+}
+
+#[test]
+fn a_read_screen_answer_that_is_not_json_is_plain_text() {
+    let screen = parse_screen("> \nnext").unwrap();
+    assert_eq!(screen.text, "> \nnext", "text");
+    assert_eq!(screen.cursor, None, "cursor");
+}
+
+#[test]
+fn broken_json_or_json_without_text_is_a_parse_error() {
+    parse_screen("{\"text\": ").unwrap_err();
+    parse_screen(r#"{"rows":3}"#).unwrap_err();
+}
+
+#[test]
+fn reading_a_screen_runs_read_screen_and_unwraps_the_text() {
+    let recorder = Recorder::answering(&[r#"{"text":"> ","rows":1,"cursorX":2,"cursorY":0}"#]);
+    let host = Wmux::new(&recorder);
+    let screen = host
+        .read_screen(&SurfaceId("surf-1".to_owned()), 60)
+        .unwrap();
+    assert_eq!(screen.text, "> ", "text");
+    assert_eq!(
+        recorder.calls.borrow().as_slice(),
+        ["read-screen --lines 60 --surface surf-1"],
+        "call"
     );
 }

@@ -10,7 +10,9 @@ use headwork_adapters::git::{
 use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, MoveVia};
 use headwork_core::config::PrCommentsConfig;
-use headwork_core::pr_comments::{Delivered, EVENT_PR_COMMENT_FOLLOWUP, counting};
+use headwork_core::pr_comments::{
+    Delivered, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_HELD, counting,
+};
 use headwork_core::pr_comments::{DeliveredVia, EVENT_PR_COMMENT_RELAUNCH, takes_comments};
 use headwork_core::watch;
 use headwork_core::{Actor, MachineMode, TaskState};
@@ -391,6 +393,58 @@ pub struct Typed {
     pub failures: Vec<Failure>,
 }
 
+/// The most characters of a draft a `pr-comment-held` event quotes.
+const DRAFT_CHARS: usize = 60;
+
+/// Why a waiting comment was not typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldReason {
+    State,
+    NoSession,
+    SessionEnded,
+    NoSurface,
+    Busy,
+    Draft,
+    NoPrompt,
+}
+
+impl HeldReason {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::State => "state",
+            Self::NoSession => "no-session",
+            Self::SessionEnded => "session-ended",
+            Self::NoSurface => "no-surface",
+            Self::Busy => "busy",
+            Self::Draft => "draft",
+            Self::NoPrompt => "no-prompt",
+        }
+    }
+}
+
+/// Logs `pr-comment-held` for the task's waiting comments, unless its newest such event already names the same reason
+/// and the same comments.
+fn hold(store: &Store, id: TaskId, actor: Actor, reason: HeldReason, detail: &str) -> Result<()> {
+    let comments: Vec<i64> = store
+        .new_pr_comments(id)?
+        .iter()
+        .map(|comment| comment.id)
+        .collect();
+    if comments.is_empty() {
+        return Ok(());
+    }
+    if let Some(last) = store.last_task_event_data(id, EVENT_PR_COMMENT_HELD)?
+        && last.get("reason").and_then(serde_json::Value::as_str) == Some(reason.word())
+        && last.get("comments") == Some(&serde_json::json!(comments))
+    {
+        return Ok(());
+    }
+    let data =
+        serde_json::json!({ "comments": comments, "reason": reason.word(), "detail": detail });
+    store.append_event(actor, Some(id), None, EVENT_PR_COMMENT_HELD, &data)?;
+    Ok(())
+}
+
 /// Types each new counting comment of a task whose session is idle at its prompt.
 ///
 /// One line each, `headwork: PR #N comment from <user>: <body> (pr_reply <id>)`; the comment is marked delivered once
@@ -409,19 +463,28 @@ pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Typed>
     for id in store.tasks_with_new_pr_comments()? {
         let task = store.task(id)?;
         if !takes_comments(task.state, &task.kind) {
+            let detail = if task.kind == headwork_core::REVIEW_KIND {
+                "review".to_owned()
+            } else {
+                task.state.to_string()
+            };
+            hold(store, id, actor, HeldReason::State, &detail)?;
             continue;
         }
-        let Some(session) = store
-            .session_of(id)?
-            .filter(|session| park::session_alive(env.home, session))
-        else {
+        let Some(session) = store.session_of(id)? else {
+            hold(store, id, actor, HeldReason::NoSession, "")?;
             continue;
         };
+        if !park::session_alive(env.home, &session) {
+            hold(store, id, actor, HeldReason::SessionEnded, "")?;
+            continue;
+        }
         let Some(surface) = session
             .host_surface
             .as_deref()
             .map(|s| SurfaceId(s.to_owned()))
         else {
+            hold(store, id, actor, HeldReason::NoSurface, "")?;
             continue;
         };
         let failed = |message: String| Failure {
@@ -430,8 +493,23 @@ pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Typed>
             message,
         };
         match env.host.read_screen(&surface, 60) {
-            Ok(screen) if watch::idle_prompt(&screen) => {}
-            Ok(_) => continue,
+            Ok(screen) => match watch::prompt_state(&screen) {
+                watch::PromptState::Idle => {}
+                watch::PromptState::Busy => {
+                    let phrase = watch::busy_phrase(&screen).unwrap_or_default();
+                    hold(store, id, actor, HeldReason::Busy, phrase)?;
+                    continue;
+                }
+                watch::PromptState::Draft(text) => {
+                    let cut: String = text.chars().take(DRAFT_CHARS).collect();
+                    hold(store, id, actor, HeldReason::Draft, &cut)?;
+                    continue;
+                }
+                watch::PromptState::Absent | watch::PromptState::Trust => {
+                    hold(store, id, actor, HeldReason::NoPrompt, "")?;
+                    continue;
+                }
+            },
             Err(error) => {
                 done.failures.push(failed(error.to_string()));
                 continue;
