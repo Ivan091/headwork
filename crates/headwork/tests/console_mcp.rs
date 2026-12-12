@@ -546,7 +546,7 @@ fn config_edit_that_fails_the_check_is_put_back() {
 #[test]
 fn config_edit_refuses_text_that_is_missing_or_occurs_twice() {
     let mut w = world();
-    let doubled = format!("{CONFIG}\n[dash]\nport = 1\n# model = \"haiku\"\n");
+    let doubled = format!("{CONFIG}\n[tick]\nevery_s = 60\n# model = \"haiku\"\n");
     std::fs::write(w.home.config_path(), &doubled).unwrap();
     let (is_error, text) = w.console(
         "config_edit",

@@ -130,9 +130,6 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 step "dated tests"
 bash scripts/dated-tests.sh
 
-step "untangle tests"
-node dash/untangle.test.js
-
 step "store migration numbers"
 bash scripts/test-migration-numbers.sh
 bash scripts/migration-numbers.sh

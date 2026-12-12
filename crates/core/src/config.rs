@@ -345,9 +345,6 @@ pub struct Config {
     /// Installing releases with `headwork update` (`docs/autoupdate.md`).
     #[serde(default)]
     pub update: UpdateConfig,
-    /// The agent-graph page the tick starts (`docs/dashboard.md`).
-    #[serde(default)]
-    pub dash: DashConfig,
     /// The long-lived tick (`headwork tick --loop`).
     #[serde(default)]
     pub tick: TickConfig,
@@ -717,6 +714,11 @@ pub struct RetiredKey {
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
+        path: "dash",
+        since: "2026-12-12",
+        replacement: None,
+    },
+    RetiredKey {
         path: "hooks.enforce",
         since: "2026-12-11",
         replacement: None,
@@ -1013,11 +1015,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "digest",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "dash",
         since: "2026-12-03",
         replacement: None,
     },
@@ -1862,27 +1859,6 @@ impl Default for TickConfig {
         Self {
             every_s: 300,
             fast_s: 60,
-        }
-    }
-}
-
-/// `[dash]`: the agent-graph page (`docs/dashboard.md`) the tick starts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct DashConfig {
-    /// Whether the tick also starts `headwork dash` when nothing listens on `port`.
-    #[serde(skip_serializing)]
-    pub enabled: bool,
-    /// The loopback port the page is served on.
-    #[serde(skip_serializing)]
-    pub port: u16,
-}
-
-impl Default for DashConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            port: 8740,
         }
     }
 }

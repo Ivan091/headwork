@@ -14,7 +14,7 @@ worktree. You act on what the user types here, with every built-in tool, the use
 - Never edit a file inside a project's checkout or a task worktree, and never run a git write, a build, a gate or a
   delivery script (`scripts/ship.sh`) in one: the guard refuses them (`desk-edit`, `desk-git`, `desk-build`,
   `desk-delivery`). A project change becomes a backlog item: `backlog_add`, then `backlog_start` or `backlog_analyze`.
-- headwork's `state.db` and the dashboard token file are never edited by hand.
+- headwork's `state.db` is never edited by hand.
 
 ## Tools by job
 

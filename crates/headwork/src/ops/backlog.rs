@@ -905,7 +905,7 @@ fn spawn_item(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Ch
     Ok(change)
 }
 
-/// The dashboard's Start: the user's approval of an analysis under review (its [`unblock`]), else a [`start`] (whose
+/// The user's Start: the approval of an analysis under review (its [`unblock`]), else a [`start`] (whose
 /// guard refuses an idea never analyzed).
 ///
 /// # Errors
@@ -927,7 +927,7 @@ pub fn start_or_approve(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Cha
 /// The reason the `backlog-moved` event of a [`start_now`] carries: the user's go in place of an analysis.
 pub const START_NOW_REASON: &str = "start now: the user's go, no analysis";
 
-/// The dashboard's "Start now": the user's go on an item never analyzed, with no analysis in between.
+/// The user's "Start now": the go on an item never analyzed, with no analysis in between.
 ///
 /// It spawns a plain task for the item from the user's own fields (the plan stored when the ticket was added or edited:
 /// kind, model, review, close mode, merge mode, effort) and the flag table for every flag left out
@@ -1641,7 +1641,7 @@ fn apply_edit(
     edit.append = edit.append.map(|note| clean_note(&note));
     if edit.go.is_some() && env.actor != Actor::User {
         return Err(Refusal::guard(format!(
-            "#{id}: only the user says go or takes it back, from the dashboard or with `headwork backlog edit {id} --go on|off` \
+            "#{id}: only the user says go or takes it back, with `headwork backlog edit {id} --go on|off` \
              in their own terminal"
         ))
         .into());

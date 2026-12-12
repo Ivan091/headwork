@@ -1340,7 +1340,6 @@ fn the_cli_shows_an_items_ticket_page_as_text_and_json() {
         "me-sim-review-part role=reviewer",
         "Ivan091/headwork#7 merged",
         "findings: 1 open",
-        "panel: http://127.0.0.1:",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
@@ -1389,9 +1388,7 @@ fn the_cli_stores_lists_and_shows_an_items_outputs() {
     assert!(stored.contains("stored output 1 (note)"), "{stored}");
     let listed = m.ok(&["backlog", "output", "list", &id]);
     assert!(
-        listed.contains("Reports")
-            && listed.contains("Remember")
-            && listed.contains("/outputs/1/view"),
+        listed.contains("Reports") && listed.contains("Remember"),
         "{listed}"
     );
     let shown = m.ok(&["backlog", "show", &id]);

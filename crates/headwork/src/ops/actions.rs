@@ -47,63 +47,63 @@ pub const EVENT_DASH_WRITE: &str = "dash-write";
 /// A write a path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WritePath {
-    /// `POST /api/items`: add an idea.
+    /// Add an idea.
     Add,
-    /// `POST /api/items/analyze`: analyze items.
+    /// Analyze items.
     Analyze,
-    /// `POST /api/items/cancel`: cancel items.
+    /// Cancel items.
     Cancel,
-    /// `POST /api/groom`: add a groom ticket and start its explorer.
+    /// Add a groom ticket and start its explorer.
     Groom,
-    /// `POST /api/items/go`: set or clear the go of several items.
+    /// Set or clear the go of several items.
     Go,
-    /// `POST /api/items/order`: put an item before another, or last.
+    /// Put an item before another, or last.
     Order,
-    /// `POST /api/items/read-all`: mark the results of every unread item read.
+    /// Mark the results of every unread item read.
     ReadAll,
-    /// `POST /api/items/<id>/edit`: change an item's fields.
+    /// Change an item's fields.
     Edit {
         /// The item.
         id: i64,
     },
-    /// `POST /api/items/<id>/depend`: make an item depend on others.
+    /// Make an item depend on others.
     Depend {
         /// The item.
         id: i64,
     },
-    /// `POST /api/items/<id>/undepend`: remove one dependency.
+    /// Remove one dependency.
     Undepend {
         /// The item.
         id: i64,
     },
-    /// `POST /api/items/<id>/block`: block an item for a decision or an event.
+    /// Block an item for a decision or an event.
     Block {
         /// The item.
         id: i64,
     },
-    /// `POST /api/tasks/<id>/cancel`: drop a task and close it.
+    /// Drop a task and close it.
     CancelTask {
         /// The task.
         id: i64,
     },
-    /// `POST /api/items/<id>/reanalyze`: analyze an item again with the user's note and answers.
+    /// Analyze an item again with the user's note and answers.
     Reanalyze {
         /// The item.
         id: i64,
     },
-    /// `POST /api/findings/<id>/reopen`: reverse a review finding decided without the user.
+    /// Reverse a review finding decided without the user.
     ReopenFinding {
         /// The finding.
         id: i64,
     },
-    /// `POST /api/items/<id>/outputs/<output id>/reread`: store the text of the file an output names again.
+    /// Store the text of the file an output names again.
     RereadOutput {
         /// The item.
         item: i64,
         /// The output.
         output: i64,
     },
-    /// `POST /api/items/<id>/<verb>`, a verb without a body.
+    /// An item verb without a body.
     Item {
         /// The item.
         id: i64,
@@ -559,36 +559,36 @@ impl WriteAction {
 /// A task or machine action a path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionPath {
-    /// `POST /api/asks/<id>/answer`.
+    /// Answer an ask.
     Answer {
         /// The ask.
         ask: i64,
     },
-    /// `POST /api/tasks/<id>/close`.
+    /// Close a task.
     Close {
         /// The task.
         task: i64,
     },
-    /// `POST /api/tasks/<id>/drop`.
+    /// Drop a task.
     Drop {
         /// The task.
         task: i64,
     },
-    /// `POST /api/clean`.
+    /// Clean.
     Clean,
-    /// `POST /api/reap`.
+    /// Reap.
     Reap,
-    /// `POST /api/park`.
+    /// Park.
     Park,
-    /// `POST /api/resume`.
+    /// Resume.
     Resume,
-    /// `POST /api/console`: open a console, or focus one.
+    /// Open a console, or focus one.
     Console,
-    /// `POST /api/desk`: open a desk, or focus one.
+    /// Open a desk, or focus one.
     Desk,
-    /// `POST /api/dispatch/pause`.
+    /// Pause dispatch.
     DispatchPause,
-    /// `POST /api/dispatch/resume`.
+    /// Resume dispatch.
     DispatchResume,
 }
 

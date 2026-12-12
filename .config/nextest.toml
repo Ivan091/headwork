@@ -21,7 +21,6 @@ path = "junit.xml"
 filter = '''
 binary(close_reap) & test(close_types_exit_and_kills_only_a_claude_that_stays)
 | binary(park_resume) & test(a_logon_resume)
-| binary(dash_write) & test(a_server_whose_token_file_cannot_be_followed)
 '''
 retries = 2
 

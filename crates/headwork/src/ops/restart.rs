@@ -1,4 +1,4 @@
-//! `restart`: park everything, stop headwork's own tick and dashboard processes, name what still holds a task folder,
+//! `restart`: park everything, stop headwork's own tick processes, name what still holds a task folder,
 //! start the tick again and resume what was parked.
 //!
 //! The park is [`super::park`]'s and the resume [`super::resume`]'s, so every session comes back
@@ -6,7 +6,7 @@
 //! `headwork resume` undoes it. After the first process is ended every step runs whatever the one before came to, so
 //! the tick is started and the resume attempted even when a kill failed; what failed is in
 //! [`RestartReport::problems`]. What holds a task folder (the cause of os error 32 on a worktree removal) is named and
-//! never killed. The dashboard is ended but not started again: it runs in the foreground of a terminal. The tick is one
+//! never killed. The tick is one
 //! long-lived `tick --loop` under the launcher `headworkw`: the scheduled run is ended first (`schtasks /End`), then any
 //! launcher and loop of this home that is left, the launcher before the loop it supervises, and `schtasks /Run` starts
 //! the loop again, which takes its life lock once the old one is gone.
@@ -91,7 +91,7 @@ impl Processes for SystemProcesses {
     }
 }
 
-/// One tick or dashboard process the restart tried to end.
+/// One tick process the restart tried to end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Stopped {
     /// Its id and kind.
@@ -110,7 +110,7 @@ pub struct RestartReport {
     pub park: ParkReport,
     /// A running scheduled tick was ended.
     pub scheduler_run_ended: bool,
-    /// The tick and dashboard processes it tried to end.
+    /// The tick processes it tried to end.
     pub stopped: Vec<Stopped>,
     /// What holds the folder of a parked task, left running.
     pub holders: Vec<Holder>,

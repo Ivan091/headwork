@@ -280,7 +280,6 @@ fn tick_runs_on_an_empty_store() {
             "roots = []",
         );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
-    let _dashboard_port = std::net::TcpListener::bind("127.0.0.1:8740");
     let output = headwork(home.path(), &["tick", "--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let json: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();

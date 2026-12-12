@@ -246,7 +246,7 @@ pub fn dep_facts(
     reason = "the page reads each flag by name; none is a state of another"
 )]
 pub struct Card {
-    /// The item, as `/api/backlog` serialises it.
+    /// The item, as the board's JSON serialises it.
     pub item: BacklogItem,
     /// The lane it sits in when the board groups by epic.
     pub lane: String,
@@ -829,7 +829,7 @@ fn epic_lane(epic: &BacklogItem, children: &[&BacklogItem], spend: &BTreeMap<i64
     }
 }
 
-/// The colour and name of every epic among `items`, by the rank rule the board uses; `/api/backlog` sends the same list.
+/// The colour and name of every epic among `items`, by the rank rule the board uses; the board's JSON sends the same list.
 #[must_use]
 pub fn epic_tags_of(items: &[BacklogItem]) -> Vec<EpicTag> {
     let epics: BTreeMap<i64, &BacklogItem> = items

@@ -57,29 +57,9 @@ struct World {
     children: Vec<Child>,
     updates: FakeStarter,
     slots: headwork::ops::waiting::FakeSlots,
-    dash: FakeDash,
     acting: &'static [TickStage],
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     dir: common::TestDir,
-}
-
-/// Answers whether a dashboard is served and records the servers the tick starts instead of starting them.
-#[derive(Debug, Default)]
-struct FakeDash {
-    serving: std::cell::Cell<bool>,
-    fails: std::cell::Cell<bool>,
-    started: std::cell::RefCell<Vec<u16>>,
-}
-
-impl headwork::ops::dash::DashStarter for FakeDash {
-    fn serving(&self, _port: u16) -> bool {
-        self.serving.get()
-    }
-
-    fn start(&self, _home: &Home, _exe: &Path, port: u16) -> bool {
-        self.started.borrow_mut().push(port);
-        !self.fails.get()
-    }
 }
 
 /// Records the updates the tick starts instead of starting them.
@@ -167,7 +147,6 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         children: Vec::new(),
         updates: FakeStarter::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
-        dash: FakeDash::default(),
         acting: if enforce { ACTING_STAGES } else { &[] },
     }
 }
@@ -246,7 +225,6 @@ fn run_tick(w: &mut World) -> TickReport {
             limits: w.limits,
             updates: &w.updates,
             slots: &w.slots,
-            dash: &w.dash,
             also_acting: w.acting,
         },
     )
@@ -8040,52 +8018,6 @@ fn a_stall_is_notified_and_typed_into_no_pane() {
     );
 }
 
-fn dash_started(w: &World) -> usize {
-    count(w, headwork::ops::dash::EVENT_DASH_STARTED)
-}
-
-#[test]
-fn the_tick_starts_the_dashboard_when_nothing_serves_it() {
-    let mut w = world_off();
-    run_tick(&mut w);
-    assert_eq!(
-        *w.dash.started.borrow(),
-        [8740],
-        "started on the configured port"
-    );
-    assert_eq!(dash_started(&w), 1, "logged");
-    w.dash.serving.set(true);
-    run_tick(&mut w);
-    assert_eq!(
-        w.dash.started.borrow().len(),
-        1,
-        "a served page is left alone"
-    );
-}
-
-#[test]
-fn a_disabled_dashboard_is_not_started() {
-    let mut w = world_extra(false, "\n[dash]\nenabled = false\n");
-    run_tick(&mut w);
-    assert!(w.dash.started.borrow().is_empty(), "the user turned it off");
-}
-
-#[test]
-fn a_dashboard_that_does_not_start_is_a_tick_error() {
-    let mut w = world_off();
-    w.dash.fails.set(true);
-    let report = run_tick(&mut w);
-    assert!(
-        report
-            .lines
-            .iter()
-            .any(|line| line.rule == FindingId::TickError && line.detail.contains("did not start")),
-        "{:?}",
-        report.lines
-    );
-    assert_eq!(dash_started(&w), 0, "nothing logged as started");
-}
-
 #[test]
 fn an_outbox_line_is_pushed_once_with_no_notice() {
     let mut w = world_off();
@@ -8104,47 +8036,6 @@ fn an_outbox_line_is_pushed_once_with_no_notice() {
     );
     run_tick(&mut w);
     assert_eq!(pushed(&w), 1, "not sent again");
-}
-
-#[test]
-fn a_dashboard_tick_error_clears_once_a_page_is_served() {
-    let mut w = world_off();
-    w.dash.fails.set(true);
-    run_tick(&mut w);
-    assert!(
-        w.store
-            .open_finding_keys(FindingId::TickError)
-            .unwrap()
-            .iter()
-            .any(|key| key == "tick-error:dash"),
-        "the failure stands"
-    );
-    w.dash.serving.set(true);
-    run_tick(&mut w);
-    assert!(
-        !w.store
-            .open_finding_keys(FindingId::TickError)
-            .unwrap()
-            .iter()
-            .any(|key| key == "tick-error:dash"),
-        "cleared once served"
-    );
-}
-
-#[test]
-fn a_sandbox_tick_starts_no_dashboard() {
-    let mut w = world_off();
-    let sandbox = w.dir.path().join("checkout/target/headwork-dev/demo");
-    std::fs::create_dir_all(&sandbox).unwrap();
-    w.home = Home::at(Some(sandbox)).unwrap();
-    assert!(w.home.is_sandbox(), "a sandbox home");
-    w.store = w.home.open_store().unwrap();
-    w.store.sync_projects(&w.config).unwrap();
-    run_tick(&mut w);
-    assert!(
-        w.dash.started.borrow().is_empty(),
-        "a dev home starts no real server"
-    );
 }
 
 #[test]
@@ -8193,22 +8084,6 @@ fn a_fast_pass_pings_a_host_cached_down_and_logs_it_coming_back() {
     let before = outside_calls(&w);
     run_pass(&mut w, Pass::Fast, &mut cache);
     assert_eq!(outside_calls(&w), before, "a host cached up is not asked");
-}
-
-#[test]
-fn the_dashboard_is_started_in_a_fast_pass_and_before_the_host_check() {
-    let mut w = world_off();
-    let mut cache = TickCache::default();
-    cache = {
-        run_pass(&mut w, Pass::Full, &mut cache);
-        cache
-    };
-    w.dash.serving.set(false);
-    w.dash.started.borrow_mut().clear();
-    let report = run_pass(&mut w, Pass::Fast, &mut cache);
-    assert_eq!(w.dash.started.borrow().len(), 1, "started by a fast pass");
-    let names: Vec<&str> = report.stages.iter().map(|s| s.stage.as_str()).collect();
-    assert_eq!(&names[..2], ["dash", "host_loss"], "dash comes first");
 }
 
 #[cfg(windows)]
@@ -8469,7 +8344,6 @@ fn run_pass(w: &mut World, pass: Pass, cache: &mut TickCache) -> TickReport {
             limits: w.limits,
             updates: &w.updates,
             slots: &w.slots,
-            dash: &w.dash,
             also_acting: w.acting,
         },
         pass,

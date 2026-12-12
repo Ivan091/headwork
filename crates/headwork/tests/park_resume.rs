@@ -2965,7 +2965,7 @@ fn restart_parks_ends_the_daemons_names_holders_starts_the_tick_and_resumes() {
     let processes = FakeProcesses {
         seen: vec![
             process(9001, "headwork.exe", &["headwork", "tick"], None),
-            process(9002, "headwork.exe", &["headwork", "dash"], None),
+            process(9002, "headwork.exe", &["headwork", "tick", "--loop"], None),
             process(9003, "bash.exe", &["bash"], Some(&folder.join("crates"))),
             process(9004, "headwork.exe", &["headwork", "mcp"], None),
         ],
@@ -2995,7 +2995,7 @@ fn restart_parks_ends_the_daemons_names_holders_starts_the_tick_and_resumes() {
     assert_eq!(stopped, vec![(9001, true), (9002, false)], "{report:?}");
     assert!(report.stopped[1].error.is_some(), "the failed kill is kept");
     assert!(
-        report.problems.iter().any(|p| p.contains("dash 9002")),
+        report.problems.iter().any(|p| p.contains("tick 9002")),
         "{report:?}"
     );
     let holders: Vec<u32> = report.holders.iter().map(|h| h.pid).collect();
@@ -3117,7 +3117,7 @@ fn notices(w: &World, prefix: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_park_and_resume_notify_and_leave_the_summary_for_the_machine_panel() {
+fn a_park_and_resume_notify_and_leave_the_summary() {
     let mut w = world();
     let (sand, session, _pid) = w.working("sand");
     w.store
@@ -3173,24 +3173,9 @@ fn a_park_and_resume_notify_and_leave_the_summary_for_the_machine_panel() {
     );
     assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
 
-    let route = headwork::ops::dash::route("GET", "/api/machine", Some("127.0.0.1:8740"), 8740);
-    let answer = headwork::ops::dash::answer(&w.home.store_path(), &route);
-    assert_eq!(
-        answer.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&answer.body)
-    );
-    let view: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
-    assert_eq!(view["mode"], "normal", "{view}");
-    assert_eq!(view["park"]["id"], parked.park, "{view}");
-    assert_eq!(view["park"]["summary_text"], written.as_str(), "{view}");
     assert!(
-        view["park"]["summary_text"]
-            .as_str()
-            .unwrap()
-            .contains("sand"),
-        "the summary names the resumed task: {view}"
+        written.contains("sand"),
+        "the summary names the resumed task: {written}"
     );
 }
 

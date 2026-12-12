@@ -156,10 +156,6 @@ fn desk_write_table() {
             "C:/Users/User/.headwork/state.db-wal",
             Some(RuleId::DeskEdit),
         ),
-        (
-            "C:/Users/User/.headwork/dash-token-8740",
-            Some(RuleId::DeskEdit),
-        ),
     ];
     let scope = desk();
     for (path, expected) in table {
@@ -239,11 +235,6 @@ fn desk_bash_table() {
         ),
         (USER, "headwork desk", Some(RuleId::DeskAdmin)),
         (USER, "bash scripts/publish-now.sh", Some(RuleId::UserOnly)),
-        (
-            USER,
-            "cat C:/Users/User/.headwork/dash-token-8740",
-            Some(RuleId::DeskAdmin),
-        ),
     ];
     for (folder, command, expected) in table {
         assert_eq!(
@@ -271,10 +262,6 @@ fn desk_powershell_and_read_table() {
         );
     }
     for (path, expected) in [
-        (
-            "C:/Users/User/.headwork/dash-token-8740",
-            Some(RuleId::DeskAdmin),
-        ),
         ("C:/Users/User/.headwork/config.toml", None),
         ("S:/Code/me-sim/me-sim/src/lib.rs", None),
     ] {
@@ -407,17 +394,12 @@ fn console_bash_table() {
             "headwork job forget 3 --reason r",
             Some(RuleId::ConsoleAdmin),
         ),
-        ("headwork dash --rotate-token", Some(RuleId::ConsoleAdmin)),
         (
             "headwork report --status done --summary s",
             Some(RuleId::ConsoleAdmin),
         ),
         ("headwork recap --write x", Some(RuleId::ConsoleAdmin)),
         ("headwork leftovers clear --all", Some(RuleId::ConsoleAdmin)),
-        (
-            "curl -X POST http://127.0.0.1:8740/api/items/go",
-            Some(RuleId::ConsoleAdmin),
-        ),
         ("headwork review reopen 7", Some(RuleId::ConsoleAdmin)),
         ("bash scripts/publish-now.sh", Some(RuleId::UserOnly)),
     ];
@@ -446,19 +428,12 @@ fn console_powershell_and_read_table() {
             "PowerShell: {command}"
         );
     }
-    for (path, expected) in [
-        (
-            "C:/Users/User/.headwork/dash-token-8740",
-            Some(RuleId::ConsoleAdmin),
-        ),
-        ("C:/Users/User/.headwork/config.toml", None),
-    ] {
-        assert_eq!(
-            rule(&check_tool(&scope, &ToolCall::Read { path })),
-            expected,
-            "Read: {path}"
-        );
-    }
+    let path = "C:/Users/User/.headwork/config.toml";
+    assert_eq!(
+        rule(&check_tool(&scope, &ToolCall::Read { path })),
+        None,
+        "Read: {path}"
+    );
 }
 
 #[test]
@@ -3367,554 +3342,6 @@ fn the_backlog_cli_rule_stays_quiet_on_a_command_over_a_sandbox_home_only() {
 }
 
 #[test]
-fn a_worker_runs_no_headwork_dash_over_the_users_home() {
-    let denied = Some(RuleId::WorkerDashWrite);
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("headwork dash --tailnet pc.tail1234.ts.net", denied),
-        (
-            "headwork dash --port 8799 --tailnet=pc.tail1234.ts.net",
-            denied,
-        ),
-        ("headwork dash --open", denied),
-        ("headwork dash --port 8799 --rotate-token", denied),
-        ("headwork dash --port 8799 --keep-token --takeover", denied),
-        ("headwork dash", denied),
-        ("headwork dash --port 8740", denied),
-        ("headwork dash --port=08740", denied),
-        ("headwork dash --port abc", denied),
-        ("headwork dash --port", denied),
-        ("headwork dash --port \"$P\"", denied),
-        ("headwork dash --port 8799", denied),
-        ("headwork dash --port 8741", denied),
-        ("headwork dash --open -h", denied),
-        ("headwork dash --port 8799 --rotate-token -h", denied),
-        ("cargo run -p headwork -- dash --port=8799", denied),
-        ("cargo r -p headwork -- dash --open", denied),
-        ("cargo run -- dash --rotate-token", denied),
-        ("cargo run --release -- dash", denied),
-        ("$HEADWORK_EXE dash --rotate-token", denied),
-        ("HEADWORK_HOME=~/.headwork headwork dash --open", denied),
-        ("HEADWORK_HOME=$HOME/.headwork/ headwork dash", denied),
-        (
-            "HEADWORK_HOME=$HEADWORK_HOME headwork dash --rotate-token",
-            denied,
-        ),
-        ("HEADWORK_HOME= headwork dash", denied),
-        (
-            "MY_HEADWORK_HOME=/tmp/x headwork dash --rotate-token",
-            denied,
-        ),
-        ("HEADWORK_HOME=~/.headwork/. headwork dash", denied),
-        ("HEADWORK_HOME=/tmp/x/.. headwork dash", denied),
-        ("cargo -q run -- dash --open", denied),
-        ("headwork dash --help", None),
-        ("headwork dash -h", None),
-        ("HEADWORK_HOME=/tmp/preview headwork dash --port 8799", None),
-        (
-            "HEADWORK_HOME=\"$TMP/h\" headwork dash --open --port 8799",
-            None,
-        ),
-        (
-            "env HEADWORK_HOME=/tmp/p cargo run -p headwork -- dash --rotate-token",
-            None,
-        ),
-        ("cargo run -p other -- dash --open", None),
-        ("headwork board", None),
-    ];
-    let explorer = Scope {
-        explorer: true,
-        ..worker("sand")
-    };
-    for scope in [worker("sand"), explorer] {
-        for (command, expected) in table {
-            let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow | Decision::Rewrite(_) => None,
-                Decision::Deny(verdict) => Some(verdict.rule),
-            };
-            assert_eq!(rule, *expected, "{command}");
-        }
-    }
-    let powershell: &[(&str, Option<RuleId>)] = &[
-        ("headwork dash --tailnet pc.tail1234.ts.net", denied),
-        ("headwork dash --rotate-token", denied),
-        ("& headwork.exe dash --open", denied),
-        (
-            r"$env:HEADWORK_HOME = 'C:\tmp\preview'; headwork dash --port 8799",
-            None,
-        ),
-        ("headwork dash --help", None),
-        ("Get-ChildItem .", None),
-    ];
-    for (command, expected) in powershell {
-        let rule = match check_tool(&worker("sand"), &ToolCall::PowerShell { command }) {
-            Decision::Allow | Decision::Rewrite(_) => None,
-            Decision::Deny(verdict) => Some(verdict.rule),
-        };
-        assert_eq!(rule, *expected, "PowerShell: {command}");
-    }
-}
-
-/// Checks each Bash line of `table` for a worker and an explorer, and each PowerShell line of `powershell` for a worker.
-fn assert_dash_rule(table: &[(&str, Option<RuleId>)], powershell: &[(&str, Option<RuleId>)]) {
-    let explorer = Scope {
-        explorer: true,
-        ..worker("sand")
-    };
-    for scope in [worker("sand"), explorer] {
-        for (command, expected) in table {
-            assert_eq!(
-                rule(&check_tool(&scope, &bash(command))),
-                *expected,
-                "{command}"
-            );
-        }
-    }
-    for (command, expected) in powershell {
-        assert_eq!(
-            rule(&check_tool(
-                &worker("sand"),
-                &ToolCall::PowerShell { command }
-            )),
-            *expected,
-            "PowerShell: {command}"
-        );
-    }
-}
-
-/// `cargo run` passes its trailing words to headwork with or without `--` (#467).
-#[test]
-fn a_worker_dash_through_cargo_run_counts_without_a_double_dash() {
-    let denied = Some(RuleId::WorkerDashWrite);
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("cargo run -p headwork dash --open", denied),
-        ("cargo run dash --rotate-token", denied),
-        ("cargo run --release dash", denied),
-        ("cargo run --bin headwork dash --port 8799", denied),
-        ("cargo r -q -p headwork dash", denied),
-        ("cargo +stable run --color always dash --open", denied),
-        ("cargo run -p other dash --open", None),
-        (
-            "HEADWORK_HOME=/tmp/x cargo run -p headwork dash --open",
-            None,
-        ),
-        (
-            "export HEADWORK_HOME=/tmp/x && cargo run dash --port 8799",
-            None,
-        ),
-    ];
-    assert_dash_rule(table, &[]);
-}
-
-/// A throwaway `HEADWORK_HOME` elsewhere on the line opens no `headwork dash` it does not reach (#467).
-#[test]
-fn a_worker_dash_stays_closed_to_a_home_that_does_not_reach_it() {
-    let denied = Some(RuleId::WorkerDashWrite);
-    let table: &[(&str, Option<RuleId>)] = &[
-        (
-            "HEADWORK_HOME=/tmp/x true; headwork dash --rotate-token",
-            denied,
-        ),
-        (
-            "HEADWORK_HOME=/tmp/x echo hi && headwork dash --open",
-            denied,
-        ),
-        ("headwork dash --open; export HEADWORK_HOME=/tmp/x", denied),
-        (
-            "unset HEADWORK_HOME; HEADWORK_HOME=/tmp/x; headwork dash",
-            denied,
-        ),
-        (
-            "export -n HEADWORK_HOME; HEADWORK_HOME=/tmp/x; headwork dash",
-            denied,
-        ),
-        ("export HEADWORK_HOME=/tmp/x | headwork dash --open", denied),
-        (
-            "(export HEADWORK_HOME=/tmp/x); headwork dash --open",
-            denied,
-        ),
-        ("export HEADWORK_HOME=/tmp/x & headwork dash --open", denied),
-        ("HEADWORK_HOME=/tmp/x env -i headwork dash --open", denied),
-        (
-            "export HEADWORK_HOME=/tmp/x; env -u HEADWORK_HOME headwork dash",
-            denied,
-        ),
-        (
-            "bash -c 'export HEADWORK_HOME=/tmp/x'; headwork dash --open",
-            denied,
-        ),
-        ("echo HEADWORK_HOME=/tmp/x; headwork dash", denied),
-        (
-            "export HEADWORK_HOME=/tmp/x; unset HEADWORK_HOME; headwork dash",
-            denied,
-        ),
-        (
-            "export HEADWORK_HOME=/tmp/x; HEADWORK_HOME=~/.headwork headwork dash",
-            denied,
-        ),
-        (
-            "HEADWORK_HOME=/tmp/x headwork board; headwork dash --open",
-            denied,
-        ),
-    ];
-    let powershell: &[(&str, Option<RuleId>)] = &[
-        (
-            r"headwork dash --open; $env:HEADWORK_HOME = 'C:\tmp\preview'",
-            denied,
-        ),
-        (
-            r"Write-Host 'HEADWORK_HOME=C:\tmp\x'; headwork dash --open",
-            denied,
-        ),
-    ];
-    assert_dash_rule(table, powershell);
-}
-
-/// A throwaway `HEADWORK_HOME` that reaches the `headwork dash` opens it: in front of it, through a launcher, or set and
-/// exported earlier in its shell or an enclosing one (#467).
-#[test]
-fn a_worker_dash_opens_to_a_home_that_reaches_it() {
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("HEADWORK_HOME=/tmp/x; headwork dash --open", None),
-        (
-            "export HEADWORK_HOME=/tmp/x; headwork dash --port 8799",
-            None,
-        ),
-        (
-            "HEADWORK_HOME=/tmp/x; export HEADWORK_HOME; headwork dash",
-            None,
-        ),
-        (
-            "export HEADWORK_HOME=/tmp/x; (headwork dash --port 8799)",
-            None,
-        ),
-        (
-            "HEADWORK_HOME=/tmp/x bash -c 'headwork dash --port 8799'",
-            None,
-        ),
-        ("export HEADWORK_HOME=/tmp/x; bash -c 'headwork dash'", None),
-    ];
-    let powershell: &[(&str, Option<RuleId>)] = &[
-        (
-            r"$env:HEADWORK_HOME='C:\tmp\preview'; headwork dash --port 8799",
-            None,
-        ),
-        (
-            r"$env:HEADWORK_HOME = 'C:\tmp\preview'; Write-Host x; headwork dash",
-            None,
-        ),
-    ];
-    assert_dash_rule(table, powershell);
-}
-
-/// The shells and conditionals the reader models decide whether an export reaches a `headwork dash` (#467, review round 1).
-#[test]
-fn a_worker_dash_reads_groups_conditionals_and_the_shell_of_the_line() {
-    let denied = Some(RuleId::WorkerDashWrite);
-    let table: &[(&str, Option<RuleId>)] = &[
-        (
-            "(export HEADWORK_HOME=/tmp/x; headwork dash --port 8799)",
-            None,
-        ),
-        (
-            "echo `export HEADWORK_HOME=/tmp/x; headwork dash --port 8799`",
-            None,
-        ),
-        ("echo $(export HEADWORK_HOME=/tmp/x && headwork dash)", None),
-        (
-            "unset HEADWORK_HOME; export HEADWORK_HOME=/tmp/x; headwork dash",
-            None,
-        ),
-        ("true && export HEADWORK_HOME=/tmp/x && headwork dash", None),
-        (
-            "export -n HEADWORK_HOME; export HEADWORK_HOME; headwork dash",
-            denied,
-        ),
-        (
-            "export HEADWORK_HOME=/tmp/x; HEADWORK_HOME=~/.headwork; headwork dash",
-            denied,
-        ),
-        ("export HEADWORK_HOME=~/.headwork; headwork dash", denied),
-        (
-            "{ export HEADWORK_HOME=/tmp/x; } | headwork dash --open",
-            denied,
-        ),
-        (
-            "{ export HEADWORK_HOME=/tmp/x; } & headwork dash --open",
-            denied,
-        ),
-        (
-            "true | { true; export HEADWORK_HOME=/tmp/x; }; headwork dash",
-            denied,
-        ),
-        (
-            "echo $(headwork dash --open); export HEADWORK_HOME=/tmp/x",
-            denied,
-        ),
-        ("export HEADWORK_HOME=${X:-$(headwork dash --open)}", denied),
-        (
-            "false && export HEADWORK_HOME=/tmp/x; headwork dash --open",
-            denied,
-        ),
-        (
-            "false && HEADWORK_HOME=/tmp/x; headwork dash --open",
-            denied,
-        ),
-        (
-            "true || export HEADWORK_HOME=/tmp/x && headwork dash --open",
-            denied,
-        ),
-        (
-            "f() { export HEADWORK_HOME=/tmp/x; }; headwork dash --open",
-            denied,
-        ),
-        ("$env:HEADWORK_HOME=/tmp/x; headwork dash --open", denied),
-        ("headwork_home=/tmp/x; headwork dash --open", denied),
-    ];
-    let powershell: &[(&str, Option<RuleId>)] = &[
-        (r"${env:HEADWORK_HOME}='C:\tmp\p'; headwork dash", None),
-        (r"$env:HEADWORK_HOME= 'C:\tmp\p'; headwork dash", None),
-        (r"$env:headwork_home=C:\tmp\p; headwork dash", None),
-        (r"HEADWORK_HOME=C:\tmp\p; headwork dash --open", denied),
-        (r"$env:HEADWORK_HOME = $null; headwork dash --open", denied),
-        (
-            r"$env:HEADWORK_HOME = 'C:\tmp\p'; Remove-Item Env:HEADWORK_HOME; headwork dash",
-            denied,
-        ),
-    ];
-    assert_dash_rule(table, powershell);
-}
-
-#[test]
-fn a_worker_never_posts_to_the_dashboards_task_and_machine_actions_but_may_read_the_machine() {
-    let denied = Some(RuleId::WorkerDashWrite);
-    let table: &[(&str, Option<RuleId>)] = &[
-        (
-            "curl -X POST http://127.0.0.1:8740/api/tasks/4/close",
-            denied,
-        ),
-        (
-            "curl -X POST -d '{\"force\":true}' http://127.0.0.1:8740/api/tasks/4/close",
-            denied,
-        ),
-        (
-            "curl -X POST http://127.0.0.1:8740/api/tasks/4/drop",
-            denied,
-        ),
-        (
-            "curl -X POST -d '{\"choice\":\"1\"}' http://127.0.0.1:8740/api/asks/3/answer",
-            denied,
-        ),
-        ("curl -X POST http://127.0.0.1:8740/api/park", denied),
-        ("curl -X POST http://127.0.0.1:8740/api/resume", denied),
-        (
-            "curl -X POST -d '{\"dry_run\":false}' http://127.0.0.1:8740/api/reap",
-            denied,
-        ),
-        (
-            "curl -X POST -d '{\"dry_run\":false}' http://127.0.0.1:8740/api/clean",
-            denied,
-        ),
-        ("curl http://127.0.0.1:8740/api/machine", None),
-        ("curl -s http://localhost:8740/api/machine", None),
-    ];
-    let explorer = Scope {
-        explorer: true,
-        ..worker("sand")
-    };
-    for scope in [worker("sand"), explorer] {
-        for (command, expected) in table {
-            let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow | Decision::Rewrite(_) => None,
-                Decision::Deny(verdict) => Some(verdict.rule),
-            };
-            assert_eq!(rule, *expected, "{command}");
-        }
-    }
-}
-
-#[test]
-fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_token() {
-    let denied = Some(RuleId::WorkerDashWrite);
-    let table: &[(&str, Option<RuleId>)] = &[
-        (
-            "curl -X POST http://127.0.0.1:8740/api/items -d '{\"text\":\"x\"}'",
-            denied,
-        ),
-        (
-            "curl -s -d x http://localhost:8740/api/items/4/start",
-            denied,
-        ),
-        (
-            "curl -XPOST http://127.0.0.1:8740/api/items/analyze",
-            denied,
-        ),
-        (
-            "curl -X POST -d '{}' http://127.0.0.1:8740/api/items/read-all",
-            denied,
-        ),
-        ("curl -d@body.json http://127.0.0.1:8740/api/items", denied),
-        ("curl -T f http://127.0.0.1:8740/api/items/cancel", denied),
-        (
-            "curl --json x http://127.0.0.1:8740/api/items/4/reanalyze",
-            denied,
-        ),
-        ("curl -f http://127.0.0.1:8740/api/items", denied),
-        ("wget --post-data=x http://0.0.0.0:8740/api/items", denied),
-        ("curl -d x http://127.1:8740/api/items/4/later", denied),
-        ("curl -X POST http://127.0.0.1:8740/api/items?x=1", denied),
-        (
-            "curl -H 'X-Headwork-Token: abc' http://127.0.0.1:8740/api/items/4/later",
-            denied,
-        ),
-        (
-            "curl -H \"x-headwork-token: $T\" http://127.0.0.1:8740/api/graph",
-            denied,
-        ),
-        (
-            "powershell -c \"Invoke-RestMethod -Method Put http://127.0.0.1:8740/api/items/3/reopen\"",
-            denied,
-        ),
-        (
-            "python -c \"import urllib.request as u; u.urlopen(u.Request('http://[::1]:8740/api/items', b'x'))\"",
-            denied,
-        ),
-        (
-            "python -c \"requests.get('http://x', headers={'X-Headwork-Token': t})\"",
-            denied,
-        ),
-        (
-            "bash -c \"curl -X POST http://127.0.0.1:1/api/items\"",
-            denied,
-        ),
-        (
-            "curl -d x http://127.0.0.1:8740/api/items && echo ok",
-            denied,
-        ),
-        ("cat ~/.headwork/dash-token-8740", denied),
-        (r"type C:\\Users\\User\\.headwork\\dash-token-8740", denied),
-        ("cat ~/.headwork/dash-token-*", denied),
-        ("cat < ~/.headwork/dash-token-8740", denied),
-        ("read -r T < ~/.headwork/dash-token-8740", denied),
-        ("T=$(< \"$HEADWORK_HOME/dash-token-8740\")", denied),
-        ("T=$(cat \"$HEADWORK_HOME/dash-token-$PORT\")", denied),
-        (r"cat %HOME%\\dash-token-%PORT%", denied),
-        ("cat dash-token-{8740,8741}", denied),
-        ("grep . dash-token-8740", denied),
-    ];
-    let explorer = Scope {
-        explorer: true,
-        ..worker("sand")
-    };
-    for scope in [worker("sand"), explorer] {
-        for (command, expected) in table {
-            let rule = match check_tool(&scope, &bash(command)) {
-                Decision::Allow | Decision::Rewrite(_) => None,
-                Decision::Deny(verdict) => Some(verdict.rule),
-            };
-            assert_eq!(rule, *expected, "{command}");
-        }
-    }
-    assert_eq!(
-        "worker-dash-write".parse::<RuleId>().ok(),
-        Some(RuleId::WorkerDashWrite)
-    );
-}
-
-#[test]
-fn the_read_tool_and_powershell_are_guarded_like_bash_for_the_dashboards_write_api() {
-    let denied = Some(RuleId::WorkerDashWrite);
-    let reads: &[(&str, Option<RuleId>)] = &[
-        ("C:/Users/User/.headwork/dash-token-8740", denied),
-        (r"C:\Users\User\.headwork\dash-token-8740", denied),
-        ("/home/u/.headwork/dash-token-*", denied),
-        ("C:/Users/User/.headwork/state.db", None),
-        ("S:/Code/headwork/docs/dash-token-notes.md", None),
-    ];
-    let shells: &[(&str, Option<RuleId>)] = &[
-        (
-            "Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8740/api/items -Body $b",
-            denied,
-        ),
-        (
-            "iwr -Uri 'http://localhost:8740/api/items/4/start' -Method Post",
-            denied,
-        ),
-        (
-            "Invoke-WebRequest -Headers @{'X-Headwork-Token'='abc'} http://127.0.0.1:8740/api/graph",
-            denied,
-        ),
-        (
-            "Invoke-RestMethod -Headers @{ 'X-Headwork-Token' = $t } -Uri http://x",
-            denied,
-        ),
-        (
-            r"Get-Content $env:USERPROFILE\.headwork\dash-token-8740",
-            denied,
-        ),
-        (r#"$t = gc "$HOME/.headwork/dash-token-$port""#, denied),
-        ("Invoke-RestMethod http://127.0.0.1:8740/api/items/4", None),
-        ("Invoke-RestMethod http://127.0.0.1:8740/api/graph", None),
-        ("Write-Output 'dash-token-file'", None),
-        ("Get-ChildItem", None),
-    ];
-    let explorer = Scope {
-        explorer: true,
-        ..worker("sand")
-    };
-    for scope in [worker("sand"), explorer] {
-        for (path, expected) in reads {
-            assert_eq!(
-                rule(&check_tool(&scope, &ToolCall::Read { path })),
-                *expected,
-                "{path}"
-            );
-        }
-        for (command, expected) in shells {
-            assert_eq!(
-                rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
-                *expected,
-                "{command}"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_dashboards_reads_and_plain_mentions_of_its_names_stay_open_to_a_worker() {
-    let table: &[&str] = &[
-        "curl http://127.0.0.1:8740/api/items/4",
-        "curl -f -s http://localhost:8740/api/items/4/analysis",
-        "curl -o output.json http://127.0.0.1:8740/api/items/4/analysis",
-        "curl 'http://localhost:8740/api/items/4?fields=output'",
-        "curl http://127.0.0.1:8740/api/backlog",
-        "curl http://127.0.0.1:8740/api/items/4/start/x",
-        "curl http://127.0.0.1:8740/api/itemsx",
-        "curl -X POST http://example.com/api/items",
-        "curl -d x http://127.0.0.1:8740/api/graph",
-        "echo \"docs: the dash-token-<port> file\"",
-        "echo dash-token-file dash-token",
-        "grep -rn dash-token- crates",
-        "rg -n x-headwork-token crates",
-        "rg -n \"X-Headwork-Token\" crates/headwork",
-        "echo dash-token",
-        "HEADWORK_HOME=/tmp/preview headwork dash --port 8799",
-    ];
-    let explorer = Scope {
-        explorer: true,
-        ..worker("sand")
-    };
-    for scope in [worker("sand"), explorer] {
-        for command in table {
-            assert_eq!(
-                check_tool(&scope, &bash(command)),
-                Decision::Allow,
-                "{command}"
-            );
-        }
-    }
-}
-
-#[test]
 fn only_a_plain_braced_name_is_one_word_so_commands_inside_an_expansion_are_seen() {
     let rule = |command: &str| match check_tool(&worker("sand"), &bash(command)) {
         Decision::Allow | Decision::Rewrite(_) => None,
@@ -4097,30 +3524,6 @@ fn a_worker_never_forges_its_identity_or_runs_the_mcp_server_from_its_shell() {
         ("env -S 'FOO=1 headwork board'", denied),
         ("env --split-string='headwork mcp'", denied),
         ("export HEADWORK_HOME=/tmp/h && headwork board", denied),
-        (
-            "HEADWORK_HOME=/tmp/h headwork backlog done 3; headwork dash",
-            Some(RuleId::WorkerDashWrite),
-        ),
-        (
-            "HEADWORK_HOME=/tmp/h headwork backlog done 3; HEADWORK_HOME=/tmp/h headwork dash",
-            denied,
-        ),
-        (
-            "export HEADWORK_HOME=/tmp/h HEADWORK_SESSION=abc && headwork dash",
-            denied,
-        ),
-        (
-            "HEADWORK_HOME=/tmp/h HEADWORK_ROLE=x headwork dash --port 8799",
-            denied,
-        ),
-        (
-            "HEADWORK_HOME=/tmp/h; headwork board; headwork dash",
-            denied,
-        ),
-        (
-            "export HEADWORK_HOME=/tmp/h; headwork close sand; headwork dash",
-            denied,
-        ),
         ("env --argv0 x headwork mcp", denied),
         ("headwork mcp-missing", None),
         ("headwork mcp --help", None),
@@ -4170,8 +3573,6 @@ EOF",
         ("echo 'headwork mcp' | bash -s x", denied),
         ("echo 'headwork mcp' | sh -", denied),
         ("cmd //c headwork close me-sim-sand", None),
-        ("export HEADWORK_HOME=$TMP/h && headwork dash", None),
-        ("HEADWORK_HOME=$TMP/h; headwork dash", None),
         ("cargo run -p headwork board", None),
         ("cargo run -p other spawn", None),
         ("cargo run --example demo spawn", None),
@@ -4226,10 +3627,6 @@ fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
             Some(RuleId::WorkerAdmin),
         ),
         ("$env:HEADWORK_ROLE='x'", Some(RuleId::WorkerAdmin)),
-        (
-            "$env:HEADWORK_SESSION='x'; headwork dash --port 8799",
-            Some(RuleId::WorkerAdmin),
-        ),
         ("& $env:HEADWORK_EXE mcp", Some(RuleId::WorkerAdmin)),
         (
             "Start-Process headwork -ArgumentList 'spawn demo x b.md'",
@@ -4243,14 +3640,6 @@ fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
         ("headwork backlog done 3", Some(RuleId::WorkerBacklogCli)),
         ("scripts/publish-now.sh", Some(RuleId::UserOnly)),
         ("headwork board", None),
-        (
-            r"$env:HEADWORK_HOME='C:\tmp\p'; headwork dash --port 8799",
-            None,
-        ),
-        (
-            r"$env:HEADWORK_HOME='C:\tmp\h'; headwork board; headwork dash",
-            Some(RuleId::WorkerAdmin),
-        ),
     ];
     let scope = Scope {
         enforced: enforced_by_mode(),
@@ -4579,10 +3968,6 @@ fn a_worker_line_never_writes_the_session_or_role_whatever_the_program() {
         ("chrt -f 10 headwork mcp", denied),
         ("taskset -c 0-3 headwork mcp", denied),
         ("env -P /usr/bin headwork mcp", denied),
-        (
-            "export HEADWORK_HOME=/tmp/fake; headwork dash --help; nice headwork config check",
-            denied,
-        ),
         ("echo $HEADWORK_SESSION", None),
         ("grep -rn HEADWORK_SESSION crates", None),
         (r#"[ "$HEADWORK_SESSION" = abc ] && headwork board"#, None),

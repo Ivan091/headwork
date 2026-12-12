@@ -445,11 +445,9 @@ pub enum Cli {
     Command(&'static str),
     /// The action has no command, and why.
     Excluded(&'static str),
-    /// Only the dashboard has it, so it goes with the dashboard.
-    DashboardOnly(&'static str),
 }
 
-/// Where one action is reachable besides the dashboard.
+/// Where one action is reachable besides the console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Parity {
     /// The console tool, or why none.
@@ -884,7 +882,7 @@ mod tests {
                         .is_some_and(|word| !word.starts_with('-')),
                     "{route:?} names its command first: {text}"
                 ),
-                Cli::Excluded(reason) | Cli::DashboardOnly(reason) => {
+                Cli::Excluded(reason) => {
                     assert!(!reason.is_empty(), "{route:?} has no command and no reason");
                 }
             }

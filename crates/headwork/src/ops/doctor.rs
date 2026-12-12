@@ -156,37 +156,6 @@ impl Probe for SystemProbe {
     }
 }
 
-/// How doctor asks a dashboard server on a port: whether it accepts the write token saved for that port, and whether
-/// anything listens there.
-#[derive(Debug, Clone, Copy)]
-pub struct DashProbe {
-    /// The saved token the server on the port accepts ([`super::dash_write::accepted_token`]).
-    pub accepted: fn(&Path, u16) -> Option<super::dash_write::Token>,
-    /// Whether anything listens on the loopback port ([`super::dash::is_serving`]).
-    pub serving: fn(u16) -> bool,
-    /// Whether this run is the smoke test of a downloaded build ([`SMOKE_VAR`]): its copy of the home holds no write
-    /// token and must not touch the live dashboard's port, so the dashboard is not probed.
-    pub smoke: bool,
-}
-
-impl DashProbe {
-    /// The real server.
-    pub const SYSTEM: Self = Self {
-        accepted: super::dash_write::accepted_token,
-        serving: super::dash::is_serving,
-        smoke: false,
-    };
-
-    /// The real server, or no probe when `smoke_var` is set: [`SMOKE_VAR`] is exported by `headwork update` alone.
-    #[must_use]
-    pub fn system(smoke_var: Option<std::ffi::OsString>) -> Self {
-        Self {
-            smoke: smoke_var.is_some_and(|value| value == "1"),
-            ..Self::SYSTEM
-        }
-    }
-}
-
 /// Set to `1` by `headwork update` on the `doctor` it runs over the smoke copy of the home.
 pub const SMOKE_VAR: &str = "HEADWORK_DOCTOR_SMOKE";
 
@@ -210,8 +179,8 @@ pub struct Doctor<'a> {
     pub host: HostFactory,
     /// The operating system, which decides the tick scheduler checked.
     pub platform: Platform,
-    /// The dashboard.
-    pub dash: DashProbe,
+    /// Whether this run is the smoke test of a downloaded build ([`SMOKE_VAR`]): it may migrate its copy of the store.
+    pub smoke: bool,
 }
 
 /// Runs every check.
@@ -275,7 +244,6 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
             .iter()
             .any(|check| check.id == "host" && check.status == Status::Ok);
         checks.push(notifier_check(config, host_up));
-        checks.push(dash_check(config, d.home.root(), d.dash));
     }
     if let Some(store) = &store {
         checks.extend(store_checks(d, store));
@@ -598,7 +566,7 @@ fn store_check(d: &Doctor<'_>, checks: &mut Vec<Check>) -> Option<Store> {
     let mut schema = Store::schema_of(&path);
     let mut migration_error = None;
     let behind = matches!(schema, Ok(found) if found < latest);
-    if behind && d.dash.smoke && d.home.migrate_policy() == headwork_store::Migrate::Allow {
+    if behind && d.smoke && d.home.migrate_policy() == headwork_store::Migrate::Allow {
         migration_error = d.home.open_store().err();
         schema = Store::schema_of(&path);
     }
@@ -1106,42 +1074,6 @@ fn notifier_check(config: &Config, host_up: bool) -> Check {
     }
 }
 
-/// The dashboard is where the user makes, starts and answers tickets: it must be served with a
-/// write token the server accepts.
-fn dash_check(config: &Config, home: &Path, probe: DashProbe) -> Check {
-    let port = config.dash.port;
-    if !config.dash.enabled {
-        return Check::fail(
-            "dash",
-            "`[dash] enabled` is false, so nothing starts the dashboard",
-            "set `[dash] enabled = true`",
-        );
-    }
-    if probe.smoke {
-        return Check::ok(
-            "dash",
-            format!("not probed: the smoke copy holds no write token and must not use port {port}"),
-        );
-    }
-    if (probe.accepted)(home, port).is_some() {
-        return Check::ok(
-            "dash",
-            format!("the dashboard serves port {port} and accepts the saved write token"),
-        );
-    }
-    let found = if (probe.serving)(port) {
-        format!("something serves port {port}, but it accepts no write token saved for that port")
-    } else {
-        format!("no dashboard serves port {port}")
-    };
-    Check::fail(
-        "dash",
-        format!("{found}: the dashboard is read only or gone"),
-        "run `headwork dash` (the tick starts one within its next run when nothing serves the port), or stop the server \
-         on that port so headwork can start its own",
-    )
-}
-
 fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
     vec![orphans(d, store), builds(store), shadow_count(store)]
 }
@@ -1448,7 +1380,6 @@ fn shadow_count(store: &Store) -> Check {
 )]
 mod tests {
     use super::*;
-    use crate::ops::dash_write::Token;
 
     #[test]
     fn the_stale_tick_limit_is_the_interval_plus_the_hung_limit() {
@@ -1464,107 +1395,5 @@ mod tests {
 
     fn off_config() -> Config {
         Config::parse_tuned("[machine]\nhost = \"wmux\"\n", "test").unwrap()
-    }
-
-    #[expect(clippy::unnecessary_wraps, reason = "the probe's signature")]
-    fn token(_home: &Path, _port: u16) -> Option<Token> {
-        Some(Token::random())
-    }
-
-    const fn no_token(_home: &Path, _port: u16) -> Option<Token> {
-        None
-    }
-
-    const fn serving(_port: u16) -> bool {
-        true
-    }
-
-    const fn gone(_port: u16) -> bool {
-        false
-    }
-
-    #[test]
-    fn the_dashboard_check_passes_only_with_an_accepted_write_token() {
-        let config = off_config();
-        let home = Path::new("home");
-        let rows = [
-            (
-                DashProbe {
-                    accepted: token,
-                    serving,
-                    smoke: false,
-                },
-                Status::Ok,
-                "accepts",
-            ),
-            (
-                DashProbe {
-                    accepted: no_token,
-                    serving,
-                    smoke: false,
-                },
-                Status::Fail,
-                "accepts no write token",
-            ),
-            (
-                DashProbe {
-                    accepted: no_token,
-                    serving: gone,
-                    smoke: false,
-                },
-                Status::Fail,
-                "no dashboard serves",
-            ),
-        ];
-        for (probe, want, words) in rows {
-            let check = dash_check(&config, home, probe);
-            assert_eq!(check.status, want, "{words}: {}", check.detail);
-            assert!(check.detail.contains(words), "{words}: {}", check.detail);
-        }
-    }
-
-    #[test]
-    fn the_smoke_run_does_not_probe_the_dashboard() {
-        let config = off_config();
-        let probe = DashProbe {
-            accepted: no_token,
-            serving: gone,
-            smoke: true,
-        };
-        let check = dash_check(&config, Path::new("home"), probe);
-        assert_eq!(check.status, Status::Ok, "{}", check.detail);
-        assert!(check.detail.contains("not probed"), "{}", check.detail);
-        let from_env = DashProbe::system(Some("1".into()));
-        assert!(from_env.smoke, "the variable set to 1 means a smoke run");
-        assert!(
-            !DashProbe::system(None).smoke,
-            "no variable means a real run"
-        );
-    }
-
-    #[test]
-    fn a_disabled_dashboard_fails_whatever_serves_the_port() {
-        let config = Config::parse_tuned(
-            "[machine]
-host = \"wmux\"
-
-[dash]
-enabled = false
-",
-            "test",
-        )
-        .unwrap();
-        let probe = DashProbe {
-            accepted: token,
-            serving,
-            smoke: false,
-        };
-        let check = dash_check(&config, Path::new("home"), probe);
-        assert_eq!(check.status, Status::Fail, "{}", check.detail);
-        assert!(
-            check.detail.contains("nothing starts the dashboard"),
-            "{}",
-            check.detail
-        );
     }
 }

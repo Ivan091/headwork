@@ -282,7 +282,7 @@ pub fn project_of(home: &Home, projects: &[ProjectRow], dir: &str) -> Option<Str
     projects
         .iter()
         .find(|project| {
-            super::dash_machine::same_path(&home.expand(&project.main_path), Path::new(dir))
+            headwork_adapters::worktree::same_path(&home.expand(&project.main_path), Path::new(dir))
         })
         .map(|project| project.name.to_string())
 }
@@ -799,7 +799,7 @@ fn existing(
     for row in live {
         if store
             .session_dir(&row.id)?
-            .is_some_and(|ran_in| super::dash_machine::same_path(Path::new(&ran_in), &dir))
+            .is_some_and(|ran_in| headwork_adapters::worktree::same_path(Path::new(&ran_in), &dir))
         {
             return Ok(Some(row.clone()));
         }
@@ -826,7 +826,7 @@ fn resume_dir(
     let recorded = PathBuf::from(recorded);
     if let Some(project) = project {
         let wanted = run_dir_of(home, profile, Some(project))?;
-        if !super::dash_machine::same_path(&recorded, &wanted) {
+        if !headwork_adapters::worktree::same_path(&recorded, &wanted) {
             bail!(
                 "the {} to continue ran in {}; --continue cannot move it to the main checkout of `{project}`",
                 profile.name,

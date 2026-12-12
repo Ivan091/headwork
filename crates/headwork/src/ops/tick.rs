@@ -191,8 +191,6 @@ pub struct TickEnv<'a> {
     /// The processes, to tell whether a session that waits on the user runs anything; [`super::waiting::LiveSlots`]
     /// in production.
     pub slots: &'a dyn super::waiting::SlotProbe,
-    /// Keeps the dashboard running; [`super::dash::SystemDash`] in production.
-    pub dash: &'a dyn super::dash::DashStarter,
     /// Stages that act besides those [`TickStage::acts`] fixes in code; empty in production, set by tests that exercise an acting stage.
     pub also_acting: &'a [TickStage],
 }
@@ -330,7 +328,6 @@ pub fn tick_pass(
             stages: Vec::new(),
         },
     };
-    run.stage("dash", Run::dash)?;
     run.stage("host_loss", Run::host_loss)?;
     run.stage("rules", Run::rules)?;
     run.stage("trust_prompts", Run::trust_prompts)?;
@@ -890,38 +887,6 @@ impl<'b> Run<'_, 'b> {
             return Ok(false);
         };
         Ok(super::exit::ask_one(self.store, self.env(), ExitMode::Outside, &target)?.left())
-    }
-
-    /// Starts the dashboard when `[dash] enabled` holds and nothing serves its port: the dashboard is how the user makes,
-    /// starts and answers tickets. It opens no browser. A server that does not start is a `tick-error` finding, cleared once
-    /// a page is served.
-    fn dash(&mut self) -> Result<()> {
-        let env = self.env();
-        if !env.config.dash.enabled || self.over_sandbox() {
-            return Ok(());
-        }
-        let port = env.config.dash.port;
-        if self.t.dash.serving(port) {
-            return Ok(());
-        }
-        if self.t.dash.start(env.home, env.exe, port) {
-            let actor = self.actor();
-            self.store.append_event(
-                actor,
-                None,
-                None,
-                super::dash::EVENT_DASH_STARTED,
-                &serde_json::json!({ "port": port }),
-            )?;
-            return Ok(());
-        }
-        self.error(
-            "dash",
-            None,
-            &format!(
-                "no dashboard serves port {port}, and `headwork dash` did not start; run it by hand"
-            ),
-        )
     }
 
     /// Whether the tick runs over a sandbox home, where the stages that reach outside the store (git in a checkout, the

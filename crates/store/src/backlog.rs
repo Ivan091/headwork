@@ -1909,7 +1909,7 @@ impl Store {
             .lead_item
             .map_or_else(String::new, |id| format!(" (item #{id})"));
         let note = format!(
-            "Proposed by lead {}{whose}: waits for the user's go; unblock or start it in the dashboard",
+            "Proposed by lead {}{whose}: waits for the user's go; unblock or start it in the console",
             lead.name
         );
         let block = BacklogMove::new(
