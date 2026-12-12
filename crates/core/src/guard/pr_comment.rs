@@ -101,7 +101,9 @@ fn posts_to_comments(words: &Words) -> bool {
         .split('?')
         .next()
         .unwrap_or_default();
-    let on_comments = endpoint.ends_with("/comments") || endpoint.ends_with("/replies");
+    let on_comments = endpoint.ends_with("/comments")
+        || endpoint.ends_with("/replies")
+        || endpoint.ends_with("/reviews");
     let posting = words
         .method
         .as_deref()

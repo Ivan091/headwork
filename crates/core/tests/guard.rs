@@ -4669,6 +4669,7 @@ fn stop_with_comments_of_the_user() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one table of every raw comment case")]
 fn raw_pull_request_comments_are_refused_for_pr_reply() {
     let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
         Decision::Allow | Decision::Rewrite(_) => None,
@@ -4707,6 +4708,16 @@ fn raw_pull_request_comments_are_refused_for_pr_reply() {
             "gh api graphql -f query='mutation { addPullRequestReviewComment(input: {}) { clientMutationId } }'",
             refused,
         ),
+        (
+            "gh api repos/o/r/pulls/5/reviews -f event=COMMENT -f body=hi",
+            refused,
+        ),
+        (
+            "gh api -X POST /repos/o/r/pulls/5/reviews -f body=hi",
+            refused,
+        ),
+        ("gh api repos/o/r/pulls/5/reviews", None),
+        ("gh api -X GET repos/o/r/pulls/5/reviews", None),
         ("gh api repos/o/r/issues/5/comments -fbody=hi", refused),
         (
             "gh api repos/o/r/issues/5/comments --raw-field=body=hi",
