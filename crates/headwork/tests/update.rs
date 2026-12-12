@@ -18,6 +18,7 @@ use std::time::Duration;
 use anyhow::Result;
 use headwork::home::Home;
 use headwork::ops::install::program_name;
+use headwork::ops::tick_lock::{self, Acquired};
 use headwork::ops::update::{
     Builds, Clock, Forward, PENDING_FILE, RestoreStore, STATE_FILE, Started, ThisBuild,
     TriggeredBy, UpdateEnv, UpdateLock, UpdateOptions, UpdateReport, UpdateStarter, UpdateState,
@@ -1563,6 +1564,55 @@ fn a_failed_install_puts_the_replaced_store_back() {
         Store::schema_of(&live_path(&rig)).unwrap(),
         i64::try_from(schema()).unwrap(),
         "the live store is the replaced one again"
+    );
+}
+
+#[test]
+fn a_rollback_with_only_daily_copies_takes_the_newest_one_the_release_can_open() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    daily_copy(&rig, 500, schema() - 1);
+    let wanted = daily_copy(&rig, 60, schema() - 1);
+    daily_copy(&rig, 10, schema());
+    park_live(&rig, true);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    let UpdateReport::RolledBack(done) = &report else {
+        unreachable!("rolled back: {report:?}")
+    };
+    assert!(
+        done.copy
+            .ends_with(wanted.file_name().unwrap().to_str().unwrap()),
+        "{}",
+        done.copy
+    );
+    assert_eq!(done.copy_age_s, Some(60 * 60), "its age");
+}
+
+#[test]
+fn a_rollback_does_not_run_while_a_tick_holds_the_lock_and_leaves_it_free_after() {
+    let rig = rollback_rig(1);
+    let clock = FakeClock::new(&rig.releases);
+    migration_copy(&rig, 30, schema() - 1);
+    park_live(&rig, true);
+    let held = match tick_lock::acquire(rig.home.root(), tick_lock::now_s()).unwrap() {
+        Acquired::Held(held) => held,
+        Acquired::Busy(_) => unreachable!("the lock is free at first"),
+    };
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    assert!(
+        matches!(&report, UpdateReport::Refused { reason, .. } if reason.contains("a tick is running")),
+        "{report:?}"
+    );
+    assert_untouched(&rig);
+    drop(held);
+    let report = rig.run(&clock, rolling_back(RestoreStore::Newest));
+    assert!(matches!(&report, UpdateReport::RolledBack(_)), "{report:?}");
+    assert!(
+        matches!(
+            tick_lock::acquire(rig.home.root(), tick_lock::now_s()).unwrap(),
+            Acquired::Held(_)
+        ),
+        "the lock is free after the rollback"
     );
 }
 

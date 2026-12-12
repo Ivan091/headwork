@@ -493,6 +493,35 @@ mod tests {
     }
 
     #[test]
+    fn put_back_removes_the_restored_store_with_its_journals_and_returns_the_replaced_one() {
+        let home = crate::test_tmp::tempdir();
+        let live = home.path().join("state.db");
+        let copy = home.path().join("copy.db");
+        std::fs::write(&live, "replaced").unwrap();
+        std::fs::write(sibling(&live, "-wal"), "replaced wal").unwrap();
+        std::fs::write(&copy, "copy").unwrap();
+        let restored = Restored {
+            from: copy,
+            kept_as: Some(sibling(&live, ".before-restore-1")),
+        };
+        let kept = restored.kept_as.clone().unwrap();
+        std::fs::rename(&live, &kept).unwrap();
+        std::fs::rename(sibling(&live, "-wal"), sibling(&kept, "-wal")).unwrap();
+        std::fs::write(&live, "restored").unwrap();
+        std::fs::write(sibling(&live, "-wal"), "restored wal").unwrap();
+        std::fs::write(sibling(&live, "-shm"), "restored shm").unwrap();
+        put_back(&restored, &live).unwrap();
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "replaced");
+        assert_eq!(
+            std::fs::read_to_string(sibling(&live, "-wal")).unwrap(),
+            "replaced wal"
+        );
+        assert!(!sibling(&live, "-shm").exists(), "the restored shm is gone");
+        assert!(!kept.exists(), "nothing left aside");
+        assert!(!sibling(&kept, "-wal").exists(), "no wal left aside");
+    }
+
+    #[test]
     fn a_failed_swap_puts_the_moved_files_back() {
         let home = crate::test_tmp::tempdir();
         let live = home.path().join("state.db");
