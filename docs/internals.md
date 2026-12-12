@@ -377,9 +377,11 @@ The console's CLI is fail closed: only read-only headwork subcommands pass `cons
 dashboard write routes get the same rules as Bash. Every reader of the board shows a console only while its launcher runs
 (`ops::console::live_only`).
 
-Each write runs the op the matching dashboard route runs (`dash_write`, `dash_actions`) with the actor `console`. A parity
-test maps every `WritePath` and `ActionPath` to a console tool or a named exclusion (the park and resume actions, which stay
-the user's, and `POST /api/console` itself), with no catch-all, so a new dashboard write does not build until it is placed.
+Each write runs the op of `ops/actions.rs` (`actions::run`, with its body parsed by `ops/actions_parse.rs`) with the actor
+`console`; the dashboard's server calls the same function. `mcp_console::parity` maps every `WritePath`, `ItemVerb` and
+`ActionPath` to a console tool and to a CLI command, or to a named exclusion (the park and resume actions, which stay the
+user's, and the opening of a console or desk), with no catch-all, so a new action does not build until it is placed; a CLI
+test runs `--help` on every command and flag the map names (`docs/decisions/2026-12-12-actions-out-of-dashboard.md`).
 No spawn, park, resume, update, part, report, done, recap or job tools.
 
 The console's guard rows (`crates/core/src/guard/console.rs`): Edit and Write only in the scratchpad and

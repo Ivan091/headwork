@@ -12,7 +12,8 @@ mod common;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use headwork::ops::dash_write::{Token, WriteHeaders, WritePath, Writes};
+use headwork::ops::actions::WritePath;
+use headwork::ops::dash_write::{Token, WriteHeaders, Writes};
 use headwork_core::review::{Instance, Level, NodeId, ReviewTrigger};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, NodeState, PermissionMode, ProjectName, Resolution,

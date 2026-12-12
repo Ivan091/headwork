@@ -1,17 +1,16 @@
 //! The console's MCP tools: the tier a session of role `console` sees and calls, in place of a worker's.
 //!
-//! The console acts only on the user's words, through the ops the dashboard runs. Each write here builds the body of the
-//! matching dashboard route, parses it with [`WriteAction::parse`] and runs it with [`dash_write::run`], so the checks, the
-//! op and the logged event are the dashboard's, with the actor `console`. [`parity`] maps every dashboard route to a tool
-//! or to a named exclusion; a route added without a mapping does not compile.
+//! The console acts only on the user's words, through the ops of [`super::actions`]. Each write here builds the body of the
+//! matching action, parses it with [`WriteAction::parse`] and runs it with [`actions::run`], so the checks, the op and the
+//! logged event are the CLI's and the dashboard's, with the actor `console`. [`parity`] maps every action to its console tool
+//! and its CLI command, or to a named exclusion; an action added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::{Platform, Role};
 use headwork_store::EventFilter;
 use serde_json::{Value, json};
 
-use super::dash_actions::ActionPath;
-use super::dash_write::{self, ItemVerb, WriteAction, WritePath};
+use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
 use super::detached::SystemDetach;
 use super::mcp::{Server, TOOLS, ToolDef, object, to_text};
 use super::spawn::pump;
@@ -429,67 +428,128 @@ pub(super) fn listed() -> Vec<Value> {
         .collect()
 }
 
-/// What a dashboard route is to the console.
+/// What an action is to the console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Parity {
+pub enum Console {
     /// The console tool that runs the same op.
     Tool(&'static str),
-    /// The route has no tool, and why.
+    /// The action has no tool, and why.
     Excluded(&'static str),
 }
 
-const NOT_SPAWNED: &str = "starts an explorer: the console does not spawn";
-const USER_OWN: &str = "the user's own step: typed in their terminal";
+/// What an action is on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cli {
+    /// The `headwork` command that does it: its subcommand words, then the flags that pick this action (`backlog edit
+    /// --go`). The first flag ends the subcommand path.
+    Command(&'static str),
+    /// The action has no command, and why.
+    Excluded(&'static str),
+    /// Only the dashboard has it, so it goes with the dashboard.
+    DashboardOnly(&'static str),
+}
 
-/// The console tool for a dashboard route, or why it has none. The matches name every route, verb and action, so a
-/// new one does not compile until it is mapped.
+/// Where one action is reachable besides the dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parity {
+    /// The console tool, or why none.
+    pub console: Console,
+    /// The CLI command, or why none.
+    pub cli: Cli,
+}
+
+const fn tool(console: &'static str, cli: &'static str) -> Parity {
+    Parity {
+        console: Console::Tool(console),
+        cli: Cli::Command(cli),
+    }
+}
+
+const fn command(console: Console, cli: &'static str) -> Parity {
+    Parity {
+        console,
+        cli: Cli::Command(cli),
+    }
+}
+
+const NOT_SPAWNED: Console = Console::Excluded("starts an explorer: the console does not spawn");
+const USER_OWN: Console = Console::Excluded("the user's own step: typed in their terminal");
+const NO_TASK_DROP: Cli = Cli::Excluded(
+    "dropping a task with its parts has no command: `close` ends a task, the console's task tool drops it",
+);
+
+/// The console tool and the CLI command of an action, or why it has none. The matches name every action, verb and
+/// path, so a new one does not compile until it is mapped.
 #[must_use]
 pub const fn parity(path: WritePath) -> Parity {
     match path {
-        WritePath::Add => Parity::Tool("backlog_add"),
-        WritePath::Analyze | WritePath::Reanalyze { .. } => Parity::Tool("backlog_analyze"),
-        WritePath::Cancel => Parity::Tool("backlog_cancel"),
-        WritePath::Groom => Parity::Excluded(NOT_SPAWNED),
-        WritePath::Go => {
-            Parity::Excluded("go is only the user's word: the op refuses any other actor")
+        WritePath::Add => tool("backlog_add", "backlog add"),
+        WritePath::Analyze | WritePath::Reanalyze { .. } => {
+            tool("backlog_analyze", "backlog analyze")
         }
-        WritePath::Order => Parity::Tool("backlog_order"),
-        WritePath::ReadAll => Parity::Tool("backlog_read"),
-        WritePath::Edit { .. } => Parity::Tool("backlog_edit"),
-        WritePath::Depend { .. } => Parity::Tool("backlog_depend"),
-        WritePath::Undepend { .. } => Parity::Tool("backlog_undepend"),
-        WritePath::Block { .. } => Parity::Tool("backlog_block"),
-        WritePath::CancelTask { .. } => Parity::Tool("task_cancel"),
-        WritePath::ReopenFinding { .. } => Parity::Tool("review_reopen"),
-        WritePath::RereadOutput { .. } => {
-            Parity::Excluded("re-reads a file from disk into an output: a dashboard button")
-        }
+        WritePath::Cancel => tool("backlog_cancel", "backlog cancel"),
+        WritePath::Groom => command(NOT_SPAWNED, "backlog groom"),
+        WritePath::Go => command(
+            Console::Excluded("go is only the user's word: the op refuses any other actor"),
+            "backlog edit --go",
+        ),
+        WritePath::Order => Parity {
+            console: Console::Tool("backlog_order"),
+            cli: Cli::Excluded(
+                "the backlog's order is set from the console; no command moves an item",
+            ),
+        },
+        WritePath::ReadAll => tool("backlog_read", "read --all"),
+        WritePath::Edit { .. } => tool("backlog_edit", "backlog edit"),
+        WritePath::Depend { .. } => tool("backlog_depend", "backlog depend"),
+        WritePath::Undepend { .. } => tool("backlog_undepend", "backlog undepend"),
+        WritePath::Block { .. } => tool("backlog_block", "backlog block"),
+        WritePath::CancelTask { .. } => Parity {
+            console: Console::Tool("task_cancel"),
+            cli: NO_TASK_DROP,
+        },
+        WritePath::ReopenFinding { .. } => tool("review_reopen", "review reopen"),
+        WritePath::RereadOutput { .. } => command(
+            Console::Excluded(
+                "re-reads a file from disk into an output: `backlog_output_add` stores it again",
+            ),
+            "backlog output add",
+        ),
         WritePath::Item { verb, .. } => match verb {
-            ItemVerb::Start | ItemVerb::StartNow => Parity::Tool("backlog_start"),
-            ItemVerb::Later => Parity::Tool("backlog_later"),
-            ItemVerb::Retry => Parity::Tool("backlog_retry"),
-            ItemVerb::Unblock => Parity::Tool("backlog_unblock"),
-            ItemVerb::Reopen => Parity::Tool("backlog_reopen"),
-            ItemVerb::Read | ItemVerb::Unread => Parity::Tool("backlog_read"),
-            ItemVerb::DropCancelledDeps => {
-                Parity::Excluded("a dashboard shortcut: `backlog_undepend` removes each one")
-            }
-            ItemVerb::StartDeps => {
-                Parity::Excluded("starts several tasks at once: the console does not spawn")
-            }
+            ItemVerb::Start => tool("backlog_start", "backlog start"),
+            ItemVerb::StartNow => tool("backlog_start", "backlog start --now"),
+            ItemVerb::Later => tool("backlog_later", "backlog later"),
+            ItemVerb::Retry => tool("backlog_retry", "backlog retry"),
+            ItemVerb::Unblock => tool("backlog_unblock", "backlog unblock"),
+            ItemVerb::Reopen => tool("backlog_reopen", "backlog reopen"),
+            ItemVerb::Read => tool("backlog_read", "read"),
+            ItemVerb::Unread => tool("backlog_read", "unread"),
+            ItemVerb::DropCancelledDeps => command(
+                Console::Excluded("a shortcut: `backlog_undepend` removes each one"),
+                "backlog undepend",
+            ),
+            ItemVerb::StartDeps => command(
+                Console::Excluded("starts several tasks at once: the console does not spawn"),
+                "backlog start-deps",
+            ),
         },
         WritePath::Action(action) => match action {
-            ActionPath::Answer { .. } => Parity::Tool("answer"),
-            ActionPath::Close { .. } => Parity::Tool("task_close"),
-            ActionPath::Drop { .. } => Parity::Tool("task_drop"),
-            ActionPath::Clean => Parity::Tool("clean"),
-            ActionPath::Reap => Parity::Tool("reap"),
-            ActionPath::Park
-            | ActionPath::Resume
-            | ActionPath::DispatchPause
-            | ActionPath::DispatchResume => Parity::Excluded(USER_OWN),
-            ActionPath::Console => Parity::Excluded("opens the console itself"),
-            ActionPath::Desk => Parity::Excluded("opens a desk itself"),
+            ActionPath::Answer { .. } => tool("answer", "answer"),
+            ActionPath::Close { .. } => tool("task_close", "close"),
+            ActionPath::Drop { .. } => Parity {
+                console: Console::Tool("task_drop"),
+                cli: NO_TASK_DROP,
+            },
+            ActionPath::Clean => tool("clean", "clean"),
+            ActionPath::Reap => tool("reap", "reap"),
+            ActionPath::Park => command(USER_OWN, "park"),
+            ActionPath::Resume => command(USER_OWN, "resume"),
+            ActionPath::DispatchPause => command(USER_OWN, "dispatch pause"),
+            ActionPath::DispatchResume => command(USER_OWN, "dispatch resume"),
+            ActionPath::Console => {
+                command(Console::Excluded("opens the console itself"), "console")
+            }
+            ActionPath::Desk => command(Console::Excluded("opens a desk itself"), "desk"),
         },
     }
 }
@@ -675,7 +735,7 @@ impl Server<'_> {
     fn console_write(&mut self, path: WritePath, body: &Value) -> Result<String> {
         let action = WriteAction::parse(path, body.to_string().as_bytes())
             .map_err(|refused| anyhow!("{}", refused.message))?;
-        let answer = dash_write::run(self.store, &self.env, self.git, &SystemDetach, &action);
+        let answer = actions::run(self.store, &self.env, self.git, &SystemDetach, &action);
         if answer.status >= 400 {
             bail!("{}", to_text(&answer.body)?);
         }
@@ -796,27 +856,36 @@ mod tests {
     use super::*;
 
     fn every_route() -> Vec<WritePath> {
-        dash_write::route_samples()
-            .iter()
-            .map(|path| WritePath::of(path).unwrap())
-            .collect()
+        WritePath::every()
     }
 
     #[test]
-    fn every_dashboard_write_maps_to_a_console_tool_or_a_named_exclusion() {
+    fn every_write_maps_to_a_console_tool_or_a_named_exclusion_and_to_a_command_or_a_reason() {
         let routes = every_route();
         assert!(
             routes.len() > WritePath::COUNT,
             "the verbs and actions are expanded"
         );
         for route in routes {
-            match parity(route) {
-                Parity::Tool(name) => assert!(
+            let mapped = parity(route);
+            match mapped.console {
+                Console::Tool(name) => assert!(
                     CONSOLE_TOOL_NAMES.contains(&name) && is_own(name),
                     "{route:?} maps to `{name}`, which the console tier lacks"
                 ),
-                Parity::Excluded(reason) => {
+                Console::Excluded(reason) => {
                     assert!(!reason.is_empty(), "{route:?} is excluded without a reason");
+                }
+            }
+            match mapped.cli {
+                Cli::Command(text) => assert!(
+                    text.split_whitespace()
+                        .next()
+                        .is_some_and(|word| !word.starts_with('-')),
+                    "{route:?} names its command first: {text}"
+                ),
+                Cli::Excluded(reason) | Cli::DashboardOnly(reason) => {
+                    assert!(!reason.is_empty(), "{route:?} has no command and no reason");
                 }
             }
         }
@@ -857,7 +926,10 @@ mod tests {
             unread_all.to_string().contains("`unread` needs an `id`"),
             "{unread_all}"
         );
-        assert_eq!(parity(WritePath::ReadAll), Parity::Tool("backlog_read"));
+        assert_eq!(
+            parity(WritePath::ReadAll).console,
+            Console::Tool("backlog_read")
+        );
     }
 
     #[test]
@@ -868,9 +940,9 @@ mod tests {
         assert_eq!(listed().len(), CONSOLE_TOOL_NAMES.len(), "all are listed");
         let mapped: Vec<&str> = every_route()
             .into_iter()
-            .filter_map(|route| match parity(route) {
-                Parity::Tool(name) => Some(name),
-                Parity::Excluded(_) => None,
+            .filter_map(|route| match parity(route).console {
+                Console::Tool(name) => Some(name),
+                Console::Excluded(_) => None,
             })
             .collect();
         for name in CONSOLE_TOOL_NAMES {

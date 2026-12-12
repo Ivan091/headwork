@@ -54,7 +54,7 @@ mod tests {
 
     use super::refuse_outside;
     use crate::home::Home;
-    use crate::ops::dash_write::{ItemVerb, WriteAction};
+    use crate::ops::actions::{ItemVerb, WriteAction};
 
     #[test]
     fn a_sandbox_home_refuses_what_acts_outside_and_keeps_claude_files_inside() {
