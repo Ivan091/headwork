@@ -960,7 +960,7 @@ impl<'a> Server<'a> {
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": true } },
-            "serverInfo": { "name": "headwork", "version": env!("CARGO_PKG_VERSION") },
+            "serverInfo": { "name": "headwork", "version": crate::version::number() },
         })
     }
 

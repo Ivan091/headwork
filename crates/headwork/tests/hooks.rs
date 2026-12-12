@@ -1771,7 +1771,7 @@ fn mcp_initialize_is_golden() {
             "result": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": { "tools": { "listChanged": true } },
-                "serverInfo": { "name": "headwork", "version": "0.1.0" },
+                "serverInfo": { "name": "headwork", "version": headwork::version::number() },
             },
         }),
         "initialize"

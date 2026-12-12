@@ -19,13 +19,20 @@ pub fn commit() -> Option<&'static str> {
     given(option_env!("HEADWORK_COMMIT"))
 }
 
+/// The version this build reports everywhere (`--version`, MCP `serverInfo`, the snapshot): the release version, or the package
+/// version for a build the release workflow did not make.
+#[must_use]
+pub fn number() -> &'static str {
+    release().unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 /// What `--version` prints after the program's name: `2026.12.5 (<commit>, schema <n>)`, or `0.1.0 (dev, schema <n>)`
 /// for a build the release workflow did not make.
 #[must_use]
 pub fn text() -> String {
     format!(
         "{} ({}, schema {})",
-        release().unwrap_or(env!("CARGO_PKG_VERSION")),
+        number(),
         commit().unwrap_or("dev"),
         MIGRATIONS.len()
     )
@@ -42,14 +49,20 @@ mod tests {
     #[test]
     fn the_text_names_the_version_the_commit_and_the_schema() {
         let text = text();
-        assert!(
-            text.starts_with(release().unwrap_or(env!("CARGO_PKG_VERSION"))),
-            "{text}"
-        );
+        assert!(text.starts_with(number()), "{text}");
         assert!(text.contains(commit().unwrap_or("dev")), "{text}");
         assert!(
             text.ends_with(&format!(", schema {})", MIGRATIONS.len())),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn the_number_is_the_release_version_or_the_package_version() {
+        assert_eq!(
+            number(),
+            release().unwrap_or(env!("CARGO_PKG_VERSION")),
+            "release when given, package otherwise"
         );
     }
 
