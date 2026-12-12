@@ -391,21 +391,22 @@ struct RawScreen {
 /// A JSON object whose `text` is the screen, with the terminal's `rows` and
 /// the cursor's `cursorX` and `cursorY` (a row of the terminal, of which the text holds the last ones).
 ///
-/// An answer that does not start with `{` is plain text, as older wmux printed it, and has no cursor. The cursor is
-/// given only when its row falls on a line of the text.
+/// An answer that is not JSON is plain text, as older wmux printed it, and has no cursor. The cursor is given only
+/// when its row falls on a line of the text; the text ends at the terminal's last row, so a row maps to line
+/// `row + count - rows`, also when scrollback makes the text longer than the terminal.
 ///
 /// # Errors
 ///
-/// Fails when an answer that starts with `{` is not a JSON object with a `text`.
+/// Fails when the answer is JSON but not an object with a `text`.
 pub fn parse_screen(answer: &str) -> Result<Screen, serde_json::Error> {
-    if !answer.trim_start().starts_with('{') {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(answer) else {
         return Ok(Screen::plain(answer));
-    }
-    let raw: RawScreen = serde_json::from_str(answer)?;
-    let count = raw.text.split('\n').count();
+    };
+    let raw: RawScreen = serde_json::from_value(value)?;
+    let count = raw.text.lines().count();
     let cursor = match (raw.rows, raw.cursor_x, raw.cursor_y) {
-        (Some(rows), Some(column), Some(row)) => row
-            .checked_sub(rows.saturating_sub(count))
+        (Some(rows), Some(column), Some(row)) => (row + count)
+            .checked_sub(rows)
             .filter(|line| *line < count)
             .map(|line| Cursor { line, column }),
         _ => None,

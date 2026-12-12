@@ -301,8 +301,8 @@ impl Screen {
     }
 }
 
-/// How many lines above the last prompt line the busy phrases are looked for (the spinner line, a blank line, the box
-/// border).
+/// How many lines above the top border of the input box the busy phrases are looked for (the spinner line, queued
+/// messages, a todo list).
 const BUSY_WINDOW_ABOVE: usize = 4;
 
 /// The prompt markers of Claude Code's input line.
@@ -356,7 +356,17 @@ pub enum PromptState {
 pub fn busy_phrase(screen: &Screen) -> Option<&'static str> {
     let lines: Vec<&str> = screen.text.lines().collect();
     let last = lines.iter().rposition(|line| prompt_rest(line).is_some());
-    let from = last.map_or(0, |index| index.saturating_sub(BUSY_WINDOW_ABOVE));
+    let from = last.map_or(0, |index| {
+        let top = lines
+            .get(..index)
+            .and_then(|above| {
+                above
+                    .iter()
+                    .rposition(|line| line.trim_start().starts_with('─'))
+            })
+            .unwrap_or(index);
+        top.saturating_sub(BUSY_WINDOW_ABOVE)
+    });
     let window = lines
         .get(from..)
         .unwrap_or_default()
@@ -911,7 +921,7 @@ an answer
             (
                 at(draft, 1, 2),
                 true,
-                "cursor right after the marker on a draft",
+                "accepted: a draft with the cursor at its start",
             ),
             (at(draft, 1, 14), false, "cursor at the end of a draft"),
             (
@@ -939,6 +949,13 @@ an answer
             Some("esc to interrupt"),
             "phrase"
         );
+        let tall = "✻ Working (esc to interrupt)\n1\n2\n3\n4\n────\n> \n────";
+        assert!(
+            !idle_prompt(&Screen::plain(tall)),
+            "spinner four lines above the box border"
+        );
+        let taller = "✻ Working (esc to interrupt)\n1\n2\n3\n4\n5\n6\n────\n> \n────";
+        assert!(idle_prompt(&Screen::plain(taller)), "beyond the window");
         let footer = "────\n> \n────\n  auto mode on · esc to interrupt";
         assert!(!idle_prompt(&Screen::plain(footer)), "footer below the box");
         assert!(

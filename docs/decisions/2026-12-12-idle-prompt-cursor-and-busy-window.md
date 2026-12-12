@@ -5,3 +5,5 @@ Claude Code shows a dim suggestion after the `>` of an idle prompt (`>` U+00A0 `
 The busy phrases were matched anywhere in 60 lines, so an agent's own old text ("Do you want to merge it?") blocked typing. They now count from four lines above the last input line to the bottom, which covers the spinner line, the box border and the footer. A dialog has no empty input line and stays not idle.
 
 wmux answers `read-screen` with JSON; the adapter returns its `text` and maps `cursorY` (a terminal row; the text holds the last `n` rows) to line `cursorY - (rows - n)` of the text, giving no cursor when that falls outside it.
+
+Known edge: a real draft whose cursor sits right after the marker (the user pressed Home) reads as a suggestion, and the comment line is typed in front of it. It is accepted: the user chose the cursor rule, and the screen text has no other signal (an empty prompt and a typed draft both follow the marker with U+00A0).

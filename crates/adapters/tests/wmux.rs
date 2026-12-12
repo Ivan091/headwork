@@ -343,9 +343,29 @@ fn a_read_screen_answer_that_is_not_json_is_plain_text() {
 }
 
 #[test]
-fn broken_json_or_json_without_text_is_a_parse_error() {
-    parse_screen("{\"text\": ").unwrap_err();
+fn json_without_text_is_a_parse_error() {
     parse_screen(r#"{"rows":3}"#).unwrap_err();
+    parse_screen("[1]").unwrap_err();
+}
+
+#[test]
+fn text_that_only_starts_like_json_is_plain_text() {
+    let screen = parse_screen("{ not json\n> ").unwrap();
+    assert_eq!(screen.text, "{ not json\n> ", "text");
+    assert_eq!(screen.cursor, None, "cursor");
+}
+
+#[test]
+fn scrollback_longer_than_the_terminal_maps_the_cursor_to_its_text_line() {
+    let answer = r#"{"text":"a\nb\nc\nd\ne","rows":3,"cursorX":2,"cursorY":1}"#;
+    let cursor = parse_screen(answer).unwrap().cursor.unwrap();
+    assert_eq!((cursor.line, cursor.column), (3, 2), "cursor");
+}
+
+#[test]
+fn a_cursor_row_without_its_columns_gives_no_cursor() {
+    let answer = r#"{"text":"a\nb","rows":2,"cursorY":1}"#;
+    assert_eq!(parse_screen(answer).unwrap().cursor, None, "cursor");
 }
 
 #[test]

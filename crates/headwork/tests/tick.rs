@@ -9056,6 +9056,45 @@ mod comment_lines {
         assert_eq!(count(&w, "pr-comment-held"), 3, "a new reason");
     }
 
+    #[test]
+    fn an_ended_session_holds_the_comment_with_its_reason() {
+        let (mut w, task, _surface) = comment_world();
+        let mut child = w.children.remove(0);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        let held = w
+            .store
+            .last_task_event_data(task.id, "pr-comment-held")
+            .unwrap()
+            .unwrap();
+        assert!(
+            ["session-ended", "state"].contains(&held["reason"].as_str().unwrap()),
+            "{held}"
+        );
+        assert!(typed(&w).is_empty(), "nothing typed");
+    }
+
+    #[test]
+    fn the_trust_dialog_holds_the_comment_as_no_prompt() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(
+            &surface,
+            "Do you trust this folder?\n❯ 1. Yes, I trust this folder",
+        );
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        let held = w
+            .store
+            .last_task_event_data(task.id, "pr-comment-held")
+            .unwrap()
+            .unwrap();
+        assert_eq!(held["reason"], "no-prompt", "reason");
+    }
+
     fn line_error(w: &World, task: &Task) -> bool {
         let session = w.store.session_of(task.id).unwrap().unwrap().id;
         w.store
