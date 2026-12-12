@@ -1,0 +1,9 @@
+# 2026-12-12: the shared write ops move out of the dashboard's HTTP modules
+
+The user decided to remove the dashboard (epic #659). The console's write tools already ran the dashboard's own ops (`dash_write::run`), so the ops had to leave the HTTP modules before the server could go. This is child 1 of 3 (#660) and changes no behaviour.
+
+`ops/actions.rs` holds `WriteAction`, `WritePath`, `ItemVerb`, `Action`, `ActionPath`, `run`, the op functions, the status rules (`failure_status`) and `EVENT_DASH_WRITE`. `ops/actions_parse.rs` holds the JSON body of each write, its limits and `Refused`, so the console and the dashboard parse a write alike. `ops/dash_write.rs` keeps the token, the admission, the write lock and the URL paths; `ops/dash_actions.rs` keeps the action URL paths. Neither is read by the console. The event keeps its name `dash-write` because it is stored history that queries and the guard read; the constant says so. The answer still carries an HTTP-style status, which the console uses as its result code.
+
+`headwork backlog groom [--project P]` does what the dashboard's `/api/groom` route does, as the user; without `--project` it takes the project whose main checkout is the current folder. The console tier keeps no groom tool, since the console does not spawn.
+
+`mcp_console::parity` now maps each action to its console tool and its CLI command, or to a reason for none, and an action added without a row does not compile. A test runs `--help` for every named command and flag. The two routes only the dashboard had map to their CLI equivalents: `drop-cancelled-deps` to `backlog undepend` (one call per dependency) and `reread output` to `backlog output add` with the same path. Two actions have no command and say why: moving an item in the backlog (`backlog_order`) and dropping a task with its parts (`task_cancel`, `task_drop`), which stay console tools; child 2 may add commands if the user wants them.

@@ -967,6 +967,40 @@ fn add_in(w: &mut World, project: &str, text: &str, parent: Option<i64>, epic: b
 }
 
 #[test]
+fn the_cli_groom_adds_a_ticket_and_starts_a_read_only_explorer_on_it() {
+    let w = analysis_world();
+    let text = cli_ok(&w, &["backlog", "groom", "--project", "demo"]);
+    assert!(text.contains(headwork::ops::groom::GROOM_TEXT), "{text}");
+    let json = cli_ok(&w, &["backlog", "groom", "--project", "demo", "--json"]);
+    let change: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let item = change["spawned"]["item"].as_i64().unwrap();
+    let ticket = w.store.backlog_item(item).unwrap();
+    assert_eq!(ticket.draft.text, headwork::ops::groom::GROOM_TEXT);
+    assert_eq!(
+        ticket.draft.status.kind(),
+        headwork_core::backlog::ItemStatus::InProgress
+    );
+    let task = w
+        .store
+        .find_task(change["spawned"]["task"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.kind, "explore");
+    let elsewhere = cli(&w, &["backlog", "groom", "--project", "nowhere"]);
+    assert!(!elsewhere.status.success(), "an unknown project is refused");
+    let nowhere = cli(&w, &["backlog", "groom"]);
+    assert!(
+        !nowhere.status.success(),
+        "no project and no project folder"
+    );
+    assert!(
+        String::from_utf8_lossy(&nowhere.stderr).contains("--project"),
+        "{}",
+        String::from_utf8_lossy(&nowhere.stderr)
+    );
+}
+
+#[test]
 fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in_review() {
     let mut w = analysis_world();
     let epic = add_in(&mut w, "demo", "Holder", None, true);

@@ -488,7 +488,7 @@ A write answers:
 - 400 for a body that does not parse, has an unknown field or passes a limit (100 ids, 2,000 characters per text, 20
   notes or answers); 413 for a body over 16 KiB; 403 or 415 when it is not admitted.
 
-Which failure is 500 is decided fail safe (`dash_write::failure_status`): the first typed cause in the error's chain
+Which failure is 500 is decided fail safe (`actions::failure_status`): the first typed cause in the error's chain
 decides, a `StoreError` by an exhaustive match of its variants (refusals 409, broken data or SQLite 500), an I/O, JSON,
 config or adapter error 500. An op's own refusal is a typed `ops::refusal::Refusal` (a kind: not found, wrong state, guard
 or bad input; all answer 409), so an error with no known type is a fault and is 500, never guessed from its text.

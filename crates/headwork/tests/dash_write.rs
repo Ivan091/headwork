@@ -17,12 +17,12 @@ use std::time::{Duration, Instant};
 
 use headwork::home::Home;
 use headwork::ops::Env;
+use headwork::ops::actions::{
+    self, EVENT_DASH_WRITE, ItemVerb, WriteAction, WriteAnswer, WritePath,
+};
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::dash::{self, DashOptions};
-use headwork::ops::dash_write::{
-    self, EVENT_DASH_WRITE, ItemVerb, Token, WriteAction, WriteAnswer, WriteHeaders, WritePath,
-    Writes,
-};
+use headwork::ops::dash_write::{self, Token, WriteHeaders, Writes};
 use headwork::ops::detached::Detach;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
@@ -165,7 +165,7 @@ fn write_with_git(
     git: &headwork_adapters::git::FakeGit,
 ) -> WriteAnswer {
     let env = env!(w);
-    dash_write::run(&mut w.store, &env, git, detach, action)
+    actions::run(&mut w.store, &env, git, detach, action)
 }
 
 fn item_write(w: &mut World, id: i64, verb: ItemVerb) -> WriteAnswer {
@@ -726,7 +726,7 @@ fn a_refused_analysis_says_why_in_error() {
         exe: Path::new("S:/bin/headwork.exe"),
         actor: Actor::User,
     };
-    let refused = dash_write::run(
+    let refused = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
@@ -984,7 +984,7 @@ fn read_all_marks_every_unread_result_with_one_event_each_and_a_worker_is_refuse
         actor: Actor::Worker,
         ..env!(w)
     };
-    let refused = dash_write::run(
+    let refused = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),

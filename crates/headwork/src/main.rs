@@ -1114,6 +1114,16 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
+    /// Add a groom ticket in a project and start its explorer, which stores proposals for the open backlog as outputs on
+    /// the ticket and edits no item. The project is `--project`, else the one whose main checkout is the current folder.
+    Groom {
+        /// The project to groom.
+        #[arg(long)]
+        project: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the dependencies of an item that waits, each on its own: what its state allows (analyze an idea, start an
     /// analyzed item, approve an analysis, retry a lost task, start the epic of a child). Without `--only` it runs the ready
     /// frontier minus the paused and the held.
@@ -2888,6 +2898,7 @@ fn spawn_command(
     Ok(exit_for(&spawned.pumped))
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per backlog action")]
 fn backlog_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2982,6 +2993,9 @@ fn backlog_command(
         BacklogAction::StartDeps { id, only, json } => {
             backlog_start_deps_command(store, ctx, id, only.as_deref(), json, out)?;
         }
+        BacklogAction::Groom { project, json } => {
+            backlog_groom_command(store, ctx, project, json, out)?;
+        }
         changing @ (BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
@@ -2993,6 +3007,28 @@ fn backlog_command(
         | BacklogAction::Edit { .. }) => backlog_change_command(store, ctx, changing, out)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn backlog_groom_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    project: Option<String>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    let project = if let Some(project) = project {
+        project
+    } else {
+        let here = std::env::current_dir().context("reading the current folder")?;
+        headwork::ops::console::project_of(ctx.home, &store.projects()?, &here.to_string_lossy())
+            .context("the current folder is no project's main checkout: give --project")?
+    };
+    let change = ctx.with_env(|env| headwork::ops::groom::start(store, env, &project))?;
+    if json {
+        json_out(out, &change)
+    } else {
+        Ok(out.write_all(change.text().as_bytes())?)
+    }
 }
 
 fn backlog_start_deps_command(
@@ -3300,6 +3336,7 @@ fn backlog_change_command(
         | BacklogAction::Relate { .. }
         | BacklogAction::Analyze { .. }
         | BacklogAction::StartDeps { .. }
+        | BacklogAction::Groom { .. }
         | BacklogAction::Retry { .. }
         | BacklogAction::Import { .. }
         | BacklogAction::Export { .. } => {
@@ -3354,6 +3391,7 @@ fn backlog_order_command(
         | BacklogAction::Start { .. }
         | BacklogAction::Analyze { .. }
         | BacklogAction::StartDeps { .. }
+        | BacklogAction::Groom { .. }
         | BacklogAction::Later { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
@@ -4712,6 +4750,7 @@ const fn starts_work(command: &Command) -> bool {
                 BacklogAction::Start { .. }
                     | BacklogAction::Analyze { .. }
                     | BacklogAction::StartDeps { .. }
+                    | BacklogAction::Groom { .. }
                     | BacklogAction::Unblock { .. }
                     | BacklogAction::Retry { .. }
             )

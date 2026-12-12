@@ -1856,3 +1856,42 @@ fn closing_a_task_by_hand_with_no_pull_request_blocks_its_item() {
         item.draft.status
     );
 }
+
+#[test]
+fn every_command_the_parity_map_names_exists_with_its_flags() {
+    use headwork::ops::actions::WritePath;
+    use headwork::ops::mcp_console::{Cli, parity};
+    let home = home_with_fixture();
+    let mut named = 0;
+    for route in WritePath::every() {
+        let Cli::Command(text) = parity(route).cli else {
+            continue;
+        };
+        let words: Vec<&str> = text
+            .split_whitespace()
+            .take_while(|word| !word.starts_with('-'))
+            .collect();
+        let flags: Vec<&str> = text
+            .split_whitespace()
+            .filter(|word| word.starts_with('-'))
+            .collect();
+        let mut args = words.clone();
+        args.push("--help");
+        let help = headwork(home.path(), &args);
+        assert!(
+            help.status.success(),
+            "{route:?}: `headwork {text}` is no command: {}",
+            stderr(&help)
+        );
+        let shown = stdout(&help);
+        for flag in flags {
+            assert!(
+                shown.contains(flag),
+                "{route:?}: `{flag}` is no flag of `{}`",
+                words.join(" ")
+            );
+        }
+        named += 1;
+    }
+    assert!(named > 20, "the map names {named} commands");
+}

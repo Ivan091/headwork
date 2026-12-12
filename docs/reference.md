@@ -557,6 +557,14 @@ Analyze items, each on its own: an `explore` analyzer linked to the item writes 
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork backlog groom`
+
+Add a groom ticket in a project and start its explorer, which stores proposals for the open backlog as outputs on the ticket and edits no item. The project is `--project`, else the one whose main checkout is the current folder
+
+- `--project`: The project to groom
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork backlog start-deps`
 
 Start the dependencies of an item that waits, each on its own: what its state allows (analyze an idea, start an analyzed item, approve an analysis, retry a lost task, start the epic of a child). Without `--only` it runs the ready frontier minus the paused and the held

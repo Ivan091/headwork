@@ -26,8 +26,9 @@ use headwork_store::{
     TaskId,
 };
 
+use crate::ops::actions::WritePath;
 use crate::ops::build_watch::{build_changed, build_stamp, installed_beside};
-use crate::ops::dash_write::{self, WriteHeaders, WritePath, Writes};
+use crate::ops::dash_write::{self, WriteHeaders, Writes};
 use crate::ops::install::Stamp;
 use serde::Serialize;
 
@@ -1598,6 +1599,7 @@ fn dispatch(
 #[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
 mod tests {
     use super::*;
+    use crate::ops::actions::ItemVerb;
     use crate::ops::dash_write::Token;
     use crate::ops::slashed;
 
@@ -2062,7 +2064,7 @@ mod tests {
             route("POST", "/api/items/4/later", host, 8740),
             Route::Write(WritePath::Item {
                 id: 4,
-                verb: dash_write::ItemVerb::Later
+                verb: ItemVerb::Later
             }),
             "later"
         );
@@ -2095,10 +2097,7 @@ mod tests {
 
     #[test]
     fn read_and_unread_are_post_only_on_loopback_and_tailnet_hosts() {
-        for (word, verb) in [
-            ("read", dash_write::ItemVerb::Read),
-            ("unread", dash_write::ItemVerb::Unread),
-        ] {
+        for (word, verb) in [("read", ItemVerb::Read), ("unread", ItemVerb::Unread)] {
             let url = format!("/api/items/4/{word}");
             let expected = Route::Write(WritePath::Item { id: 4, verb });
             assert_eq!(

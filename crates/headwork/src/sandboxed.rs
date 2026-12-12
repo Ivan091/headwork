@@ -213,7 +213,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     }
 }
 
-/// [`outside`] of a `backlog` subcommand: the ones that spawn a task (`start`, `unblock`, `analyze`, `retry`), ask git
+/// [`outside`] of a `backlog` subcommand: the ones that spawn a task (`start`, `unblock`, `analyze`, `groom`, `retry`), ask git
 /// in a project's checkout or read or write a file the caller names (`import --file`, `export --file`)
 /// act outside the store.
 const fn backlog_outside(args: &BacklogArgs) -> Option<&'static str> {
@@ -246,6 +246,7 @@ const fn backlog_outside(args: &BacklogArgs) -> Option<&'static str> {
         BacklogAction::Unblock { .. } => Some("backlog unblock"),
         BacklogAction::Analyze { .. } => Some("backlog analyze"),
         BacklogAction::StartDeps { .. } => Some("backlog start-deps"),
+        BacklogAction::Groom { .. } => Some("backlog groom"),
         BacklogAction::Retry { .. } => Some("backlog retry"),
     }
 }
@@ -322,6 +323,7 @@ mod tests {
             ("backlog start 1", Some("backlog start")),
             ("backlog unblock 1", Some("backlog unblock")),
             ("backlog analyze 1", Some("backlog analyze")),
+            ("backlog groom --project demo", Some("backlog groom")),
             ("backlog retry 1", Some("backlog retry")),
             ("job forget 1 --reason r", Some("job forget")),
             ("spawn demo-app x brief.md", Some("spawn")),

@@ -15,8 +15,8 @@ use std::process::{Command, Output};
 
 use headwork::home::Home;
 use headwork::ops::Env;
+use headwork::ops::actions::{self, ItemVerb, WriteAction, WritePath};
 use headwork::ops::backlog::{self, AddRequest};
-use headwork::ops::dash_write::{self, ItemVerb, WriteAction, WritePath};
 use headwork::ops::detached::Detach;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogActor, BlockReason, Target};
@@ -247,7 +247,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
     )
     .unwrap();
     let env = env_of!(w, Actor::User);
-    let answer = dash_write::run(
+    let answer = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
@@ -261,7 +261,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         br#"{"append":"another"}"#,
     )
     .unwrap();
-    let answer = dash_write::run(
+    let answer = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
@@ -279,7 +279,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         br#"{"allow_ask":["cargo test"]}"#,
     )
     .unwrap();
-    let answer = dash_write::run(
+    let answer = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
@@ -292,7 +292,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         br#"{"allow_ask":[]}"#,
     )
     .unwrap();
-    let answer = dash_write::run(
+    let answer = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
@@ -365,7 +365,7 @@ fn a_respawn_of_a_lost_task_carries_the_items_allowed_commands() {
         id,
         verb: ItemVerb::Retry,
     };
-    let answer = dash_write::run(
+    let answer = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
@@ -487,7 +487,7 @@ fn a_refused_dashboard_edit_leaves_the_allowed_commands_unchanged() {
         body.as_bytes(),
     )
     .unwrap();
-    let answer = dash_write::run(
+    let answer = actions::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
@@ -772,7 +772,7 @@ fn a_later_dashboard_edit_of_the_kind_is_refused_while_commands_are_stored() {
             body.as_bytes(),
         )
         .unwrap();
-        dash_write::run(
+        actions::run(
             &mut w.store,
             &env,
             &headwork_adapters::git::FakeGit::new(),
