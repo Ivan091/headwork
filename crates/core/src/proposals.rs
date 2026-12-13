@@ -1,0 +1,1168 @@
+//! The proposals flow: an agent presents a round of numbered proposals, the user answers tersely, and the next round
+//! carries what is still open.
+//!
+//! Everything here is pure: the model and its validation, the numbering across rounds, the reply grammar and the
+//! Markdown and plain-text renderings. Nothing calls it yet; the hooks and the MCP tool wire it in later.
+
+use thiserror::Error;
+
+use crate::backlog::ANSWER_SEPARATOR;
+
+/// The fewest proposals a round holds.
+pub const MIN_PROPOSALS: usize = 2;
+/// The most proposals a round holds.
+pub const MAX_PROPOSALS: usize = 10;
+/// The most alternatives one proposal offers.
+pub const MAX_ALTERNATIVES: usize = 4;
+
+const LETTERS: [char; MAX_ALTERNATIVES] = ['A', 'B', 'C', 'D'];
+
+/// Why a round, a proposal or a numbering request was refused; each message says what to change.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ProposalError {
+    /// The round has too few or too many proposals.
+    #[error(
+        "a round holds {MIN_PROPOSALS} to {MAX_PROPOSALS} proposals, not {0}; split or merge them"
+    )]
+    ProposalCount(usize),
+    /// A proposal's number is zero.
+    #[error("proposal numbers start at 1, not 0")]
+    ZeroNumber,
+    /// Numbers repeat or do not ascend.
+    #[error("proposal numbers must be unique and ascending, but {current} follows {previous}")]
+    NumberOrder {
+        /// The number before.
+        previous: u8,
+        /// The number that does not come after it.
+        current: u8,
+    },
+    /// A statement is empty or has a `## ` line.
+    #[error(
+        "proposal {number}: the statement must not be empty or contain a line starting with `## `"
+    )]
+    Statement {
+        /// The proposal.
+        number: u8,
+    },
+    /// A background is empty or has a `## ` line.
+    #[error(
+        "proposal {number}: the background must not be empty or contain a line starting with `## `"
+    )]
+    Background {
+        /// The proposal.
+        number: u8,
+    },
+    /// More alternatives than allowed.
+    #[error("proposal {number}: at most {MAX_ALTERNATIVES} alternatives (A to D), not {count}")]
+    AlternativeCount {
+        /// The proposal.
+        number: u8,
+        /// How many were given.
+        count: usize,
+    },
+    /// An alternative has the wrong letter or an empty text.
+    #[error(
+        "proposal {number}: alternatives are lettered A, B, C, D in order with a non-empty text; `{letter}` is wrong here"
+    )]
+    Alternative {
+        /// The proposal.
+        number: u8,
+        /// The offending letter.
+        letter: char,
+    },
+    /// No number is left after the highest one used.
+    #[error("proposal numbers are used up at 255; start a new proposals flow")]
+    NumbersExhausted,
+}
+
+/// One alternative to a proposal's statement, lettered A to D.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alternative {
+    /// `A`, `B`, `C` or `D`.
+    pub letter: char,
+    /// What the alternative says.
+    pub text: String,
+}
+
+/// One numbered proposal: a statement, the reasoning behind it and the alternatives the user may take instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    /// The 1-based number, kept across rounds.
+    pub number: u8,
+    /// What is proposed.
+    pub statement: String,
+    /// The reasoning, shown folded.
+    pub background: String,
+    /// Up to four alternatives, lettered in order.
+    pub alternatives: Vec<Alternative>,
+}
+
+impl Proposal {
+    /// The alternative with this letter, compared case-insensitively.
+    #[must_use]
+    pub fn alternative(&self, letter: char) -> Option<&Alternative> {
+        let wanted = letter.to_ascii_uppercase();
+        self.alternatives.iter().find(|alt| alt.letter == wanted)
+    }
+
+    fn validate(&self) -> Result<(), ProposalError> {
+        let number = self.number;
+        if number == 0 {
+            return Err(ProposalError::ZeroNumber);
+        }
+        if !clean_text(&self.statement) {
+            return Err(ProposalError::Statement { number });
+        }
+        if !clean_text(&self.background) {
+            return Err(ProposalError::Background { number });
+        }
+        if self.alternatives.len() > MAX_ALTERNATIVES {
+            return Err(ProposalError::AlternativeCount {
+                number,
+                count: self.alternatives.len(),
+            });
+        }
+        for (alt, letter) in self.alternatives.iter().zip(LETTERS) {
+            if alt.letter != letter || alt.text.trim().is_empty() {
+                return Err(ProposalError::Alternative {
+                    number,
+                    letter: alt.letter,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn clean_text(text: &str) -> bool {
+    !text.trim().is_empty() && !text.lines().any(|line| line.starts_with("## "))
+}
+
+/// A proposal not yet numbered: the agent's new proposal for the next round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    /// What is proposed.
+    pub statement: String,
+    /// The reasoning.
+    pub background: String,
+    /// The alternatives' texts, lettered A, B, C, D by position.
+    pub alternatives: Vec<String>,
+}
+
+/// A validated round of proposals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Round {
+    number: u32,
+    proposals: Vec<Proposal>,
+}
+
+impl Round {
+    /// A round of 2 to 10 proposals with unique, ascending numbers, each with a clean statement and background and up to four
+    /// alternatives lettered in order.
+    ///
+    /// # Errors
+    ///
+    /// A [`ProposalError`] naming the first rule the proposals break.
+    pub fn new(number: u32, proposals: Vec<Proposal>) -> Result<Self, ProposalError> {
+        if !(MIN_PROPOSALS..=MAX_PROPOSALS).contains(&proposals.len()) {
+            return Err(ProposalError::ProposalCount(proposals.len()));
+        }
+        let mut previous: Option<u8> = None;
+        for proposal in &proposals {
+            proposal.validate()?;
+            if let Some(before) = previous
+                && proposal.number <= before
+            {
+                return Err(ProposalError::NumberOrder {
+                    previous: before,
+                    current: proposal.number,
+                });
+            }
+            previous = Some(proposal.number);
+        }
+        Ok(Self { number, proposals })
+    }
+
+    /// The next round: the carried open proposals keep their numbers and the drafts are numbered after the highest number
+    /// ever used, which is `highest_used` or the highest carried one, whichever is larger.
+    ///
+    /// # Errors
+    ///
+    /// A [`ProposalError`] when the numbers run out or the resulting round breaks a rule.
+    pub fn next(
+        number: u32,
+        carried: Vec<Proposal>,
+        highest_used: u8,
+        drafts: Vec<Draft>,
+    ) -> Result<Self, ProposalError> {
+        let mut highest = carried
+            .iter()
+            .map(|proposal| proposal.number)
+            .fold(highest_used, u8::max);
+        let mut proposals = carried;
+        for draft in drafts {
+            highest = highest
+                .checked_add(1)
+                .ok_or(ProposalError::NumbersExhausted)?;
+            let alternatives = draft
+                .alternatives
+                .into_iter()
+                .zip(LETTERS.into_iter().chain(std::iter::repeat('?')))
+                .map(|(text, letter)| Alternative { letter, text })
+                .collect();
+            proposals.push(Proposal {
+                number: highest,
+                statement: draft.statement,
+                background: draft.background,
+                alternatives,
+            });
+        }
+        Self::new(number, proposals)
+    }
+
+    /// The round's number.
+    #[must_use]
+    pub const fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// The proposals, ascending by number.
+    #[must_use]
+    pub fn proposals(&self) -> &[Proposal] {
+        &self.proposals
+    }
+
+    /// The highest proposal number in the round.
+    #[must_use]
+    pub fn highest_number(&self) -> u8 {
+        self.proposals.last().map_or(0, |proposal| proposal.number)
+    }
+}
+
+/// A reply to a round: an option picked in the ask, or typed words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// The option that accepts every open proposal.
+    AcceptAll,
+    /// The option that accepts every open proposal and starts the work.
+    Implement,
+    /// Typed text.
+    Text(String),
+}
+
+/// What the reply decided about one proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// The statement stands.
+    Accepted,
+    /// The user took this alternative instead.
+    Alternative(char),
+    /// Still undecided; the next round repeats it.
+    Open,
+}
+
+/// A pick that asks for no decision on the proposals but for the whole plan to be parked or dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// Park the plan.
+    Park,
+    /// Drop the plan.
+    Drop,
+}
+
+/// How a reply was read against a round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    decisions: Vec<(u8, Decision)>,
+    go: bool,
+    pick: Option<Pick>,
+    unread: bool,
+    text: String,
+    label: String,
+    narrowed: bool,
+}
+
+impl Reading {
+    /// Each proposal number of the round with its decision, ascending.
+    #[must_use]
+    pub fn decisions(&self) -> &[(u8, Decision)] {
+        &self.decisions
+    }
+
+    /// Whether the reply also asks to start the work.
+    #[must_use]
+    pub const fn go(&self) -> bool {
+        self.go
+    }
+
+    /// The park or drop pick, when the reply was that.
+    #[must_use]
+    pub const fn pick(&self) -> Option<Pick> {
+        self.pick
+    }
+
+    /// Whether the reply could not be read, so its words go to the agent.
+    #[must_use]
+    pub const fn unread(&self) -> bool {
+        self.unread
+    }
+
+    /// The reply's raw text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// How many proposals are still open.
+    #[must_use]
+    pub fn open_count(&self) -> usize {
+        self.decisions
+            .iter()
+            .filter(|(_, decision)| *decision == Decision::Open)
+            .count()
+    }
+
+    /// The proposals of `round` the reply left open, to carry into the next round.
+    #[must_use]
+    pub fn carried(&self, round: &Round) -> Vec<Proposal> {
+        self.select(round, |decision| decision == Decision::Open)
+            .into_iter()
+            .map(|(proposal, _)| proposal)
+            .collect()
+    }
+
+    /// The proposals of `round` the reply decided, with their decisions, for [`render_decisions`].
+    #[must_use]
+    pub fn settled(&self, round: &Round) -> Vec<(Proposal, Decision)> {
+        self.select(round, |decision| decision != Decision::Open)
+    }
+
+    fn select(&self, round: &Round, keep: impl Fn(Decision) -> bool) -> Vec<(Proposal, Decision)> {
+        round
+            .proposals()
+            .iter()
+            .filter_map(|proposal| {
+                let decision = self
+                    .decisions
+                    .iter()
+                    .find(|(number, _)| *number == proposal.number)
+                    .map(|(_, decision)| *decision)?;
+                keep(decision).then(|| (proposal.clone(), decision))
+            })
+            .collect()
+    }
+
+    /// One line on how the reply was read and how many proposals are open, such as
+    /// `Read "3b": 1-2 accepted, 3 takes B, 4-10 unread. 7 open.`
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        let open = self.open_count();
+        if self.unread {
+            return format!("Not read: your words go to the agent. {open} open.");
+        }
+        let mut parts = describe_runs(
+            &self.decisions,
+            if self.narrowed { "unread" } else { "open" },
+        );
+        if self.go {
+            parts.push(String::from("go"));
+        }
+        if parts.is_empty() || self.pick.is_some() {
+            parts = vec![String::from("nothing decided")];
+        }
+        format!(
+            "Read \"{}\": {}. {open} open.",
+            self.label,
+            parts.join(", ")
+        )
+    }
+}
+
+fn describe_runs(decisions: &[(u8, Decision)], open_word: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut index = 0;
+    while let Some(&(first, decision)) = decisions.get(index) {
+        let mut last = first;
+        let mut end = index + 1;
+        if !matches!(decision, Decision::Alternative(_)) {
+            while let Some(&(next, next_decision)) = decisions.get(end)
+                && next_decision == decision
+                && next == last.saturating_add(1)
+            {
+                last = next;
+                end += 1;
+            }
+        }
+        let span = if first == last {
+            first.to_string()
+        } else {
+            format!("{first}-{last}")
+        };
+        parts.push(match decision {
+            Decision::Accepted => format!("{span} accepted"),
+            Decision::Alternative(letter) => format!("{span} takes {letter}"),
+            Decision::Open => format!("{span} {open_word}"),
+        });
+        index = end;
+    }
+    parts
+}
+
+/// Reads `reply` against `round`: `accept`, `ok`, `yes`, `implement`, `go`, `3b 5a` pairs, one bare number, `park` or
+/// `drop`, anything else unread. Case, surrounding whitespace and punctuation do not matter.
+///
+/// Letters and numbers the round does not have make the reply unread. With letter pairs, every proposal before the lowest
+/// named number is accepted, each named one takes its alternative and the rest stay open; with one bare number, the proposals
+/// before it are accepted and it and the rest stay open.
+#[must_use]
+pub fn read_reply(round: &Round, reply: &Reply) -> Reading {
+    match reply {
+        Reply::AcceptAll => accepted_all(round, false, "accept", "accept"),
+        Reply::Implement => accepted_all(round, true, "implement", "implement"),
+        Reply::Text(text) => read_text(round, text),
+    }
+}
+
+fn base(round: &Round, text: &str, label: &str) -> Reading {
+    Reading {
+        decisions: round
+            .proposals()
+            .iter()
+            .map(|proposal| (proposal.number, Decision::Open))
+            .collect(),
+        go: false,
+        pick: None,
+        unread: false,
+        text: text.to_owned(),
+        label: label.to_owned(),
+        narrowed: false,
+    }
+}
+
+fn accepted_all(round: &Round, go: bool, text: &str, label: &str) -> Reading {
+    let mut reading = base(round, text, label);
+    for (_, decision) in &mut reading.decisions {
+        *decision = Decision::Accepted;
+    }
+    reading.go = go;
+    reading
+}
+
+fn unread(round: &Round, text: &str) -> Reading {
+    let mut reading = base(round, text, text.trim());
+    reading.unread = true;
+    reading
+}
+
+fn read_text(round: &Round, text: &str) -> Reading {
+    let key = text
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    match key.as_str() {
+        "accept" | "ok" | "yes" => return accepted_all(round, false, text, text.trim()),
+        "implement" | "go" => return accepted_all(round, true, text, text.trim()),
+        "park" | "drop" => {
+            let mut reading = base(round, text, text.trim());
+            reading.pick = Some(if key == "park" {
+                Pick::Park
+            } else {
+                Pick::Drop
+            });
+            return reading;
+        }
+        _ => {}
+    }
+    if let Some(pairs) = parse_pairs(text) {
+        return read_pairs(round, text, &pairs);
+    }
+    if let Some(number) = parse_single_number(text) {
+        return read_cut_off(round, text, number);
+    }
+    unread(round, text)
+}
+
+fn read_pairs(round: &Round, text: &str, pairs: &[(u32, char)]) -> Reading {
+    let mut chosen: Vec<(u8, char)> = Vec::new();
+    for &(number, letter) in pairs {
+        let Ok(number) = u8::try_from(number) else {
+            return unread(round, text);
+        };
+        let Some(proposal) = round
+            .proposals()
+            .iter()
+            .find(|proposal| proposal.number == number)
+        else {
+            return unread(round, text);
+        };
+        if proposal.alternative(letter).is_none() {
+            return unread(round, text);
+        }
+        let letter = letter.to_ascii_uppercase();
+        match chosen.iter().find(|(named, _)| *named == number) {
+            Some(&(_, earlier)) if earlier != letter => return unread(round, text),
+            Some(_) => {}
+            None => chosen.push((number, letter)),
+        }
+    }
+    let Some(lowest) = chosen.iter().map(|(number, _)| *number).min() else {
+        return unread(round, text);
+    };
+    let mut reading = base(round, text, text.trim());
+    reading.narrowed = true;
+    for (number, decision) in &mut reading.decisions {
+        if let Some(&(_, letter)) = chosen.iter().find(|(named, _)| named == number) {
+            *decision = Decision::Alternative(letter);
+        } else if *number < lowest {
+            *decision = Decision::Accepted;
+        }
+    }
+    reading
+}
+
+fn read_cut_off(round: &Round, text: &str, number: u32) -> Reading {
+    let Ok(number) = u8::try_from(number) else {
+        return unread(round, text);
+    };
+    if !round
+        .proposals()
+        .iter()
+        .any(|proposal| proposal.number == number)
+    {
+        return unread(round, text);
+    }
+    let mut reading = base(round, text, text.trim());
+    for (proposal_number, decision) in &mut reading.decisions {
+        if *proposal_number < number {
+            *decision = Decision::Accepted;
+        }
+    }
+    reading
+}
+
+fn parse_pairs(text: &str) -> Option<Vec<(u32, char)>> {
+    let mut pairs = Vec::new();
+    for token in text
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .map(|token| token.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|token| !token.is_empty())
+    {
+        let digits: String = token.chars().take_while(char::is_ascii_digit).collect();
+        let mut rest = token.chars().skip(digits.chars().count());
+        let letter = rest.next().filter(char::is_ascii_alphabetic)?;
+        if rest.next().is_some() {
+            return None;
+        }
+        pairs.push((digits.parse().ok()?, letter));
+    }
+    (!pairs.is_empty()).then_some(pairs)
+}
+
+fn parse_single_number(text: &str) -> Option<u32> {
+    let mut found: Option<u32> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii_digit() {
+            continue;
+        }
+        let mut digits = String::from(c);
+        while let Some(next) = chars.next_if(char::is_ascii_digit) {
+            digits.push(next);
+        }
+        if chars.peek().is_some_and(|next| next.is_alphabetic()) {
+            return None;
+        }
+        let value: u32 = digits.parse().ok()?;
+        match found {
+            Some(earlier) if earlier != value => return None,
+            Some(_) | None => found = Some(value),
+        }
+    }
+    found
+}
+
+/// The Markdown of a round: the read-as line when there is a previous reading, the open count, then each proposal as a bold
+/// statement with its background and alternatives folded under a `<details>` block.
+#[must_use]
+pub fn render_markdown(round: &Round, previous: Option<&Reading>) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    if let Some(reading) = previous {
+        blocks.push(reading.summary_line());
+    }
+    blocks.push(format!("{} open", round.proposals().len()));
+    for proposal in round.proposals() {
+        blocks.push(format!(
+            "{}. **{}**",
+            proposal.number,
+            proposal.statement.trim()
+        ));
+        let mut folded = format!(
+            "<details><summary>Why this</summary>\n\n{}\n\n",
+            proposal.background.trim()
+        );
+        if !proposal.alternatives.is_empty() {
+            let items: Vec<String> = proposal
+                .alternatives
+                .iter()
+                .map(|alt| format!("- {}. {}", alt.letter, alt.text.trim()))
+                .collect();
+            folded.push_str("Alternatives:\n\n");
+            folded.push_str(&items.join("\n"));
+            folded.push_str("\n\n");
+        }
+        folded.push_str("</details>");
+        blocks.push(folded);
+    }
+    blocks.join("\n\n") + "\n"
+}
+
+/// The question text of the `AskUserQuestion` for a round: the read-as line when there is a previous reading, the reply hint
+/// and one numbered line per statement.
+#[must_use]
+pub fn render_ask_text(round: &Round, previous: Option<&Reading>) -> String {
+    let mut lines = Vec::new();
+    if let Some(reading) = previous {
+        lines.push(reading.summary_line());
+    }
+    lines.push(format!(
+        "{} open. Reply: accept, 3b, accept up to 4, implement, or your own words.",
+        round.proposals().len()
+    ));
+    for proposal in round.proposals() {
+        lines.push(format!(
+            "{}. {}",
+            proposal.number,
+            proposal.statement.trim()
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The decided proposals as a numbered list: `N. <statement> — accepted` or `N. <statement> — took B: <alternative>`, or
+/// `none`. Open proposals are skipped.
+#[must_use]
+pub fn render_decisions(decided: &[(Proposal, Decision)]) -> String {
+    let lines: Vec<String> = decided
+        .iter()
+        .filter_map(|(proposal, decision)| {
+            let statement = proposal.statement.trim();
+            match decision {
+                Decision::Open => None,
+                Decision::Accepted => Some(format!(
+                    "{}. {statement}{ANSWER_SEPARATOR}accepted",
+                    proposal.number
+                )),
+                Decision::Alternative(letter) => {
+                    let text = proposal
+                        .alternative(*letter)
+                        .map(|alt| format!(": {}", alt.text.trim()))
+                        .unwrap_or_default();
+                    Some(format!(
+                        "{}. {statement}{ANSWER_SEPARATOR}took {letter}{text}",
+                        proposal.number
+                    ))
+                }
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        String::from("none")
+    } else {
+        lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn proposal(number: u8, alternatives: usize) -> Proposal {
+        Proposal {
+            number,
+            statement: format!("statement {number}"),
+            background: format!("because {number}"),
+            alternatives: LETTERS
+                .iter()
+                .take(alternatives)
+                .map(|&letter| Alternative {
+                    letter,
+                    text: format!("option {letter}"),
+                })
+                .collect(),
+        }
+    }
+
+    fn round_of(numbers: &[u8], alternatives: usize) -> Round {
+        Round::new(
+            1,
+            numbers.iter().map(|&n| proposal(n, alternatives)).collect(),
+        )
+        .expect("valid round")
+    }
+
+    fn ten() -> Round {
+        round_of(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 3)
+    }
+
+    fn read(round: &Round, text: &str) -> Reading {
+        read_reply(round, &Reply::Text(text.to_owned()))
+    }
+
+    fn decision_of(reading: &Reading, number: u8) -> Decision {
+        reading
+            .decisions()
+            .iter()
+            .find(|(n, _)| *n == number)
+            .map(|(_, d)| *d)
+            .expect("number in round")
+    }
+
+    #[test]
+    fn accept_words_accept_everything() {
+        for text in ["accept", "OK", " yes! ", "Accept.", "..ok.."] {
+            let reading = read(&ten(), text);
+            assert_eq!(reading.open_count(), 0, "{text}");
+            assert!(!reading.go() && !reading.unread(), "{text}");
+            assert!(
+                reading
+                    .decisions()
+                    .iter()
+                    .all(|(_, d)| *d == Decision::Accepted),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn implement_words_accept_and_go() {
+        for text in ["implement", "go", "Go!"] {
+            let reading = read(&ten(), text);
+            assert!(reading.go(), "{text}");
+            assert_eq!(reading.open_count(), 0, "{text}");
+        }
+        assert!(read_reply(&ten(), &Reply::Implement).go());
+        assert_eq!(read_reply(&ten(), &Reply::AcceptAll).open_count(), 0);
+        assert!(!read_reply(&ten(), &Reply::AcceptAll).go());
+    }
+
+    #[test]
+    fn letter_pair_accepts_before_and_leaves_the_rest_unread() {
+        let reading = read(&ten(), "3b");
+        assert_eq!(decision_of(&reading, 1), Decision::Accepted);
+        assert_eq!(decision_of(&reading, 2), Decision::Accepted);
+        assert_eq!(decision_of(&reading, 3), Decision::Alternative('B'));
+        assert_eq!(decision_of(&reading, 4), Decision::Open);
+        assert_eq!(decision_of(&reading, 10), Decision::Open);
+        assert_eq!(reading.open_count(), 7);
+        assert_eq!(
+            reading.summary_line(),
+            "Read \"3b\": 1-2 accepted, 3 takes B, 4-10 unread. 7 open."
+        );
+    }
+
+    #[test]
+    fn several_pairs_name_several_proposals() {
+        let reading = read(&ten(), "3b 5a");
+        assert_eq!(decision_of(&reading, 2), Decision::Accepted);
+        assert_eq!(decision_of(&reading, 3), Decision::Alternative('B'));
+        assert_eq!(decision_of(&reading, 4), Decision::Open);
+        assert_eq!(decision_of(&reading, 5), Decision::Alternative('A'));
+        assert_eq!(decision_of(&reading, 6), Decision::Open);
+        assert_eq!(reading.open_count(), 6);
+        assert_eq!(
+            reading.summary_line(),
+            "Read \"3b 5a\": 1-2 accepted, 3 takes B, 4 unread, 5 takes A, 6-10 unread. 6 open."
+        );
+    }
+
+    #[test]
+    fn pairs_may_come_in_any_order_and_case() {
+        let reading = read(&ten(), "5A, 3b");
+        assert_eq!(decision_of(&reading, 3), Decision::Alternative('B'));
+        assert_eq!(decision_of(&reading, 5), Decision::Alternative('A'));
+        assert_eq!(decision_of(&reading, 1), Decision::Accepted);
+    }
+
+    #[test]
+    fn a_letter_the_proposal_lacks_is_unread() {
+        let round = round_of(&[1, 2, 3], 2);
+        let reading = read(&round, "2c");
+        assert!(reading.unread());
+        assert_eq!(reading.open_count(), 3);
+        let none = round_of(&[1, 2, 3], 0);
+        assert!(read(&none, "1a").unread());
+    }
+
+    #[test]
+    fn numbers_out_of_range_are_unread() {
+        for text in ["11b", "0a", "99", "300a", "up to 11"] {
+            let reading = read(&ten(), text);
+            assert!(reading.unread(), "{text}");
+            assert_eq!(reading.open_count(), 10, "{text}");
+        }
+    }
+
+    #[test]
+    fn conflicting_letters_for_one_number_are_unread() {
+        assert!(read(&ten(), "3a 3b").unread());
+        assert!(!read(&ten(), "3a 3a").unread());
+    }
+
+    #[test]
+    fn a_bare_number_cuts_off_acceptance() {
+        for text in [
+            "4",
+            "up to 4",
+            "accept, but I don't know about 4..",
+            "not sure about 4",
+            "4 4",
+        ] {
+            let reading = read(&ten(), text);
+            assert!(!reading.unread(), "{text}");
+            assert_eq!(decision_of(&reading, 3), Decision::Accepted, "{text}");
+            assert_eq!(decision_of(&reading, 4), Decision::Open, "{text}");
+            assert_eq!(decision_of(&reading, 10), Decision::Open, "{text}");
+            assert_eq!(reading.open_count(), 7, "{text}");
+        }
+        assert_eq!(
+            read(&ten(), "4").summary_line(),
+            "Read \"4\": 1-3 accepted, 4-10 open. 7 open."
+        );
+    }
+
+    #[test]
+    fn two_different_bare_numbers_are_unread() {
+        assert!(read(&ten(), "3 and 5").unread());
+    }
+
+    #[test]
+    fn park_and_drop_decide_nothing() {
+        let park = read(&ten(), "Park");
+        assert_eq!(park.pick(), Some(Pick::Park));
+        assert_eq!(park.open_count(), 10);
+        assert!(!park.unread());
+        assert_eq!(read(&ten(), "drop.").pick(), Some(Pick::Drop));
+        assert_eq!(
+            park.summary_line(),
+            "Read \"Park\": nothing decided. 10 open."
+        );
+    }
+
+    #[test]
+    fn other_words_are_unread_and_kept() {
+        let reading = read(&ten(), "make it faster");
+        assert!(reading.unread());
+        assert_eq!(reading.text(), "make it faster");
+        assert_eq!(reading.pick(), None);
+        assert_eq!(
+            reading.summary_line(),
+            "Not read: your words go to the agent. 10 open."
+        );
+        assert!(read(&ten(), "").unread());
+    }
+
+    #[test]
+    fn accept_summary_lists_the_whole_round() {
+        assert_eq!(
+            read_reply(&ten(), &Reply::AcceptAll).summary_line(),
+            "Read \"accept\": 1-10 accepted. 0 open."
+        );
+        assert_eq!(
+            read_reply(&ten(), &Reply::Implement).summary_line(),
+            "Read \"implement\": 1-10 accepted, go. 0 open."
+        );
+    }
+
+    #[test]
+    fn runs_break_where_numbers_have_gaps() {
+        let round = round_of(&[2, 3, 5, 6], 1);
+        assert_eq!(
+            read(&round, "accept").summary_line(),
+            "Read \"accept\": 2-3 accepted, 5-6 accepted. 0 open."
+        );
+    }
+
+    #[test]
+    fn round_validation_refuses_what_breaks_the_rules() {
+        let one = vec![proposal(1, 0)];
+        assert_eq!(Round::new(1, one), Err(ProposalError::ProposalCount(1)));
+        let many: Vec<Proposal> = (1..=11).map(|n| proposal(n, 0)).collect();
+        assert_eq!(Round::new(1, many), Err(ProposalError::ProposalCount(11)));
+        assert_eq!(
+            Round::new(1, vec![proposal(0, 0), proposal(1, 0)]),
+            Err(ProposalError::ZeroNumber)
+        );
+        assert_eq!(
+            Round::new(1, vec![proposal(2, 0), proposal(2, 0)]),
+            Err(ProposalError::NumberOrder {
+                previous: 2,
+                current: 2
+            })
+        );
+        assert_eq!(
+            Round::new(1, vec![proposal(3, 0), proposal(2, 0)]),
+            Err(ProposalError::NumberOrder {
+                previous: 3,
+                current: 2
+            })
+        );
+    }
+
+    #[test]
+    fn proposal_validation_refuses_bad_text_and_letters() {
+        let mut empty = proposal(1, 0);
+        empty.statement = String::from("  ");
+        assert_eq!(
+            Round::new(1, vec![empty, proposal(2, 0)]),
+            Err(ProposalError::Statement { number: 1 })
+        );
+        let mut heading = proposal(2, 0);
+        heading.background = String::from("fine\n## Heading\nmore");
+        assert_eq!(
+            Round::new(1, vec![proposal(1, 0), heading]),
+            Err(ProposalError::Background { number: 2 })
+        );
+        let mut inline = proposal(2, 0);
+        inline.statement = String::from("a ## b");
+        assert!(Round::new(1, vec![proposal(1, 0), inline]).is_ok());
+        let mut five = proposal(1, 4);
+        five.alternatives.push(Alternative {
+            letter: 'E',
+            text: String::from("x"),
+        });
+        assert_eq!(
+            Round::new(1, vec![five, proposal(2, 0)]),
+            Err(ProposalError::AlternativeCount {
+                number: 1,
+                count: 5
+            })
+        );
+        let mut skipped = proposal(1, 2);
+        skipped.alternatives[1].letter = 'C';
+        assert_eq!(
+            Round::new(1, vec![skipped, proposal(2, 0)]),
+            Err(ProposalError::Alternative {
+                number: 1,
+                letter: 'C'
+            })
+        );
+        let mut blank = proposal(1, 1);
+        blank.alternatives[0].text.clear();
+        assert!(Round::new(1, vec![blank, proposal(2, 0)]).is_err());
+    }
+
+    #[test]
+    fn error_messages_tell_what_to_change() {
+        let message = ProposalError::ProposalCount(1).to_string();
+        assert!(
+            message.contains("2 to 10") && message.contains("split or merge"),
+            "{message}"
+        );
+    }
+
+    fn draft(tag: &str) -> Draft {
+        Draft {
+            statement: format!("new {tag}"),
+            background: String::from("why"),
+            alternatives: vec![String::from("x"), String::from("y")],
+        }
+    }
+
+    #[test]
+    fn carried_keep_numbers_and_new_follow_the_highest_used() {
+        let carried = vec![proposal(2, 0), proposal(5, 1)];
+        let round = Round::next(2, carried, 7, vec![draft("a"), draft("b")]).expect("next round");
+        let numbers: Vec<u8> = round.proposals().iter().map(|p| p.number).collect();
+        assert_eq!(numbers, [2, 5, 8, 9]);
+        assert_eq!(round.number(), 2);
+        assert_eq!(round.highest_number(), 9);
+        let letters: Vec<char> = round.proposals()[2]
+            .alternatives
+            .iter()
+            .map(|a| a.letter)
+            .collect();
+        assert_eq!(letters, ['A', 'B']);
+    }
+
+    #[test]
+    fn highest_carried_counts_when_higher_than_the_given_highest() {
+        let round = Round::next(2, vec![proposal(6, 0)], 3, vec![draft("a")]).expect("next round");
+        assert_eq!(round.highest_number(), 7);
+    }
+
+    #[test]
+    fn numbering_runs_out_at_255() {
+        assert_eq!(
+            Round::next(2, vec![proposal(1, 0)], 255, vec![draft("a")]),
+            Err(ProposalError::NumbersExhausted)
+        );
+    }
+
+    #[test]
+    fn too_many_alternatives_in_a_draft_are_refused() {
+        let mut big = draft("a");
+        big.alternatives = (0..5).map(|n| n.to_string()).collect();
+        assert!(Round::next(2, vec![proposal(1, 0)], 1, vec![big]).is_err());
+    }
+
+    #[test]
+    fn carried_and_settled_split_the_round() {
+        let round = round_of(&[1, 2, 3, 4], 2);
+        let reading = read(&round, "3a");
+        let carried: Vec<u8> = reading.carried(&round).iter().map(|p| p.number).collect();
+        assert_eq!(carried, [4]);
+        let settled: Vec<(u8, Decision)> = reading
+            .settled(&round)
+            .iter()
+            .map(|(p, d)| (p.number, *d))
+            .collect();
+        assert_eq!(
+            settled,
+            [
+                (1, Decision::Accepted),
+                (2, Decision::Accepted),
+                (3, Decision::Alternative('A'))
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_has_the_read_line_the_count_and_folded_proposals() {
+        let round = round_of(&[4, 5], 2);
+        let previous = read(&ten(), "3b");
+        let text = render_markdown(&round, Some(&previous));
+        assert!(text.starts_with("Read \"3b\":"), "{text}");
+        assert!(text.contains("\n\n2 open\n"), "{text}");
+        assert!(text.contains("4. **statement 4**"), "{text}");
+        assert!(
+            text.contains("<details><summary>Why this</summary>"),
+            "{text}"
+        );
+        assert!(text.contains("because 4"), "{text}");
+        assert!(
+            text.contains("Alternatives:\n\n- A. option A\n- B. option B\n"),
+            "{text}"
+        );
+        assert!(text.contains("</details>"), "{text}");
+        let first = render_markdown(&round, None);
+        assert!(first.starts_with("2 open\n"), "{first}");
+        let bare = render_markdown(&round_of(&[1, 2], 0), None);
+        assert!(!bare.contains("Alternatives:"), "{bare}");
+    }
+
+    #[test]
+    fn ask_text_has_hint_and_one_line_per_statement_only() {
+        let round = round_of(&[4, 5], 2);
+        let text = render_ask_text(&round, Some(&read(&ten(), "make it faster")));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "Not read: your words go to the agent. 10 open.");
+        assert_eq!(
+            lines[1],
+            "2 open. Reply: accept, 3b, accept up to 4, implement, or your own words."
+        );
+        assert_eq!(lines[2..], ["4. statement 4", "5. statement 5"]);
+        assert!(!text.contains("because"), "{text}");
+    }
+
+    #[test]
+    fn decisions_list_accepted_and_taken_alternatives() {
+        let mut taken = proposal(3, 2);
+        taken.statement = String::from("use X");
+        let decided = vec![
+            (proposal(1, 0), Decision::Accepted),
+            (taken, Decision::Alternative('B')),
+            (proposal(4, 0), Decision::Open),
+        ];
+        assert_eq!(
+            render_decisions(&decided),
+            "1. statement 1 \u{2014} accepted\n3. use X \u{2014} took B: option B"
+        );
+        assert_eq!(render_decisions(&[]), "none");
+    }
+
+    fn round_strategy() -> impl Strategy<Value = Round> {
+        proptest::collection::vec((1_u8..=4, 0_usize..=4), MIN_PROPOSALS..=MAX_PROPOSALS).prop_map(
+            |steps| {
+                let mut number = 0_u8;
+                let proposals = steps
+                    .into_iter()
+                    .map(|(gap, alternatives)| {
+                        number += gap;
+                        proposal(number, alternatives)
+                    })
+                    .collect();
+                Round::new(1, proposals).expect("valid generated round")
+            },
+        )
+    }
+
+    fn reply_strategy() -> impl Strategy<Value = String> {
+        prop_oneof![
+            proptest::collection::vec((0_u32..=45, "[a-eA-E]"), 1..4).prop_map(|pairs| {
+                pairs
+                    .into_iter()
+                    .map(|(n, l)| format!("{n}{l}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }),
+            (0_u32..=45).prop_map(|n| format!("up to {n}")),
+            Just(String::from("accept")),
+            Just(String::from("implement")),
+            Just(String::from("park")),
+            ".{0,20}",
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn every_proposal_ends_decided_or_open(round in round_strategy(), reply in reply_strategy()) {
+            let reading = read_reply(&round, &Reply::Text(reply));
+            let numbers: Vec<u8> = round.proposals().iter().map(|p| p.number).collect();
+            let read_numbers: Vec<u8> = reading.decisions().iter().map(|(n, _)| *n).collect();
+            prop_assert_eq!(numbers, read_numbers);
+            let carried = reading.carried(&round).len();
+            let settled = reading.settled(&round).len();
+            prop_assert_eq!(carried + settled, round.proposals().len());
+            prop_assert_eq!(carried, reading.open_count());
+        }
+
+        #[test]
+        fn nothing_after_the_lowest_named_number_is_accepted(
+            round in round_strategy(),
+            pairs in proptest::collection::vec((0_u32..=45, "[a-d]"), 1..4),
+        ) {
+            let lowest = pairs.iter().map(|(n, _)| *n).min().expect("one pair");
+            let text = pairs.iter().map(|(n, l)| format!("{n}{l}")).collect::<Vec<_>>().join(" ");
+            let reading = read_reply(&round, &Reply::Text(text));
+            for (number, decision) in reading.decisions() {
+                if u32::from(*number) >= lowest {
+                    prop_assert!(*decision != Decision::Accepted);
+                }
+            }
+        }
+
+        #[test]
+        fn nothing_from_a_bare_number_on_is_accepted(round in round_strategy(), n in 0_u32..=45) {
+            let reading = read_reply(&round, &Reply::Text(format!("up to {n}")));
+            for (number, decision) in reading.decisions() {
+                if u32::from(*number) >= n {
+                    prop_assert!(*decision != Decision::Accepted);
+                }
+            }
+        }
+
+        #[test]
+        fn reading_accept_twice_is_idempotent(round in round_strategy()) {
+            let first = read_reply(&round, &Reply::AcceptAll);
+            let second = read_reply(&round, &Reply::AcceptAll);
+            prop_assert_eq!(&first, &second);
+            prop_assert_eq!(first.open_count(), 0);
+            let typed = read_reply(&round, &Reply::Text(String::from("accept")));
+            prop_assert_eq!(first.decisions(), typed.decisions());
+        }
+    }
+}
