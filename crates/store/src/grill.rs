@@ -36,7 +36,11 @@ pub struct GrillReply {
 }
 
 /// The id of the newest move of kind `analyze` that linked `task` to `item`; 0 when there is none.
-fn analysis_start(conn: &Connection, task: TaskId, item: i64) -> Result<i64, StoreError> {
+pub(crate) fn analysis_start(
+    conn: &Connection,
+    task: TaskId,
+    item: i64,
+) -> Result<i64, StoreError> {
     let found: Option<i64> = conn.query_row(
         "SELECT max(id) FROM events WHERE type = ?1 AND json_valid(data)
          AND json_extract(data, '$.item') = ?2 AND json_extract(data, '$.kind') = ?3

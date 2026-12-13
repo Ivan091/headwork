@@ -54,6 +54,7 @@ pub fn plan_meta(
         "estimate": report.estimate,
         "questions": report.questions,
         "answers": answers,
+        "decisions": report.decisions.lines().filter(|line| !line.trim().is_empty()).collect::<Vec<_>>(),
         "pick": report.pick.map(|pick| pick.to_string()),
         "pick_how": report.pick_how,
         "children": children,
@@ -275,6 +276,7 @@ pub struct AnalysisReport {
     estimate: String,
     questions: Vec<String>,
     answers: Vec<GrillAnswer>,
+    decisions: String,
     pick: Option<GrillPick>,
     pick_how: Option<String>,
 }
@@ -317,6 +319,7 @@ impl AnalysisReport {
             estimate: estimate.to_owned(),
             questions: lines,
             answers: Vec::new(),
+            decisions: String::new(),
             pick: None,
             pick_how: None,
         })
@@ -330,6 +333,27 @@ impl AnalysisReport {
             pick,
             ..self
         }
+    }
+
+    /// The same report with the proposals the user decided, as [`crate::proposals::render_decisions`] renders them (`none`
+    /// or empty for no proposals), written before the answers.
+    #[must_use]
+    pub fn with_decisions(self, decisions: &str) -> Self {
+        let decisions = decisions.trim();
+        Self {
+            decisions: if decisions == "none" {
+                String::new()
+            } else {
+                decisions.to_owned()
+            },
+            ..self
+        }
+    }
+
+    /// The decided proposals, one line each; empty when there are none.
+    #[must_use]
+    pub fn decisions(&self) -> &str {
+        &self.decisions
     }
 
     /// The same report with how the outcome came about, written after the pick: `default`, `requested by the user`, or
@@ -535,8 +559,28 @@ pub fn render_answers_how(
     pick: Option<GrillPick>,
     how: Option<&str>,
 ) -> String {
-    let mut out = if answers.is_empty() {
-        "none".to_owned()
+    render_answers_decided("", answers, pick, how)
+}
+
+/// [`render_answers_how`] with the decided proposals listed first.
+///
+/// `decisions` is [`crate::proposals::render_decisions`]'s text, empty or `none` for none. The plain answers follow; `none`
+/// stands for them only when there are no decisions either.
+#[must_use]
+pub fn render_answers_decided(
+    decisions: &str,
+    answers: &[GrillAnswer],
+    pick: Option<GrillPick>,
+    how: Option<&str>,
+) -> String {
+    let decisions = decisions.trim();
+    let decisions = if decisions == "none" { "" } else { decisions };
+    let plain = if answers.is_empty() {
+        if decisions.is_empty() {
+            "none".to_owned()
+        } else {
+            String::new()
+        }
     } else {
         answers
             .iter()
@@ -551,6 +595,11 @@ pub fn render_answers_how(
             })
             .collect::<Vec<_>>()
             .join("\n")
+    };
+    let mut out = match (decisions.is_empty(), plain.is_empty()) {
+        (true, _) => plain,
+        (false, true) => decisions.to_owned(),
+        (false, false) => format!("{decisions}\n\n{plain}"),
     };
     if let Some(pick) = pick {
         let _infallible = write!(out, "\n\nPick: {pick}");
@@ -587,7 +636,12 @@ pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) 
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let answers = render_answers_how(&report.answers, report.pick, report.pick_how.as_deref());
+    let answers = render_answers_decided(
+        &report.decisions,
+        &report.answers,
+        report.pick,
+        report.pick_how.as_deref(),
+    );
     let fixed = [
         report.summary.as_str(),
         verdict_line.trim(),

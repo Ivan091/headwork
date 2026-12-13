@@ -41,6 +41,9 @@ pub(super) struct ToolDef {
     pub(super) schema: fn() -> Value,
 }
 
+/// The tool that puts a round of proposals to the user: every task role has it, and the desk, but not the console.
+const PROPOSALS_TOOL: &str = "proposals";
+
 /// The worker tools only a lead's session sees and may call.
 const LEAD_TOOLS: &[&str] = &["part_spawn", "part_drop"];
 
@@ -542,6 +545,34 @@ pub(super) const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "proposals",
+        description: concat!(
+            "Put a round of 2-10 numbered proposals to the user. Returns the Markdown `path` (SendUserFile it), then ask one ",
+            "AskUserQuestion headed `Proposals` with the returned `ask_question` and `ask_options`; headwork reads the reply. ",
+            "Open ones carry over, numbers kept. Refused while the last round is unanswered.",
+        ),
+        schema: || {
+            object(
+                json!({
+                    "proposals": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "statement": { "type": "string" },
+                                "background": { "type": "string" },
+                                "alternatives": { "type": "array", "items": { "type": "string" }, "maxItems": 4 },
+                            },
+                            "required": ["statement", "background"],
+                        },
+                    },
+                    "keep_open": { "type": "boolean", "description": "Carry the open ones over; default true." },
+                }),
+                &["proposals"],
+            )
+        },
+    },
+    ToolDef {
         name: "recap",
         description: "Write what a new session needs to carry on without this conversation: done and left, decisions and \
                       why, open questions, the next step, files, branches, pull requests, what runs, standing constraints. \
@@ -976,7 +1007,22 @@ impl<'a> Server<'a> {
             return Vec::new();
         };
         if matches!(role, Role::Console | Role::Desk) {
-            return super::mcp_console::listed();
+            let mut tools = super::mcp_console::listed();
+            if role == Role::Desk {
+                tools.extend(
+                    TOOLS
+                        .iter()
+                        .filter(|tool| tool.name == PROPOSALS_TOOL)
+                        .map(|tool| {
+                            json!({
+                                "name": tool.name,
+                                "description": tool.description,
+                                "inputSchema": (tool.schema)(),
+                            })
+                        }),
+                );
+            }
+            return tools;
         }
         let lead = self.is_lead();
         let under_review = self.is_reviewed();
@@ -1036,6 +1082,9 @@ impl<'a> Server<'a> {
             bail!("this session is not managed by headwork: its tools are unavailable");
         };
         let session = session.to_owned();
+        if name == PROPOSALS_TOOL {
+            return self.proposals_tool(&session, role, args);
+        }
         if matches!(role, Role::Console | Role::Desk) {
             return self.console_dispatch(&session, role, name, args);
         }
@@ -1258,6 +1307,35 @@ impl<'a> Server<'a> {
         };
         let analyzes = super::analysis::Analyzer::of(self.store, &task)?.is_some();
         Ok(analyzes.then_some(task))
+    }
+
+    fn proposals_tool(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
+        let task = match role {
+            Role::Console => {
+                bail!("`proposals` is not a console tool: the console asks single confirmations")
+            }
+            Role::Desk => None,
+            Role::Worker => Some(self.own_task(session)?),
+        };
+        let new: Vec<super::proposals::NewProposal> = serde_json::from_value(
+            args.get("proposals").cloned().unwrap_or(Value::Null),
+        )
+        .map_err(|error| {
+            anyhow!(
+                "`proposals` must be a list of {{statement, background, alternatives}}: {error}"
+            )
+        })?;
+        let keep_open = args
+            .get("keep_open")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        to_text(&super::proposals::submit(
+            self.store,
+            &self.env,
+            (task.as_ref(), session),
+            &new,
+            keep_open,
+        )?)
     }
 
     fn analysis_tool(&mut self, name: &str, args: &Value) -> Result<String> {
@@ -1745,6 +1823,12 @@ impl<'a> Server<'a> {
     fn item_output_add(&mut self, session: &str, args: &Value) -> Result<String> {
         let kind: OutputKind = text(args, "kind")?.parse()?;
         let title = text(args, "title")?;
+        if title.trim() == super::proposals::OUTPUT_TITLE {
+            bail!(
+                "item_output_add: `{title}` is the proposals flow's own output, rebuilt from the `proposals` tool and the user's \
+                 replies only"
+            );
+        }
         if title.trim() == super::analysis::ANSWERS_OUTPUT_TITLE {
             bail!(
                 "item_output_add: `{title}` is the grill's own output, rebuilt from the user's answers only"
@@ -2707,6 +2791,7 @@ mod tests {
             "analysis_brief",
             "analysis_split",
             "analysis_finish",
+            "proposals",
             "report",
             "done",
             "recap",

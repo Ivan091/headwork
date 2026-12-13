@@ -122,6 +122,16 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
     Decision::Allow
 }
 
+/// The deny of an ask headed `Proposals` while no proposals round waits for it.
+#[must_use]
+pub fn proposals_unstored() -> Decision {
+    Decision::deny(
+        RuleId::ProposalsUnstored,
+        "no proposals round waits for this ask: call the `proposals` tool first, send its file with SendUserFile, then ask the \
+         `Proposals` question with the question and options it returned",
+    )
+}
+
 /// A label as the user reads it: without the recommended mark (in any case) and the list number in front.
 #[must_use]
 pub fn plain_label(label: &str) -> String {

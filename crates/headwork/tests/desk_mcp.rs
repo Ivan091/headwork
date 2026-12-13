@@ -155,6 +155,7 @@ fn a_desk_session_lists_exactly_the_console_tool_set() {
     let expected: Vec<String> = CONSOLE_TOOL_NAMES
         .iter()
         .map(|name| (*name).to_owned())
+        .chain(["proposals".to_owned()])
         .collect();
     assert_eq!(names, expected);
     for wanted in [
@@ -274,4 +275,24 @@ fn config_edit_logs_as_the_desk() {
         .find(|event| event.kind == "config-edit")
         .unwrap();
     assert_eq!(edit.actor, Actor::Desk);
+}
+
+#[test]
+fn the_desk_puts_a_round_of_proposals_without_a_task() {
+    let mut w = world();
+    let two = json!({ "proposals": [
+        { "statement": "One", "background": "Because." },
+        { "statement": "Two", "background": "Because.", "alternatives": ["Else"] },
+    ] });
+    let (is_error, text) = w.desk("proposals", &two);
+    assert!(!is_error, "{text}");
+    let round: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(round["round"], json!(1));
+    assert!(
+        std::fs::read_to_string(round["path"].as_str().unwrap())
+            .unwrap()
+            .contains("Else")
+    );
+    let (is_error, text) = w.desk("proposals", &two);
+    assert!(is_error && text.contains("still unanswered"), "{text}");
 }

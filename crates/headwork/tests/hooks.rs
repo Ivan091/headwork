@@ -1834,6 +1834,7 @@ fn mcp_tools_follow_the_role() {
             "report",
             "done",
             "pr_reply",
+            "proposals",
             "recap",
             "job_register",
             "job_start",
@@ -1860,21 +1861,21 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    measured.push(("worker", 8_000, listed_bytes(&mut w, identity)));
+    measured.push(("worker", 8_750, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     w.start();
     let identity = worker_identity(&w);
-    measured.push(("lead", 14_450, listed_bytes(&mut w, identity)));
+    measured.push(("lead", 14_850, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let (_, identity) = planned_part(&mut w);
-    measured.push(("worker under review", 9_150, listed_bytes(&mut w, identity)));
+    measured.push(("worker under review", 9_850, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let part = started_review(&mut w, 1);
     let identity = reviewer(&w, &part);
-    measured.push(("reviewer part", 11_000, listed_bytes(&mut w, identity)));
+    measured.push(("reviewer part", 11_550, listed_bytes(&mut w, identity)));
     let mut w = explore_world();
     let identity = worker_identity(&w);
-    measured.push(("explorer", 14_450, listed_bytes(&mut w, identity)));
+    measured.push(("explorer", 14_850, listed_bytes(&mut w, identity)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)

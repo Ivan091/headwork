@@ -300,6 +300,42 @@ matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
 
+## Proposals
+
+The proposals flow (epic #729, `docs/decisions/2026-12-13-proposals-tool.md`) puts several open choices to the user as one
+round of numbered proposals. The pure part is `core::proposals` (`docs/decisions/2026-12-13-proposals-core.md`); the rest is
+`ops::proposals`, the store's `proposals.rs` and the hook.
+
+- **The tool.** The MCP tool `proposals` is listed for every task role (worker, lead, explorer, analyzer) and for the desk, not
+  for the console. Input: `proposals: [{statement, background, alternatives: [string]}]` and `keep_open` (default true, carry
+  the previous round's open proposals with their numbers kept). It is refused while the previous round's ask is still
+  unanswered, when the round would hold fewer than 2 or more than 10 proposals, and on the core constructor's refusals (an
+  empty background, a `## ` line, more than 4 alternatives). It stores the round, writes `<home>/proposals/<task>-r<N>.md`
+  (the Markdown with folded backgrounds; the desk, which has no task, uses `desk-<session>`) and returns
+  `{round, path, header, ask_question, ask_options, open, next}`. The agent sends `path` with `SendUserFile`, pushes, then asks
+  one `AskUserQuestion` headed `Proposals` whose question is `ask_question` and whose options are `ask_options`
+  (`Accept all (Recommended)`, `Implement`).
+- **Events.** No store migration. `proposals-round` `{task, item?, round, proposals}` and `proposals-decided` `{task, item?,
+  round, reply, decisions, go, pick, unread}` (`item` is set when the task is linked to one). A reading is stored with its
+  reply and read back by reading the reply against the stored round again, so `core::proposals::read_reply` is the only
+  reader. A task's rounds are the events after the newest move of kind `analyze` that linked it (as `Store::grill_replies`),
+  else all of its own; a session without a task owns the events it logged. `Store::proposals_rounds` returns them, each round
+  with its newest reply.
+- **The ask.** A `Proposals` header (trimmed, without regard to case, `core::proposals::PROPOSALS_HEADER`) is an ordinary
+  `Question` ask: blocked state, freed slot, `ask-push`, `digest` and `inbox` show its first line (`N open. Reply: ...` or the
+  read-as line). Its `PreToolUse` is refused by the rule `proposals-unstored` (enforced) when no stored round waits for the
+  answer, that is, when the newest round already has a reply or there is none.
+- **The reading.** The `PostToolUse` hook (`ops::proposals::record`, beside `record_grill`) maps the answer (the label of
+  `Accept all` or `Implement`, else the typed text: `Reply::from_answer`) to a reply, reads it against the newest unanswered
+  round, logs `proposals-decided` and rebuilds the item's `decision` output `Proposals` (`Replaces::SameTitle`: the newest
+  round's Markdown and `## Decisions so far`; `item_output_add` refuses that title). Only the hook records readings, never the
+  agent. A reply that cannot be read decides nothing; the raw words reach the agent in the ask's result, and the next round
+  carries every proposal and opens with "Not read: your words go to the agent".
+- **The analysis.** See `docs/backlog.md`, section 15, "The grill": a Park or Drop reading is the user's pick, `analysis_finish`
+  refuses while proposals are open, the decisions head `## Answers` and the plan output's `meta.decisions`, and a plain item's
+  spawned brief gets a `## Decisions` section. `explore-questions-unasked` needs no change: it counts any answered ask, so a
+  `Proposals` round the user answered counts.
+
 ## Nested sessions
 
 Hooks name their session by `HEADWORK_SESSION`, which a child `claude` (a worker's `claude -p` probe) inherits, so Claude's own

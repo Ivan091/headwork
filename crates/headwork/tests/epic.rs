@@ -3395,10 +3395,10 @@ impl World {
 fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Visible plan");
-    let mut measured = vec![("epic explorer", 19_000, w.listed_bytes(&explorer))];
+    let mut measured = vec![("epic explorer", 19_300, w.listed_bytes(&explorer))];
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Weigh the idea");
-    measured.push(("analyzer", 13_600, w.listed_bytes(&analyzer)));
+    measured.push(("analyzer", 14_500, w.listed_bytes(&analyzer)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -3611,4 +3611,328 @@ fn a_reject_with_no_pick_stays_in_review_and_the_digest_lists_it() {
         "{:?}",
         digest.lines
     );
+}
+
+const PROPOSAL_LABELS: [&str; 2] = ["Accept all (Recommended)", "Implement"];
+
+fn five_proposals() -> Value {
+    let one = |n: u32| {
+        json!({
+            "statement": format!("Statement {n}"),
+            "background": format!("Because {n}."),
+            "alternatives": [format!("Instead {n}a"), format!("Instead {n}b")],
+        })
+    };
+    json!({ "proposals": [one(1), one(2), one(3), one(4), one(5)] })
+}
+
+impl World {
+    fn proposals_hook(
+        &mut self,
+        task: &str,
+        event: headwork::ops::hook::HookEvent,
+        tool: &str,
+        question: &str,
+        answer: Option<&str>,
+    ) -> headwork::ops::hook::HookReply {
+        let identity = self.worker_identity(task);
+        let temp = self.dir.path().join("temp");
+        let slots = headwork::ops::waiting::FakeSlots::hook_of_claude(false);
+        let env = headwork::ops::hook::HookEnv {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            git: &headwork::ops::hook::Git,
+            prs: &FakeGit::new(),
+            exe: Path::new(EXE),
+            temp: &temp,
+            slots: &slots,
+        };
+        let session = identity.session().unwrap().to_owned();
+        let options: Vec<Value> = PROPOSAL_LABELS
+            .iter()
+            .map(|label| json!({ "label": label }))
+            .collect();
+        let mut input = json!({
+            "session_id": session,
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": { "questions": [{
+                "header": "Proposals", "question": question, "options": options, "multiSelect": false,
+            }] },
+        });
+        if let Some(answer) = answer {
+            input["tool_response"] = json!({ "answers": { question: answer } });
+        }
+        headwork::ops::hook::run_hook(&mut self.store, &env, event, &session, &input).unwrap()
+    }
+
+    fn put_round(&mut self, task: &str, args: &Value) -> Value {
+        let round = self.worker_ok(task, "proposals", args);
+        let question = round["ask_question"].as_str().unwrap().to_owned();
+        let asked = self.proposals_hook(
+            task,
+            headwork::ops::hook::HookEvent::PreToolUse,
+            "AskUserQuestion",
+            &question,
+            None,
+        );
+        assert_eq!(asked.exit, 0, "a stored round may be asked: {asked:?}");
+        round
+    }
+
+    fn reply(&mut self, task: &str, round: &Value, answer: &str) {
+        let question = round["ask_question"].as_str().unwrap().to_owned();
+        let reply = self.proposals_hook(
+            task,
+            headwork::ops::hook::HookEvent::PostToolUse,
+            "AskUserQuestion",
+            &question,
+            Some(answer),
+        );
+        assert_eq!(reply.exit, 0, "{reply:?}");
+    }
+
+    fn proposals_output(&self, id: i64) -> String {
+        let outputs = self.store.item_outputs(id).unwrap();
+        let found = outputs
+            .current
+            .iter()
+            .filter(|output| output.title == "Proposals")
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 1, "one Proposals output");
+        assert_eq!(found[0].kind, "decision", "a decision output");
+        found[0].body.clone()
+    }
+}
+
+#[test]
+fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Several choices");
+    assert!(w.tool_names(&analyzer).contains(&"proposals".to_owned()));
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "proposals",
+        &json!({ "proposals": [{ "statement": "Only one", "background": "Why." }] }),
+    );
+    assert!(is_error && text.contains("2 to 10 proposals"), "{text}");
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "proposals",
+        &json!({ "proposals": [
+            { "statement": "A", "background": "Why." },
+            { "statement": "B", "background": " " },
+        ] }),
+    );
+    assert!(is_error && text.contains("background"), "{text}");
+    let denied = w.proposals_hook(
+        &analyzer,
+        headwork::ops::hook::HookEvent::PreToolUse,
+        "AskUserQuestion",
+        "Q?",
+        None,
+    );
+    assert_eq!(denied.exit, 2, "no stored round, no Proposals ask");
+    let round = w.put_round(&analyzer, &five_proposals());
+    assert_eq!(round["round"], json!(1));
+    assert_eq!(round["open"], json!(5));
+    assert_eq!(round["header"], json!("Proposals"));
+    assert_eq!(round["ask_options"], json!(PROPOSAL_LABELS));
+    assert!(
+        round["ask_question"].as_str().unwrap().contains("5 open"),
+        "{round}"
+    );
+    let file = std::fs::read_to_string(round["path"].as_str().unwrap()).unwrap();
+    assert!(
+        file.contains("<details>") && file.contains("Instead 3b"),
+        "{file}"
+    );
+    assert!(
+        round["path"].as_str().unwrap().ends_with("-r1.md"),
+        "{round}"
+    );
+    assert!(w.proposals_output(id).contains("Statement 5"));
+    let digest = format!(
+        "{:?}",
+        headwork::ops::digest::digest(&w.store, &w.config).unwrap()
+    );
+    assert!(
+        digest.contains("5 open. Reply:"),
+        "the open ask shows its first line: {digest}"
+    );
+    let (is_error, text) = w.worker(&analyzer, "proposals", &five_proposals());
+    assert!(
+        is_error && text.contains("round 1 is still unanswered"),
+        "{text}"
+    );
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "item_output_add",
+        &json!({ "kind": "decision", "title": "Proposals", "body": "mine" }),
+    );
+    assert!(
+        is_error && text.contains("proposals flow's own output"),
+        "{text}"
+    );
+}
+
+#[test]
+fn replies_are_read_by_the_hook_and_the_next_round_carries_the_open_ones() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Terse replies");
+    let round = w.put_round(&analyzer, &five_proposals());
+    w.reply(&analyzer, &round, "3b");
+    let body = w.proposals_output(id);
+    assert!(
+        body.contains("Read \"3b\": 1-2 accepted, 3 takes B, 4-5 unread. 2 open."),
+        "{body}"
+    );
+    assert!(
+        body.contains("1. Statement 1 \u{2014} accepted")
+            && body.contains("3. Statement 3 \u{2014} took B: Instead 3b"),
+        "{body}"
+    );
+    let next = w.put_round(
+        &analyzer,
+        &json!({ "proposals": [{ "statement": "Statement 6", "background": "New." }] }),
+    );
+    assert_eq!(next["round"], json!(2));
+    assert_eq!(next["open"], json!(3), "4, 5 and the new one");
+    let text = next["ask_question"].as_str().unwrap();
+    assert!(
+        text.contains("4. Statement 4") && text.contains("5. Statement 5"),
+        "{text}"
+    );
+    assert!(
+        text.contains("6. Statement 6"),
+        "numbers kept, new ones after: {text}"
+    );
+    assert!(
+        text.starts_with("Read \"3b\""),
+        "the read-as line opens the round: {text}"
+    );
+    w.reply(&analyzer, &next, "accept up to 6");
+    let body = w.proposals_output(id);
+    assert!(body.contains("5. Statement 5 \u{2014} accepted"), "{body}");
+    let third = w.put_round(
+        &analyzer,
+        &json!({ "proposals": [
+        { "statement": "Statement 7", "background": "New." },
+        { "statement": "Statement 8", "background": "New." },
+    ], "keep_open": false }),
+    );
+    assert_eq!(
+        third["open"],
+        json!(2),
+        "keep_open false drops what was open"
+    );
+    w.reply(
+        &analyzer,
+        &third,
+        "hmm, I need to think about the colour of it",
+    );
+    let body = w.proposals_output(id);
+    assert!(body.contains("Not read"), "{body}");
+    let fourth = w.worker_ok(&analyzer, "proposals", &json!({ "proposals": [] }));
+    assert_eq!(
+        fourth["open"],
+        json!(2),
+        "an unread reply decides nothing: both stay open"
+    );
+}
+
+#[test]
+fn analysis_finish_waits_for_open_proposals_until_implement_or_a_park() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Open proposals");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do it\n" }),
+    );
+    let finish = json!({ "summary": "Small.", "verdict": "single", "estimate": "S" });
+    let round = w.put_round(&analyzer, &five_proposals());
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &finish);
+    assert!(
+        is_error && text.contains("proposals 1, 2, 3, 4, 5 are still open"),
+        "{text}"
+    );
+    w.reply(&analyzer, &round, "3b");
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &finish);
+    assert!(
+        is_error && text.contains("proposals 4, 5 are still open"),
+        "{text}"
+    );
+    let next = w.put_round(&analyzer, &json!({ "proposals": [] }));
+    w.reply(&analyzer, &next, "Implement");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
+    assert_eq!(finished["pick"], json!("go"));
+    let plan = std::fs::read_to_string(finished["plan_file"].as_str().unwrap()).unwrap();
+    assert!(
+        plan.contains("## Answers\n\n1. Statement 1 \u{2014} accepted\n2. Statement 2 \u{2014} accepted\n3. Statement 3 \u{2014} took B"),
+        "{plan}"
+    );
+    let outputs = w.store.item_outputs(id).unwrap();
+    let plan_output = outputs
+        .current
+        .iter()
+        .find(|output| output.kind == "plan")
+        .unwrap();
+    let decisions = plan_output.meta["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 5, "{}", plan_output.meta);
+    let spawned = finished["spawned"]["task"].as_str().unwrap();
+    let task = w.store.find_task(spawned).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(
+        brief.contains("## Decisions")
+            && brief.contains("3. Statement 3 \u{2014} took B: Instead 3b"),
+        "{brief}"
+    );
+}
+
+#[test]
+fn a_typed_park_on_an_analyzer_is_the_users_pick_and_open_questions_pass_on() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Park by typing");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do it\n" }),
+    );
+    let round = w.put_round(&analyzer, &five_proposals());
+    w.reply(&analyzer, &round, "park");
+    assert_eq!(
+        w.store
+            .grill_pick(w.store.find_task(&analyzer).unwrap().unwrap().id, id)
+            .unwrap(),
+        Some(headwork_core::backlog::GrillPick::Park)
+    );
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "single", "estimate": "S" }),
+    );
+    assert_eq!(finished["pick"], json!("park"));
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+
+    let (id, analyzer) = w.analyze_plain("Pass them on");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do it\n" }),
+    );
+    let round = w.put_round(&analyzer, &five_proposals());
+    w.reply(&analyzer, &round, "accept up to 3");
+    let questions: Vec<String> = [3, 4, 5]
+        .iter()
+        .map(|n| format!("Proposal {n}: still open"))
+        .collect();
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "single", "estimate": "S", "questions": questions }),
+    );
+    assert_eq!(finished["pick"], json!("go"));
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
 }

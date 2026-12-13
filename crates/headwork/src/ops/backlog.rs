@@ -1021,10 +1021,12 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Started> {
     let plan = store.backlog_plan(item.id)?;
     let request = planned_item_request(store, env, item, &plan)?;
-    let output = store
-        .item_outputs(item.id)?
-        .newest(OutputKind::Plan)
-        .map(|output| output.id);
+    let outputs = store.item_outputs(item.id)?;
+    let newest_plan = outputs.newest(OutputKind::Plan);
+    let output = newest_plan.map(|output| output.id);
+    let decisions = newest_plan
+        .map(|output| plan_decisions(&output.meta))
+        .unwrap_or_default();
     let brief = plan
         .brief
         .filter(|brief| !brief.trim().is_empty())
@@ -1046,9 +1048,35 @@ pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Re
         ),
         _ => brief,
     };
-    let brief = runner_brief(&brief, None);
+    let brief = with_decisions(&runner_brief(&brief, None), &decisions);
     let spawned = spawn_with_brief(store, env, request, &brief, (item.id, None, MoveVia::Spawn))?;
     Ok(Started::of(item.id, None, spawned))
+}
+
+/// The decided proposals the analysis recorded, from its `plan` output's `meta`: one line each.
+fn plan_decisions(meta: &serde_json::Value) -> Vec<String> {
+    meta.get("decisions")
+        .and_then(serde_json::Value::as_array)
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `brief` with a `## Decisions` section listing what the user decided at the analysis's proposals rounds; `brief` as it is
+/// when there are none or it has the section already.
+fn with_decisions(brief: &str, decisions: &[String]) -> String {
+    if decisions.is_empty() || brief.lines().any(|line| line.trim() == "## Decisions") {
+        return brief.to_owned();
+    }
+    format!(
+        "{}\n\n## Decisions\n\nThe user decided these at the analysis; they stand:\n\n{}\n",
+        brief.trim_end(),
+        decisions.join("\n")
+    )
 }
 
 /// The task request of analyzed plain item `item`'s start from its stored `plan` ([`spawn_planned`]); it only reads.

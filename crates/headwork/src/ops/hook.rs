@@ -45,6 +45,7 @@ use headwork_store::{
 use serde_json::{Value, json};
 
 use super::lost::{self, LostCause};
+use super::proposals::{has_waiting_round, is_proposals_ask};
 use super::rules::{self, Card};
 use super::{Env, slashed};
 use crate::home::Home;
@@ -1494,6 +1495,9 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
             options: options.iter().map(String::as_str).collect(),
         })
         .collect();
+    if is_proposals_ask(tool_input) && !has_waiting_round(store, call.task, &call.session.id)? {
+        return Ok(headwork_core::guard::ask::proposals_unstored());
+    }
     Ok(check_ask(
         &questions,
         AskFacts {
@@ -1761,6 +1765,17 @@ fn record_self_made_worktrees(store: &mut Store, call: &Call<'_>, tool: &str) ->
     Ok(())
 }
 
+/// Records the user's reply to a `Proposals` ask the session just got answered.
+fn record_proposals(store: &mut Store, call: &Call<'_>, response: &Value) -> Result<()> {
+    super::proposals::record(
+        store,
+        &call.env.ops_env(),
+        (call.task, &call.session.id),
+        call.input.get("tool_input").unwrap_or(&Value::Null),
+        response,
+    )
+}
+
 fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let tool = call.text("tool_name").unwrap_or_default();
     if let Err(error) = record_self_made_worktrees(store, call, tool) {
@@ -1849,6 +1864,7 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
                 )?;
             }
         }
+        record_proposals(store, call, &response)?;
         if let Some(surface) = &call.session.host_surface
             && let Err(error) = call.env.host.clear_blocked(&SurfaceId(surface.clone()))
         {
