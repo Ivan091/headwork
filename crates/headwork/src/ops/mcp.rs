@@ -457,11 +457,12 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "analysis_finish",
         description: concat!(
-            "Finish your analysis after the grill (your questions, then one ask headed `Go`: Go / Park / Drop): writes the ",
-            "fixed headings and the user's answers into the plan file (your own sections stay), blocks the item for review, ",
-            "then Go starts it (a plain item's task spawned from its plan, an epic's runner), Park moves it to the backlog ",
-            "and Drop cancels it (an epic with its open children no live task works on). ",
-            "Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; Go with `reject` is refused.",
+            "Finish your analysis once the draft plan is sent and any open scoping questions are answered: writes the fixed ",
+            "headings and the user's answers into the plan file (your own sections stay), blocks the item for review, then ",
+            "starts it by default (a plain item's task spawned from its plan, an epic's runner). It parks it (back in the ",
+            "backlog, analyzed) when the user asked to park it while you worked or you pass `park`. Drop is the user's ",
+            "(`backlog cancel`). Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; a ",
+            "`reject` with no park stays in Review for the user.",
         ),
         schema: || {
             object(
@@ -474,6 +475,11 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "items": { "type": "string" },
                         "maxItems": 5,
                         "description": "Questions left open for later; normally none after the grill.",
+                    },
+                    "park": {
+                        "type": "string",
+                        "description": "Only when the user explicitly said to park the item: their words, quoted (from the item \
+                                        text, a note, the `analyze` note, or what they typed in your pane). Leave it out otherwise.",
                     },
                 }),
                 &["summary", "verdict", "estimate"],
@@ -1287,8 +1293,13 @@ impl<'a> Server<'a> {
                     &text(args, "estimate")?,
                     &strings(args, "questions")?,
                 )?;
+                let park = args.get("park").and_then(Value::as_str);
                 to_text(&analysis::finish(
-                    self.store, &self.env, &analyzer, &report, verdict,
+                    self.store,
+                    &self.env,
+                    &analyzer,
+                    &report,
+                    (verdict, park),
                 )?)
             }
             other => bail!("unknown tool `{other}`"),

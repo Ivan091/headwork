@@ -76,7 +76,10 @@ pub use epics::{
 };
 pub use error::StoreError;
 pub use graph::{EventMark, EventRange, SpendOf};
-pub use grill::{EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PICKED, GoAnswer, GrillReply};
+pub use grill::{
+    EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PARK_REQUESTED, EVENT_ANALYSIS_PICKED, GoAnswer,
+    GrillReply,
+};
 pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, HistoryRow};
 pub use holds::EVENT_ITEM_HELD;
 pub use hooks::{

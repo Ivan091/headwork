@@ -1009,7 +1009,7 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
     let elsewhere = add_in(&mut w, "nowhere", "Elsewhere", None, false);
     let idea = add_in(&mut w, "demo", "Weigh me", None, false);
     let env = env!(w);
-    let spawned = backlog::analyze(&mut w.store, &env, &[idea], None).unwrap();
+    let spawned = backlog::analyze(&mut w.store, &env, &[idea], (None, false)).unwrap();
     let analyzer = spawned[0].spawned.as_ref().unwrap().task.clone();
     let task = w.store.find_task(&analyzer).unwrap().unwrap();
     w.store

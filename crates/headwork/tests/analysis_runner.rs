@@ -321,7 +321,8 @@ fn an_analyzer_the_user_started_holds_the_slot() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let results = headwork::ops::backlog::analyze(&mut w.store, &env, &[second], None).unwrap();
+    let results =
+        headwork::ops::backlog::analyze(&mut w.store, &env, &[second], (None, false)).unwrap();
     assert!(results[0].spawned.is_some(), "{results:?}");
     w.pump();
     assert_eq!(

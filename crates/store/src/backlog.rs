@@ -683,7 +683,7 @@ fn facts<'a>(
     item: &'a BacklogItem,
     request: &BacklogMove<'a>,
     waiting: &WaitingDependencies,
-    (open_children, analyzed, analysis_block, block_by_actor, in_grilled_epic, grill_go): (
+    (open_children, analyzed, analysis_block, block_by_actor, in_grilled_epic, go_default): (
         usize,
         bool,
         bool,
@@ -722,7 +722,7 @@ fn facts<'a>(
         analysis_block,
         made_analysis_block: analysis_block && block_by_actor,
         in_grilled_epic,
-        grill_go,
+        go_default,
         live_children: 0,
         before_pause: None,
     }
@@ -878,13 +878,16 @@ pub(crate) fn check(
         }
         Some(_) | None => false,
     };
-    let grill_go = match request.actor_task {
+    let go_default = match request.actor_task {
         Some(task)
             if block_by_actor
                 && request.via == MoveVia::Grill
                 && request.target == Target::Unblock =>
         {
-            crate::grill::picked(conn, task, item.id)? == Some(GrillPick::Go)
+            !matches!(
+                crate::grill::picked(conn, task, item.id)?,
+                Some(GrillPick::Park | GrillPick::Drop)
+            ) && !crate::grill::park_requested(conn, task, item.id)?
         }
         Some(_) | None => false,
     };
@@ -925,7 +928,7 @@ pub(crate) fn check(
                     in_analysis_block,
                     block_by_actor,
                     in_grilled_epic,
-                    grill_go,
+                    go_default,
                 ),
             )
         },

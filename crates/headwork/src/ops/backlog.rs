@@ -1255,7 +1255,7 @@ fn run_dep_action(
     use backlog::DepAction;
     match action {
         DepAction::Analyze => {
-            let result = analyze(store, env, &[id], None)?
+            let result = analyze(store, env, &[id], (None, false))?
                 .pop()
                 .ok_or_else(|| anyhow::anyhow!("no analyzer result"))?;
             match (result.spawned, result.refused) {
@@ -1339,12 +1339,12 @@ pub fn analyze(
     store: &mut Store,
     env: &Env<'_>,
     ids: &[i64],
-    note: Option<&str>,
+    (note, park): (Option<&str>, bool),
 ) -> Result<Vec<AnalyzeResult>> {
     let note = note.map(str::trim).filter(|note| !note.is_empty());
     let mut results = Vec::with_capacity(ids.len());
     for &id in ids {
-        results.push(match analyze_one(store, env, id, note) {
+        results.push(match analyze_one(store, env, id, (note, park)) {
             Ok(started) => AnalyzeResult {
                 item: id,
                 spawned: Some(started),
@@ -1360,7 +1360,12 @@ pub fn analyze(
     Ok(results)
 }
 
-fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) -> Result<Started> {
+fn analyze_one(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    (note, park): (Option<&str>, bool),
+) -> Result<Started> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
         return Err(Refusal::guard(format!(
@@ -1433,6 +1438,9 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
         &brief,
         (id, Some(id), MoveVia::Analyze),
     )?;
+    if park && spawned.unlinked.is_none() {
+        store.request_park(env.actor, spawned.task.id, id)?;
+    }
     let mut started = Started::of(id, Some(plan), spawned);
     if let Some(line) = note {
         let append = BacklogEdit {
@@ -1446,13 +1454,28 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
     Ok(started)
 }
 
-/// Parks an item blocked for a decision or an event (an analysis under review, a worker's block) back in the backlog; refused while a live
-/// task works on it.
+/// Parks an item blocked for a decision or an event back in the backlog.
+///
+/// An analysis under review or a worker's block is parked now, refused while a live task works on it. An analyzer that
+/// still works is the exception: its item is parked when its analysis finishes ([`Store::request_park`]), and the change
+/// says so.
 ///
 /// # Errors
 ///
 /// As [`move_item`].
 pub fn later(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    let item = store.backlog_item(id)?;
+    if item.draft.status == BacklogStatus::InProgress
+        && let Some(task) = item.task.as_ref().map(|task| TaskId(task.id))
+        && store.is_analyzer(id, task)?
+    {
+        store.request_park(env.actor, task, id)?;
+        let mut change = changed(&[item]);
+        change
+            .items
+            .push(format!("#{id} parked when its analysis finishes"));
+        return Ok(change);
+    }
     move_item(store, env, None, id, Target::Backlog, None)
 }
 

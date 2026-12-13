@@ -20,6 +20,10 @@ pub const EVENT_ANALYSIS_ANSWERED: &str = "analysis-answered";
 /// The event of the user's pick in an analyzer's question headed `Go`: `{"item": N, "pick": "go" | "park" | "drop"}`.
 pub const EVENT_ANALYSIS_PICKED: &str = "analysis-picked";
 
+/// The event of a request to park the item once its analysis finishes: `{"item": N}`, logged on the analyzer's task by the
+/// user's `backlog later` during the analysis or `backlog analyze --park`.
+pub const EVENT_ANALYSIS_PARK_REQUESTED: &str = "analysis-park-requested";
+
 /// One question the user answered in an analyzer's ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrillReply {
@@ -138,6 +142,84 @@ impl Store {
         )
     }
 
+    /// Logs, as `actor`, the request to park `item` when analyzer `task` finishes its analysis ([`EVENT_ANALYSIS_PARK_REQUESTED`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn request_park(
+        &mut self,
+        actor: Actor,
+        task: TaskId,
+        item: i64,
+    ) -> Result<(), StoreError> {
+        insert_event(
+            &self.conn,
+            actor,
+            Some(task),
+            None,
+            EVENT_ANALYSIS_PARK_REQUESTED,
+            &serde_json::json!({ "item": item }),
+        )?;
+        Ok(())
+    }
+
+    /// Logs the analyzer's own Park pick on `item` (`analysis-picked` with `by: analyzer` and the user's `words` it quotes).
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn record_analyzer_park(
+        &mut self,
+        task: TaskId,
+        item: i64,
+        words: &str,
+    ) -> Result<(), StoreError> {
+        insert_event(
+            &self.conn,
+            Actor::Hook,
+            Some(task),
+            None,
+            EVENT_ANALYSIS_PICKED,
+            &serde_json::json!({ "item": item, "pick": GrillPick::Park, "by": "analyzer", "words": words }),
+        )?;
+        Ok(())
+    }
+
+    /// Whether a park request was logged for `item` on analyzer `task` since its newest analyze move.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn park_requested(&self, task: TaskId, item: i64) -> Result<bool, StoreError> {
+        park_requested(&self.conn, task, item)
+    }
+
+    /// The words of the analyzer's own Park pick in the current window, when the newest pick is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn analyzer_park_words(
+        &self,
+        task: TaskId,
+        item: i64,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(
+            since_analysis(&self.conn, task, item, EVENT_ANALYSIS_PICKED)?
+                .last()
+                .and_then(|data| {
+                    (data.get("by").and_then(|by| by.as_str()) == Some("analyzer"))
+                        .then(|| {
+                            data.get("words")
+                                .and_then(|words| words.as_str())
+                                .map(str::to_owned)
+                        })
+                        .flatten()
+                }),
+        )
+    }
+
     /// The pick of the newest `Go` answer analyzer `task` got about `item` since its newest analyze move; `None` before
     /// the user picked, or when the newest answer picked nothing.
     ///
@@ -159,4 +241,13 @@ pub(crate) fn picked(
         .last()
         .and_then(|data| data.get("pick").cloned())
         .and_then(|pick| serde_json::from_value::<GrillPick>(pick).ok()))
+}
+
+/// [`Store::park_requested`] on `conn`, so a move's guard reads it inside its own transaction.
+pub(crate) fn park_requested(
+    conn: &Connection,
+    task: TaskId,
+    item: i64,
+) -> Result<bool, StoreError> {
+    Ok(!since_analysis(conn, task, item, EVENT_ANALYSIS_PARK_REQUESTED)?.is_empty())
 }

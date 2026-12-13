@@ -174,6 +174,7 @@ fn in_review(w: &mut World, text: &str) -> i64 {
         &WriteAction::Analyze {
             ids: vec![id],
             note: None,
+            park: false,
         },
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -234,6 +235,7 @@ fn analyze_spawns_an_analyzer_and_refuses_a_for_you_item() {
         &WriteAction::Analyze {
             ids: vec![idea],
             note: None,
+            park: false,
         },
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -246,6 +248,7 @@ fn analyze_spawns_an_analyzer_and_refuses_a_for_you_item() {
         &WriteAction::Analyze {
             ids: vec![mine],
             note: None,
+            park: false,
         },
     );
     assert_eq!(refused.status, 409, "{}", refused.body);
@@ -670,6 +673,7 @@ fn a_refused_analysis_says_why_in_error() {
         &WriteAction::Analyze {
             ids: vec![id],
             note: None,
+            park: false,
         },
     );
     lose_task(&mut w, id, &analyzer_of(&first));
@@ -747,6 +751,7 @@ fn retry_refuses_what_it_must_not_respawn() {
         &WriteAction::Analyze {
             ids: vec![never],
             note: None,
+            park: false,
         },
     );
     lose_task(&mut w, never, &analyzer_of(&answer));
@@ -1245,6 +1250,7 @@ fn start_whose_spawn_fails_after_the_unblock_answers_500_and_logs_the_error() {
         &WriteAction::Analyze {
             ids: vec![id],
             note: None,
+            park: false,
         },
     );
     assert_eq!(analyzed.status, 200, "{}", analyzed.body);
@@ -1299,6 +1305,7 @@ fn the_board_shows_an_item_under_analysis_in_analyzing_and_the_finished_one_in_r
         &WriteAction::Analyze {
             ids: vec![id],
             note: None,
+            park: false,
         },
     );
     assert_eq!(answer.status, 200, "{}", answer.body);

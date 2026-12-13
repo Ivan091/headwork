@@ -346,7 +346,24 @@ fn a_refused_grill_move_leaves_the_item_under_analysis() {
 }
 
 #[test]
-fn the_analyzer_starts_its_item_only_on_the_user_s_recorded_go() {
+fn with_no_pick_and_no_request_the_go_is_the_default() {
+    let (mut store, config) = store();
+    let other = item(&mut store, "Defaults");
+    let defaulted = analyze(&mut store, &config, other, "idea-2-defaults");
+    assert!(!store.park_requested(defaulted.id, other).unwrap());
+    let go = finish(
+        defaulted.id,
+        Some(grill_move(defaulted.id, Target::Unblock, None)),
+    );
+    assert_eq!(
+        store.finish_analysis(other, &go).unwrap().item.draft.status,
+        BacklogStatus::InProgress,
+        "no pick and no request: the go is the default"
+    );
+}
+
+#[test]
+fn the_analyzer_starts_its_item_after_a_recorded_go_and_not_after_a_park_pick_or_request() {
     let (mut store, config) = store();
     let id = item(&mut store, "Started");
     let analyzer = analyze(&mut store, &config, id, "idea-1-started");
@@ -356,13 +373,15 @@ fn the_analyzer_starts_its_item_only_on_the_user_s_recorded_go() {
             Some(grill_move(analyzer.id, Target::Unblock, None)),
         )
     };
-    let unpicked = store.finish_analysis(id, &start());
+    store.request_park(Actor::User, analyzer.id, id).unwrap();
+    assert!(store.park_requested(analyzer.id, id).unwrap());
     assert!(
-        unpicked
+        store
+            .finish_analysis(id, &start())
             .unwrap_err()
             .to_string()
-            .contains("did not pick Go"),
-        "no pick, no start"
+            .contains("asked to park"),
+        "a park request is no start"
     );
     assert_eq!(
         store.backlog_item(id).unwrap().draft.status,
@@ -384,20 +403,19 @@ fn the_analyzer_starts_its_item_only_on_the_user_s_recorded_go() {
             "{pick} is no Go"
         );
     }
-    let stranger = task(&mut store, &config, "stranger");
-    store
-        .record_grill_ask(
-            stranger.id,
-            Some("s"),
-            id,
-            &[reply("Go on?", "Go")],
-            GoAnswer::Answered(Some(GrillPick::Go)),
-        )
-        .unwrap();
     assert!(
         store.finish_analysis(id, &start()).is_err(),
-        "another task's Go is not this analyzer's"
+        "a park request still holds after a later Go"
     );
+    let again = item(&mut store, "Started again");
+    let analyzer = analyze(&mut store, &config, again, "idea-3-again");
+    let id = again;
+    let start = || {
+        finish(
+            analyzer.id,
+            Some(grill_move(analyzer.id, Target::Unblock, None)),
+        )
+    };
     store
         .record_grill_ask(
             analyzer.id,

@@ -86,6 +86,7 @@ mod tests {
                 WriteAction::Analyze {
                     ids: vec![1],
                     note: None,
+                    park: false,
                 },
                 true,
             ),

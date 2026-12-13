@@ -554,6 +554,7 @@ Analyze items, each on its own: an `explore` analyzer linked to the item writes 
 
 - `<ids>`: The items' ids
 - `--note`: Your words for a re-analysis, added to each item as a note line and quoted in the brief
+- `--park`: Park each item in the backlog, analyzed, when its analysis finishes instead of starting it
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
@@ -576,7 +577,7 @@ Start the dependencies of an item that waits, each on its own: what its state al
 
 ### `headwork backlog later`
 
-Park an item blocked for a decision (an analysis under review) back in the backlog
+Park an item blocked for a decision (an analysis under review) back in the backlog; while its analyzer still works, park it when the analysis finishes instead of starting it
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text

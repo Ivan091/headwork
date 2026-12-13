@@ -25,7 +25,7 @@ const GRILL: MoveFacts<'static> = MoveFacts {
     analysis_block: true,
     made_analysis_block: true,
     in_grilled_epic: false,
-    grill_go: false,
+    go_default: false,
     live_children: 0,
     before_pause: None,
 };
@@ -159,7 +159,7 @@ fn the_analyzer_parks_or_drops_its_own_analysis_block() {
 }
 
 const GO: MoveFacts<'static> = MoveFacts {
-    grill_go: true,
+    go_default: true,
     ..GRILL
 };
 
@@ -182,11 +182,11 @@ fn the_analyzer_starts_its_own_analysis_block_only_after_the_user_s_go() {
     );
     assert_eq!(
         transition(Some(&review()), &Target::Unblock, A::Worker, &GRILL),
-        Err(MoveRefusal::GoNotPicked)
+        Err(MoveRefusal::ParkRequested)
     );
     assert_eq!(
         transition(Some(&review()), &Target::Unblock, A::Worker, &DROPPED),
-        Err(MoveRefusal::GoNotPicked),
+        Err(MoveRefusal::ParkRequested),
         "a Park or Drop fact is no Go"
     );
     let not_mine = MoveFacts {
@@ -254,7 +254,7 @@ fn every_other_grill_move_is_refused() {
     let not_mine = MoveFacts {
         made_analysis_block: false,
         in_grilled_epic: false,
-        grill_go: false,
+        go_default: false,
         ..DROPPED
     };
     let no_analysis = MoveFacts {
@@ -387,7 +387,7 @@ proptest! {
         let facts = MoveFacts {
             made_analysis_block: linked,
             in_grilled_epic: false,
-            grill_go: go,
+            go_default: go,
             analysis_block: block,
             live_task: live.then_some("t"),
             reason: reason.then_some("dropped at the grill"),
@@ -408,7 +408,7 @@ const CHILD: MoveFacts<'static> = MoveFacts {
     made_analysis_block: false,
     analysis_block: false,
     in_grilled_epic: true,
-    grill_go: false,
+    go_default: false,
     ..DROPPED
 };
 
@@ -482,7 +482,7 @@ fn a_dropped_epic_s_child_is_cancelled_only_by_the_analyzer_with_a_reason() {
     );
     let elsewhere = MoveFacts {
         in_grilled_epic: false,
-        grill_go: false,
+        go_default: false,
         ..CHILD
     };
     assert_eq!(
