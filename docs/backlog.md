@@ -979,6 +979,23 @@ in Review, or blocks it `task_lost` for a re-analysis, as below. Without the plu
 Review. Its rules, baked into the brief at the spawn, are already the analyzer's section: the spawn request carries
 `Explored::Analysis` (`ops::spawn::SpawnRequest::epic`), because the analyze move links the task only after the spawn.
 
+#### Proposals at the grill
+
+An analyzer may put its open choices to the user as rounds of numbered proposals instead of batched questions (the `proposals`
+tool, `docs/internals.md`, "Proposals"; `docs/decisions/2026-12-13-proposals-tool.md`). The hook records the user's reply to each
+round (`ops::proposals::record`):
+
+- a reading with `pick` Park or Drop (the typed words `park` or `drop`) on an analyzer whose item is under analysis is logged as
+  `analysis-picked`, the same trusted path as the old `Go` ask's pick, and `finish_analysis` honours it. An `Implement` reading
+  (`go`) is recorded but needs no pick, since Go is the default; it clears an earlier Park or Drop pick;
+- the answers output `The user's answers` is rebuilt, and the questions headed `Proposals` are never logged as plain answers;
+- `analysis_finish` is refused while the newest round has open proposals ("proposals 4, 5 are still open"), unless its reading
+  had `go`, the outcome is a Park or a Drop, or each open one is passed in `questions` for later as `Proposal N: ...`;
+- `## Answers` lists the decided proposals (`core::proposals::render_decisions`) before the plain answers
+  (`core::backlog::render_answers_decided`), and the plan output's `meta` gains `decisions` (one line each);
+- `ops::backlog::spawn_planned` appends a `## Decisions` section (the same lines) to the brief of a plain item's task when its
+  analysis recorded any. Epic children are not touched: the analyzer folds the decisions into their briefs.
+
 ### Re-analysis
 
 `backlog analyze` of an item whose plan file exists reads it and passes its fixed sections (`core::backlog::previous_digest`)

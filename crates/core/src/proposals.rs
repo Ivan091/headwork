@@ -15,7 +15,22 @@ pub const MAX_PROPOSALS: usize = 10;
 /// The most alternatives one proposal offers.
 pub const MAX_ALTERNATIVES: usize = 4;
 
+/// The header of the `AskUserQuestion` that puts a round to the user.
+pub const PROPOSALS_HEADER: &str = "Proposals";
+
+/// The label of the option that accepts every open proposal, without the recommended mark.
+pub const ACCEPT_ALL_LABEL: &str = "Accept all";
+
+/// The label of the option that accepts every open proposal and starts the work.
+pub const IMPLEMENT_LABEL: &str = "Implement";
+
 const LETTERS: [char; MAX_ALTERNATIVES] = ['A', 'B', 'C', 'D'];
+
+/// Whether `header` is the header of a proposals ask: [`PROPOSALS_HEADER`], trimmed, in any case.
+#[must_use]
+pub fn is_proposals_header(header: &str) -> bool {
+    header.trim().eq_ignore_ascii_case(PROPOSALS_HEADER)
+}
 
 /// Why a round, a proposal or a numbering request was refused; each message says what to change.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -248,6 +263,22 @@ pub enum Reply {
     Implement,
     /// Typed text.
     Text(String),
+}
+
+impl Reply {
+    /// The reply an ask's answer is: the label of the `Accept all` or `Implement` option (with or without the recommended
+    /// mark, in any case), else the typed text.
+    #[must_use]
+    pub fn from_answer(answer: &str) -> Self {
+        let plain = crate::guard::ask::plain_label(answer);
+        if plain.eq_ignore_ascii_case(ACCEPT_ALL_LABEL) {
+            Self::AcceptAll
+        } else if plain.eq_ignore_ascii_case(IMPLEMENT_LABEL) {
+            Self::Implement
+        } else {
+            Self::Text(answer.to_owned())
+        }
+    }
 }
 
 /// What the reply decided about one proposal.
@@ -1164,5 +1195,26 @@ mod tests {
             let typed = read_reply(&round, &Reply::Text(String::from("accept")));
             prop_assert_eq!(first.decisions(), typed.decisions());
         }
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn the_header_and_the_option_labels_are_read() {
+        assert!(is_proposals_header(" proposals "));
+        assert!(!is_proposals_header("Go"));
+        assert_eq!(
+            Reply::from_answer("Accept all (Recommended)"),
+            Reply::AcceptAll
+        );
+        assert_eq!(Reply::from_answer("implement"), Reply::Implement);
+        assert_eq!(Reply::from_answer("3b"), Reply::Text("3b".to_owned()));
+        assert_eq!(
+            Reply::from_answer("accept up to 4"),
+            Reply::Text("accept up to 4".to_owned())
+        );
     }
 }

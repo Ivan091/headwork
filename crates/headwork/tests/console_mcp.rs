@@ -602,3 +602,17 @@ fn recap_show_reads_a_tasks_newest_recap_and_review_show_a_review() {
     let (is_error, text) = w.console("review_show", &json!({ "review": 9999 }));
     assert!(is_error && text.contains("no review"), "{text}");
 }
+
+#[test]
+fn the_console_has_no_proposals_tool() {
+    let mut w = world();
+    assert!(
+        !w.names(CONSOLE, Role::Console)
+            .contains(&"proposals".to_owned())
+    );
+    let (is_error, text) = w.console(
+        "proposals",
+        &json!({ "proposals": [{ "statement": "A", "background": "B" }] }),
+    );
+    assert!(is_error && text.contains("not a console tool"), "{text}");
+}

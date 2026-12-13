@@ -23,6 +23,7 @@ mod migrations;
 mod outputs;
 mod park;
 mod pr_comments;
+mod proposals;
 mod queries;
 mod queue;
 mod records;
@@ -95,6 +96,7 @@ pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
 pub use pr_comments::{
     CommentCounts, EVENT_PR_STATE_SETTLED, PolledPr, PrCommentRow, SeenComment, Settled,
 };
+pub use proposals::{EVENT_PROPOSALS_DECIDED, EVENT_PROPOSALS_ROUND, ProposalsOwner, StoredRound};
 pub use queries::{
     EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter,
     FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,

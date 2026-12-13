@@ -921,8 +921,9 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 25,
-        "the rules the machine already enforced, the console and desk rules, the PR comment delivery and the close after done"
+        enforced, 26,
+        "the rules the machine already enforced, the console and desk rules, the PR comment delivery, the close after done, \
+         the proposals ask"
     );
 }
 

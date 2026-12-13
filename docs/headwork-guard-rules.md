@@ -12,7 +12,7 @@ is `Log`. `[hooks] enforce_rules` is a retired key (2026-12-10): ignored with on
 ## Enforce
 
 `ask-option-count`, `ask-recommended-first` (retired, never fires), `ask-changes-option`, `ask-review-file` (met by an open recorded pull request, which stands for the file: `docs/decisions/2026-12-11-review-preview-pr.md`),
-`worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question` (not for the console, whose turns are the user's chat; it applies to the desk), `user-only`, `stop-unfinished`.
+`proposals-unstored` (an ask headed `Proposals` while no round the `proposals` tool stored waits for it), `worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question` (not for the console, whose turns are the user's chat; it applies to the desk), `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
 `console-edit`, `console-git`, `console-build`, `console-delivery` and `console-admin` are enforced from the start, for the console

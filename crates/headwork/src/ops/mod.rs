@@ -51,6 +51,7 @@ pub mod park_lock;
 pub mod place;
 pub mod pr_comments;
 pub mod pr_items;
+pub mod proposals;
 pub mod propose;
 pub mod prs;
 pub mod reap;

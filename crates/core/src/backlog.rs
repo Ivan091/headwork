@@ -30,7 +30,7 @@ pub use analysis::{
     ANSWER_SEPARATOR, AnalysisReport, FIXED_HEADINGS, GRILL_HEADER, GoQuestion, GrillAnswer,
     GrillPick, MAX_QUESTIONS, PlanView, RECOMMENDED_SUFFIX, ReportRefusal, Verdict, VerdictFacts,
     VerdictRefusal, check_verdict, meta_digest, plan_meta, previous_digest, ready_note,
-    render_answers, render_answers_how, render_plan, verdict_line,
+    render_answers, render_answers_decided, render_answers_how, render_plan, verdict_line,
 };
 pub use dep_action::{DepAction, DepFacts, DepParent, DepState, DepWork, dep_action, dep_frontier};
 pub use deps::{

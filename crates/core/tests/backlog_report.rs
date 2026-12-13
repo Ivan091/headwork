@@ -294,3 +294,23 @@ fn the_plan_meta_keeps_the_fixed_fields_and_reads_back_as_the_view_and_the_diges
     assert_eq!(PlanView::from_meta(&serde_json::json!({})), None);
     assert_eq!(meta_digest(&serde_json::json!({ "size": 3 })), None);
 }
+
+#[test]
+fn decided_proposals_come_before_the_plain_answers() {
+    use headwork_core::backlog::{plan_meta, render_answers_decided};
+    let answers = vec![GrillAnswer::new("Which project?", "headwork")];
+    let decided = "1. Use X \u{2014} accepted\n2. Use Y \u{2014} took B: Z";
+    assert_eq!(
+        render_answers_decided(decided, &answers, Some(GrillPick::Go), None),
+        "1. Use X \u{2014} accepted\n2. Use Y \u{2014} took B: Z\n\n1. Which project? \u{2014} headwork\n\nPick: go"
+    );
+    assert_eq!(
+        render_answers_decided(decided, &[], None, None),
+        decided,
+        "no `none` next to decisions"
+    );
+    assert_eq!(render_answers_decided("none", &[], None, None), "none");
+    let report = report(&[]).with_decisions(decided);
+    let meta = plan_meta(&report, "single", &[]);
+    assert_eq!(meta["decisions"].as_array().unwrap().len(), 2);
+}

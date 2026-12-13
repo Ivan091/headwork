@@ -15,9 +15,10 @@ use headwork_core::backlog::{
     AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
     GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Target, Verdict,
     VerdictFacts, check_verdict, meta_digest, plan_meta, previous_digest, ready_note,
-    render_answers, render_plan, verdict_line,
+    render_answers_decided, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
+use headwork_core::proposals::is_proposals_header;
 use headwork_store::{
     AnalysisFinish, BacklogEdit, BacklogFilter, BacklogMove, GoAnswer, GrillReply, Replaces, Store,
     Task, TaskId,
@@ -308,10 +309,13 @@ pub fn finish(
         );
     }
     let line = verdict_line(verdict, open_children);
+    refuse_open_proposals(store, analyzer, pick, report)?;
     let answers = store_answers(store, env, analyzer.task, item.id)?;
+    let decisions = super::proposals::decisions_text(store, analyzer.task, item.id)?;
     let report = report
         .clone()
         .with_grill(answers, pick)
+        .with_decisions(&decisions)
         .with_pick_how(how.clone());
     let (path, exported) = store_finished_plan(
         store,
@@ -529,6 +533,47 @@ fn next_after(
     format!("{done}: {after}")
 }
 
+/// Refuses the finish while the newest proposals round has open proposals, unless the user asked to go (an Implement reading),
+/// the outcome is a Park or a Drop, or the analyzer passes each open number in `questions` as `Proposal N: ...`.
+fn refuse_open_proposals(
+    store: &Store,
+    analyzer: &Analyzer<'_>,
+    pick: Option<GrillPick>,
+    report: &AnalysisReport,
+) -> Result<()> {
+    if matches!(pick, Some(GrillPick::Park | GrillPick::Drop)) {
+        return Ok(());
+    }
+    let open = super::proposals::open_numbers(store, analyzer.task, analyzer.item)?;
+    let unlisted: Vec<String> = open
+        .iter()
+        .filter(|number| {
+            !report
+                .questions()
+                .iter()
+                .any(|question| names_proposal(question, **number))
+        })
+        .map(ToString::to_string)
+        .collect();
+    if unlisted.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "proposals {} are still open: put the next round to the user with `proposals`, or pass each open one in `questions` \
+         for later as `Proposal N: <what is open>` (the user's `Implement` reply finishes without that)",
+        unlisted.join(", ")
+    )
+}
+
+/// Whether `question` starts with `Proposal <number>`, as an open proposal passed on for later is written.
+fn names_proposal(question: &str, number: u8) -> bool {
+    let lower = question.trim().to_lowercase();
+    lower
+        .strip_prefix("proposal ")
+        .and_then(|rest| rest.strip_prefix(&number.to_string()))
+        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 fn is_go_header(header: &str) -> bool {
     header.trim().eq_ignore_ascii_case(GRILL_HEADER)
 }
@@ -537,7 +582,7 @@ fn is_go_header(header: &str) -> bool {
 fn grill_answers(replies: &[GrillReply]) -> Vec<GrillAnswer> {
     replies
         .iter()
-        .filter(|reply| !is_go_header(&reply.header))
+        .filter(|reply| !is_go_header(&reply.header) && !is_proposals_header(&reply.header))
         .map(|reply| GrillAnswer::new(&reply.question, &reply.answer))
         .collect()
 }
@@ -573,6 +618,9 @@ pub fn grill_ask(asked: &Value, answers: Option<&Value>) -> GrillAsk {
     for (index, (question, header, options)) in
         super::explore::questions(asked).into_iter().enumerate()
     {
+        if is_proposals_header(&header) {
+            continue;
+        }
         let Some(answer) = answers
             .and_then(|answers| answers.get(&question))
             .and_then(super::explore::answer_text)
@@ -633,14 +681,15 @@ pub fn record_grill(
 
 /// Rebuilds the item's `decision` output [`ANSWERS_OUTPUT_TITLE`] from the grill's events of `task` on `item`, replacing
 /// its older copy, and returns the answers it lists.
-fn store_answers(
+pub(super) fn store_answers(
     store: &mut Store,
     env: &Env<'_>,
     task: &Task,
     item: i64,
 ) -> Result<Vec<GrillAnswer>> {
     let answers = grill_answers(&store.grill_replies(task.id, item)?);
-    let body = render_answers(&answers, store.grill_pick(task.id, item)?);
+    let decisions = super::proposals::decisions_text(store, task, item)?;
+    let body = render_answers_decided(&decisions, &answers, store.grill_pick(task.id, item)?, None);
     super::outputs::add(
         store,
         env,
@@ -794,7 +843,12 @@ mod tests {
         assert!(none.replies.is_empty(), "no answers, no replies");
         assert_eq!(none.go, GoAnswer::NotAsked);
         assert_eq!(
-            render_answers(&grill_answers(&found.replies), Some(GrillPick::Park)),
+            render_answers_decided(
+                "",
+                &grill_answers(&found.replies),
+                Some(GrillPick::Park),
+                None
+            ),
             "1. Scope? \u{2014} medium, really\n\nPick: park"
         );
     }

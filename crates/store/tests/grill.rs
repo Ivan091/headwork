@@ -603,3 +603,53 @@ fn a_refused_drop_of_an_epic_cancels_none_of_its_children() {
     );
     assert!(done.kept_open.is_empty(), "no live task keeps one");
 }
+
+mod proposals_events {
+    use headwork_core::proposals::{Alternative, Decision, Proposal, Reply, Round, read_reply};
+    use headwork_store::{ProposalsOwner, Store};
+
+    fn round(number: u32) -> Round {
+        let proposals = (1..=3u8)
+            .map(|n| Proposal {
+                number: n,
+                statement: format!("Statement {n}"),
+                background: format!("Because {n}."),
+                alternatives: vec![Alternative {
+                    letter: 'A',
+                    text: format!("Else {n}"),
+                }],
+            })
+            .collect();
+        Round::new(number, proposals).unwrap()
+    }
+
+    #[test]
+    fn a_session_owns_its_rounds_and_a_reply_pairs_with_its_round() {
+        let mut store = Store::open_in_memory().unwrap();
+        let owner = ProposalsOwner::Session("desk-1");
+        assert_eq!(store.proposals_rounds(owner).unwrap(), vec![]);
+        store
+            .record_proposals_round(owner, "desk-1", &round(1))
+            .unwrap();
+        let rounds = store.proposals_rounds(owner).unwrap();
+        assert_eq!(rounds.len(), 1);
+        assert_eq!(rounds[0].reply, None, "unanswered");
+        assert_eq!(rounds[0].round, round(1), "the round survives the events");
+        let reply = Reply::Text("2a".to_owned());
+        let reading = read_reply(&round(1), &reply);
+        store
+            .record_proposals_decided(owner, "desk-1", 1, (&reply, &reading))
+            .unwrap();
+        let rounds = store.proposals_rounds(owner).unwrap();
+        assert_eq!(rounds[0].reply, Some(reply));
+        let decisions = rounds[0].reading().unwrap();
+        assert_eq!(decisions.decisions()[0], (1, Decision::Accepted));
+        assert!(
+            store
+                .proposals_rounds(ProposalsOwner::Session("other"))
+                .unwrap()
+                .is_empty(),
+            "another session sees none"
+        );
+    }
+}

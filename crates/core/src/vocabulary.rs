@@ -739,6 +739,8 @@ text_enum!(
         AskPush => "ask-push",
         /// A review ask without the file sent first.
         AskReviewFile => "ask-review-file",
+        /// An ask headed `Proposals` while the task has no stored round: the `proposals` tool writes the round first.
+        ProposalsUnstored => "proposals-unstored",
         /// A worker stops while working, without asking, reporting or closing.
         StopUnfinished => "stop-unfinished",
         /// A worker stops while waiting on its pull request, review or job with no `headwork wait` running.
@@ -795,6 +797,7 @@ impl RuleId {
             | Self::AskRecommendedFirst
             | Self::AskChangesOption
             | Self::AskReviewFile
+            | Self::ProposalsUnstored
             | Self::WorkerGlobalSkill
             | Self::WorkerPushRepo
             | Self::WorkerReadOnly
