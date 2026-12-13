@@ -1607,6 +1607,18 @@ fn the_in_progress_limit_holds_the_children_and_raising_it_starts_the_next() {
     assert_eq!(rig.status(a), BacklogStatus::InProgress);
     assert_eq!(rig.status(b), BacklogStatus::Backlog);
     assert!(started(&rig.pump()).is_empty(), "no pull at the limit");
+    assert!(started(&rig.pump()).is_empty(), "still none");
+    let full: Vec<_> = rig
+        .store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 1000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "wip-full" && event.data["runner"] == "epic")
+        .collect();
+    assert_eq!(full.len(), 1, "one wip-full for the stretch: {full:?}");
     rig.store
         .set_column_limit(
             ColumnKey::InProgress,

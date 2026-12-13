@@ -349,3 +349,44 @@ fn note_wip_full_dedupes_by_column_until_room_returns() {
     );
     assert_eq!(wip_full(&store).len(), 3);
 }
+
+#[test]
+fn the_sql_bound_and_the_rust_predicate_agree_on_edge_cases() {
+    let (mut store, config) = store();
+    let (_, tool) = item_with_task(&mut store, &config, "tool", &[started()]);
+    let (_, ended) = item_with_task(&mut store, &config, "ended", &[started()]);
+    let (_, queued) = item_with_task(&mut store, &config, "queued", &[]);
+    let ask = |store: &mut Store, task: &Task, session: &str, kind| {
+        store
+            .open_ask(
+                &NewAsk {
+                    task_id: Some(task.id),
+                    session_id: Some(session.to_owned()),
+                    kind,
+                    question: "Q".to_owned(),
+                    options: Vec::new(),
+                    header: None,
+                },
+                Actor::Hook,
+            )
+            .unwrap();
+        store
+            .set_session_waiting(session, true, Actor::Tick)
+            .unwrap();
+    };
+    let agree = |store: &Store, waiting: usize| {
+        assert_eq!(store.waiting_task_ids().unwrap().len(), waiting);
+        assert_eq!(
+            usize::try_from(store.in_progress_held().unwrap()).unwrap(),
+            3 - waiting
+        );
+    };
+    ask(&mut store, &tool, "s-tool", AskKind::Tool);
+    agree(&store, 0);
+    ask(&mut store, &ended, "s-ended", AskKind::Permission);
+    store.session_ended("s-ended", Some(0)).unwrap();
+    agree(&store, 1);
+    ask(&mut store, &queued, "s-queued", AskKind::Question);
+    agree(&store, 1);
+    assert_eq!(queued.state, TaskState::Queued);
+}

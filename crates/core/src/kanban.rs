@@ -330,6 +330,9 @@ pub struct Column {
     pub cards: Vec<Card>,
     /// How many of its cards only wait on the user and so do not count against its limit (In progress only).
     pub waiting: usize,
+    /// What the column's limit is checked against: its cards without the waiting ones, plus (Needs you) those; `build` leaves it
+    /// the card count, [`Kanban::set_limits`] fills it.
+    pub counted: usize,
     /// The WIP limit of the column; `build` leaves it `None`, the caller fills it from the store ([`Kanban::set_limits`]).
     pub limit: Option<u32>,
     /// Whether the column holds more than its limit.
@@ -405,6 +408,7 @@ impl Kanban {
             if let Ok(key) = column.key.parse::<ColumnKey>() {
                 column.limit = wip.limit(key).map(NonZeroU32::get);
                 column.over = wip.over(key);
+                column.counted = wip.count(key);
             }
         }
     }
@@ -997,6 +1001,7 @@ fn column(key: &'static str, cards: &[Card]) -> Column {
                 key == "in_progress" && card.task.as_ref().is_some_and(|task| task.waits)
             })
             .count(),
+        counted: mine.len(),
         cards: mine,
         limit: None,
         over: false,

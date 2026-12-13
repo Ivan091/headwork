@@ -394,7 +394,7 @@ const SLOT_STATES_SQL: &str =
     "'spawning', 'working', 'needs_user', 'in_review', 'merged', 'closing', 'parking'";
 
 /// The SQL of [`LiveTask::waits`] for the task row aliased `task`: it holds a slot (`TaskState::takes_slot`, but a closing
-/// task whose session is over) and its newest session only waits. A test keeps it equal to the Rust predicate.
+/// task whose session is over) and its newest session only waits. `store/tests/wip_active.rs` checks it against the Rust predicate.
 pub(crate) fn task_waits_sql(task: &str) -> String {
     let over = session_over_sql(task);
     let waiting = session_waiting_sql(task);

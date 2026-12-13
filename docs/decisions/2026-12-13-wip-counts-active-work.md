@@ -23,3 +23,9 @@ CPU slots: a task waiting on a gate keeps its place.
   limit, or a claim is refused by the bound, it logs one `wip-full` (`column`, `count`, `limit`, `runner`, `item`) for the
   stretch. The table `wip_full` holds one row per column while its stretch lasts; a runner pass that finds room (the board
   count, and for In progress the claim bound too) deletes the row, so the next full stretch logs again.
+- **Consequences taken.** The migration seeds `needs_you` = 5 on every store without the row, including one where the user
+  cleared it before; `headwork limit clear needs_you` removes it again, and a stalled pull shows as `wip-full`. A card that
+  wakes up again counts in In progress again, so the column can read over its limit (`10/5`) after several waiters resume;
+  nothing is stopped, the runners just pull no more until it falls. The Needs you count adds the waiting tasks to the
+  column's own cards, so five waiters stop the runners even with few blocked items. `limit show --json` carries `waiting` for
+  In progress, and a column's `counted` is the figure its limit is checked against, beside its card `count`.
