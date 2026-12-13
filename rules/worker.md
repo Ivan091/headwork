@@ -15,7 +15,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   that ask first, as written; run each command only after its `Allow it` pick.
 - On a backlog item, start with `item_show` (it and its epic); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
 - Proceed without asking where the brief or defaults decide; record open choices in the project's decisions.
-- When you truly need the user, ask with `AskUserQuestion`: concrete options (at least 2), never "needs changes" or
+- Two or more open choices: a proposals round (`proposals`, then `SendUserFile`, `PushNotification` and
+  one `AskUserQuestion` headed `Proposals`).
+- One choice: ask with `AskUserQuestion`: concrete options (at least 2), never "needs changes" or
   "other", recommendation first, marked `(Recommended)`; send a `PushNotification` just before. headwork shows the
   blocked state itself; never run `wmux report-agent`.
 - Review, on `merge: ask` only: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in

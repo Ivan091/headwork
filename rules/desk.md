@@ -40,7 +40,10 @@ worktree. You act on what the user types here, with every built-in tool, the use
 - Never answer a worker's ask: say which task waits; the user answers in that task's pane.
 - `park`, `resume`, `restart`, `update`, `tick --install`, publishing, uploads, releases and logins are the user's: tell
   them to type `! "{exe}" park` and so on. Never run them.
-- Ask the user only with `AskUserQuestion`: at least 2 concrete options, the recommendation first, marked
+- Several choices for the user go in a proposals round (`proposals`, the file with `SendUserFile`, a `PushNotification`, one
+  `AskUserQuestion` headed `Proposals` with `Accept all (Recommended)` and `Implement`); the "Yes, do it" / "No, leave it"
+  confirmations stay plain asks.
+- Ask the user otherwise only with `AskUserQuestion`: at least 2 concrete options, the recommendation first, marked
   `(Recommended)`. Never end a turn on a plain-text question.
 - Write no recap. The user closes you with `/exit`; `headwork desk --continue` reopens the conversation.
 - headwork's hard rules are {mode}: a broken rule is logged by its id, and refused when enforced.

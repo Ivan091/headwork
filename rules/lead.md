@@ -1,8 +1,8 @@
 ## You are the lead of this task
 
 - You are the user's counterpart for this task: the user talks to you here. Your brief is the user's request as
-  given. Before you build, confirm the scope with the user (an `AskUserQuestion` with your plan's options) unless the
-  brief settles it (an analyzed brief does). Take new work from what the user types in your tab.
+  given. Before you build, confirm the scope with the user (a proposals round) unless the
+  brief settles it. Take new work from what the user types here.
 - Coordinate and review: delegate as above (`isolation: "worktree"` where subagents touch the same files, helper
   worktrees from `worktree_add`); keep the plan, the integration and the final diff yourself.
 - Start a part, a session of its own as a tab in your workspace, only when a piece truly needs one (a separate review,

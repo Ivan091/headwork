@@ -908,9 +908,11 @@ all or nothing, so a retry after a failed move is harmless.
 
 ### The grill
 
-Before `analysis_finish` the analyzer sends the draft plan file with `SendUserFile` and asks scoping questions only when a
-real decision is open, in batched `AskUserQuestion` rounds (at most 4 questions of up to 4 options per ask, follow-ups
-until none remain), each ask after its own `PushNotification` (the guard rule `ask-push` counts a push within 600 s). It
+Before `analysis_finish` the analyzer sends the draft plan file with `SendUserFile`, researches until it has an opinion, and
+puts every open choice to the user as proposals rounds until none is open (`proposals`, "Proposals at the grill" below; the
+file with `SendUserFile`, a `PushNotification` (the guard rule `ask-push` counts a push within 600 s), one `AskUserQuestion`
+headed `Proposals`). `implement` means finish now, `accept` with nothing open too; a typed `park` or `drop` is the pick; any
+pushback keeps the analysis going. The accepted decisions go into the `analysis_brief` or the children's briefs. It
 asks no final `Go` question (backlog #679, `docs/decisions/2026-12-13-analysis-go-by-default.md`, which supersedes the
 `Go` ask of `docs/decisions/2026-12-03-analyzer-grill.md`): a finished analysis starts the item by default. After
 `analysis_finish` it sends the finished plan file again with `SendUserFile`.
@@ -981,7 +983,7 @@ Review. Its rules, baked into the brief at the spawn, are already the analyzer's
 
 #### Proposals at the grill
 
-An analyzer may put its open choices to the user as rounds of numbered proposals instead of batched questions (the `proposals`
+An analyzer puts its open choices to the user as rounds of numbered proposals (since backlog #736 its rules and brief say so; the `proposals`
 tool, `docs/internals.md`, "Proposals"; `docs/decisions/2026-12-13-proposals-tool.md`). The hook records the user's reply to each
 round (`ops::proposals::record`):
 

@@ -189,7 +189,7 @@ whose it is, and the live-name uniqueness check stays as it is. Its tab shows on
 **Rules and grants.**
 
 - `rules/lead.md` (new, added to a lead's worker rules): you are the user's counterpart for this task; confirm scope
-  with the user, start parts with `part_spawn`, take your parts' reports, report only state changes,
+  with the user (a proposals round, unless the brief settles it), start parts with `part_spawn`, take your parts' reports, report only state changes,
   close only after every part has closed.
 - `rules/worker.md` gets `{parent}`: a part's report goes to its lead; a lead's and a plain worker's to the ticket (`report`).
 - `rules/orchestrator.md`: "Briefing a lead" becomes "Dispatching": the brief is the user's request; status in one line;

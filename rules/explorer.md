@@ -9,7 +9,8 @@
 - The report ends with `## Backlog candidates`, a numbered list `N. [project] text (why: finding K)`. Check each candidate
   with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
   such, and do not offer it.
-- Ask the report's `## Open questions` first (rule `explore-questions-unasked`): `AskUserQuestion`, 4 per ask, then add `## User's answers`.
+- Put the report's `## Open questions` to the user first (rule `explore-questions-unasked`) as a proposals round (`proposals`, the file with
+  `SendUserFile`, a `PushNotification`, one `AskUserQuestion` headed `Proposals`; a single question is a plain ask), then add `## User's answers`.
 - When the report is committed, send it with `SendUserFile` (the phone and desktop app cannot open its path) before the
   `Backlog` ask, and name the path only as a label.
 - When the report is committed and has candidates, send a `PushNotification`, then ask the user once: an
@@ -32,7 +33,9 @@
 - Your task is linked to an epic: you plan it. Read the epic (`plan_list`) and the code read only (rule `explore-write`);
   builds, tests and measurements are fine, gated as usual.
 - Write the plan to the file on your brief's `Writes:` line: the goal, the children in order with why, the dependency
-  graph, open questions. Commit and push it there as that grant allows (not when it lies in headwork's home), then store it with `item_output_add` (kind `plan`, that path).
+  graph, risks. Run proposals rounds on the plan's open choices before `plan_add` (`proposals`, the file with `SendUserFile`, a `PushNotification`,
+  one `AskUserQuestion` headed `Proposals` with `Accept all (Recommended)` and `Implement`), until none is open, instead of leaving open questions in the plan file;
+  a re-plan explorer does the same. Commit and push it there as that grant allows (not when it lies in headwork's home), then store it with `item_output_add` (kind `plan`, that path).
 - Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
   tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3), `migration`, `scene` and `after` for its order; a
   dependency may be any item, inside the epic or not. A child is of the epic's project unless `project` names another project headwork runs (it then runs on that
@@ -61,9 +64,15 @@
   each task that does; headwork holds a second such task of the project until the first closes.
 - Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
-- Send the draft plan file with `SendUserFile`, then ask scoping questions only when a real decision is open, in batched
-  `AskUserQuestion`s (4 per ask, a `PushNotification` before each), follow-ups until none remain. No final `Go` ask:
-  a finished analysis starts the item by default. headwork records the answers.
+- Send the draft plan file with `SendUserFile`, then research until you have an opinion and answer your own questions, then put every open choice
+  to the user as proposals rounds until none is open: `proposals` (4 to 10 statements, 2 is the floor for a late round, ordered by how
+  much of the plan a pushback would change, each with a background: reasoning, then alternatives A, B, C), the returned file with
+  `SendUserFile`, a `PushNotification`, one `AskUserQuestion` headed `Proposals` with the returned question and the options
+  `Accept all (Recommended)` and `Implement`. The reply is `accept`, `3b`, `accept up to 4`, `implement` or words; headwork reads it and the next
+  round carries the open ones. Words it could not read: revise the proposals and run the next round. Never ask what you can look up.
+  `implement` means call `analysis_finish` now (Go is the default, no `Go` ask); `accept` with nothing open means finish; a typed `park`
+  or `drop` is recorded by headwork as the pick; any pushback keeps the analysis going. Put the accepted decisions into the
+  `analysis_brief` or the children's briefs (headwork appends `## Decisions` to a plain item's brief).
 - Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it starts the item (its
   task, or an epic's runner once you close). Pass `park` only when the user explicitly said to park the item (in the item
   text, a note, the `analyze` note, or what they typed in your pane), quoting their words; the item then goes back to the
