@@ -832,7 +832,7 @@ fn read_and_unread_move_the_mark_and_log_the_write() {
     let id = add_item(&mut w, "Explored");
     let env = env!(w);
     backlog::finish(&mut w.store, &env, id, Some("done")).unwrap();
-    let explorer = spawn_lead(&mut w, "explorer");
+    let explorer = spawn_explorer(&mut w, "explorer");
     w.store
         .add_output(
             &NewOutput {
@@ -908,7 +908,7 @@ fn read_events(w: &World) -> Vec<i64> {
 #[test]
 fn read_all_marks_every_unread_result_with_one_event_each_and_a_worker_is_refused() {
     let mut w = analysis_world();
-    let explorer = spawn_lead(&mut w, "explorer").id.0;
+    let explorer = spawn_explorer(&mut w, "explorer").id.0;
     let first = explored_item(&mut w, explorer, "First explored");
     let second = explored_item(&mut w, explorer, "Second explored");
     assert_eq!(w.store.unread_results().unwrap().len(), 2, "two unread");
@@ -963,7 +963,7 @@ fn edit_changes_the_fields_and_clears_a_date_with_null() {
     let mut w = analysis_world();
     let id = add_item(&mut w, "Old text");
     let action = post(
-        WritePath::Edit { id: id },
+        WritePath::Edit { id },
         r#"{"text":"New text","project":"demo","not_before":"2026-12-20","due":"2026-12-31","owner":"user",
             "append":"a note","section":"Ideas","review":2,"model":"sonnet","effort":"medium"}"#,
     );
@@ -983,7 +983,7 @@ fn edit_changes_the_fields_and_clears_a_date_with_null() {
     let cleared = write(
         &mut w,
         &post(
-            WritePath::Edit { id: id },
+            WritePath::Edit { id },
             r#"{"not_before":null,"due":null,"section":null}"#,
         ),
     );
@@ -1009,17 +1009,11 @@ fn edit_moves_an_item_under_an_epic_and_out_again() {
     let id = add_item(&mut w, "A child");
     let into = write(
         &mut w,
-        &post(
-            WritePath::Edit { id: id },
-            &format!(r#"{{"parent":{epic}}}"#),
-        ),
+        &post(WritePath::Edit { id }, &format!(r#"{{"parent":{epic}}}"#)),
     );
     assert_eq!(into.status, 200, "{}", into.body);
     assert_eq!(w.store.backlog_item(id).unwrap().parent, Some(epic));
-    let out = write(
-        &mut w,
-        &post(WritePath::Edit { id: id }, r#"{"parent":null}"#),
-    );
+    let out = write(&mut w, &post(WritePath::Edit { id }, r#"{"parent":null}"#));
     assert_eq!(out.status, 200, "{}", out.body);
     assert_eq!(w.store.backlog_item(id).unwrap().parent, None);
 }
@@ -1074,10 +1068,7 @@ fn depend_and_undepend_block_and_free_an_item() {
     let id = add_item(&mut w, "Waiter");
     let answer = write(
         &mut w,
-        &post(
-            WritePath::Depend { id: id },
-            &format!(r#"{{"on":[{dep}]}}"#),
-        ),
+        &post(WritePath::Depend { id }, &format!(r#"{{"on":[{dep}]}}"#)),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(w.store.backlog_item(id).unwrap().deps, vec![dep]);
@@ -1089,7 +1080,7 @@ fn depend_and_undepend_block_and_free_an_item() {
 
     let own = write(
         &mut w,
-        &post(WritePath::Depend { id: id }, &format!(r#"{{"on":[{id}]}}"#)),
+        &post(WritePath::Depend { id }, &format!(r#"{{"on":[{id}]}}"#)),
     );
     assert_eq!(own.status, 409, "{}", own.body);
     let cycle = write(
@@ -1103,20 +1094,14 @@ fn depend_and_undepend_block_and_free_an_item() {
 
     let freed = write(
         &mut w,
-        &post(
-            WritePath::Undepend { id: id },
-            &format!(r#"{{"on":{dep}}}"#),
-        ),
+        &post(WritePath::Undepend { id }, &format!(r#"{{"on":{dep}}}"#)),
     );
     assert_eq!(freed.status, 200, "{}", freed.body);
     assert_eq!(status(&w, id), BacklogStatus::Backlog);
     last_event(&w, "undepend", &[id]);
     let again = write(
         &mut w,
-        &post(
-            WritePath::Undepend { id: id },
-            &format!(r#"{{"on":{dep}}}"#),
-        ),
+        &post(WritePath::Undepend { id }, &format!(r#"{{"on":{dep}}}"#)),
     );
     assert_eq!(again.status, 409, "{}", again.body);
     assert_eq!(
@@ -1132,7 +1117,7 @@ fn block_takes_a_decision_or_an_event_with_a_note_and_unblock_returns() {
     let answer = write(
         &mut w,
         &post(
-            WritePath::Block { id: id },
+            WritePath::Block { id },
             r#"{"reason":"event","note":"after the release"}"#,
         ),
     );
@@ -1146,7 +1131,7 @@ fn block_takes_a_decision_or_an_event_with_a_note_and_unblock_returns() {
     let decision = write(
         &mut w,
         &post(
-            WritePath::Block { id: id },
+            WritePath::Block { id },
             r#"{"reason":"decision","note":"which one?"}"#,
         ),
     );
@@ -1333,20 +1318,41 @@ fn spawn_part(w: &mut World, slug: &str, lead: &headwork_store::Task) -> headwor
     spawn_shape(w, slug, headwork_core::TaskShape::Part { parent: lead.id })
 }
 
+fn spawn_explorer(w: &mut World, slug: &str) -> headwork_store::Task {
+    spawn_kind(w, slug, "explore", headwork_core::TaskShape::Lead)
+}
+
 fn spawn_shape(
     w: &mut World,
     slug: &str,
     shape: headwork_core::TaskShape<headwork_store::TaskId>,
 ) -> headwork_store::Task {
+    spawn_kind(w, slug, "code", shape)
+}
+
+fn spawn_kind(
+    w: &mut World,
+    slug: &str,
+    kind: &str,
+    shape: headwork_core::TaskShape<headwork_store::TaskId>,
+) -> headwork_store::Task {
     let brief = w.home.root().join(format!("{slug}-brief.md"));
-    std::fs::write(&brief, "# Brief\n").unwrap();
+    let text = if kind == "explore" {
+        format!(
+            "# Brief\n\nWrites: {}/{slug}.md\n",
+            forward(&w.dir.path().join("notes"))
+        )
+    } else {
+        "# Brief\n".to_owned()
+    };
+    std::fs::write(&brief, text).unwrap();
     let env = env!(w);
     let request = headwork::ops::spawn::SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
             slug: headwork_core::Slug::new(slug).unwrap(),
-            kind: "code".to_owned(),
+            kind: kind.to_owned(),
             model: Some(headwork_core::Model::Sonnet),
             effort: None,
             in_main: false,

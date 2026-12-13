@@ -541,10 +541,10 @@ Mark an item no live task works on done, today
 
 ### `headwork backlog start`
 
-Start an analyzed item: backlog to in progress. Refused for an item never analyzed (`backlog analyze` first, or `spawn --backlog`), except a `For you` item, which only moves. An analyzed plain item spawns its task from its stored plan; an analyzed epic moves and the epic runner starts its ready children. With `--now` the item needs no analysis: its task spawns from the flags stored on it and the flag table, for a kind `[dispatch] start_now_kinds` lists (the dashboard's Start now)
+Start an analyzed item: backlog to in progress. Refused for an item never analyzed (`backlog analyze` first, or `spawn --backlog`), except a `For you` item, which only moves. An analyzed plain item spawns its task from its stored plan; an analyzed epic moves and the epic runner starts its ready children. With `--now` the item needs no analysis: its task spawns from the flags stored on it and the flag table, for a kind `[dispatch] start_now_kinds` lists
 
 - `<id>`: The item's id
-- `--now`: Start an item never analyzed at once, as the dashboard's Start now does
+- `--now`: Start an item never analyzed at once
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
