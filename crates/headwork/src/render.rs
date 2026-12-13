@@ -633,12 +633,7 @@ pub(crate) fn restarted(report: &RestartReport) -> String {
         } else {
             "still running after the kill"
         };
-        let _ = writeln!(
-            text,
-            "  {} {}: {state}",
-            item.daemon.kind.word(),
-            item.daemon.pid
-        );
+        let _ = writeln!(text, "  tick {}: {state}", item.daemon.pid);
     }
     if report.scheduler_run_ended {
         text.push_str("  the running scheduled tick was ended\n");

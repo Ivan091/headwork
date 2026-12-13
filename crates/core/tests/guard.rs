@@ -261,16 +261,6 @@ fn desk_powershell_and_read_table() {
             "PowerShell: {command}"
         );
     }
-    for (path, expected) in [
-        ("C:/Users/User/.headwork/config.toml", None),
-        ("S:/Code/me-sim/me-sim/src/lib.rs", None),
-    ] {
-        assert_eq!(
-            rule(&check_tool(&scope, &ToolCall::Read { path })),
-            expected,
-            "Read: {path}"
-        );
-    }
 }
 
 #[test]
@@ -428,12 +418,6 @@ fn console_powershell_and_read_table() {
             "PowerShell: {command}"
         );
     }
-    let path = "C:/Users/User/.headwork/config.toml";
-    assert_eq!(
-        rule(&check_tool(&scope, &ToolCall::Read { path })),
-        None,
-        "Read: {path}"
-    );
 }
 
 #[test]

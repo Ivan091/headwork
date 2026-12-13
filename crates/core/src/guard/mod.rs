@@ -212,11 +212,6 @@ pub enum ToolCall<'a> {
         /// Started with `run_in_background`.
         background: bool,
     },
-    /// A Read of a file.
-    Read {
-        /// The file, as given.
-        path: &'a str,
-    },
     /// A PowerShell command.
     PowerShell {
         /// The command line.
@@ -380,7 +375,7 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             model,
             reason,
         } => check_agent(scope, role, tool, model, reason),
-        ToolCall::Read { .. } | ToolCall::Other => Decision::Allow,
+        ToolCall::Other => Decision::Allow,
     }
 }
 
