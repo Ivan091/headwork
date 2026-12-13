@@ -24,6 +24,7 @@ pub mod names;
 pub mod platform;
 pub mod pr_comments;
 pub mod process;
+pub mod proposals;
 pub mod reap;
 pub mod removal;
 pub mod restart;
