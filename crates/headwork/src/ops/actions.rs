@@ -278,6 +278,8 @@ pub enum WriteAction {
         ids: Vec<i64>,
         /// The user's note.
         note: Option<String>,
+        /// Park each item when its analysis finishes ([`headwork_store::Store::request_park`]).
+        park: bool,
     },
     /// Cancel items.
     Cancel {
@@ -800,12 +802,18 @@ fn act(
             };
             done(&backlog::add(store, env, &request)?)
         }
-        WriteAction::Analyze { ids, note } => {
-            analyzed(&backlog::analyze(store, env, ids, note.as_deref())?)
-        }
-        WriteAction::Reanalyze { id, note } => {
-            analyzed(&backlog::analyze(store, env, &[*id], note.as_deref())?)
-        }
+        WriteAction::Analyze { ids, note, park } => analyzed(&backlog::analyze(
+            store,
+            env,
+            ids,
+            (note.as_deref(), *park),
+        )?),
+        WriteAction::Reanalyze { id, note } => analyzed(&backlog::analyze(
+            store,
+            env,
+            &[*id],
+            (note.as_deref(), false),
+        )?),
         WriteAction::Cancel { ids, reason } => {
             let outcomes: Vec<ItemOutcome> = ids
                 .iter()

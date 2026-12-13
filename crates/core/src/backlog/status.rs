@@ -378,10 +378,10 @@ pub struct MoveFacts<'a> {
     /// Whether it is a child of an epic in an analysis block that the acting worker's own task made: a Drop of that epic
     /// at the grill cancels it with a move [`MoveVia::Grill`] ([`drop_cancels_child`]).
     pub in_grilled_epic: bool,
-    /// Whether the acting worker's own task recorded the user's Go at its grill on it (the newest `analysis-picked` since
-    /// the task's analyze move picks Go): only then does the analyzer start it from its own analysis block
-    /// ([`MoveVia::Grill`], backlog #387).
-    pub grill_go: bool,
+    /// Whether the go is the default for the acting worker's own task on it: its newest recorded pick since its analyze
+    /// move is not Park or Drop, and no park request was logged in that window. Only then does the analyzer start it from
+    /// its own analysis block ([`MoveVia::Grill`], backlog #387).
+    pub go_default: bool,
     /// How many of its children a live task works on; 0 for an item that is not an epic. A pause of the epic is refused
     /// while any does.
     pub live_children: usize,
@@ -601,9 +601,9 @@ pub enum MoveRefusal {
         "it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`"
     )]
     NotAnalyzed,
-    /// The analyzer starting its item from its analysis block without the user's recorded Go at the grill.
-    #[error("the user did not pick Go at your grill: only a recorded Go starts the item")]
-    GoNotPicked,
+    /// The analyzer starting its item from its analysis block after the user picked Park or Drop, or asked to park it.
+    #[error("the user asked to park the item or picked Park or Drop: it is not started")]
+    ParkRequested,
     /// A move the table has no row for, for this actor.
     #[error("the {actor} may not move an item from {from} to {to}")]
     NotAllowed {
@@ -892,7 +892,7 @@ fn to_backlog(
 /// The analyzer acts on the user's pick at its grill ([`MoveVia::Grill`]): from its own analysis block (a decision block
 /// whose newest move in is of kind `analysis`, made by the acting worker's task: [`MoveFacts::made_analysis_block`], since
 /// the block ended the link and the generic `NotLinked` check is skipped for these rows) with no live task, Go unblocks it
-/// back to the status it had before (the start, only with the recorded Go: [`MoveFacts::grill_go`]), Park goes back to
+/// back to the status it had before (the start, unless the user parked it: [`MoveFacts::go_default`]), Park goes back to
 /// the backlog as a later and Drop is a cancel with a reason. A Drop of an epic first cancels, with a reason, each child
 /// of it that [`drop_cancels_child`] takes ([`MoveFacts::in_grilled_epic`]). A worker that made neither block is
 /// `NotLinked`; everything else is refused, and so is any other actor.
@@ -923,7 +923,7 @@ fn grill(
         return Err(refuse());
     }
     let (to, kind) = match (to, from) {
-        (Target::Unblock, _) if !facts.grill_go => return Err(MoveRefusal::GoNotPicked),
+        (Target::Unblock, _) if !facts.go_default => return Err(MoveRefusal::ParkRequested),
         (Target::Unblock, BacklogStatus::Blocked(block)) => {
             (block.before.backlog_status(), MoveKind::Unblock)
         }

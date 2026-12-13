@@ -1,9 +1,10 @@
 //! The analyzer's own tools (`docs/backlog.md`, section 15, idea flow F2).
 //!
 //! `analysis_brief` stores a plain item's plan, `analysis_split` makes it an epic, and `analysis_finish` writes the plan
-//! file's fixed headings, blocks the item for the user's review and carries out the user's pick at the grill: Go starts
-//! it (backlog #387), Park moves it back to the backlog, Drop cancels it. The grill's answers and pick come from the
-//! user's own `AskUserQuestion` replies, which the `PostToolUse` hook records ([`record_grill`]).
+//! file's fixed headings, blocks the item for the user's review and carries out the outcome: Go (the default) starts it
+//! (backlog #387), Park moves it back to the backlog, Drop cancels it, and a `reject` with no pick and no park stays in
+//! Review. Park comes from the user's pick, a park request, or the analyzer's `park` words; the answers and a pick come from
+//! the user's own `AskUserQuestion` replies, which the `PostToolUse` hook records ([`record_grill`]).
 //!
 //! Each tool resolves the calling task as the analyzer of its item ([`Analyzer::of`]) and acts only while the item is under
 //! analysis: in progress and linked to that task.
@@ -40,9 +41,6 @@ pub const NEXT_AFTER_FINISH_HOME: &str = "the plan file lies in headwork's home 
 /// The title of the item's `decision` output that holds the grill's answers and pick, rebuilt from the events after each
 /// answered ask, so it replaces its older copy ([`Replaces::SameTitle`]).
 pub const ANSWERS_OUTPUT_TITLE: &str = "The user's answers";
-
-/// The refusal of `analysis_finish` before the user picked at the grill.
-pub const GRILL_UNASKED: &str = "grill-unasked";
 
 /// The reason of the cancel a Drop at the grill makes.
 pub const DROP_REASON: &str = "dropped at the grill";
@@ -190,7 +188,9 @@ pub struct Finished {
     /// The plan file.
     pub plan_file: String,
     /// The user's pick at the grill, carried out.
-    pub pick: GrillPick,
+    pub pick: Option<GrillPick>,
+    /// How the outcome came about, when it was not a recorded answer.
+    pub pick_how: Option<String>,
     /// Where the item stands now.
     #[serde(flatten)]
     pub status: BacklogStatus,
@@ -201,21 +201,85 @@ pub struct Finished {
     pub next: String,
 }
 
-/// Finishes the analysis and carries out the user's pick at the grill.
+/// How `analysis_finish` came to its outcome: the pick (none: a `reject` left in Review) and how it came about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Outcome {
+    pick: Option<GrillPick>,
+    how: Option<String>,
+}
+
+fn outcome(
+    store: &mut Store,
+    analyzer: &Analyzer<'_>,
+    verdict: Verdict,
+    park: Option<&str>,
+) -> Result<Outcome> {
+    let task = analyzer.task.id;
+    let item = analyzer.item;
+    let requested = store.park_requested(task, item)?;
+    if let Some(pick) = store.grill_pick(task, item)?
+        && !(pick == GrillPick::Go && requested)
+    {
+        let how = match (pick, store.analyzer_park_words(task, item)?) {
+            (GrillPick::Park, Some(words)) => Some(format!("\"{words}\", the analyzer")),
+            _ => None,
+        };
+        return Ok(Outcome {
+            pick: Some(pick),
+            how,
+        });
+    }
+    if requested {
+        return Ok(Outcome {
+            pick: Some(GrillPick::Park),
+            how: Some("requested by the user".to_owned()),
+        });
+    }
+    if let Some(words) = park {
+        let words = words.trim();
+        if words.is_empty() {
+            bail!(
+                "`park` is the user's own words, quoted: from the item text, a note, the `analyze` note or what the user typed in \
+                 your pane; leave it out when the user did not say to park the item"
+            );
+        }
+        store.record_analyzer_park(task, item, words)?;
+        return Ok(Outcome {
+            pick: Some(GrillPick::Park),
+            how: Some(format!("\"{words}\", the analyzer")),
+        });
+    }
+    if verdict == Verdict::Reject {
+        return Ok(Outcome {
+            pick: None,
+            how: None,
+        });
+    }
+    Ok(Outcome {
+        pick: Some(GrillPick::Go),
+        how: Some("default".to_owned()),
+    })
+}
+
+/// Finishes the analysis and carries out its outcome: the user's pick, else a park request, else the analyzer's `park`
+/// words, else Go.
 ///
-/// Checks, in order: the verdict against the item ([`check_verdict`]); a pick of this analyzer on its item since it was
-/// linked ([`Store::grill_pick`]), else it refuses with [`GRILL_UNASKED`]; and that Go does not come with the verdict
-/// `reject`. Then it rebuilds the answers output [`ANSWERS_OUTPUT_TITLE`] from the events, writes the fixed headings into
-/// the plan file ([`render_plan`], keeping the analyzer's own sections; `## Answers` holds the grill's answers but the
-/// `Go` question, then the pick) and stores it as the `plan` output. Then, in one transaction
-/// ([`Store::finish_analysis`]), it blocks the item `decision` with the note `analysis ready: <verdict>, <pick>` by a move
-/// of kind `analysis`; for Go it unblocks it back to in progress (the start, which the guard allows the analyzer only with
-/// the recorded Go); for a Drop of an epic it cancels each child that
+/// Checks, in order: the verdict against the item ([`check_verdict`]); the outcome, in that order: the pick of this analyzer
+/// on its item since it was linked ([`Store::grill_pick`], from the hook, so an analyzer that still asks keeps working),
+/// else a park request ([`Store::park_requested`]: `backlog later` during the analysis or `backlog analyze --park`), else
+/// `park` (the user's words, quoted, logged as the analyzer's Park pick), else Go. A `reject` with none of them stays in
+/// Review: the item is blocked `decision` with the note `analysis ready: reject` and nothing moves after the block. A
+/// recorded Go does not come with the verdict `reject`. Then it rebuilds the answers output [`ANSWERS_OUTPUT_TITLE`] from
+/// the events, writes the fixed headings into the plan file ([`render_plan`], keeping the analyzer's own sections;
+/// `## Answers` holds the grill's answers but the `Go` question, then how the outcome came about) and stores it as the
+/// `plan` output. Then, in one transaction ([`Store::finish_analysis`]), it blocks the item `decision` with the note
+/// `analysis ready: <verdict>, <pick>` by a move of kind `analysis`; for Go it unblocks it back to in progress (the start,
+/// which the guard allows the analyzer unless the user parked it); for a Drop of an epic it cancels each child that
 /// [`drop_cancels_child`](headwork_core::backlog::drop_cancels_child) takes (open, in the backlog, in progress or
 /// blocked, and no live task works on it) with the reason [`DROP_REASON`]; and for Park it moves the item back to the
 /// backlog (a later) or for Drop cancels it with that reason, all `via grill`. Then it exports, and after a Go starts the
 /// item as the user's start from Review does (`backlog::start_analyzed`), acting as headwork
-/// ([`Actor::Hook`]) on the Go the hook recorded, since a worker links no task but its own: a plain item spawns its task
+/// ([`Actor::Hook`]), since a worker links no task but its own: a plain item spawns its task
 /// from its stored plan. An epic is only moved: the epic runner holds it while the analyzer lives (a live task records
 /// it), and the queue pump after the analyzer's close starts its children.
 ///
@@ -224,7 +288,7 @@ pub struct Finished {
 ///
 /// # Errors
 ///
-/// Fails when the item is not under analysis, the verdict does not fit it, the user has not picked, the user picked Go
+/// Fails when the item is not under analysis, the verdict does not fit it, `park` is empty, the user picked Go
 /// with the verdict `reject`, an output or the plan file cannot be read or written, the guard refuses a move, or the
 /// store fails.
 pub fn finish(
@@ -232,19 +296,12 @@ pub fn finish(
     env: &Env<'_>,
     analyzer: &Analyzer<'_>,
     report: &AnalysisReport,
-    verdict: Verdict,
+    (verdict, park): (Verdict, Option<&str>),
 ) -> Result<Finished> {
     let item = analyzer.item(store)?;
     let (children, open_children) = checked_verdict(store, &item, verdict)?;
-    let Some(pick) = store.grill_pick(analyzer.task.id, item.id)? else {
-        bail!(
-            "{GRILL_UNASKED}: the user has not picked yet. Ask your open questions with `AskUserQuestion` (4 per ask, \
-             follow-ups until none remain), then one `AskUserQuestion` with a question whose `header` is exactly \
-             `{GRILL_HEADER}` and whose options are `Go`, `Park` and `Drop` (typed text picks nothing), then call \
-             `analysis_finish` again"
-        );
-    };
-    if pick == GrillPick::Go && verdict == Verdict::Reject {
+    let Outcome { pick, how } = outcome(store, analyzer, verdict, park)?;
+    if pick == Some(GrillPick::Go) && verdict == Verdict::Reject {
         bail!(
             "the user picked Go but the verdict is `reject`: change the verdict to `single` or `epic`, or ask again \
              (on a reject, recommend Drop or Park)"
@@ -252,7 +309,10 @@ pub fn finish(
     }
     let line = verdict_line(verdict, open_children);
     let answers = store_answers(store, env, analyzer.task, item.id)?;
-    let report = report.clone().with_grill(answers, Some(pick));
+    let report = report
+        .clone()
+        .with_grill(answers, pick)
+        .with_pick_how(how.clone());
     let (path, exported) = store_finished_plan(
         store,
         env,
@@ -261,7 +321,10 @@ pub fn finish(
         &children,
         (&report, &line),
     )?;
-    let note = format!("{}, {pick}", ready_note(&line));
+    let note = pick.map_or_else(
+        || ready_note(&line),
+        |pick| format!("{}, {pick}", ready_note(&line)),
+    );
     let block = BacklogMove {
         actor_task: Some(analyzer.task.id),
         ..BacklogMove::new(
@@ -279,18 +342,19 @@ pub fn finish(
         actor_task: Some(analyzer.task.id),
         ..BacklogMove::new(target, actor, env.actor, true).with_via(MoveVia::Grill)
     };
-    let paused = pick == GrillPick::Go && !store.dispatch()?.is_running();
+    let paused = pick == Some(GrillPick::Go) && !store.dispatch()?.is_running();
     let finish = AnalysisFinish {
         block,
         then: match pick {
-            GrillPick::Go if paused => None,
-            GrillPick::Go => Some(grill(Target::Unblock, BacklogActor::Worker)),
-            GrillPick::Park => Some(grill(Target::Backlog, BacklogActor::Worker)),
-            GrillPick::Drop => {
+            None => None,
+            Some(GrillPick::Go) if paused => None,
+            Some(GrillPick::Go) => Some(grill(Target::Unblock, BacklogActor::Worker)),
+            Some(GrillPick::Park) => Some(grill(Target::Backlog, BacklogActor::Worker)),
+            Some(GrillPick::Drop) => {
                 Some(grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON)))
             }
         },
-        cancel_children: (pick == GrillPick::Drop && item.kind == ItemKind::Epic)
+        cancel_children: (pick == Some(GrillPick::Drop) && item.kind == ItemKind::Epic)
             .then(|| grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON))),
     };
     let finished = store.finish_analysis(item.id, &finish)?;
@@ -302,7 +366,7 @@ pub fn finish(
     let mut change = changed(&items);
     if paused {
         record_go(store, item.id)?;
-    } else if pick == GrillPick::Go {
+    } else if pick == Some(GrillPick::Go) {
         start_on_go(store, env, item.id, &mut change)?;
     }
     let next = if paused {
@@ -321,6 +385,7 @@ pub fn finish(
         verdict: line,
         plan_file: path,
         pick,
+        pick_how: how,
         status,
         change,
         next,
@@ -424,10 +489,11 @@ fn start_on_go(store: &mut Store, env: &Env<'_>, id: i64, change: &mut Change) -
     super::backlog::start_analyzed(store, &headwork, id, change)
 }
 
-/// What the analyzer does after `analysis_finish` carried out `pick`, saying where the item went; `children` counts an
-/// epic's children a Drop cancelled and left open, `spawn_failed` says the spawn after a Go failed.
+/// What the analyzer does after `analysis_finish` carried out `pick` (none: a `reject` left in Review), saying where the
+/// item went; `children` counts an epic's children a Drop cancelled and left open, `spawn_failed` says the spawn after a Go
+/// failed.
 fn next_after(
-    pick: GrillPick,
+    pick: Option<GrillPick>,
     kind: ItemKind,
     children: (usize, usize),
     spawn_failed: bool,
@@ -435,21 +501,25 @@ fn next_after(
 ) -> String {
     let (cancelled, left_open) = children;
     let done = match pick {
-        GrillPick::Go if spawn_failed => {
+        None => {
+            "the verdict is `reject`: the item waits in Review for the user (`backlog later` parks it, `backlog cancel` drops it)"
+                .to_owned()
+        }
+        Some(GrillPick::Go) if spawn_failed => {
             "the item is started, but its task was not spawned (`spawn_failed`): tell the user; `backlog start` \
              spawns its task from the plan"
                 .to_owned()
         }
-        GrillPick::Go if kind == ItemKind::Epic => {
+        Some(GrillPick::Go) if kind == ItemKind::Epic => {
             "the epic is started: its runner starts its ready children once your session closes".to_owned()
         }
-        GrillPick::Go => "the item is started: its task is spawned from the stored plan (`spawned`)".to_owned(),
-        GrillPick::Park => "the item is back in the backlog, analyzed".to_owned(),
-        GrillPick::Drop if kind == ItemKind::Epic => format!(
+        Some(GrillPick::Go) => "the item is started: its task is spawned from the stored plan (`spawned`)".to_owned(),
+        Some(GrillPick::Park) => "the item is back in the backlog, analyzed".to_owned(),
+        Some(GrillPick::Drop) if kind == ItemKind::Epic => format!(
             "the epic is cancelled ({DROP_REASON}) with {cancelled} of its children; {left_open} children a live task \
              works on stay open"
         ),
-        GrillPick::Drop => format!("the item is cancelled ({DROP_REASON})"),
+        Some(GrillPick::Drop) => format!("the item is cancelled ({DROP_REASON})"),
     };
     let after = if exported {
         NEXT_AFTER_FINISH

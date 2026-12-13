@@ -191,7 +191,7 @@ fn candidate(
 
 /// Starts the analyzer of item `id` as `backlog analyze` does.
 fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Started> {
-    let result = analyze(store, env, &[id], None)?
+    let result = analyze(store, env, &[id], (None, false))?
         .into_iter()
         .next()
         .ok_or_else(|| anyhow!("no analyze result for #{id}"))?;

@@ -66,6 +66,8 @@ struct ReadAllBody {}
 struct AnalyzeBody {
     ids: Vec<i64>,
     note: Option<String>,
+    #[serde(default)]
+    park: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,6 +229,7 @@ impl WriteAction {
                 Ok(Self::Analyze {
                     ids: ids(analyze.ids)?,
                     note: words(analyze.note)?,
+                    park: analyze.park,
                 })
             }
             WritePath::Cancel => {
@@ -718,6 +721,7 @@ mod tests {
             WriteAction::Analyze {
                 ids: vec![3, 4],
                 note: Some("look at it".to_owned()),
+                park: false,
             },
             "analyze"
         );

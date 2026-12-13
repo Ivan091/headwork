@@ -61,13 +61,13 @@
   each task that does; headwork holds a second such task of the project until the first closes.
 - Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
-- Grill the user: send the draft plan file with `SendUserFile`, then ask your questions in batched `AskUserQuestion`s
-  (4 per ask, a `PushNotification` before each), follow-ups until none remain, the last ask a single-select question
-  headed `Go` with options `Go`, `Park`, `Drop`, your pick marked ` (Recommended)`; alone if you have no questions. On a
-  `reject` verdict recommend Drop or Park, never Go. headwork records the answers and the pick.
-- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): Go starts the item (its
-  task, or an epic's runner once you close; refused with `reject`), Park puts it back in the backlog, Drop cancels it
-  (refused before the pick, `grill-unasked`).
+- Send the draft plan file with `SendUserFile`, then ask scoping questions only when a real decision is open, in batched
+  `AskUserQuestion`s (4 per ask, a `PushNotification` before each), follow-ups until none remain. No final `Go` ask:
+  a finished analysis starts the item by default. headwork records the answers.
+- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it starts the item (its
+  task, or an epic's runner once you close). Pass `park` only when the user explicitly said to park the item (in the item
+  text, a note, the `analyze` note, or what they typed in your pane), quoting their words; the item then goes back to the
+  backlog. A `reject` verdict stays in Review for the user. Drop is the user's (`backlog cancel`); never cancel it.
 - Commit and push the plan file only when it lies under a notes root; a plan file in headwork's home (`<home>/ideas/`) is stored
   on the ticket and never committed. Send the finished file again with `SendUserFile`, `report` one line
   "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule

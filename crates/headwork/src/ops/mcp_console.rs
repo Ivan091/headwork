@@ -197,17 +197,23 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_analyze",
-        description: "Start the analysis of items, with an optional note from the user.",
+        description: "Start the analysis of items, with an optional note from the user. `park: true` parks each item in the \
+                      backlog, analyzed, when its analysis finishes; without it a finished analysis starts the item.",
         schema: || {
             object(
-                json!({ "ids": ids_schema("The items."), "note": { "type": "string" } }),
+                json!({
+                    "ids": ids_schema("The items."),
+                    "note": { "type": "string" },
+                    "park": { "type": "boolean", "description": "Park each item when its analysis finishes instead of starting it." },
+                }),
                 &["ids"],
             )
         },
     },
     ToolDef {
         name: "backlog_later",
-        description: "Park an analysis under review back in the backlog.",
+        description: "Park an analysis under review back in the backlog; while its analyzer still works, park it when the \
+                      analysis finishes instead of starting it.",
         schema: item_only,
     },
     ToolDef {

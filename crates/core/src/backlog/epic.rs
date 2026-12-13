@@ -96,7 +96,7 @@ pub struct AnalysisBrief<'a> {
 /// The brief of item `brief.id`'s analyzer (`docs/backlog.md`, section 15).
 ///
 /// A `Goal:` line, the item's text and notes, the previous analysis and the user's words when given, the plan file's
-/// headings, the `analysis_*` tools for each verdict, the grill (the user's questions and the `Go` ask), how to finish, the
+/// headings, the `analysis_*` tools for each verdict, the scoping questions (no `Go` ask), how to finish, the
 /// project and a `Writes:` line naming the plan file.
 #[must_use]
 pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
@@ -175,16 +175,16 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         out,
         "- Not worth doing: verdict `reject`, and say why in the summary.\n\n\
          ## The grill\n\n\
-         Before `analysis_finish`, grill the user: send the draft plan file with `SendUserFile`, then ask your open \
-         questions in batched `AskUserQuestion` rounds (at most 4 questions of up to 4 options per ask, follow-ups until \
-         none remain), each ask after its own `PushNotification`, and end with one single-select question headed exactly \
-         `Go` with the options `Go`, `Park` and `Drop`, the one you recommend marked ` (Recommended)` (asked alone when \
-         you have no questions). On a `reject` verdict recommend Drop, or Park, never Go. headwork records the answers \
-         and the pick.\n\n\
+         Before `analysis_finish`, send the draft plan file with `SendUserFile`. Ask the user a scoping question only \
+         when a real decision is open, in batched `AskUserQuestion` rounds (at most 4 questions of up to 4 options per \
+         ask, follow-ups until none remain), each ask after its own `PushNotification`. Do not end with a `Go` ask: a \
+         finished analysis starts the item by default. headwork records the answers.\n\n\
          Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
-         headings and acts on the pick: Go starts the item (a plain item's task spawned from its plan, an epic's runner \
-         once you close; refused with verdict `reject`), Park puts it back in the backlog, Drop cancels it (an epic with \
-         its open children). The plan file lies in headwork's home and is never committed: send the finished plan file \
+         headings and starts the item (a plain item's task spawned from its plan, an epic's runner once you close). \
+         Pass `park` only when the user explicitly said to park the item (in the item text, a note, the note of \
+         `analyze`, or what they typed in your pane), quoting their words: the item then goes back to the backlog, \
+         analyzed. A `reject` verdict stays in Review for the user. Drop is the user's (`backlog cancel`), never yours. \
+         The plan file lies in headwork's home and is never committed: send the finished plan file \
          again with `SendUserFile` and push nothing, then finish with `done` (refused before `analysis_finish`). No \
          `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
          Writes: {plan_path}\n"

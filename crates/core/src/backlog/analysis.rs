@@ -55,6 +55,7 @@ pub fn plan_meta(
         "questions": report.questions,
         "answers": answers,
         "pick": report.pick.map(|pick| pick.to_string()),
+        "pick_how": report.pick_how,
         "children": children,
     })
 }
@@ -105,7 +106,11 @@ pub fn meta_digest(meta: &serde_json::Value) -> Option<String> {
     };
     let mut answers = list(&view.answers);
     if let Some(pick) = meta.get("pick").and_then(serde_json::Value::as_str) {
-        let _infallible = write!(answers, "\n\nPick: {pick}");
+        let how = meta
+            .get("pick_how")
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(String::new, |how| format!(" ({how})"));
+        let _infallible = write!(answers, "\n\nPick: {pick}{how}");
     }
     let fixed = [
         view.summary.clone(),
@@ -271,6 +276,7 @@ pub struct AnalysisReport {
     questions: Vec<String>,
     answers: Vec<GrillAnswer>,
     pick: Option<GrillPick>,
+    pick_how: Option<String>,
 }
 
 impl AnalysisReport {
@@ -312,6 +318,7 @@ impl AnalysisReport {
             questions: lines,
             answers: Vec::new(),
             pick: None,
+            pick_how: None,
         })
     }
 
@@ -323,6 +330,22 @@ impl AnalysisReport {
             pick,
             ..self
         }
+    }
+
+    /// The same report with how the outcome came about, written after the pick: `default`, `requested by the user`, or
+    /// `"<words>", the analyzer`.
+    #[must_use]
+    pub fn with_pick_how(self, how: Option<String>) -> Self {
+        Self {
+            pick_how: how,
+            ..self
+        }
+    }
+
+    /// How the outcome came about, when it was not a recorded answer.
+    #[must_use]
+    pub fn pick_how(&self) -> Option<&str> {
+        self.pick_how.as_deref()
     }
 
     /// The grill's answers, in the order they were given.
@@ -502,6 +525,16 @@ fn push_section(out: &mut String, heading: &str, body: &str) {
 /// `Pick: <go|park|drop>` when the user picked.
 #[must_use]
 pub fn render_answers(answers: &[GrillAnswer], pick: Option<GrillPick>) -> String {
+    render_answers_how(answers, pick, None)
+}
+
+/// [`render_answers`] with how the outcome came about after the pick: `Pick: go (default)`.
+#[must_use]
+pub fn render_answers_how(
+    answers: &[GrillAnswer],
+    pick: Option<GrillPick>,
+    how: Option<&str>,
+) -> String {
     let mut out = if answers.is_empty() {
         "none".to_owned()
     } else {
@@ -521,6 +554,9 @@ pub fn render_answers(answers: &[GrillAnswer], pick: Option<GrillPick>) -> Strin
     };
     if let Some(pick) = pick {
         let _infallible = write!(out, "\n\nPick: {pick}");
+        if let Some(how) = how {
+            let _infallible = write!(out, " ({how})");
+        }
     }
     out
 }
@@ -551,7 +587,7 @@ pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) 
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let answers = render_answers(&report.answers, report.pick);
+    let answers = render_answers_how(&report.answers, report.pick, report.pick_how.as_deref());
     let fixed = [
         report.summary.as_str(),
         verdict_line.trim(),

@@ -1078,6 +1078,9 @@ enum BacklogAction {
         /// Your words for a re-analysis, added to each item as a note line and quoted in the brief.
         #[arg(long)]
         note: Option<String>,
+        /// Park each item in the backlog, analyzed, when its analysis finishes instead of starting it.
+        #[arg(long)]
+        park: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1105,7 +1108,8 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
-    /// Park an item blocked for a decision (an analysis under review) back in the backlog.
+    /// Park an item blocked for a decision (an analysis under review) back in the backlog; while its analyzer still works,
+    /// park it when the analysis finishes instead of starting it.
     Later {
         /// The item's id.
         id: i64,
@@ -2822,10 +2826,15 @@ fn backlog_command(
                 out.write_all(retried.text().as_bytes())?;
             }
         }
-        BacklogAction::Analyze { ids, note, json } => {
+        BacklogAction::Analyze {
+            ids,
+            note,
+            park,
+            json,
+        } => {
             let actor = Identity::resolve(ctx.home, store)?.actor();
             let results = ctx.with_actor(actor, |env| {
-                list::analyze(store, env, &ids, note.as_deref())
+                list::analyze(store, env, &ids, (note.as_deref(), park))
             })?;
             if json {
                 json_out(out, &results)?;
