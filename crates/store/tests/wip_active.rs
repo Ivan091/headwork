@@ -1,4 +1,4 @@
-//! The In progress bound counts active work only (`docs/decisions/2026-12-13-wip-counts-active-work.md`): tasks that only
+//! The In progress bound counts active work only (the decision `wip-counts-active-work`): tasks that only
 //! wait on the user and analyzers hold no place, the `wip-full` event is logged once for each stretch, and the migration
 //! seeds the Needs you limit.
 
