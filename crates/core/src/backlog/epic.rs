@@ -151,7 +151,7 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         "\n## The plan file\n\n\
          `analysis_finish` writes its fixed headings, in this order: `## Summary` (what the item asks for and what you \
          found), `## Verdict` (`single`, `epic: N children` or `reject`), `## Estimate` (the size of the work and how you \
-         made it), `## Questions` (at most 5 left open for later), `## Answers` (the user's answers at your grill, which \
+         made it), `## Questions` (at most 5 left open for later), `## Answers` (the user's decisions at your grill, which \
          headwork records). Write your own sections (what and why, the children in order, risks) under other `## ` \
          headings; headwork keeps them.\n\n\
          ## Your verdict\n\n",
@@ -175,10 +175,19 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         out,
         "- Not worth doing: verdict `reject`, and say why in the summary.\n\n\
          ## The grill\n\n\
-         Before `analysis_finish`, send the draft plan file with `SendUserFile`. Ask the user a scoping question only \
-         when a real decision is open, in batched `AskUserQuestion` rounds (at most 4 questions of up to 4 options per \
-         ask, follow-ups until none remain), each ask after its own `PushNotification`. Do not end with a `Go` ask: a \
-         finished analysis starts the item by default. headwork records the answers.\n\n\
+         Research until you have an opinion and answer your own questions. Then put every open choice to the user as \
+         proposals rounds, until none is open: call `proposals` (4 to 10 statements, 2 is the floor for a late round, \
+         ordered by how much of the plan a pushback would change, each with a background: the reasoning, then \
+         alternatives A, B, C), send the file it returns with `SendUserFile`, send a `PushNotification`, then ask one \
+         `AskUserQuestion` headed `Proposals` with the question it returned and the options `Accept all (Recommended)` \
+         and `Implement`. The user replies `accept`, `3b`, `accept up to 4`, `implement` or in words; headwork reads \
+         it, and the next `proposals` call carries the open ones and opens with headwork's read-as line. When \
+         headwork could not read the words, revise the proposals from them and run the next round. Never ask what you \
+         can look up. `implement` means call `analysis_finish` now: Go is the default, so there is no `Go` ask. \
+         `accept` with nothing left open means finish too. A typed `park` or `drop` is recorded by headwork as the \
+         pick; any pushback keeps the analysis going. Put the accepted decisions into the `analysis_brief` or the \
+         children's briefs (headwork also appends `## Decisions` to a plain item's brief). Send the draft plan file \
+         with `SendUserFile` before the first round.\n\n\
          Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
          headings and starts the item (a plain item's task spawned from its plan, an epic's runner once you close). \
          Pass `park` only when the user explicitly said to park the item (in the item text, a note, the note of \

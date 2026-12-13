@@ -331,6 +331,9 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   round's Markdown and `## Decisions so far`; `item_output_add` refuses that title). Only the hook records readings, never the
   agent. A reply that cannot be read decides nothing; the raw words reach the agent in the ask's result, and the next round
   carries every proposal and opens with "Not read: your words go to the agent".
+- **Who uses it.** Since #736 the rules say so: analyzers, epic and re-plan explorers (before `plan_add`), a report explorer's
+  `## Open questions`, a lead's scope confirmation, workers with two or more open choices, and the desk. The console and single
+  choices keep `AskUserQuestion` (`docs/decisions/2026-12-13-proposals-flow.md`).
 - **The analysis.** See `docs/backlog.md`, section 15, "The grill": a Park or Drop reading is the user's pick, `analysis_finish`
   refuses while proposals are open, the decisions head `## Answers` and the plan output's `meta.decisions`, and a plain item's
   spawned brief gets a `## Decisions` section. `explore-questions-unasked` needs no change: it counts any answered ask, so a
