@@ -15,7 +15,6 @@ use std::process::{Command, Output};
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::actions::{self, WriteAction, WriteAnswer, WritePath};
-use headwork::ops::detached::SystemDetach;
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::review::{Instance, Level, NodeId, ReviewTrigger};
@@ -58,13 +57,7 @@ fn reopen_write(w: &World, id: i64, body: &[u8]) -> WriteAnswer {
         actor: Actor::User,
     };
     let action = WriteAction::parse(WritePath::ReopenFinding { id }, body).unwrap();
-    actions::run(
-        &mut w.store(),
-        &env,
-        &FakeGit::new(),
-        &SystemDetach,
-        &action,
-    )
+    actions::run(&mut w.store(), &env, &FakeGit::new(), &action)
 }
 
 fn stdout(output: &Output) -> String {

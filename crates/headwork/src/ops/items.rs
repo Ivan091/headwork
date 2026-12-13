@@ -8,8 +8,8 @@
 //! Each start is a claim ([`Store::claim_item`]: the item moves to in progress, approved out of its analysis review when it
 //! was there), then for a plain item the start of [`start_item`] (its task from its stored plan, linked to it); an epic's
 //! runner takes over in the same pump. A start that fails after the claim (a stored plan that does not parse included)
-//! blocks the item `task_lost` with the error as its note, so it shows in the "Needs you" digest and the dashboard's Retry
-//! takes it; the go stays. A task that started but was not linked counts as started. A claim no task took within ten
+//! blocks the item `task_lost` with the error as its note, so it shows in the "Needs you" digest and the console's retry
+//! tool takes it; the go stays. A task that started but was not linked counts as started. A claim no task took within ten
 //! minutes is linked to the live task named for it, else blocked the same way, at the start of the next pass.
 
 use anyhow::{Result, anyhow};

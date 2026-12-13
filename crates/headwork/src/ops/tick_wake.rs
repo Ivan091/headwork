@@ -1,7 +1,7 @@
 //! The nudge file `<home>/tick.wake`.
 //!
 //! Touching it makes a running `headwork tick --loop` run its fast stages within one sleep slice instead of waiting for the
-//! next fast pass. Hooks, the dashboard and `headwork tick --nudge` touch it.
+//! next fast pass. Hooks and `headwork tick --nudge` touch it.
 
 use std::path::{Path, PathBuf};
 

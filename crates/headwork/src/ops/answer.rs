@@ -26,7 +26,7 @@ pub struct AnswerReport {
     pub task: Option<String>,
     /// The option chosen, in full.
     pub answer: String,
-    /// Who answered: the user, at the CLI or on the dashboard.
+    /// Who answered: the user, at the CLI or through the console.
     pub by: Actor,
     /// The close the answer let finish, when it was a closing task's worktree ask.
     pub close: Option<CloseReport>,

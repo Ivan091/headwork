@@ -97,7 +97,7 @@ pub fn kanban(
 
 /// The cards each column holds beside the limits set on them, for the whole board (every project).
 ///
-/// The runners read it before a pull: the same `build` and `stage_of` as the dashboard, without the spend and the waiting
+/// The runners read it before a pull: the same `build` and `stage_of` as `headwork board`, without the spend and the waiting
 /// badges, which place no card.
 ///
 /// # Errors

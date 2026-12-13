@@ -1,14 +1,14 @@
 //! Reads a request into a [`WriteAction`] or an [`Action`]: the JSON body of each write, its limits and its refusals.
 //!
-//! The dashboard's server parses what a browser posts, and the console's tools parse the body they build for the
-//! same route, so a write passes the same checks whoever asks. Pure: nothing here reads a store, a file or a socket.
+//! The console's tools parse the body they build for a write, so it passes the checks of every caller. Pure: nothing
+//! here reads a store, a file or a socket.
 
 use headwork_core::backlog::{BacklogDate, BacklogOwner, BlockReason, check_scene, parse_scene};
 use headwork_core::{CloseMode, Effort, MergeMode, Model};
 use headwork_store::{BacklogEdit, ItemPlan};
 use serde::Deserialize;
 
-use super::actions::{Action, ActionPath, ItemVerb, WriteAction, WritePath};
+use super::actions::{Action, ActionPath, WriteAction, WritePath};
 
 /// The most ids one analyze or cancel takes.
 pub const IDS_MAX: usize = 100;
@@ -21,12 +21,6 @@ pub const ANSWERS_MAX: usize = 20;
 
 /// The most note lines one added item takes.
 pub const NOTES_MAX: usize = 20;
-
-/// The shortest park deadline the dashboard takes, in seconds.
-pub const PARK_DEADLINE_MIN: u64 = 30;
-
-/// The longest park deadline the dashboard takes, in seconds.
-pub const PARK_DEADLINE_MAX: u64 = 3600;
 
 /// A refused or failed write: its HTTP status and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,12 +63,6 @@ struct ReadAllBody {}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GroomBody {
-    project: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AnalyzeBody {
     ids: Vec<i64>,
     note: Option<String>,
@@ -105,13 +93,6 @@ struct AnswerBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyBody {}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StartDepsBody {
-    #[serde(default)]
-    ids: Option<Vec<i64>>,
-}
 
 #[derive(Debug, Default)]
 enum Patch<T> {
@@ -191,13 +172,6 @@ struct BlockBody {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GoBody {
-    ids: Vec<i64>,
-    on: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct OrderBody {
     id: i64,
     before: Option<i64>,
@@ -260,20 +234,6 @@ impl WriteAction {
                 Ok(Self::Cancel {
                     ids: ids(cancel.ids)?,
                     reason: words(cancel.reason)?,
-                })
-            }
-            WritePath::Groom => {
-                let groom: GroomBody = serde_json::from_slice(body).map_err(bad)?;
-                limit(&groom.project)?;
-                Ok(Self::Groom {
-                    project: groom.project,
-                })
-            }
-            WritePath::Go => {
-                let go: GoBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::Go {
-                    ids: ids(go.ids)?,
-                    on: go.on,
                 })
             }
             WritePath::ReadAll => {
@@ -360,20 +320,6 @@ impl WriteAction {
             WritePath::CancelTask { id } => {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::CancelTask { id })
-            }
-            WritePath::RereadOutput { item, output } => {
-                let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::RereadOutput { item, output })
-            }
-            WritePath::Item {
-                id,
-                verb: ItemVerb::StartDeps,
-            } => {
-                let chosen: StartDepsBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::StartDeps {
-                    id,
-                    ids: chosen.ids.map(ids).transpose()?,
-                })
             }
             WritePath::Item { id, verb } => {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
@@ -587,35 +533,6 @@ struct ReapBody {
     dry_run: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ParkBody {
-    #[serde(default)]
-    deadline_s: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PauseBody {
-    #[serde(default)]
-    note: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActionEmptyBody {}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConsoleBody {
-    #[serde(default)]
-    new: bool,
-    #[serde(default)]
-    project: Option<String>,
-    #[serde(default)]
-    session: Option<String>,
-}
-
 /// Why a body was refused: a message for a 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BadBody(pub String);
@@ -668,64 +585,6 @@ impl Action {
                     dry_run: reap.dry_run,
                 })
             }
-            ActionPath::Park => {
-                let park: ParkBody = serde_json::from_slice(body).map_err(bad)?;
-                if let Some(seconds) = park.deadline_s
-                    && !(PARK_DEADLINE_MIN..=PARK_DEADLINE_MAX).contains(&seconds)
-                {
-                    return Err(BadBody(format!(
-                        "`deadline_s` is between {PARK_DEADLINE_MIN} and {PARK_DEADLINE_MAX} seconds"
-                    )));
-                }
-                Ok(Self::Park {
-                    deadline_s: park.deadline_s,
-                })
-            }
-            ActionPath::Resume => {
-                let _empty: ActionEmptyBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::Resume)
-            }
-            ActionPath::Console => {
-                let console: ConsoleBody = serde_json::from_slice(body).map_err(bad)?;
-                let project = words(console.project)?;
-                let session = words(console.session)?;
-                if session.is_some() && (console.new || project.is_some()) {
-                    return Err(BadBody(
-                        "`session` focuses a live console and excludes `new` and `project`"
-                            .to_owned(),
-                    ));
-                }
-                Ok(Self::Console {
-                    new: console.new,
-                    project,
-                    session,
-                })
-            }
-            ActionPath::Desk => {
-                let desk: ConsoleBody = serde_json::from_slice(body).map_err(bad)?;
-                let project = words(desk.project)?;
-                let session = words(desk.session)?;
-                if session.is_some() && (desk.new || project.is_some()) {
-                    return Err(BadBody(
-                        "`session` focuses a live desk and excludes `new` and `project`".to_owned(),
-                    ));
-                }
-                Ok(Self::Desk {
-                    new: desk.new,
-                    project,
-                    session,
-                })
-            }
-            ActionPath::DispatchPause => {
-                let pause: PauseBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::DispatchPause {
-                    note: words(pause.note)?,
-                })
-            }
-            ActionPath::DispatchResume => {
-                let _empty: ActionEmptyBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::DispatchResume)
-            }
         }
     }
 }
@@ -733,6 +592,7 @@ impl Action {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
 mod tests {
+    use super::super::actions::ItemVerb;
     use super::*;
 
     #[expect(
@@ -917,49 +777,6 @@ mod tests {
         }
     }
 
-    fn console(body: &str) -> Result<Action, BadBody> {
-        Action::parse(ActionPath::Console, body.as_bytes(), words)
-    }
-
-    #[test]
-    fn the_console_body_carries_new_project_and_session() {
-        assert_eq!(
-            console("{}").unwrap(),
-            Action::Console {
-                new: false,
-                project: None,
-                session: None
-            }
-        );
-        assert_eq!(
-            console(r#"{"new":true,"project":"  demo  "}"#).unwrap(),
-            Action::Console {
-                new: true,
-                project: Some("demo".to_owned()),
-                session: None
-            }
-        );
-        assert_eq!(
-            console(r#"{"session":"s-1","project":""}"#).unwrap(),
-            Action::Console {
-                new: false,
-                project: None,
-                session: Some("s-1".to_owned())
-            }
-        );
-    }
-
-    #[test]
-    fn the_console_body_refuses_a_session_with_new_or_a_project_and_unknown_fields() {
-        for body in [
-            r#"{"new":true,"session":"s-1"}"#,
-            r#"{"project":"demo","session":"s-1"}"#,
-            r#"{"x":1}"#,
-        ] {
-            assert!(console(body).is_err(), "{body}");
-        }
-    }
-
     #[test]
     fn bodies_parse_strictly() {
         let parse = |path, body: &str| Action::parse(path, body.as_bytes(), words);
@@ -1002,21 +819,6 @@ mod tests {
                 choice: "Keep it".to_owned()
             },
             "a choice is folded to one line"
-        );
-        assert!(
-            parse(ActionPath::Park, r#"{"deadline_s":5}"#).is_err(),
-            "a park deadline below the floor is refused"
-        );
-        assert_eq!(
-            parse(ActionPath::Park, r#"{"deadline_s":120}"#).unwrap(),
-            Action::Park {
-                deadline_s: Some(120)
-            },
-            "a park deadline in range is kept"
-        );
-        assert!(
-            parse(ActionPath::Resume, r#"{"x":1}"#).is_err(),
-            "resume takes no fields"
         );
     }
 }

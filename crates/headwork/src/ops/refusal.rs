@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// Why an op refused, so the dashboard answers a status by kind and an error of no known kind as a server fault.
+/// Why an op refused, so a caller answers a status by kind and an error of no known kind as a server fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalKind {
     /// The item, task or project asked for does not exist.

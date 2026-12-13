@@ -1,5 +1,5 @@
 //! The console's MCP tier against a temporary home, the fake host and an in-process store: it lists only its own tools,
-//! refuses a worker the console-only ones, and its writes run the dashboard's ops as the actor `console`.
+//! refuses a worker the console-only ones, and its writes run the shared ops as the actor `console`.
 
 #![expect(
     clippy::unwrap_used,

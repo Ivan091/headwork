@@ -61,7 +61,7 @@ pub fn plan_meta(
 
 impl PlanView {
     /// The fixed sections from a plan output's `meta` ([`plan_meta`]); `None` for a meta without a `summary` (an output
-    /// stored before the analysis kept its fields there), which the reader then parses from the text.
+    /// stored before the analysis kept its fields there), which the digest then reads from the text.
     #[must_use]
     pub fn from_meta(meta: &serde_json::Value) -> Option<Self> {
         let text = |key: &str| meta.get(key)?.as_str().map(str::to_owned);
@@ -568,7 +568,7 @@ pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) 
     out
 }
 
-/// What the dashboard's Review panel reads from a plan file: the five fixed sections, each as text.
+/// The fixed sections of a plan output's `meta` ([`plan_meta`]), each as text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PlanView {
     /// The `## Summary` body.
@@ -577,55 +577,10 @@ pub struct PlanView {
     pub verdict: String,
     /// The `## Estimate` body.
     pub estimate: String,
-    /// The `## Questions` list, one entry per numbered line; empty when the section says `none` or is absent.
+    /// The questions, one entry each; empty when there are none.
     pub questions: Vec<String>,
-    /// The `## Answers` list, one `<question> — <answer>` entry per numbered line; empty when the section says `none` or
-    /// is absent.
+    /// The answers, one `<question> — <answer>` entry each; empty when there are none.
     pub answers: Vec<String>,
-}
-
-/// The fixed sections of a plan file as the Review panel shows them; a section that is absent is empty.
-#[must_use]
-pub fn plan_view(text: &str) -> PlanView {
-    let (_, found) = sections(text);
-    let body = |index: usize| {
-        found
-            .iter()
-            .find(|section| section.fixed() == Some(index))
-            .map(Section::body)
-            .unwrap_or_default()
-    };
-    PlanView {
-        summary: body(0),
-        verdict: body(1),
-        estimate: body(2),
-        questions: numbered(&body(3)),
-        answers: numbered(&body(4)),
-    }
-}
-
-/// The entries of a numbered list, without their numbers; empty for `none`. A line without a number stays as it is,
-/// except the `Pick:` line of `## Answers`.
-fn numbered(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("Pick:"))
-        .collect();
-    if let [only] = lines.as_slice()
-        && only.eq_ignore_ascii_case("none")
-    {
-        return Vec::new();
-    }
-    lines
-        .into_iter()
-        .map(|line| {
-            let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
-            rest.strip_prefix(['.', ')'])
-                .map_or(line, str::trim_start)
-                .to_owned()
-        })
-        .collect()
 }
 
 /// The fixed sections of an earlier plan file (`## Summary`, `## Verdict`, `## Estimate`, `## Questions`, `## Answers`,

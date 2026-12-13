@@ -94,7 +94,7 @@ pub fn check_output(draft: &OutputDraft<'_>) -> Result<(), OutputRefusal> {
     Ok(())
 }
 
-/// The media type the dashboard serves a file under, from its extension.
+/// The media type of a file from its extension, kept in an output's `meta`.
 ///
 /// `None` for a file it does not serve: anything that could run in the page, such as HTML, SVG or scripts, is never served.
 #[must_use]

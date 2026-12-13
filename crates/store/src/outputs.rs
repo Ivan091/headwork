@@ -319,20 +319,6 @@ impl Store {
             .optional()?)
     }
 
-    /// The output of `item_id` that is a file `path` recorded, current or replaced; the dashboard serves only these.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError::UnknownOutput`] when the item has no such output, or a read error.
-    pub fn item_file_output(&self, item_id: i64, output_id: i64) -> Result<ItemOutput, StoreError> {
-        let output = output_by_id(&self.conn, output_id)?;
-        if output.item_id == item_id && output.path.is_some() {
-            Ok(output)
-        } else {
-            Err(StoreError::UnknownOutput(output_id))
-        }
-    }
-
     /// The hash headwork last wrote to the export file `path`, when it wrote one.
     ///
     /// # Errors

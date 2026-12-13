@@ -449,7 +449,7 @@ fn user_items<'a>(
 ///
 /// Those due or started come first, then the blocked ones that need the user, then the other open items of the user that no
 /// live task holds and are not held back by a
-/// `not_before` date. The digest and the dashboard both use this, so they never disagree.
+/// `not_before` date. The digest and the board both use this, so they never disagree.
 #[must_use]
 pub fn waiting_items(backlog_items: &[BacklogItem], today: &BacklogDate) -> Vec<i64> {
     let blocked: Vec<i64> = blocked_for_user(backlog_items)

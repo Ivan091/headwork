@@ -2,7 +2,7 @@
 //!
 //! The console acts only on the user's words, through the ops of [`super::actions`]. Each write here builds the body of the
 //! matching action, parses it with [`WriteAction::parse`] and runs it with [`actions::run`], so the checks, the op and the
-//! logged event are the CLI's and the dashboard's, with the actor `console`. [`parity`] maps every action to its console tool
+//! logged event are the CLI's, with the actor `console`. [`parity`] maps every action to its console tool
 //! and its CLI command, or to a named exclusion; an action added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
@@ -11,7 +11,6 @@ use headwork_store::EventFilter;
 use serde_json::{Value, json};
 
 use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
-use super::detached::SystemDetach;
 use super::mcp::{Server, TOOLS, ToolDef, object, to_text};
 use super::spawn::pump;
 
@@ -115,7 +114,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_add",
-        description: "Add an idea to a project's backlog, as the dashboard does. The flags are the item's plan.",
+        description: "Add an idea to a project's backlog. The flags are the item's plan.",
         schema: || {
             object(
                 json!({
@@ -463,18 +462,46 @@ const fn tool(console: &'static str, cli: &'static str) -> Parity {
     }
 }
 
-const fn command(console: Console, cli: &'static str) -> Parity {
-    Parity {
-        console,
-        cli: Cli::Command(cli),
-    }
-}
-
-const NOT_SPAWNED: Console = Console::Excluded("starts an explorer: the console does not spawn");
-const USER_OWN: Console = Console::Excluded("the user's own step: typed in their terminal");
 const NO_TASK_DROP: Cli = Cli::Excluded(
     "dropping a task with its parts has no command: `close` ends a task, the console's task tool drops it",
 );
+
+/// The CLI commands that were once write actions and now have no console tool and no [`WritePath`]: each runs its op
+/// directly, and why the console does not.
+pub const CLI_ONLY: [(&str, &str); 11] = [
+    (
+        "backlog groom",
+        "starts an explorer: the console does not spawn",
+    ),
+    (
+        "backlog edit --go",
+        "go is only the user's word: the op refuses any other actor",
+    ),
+    (
+        "backlog output add",
+        "re-reads a file from disk into an output: `backlog_output_add` stores it again",
+    ),
+    (
+        "backlog undepend",
+        "a shortcut to drop every cancelled dependency: `backlog_undepend` removes each one",
+    ),
+    (
+        "backlog start-deps",
+        "starts several tasks at once: the console does not spawn",
+    ),
+    ("park", "the user's own step: typed in their terminal"),
+    ("resume", "the user's own step: typed in their terminal"),
+    (
+        "dispatch pause",
+        "the user's own step: typed in their terminal",
+    ),
+    (
+        "dispatch resume",
+        "the user's own step: typed in their terminal",
+    ),
+    ("console", "opens the console itself"),
+    ("desk", "opens a desk itself"),
+];
 
 /// The console tool and the CLI command of an action, or why it has none. The matches name every action, verb and
 /// path, so a new one does not compile until it is mapped.
@@ -486,11 +513,6 @@ pub const fn parity(path: WritePath) -> Parity {
             tool("backlog_analyze", "backlog analyze")
         }
         WritePath::Cancel => tool("backlog_cancel", "backlog cancel"),
-        WritePath::Groom => command(NOT_SPAWNED, "backlog groom"),
-        WritePath::Go => command(
-            Console::Excluded("go is only the user's word: the op refuses any other actor"),
-            "backlog edit --go",
-        ),
         WritePath::Order => Parity {
             console: Console::Tool("backlog_order"),
             cli: Cli::Excluded(
@@ -507,12 +529,6 @@ pub const fn parity(path: WritePath) -> Parity {
             cli: NO_TASK_DROP,
         },
         WritePath::ReopenFinding { .. } => tool("review_reopen", "review reopen"),
-        WritePath::RereadOutput { .. } => command(
-            Console::Excluded(
-                "re-reads a file from disk into an output: `backlog_output_add` stores it again",
-            ),
-            "backlog output add",
-        ),
         WritePath::Item { verb, .. } => match verb {
             ItemVerb::Start => tool("backlog_start", "backlog start"),
             ItemVerb::StartNow => tool("backlog_start", "backlog start --now"),
@@ -522,14 +538,6 @@ pub const fn parity(path: WritePath) -> Parity {
             ItemVerb::Reopen => tool("backlog_reopen", "backlog reopen"),
             ItemVerb::Read => tool("backlog_read", "read"),
             ItemVerb::Unread => tool("backlog_read", "unread"),
-            ItemVerb::DropCancelledDeps => command(
-                Console::Excluded("a shortcut: `backlog_undepend` removes each one"),
-                "backlog undepend",
-            ),
-            ItemVerb::StartDeps => command(
-                Console::Excluded("starts several tasks at once: the console does not spawn"),
-                "backlog start-deps",
-            ),
         },
         WritePath::Action(action) => match action {
             ActionPath::Answer { .. } => tool("answer", "answer"),
@@ -540,14 +548,6 @@ pub const fn parity(path: WritePath) -> Parity {
             },
             ActionPath::Clean => tool("clean", "clean"),
             ActionPath::Reap => tool("reap", "reap"),
-            ActionPath::Park => command(USER_OWN, "park"),
-            ActionPath::Resume => command(USER_OWN, "resume"),
-            ActionPath::DispatchPause => command(USER_OWN, "dispatch pause"),
-            ActionPath::DispatchResume => command(USER_OWN, "dispatch resume"),
-            ActionPath::Console => {
-                command(Console::Excluded("opens the console itself"), "console")
-            }
-            ActionPath::Desk => command(Console::Excluded("opens a desk itself"), "desk"),
         },
     }
 }
@@ -597,7 +597,7 @@ fn word<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// The route and body of the dashboard write a console write tool stands for.
+/// The path and body of the write a console write tool stands for.
 fn route(name: &str, args: &Value) -> Result<Option<(WritePath, Value)>> {
     let item = |verb| -> Result<(WritePath, Value)> {
         Ok((
@@ -733,7 +733,7 @@ impl Server<'_> {
     fn console_write(&mut self, path: WritePath, body: &Value) -> Result<String> {
         let action = WriteAction::parse(path, body.to_string().as_bytes())
             .map_err(|refused| anyhow!("{}", refused.message))?;
-        let answer = actions::run(self.store, &self.env, self.git, &SystemDetach, &action);
+        let answer = actions::run(self.store, &self.env, self.git, &action);
         if answer.status >= 400 {
             bail!("{}", to_text(&answer.body)?);
         }
@@ -886,6 +886,20 @@ mod tests {
                     assert!(!reason.is_empty(), "{route:?} has no command and no reason");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_cli_only_command_names_its_command_and_a_reason() {
+        for (command, reason) in CLI_ONLY {
+            assert!(
+                command
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|word| !word.starts_with('-')),
+                "`{command}` names its command first"
+            );
+            assert!(!reason.is_empty(), "`{command}` has no reason");
         }
     }
 

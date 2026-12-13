@@ -8,8 +8,8 @@
 
 use headwork_core::backlog::{
     AnalysisReport, GrillAnswer, GrillPick, ItemKind, MAX_QUESTIONS, PlanView, ReportRefusal,
-    Verdict, VerdictFacts, VerdictRefusal, check_verdict, meta_digest, plan_meta, plan_view,
-    previous_digest, ready_note, render_plan, verdict_line,
+    Verdict, VerdictFacts, VerdictRefusal, check_verdict, meta_digest, plan_meta, previous_digest,
+    ready_note, render_plan, verdict_line,
 };
 use proptest::prelude::*;
 
@@ -190,20 +190,12 @@ fn render_writes_the_grill_s_answers_and_pick_after_the_questions() {
     );
     assert!(!text.contains("old"), "{text}");
     assert_eq!(render_plan(&text, &report, "single"), text);
-    assert_eq!(
-        plan_view(&text).answers,
-        [
-            "Which project? \u{2014} headwork",
-            "Who reviews? \u{2014} the user, then CI"
-        ]
-    );
     let picked_only = report_with_pick_only();
     let text = render_plan("", &picked_only, "reject");
     assert!(
         text.ends_with("## Answers\n\nnone\n\nPick: drop\n"),
         "{text}"
     );
-    assert!(plan_view(&text).answers.is_empty(), "{text}");
 }
 
 fn report_with_pick_only() -> AnalysisReport {
@@ -286,10 +278,13 @@ fn the_plan_meta_keeps_the_fixed_fields_and_reads_back_as_the_view_and_the_diges
     );
     let view = PlanView::from_meta(&meta).unwrap();
     let text = render_plan("", &report, "epic: 2 children");
-    assert_eq!(
-        view,
-        plan_view(&text),
-        "the meta and the text give one view"
+    assert_eq!(view.summary, "It asks for X.");
+    assert_eq!(view.verdict, "epic: 2 children");
+    assert_eq!(view.questions, ["Which project?"]);
+    assert_eq!(view.answers, ["Scope? \u{2014} small"]);
+    assert!(
+        text.contains("## Answers\n\n1. Scope? \u{2014} small\n\nPick: go\n"),
+        "{text}"
     );
     assert_eq!(
         meta_digest(&meta).unwrap(),

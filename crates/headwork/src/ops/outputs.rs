@@ -174,7 +174,7 @@ pub struct FileFacts {
     pub size: u64,
     /// The SHA-256 of its bytes, in hex.
     pub sha256: String,
-    /// Its media type, when the dashboard can serve files of its extension.
+    /// Its media type, from the extension of its path.
     pub media_type: Option<&'static str>,
 }
 
@@ -449,7 +449,7 @@ fn crosses_symlink(roots: &[GuardPath], path: &str) -> bool {
 /// Whether `path` lies strictly below one of `roots`, compared lexically.
 ///
 /// `GuardPath` folds case and resolves `.` and `..` as text. This is the one rule for "inside the notes folders" that the
-/// exports and the dashboard's viewer share.
+/// exports share.
 #[must_use]
 pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
     GuardPath::absolute(&slashed(Path::new(path))).is_some_and(|file| {

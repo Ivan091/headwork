@@ -1,4 +1,4 @@
-//! The agent graph (`docs/dashboard.md`, sections 3 to 6): the store's facts in, nodes and edges out.
+//! The agent graph (`docs/internals.md`): the store's facts in, nodes and edges out.
 //!
 //! [`build`] draws the graph as it stood at one instant. A task (one node holding its lead's, part's or worker's
 //! sessions) is drawn while they exist at the instant; the satellites of a drawn task (helpers,
@@ -56,7 +56,7 @@ pub struct TaskFact {
     pub lead: bool,
     /// Whether it closes without asking the user (`silent`) or asks first (`confirm`).
     pub close: crate::CloseMode,
-    /// The actor of its `task-created` event: `user` for a CLI `headwork spawn` or a dashboard start (whoever
+    /// The actor of its `task-created` event: `user` for a CLI `headwork spawn` or a console start (whoever
     /// did it), `worker` for a lead's `part_spawn`.
     pub created_by: Actor,
     /// When it was queued: its start.

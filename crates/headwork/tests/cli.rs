@@ -1859,13 +1859,17 @@ fn closing_a_task_by_hand_with_no_pull_request_blocks_its_item() {
 #[test]
 fn every_command_the_parity_map_names_exists_with_its_flags() {
     use headwork::ops::actions::WritePath;
-    use headwork::ops::mcp_console::{Cli, parity};
+    use headwork::ops::mcp_console::{CLI_ONLY, Cli, parity};
     let home = home_with_fixture();
     let mut named = 0;
-    for route in WritePath::every() {
-        let Cli::Command(text) = parity(route).cli else {
-            continue;
-        };
+    let commands = WritePath::every()
+        .into_iter()
+        .filter_map(|route| match parity(route).cli {
+            Cli::Command(text) => Some((format!("{route:?}"), text)),
+            Cli::Excluded(_) => None,
+        })
+        .chain(CLI_ONLY.map(|(text, _)| ("CLI_ONLY".to_owned(), text)));
+    for (route, text) in commands {
         let words: Vec<&str> = text
             .split_whitespace()
             .take_while(|word| !word.starts_with('-'))
@@ -1879,14 +1883,14 @@ fn every_command_the_parity_map_names_exists_with_its_flags() {
         let help = headwork(home.path(), &args);
         assert!(
             help.status.success(),
-            "{route:?}: `headwork {text}` is no command: {}",
+            "{route}: `headwork {text}` is no command: {}",
             stderr(&help)
         );
         let shown = stdout(&help);
         for flag in flags {
             assert!(
                 shown.contains(flag),
-                "{route:?}: `{flag}` is no flag of `{}`",
+                "{route}: `{flag}` is no flag of `{}`",
                 words.join(" ")
             );
         }
