@@ -1,5 +1,7 @@
 # 2026-12-04: the dashboard token is kept in its file across server runs, rotated by command
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Backlog #465: the phone link `headwork dash --tailnet <name>` prints went stale whenever the dashboard restarted, since
 each server made a fresh token. This supersedes "the token stays per run" in `2026-12-04-dashboard-over-tailscale.md` and
 the per-run token and `--keep-token` hand-over in `2026-11-29-dash-write-api.md`. Choices:

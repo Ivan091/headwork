@@ -1,6 +1,8 @@
 # The backlog in the store
 
-Status: built (the store, `headwork backlog`, the dashboard, import, on-demand export, the spawn link, the "Needs you"
+> **The dashboard is gone.** The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`). Where this document says "the dashboard", its board, its Backlog tab, a button or a `/api/...` route, read the console tools (`docs/internals.md`, "Console tools") and the `headwork backlog` commands that run the same ops (`ops/actions.rs`); the sections below keep the design history.
+
+Status: built (the store, `headwork backlog`, the console tools, import, on-demand export, the spawn link, the "Needs you"
 digest of section 8, the stored statuses of section 10, and the idea flow's phases F1 and F2 of section 15: analyze,
 the analyzer's `analysis_*` tools and the `analysis-unfinished` guard, review, later, start from the plan).
 
@@ -28,7 +30,7 @@ migration 0031 replaced `state` with the stored status (section 10) (`crates/sto
 | `added`, `not_before`, `due` | `YYYY-MM-DD` or none |
 | `done_on`, `done_note` | When an item was done or cancelled, and what was said |
 | `task_id` | The task spawned for it |
-| `position` | The backlog's order, followed by the export, the board, an epic's children and the item runner: an import keeps file order, a new item goes last, the dashboard's order route moves one before another (`backlog-ordered`) |
+| `position` | The backlog's order, followed by the export, the board, an epic's children and the item runner: an import keeps file order, a new item goes last, the console's `backlog_order` moves one before another (`backlog-ordered`) |
 
 `backlog_files` holds one row per `backlog.md` path: `imported_at`, and the `export_hash` and `exported_at` of the last export.
 
@@ -122,7 +124,7 @@ headwork backlog unblock <id>
 headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
-headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
+headwork backlog retry <id>          # respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
 headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
@@ -139,7 +141,7 @@ and does not start with `#`, and each note is one line (a leading `- ` is droppe
 as an import reads a line (date groups become the fields, a `For you:` prefix the owner; an explicit option wins) and
 refuse what is left with the reason; the store refuses it too.
 
-The user changes items in the dashboard or with `headwork backlog` (the orchestrator's `backlog_*` MCP tools were removed on 2026-12-08). Workers have no `backlog_*` tool, except an explorer (a task of kind `explore`, not a part):
+The user changes items in the console or with `headwork backlog` (the orchestrator's `backlog_*` MCP tools were removed on 2026-12-08). Workers have no `backlog_*` tool, except an explorer (a task of kind `explore`, not a part):
 it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
 It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item) and
@@ -282,7 +284,7 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | `done` (linked to a live task) | `in_progress` | headwork: the task, merged, opened another pull request; refused when the move names another task or the item's project has no task path |
 | `done`, `blocked` (linked to a task that is over) | the same | headwork: the link ends (`Unlink`) |
 | `in_progress` (an epic linked to the ending task) | the same | headwork: its explorer merged or closed, the link ends (`Unlink`, section 12) |
-| `backlog`, `in_progress`, `blocked` with no live task | `done` | user (`backlog done`) An epic may be marked done this way too, also while a child is open; the board then hides it (`docs/dashboard.md`, section 7a) |
+| `backlog`, `in_progress`, `blocked` with no live task | `done` | user (`backlog done`) An epic may be marked done this way too, also while a child is open; the board then hides it |
 | `in_progress` | `blocked` | worker on its own item (`item_block`) and the user (`decision`, `event`); headwork (`task_lost`, `partial`); headwork (`decision`) on an epic, the runner's churn cap (section 13) |
 | `backlog` | `blocked` | user (`decision`, `event`); explorer (`depends`, its epic's children); headwork (`depends`, `dep_cancelled`) |
 | `blocked` (`depends`) | `blocked` (`dep_cancelled`), and back | headwork only, keeping the status before the block (section 11) |
@@ -307,7 +309,7 @@ every such item, inside the transition):
 |---|---|
 | `merged` | `done` today, note `task <name> merged <urls>`; the link stays while the task lives (move kind `merge_finish`) |
 | `closed` by the task itself (its `done`, or the close after a merge; the item never saw `merged`) | `done`, note `task <name> merged <urls>`, or `task <name>, no pull request` |
-| `closed` by the user (`force-close`: the Close button, `headwork close <name>`, the dashboard) with merged pull requests, or after a `done` report (newest report `done`, or a stored `report` output) | `done`, as above |
+| `closed` by the user (`force-close`: `headwork close <name>`, the console's `task_close`) with merged pull requests, or after a `done` report (newest report `done`, or a stored `report` output) | `done`, as above |
 | `closed` by the user with no merged pull request and no done report | `blocked` (`task_lost`), note `task <name> closed, no pull request`, with `: <summary>` of the worker's newest report when that was `blocked` (one line, no brackets); back to `in_progress` on unblock, link ended |
 | `dropped`, `failed` | `blocked` (`task_lost`), note `task <name> dropped` or `failed`, back to `in_progress` on unblock, link ended; but `done` with the merged note when the task had merged pull requests (it took its merged item back for a later pull request) |
 | any other state | no change |
@@ -350,7 +352,7 @@ stored status for it: the item stays `blocked`, with a note and the status to re
   refuses it (`ChildrenWork`) and the whole move rolls back. Unpausing the epic resumes exactly the children with that note; a child paused on its own stays paused.
 - **Dependants**: an item that depends on a paused item goes from `depends` to `dep_paused` (note `#N paused`), by `settle_dependency_block`
   (section 11). A cancelled dependency beats a paused one, which beats an open one. Only direct dependants switch; an item waiting on a `dep_paused` item stays `depends`.
-- **Resume**: `backlog unblock` (`backlog_unblock`, or the dashboard's Resume button) is the only way back, by the user. A
+- **Resume**: `backlog unblock` (`backlog_unblock`, or the console's `backlog_unblock`) is the only way back, by the user. A
   worker's `item_unblock` and headwork are refused (`PausedByUser`). There is no wake-up date.
 - **Left alone**: no automatic handler touches a paused or `dep_paused` item. The guard refuses a start, an analysis and a respawn
   from them; the item runner, the resume, the epic runner and `backlog refine` skip them; the digest never shows them. One exception: a merged
@@ -370,11 +372,8 @@ the column; decision: `docs/decisions/2026-12-09-analyze-column.md`).
 - **To Do**: the open `backlog` items with a go (chip `go`), and the planned children of an epic that is started or has a go
   (`waits for #N` while a dependency is open); the children follow their epic and carry no go of their own. A go is cleared by the
   moves that end it (`MoveKind::ends_go`), so a finished, cancelled, reopened or analyzed-again item leaves To Do.
-- **Idea**: an open top-level item with no go. It is no card (unless it heads the analysis queue) and is listed in the dashboard's
-  Backlog tab (`docs/dashboard.md`, sections 7a and 7d). One blocked `depends` that returns to the backlog and has no go is still an idea.
-- **Go** (the Backlog tab's button, `docs/dashboard.md`, section 7d): on an analyzed item it sets the go through `POST /api/items/go`
-  (the path of `backlog edit --go on`), and the item runner starts it once it is ready; on an idea never analyzed it does Start now
-  (`POST /api/items/<id>/start-now`), since the go is refused before an analysis.
+- **Idea**: an open top-level item with no go. It is no card (unless it heads the analysis queue) and is listed by `backlog list`. One blocked `depends` that returns to the backlog and has no go is still an idea.
+- **Go** (`backlog edit --go on`, or the analyzer grill's Go pick): on an analyzed item it sets the go, and the item runner starts it once it is ready; on an idea never analyzed, `backlog start --now` starts it, since the go is refused before an analysis.
 - **Moot once a task starts**: an in-progress item is placed by its task, and a start keeps the go.
 
 ### Surfaces (P2)
@@ -394,9 +393,8 @@ the column; decision: `docs/decisions/2026-12-09-analyze-column.md`).
 - **Digest** (section 8): blocked items with the reason `decision`, `task_lost`, `partial` or `dep_cancelled` (never `paused` or `dep_paused`) show as
   `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the digest's "Needs you"; `depends`
   and `event` blocks wait on something else and do not.
-- **Kanban**: paused and `dep_paused` items sit in the Paused column (`docs/dashboard.md`).
-- **Backlog tab**: the dashboard lists the ideas (status `backlog`, no go) with project, owner and stage filters, an Add idea box
-  and Go, Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
+- **Kanban**: paused and `dep_paused` items sit in the Paused column (`backlog list`, `board`).
+- **Ideas**: `backlog list` shows the ideas (status `backlog`, no go); `backlog add`, `edit --go on`, `analyze`, `start` and `cancel` act on them.
 
 ## 11. Dependencies and epics (P3)
 
@@ -501,8 +499,8 @@ item dependencies `--after` still works.
 ### Out of scope
 
 The epic explorer and its `plan_*` tools came with P4 (section 12), and the epic runner that spawns children when their
-dependencies are done with P5 (section 13), and the part-by-part merge rule with section 16. The dashboard graph draws item
-nodes and edges in its own change.
+dependencies are done with P5 (section 13), and the part-by-part merge rule with section 16. `headwork graph` draws item
+nodes and edges.
 
 ## 12. The epic explorer (P4)
 
@@ -596,7 +594,7 @@ section 10. Decisions: `docs/decisions/2026-11-28-epic-runner.md`. Migration 003
 
 `spawn::pump` is `pump_queue` (the queue, as before), then `ops::items::run` (the item runner, section 17), then
 `ops::epic::run`, so every caller of `pump` runs it: the tick's `queue` stage, a close's finish, `headwork queue`, resume
-and the dashboard. An epic the item runner starts gets its children in the same pass. A spawn (`spawn_shaped`)
+and the console. An epic the item runner starts gets its children in the same pass. A spawn (`spawn_shaped`)
 calls only `pump_queue`, so the runner's own spawns never re-enter it. It does nothing while the machine is not in `normal`
 mode, and its starts come back as `Pumped` lines like any queued start. An error never fails the pump: it is logged as
 `epic-runner-error` (`epic`, `child` when known, `error`), the same error of an epic only once until a pass of that epic
@@ -765,12 +763,11 @@ Resume handles items in progress only; a paused or `dep_paused` item is never re
    "respawn spent" (in an epic the runner then re-plans, outside one the digest lists it).
 5. The queue and the epic runner run once, so children whose dependencies finished during the park start.
 6. `## Backlog` is appended to `recaps/park-<id>.md` (or `crash-<stamp>.md`): back in progress, respawned, still blocked
-   (with the note and why no task was started), started by the runner, dropped because the item ended, and errors. The dashboard's Machine panel
-   shows the file (`GET /api/machine`). Nothing in this step fails the resume; errors are listed in the section,
+   (with the note and why no task was started), started by the runner, dropped because the item ended, and errors. Nothing in this step fails the resume; errors are listed in the section,
    and a failed append is logged as `resume-summary-error` while the resume goes on all the same.
    `ResumeReport.backlog` carries the same lists.
 
-The user reads `## Backlog` after a resume and starts a "needs a respawn" item only by their own word (the dashboard's Retry). Respawn applies at resume only; a task lost during normal running keeps its `task_lost` block (and its
+The user reads `## Backlog` after a resume and starts a "needs a respawn" item only by their own word (`backlog retry`). Respawn applies at resume only; a task lost during normal running keeps its `task_lost` block (and its
 epic's re-plan) as before (`docs/decisions/2026-11-28-resume-respawn.md`).
 
 The request of a respawned plain item and of a runner child is built by one function (`planned_request` in
@@ -783,7 +780,7 @@ Design: `S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`, sections 2, 3, 
 end (Q1: every idea goes through Analyze first; Q5: no limit on analyzers, no `[analysis]` config key, superseded on 2026-12-08
 by the analysis runner's `[dispatch] max_analyzers`, default 1, section 17a). Decisions:
 `docs/decisions/2026-11-29-idea-flow-f1.md` and `docs/decisions/2026-11-29-idea-flow-f2.md`. No store migration: every fact
-below is a column that exists or an event the store already logs. The dashboard columns come later.
+below is a column that exists or an event the store already logs.
 
 ### Stages and their stored facts
 
@@ -806,7 +803,7 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 The board's columns map onto the rows above: Analyze (the items under their analyzer and the head of the analysis runner's queue), To Do (the items with a go, and the planned children of a started epic or one with a go), In progress (
 queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
 On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item with no go is an idea, listed in the
-Backlog tab and no card; Done leaves the board. Ideas are started only on the user's word (the dashboard or `headwork backlog`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time. The analyzer itself pushes
+Backlog tab and no card; Done leaves the board. Ideas are started only on the user's word (the console or `headwork backlog`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time. The analyzer itself pushes
 the user and asks at its grill (below), so nothing else pushes when `analysis_finish` lands.
 
 ### Why a move is made: `MoveVia`
@@ -847,7 +844,7 @@ blocked `task_lost` or `partial` still passes. The analysis block and a later en
 
 ### The analyzer
 
-`backlog analyze <id>... [--note N]` (and the dashboard's Analyze) analyze each item on its own
+`backlog analyze <id>... [--note N]` (and the console's `backlog_analyze`) analyze each item on its own
 (`ops::backlog::analyze`); one refusal does not stop the others, and each result names the spawned task and the plan file,
 or the refusal. Refused before anything moves: an item of an epic (`#N belongs to epic #P's plan`), the user's own item
 (`For you`) and an item of a project headwork does not run; then the guard (`via analyze`, checked before the spawn and made after it). A `note` (a re-analysis,
@@ -870,7 +867,7 @@ file, then stores it as the item's `plan` output (title `Analysis plan`) with th
 (the line, e.g. `epic: 3 children`), `estimate`, `questions`, `answers`, `pick` and `children` (`{id, title}`). The plan file is always
 `<home>/ideas/<id>-<words>.md` (`docs/decisions/2026-12-11-analysis-file-always-in-home.md`): nothing is exported, committed or pushed, and
 `brief_writable` only adds an export folder for `item_output_add` outputs and the explorers' report paths.
-`previous_digest` (the re-analysis brief), the dashboard's `plan_view` and `spawn_planned` read `meta` first and parse the
+`previous_digest` (the re-analysis brief), `plan_view` and `spawn_planned` read `meta` first and parse the
 headings of the output or the file for an output stored before. A started task's brief names the item and the output id (`docs/decisions/2026-12-06-analysis-stored-first.md`).
 
 An analyzer is told from a P4 epic explorer (which also records its epic on its task) by the event that linked it: a
@@ -1023,14 +1020,14 @@ task, which needs a report path, writes `<analysis file stem>-report.md`. A star
 At a resume, an item whose lost task was its analyzer is never respawned: it stays blocked `task_lost` and the summary lists
 it as "its analyzer was lost; re-analyze it" (`NotRespawned::Reanalyze`).
 
-**Retry** (`ops::resume_backlog::retry`, the dashboard's Retry, `docs/dashboard.md`, section 8a) is the user's respawn of
+**Retry** (`ops::resume_backlog::retry`, `backlog retry`) is the user's respawn of
 an analyzed plain top-level item blocked `task_lost` or `partial`: the resume's own respawn (brief from the stored plan,
 "Before the restart" handoff, undo of a half-spawned task, `count_respawn`), without the resume's respawn cap or its rule
 for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
 `core::backlog::retry_refusal`: it refuses an item not blocked by a lost or partial task, an epic's child (its runner
-respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. The dashboard's Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
-`backlog start`. Retry is `headwork backlog retry <id>` and the dashboard's Retry; they call the same op and refuse as it
-does. An op's refusals are a typed `ops::refusal::Refusal`, which the dashboard answers as 409; an error of any other type is a 500.
+respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
+`backlog start`. Retry is `headwork backlog retry <id>` and the console's `backlog_retry`; they call the same op and refuse as it
+does. An op's refusals are a typed `ops::refusal::Refusal`, which the console reports as a refusal; an error of any other type is a failure.
 
 ### Item to epic
 
@@ -1043,7 +1040,7 @@ calls it.
 ### The orchestrator and its skills (removed)
 
 The orchestrator session and its skills `headwork:grooming` and `headwork:planning` were removed on 2026-12-08
-(`docs/decisions/2026-12-08-remove-orchestrator.md`). What they did runs in code or on the dashboard: the user adds,
+(`docs/decisions/2026-12-08-remove-orchestrator.md`). What they did runs in code or in the console: the user adds,
 analyzes, starts and orders items there or with `headwork backlog`, and the analysis runner (section 17a) analyzes new
 ideas by itself. The analyzer tells the user itself at its grill (section 15, "The grill"); see
 `docs/decisions/2026-12-03-analyzer-grill.md`.
@@ -1060,16 +1057,15 @@ headwork backlog start --now <id>                       # an item never analyzed
 
 #### Start now
 
-`backlog start --now` (the dashboard's `Start now`, `docs/dashboard.md`, section 8a) is the user's go on an item that was
+`backlog start --now` (the console's `backlog_start` with `now`) is the user's go on an item that was
 never analyzed. It takes a plain top-level item of an agent in the backlog and refuses an epic, an epic's child, the user's
 own item and one already analyzed (a plain `start` takes that one from its plan, unchanged). The task kind is the plan's, else
 `code`, and must be listed in `[dispatch] start_now_kinds` (default `["code", "explore"]`); any other kind is a typed
-`Refusal` (409 in the dashboard), so an operational or review task is never spawned without an analysis. The flags are the
+`Refusal` (a refusal), so an operational or review task is never spawned without an analysis. The flags are the
 user's own, stored on the ticket when it was added or edited (`model`, `review`, `close`, `merge`), and the flag table's
 (`core::flags::defaults`) for each left out. The brief is the stored one, else `item_brief` with no analysis. The move into
 progress is `MoveVia::StartNow` with the reason `start now: the user's go, no analysis`, and a planned review is recorded in
 the task's flag decision as decided by `user`. The analyzed path is not changed.
-The dashboard's analyze and later actions return the same JSON as the CLI's `--json`.
 
 ## 16. Epics merge part by part
 
@@ -1099,7 +1095,7 @@ Migration 0052 adds `backlog_items.go_at`, carries every item the old night flag
 
 An item with a go (`go_at`, the time the user said go) is one the user approved to start without anyone. There is no
 night, window or switch: the go is one stored fact. Only the user sets it: `backlog edit <id> --go on|off` in their own
-terminal, or the dashboard's Go. It is refused from workers and over MCP (`backlog_edit` has no
+terminal. It is refused from workers and over MCP (`backlog_edit` has no
 go field). Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item can never start, and
 its analysis would clear the go anyway. `backlog list --go` (the `go` filter of `backlog_list`) shows only items with a
 go, a list line carries the fact `go`, and the JSON carries `go_at`. It is never exported to `backlog.md`.
@@ -1110,7 +1106,7 @@ A pick needs an item in `backlog` or in an analysis block; a paused or `dep_paus
 
 While the machine is in `normal` mode, `spawn::pump` (queue, then the item runner `ops::items::run`, then the epic runner;
 so the tick, `headwork queue`, a close's finish and resume all run it) starts ready items with the go, at any hour, in the
-backlog's order (`position`, then id; the user sets it by drag in the dashboard, `POST /api/items/order`). Ready:
+backlog's order (`position`, then id; the user sets it with the console's `backlog_order`). Ready:
 top-level, owner agent, analyzed, past `not_before`, in a project headwork runs, and in `backlog` or in Review (blocked
 `decision` by its analysis: the go approves the analysis). An item that is not ready is left alone and never claimed.
 An item of a project this machine's config does not run is skipped silently every pass on purpose: the backlog is shared
@@ -1143,7 +1139,7 @@ its claim is logged as `item-runner-error` and the pass goes on with the next.
 ### Failures and stale claims
 
 A start that fails after its claim blocks the item `task_lost` with the error as its note (one line of at most 300
-characters, `block_note_from_error`), so it shows in the "Needs you" digest and the dashboard's Retry respawns it. The go
+characters, `block_note_from_error`), so it shows in the "Needs you" digest and `backlog retry` respawns it. The go
 stays. A store write that fails inside the pass (the block, an event) is logged as `item-runner-error` together with the
 start's error, never in its place.
 
@@ -1257,18 +1253,15 @@ The page is read only and has four doors onto one value, `Store::item_view` (`It
 dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution and their `decided` findings (`reviews[].decided`: finding, resolution, summary, note, citation and `reopen`, `{to}` or `{refused}` from `review_reopen::check`, filled in by `review_reopen::annotate` on all three doors below), asks,
 newest recap per task and last reports.
 
-- `headwork backlog show <id> [--json]`: plain text that follows the dashboard's ticket panel, or the `ItemView` JSON; an
+- `headwork backlog show <id> [--json]`: plain text that is the ticket page (the text the old dashboard panel showed), or the `ItemView` JSON; an
   unknown id is an error. The first line is `#id title` (the text when there is no title). Fields always prints; Description
   (only when the text says more than the title), Dependencies, Children, Tasks, Pull requests, Activity, Reports, Replaced
   outputs and Children's outputs print only when they have lines, so an empty section leaves no heading and no `none`.
   Activity merges asks (placed at the answer time), reviews (at the finish time), recaps and reports into one list, newest
-  first; a recap and the first unused report of the same task within 600 seconds are one entry, as `entriesOf` in
-  `dash/ticket.js` merges them (recap bodies are cut to 10 lines). Reports are the current outputs without the `decision` and
-  `review_summary` kinds, each with a `view:` URL on `[dash] port` (the `/view` route for text, `/file` for a preview or
-  render). The page ends with `panel: http://127.0.0.1:<port>/#item=<id>`.
+  first; a recap and the first unused report of the same task within 600 seconds are one entry, as the page merges them (recap bodies are cut to 10 lines). Reports are the current outputs without the `decision` and
+  `review_summary` kinds, each with its path or URL.
 - The MCP tool `item_show {id}`: read only, any item of any project, for every worker; it returns the
-  JSON with `outputs` trimmed (section 19, "Reading them"). `headwork backlog show --json` and the dashboard keep full bodies.
-- The dashboard route `GET /api/items/<id>`: the same JSON, 404 for an unknown item; `/api/items/<id>/analysis` is unchanged.
+  JSON with `outputs` trimmed (section 19, "Reading them"). `headwork backlog show --json` keeps full bodies.
 
 ### Outputs stored on a ticket
 
@@ -1303,7 +1296,7 @@ Who stores what:
   item already holds as an output is left alone, so it can run again.
 - `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
   (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
-  as `id`, and an item it never worked on is refused); the user names any `id` (CLI or dashboard). An export that fails after the row
+  as `id`, and an item it never worked on is refused); the user names any `id` (CLI or console). An export that fails after the row
   is stored comes back as `export_error`. A path alone (no `body`) on a text kind is read when the file lies under a
   `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. A text
   kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `link`
@@ -1317,7 +1310,7 @@ outputs that reference the file by path; nothing is copied into a folder headwor
 `docs/decisions/2026-12-01-preview-outputs-by-path.md`).
 
 - `item_output_add {kind: preview|render, path}` (and `headwork backlog output add`) checks that the path is an existing file
-  and records, byte for byte, `size`, `sha256` and `media_type` (from the extension; absent for an extension the dashboard
+  and records, byte for byte, `size`, `sha256` and `media_type` (from the extension; absent for an extension the recorder
   does not serve) in `meta`, next to any `meta` the caller gave. A missing path is refused. Re-adding the same path replaces
   the current row as for any output.
 - A `Review` ask opened by a task that works on exactly one item attaches the file the session last sent with
@@ -1328,10 +1321,6 @@ outputs that reference the file by path; nothing is copied into a folder headwor
 - The file can move or vanish (worktree cleaned): readers never fail on it. `item_show`, `item_output_list`,
   `backlog show --json` and `GET /api/items/<id>` set `missing: true` on a preview or render whose file is gone (`false` while
   it is there; absent for other kinds), and the text forms print `[missing]`. The stored row, its hash and its history stay.
-- The dashboard serves a recorded file on `GET /api/items/<id>/outputs/<output id>/file` (`docs/dashboard.md`).
-- The dashboard serves a text output's body, read only and as plain text, on `GET /api/items/<id>/outputs/<output id>/view`;
-  only an output with a blank body whose kind carries text (not `link`) falls back to its file, inside the notes folders
-  (`docs/dashboard.md`, sections 6 and 8).
 
 Reading them: `item_output_list {id}` and `headwork backlog output list <id> [--json]` return the current outputs, the
 replaced ones (both newest first) and, for an epic, its children's current outputs. `ItemView` carries the same value as
@@ -1391,7 +1380,7 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
 `backlog_items.allow_ask` (migration 0051; a JSON array of strings, NULL when empty) holds the exact user-only commands the
 user allows the item's task to ask for (`docs/decisions/2026-12-07-start-holds.md`). Only the user sets it: `backlog edit
 <id> --allow-ask "<cmd>"` (repeatable, replacing the earlier ones) and `--no-allow-ask` with no managed `HEADWORK_SESSION`,
-and the `allow_ask` list of the dashboard's item edit. `Store::set_item_allow_ask` refuses any actor but the user with
+and the `allow_ask` list of an item edit. `Store::set_item_allow_ask` refuses any actor but the user with
 "allowed commands are set only by the user" and logs `item-allow-ask` (`item`, `commands`); no MCP tool takes the field, and
 `backlog_add`, `backlog_edit`, `plan_add`, `plan_edit` and the `analysis_*` tools refuse a call that names `allow_ask` with
 that message. Each command is checked when set with the spawn's own rule (`user_go::check_allow_ask`): one line, no
@@ -1418,7 +1407,7 @@ more than three days earlier read. A cancelled item never counts, and an epic st
   `headwork unread <id>` clears the mark. Workers refuse both; each logs `item-read` or `item-unread`. The console's
   `backlog_read` takes `id` (with `unread` to clear) or `all: true` for every unread result, exactly one of the two.
 - Answering counts as reading: when the user's answer to an ask (the dialog pick the hook records, `headwork answer`, or the
-  the dashboard's Answer button) stores a `decision` output on the item its task works on, `Store::answer_ask`
+  the console's `answer` tool) stores a `decision` output on the item its task works on, `Store::answer_ask`
   marks that item read in the same transaction (never its epic or children) and logs `item-read` with
   `{item, by: "ask", ask}`. The mark is the later of the answer time and the decision's `created_at`, so the user's own answer
   never leaves the item unread; a report stored afterwards does. The tick's settled answers (`headwork: ...`, actor `tick`)
@@ -1426,12 +1415,7 @@ more than three days earlier read. A cancelled item never counts, and an epic st
 - `backlog show` and `item_show` carry `results_read_at` and `unread`; `backlog list --unread` lists the unread items whatever
   their status; the digest has a line `unread #<id> <title>: <kind> <age>` inside its ten-line cap; `headwork board` ends with
   `unread results: N`; `/api/kanban` has an `unread` list (item, kind, created_at, title, project).
-- The dashboard shows it (`docs/dashboard.md`, section 7a): a blue dot on the Finished card and in the ticket header, an
-  "Unread results (N)" strip, a header circle with N, and `POST /api/items/<id>/read` and `/unread` (section 8a). The strip's
-  `Mark all read (N)` button (with a token; N is the full count) asks `Mark N results read?` and posts
-  `POST /api/items/read-all` with `{}`, which marks every unread result read and answers `{marked: [ids]}`. The ticket
-  buttons `Mark read` and `Mark unread` call them, and so does opening a report, plan or decision output of an unread item
-  (once, with a token). A GET never changes the mark.
+- The mark is set by `backlog read <id>` (or `read --all`, the console's `backlog_read`) and cleared by `backlog unread <id>`. Showing an item never changes the mark.
 
 ## 20. Refinement: `backlog refine`
 
@@ -1501,9 +1485,8 @@ explorer never edits an item itself, and a proposal the page cannot map has no b
 
 Two plan facts keep tasks of one project from colliding: `migration` (the task adds a numbered store migration) and
 `scene` (the me-sim scene id it works on). The analyzer and an epic's explorer plan them with `analysis_brief`,
-`plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the dashboard's JSON routes (`POST /api/items` and
-`/api/items/<id>/edit`) set them too; the dashboard has no form field for them. A scene has one rule in core (`check_scene`, `parse_scene`)
-for every input path (CLI, dashboard, MCP; the store only trims): trimmed, at most 100 characters, no control characters;
+`plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the console's `backlog_edit` set them too. A scene has one rule in core (`check_scene`, `parse_scene`)
+for every input path (CLI, console, MCP; the store only trims): trimmed, at most 100 characters, no control characters;
 blank is none on adds and spawns and clears it on edits (`--scene ""`, `""` in `plan_edit` or the edit
 route). `--migration off` (or `false`) clears the migration. Migration 0051 added both columns.
 They are stored on the item (`backlog_items.migration`, `backlog_items.scene`) and copied to the task row
@@ -1521,7 +1504,7 @@ INSERT (`NewTask.holds`).
   never hold each other (a deliberate exception to the one-agent-per-scene rule: the lead hands its scene to its part and
   coordinates instead of editing it); two parts of one lead on one scene do.
 - The guard is `Store::start_task`: it refuses as `Refusal::Held` (`start-held: held: task X holds ...`), so every start
-  path is covered (the queue, the item and epic runners, a CLI spawn, the dashboard). A held task stays `queued` and
+  path is covered (the queue, the item and epic runners, a CLI spawn, the console). A held task stays `queued` and
   starts in the first pump after its holder closes. The `refused` event is logged once while the same hold repeats.
 - The item and epic runners check an item's plan before they claim it. A held item takes no item or stage slot and the
   runner moves on; `item-held` (`item`, `holder`, `hold`) is logged once per item and holder.
@@ -1529,4 +1512,4 @@ INSERT (`NewTask.holds`).
 
 ## 23. The follow-up item of a PR comment
 
-A counting comment on a pull request that is merged or closed, whose task is closed, has nobody to receive it. The tick files a backlog item for it (epic #501, `docs/internals.md`, "Comments with no live session"): in the closed task's project, owned by the agent, task kind `code`, with the text `Answer the user's comment on <url>: "<quote>"`, the title `Answer the comment on PR #N`, the stored brief that holds every comment in full, and the notes that name the pull request and the old item (`Follows #N`). It is started at once as an ordinary item spawn linked to the item, so it shows on the board and the dashboard like any other item. The task opens a new branch and pull request and answers each comment with `pr_reply`; the comments are routed to it. There is one item per pull request while it is open: later comments go to its task. The old task and its item are never reopened. The event is `pr-comment-followup`.
+A counting comment on a pull request that is merged or closed, whose task is closed, has nobody to receive it. The tick files a backlog item for it (epic #501, `docs/internals.md`, "Comments with no live session"): in the closed task's project, owned by the agent, task kind `code`, with the text `Answer the user's comment on <url>: "<quote>"`, the title `Answer the comment on PR #N`, the stored brief that holds every comment in full, and the notes that name the pull request and the old item (`Follows #N`). It is started at once as an ordinary item spawn linked to the item, so it shows on the board like any other item. The task opens a new branch and pull request and answers each comment with `pr_reply`; the comments are routed to it. There is one item per pull request while it is open: later comments go to its task. The old task and its item are never reopened. The event is `pr-comment-followup`.

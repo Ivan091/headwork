@@ -26,10 +26,10 @@ run is a `tick-loop-run` event in `headwork log`. When the installed program is 
 schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build: the Windows launcher, at once, and launchd.
 
 The loop runs two kinds of pass. A full pass (every stage) runs every `[tick] every_s`; a fast pass runs only the stages that start no
-child process when nothing is due (`dash`, `host_loss`, `asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
+child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
 `launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
-`headwork tick --nudge` does it, and so do the stop and session-end hooks and a dashboard write that starts a task or answers an ask.
-The dashboard is the first stage, so it is served within a fast pass of the loop starting. A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log`, and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
+`headwork tick --nudge` does it, and so do the stop and session-end hooks and a console write that starts a task or answers an ask.
+A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log`, and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state. `runaway` keeps dividing by the time since the last full pass, its own last run.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh`, wmux and
@@ -126,35 +126,29 @@ See `docs/decisions.md` (2026-11-18, folder trust).
 
 The orchestrator session was removed on 2026-12-08 (`docs/decisions/2026-12-08-remove-orchestrator.md`; the switch that
 preceded it is `docs/decisions/2026-12-08-orchestrator-off.md`, which maps each standing orchestrator rule to the code
-that replaced it). The dashboard is where tickets are made, analyzed, started and answered, from the PC or the phone over
-the tailnet (`docs/dashboard.md`, sections 8a to 8c); the tick's notifications are how failures reach the user.
+that replaced it). The console (`headwork console`, from the PC or through the Claude app with Remote Control on the phone) and the CLI are where tickets are made, analyzed, started and answered; the tick's notifications are how failures reach the user. The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`).
 
-- The tick starts `headwork dash` on the dashboard port when `[dash] enabled` holds and nothing serves it, without opening
-  a browser (event `dash-started`; a server that will not start is a `tick-error` finding). A `headwork restart` ends the
-  dashboard, and the first tick after it starts it again.
 - What the tick reports (a spawn that timed out, a launch it retried, a lost session, a close after the merge grace, a
   failed review respawn, a stall) goes to the notifier under its finding, so `[notify] push` decides what pushes; the
   me-studio push outbox goes out as the host notification alone.
 - Workers' rules name `headwork` where a parent is named and carry a "No orchestrator" section: the report on the ticket
   and the `report` tool are what reach the user.
-- `headwork doctor` checks `notifier` (the terminal host answers) and `dash` (a dashboard serves the port and accepts the
-  saved write token); either failing fails doctor.
+- `headwork doctor` checks `notifier` (the terminal host answers); a failing notifier fails doctor.
 - The retired keys `[orchestrator]`, `hooks.orchestrator_writable` and `hooks.orchestrator_repos` are ignored with one
   warning; migration note `migrations/2026-12-08-remove-orchestrator.toml` asks the user to delete them and the orphaned
   `~/.headwork/rules/orchestrator.md`.
 
 ## The console
 
-`headwork console [--model M] [--effort E] [--here] [--continue] [--new] [--project P]` opens a Claude session for steering headwork when the
-dashboard is out of reach or a change takes many steps (`docs/decisions/2026-12-09-console-session.md`). It acts only on
-the user's words, through the dashboard's own ops, logged as actor `console`; its rules are `rules/console.md` (override
+`headwork console [--model M] [--effort E] [--here] [--continue] [--new] [--project P]` opens a Claude session for steering headwork when a change takes many steps or you are on the phone (`docs/decisions/2026-12-09-console-session.md`). It acts only on
+the user's words, through the shared action ops (`ops/actions.rs`), logged as actor `console`; its rules are `rules/console.md` (override
 in `<home>/rules/console.md`).
 
 - By default it opens a pane in the host, in the workspace `headwork console`, running `headwork console --here` there;
   `--here` runs it in the current terminal. The session is `claude --remote-control` (the phone reaches it in the Claude
   app), Haiku in auto mode at effort medium unless named, in `<home>/console/`, with the role `console` in its environment.
   The model and effort are the flag, else `[console] model` and `effort` in `config.toml`, else haiku and medium
-  (`docs/decisions/2026-12-11-console-haiku-forwarder.md`); the dashboard's New console uses the config too.
+  (`docs/decisions/2026-12-11-console-haiku-forwarder.md`).
 - It forwards and nothing else. `claude` starts with `--tools AskUserQuestion` (no Bash, Read, Edit, Write, Grep, WebFetch or
   Agent), `--strict-mcp-config` with `<home>/console/mcp.json` naming only `headwork mcp` (so no plugin or claude.ai
   connector server), `--allowedTools mcp__headwork__*` (no call prompts) and `ENABLE_TOOL_SEARCH=false` (every tool loads up
@@ -167,7 +161,6 @@ in `<home>/rules/console.md`).
   (`docs/decisions/2026-12-10-several-consoles.md`). `--project P` runs it in P's main checkout instead of `<home>/console/`, so
   P's `CLAUDE.md` is its context; without `--new`, `--project P` focuses the console already running in P's checkout and otherwise starts one. The rules and guard are the same there (no edits, git writes or builds), and an unknown
   project is an error naming the known ones.
-  The dashboard's Machine panel lists every live console with Focus, and has New console with a project pick (`POST /api/console`).
 - `--continue` resumes the newest ended console conversation in the folder it ran in (`--project` with a different folder is refused), under the title the opener chose or, when a live console holds it, the lowest free one; without it every console starts fresh. Close it with `/exit`.
 - It has read tools (also `recap_show`, a task's newest recap, and `review_show`, a review's findings), the backlog's tools
   and the task actions (close, drop, cancel, queue, answer, clean, reap, review reopen), and no spawn: work starts from a
@@ -188,24 +181,22 @@ It is the console's launcher over another profile (`ops::console::Profile`): a p
 and focus rules, and the role `desk` in its environment.
 
 - **Model.** Opus at effort high unless named: the flag, else `[desk] model` and `effort` in `config.toml`, else opus and high
-  (the dashboard's New desk uses the config too). Auto mode. Each launch writes `<home>/desk/.claude/settings.json` with
+  Auto mode. Each launch writes `<home>/desk/.claude/settings.json` with
   `model`, `effortLevel` and `permissions.defaultMode: "auto"`, so a resume from the Claude app in that folder stays put; a
   `--project` desk gets the same through `--settings <home>/desk/settings.json`, never a file in the checkout.
 - **Tools.** Every built-in tool, the plugin and the user's own MCP servers (no `--tools`, no `--strict-mcp-config`, tool
   search on). headwork's MCP server gives it the console's tool set (`docs/internals.md`, "Console tools"), logged as actor
   `desk`; `config_edit` keeps the same `config.toml.console-backup`.
-- **Guard.** `desk-edit` (no Edit or Write in a project's checkout or a worktree, nor `state.db` or the dashboard token),
+- **Guard.** `desk-edit` (no Edit or Write in a project's checkout or a worktree, nor `state.db`),
   `desk-git`, `desk-build`, `desk-delivery` and `desk-admin` (`docs/headwork-guard-rules.md`). A project change is a
   backlog item. The stop rule's plain-question check applies. Rules: `rules/desk.md` (override `<home>/rules/desk.md`).
 - **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` and `leftovers` treat it as any managed session.
 - **Listings.** `headwork board` shows live desks under "sessions without a task" (and `desk` in its JSON), `headwork doctor`
-  has a `desk` check (information only), `headwork usage --by role` shows `desk`, and the dashboard's Machine panel lists
-  every live desk with Focus and has New desk with a project pick (`POST /api/desk`, `{new?, project?, session?}`, the
-  console route's twin, model and effort from `[desk]`).
+  has a `desk` check (information only), `headwork usage --by role` shows `desk`.
 
 ## Restart: park, then resume
 
-`headwork restart` (below) does all of this in one go. Before restarting the computer, press Park in the dashboard's Machine panel (`docs/dashboard.md`, section 8c; Resume there after the restart), or run `headwork park` by hand; a finished park sends a notification saying whether it is safe to restart. It waits
+`headwork restart` (below) does all of this in one go. Before restarting the computer, run `headwork park` (or ask the console to; `headwork resume` after the restart); a finished park sends a notification saying whether it is safe to restart. It waits
 up to `--deadline` seconds (default 300) for each session's recap and each `checkpoint` job's next checkpoint, asks
 every worker to exit in one pass of the outside exit ladder (so the park takes one ladder however many workers run),
 then closes the panes, ends what stayed and prints "safe to restart". After the restart start wmux and run `headwork resume`; the panes come
@@ -226,8 +217,7 @@ resume has run, it exits at once without waiting for the host, so the task is sa
 and cancelled tasks are never parked, so it never brings them back.
 
 The park process holds `<home>/park.lock` for its whole run. It waits up to 3 s to take it, and when it cannot it refuses ("a park is
-already running"). A machine that is `parking` with the lock free is a stalled park (its process died): `headwork park` or the
-dashboard's Park carries it on with a new deadline. A detached start (the dashboard's Park) first writes
+already running"). A machine that is `parking` with the lock free is a stalled park (its process died): `headwork park` carries it on with a new deadline. A detached start (the console's park tool) first writes
 `<home>/park.starting`; for 30 s after it a free lock still counts as a park starting, not a stalled one, so a second click or tool call
 is refused, in any mode, instead of starting a second process. The park process removes the marker once it holds the lock. The detached runs append their output to `<home>/park.log` and `<home>/resume.log`.
 
@@ -250,12 +240,11 @@ for how it once worked. A `headwork resume` started inside a pane it is about to
 
 `headwork restart [--deadline 300] [--wait 120]` is park, stop, resume in one run (decision
 `docs/decisions/2026-12-03-restart-command.md`). It parks every session and job (from their recaps),
-ends the `headwork tick` and `headwork dash` processes of this home, and the `headworkw` launcher that supervises
+ends the `headwork tick` process of this home, and the `headworkw` launcher that supervises
 `tick --loop` first (never itself or its ancestors; MCP servers and session launchers went with the park), and a running
 scheduled tick (`schtasks /End`), so no `headwork.exe` and no tick lock stays
 held, names what still holds the folder of a parked or interrupted task, starts the tick again (`schtasks /Run`, only when
-the task exists; the macOS launch agent has `KeepAlive`, so launchd starts the loop again within its 30 s throttle) and resumes what was parked. The dashboard is
-ended and not started again: it runs in a terminal. Ending the scheduled tick can cut it mid-action; the next tick
+the task exists; the macOS launch agent has `KeepAlive`, so launchd starts the loop again within its 30 s throttle) and resumes what was parked. Ending the scheduled tick can cut it mid-action; the next tick
 reconciles the store with the panes, and the event `restart-stopped-processes` records what was ended.
 
 Run in a terminal pane, or under a session's `claude`, it goes on detached, because the park closes that pane:
@@ -343,7 +332,7 @@ things start it, each as a detached process logged `update-triggered`: the close
 and by hand: `headwork update`. `--to <tag>` installs a given release, newer
 or older (a rollback), and is the user's only. Workers no longer build or install after a merge.
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
-`update-failed` until a later release installs, and sends a host notification; the notifier and the dashboard carry it (no `update.json` notice is written any more). Each is told once.
+`update-failed` until a later release installs, and sends a host notification; the notifier carries it (no `update.json` notice is written any more). Each is told once.
 
 The release's first job, `full-gate`, lists the `gate.yml` runs of the commit being released (`gh run list --workflow gate.yml
 --commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run the same jobs as a pull request: Windows in three partitions, and
@@ -517,7 +506,6 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `restore` | lists the copies only |
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
 | `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, refine, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
-| `dash --port P` | serves the sandbox store; its writes that act outside the store (analyze, start, unblock, retry, cancel task, and every task and machine action of `docs/dashboard.md` section 8c: answer, close, force-close, drop, clean, reap, park, resume) are refused; it does not restart itself for a new build |
 | `tick`, `tick --json` | reconciles the sandbox store on fakes, with the stages that reach outside it left out (below); `--install` and `--uninstall` are refused |
 | `mcp --serve` | serves the MCP tools over the sandbox store, on the fake hosts; the caller's role comes from `HEADWORK_SESSION` (below) |
 | `dev` | as everywhere |
@@ -525,8 +513,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
-`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
-the default port, with `--open` or with `--takeover`.
+`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`.
 
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
 (`headwork_adapters::git::FakeGit`, no pull requests), so no pane is touched and nothing asks GitHub. The actor is the
@@ -566,8 +553,7 @@ store. Left out over a sandbox, because they read or act outside the store: work
 (`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, and `Env::worktrees` refuses every
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` and `migrations` stages (the synced
-repository and the migration repositories), the `reap` stage (it reads and ends machine processes), the `dash` stage (it
-starts a server), `queue` and `auto_resumes` (they start sessions). The stages that write files
+repository and the migration repositories), the `reap` stage (it reads and ends machine processes), `queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.
 
 ## PR comments with no live session

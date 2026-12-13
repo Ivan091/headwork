@@ -1,5 +1,7 @@
 # The dashboard keeps its write token in localStorage (2026-12-09)
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Backlog #528.
 
 - Before: `dash/token.js` kept the token in `sessionStorage`, which dies with the tab. Since the orchestrator was removed

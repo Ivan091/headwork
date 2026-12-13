@@ -233,7 +233,7 @@ No migration (a migration would itself break pinned launchers, decisions 2026-11
 tick's `findings` table (`raise_finding`), which already deduplicates them. Events keep the history: `update-started`,
 `update-skipped` (only for a reason worth reading), `update-failed`, `update-installed`, `checkout-not-forwarded`,
 and `update-triggered` (what started a detached update: `close`, `tick` or the user's command, with its arguments and pid
-or the reason it did not start). Downloads older than the newest three releases are deleted. The `update.json` `notices` the orchestrator took at its next prompt went with it on 2026-12-08: the notifier and the dashboard carry what they said.
+or the reason it did not start). Downloads older than the newest three releases are deleted. The `update.json` `notices` the orchestrator took at its next prompt went with it on 2026-12-08: the notifier carries what they said.
 
 ### Reporting
 

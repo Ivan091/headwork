@@ -1,5 +1,7 @@
 # The dash guard reads which `HEADWORK_HOME` reaches the dash command
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Backlog #467, a follow-up of #465's review. `worker-dash-write` opened a worker's `headwork dash` whenever the line set
 `HEADWORK_HOME` to a throwaway folder anywhere, so `HEADWORK_HOME=/tmp/x true; headwork dash --rotate-token` ran over the
 user's home unrefused. The second gap the review named, `cargo run` without `--`, had already been closed by the

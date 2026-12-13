@@ -1,5 +1,7 @@
 # The dashboard reopens review findings
 
+Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
+
 Date: 2026-12-02. Backlog #292, part 3 (#366).
 
 - **Route.** `POST /api/findings/<id>/reopen` with an optional `{note}`, through the existing write admission, runs
