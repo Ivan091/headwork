@@ -9,17 +9,14 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::path::Path;
 
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::actions::{
-    self, ActionPath, EVENT_DASH_WRITE, ItemVerb, WriteAction, WriteAnswer, WritePath,
+    self, ActionPath, EVENT_ACTION_WRITE, ItemVerb, WriteAction, WriteAnswer, WritePath,
 };
 use headwork::ops::backlog::{self, AddRequest};
-use headwork::ops::detached::Detach;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogStatus, BlockReason, ItemKind, ItemStatus, MoveVia, OutputKind, Target,
@@ -27,7 +24,7 @@ use headwork_core::backlog::{
 use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
 use headwork_core::{Actor, Config, Trigger};
 use headwork_store::{
-    BacklogFilter, BacklogMove, EventFilter, ItemPlan, ItemShape, NewOutput, Store,
+    BacklogEdit, BacklogFilter, BacklogMove, EventFilter, ItemPlan, ItemShape, NewOutput, Store,
 };
 
 struct World {
@@ -37,92 +34,6 @@ struct World {
     host: FakeHost,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     dir: common::TestDir,
-}
-
-fn positive_id(id: &str) -> Option<i64> {
-    if id.is_empty() || id.len() > 18 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    id.parse().ok().filter(|id| *id > 0)
-}
-
-fn action_path_of(path: &str) -> Option<ActionPath> {
-    match path {
-        "/api/clean" => return Some(ActionPath::Clean),
-        "/api/reap" => return Some(ActionPath::Reap),
-        "/api/park" => return Some(ActionPath::Park),
-        "/api/resume" => return Some(ActionPath::Resume),
-        "/api/console" => return Some(ActionPath::Console),
-        "/api/desk" => return Some(ActionPath::Desk),
-        "/api/dispatch/pause" => return Some(ActionPath::DispatchPause),
-        "/api/dispatch/resume" => return Some(ActionPath::DispatchResume),
-        _ => {}
-    }
-    if let Some(rest) = path.strip_prefix("/api/asks/") {
-        let (id, verb) = rest.split_once('/')?;
-        return (verb == "answer")
-            .then(|| positive_id(id))
-            .flatten()
-            .map(|ask| ActionPath::Answer { ask });
-    }
-    let (id, verb) = path.strip_prefix("/api/tasks/")?.split_once('/')?;
-    let task = positive_id(id)?;
-    match verb {
-        "close" => Some(ActionPath::Close { task }),
-        "drop" => Some(ActionPath::Drop { task }),
-        _ => None,
-    }
-}
-
-fn write_path_of(path: &str) -> Option<WritePath> {
-    if let Some(action) = action_path_of(path) {
-        return Some(WritePath::Action(action));
-    }
-    match path {
-        "/api/items" => return Some(WritePath::Add),
-        "/api/items/analyze" => return Some(WritePath::Analyze),
-        "/api/items/cancel" => return Some(WritePath::Cancel),
-        "/api/groom" => return Some(WritePath::Groom),
-        "/api/items/go" => return Some(WritePath::Go),
-        "/api/items/order" => return Some(WritePath::Order),
-        "/api/items/read-all" => return Some(WritePath::ReadAll),
-        _ => {}
-    }
-    if let Some(rest) = path.strip_prefix("/api/tasks/") {
-        let (id, verb) = rest.split_once('/')?;
-        return (verb == "cancel")
-            .then(|| positive_id(id))
-            .flatten()
-            .map(|id| WritePath::CancelTask { id });
-    }
-    if let Some(rest) = path.strip_prefix("/api/findings/") {
-        let (id, verb) = rest.split_once('/')?;
-        return (verb == "reopen")
-            .then(|| positive_id(id))
-            .flatten()
-            .map(|id| WritePath::ReopenFinding { id });
-    }
-    let (id, verb) = path.strip_prefix("/api/items/")?.split_once('/')?;
-    let id = positive_id(id)?;
-    match verb {
-        "reanalyze" => return Some(WritePath::Reanalyze { id }),
-        "edit" => return Some(WritePath::Edit { id }),
-        "depend" => return Some(WritePath::Depend { id }),
-        "undepend" => return Some(WritePath::Undepend { id }),
-        "block" => return Some(WritePath::Block { id }),
-        _ => {}
-    }
-    if let Some(rest) = verb.strip_prefix("outputs/") {
-        let (output, action) = rest.split_once('/')?;
-        return (action == "reread")
-            .then(|| positive_id(output))
-            .flatten()
-            .map(|output| WritePath::RereadOutput { item: id, output });
-    }
-    Some(WritePath::Item {
-        id,
-        verb: ItemVerb::of(verb)?,
-    })
 }
 
 fn forward(path: &Path) -> String {
@@ -200,54 +111,17 @@ fn add_shaped(w: &mut World, text: &str, shape: ItemShape) -> i64 {
         .id
 }
 
-/// Records the detached commands a park or resume would start, and starts nothing. With `db` it also records the
-/// machine mode the store was in when each command started; with `fail` it refuses to start.
-#[derive(Debug, Default)]
-struct RecordDetach {
-    started: std::cell::RefCell<Vec<Vec<String>>>,
-    logs: std::cell::RefCell<Vec<PathBuf>>,
-    modes: std::cell::RefCell<Vec<String>>,
-    db: Option<PathBuf>,
-    fail: bool,
-}
-
-impl Detach for RecordDetach {
-    fn detach(&self, command: &mut Command, log: &Path) -> anyhow::Result<u32> {
-        if self.fail {
-            anyhow::bail!("no such program");
-        }
-        let argv = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        self.started.borrow_mut().push(argv);
-        self.logs.borrow_mut().push(log.to_path_buf());
-        if let Some(db) = &self.db {
-            let store = Store::open_read_only(db)?;
-            self.modes
-                .borrow_mut()
-                .push(store.machine_mode()?.to_string());
-        }
-        Ok(4242)
-    }
-}
-
 fn write(w: &mut World, action: &WriteAction) -> WriteAnswer {
-    write_detached(w, action, &RecordDetach::default())
-}
-
-fn write_detached(w: &mut World, action: &WriteAction, detach: &RecordDetach) -> WriteAnswer {
-    write_with_git(w, action, detach, &headwork_adapters::git::FakeGit::new())
+    write_with_git(w, action, &headwork_adapters::git::FakeGit::new())
 }
 
 fn write_with_git(
     w: &mut World,
     action: &WriteAction,
-    detach: &RecordDetach,
     git: &headwork_adapters::git::FakeGit,
 ) -> WriteAnswer {
     let env = env!(w);
-    actions::run(&mut w.store, &env, git, detach, action)
+    actions::run(&mut w.store, &env, git, action)
 }
 
 fn item_write(w: &mut World, id: i64, verb: ItemVerb) -> WriteAnswer {
@@ -317,7 +191,7 @@ fn dash_events(w: &World) -> Vec<serde_json::Value> {
         })
         .unwrap()
         .into_iter()
-        .filter(|event| event.kind == EVENT_DASH_WRITE)
+        .filter(|event| event.kind == EVENT_ACTION_WRITE)
         .map(|event| event.data)
         .collect()
 }
@@ -812,7 +686,6 @@ fn a_refused_analysis_says_why_in_error() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
-        &RecordDetach::default(),
         &WriteAction::Reanalyze { id, note: None },
     );
     assert_eq!(refused.status, 409, "{}", refused.body);
@@ -959,17 +832,7 @@ fn read_and_unread_move_the_mark_and_log_the_write() {
     let id = add_item(&mut w, "Explored");
     let env = env!(w);
     backlog::finish(&mut w.store, &env, id, Some("done")).unwrap();
-    let ticket = write(
-        &mut w,
-        &WriteAction::Groom {
-            project: "demo".to_owned(),
-        },
-    );
-    let explorer = w
-        .store
-        .find_task(ticket.body["spawned"]["task"].as_str().unwrap())
-        .unwrap()
-        .unwrap();
+    let explorer = spawn_explorer(&mut w, "explorer");
     w.store
         .add_output(
             &NewOutput {
@@ -1045,19 +908,7 @@ fn read_events(w: &World) -> Vec<i64> {
 #[test]
 fn read_all_marks_every_unread_result_with_one_event_each_and_a_worker_is_refused() {
     let mut w = analysis_world();
-    let ticket = write(
-        &mut w,
-        &WriteAction::Groom {
-            project: "demo".to_owned(),
-        },
-    );
-    let explorer = w
-        .store
-        .find_task(ticket.body["spawned"]["task"].as_str().unwrap())
-        .unwrap()
-        .unwrap()
-        .id
-        .0;
+    let explorer = spawn_explorer(&mut w, "explorer").id.0;
     let first = explored_item(&mut w, explorer, "First explored");
     let second = explored_item(&mut w, explorer, "Second explored");
     assert_eq!(w.store.unread_results().unwrap().len(), 2, "two unread");
@@ -1070,14 +921,13 @@ fn read_all_marks_every_unread_result_with_one_event_each_and_a_worker_is_refuse
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
-        &RecordDetach::default(),
-        &post("/api/items/read-all", "{}"),
+        &post(WritePath::ReadAll, "{}"),
     );
     assert_ne!(refused.status, 200, "{}", refused.body);
     assert_eq!(w.store.unread_results().unwrap().len(), 2, "nothing marked");
     assert!(read_events(&w).is_empty(), "no event");
 
-    let answer = write(&mut w, &post("/api/items/read-all", "{}"));
+    let answer = write(&mut w, &post(WritePath::ReadAll, "{}"));
     assert_eq!(answer.status, 200, "{}", answer.body);
     let mut marked: Vec<i64> = answer.body["marked"]
         .as_array()
@@ -1092,103 +942,18 @@ fn read_all_marks_every_unread_result_with_one_event_each_and_a_worker_is_refuse
     events.sort_unstable();
     assert_eq!(events, vec![first, second], "one item-read each");
 
-    let again = write(&mut w, &post("/api/items/read-all", "{}"));
+    let again = write(&mut w, &post(WritePath::ReadAll, "{}"));
     assert_eq!(again.status, 200, "{}", again.body);
     assert_eq!(again.body["marked"], serde_json::json!([]), "nothing left");
     assert_eq!(read_events(&w).len(), 2, "no new event");
 }
 
-#[test]
-fn the_go_button_sets_the_go_of_an_analyzed_item_and_starts_an_idea_never_analyzed() {
-    let mut w = analysis_world();
-    let analyzed = in_review(&mut w, "Analyzed");
-    let idea = add_item(&mut w, "Never analyzed");
-    let go = write(
-        &mut w,
-        &WriteAction::Go {
-            ids: vec![analyzed],
-            on: true,
-        },
-    );
-    assert_eq!(go.status, 200, "{}", go.body);
-    assert!(w.store.backlog_item(analyzed).unwrap().go_at.is_some());
-    let refused = write(
-        &mut w,
-        &WriteAction::Go {
-            ids: vec![idea],
-            on: true,
-        },
-    );
-    assert_eq!(refused.status, 409, "{}", refused.body);
-    assert!(w.store.backlog_item(idea).unwrap().go_at.is_none());
-    let started = item_write(&mut w, idea, ItemVerb::StartNow);
-    assert_eq!(started.status, 200, "{}", started.body);
-    assert_eq!(status(&w, idea), BacklogStatus::InProgress);
-    assert!(
-        write_path_of("/api/items/1/groom").is_none(),
-        "the groom item action is gone"
-    );
+fn post(path: WritePath, body: &str) -> WriteAction {
+    WriteAction::parse(path, body.as_bytes()).unwrap()
 }
 
-#[test]
-fn drop_cancelled_deps_frees_an_item_blocked_for_a_cancelled_dependency() {
-    let mut w = analysis_world();
-    let dep = add_item(&mut w, "Dependency");
-    let id = add_item(&mut w, "Waiter");
-    {
-        let env = env!(w);
-        backlog::depend(&mut w.store, &env, id, &[dep]).unwrap();
-    }
-    let refused = item_write(&mut w, id, ItemVerb::DropCancelledDeps);
-    assert_eq!(refused.status, 409, "{}", refused.body);
-    let env = env!(w);
-    backlog::cancel(&mut w.store, &env, dep, None).unwrap();
-    assert_eq!(
-        status(&w, id).block().map(|block| block.reason),
-        Some(BlockReason::DepCancelled)
-    );
-    let answer = item_write(&mut w, id, ItemVerb::DropCancelledDeps);
-    assert_eq!(answer.status, 200, "{}", answer.body);
-    assert_eq!(w.store.backlog_item(id).unwrap().deps, Vec::<i64>::new());
-    assert_eq!(status(&w, id), BacklogStatus::Backlog);
-    last_event(&w, "drop-cancelled-deps", &[id]);
-}
-
-#[test]
-fn start_deps_analyzes_the_idea_on_the_frontier_and_refuses_an_id_off_it() {
-    let mut w = analysis_world();
-    let far = add_item(&mut w, "Far");
-    let near = add_item(&mut w, "Near");
-    let top = add_item(&mut w, "Top");
-    {
-        let env = env!(w);
-        backlog::depend(&mut w.store, &env, near, &[far]).unwrap();
-        backlog::depend(&mut w.store, &env, top, &[near]).unwrap();
-    }
-    let off = write(
-        &mut w,
-        &post(
-            &format!("/api/items/{top}/start-deps"),
-            &format!(r#"{{"ids":[{near}]}}"#),
-        ),
-    );
-    assert_eq!(off.status, 409, "{}", off.body);
-    let started = write(&mut w, &post(&format!("/api/items/{top}/start-deps"), "{}"));
-    assert_eq!(started.status, 200, "{}", started.body);
-    assert_eq!(started.body["results"][0]["item"], far);
-    assert_eq!(started.body["results"][0]["action"], "Analyze");
-    assert_eq!(started.body["results"][0]["started"], true);
-    last_event(&w, "start-deps", &[top]);
-    let again = write(&mut w, &post(&format!("/api/items/{top}/start-deps"), "{}"));
-    assert_eq!(again.status, 409, "{}", again.body);
-}
-
-fn post(path: &str, body: &str) -> WriteAction {
-    WriteAction::parse(write_path_of(path).unwrap(), body.as_bytes()).unwrap()
-}
-
-fn refused_body(path: &str, body: &str) -> u16 {
-    WriteAction::parse(write_path_of(path).unwrap(), body.as_bytes())
+fn refused_body(path: WritePath, body: &str) -> u16 {
+    WriteAction::parse(path, body.as_bytes())
         .unwrap_err()
         .status
 }
@@ -1198,7 +963,7 @@ fn edit_changes_the_fields_and_clears_a_date_with_null() {
     let mut w = analysis_world();
     let id = add_item(&mut w, "Old text");
     let action = post(
-        &format!("/api/items/{id}/edit"),
+        WritePath::Edit { id },
         r#"{"text":"New text","project":"demo","not_before":"2026-12-20","due":"2026-12-31","owner":"user",
             "append":"a note","section":"Ideas","review":2,"model":"sonnet","effort":"medium"}"#,
     );
@@ -1218,7 +983,7 @@ fn edit_changes_the_fields_and_clears_a_date_with_null() {
     let cleared = write(
         &mut w,
         &post(
-            &format!("/api/items/{id}/edit"),
+            WritePath::Edit { id },
             r#"{"not_before":null,"due":null,"section":null}"#,
         ),
     );
@@ -1244,17 +1009,11 @@ fn edit_moves_an_item_under_an_epic_and_out_again() {
     let id = add_item(&mut w, "A child");
     let into = write(
         &mut w,
-        &post(
-            &format!("/api/items/{id}/edit"),
-            &format!(r#"{{"parent":{epic}}}"#),
-        ),
+        &post(WritePath::Edit { id }, &format!(r#"{{"parent":{epic}}}"#)),
     );
     assert_eq!(into.status, 200, "{}", into.body);
     assert_eq!(w.store.backlog_item(id).unwrap().parent, Some(epic));
-    let out = write(
-        &mut w,
-        &post(&format!("/api/items/{id}/edit"), r#"{"parent":null}"#),
-    );
+    let out = write(&mut w, &post(WritePath::Edit { id }, r#"{"parent":null}"#));
     assert_eq!(out.status, 200, "{}", out.body);
     assert_eq!(w.store.backlog_item(id).unwrap().parent, None);
 }
@@ -1270,17 +1029,20 @@ fn edit_bodies_are_checked() {
         r#"{"merge":"sometimes"}"#,
         r#"{"scene":"a\nb"}"#,
     ] {
-        assert_eq!(refused_body("/api/items/3/edit", body), 400, "{body}");
+        assert_eq!(refused_body(WritePath::Edit { id: 3 }, body), 400, "{body}");
     }
     let long = "s".repeat(101);
     assert_eq!(
-        refused_body("/api/items/3/edit", &format!(r#"{{"scene":"{long}"}}"#)),
+        refused_body(
+            WritePath::Edit { id: 3 },
+            &format!(r#"{{"scene":"{long}"}}"#)
+        ),
         400,
         "a 101-character scene"
     );
     assert_eq!(
         refused_body(
-            "/api/items",
+            WritePath::Add,
             &format!(r#"{{"text":"x","project":"demo","scene":"{long}"}}"#)
         ),
         400,
@@ -1288,14 +1050,14 @@ fn edit_bodies_are_checked() {
     );
     assert_eq!(
         refused_body(
-            "/api/items",
+            WritePath::Add,
             r#"{"text":"x","project":"demo","scene":"a\u0007b"}"#
         ),
         400,
         "a control character in a scene on an add"
     );
     let mut w = analysis_world();
-    let answer = write(&mut w, &post("/api/items/99/edit", r#"{"text":"x"}"#));
+    let answer = write(&mut w, &post(WritePath::Edit { id: 99 }, r#"{"text":"x"}"#));
     assert_eq!(answer.status, 409, "{}", answer.body);
 }
 
@@ -1306,10 +1068,7 @@ fn depend_and_undepend_block_and_free_an_item() {
     let id = add_item(&mut w, "Waiter");
     let answer = write(
         &mut w,
-        &post(
-            &format!("/api/items/{id}/depend"),
-            &format!(r#"{{"on":[{dep}]}}"#),
-        ),
+        &post(WritePath::Depend { id }, &format!(r#"{{"on":[{dep}]}}"#)),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(w.store.backlog_item(id).unwrap().deps, vec![dep]);
@@ -1321,16 +1080,13 @@ fn depend_and_undepend_block_and_free_an_item() {
 
     let own = write(
         &mut w,
-        &post(
-            &format!("/api/items/{id}/depend"),
-            &format!(r#"{{"on":[{id}]}}"#),
-        ),
+        &post(WritePath::Depend { id }, &format!(r#"{{"on":[{id}]}}"#)),
     );
     assert_eq!(own.status, 409, "{}", own.body);
     let cycle = write(
         &mut w,
         &post(
-            &format!("/api/items/{dep}/depend"),
+            WritePath::Depend { id: dep },
             &format!(r#"{{"on":[{id}]}}"#),
         ),
     );
@@ -1338,23 +1094,20 @@ fn depend_and_undepend_block_and_free_an_item() {
 
     let freed = write(
         &mut w,
-        &post(
-            &format!("/api/items/{id}/undepend"),
-            &format!(r#"{{"on":{dep}}}"#),
-        ),
+        &post(WritePath::Undepend { id }, &format!(r#"{{"on":{dep}}}"#)),
     );
     assert_eq!(freed.status, 200, "{}", freed.body);
     assert_eq!(status(&w, id), BacklogStatus::Backlog);
     last_event(&w, "undepend", &[id]);
     let again = write(
         &mut w,
-        &post(
-            &format!("/api/items/{id}/undepend"),
-            &format!(r#"{{"on":{dep}}}"#),
-        ),
+        &post(WritePath::Undepend { id }, &format!(r#"{{"on":{dep}}}"#)),
     );
     assert_eq!(again.status, 409, "{}", again.body);
-    assert_eq!(refused_body("/api/items/1/depend", r#"{"on":[]}"#), 400);
+    assert_eq!(
+        refused_body(WritePath::Depend { id: 1 }, r#"{"on":[]}"#),
+        400
+    );
 }
 
 #[test]
@@ -1364,7 +1117,7 @@ fn block_takes_a_decision_or_an_event_with_a_note_and_unblock_returns() {
     let answer = write(
         &mut w,
         &post(
-            &format!("/api/items/{id}/block"),
+            WritePath::Block { id },
             r#"{"reason":"event","note":"after the release"}"#,
         ),
     );
@@ -1378,7 +1131,7 @@ fn block_takes_a_decision_or_an_event_with_a_note_and_unblock_returns() {
     let decision = write(
         &mut w,
         &post(
-            &format!("/api/items/{id}/block"),
+            WritePath::Block { id },
             r#"{"reason":"decision","note":"which one?"}"#,
         ),
     );
@@ -1388,60 +1141,23 @@ fn block_takes_a_decision_or_an_event_with_a_note_and_unblock_returns() {
         Some(BlockReason::Decision)
     );
     assert_eq!(
-        refused_body("/api/items/1/block", r#"{"reason":"depends","note":"x"}"#),
+        refused_body(
+            WritePath::Block { id: 1 },
+            r#"{"reason":"depends","note":"x"}"#
+        ),
         400
     );
     assert_eq!(
-        refused_body("/api/items/1/block", r#"{"reason":"event","note":"  "}"#),
+        refused_body(
+            WritePath::Block { id: 1 },
+            r#"{"reason":"event","note":"  "}"#
+        ),
         400
     );
     assert_eq!(
-        refused_body("/api/items/1/block", r#"{"reason":"event"}"#),
+        refused_body(WritePath::Block { id: 1 }, r#"{"reason":"event"}"#),
         400
     );
-}
-
-#[test]
-fn go_sets_the_go_of_several_items_and_reports_each_refusal() {
-    let mut w = analysis_world();
-    let first = in_review(&mut w, "First analyzed");
-    let second = in_review(&mut w, "Second analyzed");
-    let idea = add_item(&mut w, "Never analyzed");
-    let on = write(
-        &mut w,
-        &WriteAction::Go {
-            ids: vec![first, second, idea],
-            on: true,
-        },
-    );
-    assert_eq!(on.status, 200, "{}", on.body);
-    assert!(w.store.backlog_item(first).unwrap().go_at.is_some());
-    assert!(w.store.backlog_item(second).unwrap().go_at.is_some());
-    assert!(w.store.backlog_item(idea).unwrap().go_at.is_none());
-    let results = on.body["results"].as_array().unwrap();
-    assert_eq!(results[2]["status"], 409, "{}", on.body);
-    let off = write(
-        &mut w,
-        &WriteAction::Go {
-            ids: vec![first, second],
-            on: false,
-        },
-    );
-    assert_eq!(off.status, 200, "{}", off.body);
-    assert!(w.store.backlog_item(first).unwrap().go_at.is_none());
-    let none = write(
-        &mut w,
-        &WriteAction::Go {
-            ids: vec![idea],
-            on: true,
-        },
-    );
-    assert_eq!(none.status, 409, "{}", none.body);
-    assert_eq!(
-        refused_body("/api/items/go", r#"{"ids":[],"on":true}"#),
-        400
-    );
-    assert_eq!(refused_body("/api/items/go", r#"{"ids":[1]}"#), 400);
 }
 
 fn order_of(w: &World) -> Vec<i64> {
@@ -1460,18 +1176,18 @@ fn order_puts_an_item_before_another_or_last_and_the_flagged_ones_keep_the_order
     let b = in_review(&mut w, "B analyzed");
     let c = in_review(&mut w, "C analyzed");
     assert_eq!(order_of(&w), vec![a, b, c]);
-    let flagged = write(
-        &mut w,
-        &WriteAction::Go {
-            ids: vec![a, b, c],
-            on: true,
-        },
-    );
-    assert_eq!(flagged.status, 200, "{}", flagged.body);
+    let env = env!(w);
+    for id in [a, b, c] {
+        let edit = BacklogEdit {
+            go: Some(true),
+            ..BacklogEdit::default()
+        };
+        backlog::edit(&mut w.store, &env, id, &edit).unwrap();
+    }
 
     let first = write(
         &mut w,
-        &post("/api/items/order", &format!(r#"{{"id":{c},"before":{a}}}"#)),
+        &post(WritePath::Order, &format!(r#"{{"id":{c},"before":{a}}}"#)),
     );
     assert_eq!(first.status, 200, "{}", first.body);
     assert_eq!(order_of(&w), vec![c, a, b]);
@@ -1479,27 +1195,24 @@ fn order_puts_an_item_before_another_or_last_and_the_flagged_ones_keep_the_order
 
     let last = write(
         &mut w,
-        &post(
-            "/api/items/order",
-            &format!(r#"{{"id":{c},"before":null}}"#),
-        ),
+        &post(WritePath::Order, &format!(r#"{{"id":{c},"before":null}}"#)),
     );
     assert_eq!(last.status, 200, "{}", last.body);
     assert_eq!(order_of(&w), vec![a, b, c]);
     let middle = write(
         &mut w,
-        &post("/api/items/order", &format!(r#"{{"id":{a},"before":{c}}}"#)),
+        &post(WritePath::Order, &format!(r#"{{"id":{a},"before":{c}}}"#)),
     );
     assert_eq!(middle.status, 200, "{}", middle.body);
     assert_eq!(order_of(&w), vec![b, a, c]);
     let same = write(
         &mut w,
-        &post("/api/items/order", &format!(r#"{{"id":{a},"before":{a}}}"#)),
+        &post(WritePath::Order, &format!(r#"{{"id":{a},"before":{a}}}"#)),
     );
     assert_eq!(same.status, 409, "{}", same.body);
     let unknown = write(
         &mut w,
-        &post("/api/items/order", &format!(r#"{{"id":{a},"before":999}}"#)),
+        &post(WritePath::Order, &format!(r#"{{"id":{a},"before":999}}"#)),
     );
     assert_eq!(unknown.status, 409, "{}", unknown.body);
     assert_eq!(
@@ -1507,62 +1220,8 @@ fn order_puts_an_item_before_another_or_last_and_the_flagged_ones_keep_the_order
         vec![b, a, c],
         "a refused order changes nothing"
     );
-    assert_eq!(refused_body("/api/items/order", r#"{"id":0}"#), 400);
-    assert_eq!(refused_body("/api/items/order", r#"{"before":2}"#), 400);
-}
-
-#[test]
-fn a_groom_ticket_starts_a_read_only_explorer_on_its_own_item() {
-    let mut w = analysis_world();
-    let answer = write(
-        &mut w,
-        &WriteAction::Groom {
-            project: "demo".to_owned(),
-        },
-    );
-    assert_eq!(answer.status, 200, "{}", answer.body);
-    let started = &answer.body["spawned"];
-    assert!(started.is_object(), "{}", answer.body);
-    let id = started["item"].as_i64().unwrap();
-    let item = w.store.backlog_item(id).unwrap();
-    assert_eq!(item.draft.text, headwork::ops::groom::GROOM_TEXT);
-    assert_eq!(status(&w, id), BacklogStatus::InProgress);
-    let task = w
-        .store
-        .find_task(started["task"].as_str().unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(task.kind, "explore");
-    let refused = write(
-        &mut w,
-        &WriteAction::Groom {
-            project: "nowhere".to_owned(),
-        },
-    );
-    assert_ne!(refused.status, 200, "{}", refused.body);
-    assert_eq!(refused_body("/api/groom", "{}"), 400);
-}
-
-#[test]
-fn a_groom_ticket_whose_explorer_cannot_start_is_cancelled_not_left_open() {
-    let mut w = analysis_world();
-    std::fs::write(w.home.root().join("incoming"), "not a folder").unwrap();
-    let refused = write(
-        &mut w,
-        &WriteAction::Groom {
-            project: "demo".to_owned(),
-        },
-    );
-    assert_ne!(refused.status, 200, "{}", refused.body);
-    let open = w
-        .store
-        .backlog_items(&BacklogFilter::default())
-        .unwrap()
-        .into_iter()
-        .filter(|item| item.draft.text == headwork::ops::groom::GROOM_TEXT)
-        .collect::<Vec<_>>();
-    assert_eq!(open.len(), 1, "{open:?}");
-    assert_eq!(open[0].draft.status, BacklogStatus::Cancelled);
+    assert_eq!(refused_body(WritePath::Order, r#"{"id":0}"#), 400);
+    assert_eq!(refused_body(WritePath::Order, r#"{"before":2}"#), 400);
 }
 
 #[test]
@@ -1659,20 +1318,41 @@ fn spawn_part(w: &mut World, slug: &str, lead: &headwork_store::Task) -> headwor
     spawn_shape(w, slug, headwork_core::TaskShape::Part { parent: lead.id })
 }
 
+fn spawn_explorer(w: &mut World, slug: &str) -> headwork_store::Task {
+    spawn_kind(w, slug, "explore", headwork_core::TaskShape::Lead)
+}
+
 fn spawn_shape(
     w: &mut World,
     slug: &str,
     shape: headwork_core::TaskShape<headwork_store::TaskId>,
 ) -> headwork_store::Task {
+    spawn_kind(w, slug, "code", shape)
+}
+
+fn spawn_kind(
+    w: &mut World,
+    slug: &str,
+    kind: &str,
+    shape: headwork_core::TaskShape<headwork_store::TaskId>,
+) -> headwork_store::Task {
     let brief = w.home.root().join(format!("{slug}-brief.md"));
-    std::fs::write(&brief, "# Brief\n").unwrap();
+    let text = if kind == "explore" {
+        format!(
+            "# Brief\n\nWrites: {}/{slug}.md\n",
+            forward(&w.dir.path().join("notes"))
+        )
+    } else {
+        "# Brief\n".to_owned()
+    };
+    std::fs::write(&brief, text).unwrap();
     let env = env!(w);
     let request = headwork::ops::spawn::SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
             slug: headwork_core::Slug::new(slug).unwrap(),
-            kind: "code".to_owned(),
+            kind: kind.to_owned(),
             model: Some(headwork_core::Model::Sonnet),
             effort: None,
             in_main: false,
@@ -1693,26 +1373,18 @@ fn spawn_shape(
         .0
 }
 
-fn act(w: &mut World, path: &str, body: &str, detach: &RecordDetach) -> WriteAnswer {
-    post_with_git(
-        w,
-        path,
-        body,
-        detach,
-        &headwork_adapters::git::FakeGit::new(),
-    )
+fn act(w: &mut World, path: WritePath, body: &str) -> WriteAnswer {
+    post_with_git(w, path, body, &headwork_adapters::git::FakeGit::new())
 }
 
 fn post_with_git(
     w: &mut World,
-    path: &str,
+    path: WritePath,
     body: &str,
-    detach: &RecordDetach,
     git: &headwork_adapters::git::FakeGit,
 ) -> WriteAnswer {
-    let path = write_path_of(path).unwrap();
     match WriteAction::parse(path, body.as_bytes()) {
-        Ok(action) => write_with_git(w, &action, detach, git),
+        Ok(action) => write_with_git(w, &action, git),
         Err(refused) => WriteAnswer {
             status: refused.status,
             body: serde_json::json!({ "error": refused.message }),
@@ -1765,50 +1437,65 @@ fn dropped_closing_with_ask(
 #[test]
 fn action_bodies_are_checked_before_anything_runs() {
     let mut w = analysis_world();
-    let detach = RecordDetach::default();
     for (path, body, why) in [
-        ("/api/clean", "{}", "dry_run is required"),
-        ("/api/reap", "{}", "dry_run is required"),
-        ("/api/clean", r#"{"dry_run":true,"x":1}"#, "unknown field"),
-        ("/api/reap", r#"{"dry_run":true,"x":1}"#, "unknown field"),
-        ("/api/tasks/4/close", r#"{"x":1}"#, "unknown field"),
-        ("/api/tasks/4/drop", r#"{"x":1}"#, "unknown field"),
-        ("/api/asks/3/answer", "{}", "choice is required"),
-        ("/api/asks/3/answer", r#"{"choice":"  "}"#, "a blank choice"),
         (
-            "/api/park",
-            r#"{"deadline_s":5}"#,
-            "deadline below the floor",
+            WritePath::Action(ActionPath::Clean),
+            "{}",
+            "dry_run is required",
         ),
         (
-            "/api/park",
-            r#"{"deadline_s":99999}"#,
-            "deadline above the ceiling",
+            WritePath::Action(ActionPath::Reap),
+            "{}",
+            "dry_run is required",
         ),
-        ("/api/resume", r#"{"x":1}"#, "resume takes no fields"),
-        ("/api/console", r#"{"x":1}"#, "console takes no fields"),
-        ("/api/desk", r#"{"x":1}"#, "desk takes no fields"),
+        (
+            WritePath::Action(ActionPath::Clean),
+            r#"{"dry_run":true,"x":1}"#,
+            "unknown field",
+        ),
+        (
+            WritePath::Action(ActionPath::Reap),
+            r#"{"dry_run":true,"x":1}"#,
+            "unknown field",
+        ),
+        (
+            WritePath::Action(ActionPath::Close { task: 4 }),
+            r#"{"x":1}"#,
+            "unknown field",
+        ),
+        (
+            WritePath::Action(ActionPath::Drop { task: 4 }),
+            r#"{"x":1}"#,
+            "unknown field",
+        ),
+        (
+            WritePath::Action(ActionPath::Answer { ask: 3 }),
+            "{}",
+            "choice is required",
+        ),
+        (
+            WritePath::Action(ActionPath::Answer { ask: 3 }),
+            r#"{"choice":"  "}"#,
+            "a blank choice",
+        ),
     ] {
-        let answer = act(&mut w, path, body, &detach);
-        assert_eq!(answer.status, 400, "{path} {why}: {}", answer.body);
+        let answer = act(&mut w, path, body);
+        assert_eq!(answer.status, 400, "{path:?} {why}: {}", answer.body);
     }
     assert!(
         dash_events(&w).is_empty(),
         "a 400 is refused before the write"
     );
-    assert!(detach.started.borrow().is_empty(), "nothing started");
 }
 
 #[test]
 fn answer_keep_on_a_tick_worktree_ask_closes_the_dropped_task_and_logs_the_write() {
     let mut w = analysis_world();
     let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
-    let detach = RecordDetach::default();
     let answer = act(
         &mut w,
-        &format!("/api/asks/{}/answer", ask.0),
+        WritePath::Action(ActionPath::Answer { ask: ask.0 }),
         r#"{"choice":"1"}"#,
-        &detach,
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(
@@ -1840,19 +1527,17 @@ fn answer_keep_on_a_tick_worktree_ask_closes_the_dropped_task_and_logs_the_write
 #[test]
 fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
     let mut w = analysis_world();
-    let detach = RecordDetach::default();
     let unknown = act(
         &mut w,
-        "/api/asks/9999/answer",
+        WritePath::Action(ActionPath::Answer { ask: 9999 }),
         r#"{"choice":"1"}"#,
-        &detach,
     );
     assert_eq!(unknown.status, 409, "{}", unknown.body);
     assert!(error_of(&unknown).contains("no ask"), "{}", unknown.body);
 
     let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
-    let path = format!("/api/asks/{}/answer", ask.0);
-    let wrong = act(&mut w, &path, r#"{"choice":"Maybe"}"#, &detach);
+    let path = WritePath::Action(ActionPath::Answer { ask: ask.0 });
+    let wrong = act(&mut w, path, r#"{"choice":"Maybe"}"#);
     assert_eq!(wrong.status, 409, "{}", wrong.body);
     assert!(
         error_of(&wrong).contains("none of the options"),
@@ -1882,9 +1567,8 @@ fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
         .unwrap();
     let own = act(
         &mut w,
-        &format!("/api/asks/{}/answer", dialog.0),
+        WritePath::Action(ActionPath::Answer { ask: dialog.0 }),
         r#"{"choice":"1"}"#,
-        &detach,
     );
     assert_eq!(own.status, 409, "{}", own.body);
     assert!(error_of(&own).contains("own dialog"), "{}", own.body);
@@ -1903,9 +1587,8 @@ fn close_ends_a_working_task_and_logs_the_write_with_its_task() {
     let task = spawn_lead(&mut w, "sand");
     let answer = act(
         &mut w,
-        &format!("/api/tasks/{}/close", task.id.0),
+        WritePath::Action(ActionPath::Close { task: task.id.0 }),
         "{}",
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert!(
@@ -1928,9 +1611,8 @@ fn force_close_of_a_task_not_in_closing_is_409_and_logged_as_force_close() {
     let task = spawn_lead(&mut w, "sand");
     let answer = act(
         &mut w,
-        &format!("/api/tasks/{}/close", task.id.0),
+        WritePath::Action(ActionPath::Close { task: task.id.0 }),
         r#"{"force":true}"#,
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 409, "{}", answer.body);
     assert!(
@@ -1956,9 +1638,8 @@ fn close_of_an_unknown_task_is_409() {
     let mut w = analysis_world();
     let answer = act(
         &mut w,
-        "/api/tasks/9999/close",
+        WritePath::Action(ActionPath::Close { task: 9999 }),
         "{}",
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 409, "{}", answer.body);
 }
@@ -1970,9 +1651,8 @@ fn drop_of_a_lead_drops_its_part_closes_the_lead_and_lists_the_part() {
     let part = spawn_part(&mut w, "sand-review", &lead);
     let answer = act(
         &mut w,
-        &format!("/api/tasks/{}/drop", lead.id.0),
+        WritePath::Action(ActionPath::Drop { task: lead.id.0 }),
         r#"{"reason":"  not  needed "}"#,
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(
@@ -2029,16 +1709,15 @@ fn drop_of_a_lead_drops_its_part_closes_the_lead_and_lists_the_part() {
 fn dropping_a_task_that_is_over_is_409() {
     let mut w = analysis_world();
     let task = spawn_lead(&mut w, "sand");
-    let path = format!("/api/tasks/{}/drop", task.id.0);
-    let first = act(&mut w, &path, "{}", &RecordDetach::default());
+    let path = WritePath::Action(ActionPath::Drop { task: task.id.0 });
+    let first = act(&mut w, path, "{}");
     assert_eq!(first.status, 200, "{}", first.body);
-    let again = act(&mut w, &path, "{}", &RecordDetach::default());
+    let again = act(&mut w, path, "{}");
     assert_eq!(again.status, 409, "{}", again.body);
     let unknown = act(
         &mut w,
-        "/api/tasks/9999/drop",
+        WritePath::Action(ActionPath::Drop { task: 9999 }),
         "{}",
-        &RecordDetach::default(),
     );
     assert_eq!(unknown.status, 409, "{}", unknown.body);
 }
@@ -2056,12 +1735,19 @@ fn clean_and_reap_dry_runs_answer_200_change_nothing_and_log_their_own_names() {
         })
         .unwrap()
         .len();
-    let detach = RecordDetach::default();
-    let clean = act(&mut w, "/api/clean", r#"{"dry_run":true}"#, &detach);
+    let clean = act(
+        &mut w,
+        WritePath::Action(ActionPath::Clean),
+        r#"{"dry_run":true}"#,
+    );
     assert_eq!(clean.status, 200, "{}", clean.body);
     assert_eq!(clean.body["dry_run"], true, "{}", clean.body);
     assert_eq!(last_dash_event(&w)["action"], "clean-dry-run");
-    let reap = act(&mut w, "/api/reap", r#"{"dry_run":true}"#, &detach);
+    let reap = act(
+        &mut w,
+        WritePath::Action(ActionPath::Reap),
+        r#"{"dry_run":true}"#,
+    );
     assert_eq!(reap.status, 200, "{}", reap.body);
     assert_eq!(reap.body["dry_run"], true, "{}", reap.body);
     assert_eq!(last_dash_event(&w)["action"], "reap-dry-run");
@@ -2101,186 +1787,6 @@ fn events_of(w: &World, kind: &str) -> usize {
         .count()
 }
 
-#[test]
-fn a_second_park_click_is_409_and_starts_nothing() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let first = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(first.status, 200, "{}", first.body);
-    let running = hold_park_lock(&w);
-    let second = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(second.status, 409, "{}", second.body);
-    assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
-    assert_eq!(
-        events_of(&w, "park-begun"),
-        0,
-        "the dashboard records no park"
-    );
-    assert_eq!(events_of(&w, "park-start-failed"), 0);
-    drop(running);
-}
-
-fn backdate_park_marker(w: &World) {
-    let path = w.home.root().join("park.starting");
-    std::fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
-        .unwrap();
-}
-
-#[test]
-fn a_park_whose_process_does_not_start_leaves_no_starting_marker() {
-    let mut w = analysis_world();
-    let detach = RecordDetach {
-        fail: true,
-        ..RecordDetach::default()
-    };
-    let park = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(park.status, 500, "{}", park.body);
-    assert!(
-        !w.home.root().join("park.starting").exists(),
-        "the marker was taken back"
-    );
-    assert_eq!(
-        w.store.machine_mode().unwrap(),
-        headwork_core::MachineMode::Normal
-    );
-    let again = act(&mut w, "/api/park", "{}", &RecordDetach::default());
-    assert_eq!(
-        again.status, 200,
-        "a new click is not held off: {}",
-        again.body
-    );
-}
-
-#[test]
-fn a_park_click_while_parking_with_no_park_recorded_is_500_and_starts_nothing() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    w.store
-        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::User)
-        .unwrap();
-    assert!(w.store.current_park().unwrap().is_none());
-    let park = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(park.status, 500, "{}", park.body);
-    assert!(detach.started.borrow().is_empty(), "nothing started");
-    assert_eq!(events_of(&w, "detached"), 0);
-}
-
-fn hold_park_lock(w: &World) -> headwork::ops::park_lock::ParkLock {
-    headwork::ops::park_lock::acquire(w.home.root(), Duration::ZERO)
-        .unwrap()
-        .expect("the park lock is free")
-}
-
-#[test]
-fn a_stalled_park_starts_again_without_a_new_record_and_a_running_one_is_409() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let record = w.store.begin_park(0, Actor::User).unwrap();
-    let again = act(&mut w, "/api/park", r#"{"deadline_s":60}"#, &detach);
-    assert_eq!(again.status, 200, "{}", again.body);
-    assert_eq!(detach.started.borrow().len(), 1, "one process started");
-    assert_eq!(events_of(&w, "park-begun"), 1, "no new park record");
-    assert_eq!(w.store.current_park().unwrap().unwrap().id, record.id);
-    let running = hold_park_lock(&w);
-    let third = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(third.status, 409, "{}", third.body);
-    assert!(
-        error_of(&third).contains("a park is running"),
-        "{}",
-        third.body
-    );
-    assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
-    assert_eq!(events_of(&w, "detached"), 1, "nothing more detached");
-    drop(running);
-    backdate_park_marker(&w);
-    let fourth = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(fourth.status, 200, "{}", fourth.body);
-    assert_eq!(
-        detach.started.borrow().len(),
-        2,
-        "a free lock starts one more"
-    );
-}
-
-#[test]
-fn a_failed_detached_event_after_the_process_started_is_a_warning_and_the_start_stays() {
-    let mut w = analysis_world();
-    rusqlite::Connection::open(w.home.store_path())
-        .unwrap()
-        .execute_batch(concat!(
-            "CREATE TRIGGER no_detached_log BEFORE INSERT ON events WHEN NEW.type = 'detached' ",
-            "BEGIN SELECT RAISE(ABORT, 'events are full'); END;"
-        ))
-        .unwrap();
-    let detach = RecordDetach::default();
-    let park = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(park.status, 200, "{}", park.body);
-    assert!(
-        park.body["warning"]
-            .as_str()
-            .unwrap()
-            .contains("not logged"),
-        "{}",
-        park.body
-    );
-    assert_eq!(detach.started.borrow().len(), 1, "the process started");
-    assert_eq!(
-        w.store.machine_mode().unwrap(),
-        headwork_core::MachineMode::Normal,
-        "the dashboard did not begin a park"
-    );
-    assert_eq!(events_of(&w, "park-start-failed"), 0, "no abort");
-}
-
-#[test]
-fn a_park_whose_process_does_not_start_leaves_the_machine_normal() {
-    let mut w = analysis_world();
-    let detach = RecordDetach {
-        fail: true,
-        ..RecordDetach::default()
-    };
-    let park = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(park.status, 500, "{}", park.body);
-    assert!(error_of(&park).contains("did not start"), "{}", park.body);
-    assert_eq!(
-        w.store.machine_mode().unwrap(),
-        headwork_core::MachineMode::Normal
-    );
-    assert!(w.store.current_park().unwrap().is_none(), "no park left");
-    assert_eq!(events_of(&w, "park-start-failed"), 0);
-    assert_eq!(events_of(&w, "detached"), 0, "nothing started");
-}
-
-#[test]
-fn park_while_parked_and_resume_while_parking_are_409_and_start_nothing() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    w.store
-        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::User)
-        .unwrap();
-    let park = act(&mut w, "/api/park", "{}", &detach);
-    assert_eq!(park.status, 409, "{}", park.body);
-    assert!(error_of(&park).contains("parked"), "{}", park.body);
-    w.store
-        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::User)
-        .unwrap();
-    let resume = act(&mut w, "/api/resume", "{}", &detach);
-    assert_eq!(resume.status, 409, "{}", resume.body);
-    assert!(
-        error_of(&resume).contains("still running"),
-        "{}",
-        resume.body
-    );
-    assert!(detach.started.borrow().is_empty(), "nothing started");
-    let event = last_dash_event(&w);
-    assert_eq!(event["action"], "resume", "{event}");
-    assert_eq!(event["status"], 409, "{event}");
-}
-
 fn drop_reasons(w: &World, task: headwork_store::TaskId) -> usize {
     w.store
         .events(EventFilter {
@@ -2309,9 +1815,8 @@ fn a_drop_of_an_already_dropped_task_closes_it_without_a_second_drop_reason() {
         .unwrap();
     let answer = act(
         &mut w,
-        &format!("/api/tasks/{}/drop", task.id.0),
+        WritePath::Action(ActionPath::Drop { task: task.id.0 }),
         r#"{"reason":"again"}"#,
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(
@@ -2345,12 +1850,7 @@ fn a_task_cancel_answers_the_close_and_the_parts_and_runs_the_queue() {
         )
         .unwrap();
     assert_eq!(changed, 1, "the second task waits in the queue");
-    let answer = act(
-        &mut w,
-        &format!("/api/tasks/{}/cancel", lead.id.0),
-        "{}",
-        &RecordDetach::default(),
-    );
+    let answer = act(&mut w, WritePath::CancelTask { id: lead.id.0 }, "{}");
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(
         answer.body["task"],
@@ -2385,9 +1885,8 @@ fn a_clean_dry_run_over_an_unreadable_project_is_200_with_a_warning() {
     let mut w = world_without_main_checkout();
     let answer = act(
         &mut w,
-        "/api/clean",
+        WritePath::Action(ActionPath::Clean),
         r#"{"dry_run":true}"#,
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert!(answer.body["warning"].is_string(), "{}", answer.body);
@@ -2403,9 +1902,8 @@ fn a_real_clean_over_an_unreadable_project_is_500_and_keeps_the_report() {
     let mut w = world_without_main_checkout();
     let answer = act(
         &mut w,
-        "/api/clean",
+        WritePath::Action(ActionPath::Clean),
         r#"{"dry_run":false,"gc":true}"#,
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 500, "{}", answer.body);
     assert!(answer.body["error"].is_string(), "{}", answer.body);
@@ -2429,9 +1927,8 @@ fn close_on_a_task_that_ended_dropped_but_not_closed_closes_it() {
     );
     let answer = act(
         &mut w,
-        &format!("/api/tasks/{}/close", task.id.0),
+        WritePath::Action(ActionPath::Close { task: task.id.0 }),
         "{}",
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert!(
@@ -2449,9 +1946,8 @@ fn a_real_clean_with_gc_over_a_quiet_main_checkout_runs_git_gc() {
     let mut w = analysis_world();
     let answer = act(
         &mut w,
-        "/api/clean",
+        WritePath::Action(ActionPath::Clean),
         r#"{"dry_run":false,"gc":true}"#,
-        &RecordDetach::default(),
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(
@@ -2497,9 +1993,8 @@ fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
     git.set_lookups_down(true);
     let answer = post_with_git(
         &mut w,
-        &format!("/api/tasks/{}/close", first.id.0),
+        WritePath::Action(ActionPath::Close { task: first.id.0 }),
         "{}",
-        &RecordDetach::default(),
         &git,
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -2511,281 +2006,4 @@ fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
         "{}",
         answer.body
     );
-}
-
-fn live_console(w: &mut World, surface: Option<&str>) -> String {
-    live_console_as(w, "console-1", "console", surface)
-}
-
-fn live_console_as(w: &mut World, id: &str, title: &str, surface: Option<&str>) -> String {
-    let id = id.to_owned();
-    w.store
-        .record_session(
-            &headwork_store::NewSession {
-                id: id.clone(),
-                task_id: None,
-                role: headwork_core::Role::Console,
-                rc_name: title.to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    w.store
-        .session_launched(&id, std::process::id(), std::process::id(), "process-group")
-        .unwrap();
-    if let Some(surface) = surface {
-        w.store
-            .set_session_place(
-                &id,
-                &headwork_store::Place {
-                    workspace: "ws-1",
-                    surface,
-                    pane: None,
-                    kind: None,
-                },
-                Actor::User,
-            )
-            .unwrap();
-    }
-    id
-}
-
-#[test]
-fn the_console_route_takes_an_empty_body_and_opens_then_focuses_the_console() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let path = write_path_of("/api/console").unwrap();
-    assert!(
-        WriteAction::parse(path, b"{}").is_ok(),
-        "an empty object parses"
-    );
-    let opened = act(&mut w, "/api/console", "{}", &detach);
-    assert_eq!(opened.status, 200, "{}", opened.body);
-    assert_eq!(opened.body["outcome"], "opened", "{}", opened.body);
-    assert_eq!(last_dash_event(&w)["action"], "console");
-    assert!(
-        w.host.calls().iter().any(|call| call.starts_with("spawn ")),
-        "{:?}",
-        w.host.calls()
-    );
-}
-
-#[test]
-fn the_console_route_takes_new_project_and_session() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    live_console(&mut w, Some("surf-1"));
-    let focused = act(&mut w, "/api/console", "{}", &detach);
-    assert_eq!(focused.status, 200, "{}", focused.body);
-    assert_eq!(focused.body["outcome"], "focused", "{}", focused.body);
-    let again = act(&mut w, "/api/console", r#"{"new":true}"#, &detach);
-    assert_eq!(again.status, 200, "{}", again.body);
-    assert_eq!(again.body["outcome"], "opened", "{}", again.body);
-    assert_eq!(again.body["title"], "console-2", "{}", again.body);
-    let main = forward(&w.dir.path().join("demo"));
-    let project = act(
-        &mut w,
-        "/api/console",
-        r#"{"new":true,"project":"demo"}"#,
-        &detach,
-    );
-    assert_eq!(project.status, 200, "{}", project.body);
-    let spawns: Vec<String> = w
-        .host
-        .calls()
-        .into_iter()
-        .filter(|call| call.starts_with("spawn "))
-        .collect();
-    assert_eq!(spawns.len(), 2, "{spawns:?}");
-    assert!(
-        spawns.last().unwrap().contains(&format!(" in {main} ")),
-        "{spawns:?}"
-    );
-    let session = act(
-        &mut w,
-        "/api/console",
-        r#"{"session":"console-1"}"#,
-        &detach,
-    );
-    assert_eq!(session.status, 200, "{}", session.body);
-    assert_eq!(session.body["session"], "console-1", "{}", session.body);
-}
-
-#[test]
-fn the_console_route_refuses_an_unknown_project_and_a_session_with_new() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let unknown = act(&mut w, "/api/console", r#"{"project":"nope"}"#, &detach);
-    assert_ne!(unknown.status, 200, "{}", unknown.body);
-    assert!(
-        unknown.body.to_string().contains("known projects: demo"),
-        "{}",
-        unknown.body
-    );
-    let both = act(
-        &mut w,
-        "/api/console",
-        r#"{"new":true,"session":"console-1"}"#,
-        &detach,
-    );
-    assert_eq!(both.status, 400, "{}", both.body);
-    assert!(
-        w.host
-            .calls()
-            .iter()
-            .all(|call| !call.starts_with("spawn ")),
-        "{:?}",
-        w.host.calls()
-    );
-}
-
-#[test]
-fn a_dispatch_pause_refuses_the_dashboards_starts_until_confirmed_and_the_routes_toggle_it() {
-    let mut w = analysis_world();
-    let idea = add_item(&mut w, "Weigh me while paused");
-    let detach = RecordDetach::default();
-    let paused = act(
-        &mut w,
-        "/api/dispatch/pause",
-        r#"{"note":"freeze"}"#,
-        &detach,
-    );
-    assert_eq!(paused.status, 200, "{}", paused.body);
-    assert_eq!(
-        paused.body["dispatch"]["state"], "paused",
-        "{}",
-        paused.body
-    );
-    let refused = write(
-        &mut w,
-        &WriteAction::Analyze {
-            ids: vec![idea],
-            note: None,
-        },
-    );
-    assert_eq!(refused.status, 409, "{}", refused.body);
-    let text = refused.body["error"].as_str().unwrap();
-    assert!(
-        text.starts_with("dispatch is paused (since") && text.contains("by user: freeze"),
-        "{text}"
-    );
-    assert_eq!(status(&w, idea), BacklogStatus::Backlog, "nothing started");
-    w.store.allow_despite_pause();
-    let confirmed = write(
-        &mut w,
-        &WriteAction::Analyze {
-            ids: vec![idea],
-            note: None,
-        },
-    );
-    assert_eq!(confirmed.status, 200, "{}", confirmed.body);
-    assert_eq!(status(&w, idea), BacklogStatus::InProgress);
-    assert!(
-        matches!(
-            w.store.dispatch().unwrap(),
-            headwork_store::Dispatch::Paused { .. }
-        ),
-        "the pause stays"
-    );
-    let resumed = act(&mut w, "/api/dispatch/resume", "{}", &detach);
-    assert_eq!(resumed.status, 200, "{}", resumed.body);
-    assert!(w.store.dispatch().unwrap().is_running());
-}
-
-fn live_desk(w: &mut World, id: &str, title: &str, surface: Option<&str>) {
-    w.store
-        .record_session(
-            &headwork_store::NewSession {
-                id: id.to_owned(),
-                task_id: None,
-                role: headwork_core::Role::Desk,
-                rc_name: title.to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    w.store
-        .session_launched(id, std::process::id(), std::process::id(), "process-group")
-        .unwrap();
-    if let Some(surface) = surface {
-        w.store
-            .set_session_place(
-                id,
-                &headwork_store::Place {
-                    workspace: "ws-1",
-                    surface,
-                    pane: None,
-                    kind: None,
-                },
-                Actor::User,
-            )
-            .unwrap();
-    }
-}
-
-#[test]
-fn the_desk_route_opens_a_desk_with_the_desk_config_then_focuses_it() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let opened = act(&mut w, "/api/desk", "{}", &detach);
-    assert_eq!(opened.status, 200, "{}", opened.body);
-    assert_eq!(opened.body["outcome"], "opened", "{}", opened.body);
-    assert_eq!(opened.body["title"], "desk", "{}", opened.body);
-    assert_eq!(last_dash_event(&w)["action"], "desk");
-    let panes = headwork_adapters::host::TerminalHost::panes(&w.host).unwrap();
-    let command = &panes.last().unwrap().command;
-    assert!(command.contains("desk --here"), "{command}");
-    assert!(command.contains("--model opus --effort high"), "{command}");
-    live_desk(&mut w, "desk-1", "desk", Some("surf-3"));
-    let focused = act(&mut w, "/api/desk", "{}", &detach);
-    assert_eq!(focused.body["outcome"], "focused", "{}", focused.body);
-    let again = act(&mut w, "/api/desk", r#"{"new":true}"#, &detach);
-    assert_eq!(again.body["title"], "desk-2", "{}", again.body);
-    let session = act(&mut w, "/api/desk", r#"{"session":"desk-1"}"#, &detach);
-    assert_eq!(session.status, 200, "{}", session.body);
-    assert_eq!(session.body["session"], "desk-1", "{}", session.body);
-}
-
-#[test]
-fn the_desk_route_takes_a_project_and_refuses_an_unknown_one_and_a_session_with_new() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let main = forward(&w.dir.path().join("demo"));
-    let project = act(
-        &mut w,
-        "/api/desk",
-        r#"{"new":true,"project":"demo"}"#,
-        &detach,
-    );
-    assert_eq!(project.status, 200, "{}", project.body);
-    let spawns: Vec<String> = w
-        .host
-        .calls()
-        .into_iter()
-        .filter(|call| call.starts_with("spawn "))
-        .collect();
-    assert!(
-        spawns.last().unwrap().contains(&format!(" in {main} ")),
-        "{spawns:?}"
-    );
-    let unknown = act(&mut w, "/api/desk", r#"{"project":"nope"}"#, &detach);
-    assert_ne!(unknown.status, 200, "{}", unknown.body);
-    assert!(
-        unknown.body.to_string().contains("known projects: demo"),
-        "{}",
-        unknown.body
-    );
-    let both = act(
-        &mut w,
-        "/api/desk",
-        r#"{"new":true,"session":"desk-1"}"#,
-        &detach,
-    );
-    assert_eq!(both.status, 400, "{}", both.body);
 }

@@ -372,7 +372,7 @@ pub struct Config {
     /// The epic runner (`docs/backlog.md`, section 13).
     #[serde(default)]
     pub epics: EpicsConfig,
-    /// The dashboard's dispatch of tickets (`docs/backlog.md`, section 15).
+    /// The dispatch of tickets (`docs/backlog.md`, section 15).
     #[serde(default)]
     pub dispatch: DispatchConfig,
     /// The console session's model and effort (`docs/operations.md`, "The console").
@@ -1726,7 +1726,7 @@ impl Default for EpicsConfig {
 
 /// `[dispatch]`: what starts without a plan the user approved.
 ///
-/// "Start now" from the dashboard (`docs/decisions/2026-12-07-start-now.md`), and the analysis runner's analyzers
+/// "Start now" (`docs/decisions/2026-12-07-start-now.md`), and the analysis runner's analyzers
 /// (`docs/decisions/2026-12-08-analysis-runner.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]

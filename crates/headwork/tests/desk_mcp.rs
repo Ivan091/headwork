@@ -1,5 +1,5 @@
 //! The desk's MCP tier against a temporary home, the fake host and an in-process store: it lists the console's tool set,
-//! and its writes run the dashboard's ops as the actor `desk`.
+//! and its writes run the shared ops as the actor `desk`.
 
 #![expect(
     clippy::unwrap_used,

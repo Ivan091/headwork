@@ -1,5 +1,5 @@
 //! The state of an item's dependencies and its ready frontier, read from the store: the facts [`headwork_core::backlog::dep_action`]
-//! turns into a label and an action (`docs/dashboard.md`, section 8a).
+//! turns into a label and an action.
 
 use anyhow::Result;
 use headwork_core::backlog::{BacklogItem, DepState, ItemStatus, dep_action, dep_frontier};

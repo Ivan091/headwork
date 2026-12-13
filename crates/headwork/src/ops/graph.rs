@@ -1,4 +1,4 @@
-//! `graph`: the agents working together, as nodes and edges (`docs/dashboard.md`), drawn by `headwork_core::graph`
+//! `graph`: the agents working together, as nodes and edges (`docs/internals.md`), drawn by `headwork_core::graph`
 //! from what the store holds.
 
 use anyhow::{Result, bail};

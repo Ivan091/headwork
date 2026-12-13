@@ -1,7 +1,7 @@
-//! The kanban board of the dashboard (`docs/dashboard.md`, section 7a): backlog items and the tasks that work on them in,
+//! The kanban board (`headwork board`): backlog items and the tasks that work on them in,
 //! columns and lanes out.
 //!
-//! Columns are the committed stages an item passes (`docs/dashboard.md`, section 7a): Analyze (the items under their
+//! Columns are the committed stages an item passes (`docs/internals.md`): Analyze (the items under their
 //! analyzer and the head of the analysis runner's queue), To Do (open items with the user's go, and the planned
 //! children of an epic that is started or has a go), In progress (queued, working, and a pull request open or merged
 //! and closing), Needs you (blocked on the user: a decision, an analysis ready among them, a lost task, partial work, a
@@ -25,7 +25,7 @@ use crate::backlog::{
 use crate::wip::{ColumnKey, Wip};
 use crate::{ChecksState, Mergeable};
 
-/// The facts about items the board cannot read from the items alone (`docs/dashboard.md`, section 7a): which are under
+/// The facts about items the board cannot read from the items alone (`docs/internals.md`): which are under
 /// analysis, and which wait in Review because an analysis finished.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {

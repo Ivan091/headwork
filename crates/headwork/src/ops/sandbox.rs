@@ -79,7 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dashboard_writes_that_spawn_are_named() {
+    fn the_writes_that_spawn_are_named() {
         let item = |verb| WriteAction::Item { id: 1, verb };
         let table = [
             (
@@ -95,7 +95,6 @@ mod tests {
             (item(ItemVerb::Retry), true),
             (item(ItemVerb::Later), false),
             (item(ItemVerb::Reopen), false),
-            (item(ItemVerb::DropCancelledDeps), false),
             (item(ItemVerb::Read), false),
             (item(ItemVerb::Unread), false),
             (
@@ -107,7 +106,6 @@ mod tests {
             ),
             (WriteAction::CancelTask { id: 1 }, true),
             (WriteAction::ReopenFinding { id: 1, note: None }, false),
-            (WriteAction::RereadOutput { item: 1, output: 2 }, false),
         ];
         for (action, spawns) in table {
             assert_eq!(action.spawns(), spawns, "{action:?}");

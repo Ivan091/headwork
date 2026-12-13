@@ -1,5 +1,5 @@
-//! Telling whether the installed program is still the build a long-lived process started from: the dashboard and the
-//! tick loop both hand over to a newer build.
+//! Telling whether the installed program is still the build a long-lived process started from: the tick loop
+//! hands over to a newer build.
 
 use std::path::{Path, PathBuf};
 

@@ -1,8 +1,8 @@
 //! The park's lock.
 //!
 //! `park.lock` under the home folder is held by the one live `headwork park` process, from before it begins or joins a
-//! park until after its last step, so a second process, and the dashboard, can tell a park that runs from one whose
-//! process died: the system frees the lock when a process dies.
+//! park until after its last step, so a second process can tell a park that runs from one whose process died: the system frees
+//! the lock when a process dies.
 //!
 //! Between the start of a detached `headwork park` and the moment it takes the lock, the lock is free although the park
 //! is not stalled. The starter writes `park.starting` before it starts the process ([`mark_starting`]), and [`running`]
@@ -22,7 +22,7 @@ const STARTING_FILE: &str = "park.starting";
 /// process takes the lock first thing, waiting at most [`PARK_LOCK_WAIT`].
 pub const PARK_START_GRACE: Duration = Duration::from_secs(30);
 
-/// How long a park waits for the lock before it takes the park to be running: a reader (the dashboard checking it)
+/// How long a park waits for the lock before it takes the park to be running: a reader checking it
 /// holds it for a moment.
 pub const PARK_LOCK_WAIT: Duration = Duration::from_secs(3);
 

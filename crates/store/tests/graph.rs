@@ -342,7 +342,7 @@ fn populate(store: &mut Store, config: &Config) -> (Task, Task) {
                 task_id: Some(lead.id),
                 session_id: Some("lead".to_owned()),
                 kind: AskKind::Question,
-                question: "Which scope should the dashboard take?".to_owned(),
+                question: "Which scope should the board take?".to_owned(),
                 options: vec!["a".to_owned(), "b".to_owned()],
                 header: None,
             },
@@ -402,7 +402,7 @@ fn the_facts_draw_a_lead_its_part_and_their_talk() {
         .find(|node| node.kind() == NodeKind::Ask)
         .unwrap();
     assert_eq!(
-        ask.label, "Which scope should the dashboard take?",
+        ask.label, "Which scope should the board take?",
         "an ask without a header shows its question"
     );
     let pr_node = graph

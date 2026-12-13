@@ -1,12 +1,13 @@
 //! The write operations behind the console's tools and the CLI.
 //!
 //! [`WriteAction`] and [`Action`] each run as one of the backlog's or the task and machine ops, and each run logs an
-//! [`EVENT_DASH_WRITE`] event.
+//! [`EVENT_ACTION_WRITE`] event.
 //!
-//! Nothing here knows HTTP, a token or a lock: the console's tools build a [`WriteAction`] and call [`run`] as the console.
-//! The answer carries an HTTP-style status, which the console keeps as its result code.
+//! The console's tools build a [`WriteAction`] and call [`run`] as the console. The answer carries an HTTP-style status,
+//! which the console keeps as its result code. The dashboard that once built these is removed
+//! (`docs/decisions/2026-12-12-dashboard-removed.md`).
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use headwork_adapters::gate::GateError;
 use headwork_adapters::git::{GitHost, GitHostError};
 use headwork_adapters::host::HostError;
@@ -16,19 +17,14 @@ use headwork_adapters::release::ReleaseError;
 use headwork_adapters::timed::TimedError;
 use headwork_adapters::trust::TrustError;
 use headwork_adapters::worktree::WorktreeError;
-use headwork_core::backlog::{BlockReason, ItemStatus};
-use headwork_core::vocabulary::{park_refusal, resume_refusal};
-use headwork_core::{ConfigError, MachineMode, Role};
+use headwork_core::ConfigError;
+use headwork_core::backlog::BlockReason;
 use headwork_store::{AskId, BacklogEdit, ItemPlan, ItemShape, Store, StoreError, TaskId};
 use serde::Serialize;
 
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
 use super::clean::{self, CleanOptions};
-use super::detached::{self, Detach};
-use super::output_view;
-use super::park::ParkOptions;
-use super::park_lock;
 use super::reap::{self, ReapOptions};
 use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
@@ -39,9 +35,9 @@ use super::unread;
 /// The event each write logs.
 ///
 /// Its payload is `{action, items, status, error?, warning?, refused?}`, where `refused` lists the ids a write over
-/// several items did not change; the actor is the user, the console or the desk. The name is kept from the dashboard's
-/// days: it is stored history that queries and the guard read.
-pub const EVENT_DASH_WRITE: &str = "dash-write";
+/// several items did not change; the actor is the user, the console or the desk. The stored value is kept from the removed
+/// dashboard's days: it is stored history that queries and the guard read.
+pub const EVENT_ACTION_WRITE: &str = "dash-write";
 
 /// A write a path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,10 +48,6 @@ pub enum WritePath {
     Analyze,
     /// Cancel items.
     Cancel,
-    /// Add a groom ticket and start its explorer.
-    Groom,
-    /// Set or clear the go of several items.
-    Go,
     /// Put an item before another, or last.
     Order,
     /// Mark the results of every unread item read.
@@ -95,13 +87,6 @@ pub enum WritePath {
         /// The finding.
         id: i64,
     },
-    /// Store the text of the file an output names again.
-    RereadOutput {
-        /// The item.
-        item: i64,
-        /// The output.
-        output: i64,
-    },
     /// An item verb without a body.
     Item {
         /// The item.
@@ -109,7 +94,7 @@ pub enum WritePath {
         /// What to do with it.
         verb: ItemVerb,
     },
-    /// A task or machine action (`docs/dashboard.md`, section 8c).
+    /// A task or machine action.
     Action(ActionPath),
 }
 
@@ -129,18 +114,14 @@ pub enum ItemVerb {
     Unblock,
     /// Take a done or cancelled item back to the backlog.
     Reopen,
-    /// Drop every cancelled dependency of an item blocked `dep_cancelled`.
-    DropCancelledDeps,
     /// Mark the results of a finished item read (an epic's children with it).
     Read,
     /// Mark the results of a finished item unread.
     Unread,
-    /// Start the dependencies of an item that waits, all or the ones its body chooses.
-    StartDeps,
 }
 
 impl ItemVerb {
-    /// The route word of the verb (`start`, `drop-cancelled-deps`).
+    /// The word of the verb (`start`, `start-now`), as the event logs it.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -150,10 +131,8 @@ impl ItemVerb {
             Self::Retry => "retry",
             Self::Unblock => "unblock",
             Self::Reopen => "reopen",
-            Self::DropCancelledDeps => "drop-cancelled-deps",
             Self::Read => "read",
             Self::Unread => "unread",
-            Self::StartDeps => "start-deps",
         }
     }
 
@@ -166,10 +145,8 @@ impl ItemVerb {
         Self::Retry,
         Self::Unblock,
         Self::Reopen,
-        Self::DropCancelledDeps,
         Self::Read,
         Self::Unread,
-        Self::StartDeps,
     ];
 
     /// The verb's place in [`Self::ALL`]. The match names every variant, so a new verb does not compile until it has
@@ -185,15 +162,13 @@ impl ItemVerb {
             Self::Retry => 3,
             Self::Unblock => 4,
             Self::Reopen => 5,
-            Self::DropCancelledDeps => 6,
-            Self::Read => 7,
-            Self::Unread => 8,
-            Self::StartDeps => 9,
+            Self::Read => 6,
+            Self::Unread => 7,
         }
     }
 
     /// How many verbs there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 8;
 
     /// The verb a route word names.
     #[must_use]
@@ -213,20 +188,17 @@ impl WritePath {
             Self::Add => 0,
             Self::Analyze => 1,
             Self::Cancel => 2,
-            Self::Groom => 3,
-            Self::Go => 4,
-            Self::Order => 5,
-            Self::Edit { .. } => 6,
-            Self::Depend { .. } => 7,
-            Self::Undepend { .. } => 8,
-            Self::Block { .. } => 9,
-            Self::CancelTask { .. } => 10,
-            Self::Reanalyze { .. } => 11,
-            Self::ReopenFinding { .. } => 12,
-            Self::RereadOutput { .. } => 13,
-            Self::Item { .. } => 14,
-            Self::Action(_) => 15,
-            Self::ReadAll => 16,
+            Self::Order => 3,
+            Self::Edit { .. } => 4,
+            Self::Depend { .. } => 5,
+            Self::Undepend { .. } => 6,
+            Self::Block { .. } => 7,
+            Self::CancelTask { .. } => 8,
+            Self::Reanalyze { .. } => 9,
+            Self::ReopenFinding { .. } => 10,
+            Self::Item { .. } => 11,
+            Self::Action(_) => 12,
+            Self::ReadAll => 13,
         }
     }
 
@@ -245,8 +217,6 @@ impl WritePath {
                 Self::Add
                 | Self::Analyze
                 | Self::Cancel
-                | Self::Groom
-                | Self::Go
                 | Self::Order
                 | Self::ReadAll
                 | Self::Edit { .. }
@@ -255,23 +225,20 @@ impl WritePath {
                 | Self::Block { .. }
                 | Self::CancelTask { .. }
                 | Self::Reanalyze { .. }
-                | Self::ReopenFinding { .. }
-                | Self::RereadOutput { .. } => paths.push(kind),
+                | Self::ReopenFinding { .. } => paths.push(kind),
             }
         }
         paths
     }
 
     /// How many kinds of write there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 14;
 
     /// One write of every kind, at the place of its [`Self::ordinal`].
     pub const KINDS: [Self; Self::COUNT] = [
         Self::Add,
         Self::Analyze,
         Self::Cancel,
-        Self::Groom,
-        Self::Go,
         Self::Order,
         Self::Edit { id: 1 },
         Self::Depend { id: 1 },
@@ -280,7 +247,6 @@ impl WritePath {
         Self::CancelTask { id: 1 },
         Self::Reanalyze { id: 1 },
         Self::ReopenFinding { id: 1 },
-        Self::RereadOutput { item: 1, output: 1 },
         Self::Item {
             id: 1,
             verb: ItemVerb::Start,
@@ -320,11 +286,6 @@ pub enum WriteAction {
         /// The user's reason.
         reason: Option<String>,
     },
-    /// Add a groom ticket in `project` and start its explorer.
-    Groom {
-        /// The project.
-        project: String,
-    },
     /// Drop a task, whatever it works on, and close it.
     CancelTask {
         /// The task.
@@ -343,13 +304,6 @@ pub enum WriteAction {
         id: i64,
         /// The user's note.
         note: Option<String>,
-    },
-    /// Store the text of the file an output of an item names again.
-    RereadOutput {
-        /// The item.
-        item: i64,
-        /// The output.
-        output: i64,
     },
     /// Change an item's fields.
     Edit {
@@ -383,13 +337,6 @@ pub enum WriteAction {
         /// Why.
         note: String,
     },
-    /// Set or clear the go of several items.
-    Go {
-        /// The items.
-        ids: Vec<i64>,
-        /// The flag.
-        on: bool,
-    },
     /// Put an item before another, or last.
     Order {
         /// The item.
@@ -399,13 +346,6 @@ pub enum WriteAction {
     },
     /// Mark the results of every unread item read.
     ReadAll,
-    /// Start the dependencies of an item (`ids` absent: the whole frontier minus the paused and the held).
-    StartDeps {
-        /// The item that waits.
-        id: i64,
-        /// The dependencies the user chose.
-        ids: Option<Vec<i64>>,
-    },
     /// One item, no body.
     Item {
         /// The item.
@@ -425,8 +365,6 @@ impl WriteAction {
         matches!(
             self,
             Self::Analyze { .. }
-                | Self::StartDeps { .. }
-                | Self::Groom { .. }
                 | Self::Reanalyze { .. }
                 | Self::Item {
                     verb: ItemVerb::Start
@@ -444,8 +382,6 @@ impl WriteAction {
     pub const fn spawns(&self) -> bool {
         match self {
             Self::Analyze { .. }
-            | Self::StartDeps { .. }
-            | Self::Groom { .. }
             | Self::Reanalyze { .. }
             | Self::CancelTask { .. }
             | Self::Item {
@@ -459,19 +395,11 @@ impl WriteAction {
             | Self::Depend { .. }
             | Self::Undepend { .. }
             | Self::Block { .. }
-            | Self::Go { .. }
             | Self::Order { .. }
             | Self::ReadAll
             | Self::ReopenFinding { .. }
-            | Self::RereadOutput { .. }
             | Self::Item {
-                verb:
-                    ItemVerb::Later
-                    | ItemVerb::Reopen
-                    | ItemVerb::DropCancelledDeps
-                    | ItemVerb::Read
-                    | ItemVerb::Unread
-                    | ItemVerb::StartDeps,
+                verb: ItemVerb::Later | ItemVerb::Reopen | ItemVerb::Read | ItemVerb::Unread,
                 ..
             } => false,
         }
@@ -479,26 +407,22 @@ impl WriteAction {
 }
 
 impl WriteAction {
-    /// The action's name in the [`EVENT_DASH_WRITE`] event.
+    /// The action's name in the [`EVENT_ACTION_WRITE`] event.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Add { .. } => "add",
             Self::Analyze { .. } => "analyze",
             Self::Cancel { .. } => "cancel",
-            Self::Groom { .. } => "groom-ticket",
             Self::Edit { .. } => "edit",
             Self::Depend { .. } => "depend",
             Self::Undepend { .. } => "undepend",
             Self::Block { .. } => "block",
-            Self::Go { .. } => "go",
             Self::Order { .. } => "order",
             Self::ReadAll => "read-all",
             Self::CancelTask { .. } => "cancel-task",
             Self::Reanalyze { .. } => "reanalyze",
             Self::ReopenFinding { .. } => "reopen-finding",
-            Self::RereadOutput { .. } => "reread-output",
-            Self::StartDeps { .. } => ItemVerb::StartDeps.word(),
             Self::Item { verb, .. } => verb.word(),
             Self::Action(action) => action.name(),
         }
@@ -513,8 +437,6 @@ impl WriteAction {
             Self::Add { .. }
             | Self::Analyze { .. }
             | Self::Cancel { .. }
-            | Self::Groom { .. }
-            | Self::Go { .. }
             | Self::Order { .. }
             | Self::ReadAll
             | Self::Edit { .. }
@@ -523,8 +445,6 @@ impl WriteAction {
             | Self::Block { .. }
             | Self::Reanalyze { .. }
             | Self::ReopenFinding { .. }
-            | Self::RereadOutput { .. }
-            | Self::StartDeps { .. }
             | Self::Item { .. } => None,
         }
     }
@@ -532,17 +452,11 @@ impl WriteAction {
     fn items(&self) -> Vec<i64> {
         match self {
             Self::Add { .. }
-            | Self::Groom { .. }
             | Self::ReadAll
             | Self::ReopenFinding { .. }
             | Self::CancelTask { .. }
             | Self::Action(_) => Vec::new(),
-            Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Go { ids, .. } => {
-                ids.clone()
-            }
-            Self::StartDeps { id, ids } => std::iter::once(*id)
-                .chain(ids.iter().flatten().copied())
-                .collect(),
+            Self::Analyze { ids, .. } | Self::Cancel { ids, .. } => ids.clone(),
             Self::Reanalyze { id, .. }
             | Self::Item { id, .. }
             | Self::Edit { id, .. }
@@ -550,7 +464,6 @@ impl WriteAction {
             | Self::Undepend { id, .. }
             | Self::Block { id, .. } => vec![*id],
             Self::Order { id, before } => std::iter::once(*id).chain(*before).collect(),
-            Self::RereadOutput { item, .. } => vec![*item],
         }
     }
 }
@@ -577,18 +490,6 @@ pub enum ActionPath {
     Clean,
     /// Reap.
     Reap,
-    /// Park.
-    Park,
-    /// Resume.
-    Resume,
-    /// Open a console, or focus one.
-    Console,
-    /// Open a desk, or focus one.
-    Desk,
-    /// Pause dispatch.
-    DispatchPause,
-    /// Resume dispatch.
-    DispatchResume,
 }
 
 impl ActionPath {
@@ -604,17 +505,11 @@ impl ActionPath {
             Self::Drop { .. } => 2,
             Self::Clean => 3,
             Self::Reap => 4,
-            Self::Park => 5,
-            Self::Resume => 6,
-            Self::Console => 7,
-            Self::DispatchPause => 8,
-            Self::DispatchResume => 9,
-            Self::Desk => 10,
         }
     }
 
     /// How many actions there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 5;
 
     /// One action of every kind, at the place of its [`Self::ordinal`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -623,12 +518,6 @@ impl ActionPath {
         Self::Drop { task: 1 },
         Self::Clean,
         Self::Reap,
-        Self::Park,
-        Self::Resume,
-        Self::Console,
-        Self::DispatchPause,
-        Self::DispatchResume,
-        Self::Desk,
     ];
 }
 
@@ -668,43 +557,10 @@ pub enum Action {
         /// Report what would be ended and end nothing.
         dry_run: bool,
     },
-    /// Start a detached `headwork park`.
-    Park {
-        /// Seconds to wait for recaps and checkpoints; the park's own default when absent.
-        deadline_s: Option<u64>,
-    },
-    /// Start a detached `headwork resume`.
-    Resume,
-    /// Open a console in the host, or focus one (`headwork console`): the newest live one, the live one `session` names, or
-    /// with `new` another one, in `project`'s main checkout when given.
-    Console {
-        /// Start another console even while one runs.
-        new: bool,
-        /// The project whose main checkout the console runs in.
-        project: Option<String>,
-        /// The live console to focus instead of the newest.
-        session: Option<String>,
-    },
-    /// Open a desk in the host, or focus one (`headwork desk`), as [`Action::Console`] does for a console.
-    Desk {
-        /// Start another desk even while one runs.
-        new: bool,
-        /// The project whose main checkout the desk runs in.
-        project: Option<String>,
-        /// The live desk to focus instead of the newest.
-        session: Option<String>,
-    },
-    /// Pause dispatch.
-    DispatchPause {
-        /// Why, shown wherever the pause is.
-        note: Option<String>,
-    },
-    /// Resume dispatch and run the queue and the runners once.
-    DispatchResume,
 }
 
 impl Action {
-    /// The action's name in the [`EVENT_DASH_WRITE`] event: a dry run and a force-close have names of
+    /// The action's name in the [`EVENT_ACTION_WRITE`] event: a dry run and a force-close have names of
     /// their own, so the log tells them from the real thing.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -717,12 +573,6 @@ impl Action {
             Self::Clean { dry_run: false, .. } => "clean",
             Self::Reap { dry_run: true } => "reap-dry-run",
             Self::Reap { dry_run: false } => "reap",
-            Self::Park { .. } => "park",
-            Self::Resume => "resume",
-            Self::Console { .. } => "console",
-            Self::Desk { .. } => "desk",
-            Self::DispatchPause { .. } => "dispatch-pause",
-            Self::DispatchResume => "dispatch-resume",
         }
     }
 
@@ -731,15 +581,7 @@ impl Action {
     pub const fn task(&self) -> Option<i64> {
         match self {
             Self::Close { task, .. } | Self::Drop { task, .. } => Some(*task),
-            Self::Answer { .. }
-            | Self::Clean { .. }
-            | Self::Reap { .. }
-            | Self::Park { .. }
-            | Self::Resume
-            | Self::Console { .. }
-            | Self::Desk { .. }
-            | Self::DispatchPause { .. }
-            | Self::DispatchResume => None,
+            Self::Answer { .. } | Self::Clean { .. } | Self::Reap { .. } => None,
         }
     }
 }
@@ -776,8 +618,7 @@ pub struct WriteAnswer {
 
 /// Runs `action` through the backlog ops, or the task and machine ops of [`act_action`].
 ///
-/// Logs [`EVENT_DASH_WRITE`] as `env.actor`: the user on the dashboard, the console for the console's tools. `detach` starts
-/// a park or a resume.
+/// Logs [`EVENT_ACTION_WRITE`] as `env.actor`: the console for the console's tools.
 ///
 /// A write over several items answers 200 when at least one was done; each item's own refusal is in its outcome and the
 /// event lists the refused ids.
@@ -786,10 +627,9 @@ pub fn run(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
-    detach: &dyn Detach,
     action: &WriteAction,
 ) -> WriteAnswer {
-    let (status, mut body) = match act(store, env, git, detach, action) {
+    let (status, mut body) = match act(store, env, git, action) {
         Ok(answer) => (answer.status, answer.body),
         Err(error) => (
             failure_status(&error),
@@ -833,7 +673,7 @@ pub fn run(
         .task()
         .map(TaskId)
         .filter(|task| store.task(*task).is_ok());
-    if let Err(error) = store.append_event(env.actor, task, None, EVENT_DASH_WRITE, &event) {
+    if let Err(error) = store.append_event(env.actor, task, None, EVENT_ACTION_WRITE, &event) {
         body["audit_failed"] = serde_json::Value::String(error.to_string());
     }
     WriteAnswer { status, body }
@@ -928,7 +768,6 @@ fn act(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
-    detach: &dyn Detach,
     action: &WriteAction,
 ) -> Result<WriteAnswer> {
     if action.spawns() {
@@ -961,7 +800,6 @@ fn act(
             };
             done(&backlog::add(store, env, &request)?)
         }
-        WriteAction::Groom { project } => changed(&super::groom::start(store, env, project)?),
         WriteAction::Analyze { ids, note } => {
             analyzed(&backlog::analyze(store, env, ids, note.as_deref())?)
         }
@@ -1011,32 +849,6 @@ fn act(
             done(&serde_json::json!({ "marked": marked }))
         }
         WriteAction::Order { id, before } => changed(&backlog::order(store, env, *id, *before)?),
-        WriteAction::Go { ids, on } => {
-            let outcomes: Vec<ItemOutcome> = ids
-                .iter()
-                .map(|&id| {
-                    let edit = BacklogEdit {
-                        go: Some(*on),
-                        ..BacklogEdit::default()
-                    };
-                    match backlog::edit(store, env, id, &edit) {
-                        Ok(change) => ItemOutcome {
-                            item: id,
-                            change: Some(change),
-                            refused: None,
-                            status: None,
-                        },
-                        Err(error) => ItemOutcome {
-                            item: id,
-                            change: None,
-                            refused: Some(format!("{error:#}")),
-                            status: Some(failure_status(&error)),
-                        },
-                    }
-                })
-                .collect();
-            cancelled(&outcomes)
-        }
         WriteAction::CancelTask { id } => {
             let report = super::close::drop_and_close(store, env, TaskId(*id), "cancelled")?;
             let body = serde_json::json!({
@@ -1052,17 +864,6 @@ fn act(
             let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;
             done(&reopened)
         }
-        WriteAction::RereadOutput { item, output } => done(&output_view::reread(
-            store,
-            env,
-            &output_view::NotesRoots::of(env.home),
-            *item,
-            *output,
-        )?),
-        WriteAction::StartDeps { id, ids } => {
-            let results = backlog::start_deps(store, env, *id, ids.as_deref())?;
-            started_deps(&results)
-        }
         WriteAction::Item { id, verb } => {
             let id = *id;
             let change = match verb {
@@ -1071,16 +872,12 @@ fn act(
                 ItemVerb::Later => backlog::later(store, env, id)?,
                 ItemVerb::Unblock => backlog::unblock(store, env, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
-                ItemVerb::DropCancelledDeps => drop_cancelled_dependencies(store, env, id)?,
                 ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, id)?),
                 ItemVerb::Read | ItemVerb::Unread => return mark_results(store, env, id, *verb),
-                ItemVerb::StartDeps => {
-                    return Err(Refusal::bad_input("start-deps takes its own action").into());
-                }
             };
             changed(&change)
         }
-        WriteAction::Action(action) => Ok(acted(act_action(store, env, git, detach, action)?)),
+        WriteAction::Action(action) => Ok(acted(act_action(store, env, git, action)?)),
     }
 }
 
@@ -1101,24 +898,6 @@ fn mark_results(store: &mut Store, env: &Env<'_>, id: i64, verb: ItemVerb) -> Re
     }
     let item = unread::unread(store, env.actor, id)?;
     done(&serde_json::json!({ "item": id, "change": item.line() }))
-}
-
-/// Removes every cancelled dependency of `id`, an item blocked `dep_cancelled`.
-fn drop_cancelled_dependencies(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
-    let item = store.backlog_item(id)?;
-    if item.draft.status.block().map(|block| block.reason) != Some(BlockReason::DepCancelled) {
-        return Err(Refusal::wrong_state(format!(
-            "#{id} is not blocked for a cancelled dependency"
-        ))
-        .into());
-    }
-    let mut last = None;
-    for dep in item.deps {
-        if store.backlog_item(dep)?.draft.status.kind() == ItemStatus::Cancelled {
-            last = Some(backlog::undepend(store, env, id, dep)?);
-        }
-    }
-    last.ok_or_else(|| Refusal::wrong_state(format!("#{id} has no cancelled dependency")).into())
 }
 
 /// A cancel answers 500 when an item failed with 500, else 200 when one was cancelled, else 409.
@@ -1234,18 +1013,6 @@ fn analyzed(analyses: &[AnalyzeResult]) -> Result<WriteAnswer> {
     Ok(after.answer(results(analyses)?, status))
 }
 
-fn started_deps(outcomes: &[backlog::StartDepResult]) -> Result<WriteAnswer> {
-    let status = if outcomes.iter().any(|outcome| outcome.started) {
-        200
-    } else {
-        409
-    };
-    Ok(WriteAnswer {
-        status,
-        body: results(outcomes)?,
-    })
-}
-
 fn results(value: &(impl Serialize + ?Sized)) -> Result<serde_json::Value> {
     let mut body = serde_json::Map::new();
     body.insert("results".to_owned(), serde_json::to_value(value)?);
@@ -1322,7 +1089,6 @@ pub fn act_action(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
-    detach: &dyn Detach,
     action: &Action,
 ) -> Result<Acted> {
     super::sandbox::refuse_outside(env.home, &format!("the {}", action.name()))?;
@@ -1377,136 +1143,7 @@ pub fn act_action(
             }
             Ok(acted)
         }
-        Action::Park { deadline_s } => park(store, env, detach, *deadline_s),
-        Action::DispatchPause { note } => {
-            let text = super::dispatch::pause(store, note.as_deref(), env.actor)?;
-            Ok(Acted::of(
-                &serde_json::json!({ "dispatch": store.dispatch()?, "text": text }),
-            )?)
-        }
-        Action::DispatchResume => {
-            let resumed = super::dispatch::resume(store, env)?;
-            Ok(Acted::of(
-                &serde_json::json!({ "dispatch": store.dispatch()?, "text": resumed.text }),
-            )?
-            .pumped(Ok(resumed.pumped)))
-        }
-        Action::Resume => {
-            if let Some(why) = resume_refusal(store.machine_mode()?) {
-                return Err(Refusal::wrong_state(why).into());
-            }
-            started(store, env, detach, "resume", &serde_json::json!({}))
-        }
-        Action::Console {
-            new,
-            project,
-            session,
-        } => open_session(
-            store,
-            env,
-            Role::Console,
-            *new,
-            project.as_deref(),
-            session.as_deref(),
-        ),
-        Action::Desk {
-            new,
-            project,
-            session,
-        } => open_session(
-            store,
-            env,
-            Role::Desk,
-            *new,
-            project.as_deref(),
-            session.as_deref(),
-        ),
     }
-}
-
-/// Opens a console or a desk in the host, or focuses one: the live session `session` names, else the newest, else a new one
-/// (always a new one with `new`), with the model and effort of `[console]` or `[desk]`.
-fn open_session(
-    store: &mut Store,
-    env: &Env<'_>,
-    role: Role,
-    new: bool,
-    project: Option<&str>,
-    session: Option<&str>,
-) -> Result<Acted> {
-    let opened = if let Some(session) = session {
-        super::console::focus_session_of(store, env.host, role, session)?
-    } else {
-        let defaults = match role {
-            Role::Desk => super::console::ConsoleStart::desk_from_config(&env.config.desk),
-            Role::Console | Role::Worker => {
-                super::console::ConsoleStart::from_config(&env.config.console)
-            }
-        };
-        super::console::open(
-            env.home,
-            store,
-            env.host,
-            env.exe,
-            &super::console::ConsoleStart {
-                new,
-                project: project.map(ToOwned::to_owned),
-                ..defaults
-            },
-        )?
-    };
-    Acted::of(&opened)
-}
-
-/// Starts a park, or carries a stalled one on. Stricter than the op: [`super::park::park`] carries on any `parking`
-/// machine whose `park.lock` it gets, but the dashboard starts a process only when no park runs or is starting
-/// ([`park_lock::running`]: a live process holds that lock, or a park was started within the grace), and refuses with a
-/// 409 when one does.
-///
-/// From `normal` it only starts the detached `headwork park`, which takes the lock and begins the park itself (the
-/// store's compare-and-set from `normal`), as `headwork park` by hand does; the start marker makes a second click a 409
-/// until the process holds the lock. A process that dies before it begins leaves the machine `normal`, so nothing is
-/// taken back. From a stalled `parking` it moves the deadline and starts a process that carries the park on. Two
-/// processes that race for the lock end with the second refusing.
-fn park(
-    store: &mut Store,
-    env: &Env<'_>,
-    detach: &dyn Detach,
-    deadline_s: Option<u64>,
-) -> Result<Acted> {
-    let mode = store.machine_mode()?;
-    if let Some(why) = park_refusal(mode) {
-        return Err(Refusal::wrong_state(why).into());
-    }
-    if park_lock::running(env.home.root())? {
-        return Err(
-            Refusal::wrong_state("a park is running or starting: wait for it to finish").into(),
-        );
-    }
-    let seconds = deadline_s.unwrap_or_else(|| ParkOptions::default().deadline.as_secs());
-    let args = serde_json::json!({ "deadline_s": seconds });
-    if mode == MachineMode::Normal {
-        return started(store, env, detach, "park", &args);
-    }
-    let record = store
-        .current_park()?
-        .context("the machine is parking but no park is recorded")?;
-    store.extend_park(record.id, seconds)?;
-    started(store, env, detach, "park", &args)
-}
-
-/// Starts the detached `headwork park` or `headwork resume`: `{started, pid, log}`.
-fn started(
-    store: &Store,
-    env: &Env<'_>,
-    detach: &dyn Detach,
-    command: &'static str,
-    args: &serde_json::Value,
-) -> Result<Acted> {
-    let started = detached::start(store, env, detach, command, args, Some("dashboard"))?;
-    let mut acted = Acted::of(&started)?;
-    acted.warnings.extend(started.warning);
-    Ok(acted)
 }
 
 #[cfg(test)]

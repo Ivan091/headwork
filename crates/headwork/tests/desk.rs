@@ -261,7 +261,7 @@ fn an_unknown_project_names_the_known_ones_and_starts_nothing() {
 }
 
 #[test]
-fn the_dashboard_focus_finds_a_desk_by_its_session() {
+fn the_focus_finds_a_desk_by_its_session() {
     let mut w = world();
     w.live_row("desk-1", Role::Desk, "desk", Some("surf-9"));
     let focused = focus_session_of(&mut w.store, &w.host, Role::Desk, "desk-1").unwrap();

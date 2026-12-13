@@ -424,7 +424,7 @@ fn focus(host: &dyn TerminalHost, row: &SessionRow) -> Result<ConsoleOpened> {
     })
 }
 
-/// Focuses the live console `session`, as the dashboard's Focus button asks.
+/// Focuses the live console `session`.
 ///
 /// # Errors
 ///
@@ -437,7 +437,7 @@ pub fn focus_session(
     focus_session_of(store, host, Role::Console, session)
 }
 
-/// Focuses the live session `session` of a task-less `role`, as the dashboard's Focus button asks.
+/// Focuses the live session `session` of a task-less `role`.
 ///
 /// # Errors
 ///

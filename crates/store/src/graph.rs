@@ -1,4 +1,4 @@
-//! What the agent graph is drawn from (`docs/dashboard.md`): one read of every row and event the graph needs, handed to
+//! What the agent graph is drawn from (`docs/internals.md`): one read of every row and event the graph needs, handed to
 //! [`headwork_core::graph::build`]. The event types it reads are the constants their writers use.
 
 use std::str::FromStr;
@@ -21,7 +21,7 @@ use crate::tick::EVENT_PR_STATE;
 use crate::usage::EVENT_HELPER_SESSION;
 use crate::{Store, StoreError};
 
-/// One logged event as the dashboard's live view and replay see it: what happened and to whom, never its data.
+/// One logged event as the graph's live view and replay see it: what happened and to whom, never its data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EventMark {
     /// The row id: the log's order.
