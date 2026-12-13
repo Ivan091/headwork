@@ -340,6 +340,7 @@ pub(crate) fn upsert_project(
 }
 
 struct LiveTask {
+    id: i64,
     project: String,
     kind: String,
     state: TaskState,
@@ -365,23 +366,51 @@ impl LiveTask {
     }
 }
 
+/// The SQL of "the newest session of task `task` is over": ended, gone, or none at all.
+fn session_over_sql(task: &str) -> String {
+    format!(
+        "COALESCE((SELECT s.state IN ('ended', 'gone') FROM sessions s WHERE s.task_id = {task}.id
+                   ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 1)"
+    )
+}
+
+/// The SQL of "the newest session of task `task` only waits": a dialog ask is pending or open behind its waiting mark, or
+/// the task is working, in review or merged and its session carries the idle mark.
+fn session_waiting_sql(task: &str) -> String {
+    format!(
+        "(COALESCE((SELECT s.waiting_since IS NOT NULL AND EXISTS (SELECT 1 FROM asks a
+                        WHERE a.session_id = s.id AND a.state IN ('pending', 'open')
+                          AND a.kind IN {DIALOG_ASK_KINDS})
+                    FROM sessions s WHERE s.task_id = {task}.id
+                    ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 0)
+          OR ({task}.state IN ('working', 'in_review', 'merged')
+              AND COALESCE((SELECT s.idle_since IS NOT NULL FROM sessions s WHERE s.task_id = {task}.id
+                            ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 0)))"
+    )
+}
+
+/// The states of `TaskState::takes_slot`, as SQL; a test keeps the list equal to the Rust predicate.
+const SLOT_STATES_SQL: &str =
+    "'spawning', 'working', 'needs_user', 'in_review', 'merged', 'closing', 'parking'";
+
+/// The SQL of [`LiveTask::waits`] for the task row aliased `task`: it holds a slot (`TaskState::takes_slot`, but a closing
+/// task whose session is over) and its newest session only waits. `store/tests/wip_active.rs` checks it against the Rust predicate.
+pub(crate) fn task_waits_sql(task: &str) -> String {
+    let over = session_over_sql(task);
+    let waiting = session_waiting_sql(task);
+    format!(
+        "({task}.state IN ({SLOT_STATES_SQL})
+          AND NOT ({task}.state = 'closing' AND {over}) AND {waiting})"
+    )
+}
+
 fn live_tasks(conn: &Connection) -> Result<Vec<LiveTask>, StoreError> {
-    let mut statement = conn.prepare(
-        &format!(
-            "SELECT t.project, t.kind, t.state, t.in_main,
-                    COALESCE((SELECT s.state IN ('ended', 'gone') FROM sessions s WHERE s.task_id = t.id
-                              ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 1),
-                    COALESCE((SELECT s.waiting_since IS NOT NULL AND EXISTS (SELECT 1 FROM asks a
-                                  WHERE a.session_id = s.id AND a.state IN ('pending', 'open')
-                                    AND a.kind IN {DIALOG_ASK_KINDS})
-                              FROM sessions s WHERE s.task_id = t.id
-                              ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 0)
-                    OR (t.state IN ('working', 'in_review', 'merged')
-                        AND COALESCE((SELECT s.idle_since IS NOT NULL FROM sessions s WHERE s.task_id = t.id
-                                      ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 0))
-             FROM tasks t WHERE t.state <> 'closed'"
-        ),
-    )?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT t.project, t.kind, t.state, t.in_main, {over}, {waiting}, t.id
+         FROM tasks t WHERE t.state <> 'closed'",
+        over = session_over_sql("t"),
+        waiting = session_waiting_sql("t"),
+    ))?;
     let rows = statement
         .query_map([], |row| {
             Ok((
@@ -390,20 +419,24 @@ fn live_tasks(conn: &Connection) -> Result<Vec<LiveTask>, StoreError> {
                 row.get::<_, String>(2)?,
                 row.get(3)?,
                 (row.get(4)?, row.get(5)?),
+                row.get::<_, i64>(6)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(project, kind, state, in_main, (session_over, waiting))| {
-            Ok(LiveTask {
-                project,
-                kind,
-                state: state.parse()?,
-                in_main,
-                session_over,
-                waiting,
-            })
-        })
+        .map(
+            |(project, kind, state, in_main, (session_over, waiting), id)| {
+                Ok(LiveTask {
+                    id,
+                    project,
+                    kind,
+                    state: state.parse()?,
+                    in_main,
+                    session_over,
+                    waiting,
+                })
+            },
+        )
         .collect()
 }
 
@@ -440,6 +473,20 @@ fn count(n: usize) -> Result<u32, StoreError> {
 }
 
 impl Store {
+    /// The tasks that hold a slot only to wait on the user: a dialog ask pending or open, or an idle mark in `working`,
+    /// `in_review` or `merged`. The In progress limit does not count them (`docs/decisions/2026-12-13-wip-counts-active-work.md`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn waiting_task_ids(&self) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+        Ok(live_tasks(&self.conn)?
+            .into_iter()
+            .filter(LiveTask::waits)
+            .map(|task| task.id)
+            .collect())
+    }
+
     /// Records the configured projects: new and changed ones are written, ones gone from the config are disabled.
     ///
     /// # Errors
@@ -1520,4 +1567,46 @@ fn insert_ask(tx: &Transaction<'_>, ask: &NewAsk, state: AskState) -> Result<Ask
 
 fn word<T: std::str::FromStr>(text: Option<String>) -> Option<T> {
     text.and_then(|text| text.parse().ok())
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod slot_states_tests {
+    use super::*;
+
+    #[test]
+    fn the_sql_slot_states_are_the_states_that_take_a_slot() {
+        let conn = Connection::open_in_memory().unwrap();
+        for state in [
+            "queued",
+            "spawning",
+            "working",
+            "needs_user",
+            "in_review",
+            "merged",
+            "closing",
+            "parking",
+            "closed",
+            "dropped",
+            "failed",
+            "interrupted",
+            "parked",
+        ] {
+            let sql: bool = conn
+                .query_row(
+                    &format!("SELECT ?1 IN ({SLOT_STATES_SQL})"),
+                    params![state],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                sql,
+                state.parse::<TaskState>().unwrap().takes_slot(),
+                "{state}"
+            );
+        }
+    }
 }

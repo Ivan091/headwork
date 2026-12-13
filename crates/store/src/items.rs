@@ -102,8 +102,9 @@ impl Store {
 
     /// Claims item `id` for a start by the item runner: in one immediate transaction it reads the item again and moves it to
     /// in progress with no task, as headwork through the status guard, from the backlog or, for an item blocked by its
-    /// analysis, by approving it (an unblock). It skips, changing nothing, unless the item is still a candidate (with the go,
-    /// top-level, an agent's, past its `not_before`), analyzed, in the backlog or blocked by its analysis, and, for a plain item,
+    /// analysis, by approving it (an unblock). It skips, changing nothing but the `wip-full` log of a full column, unless
+    /// the item is still a candidate (with the go, top-level, an agent's, past its `not_before`), analyzed, in the backlog or
+    /// blocked by its analysis, and, for a plain item,
     /// the In progress column has room (the bound of the column limit, read inside the transaction). A second pump then finds
     /// it in progress and skips it.
     ///
@@ -138,8 +139,9 @@ impl Store {
             )));
         }
         if item.kind != ItemKind::Epic
-            && let Some(why) = crate::column_limits::in_progress_refusal(&tx)?
+            && let Some(why) = crate::column_limits::in_progress_refusal(&tx, by, "item", id)?
         {
+            tx.commit()?;
             return Ok(ItemClaim::Skipped(why));
         }
         let target = if review {

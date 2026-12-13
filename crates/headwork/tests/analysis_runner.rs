@@ -627,8 +627,10 @@ fn a_start_that_fails_is_logged_once_and_ends_no_streak_while_it_waits() {
 }
 
 #[test]
-fn the_in_progress_limit_holds_the_analyzers_and_raising_it_starts_the_next() {
+fn a_full_in_progress_column_holds_the_analyzers_and_analyzers_hold_no_place() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
     use headwork_core::wip::ColumnKey;
+    use headwork_store::BacklogMove;
     let mut w = world("[dispatch]\nmax_analyzers = 3\n");
     w.store
         .set_column_limit(
@@ -637,15 +639,27 @@ fn the_in_progress_limit_holds_the_analyzers_and_raising_it_starts_the_next() {
             Actor::User,
         )
         .unwrap();
+    let busy = w.idea("Busy");
+    w.store
+        .move_backlog_item(
+            busy,
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(MoveVia::Spawn),
+        )
+        .unwrap();
     let ids: Vec<i64> = (1..=3).map(|n| w.idea(&format!("Idea {n}"))).collect();
     w.pump();
-    assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
+    w.pump();
     assert_eq!(
-        w.status(ids[1]),
+        w.status(ids[0]),
         BacklogStatus::Backlog,
         "the column is full"
     );
-    assert_eq!(w.events("analysis-started").len(), 1);
+    assert_eq!(w.events("analysis-started").len(), 0);
+    let full = w.events("wip-full");
+    assert_eq!(full.len(), 1, "one for the stretch: {full:?}");
+    assert_eq!(full[0]["runner"], "analysis");
+    assert_eq!(full[0]["column"], "in_progress");
     w.store
         .set_column_limit(
             ColumnKey::InProgress,
@@ -654,6 +668,12 @@ fn the_in_progress_limit_holds_the_analyzers_and_raising_it_starts_the_next() {
         )
         .unwrap();
     w.pump();
-    assert_eq!(w.status(ids[1]), BacklogStatus::InProgress, "room again");
-    assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
+    for id in &ids {
+        assert_eq!(w.status(*id), BacklogStatus::InProgress, "room again");
+    }
+    assert_eq!(
+        w.store.in_progress_held().unwrap(),
+        1,
+        "the analyzers hold no In progress place"
+    );
 }

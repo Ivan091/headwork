@@ -195,6 +195,7 @@ fn card(line: StatusLine) -> TaskCard {
         silent: line.close == headwork_core::CloseMode::Silent,
         dead_dependency: line.dead_dependency,
         updated_at: line.updated_at,
+        waits: line.waits,
     }
 }
 
@@ -240,8 +241,10 @@ mod tests {
             close: CloseMode::Silent,
             review_plan: Some(3),
             waiting_for: Some(GateClass::Gpu),
+            waits: true,
         };
         let card = card(line);
+        assert!(card.waits, "waits");
         assert_eq!(
             (card.id, card.name.as_str(), card.project.as_str()),
             (7, "demo-plan", "demo")

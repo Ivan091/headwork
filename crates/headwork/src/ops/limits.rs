@@ -5,12 +5,13 @@ use std::io::Write;
 use anyhow::Result;
 use headwork_core::kanban::stage_name;
 use headwork_core::wip::{ColumnKey, Wip};
-use headwork_store::{EVENT_WIP_OVER, Store};
+use headwork_store::{EVENT_WIP_OVER, Store, WipFull};
 use serde_json::{Value, json};
 
 use crate::ops::Env;
 
-/// The column counts against their limits as one line: `In progress 4/5`, then each other limited column.
+/// The column counts against their limits as one line: `In progress 3/5 · 2 waiting` (the waiting tasks hold no In progress
+/// place), then each other limited column.
 #[must_use]
 pub fn line(wip: &Wip) -> String {
     let mut parts = vec![format!(
@@ -18,6 +19,9 @@ pub fn line(wip: &Wip) -> String {
         stage_name(ColumnKey::InProgress.key()),
         wip.fraction(ColumnKey::InProgress)
     )];
+    if wip.waiting() > 0 {
+        parts.push(format!("{} waiting", wip.waiting()));
+    }
     for column in ColumnKey::ALL {
         if column != ColumnKey::InProgress && wip.limit(column).is_some() {
             parts.push(format!(
@@ -47,6 +51,7 @@ pub fn value(wip: &Wip) -> Value {
                     "count": wip.count(column),
                     "limit": wip.limit(column).map(std::num::NonZeroU32::get),
                     "over": wip.over(column),
+                    "waiting": (column == ColumnKey::InProgress).then(|| wip.waiting()),
                 }),
             )
         })
@@ -71,14 +76,77 @@ pub fn show(store: &Store, json_out: bool, out: &mut impl Write) -> Result<()> {
             .limit(column)
             .map_or_else(|| "no limit".to_owned(), |limit| format!("limit {limit}"));
         let flag = if wip.over(column) { ", over" } else { "" };
+        let waiting = if column == ColumnKey::InProgress && wip.waiting() > 0 {
+            format!(", {} waiting", wip.waiting())
+        } else {
+            String::new()
+        };
         writeln!(
             out,
-            "{:<12} {} ({limit}{flag})",
+            "{:<12} {} ({limit}{flag}{waiting})",
             stage_name(column.key()),
             wip.count(column)
         )?;
     }
     Ok(())
+}
+
+/// Ends the stretch of each gating column that has room.
+///
+/// The next time the column is full it logs [`headwork_store::EVENT_WIP_FULL`] again. The runners call it with the
+/// counts they read at the head of a pass; In progress also stays full while the claim
+/// bound says so (an item in progress with no task yet counts there, not on the board).
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn note_room(store: &mut Store, wip: &Wip) -> Result<()> {
+    let bound_full = wip.limit(ColumnKey::InProgress).is_some_and(|limit| {
+        store
+            .in_progress_held()
+            .is_ok_and(|held| held >= limit.get())
+    });
+    for column in [ColumnKey::InProgress, ColumnKey::NeedsYou] {
+        let full = wip.at_limit(column) || (column == ColumnKey::InProgress && bound_full);
+        if !full {
+            store.note_wip_room(column)?;
+        }
+    }
+    Ok(())
+}
+
+/// Logs that a runner skipped candidate `item` for a full column.
+///
+/// `runner` is `item`, `epic` or `analysis`; In progress or Needs you is at its limit. It logs one
+/// [`headwork_store::EVENT_WIP_FULL`] for the stretch the column stays full, and returns whether it logged.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn note_full(
+    store: &mut Store,
+    env: &Env<'_>,
+    wip: &Wip,
+    runner: &str,
+    item: i64,
+) -> Result<bool> {
+    let Some((column, limit)) = [ColumnKey::InProgress, ColumnKey::NeedsYou]
+        .into_iter()
+        .find(|column| wip.at_limit(*column))
+        .and_then(|column| wip.limit(column).map(|limit| (column, limit)))
+    else {
+        return Ok(false);
+    };
+    Ok(store.note_wip_full(
+        env.actor,
+        &WipFull {
+            column,
+            count: wip.count(column),
+            limit: limit.get(),
+            runner,
+            item: Some(item),
+        },
+    )?)
 }
 
 /// A manual start that finds the In progress column at its limit: it is never refused, it warns and logs [`EVENT_WIP_OVER`].

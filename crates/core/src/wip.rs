@@ -80,10 +80,14 @@ impl FromStr for ColumnKey {
 }
 
 /// The cards in each column beside the limits set on them.
+///
+/// In progress counts active work: a task whose session only waits on the user holds no place there. Needs you counts its
+/// own cards and those waiting tasks, so the Needs you limit bounds them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wip {
     counts: BTreeMap<ColumnKey, usize>,
     limits: BTreeMap<ColumnKey, NonZeroU32>,
+    waiting: usize,
 }
 
 impl Wip {
@@ -96,7 +100,22 @@ impl Wip {
         Self {
             counts: counts.into_iter().collect(),
             limits: limits.into_iter().collect(),
+            waiting: 0,
         }
+    }
+
+    /// This `Wip` with `waiting` In progress cards that only wait on the user: the counts it was given leave them out of In
+    /// progress and add them to Needs you.
+    #[must_use]
+    pub const fn with_waiting(mut self, waiting: usize) -> Self {
+        self.waiting = waiting;
+        self
+    }
+
+    /// How many In progress cards only wait on the user and so hold no In progress place.
+    #[must_use]
+    pub const fn waiting(&self) -> usize {
+        self.waiting
     }
 
     /// How many cards `column` holds.
@@ -171,6 +190,19 @@ mod tests {
             ],
             limits.iter().map(|(column, n)| (*column, limit(*n))),
         )
+    }
+
+    #[test]
+    fn waiting_cards_are_reported_beside_the_counts() {
+        let limits = [(ColumnKey::InProgress, 5)];
+        assert_eq!(wip(3, 0, &limits).waiting(), 0);
+        let held = wip(3, 2, &limits).with_waiting(2);
+        assert_eq!(held.waiting(), 2);
+        assert_eq!(
+            held.count(ColumnKey::InProgress),
+            3,
+            "the counts are as given"
+        );
     }
 
     #[test]

@@ -90,8 +90,8 @@ fn kinds(store: &Store) -> Vec<String> {
 fn an_empty_digest_says_so_and_adds_nothing_to_board_or_status() {
     let m = Machine::new("");
     assert_eq!(m.ok(&["digest"]), "nothing waits on you\n", "empty");
-    assert!(!m.ok(&["board"]).contains("Needs you"), "board");
-    assert!(!m.ok(&["status"]).contains("Needs you"), "status");
+    assert!(!m.ok(&["board"]).contains("Needs you\n"), "board");
+    assert!(!m.ok(&["status"]).contains("Needs you\n"), "status");
     let json = m.ok(&["digest", "--json"]);
     assert!(json.contains("\"lines\": []"), "{json}");
 }
