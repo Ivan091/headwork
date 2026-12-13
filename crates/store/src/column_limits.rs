@@ -7,8 +7,10 @@ use headwork_core::Actor;
 use headwork_core::wip::ColumnKey;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::analyses::fresh_unstarted_claims;
-use crate::queries::insert_event;
+use headwork_core::backlog::MoveKind;
+
+use crate::backlog::{EVENT_BACKLOG_MOVED, kind_word};
+use crate::queries::{insert_event, task_waits_sql};
 use crate::{NOW, Store, StoreError};
 
 /// The event of a column limit set or changed (`column`, `max`, `was`).
@@ -19,6 +21,10 @@ pub const EVENT_COLUMN_LIMIT_CLEARED: &str = "column-limit-cleared";
 
 /// The event of a manual start that went past a column's limit (`column`, `count`, `limit`, `via`, `item`, `task`).
 pub const EVENT_WIP_OVER: &str = "wip-over";
+
+/// The event of a runner that skipped a ready candidate because In progress or Needs you is at its limit, once for each
+/// stretch the column stays full (`column`, `count`, `limit`, `runner`, `item`).
+pub const EVENT_WIP_FULL: &str = "wip-full";
 
 /// The cards a task in these states does not hold In progress: the board puts them On hold.
 const HELD_STATES: &str = "'parked', 'interrupted', 'failed', 'dropped', 'closed'";
@@ -36,37 +42,142 @@ fn limit_of(conn: &Connection, column: ColumnKey) -> Result<Option<u32>, StoreEr
 
 /// What the In progress column holds, as far as one transaction can tell: the plain items in progress whose task is not
 /// parked, interrupted, failed, dropped or closed (an item in progress with no task counts: it is a claim whose task is
-/// being spawned), and the analysis claims no analyzer took yet. Epics, which are lanes, are not counted. It never counts
-/// fewer cards than the board's In progress column holds, but an epic under analysis.
+/// being spawned), leaving out the cards that do not hold a place: items under analysis (the board puts them in Analyze,
+/// and `[dispatch] max_analyzers` limits them) and tasks that only wait on the user (`queries::task_waits_sql`). Fresh
+/// analysis claims no analyzer took yet are left out too: the board shows their items in the backlog. Epics, which are
+/// lanes, are not counted. It counts what the board's In progress column counts as active, but an epic under analysis.
 fn in_progress_bound(conn: &Connection) -> Result<u32, StoreError> {
     let items: i64 = conn.query_row(
         &format!(
             "SELECT count(*) FROM backlog_items t LEFT JOIN tasks k ON k.id = t.task_id
              WHERE t.status = 'in_progress' AND t.kind <> 'epic'
-             AND (k.id IS NULL OR k.state NOT IN ({HELD_STATES}))"
+             AND (k.id IS NULL OR (k.state NOT IN ({HELD_STATES}) AND NOT {waits}
+                  AND NOT EXISTS (SELECT 1 FROM events m WHERE m.type = ?1 AND json_valid(m.data)
+                                  AND json_extract(m.data, '$.item') = t.id
+                                  AND json_extract(m.data, '$.kind') = ?2
+                                  AND json_extract(m.data, '$.task') = k.id)))",
+            waits = task_waits_sql("k"),
         ),
-        [],
+        params![EVENT_BACKLOG_MOVED, kind_word(MoveKind::Analyze)],
         |row| row.get(0),
     )?;
-    let claims = fresh_unstarted_claims(conn)?;
-    Ok(u32::try_from(items)
-        .unwrap_or(u32::MAX)
-        .saturating_add(claims))
+    Ok(u32::try_from(items).unwrap_or(u32::MAX))
+}
+
+/// Logs [`EVENT_WIP_FULL`] unless the column's stretch of being full already has one; returns whether it logged.
+pub(crate) fn record_wip_full(
+    conn: &Connection,
+    by: Actor,
+    full: &WipFull<'_>,
+) -> Result<bool, StoreError> {
+    let inserted = conn.execute(
+        &format!("INSERT OR IGNORE INTO wip_full (column_key, since) VALUES (?1, {NOW})"),
+        params![full.column.key()],
+    )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    insert_event(
+        conn,
+        by,
+        None,
+        None,
+        EVENT_WIP_FULL,
+        &serde_json::json!({
+            "column": full.column.key(),
+            "count": full.count,
+            "limit": full.limit,
+            "runner": full.runner,
+            "item": full.item,
+        }),
+    )?;
+    Ok(true)
+}
+
+/// A runner that found a column at its limit: what [`EVENT_WIP_FULL`] records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WipFull<'a> {
+    /// The full column: In progress or Needs you.
+    pub column: ColumnKey,
+    /// What it holds against its limit.
+    pub count: usize,
+    /// Its limit.
+    pub limit: u32,
+    /// The runner that skipped a candidate: `item`, `epic` or `analysis`.
+    pub runner: &'a str,
+    /// The candidate it skipped.
+    pub item: Option<i64>,
 }
 
 /// Why a runner's claim may not add a card to the In progress column now: the column's limit is reached by the bound of
 /// [`in_progress_bound`]. `None` with no limit or with room. Called inside the claim's immediate transaction, so two ticks
-/// never both take the last place.
-pub(crate) fn in_progress_refusal(conn: &Connection) -> Result<Option<String>, StoreError> {
+/// never both take the last place. A refusal logs [`EVENT_WIP_FULL`] (once for the stretch) in that transaction, so the
+/// caller commits it before it returns the refusal.
+pub(crate) fn in_progress_refusal(
+    conn: &Connection,
+    by: Actor,
+    runner: &str,
+    item: i64,
+) -> Result<Option<String>, StoreError> {
     let Some(limit) = limit_of(conn, ColumnKey::InProgress)? else {
         return Ok(None);
     };
     let held = in_progress_bound(conn)?;
-    Ok((held >= limit)
-        .then(|| format!("{held} cards are in progress, the In progress limit is {limit}")))
+    if held < limit {
+        return Ok(None);
+    }
+    record_wip_full(
+        conn,
+        by,
+        &WipFull {
+            column: ColumnKey::InProgress,
+            count: usize::try_from(held).unwrap_or(usize::MAX),
+            limit,
+            runner,
+            item: Some(item),
+        },
+    )?;
+    Ok(Some(format!(
+        "{held} cards are in progress, the In progress limit is {limit}"
+    )))
 }
 
 impl Store {
+    /// The count the runners' claims check against the In progress limit: In progress cards that hold a place, as the claims count them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn in_progress_held(&self) -> Result<u32, StoreError> {
+        in_progress_bound(&self.conn)
+    }
+
+    /// Logs [`EVENT_WIP_FULL`] for `full` as `by` unless the column's stretch of being full has one already; returns whether
+    /// it logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read or write error.
+    pub fn note_wip_full(&mut self, by: Actor, full: &WipFull<'_>) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let logged = record_wip_full(&tx, by, full)?;
+        tx.commit()?;
+        Ok(logged)
+    }
+
+    /// Ends the stretch of `column` being full, so its next one logs [`EVENT_WIP_FULL`] again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn note_wip_room(&mut self, column: ColumnKey) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM wip_full WHERE column_key = ?1",
+            params![column.key()],
+        )?;
+        Ok(())
+    }
+
     /// The limits set on the columns, in board order.
     ///
     /// # Errors

@@ -1,5 +1,7 @@
 # Persistent WIP limits on the board's columns (2026-12-10)
 
+Counting changed on 2026-12-13: `2026-12-13-wip-counts-active-work.md` (waiting tasks, analyzers and claims no longer count in In progress; the Needs you limit is seeded).
+
 Backlog #540, part 1: the store, the runners and the CLI. The dashboard UI is part 2.
 
 - Any of the six columns (`analyze`, `todo`, `in_progress`, `needs_you`, `on_hold`, `paused`) can have a limit; a column holding more

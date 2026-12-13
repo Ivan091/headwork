@@ -124,6 +124,8 @@ pub struct TaskCard {
     pub dead_dependency: Option<String>,
     /// When it last changed.
     pub updated_at: String,
+    /// Whether its session only waits on the user (a dialog ask, or the idle mark): the In progress limit does not count it.
+    pub waits: bool,
 }
 
 /// How [`build`] cuts the board.
@@ -326,6 +328,8 @@ pub struct Column {
     pub count: usize,
     /// The cards, those that need the user first.
     pub cards: Vec<Card>,
+    /// How many of its cards only wait on the user and so do not count against its limit (In progress only).
+    pub waiting: usize,
     /// The WIP limit of the column; `build` leaves it `None`, the caller fills it from the store ([`Kanban::set_limits`]).
     pub limit: Option<u32>,
     /// Whether the column holds more than its limit.
@@ -371,17 +375,28 @@ pub struct Kanban {
 impl Kanban {
     /// The cards each column holds beside `limits`.
     #[must_use]
+    ///
+    /// In progress counts the cards that do not only wait on the user; Needs you counts its own cards plus those waiting
+    /// ones ([`Wip`]).
     pub fn wip(&self, limits: impl IntoIterator<Item = (ColumnKey, NonZeroU32)>) -> Wip {
+        let waiting: usize = self.columns.iter().map(|column| column.waiting).sum();
         Wip::new(
             self.columns.iter().filter_map(|column| {
-                column
-                    .key
-                    .parse::<ColumnKey>()
-                    .ok()
-                    .map(|key| (key, column.count))
+                column.key.parse::<ColumnKey>().ok().map(|key| {
+                    let count = match key {
+                        ColumnKey::InProgress => column.count.saturating_sub(column.waiting),
+                        ColumnKey::NeedsYou => column.count + waiting,
+                        ColumnKey::Analyze
+                        | ColumnKey::Todo
+                        | ColumnKey::OnHold
+                        | ColumnKey::Paused => column.count,
+                    };
+                    (key, count)
+                })
             }),
             limits,
         )
+        .with_waiting(waiting)
     }
 
     /// Marks each column with its limit and whether it is over, from `wip`.
@@ -976,6 +991,12 @@ fn column(key: &'static str, cards: &[Card]) -> Column {
         key,
         status: column_status(key),
         count: mine.len(),
+        waiting: mine
+            .iter()
+            .filter(|card| {
+                key == "in_progress" && card.task.as_ref().is_some_and(|task| task.waits)
+            })
+            .count(),
         cards: mine,
         limit: None,
         over: false,
@@ -1063,6 +1084,7 @@ mod tests {
             silent: false,
             dead_dependency: None,
             updated_at: String::new(),
+            waits: false,
         }
     }
 
@@ -1096,6 +1118,66 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         )
+    }
+
+    #[test]
+    fn a_waiting_task_holds_no_in_progress_place_and_counts_against_needs_you() {
+        let limits = [
+            (ColumnKey::InProgress, NonZeroU32::new(5).unwrap()),
+            (ColumnKey::NeedsYou, NonZeroU32::new(3).unwrap()),
+        ];
+        let table = [
+            (vec![false, false, false], 3, 0, true),
+            (vec![false, false, true, true], 2, 2, true),
+            (vec![true, true, true, true, true, true], 0, 6, false),
+            (vec![false, false, false, false, false, true], 5, 1, false),
+        ];
+        for (waits, active, waiting, allowed) in table {
+            let ids: Vec<i64> = (1..=i64::try_from(waits.len()).unwrap()).collect();
+            let items: Vec<BacklogItem> = ids.iter().map(|id| working_item(*id)).collect();
+            let tasks: Vec<TaskCard> = ids
+                .iter()
+                .zip(&waits)
+                .map(|(id, waits)| {
+                    let mut card = task(id + 100, TaskStatus::Working);
+                    card.waits = *waits;
+                    card
+                })
+                .collect();
+            let board = board_with(&items, &tasks, &Marks::default());
+            let wip = board.wip(limits);
+            assert_eq!(wip.count(ColumnKey::InProgress), active, "{waits:?} active");
+            assert_eq!(wip.waiting(), waiting, "{waits:?} waiting");
+            assert_eq!(
+                wip.count(ColumnKey::NeedsYou),
+                waiting,
+                "{waits:?} needs you"
+            );
+            assert_eq!(wip.pull_allowed(), allowed, "{waits:?} pull");
+            let column = board
+                .columns
+                .iter()
+                .find(|column| column.key == "in_progress")
+                .unwrap();
+            assert_eq!(column.count, waits.len(), "the cards stay in the column");
+            assert_eq!(column.waiting, waiting, "{waits:?} column");
+        }
+    }
+
+    #[test]
+    fn the_needs_you_column_and_the_waiting_tasks_add_up() {
+        let blocked = item(
+            9,
+            "headwork",
+            block_of(BlockReason::Decision, ReturnTo::Backlog),
+            None,
+        );
+        let mut card = task(101, TaskStatus::Working);
+        card.waits = true;
+        let board = board_with(&[blocked, working_item(1)], &[card], &Marks::default());
+        let wip = board.wip([]);
+        assert_eq!(wip.count(ColumnKey::NeedsYou), 2);
+        assert_eq!(wip.count(ColumnKey::InProgress), 0);
     }
 
     #[test]

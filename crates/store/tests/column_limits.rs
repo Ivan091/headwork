@@ -81,11 +81,14 @@ fn go_item(store: &mut Store, text: &str) -> i64 {
 }
 
 #[test]
-fn the_migration_seeds_only_the_in_progress_limit_at_five() {
+fn the_migrations_seed_the_in_progress_and_needs_you_limits_at_five() {
     let store = Store::open_in_memory().unwrap();
     assert_eq!(
         store.column_limits().unwrap(),
-        vec![(ColumnKey::InProgress, limit(5))]
+        vec![
+            (ColumnKey::InProgress, limit(5)),
+            (ColumnKey::NeedsYou, limit(5))
+        ]
     );
 }
 
@@ -136,6 +139,9 @@ fn a_limit_survives_reopening_the_database_file() {
             .unwrap();
         store
             .clear_column_limit(ColumnKey::InProgress, Actor::User)
+            .unwrap();
+        store
+            .clear_column_limit(ColumnKey::NeedsYou, Actor::User)
             .unwrap();
     }
     let store = Store::open(&path).unwrap();
@@ -211,7 +217,7 @@ fn an_epic_child_claim_stops_at_the_in_progress_limit() {
 }
 
 #[test]
-fn an_analysis_claim_counts_the_cards_in_progress_and_the_claims_not_started() {
+fn an_analysis_claim_counts_the_cards_in_progress_and_not_the_claims_not_started() {
     let mut store = Store::open_in_memory().unwrap();
     store
         .set_column_limit(ColumnKey::InProgress, limit(2), Actor::User)
@@ -227,15 +233,53 @@ fn an_analysis_claim_counts_the_cards_in_progress_and_the_claims_not_started() {
     assert!(
         matches!(
             store.claim_analysis(b, 5, Actor::Tick).unwrap(),
-            AnalysisClaim::Skipped(_)
+            AnalysisClaim::Claimed
         ),
-        "one in progress and one claim fill the column"
+        "the board shows a claimed idea in the backlog, so only the card in progress counts"
     );
     store
-        .set_column_limit(ColumnKey::InProgress, limit(3), Actor::User)
+        .set_column_limit(ColumnKey::InProgress, limit(1), Actor::User)
         .unwrap();
+    let c = add(&mut store, "Idea C", &ItemShape::default()).id;
     assert!(matches!(
-        store.claim_analysis(b, 5, Actor::Tick).unwrap(),
-        AnalysisClaim::Claimed
+        store.claim_analysis(c, 5, Actor::Tick).unwrap(),
+        AnalysisClaim::Skipped(_)
     ));
+}
+
+fn before_the_needs_you_seed(path: &std::path::Path, needs_you: Option<i64>) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch("DROP TABLE wip_full; PRAGMA user_version = 65;")
+        .unwrap();
+    conn.execute(
+        "DELETE FROM column_limits WHERE column_key = 'needs_you'",
+        [],
+    )
+    .unwrap();
+    if let Some(max) = needs_you {
+        conn.execute(
+            "INSERT INTO column_limits (column_key, max, updated) VALUES ('needs_you', ?1, 'then')",
+            [max],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn the_needs_you_seed_fills_a_missing_row_and_leaves_an_existing_one_alone() {
+    let dir = common::tempdir();
+    for (existing, expected) in [(None, 5), (Some(3), 3)] {
+        let path = dir.path().join(format!("state-{expected}.db"));
+        drop(Store::open(&path).unwrap());
+        before_the_needs_you_seed(&path, existing);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.column_limits().unwrap(),
+            vec![
+                (ColumnKey::InProgress, limit(5)),
+                (ColumnKey::NeedsYou, limit(expected))
+            ],
+            "existing {existing:?}"
+        );
+    }
 }

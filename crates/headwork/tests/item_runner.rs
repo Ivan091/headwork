@@ -863,7 +863,14 @@ fn the_runners_count_matches_the_boards_columns() {
     let wip = headwork::ops::kanban::wip(&w.store).unwrap();
     for column in &board.columns {
         let key: ColumnKey = column.key.parse().unwrap();
-        assert_eq!(wip.count(key), column.count, "{}", column.key);
+        let expected = match key {
+            ColumnKey::InProgress => column.count - column.waiting,
+            ColumnKey::NeedsYou => column.count + wip.waiting(),
+            ColumnKey::Analyze | ColumnKey::Todo | ColumnKey::OnHold | ColumnKey::Paused => {
+                column.count
+            }
+        };
+        assert_eq!(wip.count(key), expected, "{}", column.key);
         assert_eq!(
             wip.limit(key).map(NonZeroU32::get),
             column.limit,
@@ -873,4 +880,165 @@ fn the_runners_count_matches_the_boards_columns() {
         assert_eq!(wip.over(key), column.over, "{}", column.key);
     }
     assert!(wip.count(ColumnKey::InProgress) > 0);
+}
+
+fn task_of(w: &World, item: i64) -> i64 {
+    w.store.backlog_item(item).unwrap().task.unwrap().id
+}
+
+fn session_of(w: &mut World, task: i64, id: &str) {
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: id.to_owned(),
+                task_id: Some(headwork_store::TaskId(task)),
+                role: headwork_core::Role::Worker,
+                rc_name: id.to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+}
+
+fn drive(w: &mut World, task: i64, triggers: &[headwork_core::Trigger]) {
+    for trigger in triggers {
+        w.store
+            .transition(headwork_store::TaskId(task), trigger, Actor::Tick)
+            .unwrap();
+    }
+}
+
+const fn session_started() -> headwork_core::Trigger {
+    headwork_core::Trigger::SessionStarted(headwork_core::lifecycle::SessionFacts {
+        session_matches: true,
+        launcher_alive: true,
+    })
+}
+
+const fn review_opened() -> headwork_core::Trigger {
+    headwork_core::Trigger::ReviewOpened { repo_allowed: true }
+}
+
+#[test]
+fn the_board_the_runners_count_and_the_claim_bound_agree_in_a_mixed_case() {
+    let mut w = world(ITEMS);
+    w.store
+        .set_column_limit(
+            ColumnKey::InProgress,
+            NonZeroU32::new(9).unwrap(),
+            Actor::User,
+        )
+        .unwrap();
+    let ids: Vec<i64> = ["Working", "Idle in review", "Asks in a dialog", "Analyzed"]
+        .into_iter()
+        .map(|text| w.flagged(text, true))
+        .collect();
+    assert_eq!(w.pump().len(), 4);
+    let tasks: Vec<i64> = ids.iter().map(|id| task_of(&w, *id)).collect();
+    for (task, name) in tasks.iter().zip(["a", "b", "c", "d"]) {
+        session_of(&mut w, *task, name);
+    }
+    for task in &tasks[..3] {
+        drive(&mut w, *task, &[session_started()]);
+    }
+    drive(&mut w, tasks[1], &[review_opened()]);
+    w.store.set_session_idle("b", true, Actor::Tick).unwrap();
+    w.store
+        .open_ask(
+            &headwork_store::NewAsk {
+                task_id: Some(headwork_store::TaskId(tasks[2])),
+                session_id: Some("c".to_owned()),
+                kind: headwork_core::AskKind::Question,
+                question: "Which?".to_owned(),
+                options: Vec::new(),
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store.set_session_waiting("c", true, Actor::Tick).unwrap();
+    w.store
+        .append_event(
+            Actor::Worker,
+            None,
+            None,
+            "backlog-moved",
+            &serde_json::json!({ "item": ids[3], "kind": "analyze", "task": tasks[3] }),
+        )
+        .unwrap();
+
+    let board = headwork::ops::kanban::kanban(
+        &w.store,
+        &w.config.usage,
+        &[],
+        &headwork_core::kanban::Options::default(),
+    )
+    .unwrap();
+    let wip = headwork::ops::kanban::wip(&w.store).unwrap();
+    let column = |key: &str| {
+        board
+            .columns
+            .iter()
+            .find(|column| column.key == key)
+            .unwrap()
+    };
+    assert_eq!(
+        column("in_progress").count,
+        3,
+        "working and the two waiting"
+    );
+    assert_eq!(column("in_progress").waiting, 2);
+    assert_eq!(column("analyze").count, 1, "the analyzer");
+    assert_eq!(wip.count(ColumnKey::InProgress), 1);
+    assert_eq!(wip.waiting(), 2);
+    assert_eq!(wip.count(ColumnKey::NeedsYou), 2);
+    assert_eq!(
+        usize::try_from(w.store.in_progress_held().unwrap()).unwrap(),
+        wip.count(ColumnKey::InProgress),
+        "the claim bound is the runners' count"
+    );
+    assert_eq!(board.wip(w.store.column_limits().unwrap()), wip);
+    assert_eq!(
+        headwork::ops::limits::line(&wip),
+        "In progress 1/9 \u{b7} 2 waiting \u{b7} Needs you 2/5"
+    );
+}
+
+#[test]
+fn the_runner_stops_at_the_needs_you_limit_and_logs_one_wip_full_for_the_stretch() {
+    let mut w = world(ITEMS);
+    let mut waiting = Vec::new();
+    for n in 1..=5 {
+        waiting.push(w.wait_on_user(&format!("Waits {n}")));
+    }
+    let id = w.flagged("Ready", true);
+    for _ in 0..3 {
+        assert!(w.pump().is_empty(), "five wait on the user: no pull");
+    }
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    let full = w.events("wip-full");
+    assert_eq!(full.len(), 1, "one for the stretch: {full:?}");
+    assert_eq!(full[0]["column"], "needs_you");
+    assert_eq!(full[0]["count"], 5);
+    assert_eq!(full[0]["limit"], 5);
+    assert_eq!(full[0]["runner"], "item");
+    assert_eq!(full[0]["item"], serde_json::json!(id));
+
+    w.store
+        .move_backlog_item(
+            waiting[0],
+            &BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    assert_eq!(w.pump().len(), 1, "room again");
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+    let second = w.flagged("Next", true);
+    w.wait_on_user("Fifth again");
+    assert_eq!(w.pump().len(), 0);
+    assert_eq!(w.pump().len(), 0);
+    assert_eq!(w.status(second), BacklogStatus::Backlog);
+    assert_eq!(w.events("wip-full").len(), 2, "a new stretch logs again");
 }

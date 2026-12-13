@@ -138,8 +138,9 @@ impl Store {
             )));
         }
         if item.kind != ItemKind::Epic
-            && let Some(why) = crate::column_limits::in_progress_refusal(&tx)?
+            && let Some(why) = crate::column_limits::in_progress_refusal(&tx, by, "item", id)?
         {
+            tx.commit()?;
             return Ok(ItemClaim::Skipped(why));
         }
         let target = if review {

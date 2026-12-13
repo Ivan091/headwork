@@ -119,11 +119,13 @@ fn pass(
         .saturating_sub(live);
     let mut started = 0_usize;
     let mut wip = kanban::wip(store)?;
+    super::limits::note_room(store, &wip)?;
     for item in store.analysis_candidates()? {
-        if (limit != 0 && started >= room)
-            || store.analyzers_holding()? >= max
-            || !wip.pull_allowed()
-        {
+        if (limit != 0 && started >= room) || store.analyzers_holding()? >= max {
+            return Ok(false);
+        }
+        if !wip.pull_allowed() {
+            super::limits::note_full(store, env, &wip, "analysis", item.id)?;
             return Ok(false);
         }
         match candidate(store, env, &item, failed) {

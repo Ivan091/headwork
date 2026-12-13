@@ -61,6 +61,8 @@ pub struct StatusLine {
     pub review_plan: Option<u8>,
     /// The gate class a live waiter of the task or one of its parts waits for a slot of.
     pub waiting_for: Option<GateClass>,
+    /// Whether the task's session only waits on the user: a dialog ask, or the idle mark in working, review or merged.
+    pub waits: bool,
 }
 
 /// The open review of a task, as `status --json` reports it.
@@ -151,6 +153,7 @@ pub fn lines_waiting(
         TaskShape::Part { parent } => board.tasks.iter().all(|other| other.task.id != parent),
         TaskShape::Lead | TaskShape::Plain => true,
     };
+    let waiting_tasks = store.waiting_task_ids()?;
     let mut out = Vec::new();
     for top in board.tasks.iter().filter(|entry| shown(entry)) {
         let parts: Vec<&BoardTask> = board
@@ -240,6 +243,7 @@ pub fn lines_waiting(
             close: top.task.close,
             review_plan: top.task.review_plan.map(Level::number),
             waiting_for,
+            waits: waiting_tasks.contains(&top.task.id.0),
         });
     }
     Ok(out)

@@ -349,7 +349,10 @@ fn start_child(
     if super::super::holds::item_held(store, env, &item)?.is_some() {
         return Ok(false);
     }
-    if !super::super::kanban::wip(store)?.pull_allowed() {
+    let wip = super::super::kanban::wip(store)?;
+    super::super::limits::note_room(store, &wip)?;
+    if !wip.pull_allowed() {
+        super::super::limits::note_full(store, env, &wip, "epic", id)?;
         return Ok(false);
     }
     let max_parallel = env.config.epics.max_parallel_for(

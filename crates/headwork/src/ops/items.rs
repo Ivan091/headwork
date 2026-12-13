@@ -114,11 +114,13 @@ fn pass(
             return Ok(true);
         }
     };
+    super::limits::note_room(store, &wip)?;
     for item in store.go_candidates()? {
         if room == Some(0) {
             break;
         }
         if item.kind != ItemKind::Epic && !wip.pull_allowed() {
+            super::limits::note_full(store, env, &wip, "item", item.id)?;
             continue;
         }
         match candidate(store, env, &item, out, &mut room, failed) {
