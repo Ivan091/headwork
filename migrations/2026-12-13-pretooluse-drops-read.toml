@@ -1,0 +1,13 @@
+id = "2026-12-13-pretooluse-drops-read"
+title = "The plugin no longer hooks Read at PreToolUse"
+since = "2026-12-13"
+requires = ["headwork"]
+why = """plugin/hooks/hooks.json drops Read from the PreToolUse matcher: it was added only for the retired rule \
+worker-dash-write, and the guard allows every Read, so each one started headwork.exe for nothing. Plugin files load at \
+session start: sessions started after the pull get the new matcher. No restart is needed, because the Read hook of a \
+running session is still allowed."""
+check = "headwork doctor"
+
+[[step]]
+kind = "agent"
+run = "headwork doctor"

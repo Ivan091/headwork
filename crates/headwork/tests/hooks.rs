@@ -358,8 +358,8 @@ fn hooks_record_the_permission_mode_the_session_is_in() {
         ("auto", Some(PermissionMode::Auto)),
     ] {
         let input = json!({
-            "tool_name": "Read",
-            "tool_input": { "file_path": "x" },
+            "tool_name": "Edit",
+            "tool_input": { "file_path": format!("{cwd}/x") },
             "cwd": cwd,
             "permission_mode": reported,
         });

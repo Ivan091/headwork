@@ -18,31 +18,11 @@ pub struct Seen {
     pub cwd: Option<String>,
 }
 
-/// The kinds of long-running headwork process a restart stops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DaemonKind {
-    /// `headwork tick`, run by the scheduled task.
-    Tick,
-}
-
-impl DaemonKind {
-    /// Its command word.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Tick => "tick",
-        }
-    }
-}
-
-/// A headwork process a restart ends.
+/// A `headwork tick` process a restart ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Daemon {
     /// Its id.
     pub pid: u32,
-    /// What it runs.
-    pub kind: DaemonKind,
 }
 
 /// A program holding a task's folder: it runs there, or has the folder in its command line.
@@ -125,19 +105,15 @@ pub fn daemons(seen: &[Seen], own: u32, home: &str) -> Vec<Daemon> {
                 && matches!(stem(&s.image).as_str(), "headwork" | "headworkw")
         })
         .filter(|s| home_of(&s.args).is_none_or(|other| normalized(&other) == home))
-        .filter_map(|s| {
-            let kind = match s
-                .args
+        .filter(|s| {
+            s.args
                 .iter()
                 .skip(1)
-                .find(|a| !a.starts_with('-'))?
-                .as_str()
-            {
-                "tick" => DaemonKind::Tick,
-                _ => return None,
-            };
-            Some((stem(&s.image) != "headworkw", Daemon { pid: s.pid, kind }))
+                .find(|a| !a.starts_with('-'))
+                .map(String::as_str)
+                == Some("tick")
         })
+        .map(|s| (stem(&s.image) != "headworkw", Daemon { pid: s.pid }))
         .collect();
     found.sort_by_key(|(not_launcher, _)| *not_launcher);
     found.into_iter().map(|(_, daemon)| daemon).collect()
@@ -248,7 +224,6 @@ mod tests {
         let found = daemons(&all, 1, "s:/h/");
         let pids: Vec<u32> = found.iter().map(|d| d.pid).collect();
         assert_eq!(pids, vec![2, 6], "{found:?}");
-        assert_eq!(found[1].kind, DaemonKind::Tick);
     }
 
     #[test]

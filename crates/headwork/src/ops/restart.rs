@@ -296,8 +296,7 @@ fn stop_daemons(
     }
     for item in stopped.iter().filter(|item| !item.gone) {
         problems.push(format!(
-            "{} {} is still running{}",
-            item.daemon.kind.word(),
+            "tick {} is still running{}",
             item.daemon.pid,
             item.error
                 .as_ref()
