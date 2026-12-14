@@ -482,6 +482,54 @@ fn the_console_lists_the_config_and_read_tools() {
     }
 }
 
+fn snapshot_files(w: &World) -> Vec<std::path::PathBuf> {
+    let folder = w.home.root().join("snapshots");
+    std::fs::read_dir(folder)
+        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_console_lists_snapshot_and_a_worker_cannot_call_it() {
+    let mut w = world();
+    assert!(
+        w.names(CONSOLE, Role::Console)
+            .contains(&"snapshot".to_owned())
+    );
+    assert!(
+        !w.names(WORKER, Role::Worker)
+            .contains(&"snapshot".to_owned())
+    );
+    let (is_error, text) = w.call(WORKER, Role::Worker, "snapshot", &json!({}));
+    assert!(is_error && text.contains("console"), "{text}");
+}
+
+#[test]
+fn snapshot_writes_one_file_returns_its_path_and_text_and_logs_nothing() {
+    let mut w = world();
+    let mark = w.last_event();
+    let (is_error, text) = w.console("snapshot", &json!({}));
+    assert!(!is_error, "{text}");
+    let files = snapshot_files(&w);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let written = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(text.contains(&files[0].display().to_string()), "{text}");
+    assert!(
+        text.contains(&format!("({} bytes)", written.len())),
+        "{text}"
+    );
+    assert!(text.ends_with(&written), "{text}");
+    assert_eq!(w.last_event(), mark, "no event");
+}
+
+#[test]
+fn snapshot_with_all_works() {
+    let mut w = world();
+    let (is_error, text) = w.console("snapshot", &json!({ "all": true }));
+    assert!(!is_error, "{text}");
+    assert_eq!(snapshot_files(&w).len(), 1);
+}
+
 const CONFIG: &str = "[machine]\nhost = \"zellij\"\n\n[console]\nmodel = \"haiku\"\n";
 
 fn write_config(w: &World) {

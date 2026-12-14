@@ -28,6 +28,7 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "log",
     "usage",
     "digest",
+    "snapshot",
     "backlog_add",
     "backlog_edit",
     "backlog_depend",
@@ -111,6 +112,16 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         name: "digest",
         description: "What waits on the user, as the digest shows it. Read only.",
         schema: || object(json!({}), &[]),
+    },
+    ToolDef {
+        name: "snapshot",
+        description: "Write the board and the backlog as one Markdown file under <home>/snapshots and return its path and text. Read only.",
+        schema: || {
+            object(
+                json!({ "all": { "type": "boolean", "description": "Include closed tasks." } }),
+                &[],
+            )
+        },
     },
     ToolDef {
         name: "backlog_add",
@@ -727,6 +738,7 @@ impl Server<'_> {
             "log" => self.console_log(args),
             "usage" => self.console_usage(args),
             "digest" => to_text(&super::digest::digest(self.store, self.env.config)?),
+            "snapshot" => self.console_snapshot(args),
             "queue" => self.console_queue(args),
             "recap_show" => self.console_recap(args),
             "review_show" => self.console_review(args),
@@ -755,6 +767,18 @@ impl Server<'_> {
         let mut shown = Vec::new();
         super::review_show::show(self.store, integer(args, "review")?, true, &mut shown)?;
         Ok(String::from_utf8(shown)?)
+    }
+
+    fn console_snapshot(&self, args: &Value) -> Result<String> {
+        let text = super::snapshot::markdown(
+            self.store,
+            self.env.home,
+            self.env.config,
+            flag(args, "all"),
+        )?;
+        let path = super::snapshot::target(self.env.home, None);
+        let bytes = super::snapshot::write(&path, &text)?;
+        Ok(format!("{} ({bytes} bytes)\n\n{text}", path.display()))
     }
 
     fn console_config_show(&self) -> Result<String> {

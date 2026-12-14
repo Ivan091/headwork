@@ -762,7 +762,11 @@ fn the_console_launches_on_haiku_in_auto_mode_with_only_ask_and_headwork_tools()
     assert_eq!(after(&argv, "--model"), "haiku", "{argv:?}");
     assert_eq!(after(&argv, "--permission-mode"), "auto", "{argv:?}");
     assert_eq!(after(&argv, "--effort"), "medium", "{argv:?}");
-    assert_eq!(after(&argv, "--tools"), "AskUserQuestion", "{argv:?}");
+    assert_eq!(
+        after(&argv, "--tools"),
+        "AskUserQuestion,SendUserFile",
+        "{argv:?}"
+    );
     assert!(argv.contains(&"--strict-mcp-config".to_owned()), "{argv:?}");
     assert_eq!(
         after(&argv, "--allowedTools"),

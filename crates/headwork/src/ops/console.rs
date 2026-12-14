@@ -45,7 +45,7 @@ pub const CONSOLE_EFFORT: Effort = Effort::Medium;
 pub const CONSOLE_SERVER: &str = "headwork";
 
 /// The built-in tools a console keeps (`--tools`): only the question dialog.
-pub const CONSOLE_BUILTIN_TOOLS: &str = "AskUserQuestion";
+pub const CONSOLE_BUILTIN_TOOLS: &str = "AskUserQuestion,SendUserFile";
 
 /// The tools a console may call without a prompt (`--allowedTools`): every tool of its MCP server.
 pub const CONSOLE_ALLOWED_TOOLS: &str = "mcp__headwork__*";
