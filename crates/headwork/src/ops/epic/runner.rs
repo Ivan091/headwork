@@ -16,6 +16,7 @@ use headwork_core::backlog::{
     replan_brief, replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
+use headwork_core::user_go::GoRefusal;
 use headwork_core::{
     Config, DecidedBy, EXPLORE_KIND, FlagDecision, Model, PermissionMode, ProjectName, TaskRequest,
     TaskState,
@@ -180,6 +181,10 @@ fn run_epic(
             EpicStep::Hold => return Ok(()),
             EpicStep::ReplanRefused { reason } => {
                 store.block_epic_replan_refused(epic.id, &replan_stuck_note(&reason), env.actor)?;
+                return Ok(());
+            }
+            EpicStep::ReplanLost { child, note } => {
+                store.block_epic_replan_lost(epic.id, child, &note, env.actor)?;
                 return Ok(());
             }
             EpicStep::Churn { replans } => {
@@ -455,10 +460,12 @@ fn settle(
                 env,
                 id,
                 None,
-                &format!(
-                    "spawn failed: {}",
-                    spawn_text.as_deref().unwrap_or("no task")
-                ),
+                &user_only_note(id, spawn_error).unwrap_or_else(|| {
+                    format!(
+                        "spawn failed: {}",
+                        spawn_text.as_deref().unwrap_or("no task")
+                    )
+                }),
             ),
             false,
         ),
@@ -471,6 +478,17 @@ fn settle(
         log_error(store, env, Some(epic), Some(id), &text, failed);
     }
     held
+}
+
+/// The note of a child whose spawn the user-only check refused: which item to fix and how, not the spawn's own hint.
+fn user_only_note(id: i64, error: Option<&anyhow::Error>) -> Option<String> {
+    match error?.downcast_ref::<GoRefusal>()? {
+        GoRefusal::NotMainOnly { pattern, .. } => Some(format!(
+            "#{id}'s brief names `{pattern}`, a user-only command; edit the brief (console backlog_edit) to forbid \
+             (\"never run `{pattern}`\") or drop it, then unblock #{id}"
+        )),
+        GoRefusal::Malformed(_) | GoRefusal::NotUserOnly(_) | GoRefusal::NotLeadAllowed(_) => None,
+    }
 }
 
 /// Blocks a claimed child `task_lost` with `note` cut to one line the status tag can hold; the whole error is in the

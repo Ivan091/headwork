@@ -15,6 +15,7 @@ use headwork_core::backlog::{
     BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, ItemKind, ItemStatus, LinkedTask,
     MoveVia, Target, TaskHolds, child_refusal, holds_writes_line, plan_file_name,
 };
+use headwork_core::user_go::{self, GoFacts, GoRefusal};
 use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{BacklogEdit, BacklogFilter, BacklogMove, ItemPlan, ItemShape, Store, Task};
 use serde::Serialize;
@@ -267,6 +268,42 @@ fn plannable(env: &Env<'_>, project: &str, kind: Option<&str>) -> Result<()> {
     match child_refusal(env.config, project.trim(), kind) {
         Some(why) => bail!("{why}"),
         None => Ok(()),
+    }
+}
+
+/// Refuses a planned brief the spawn's user-only check would refuse ([`user_go::check_go`], no allow-asks), while the
+/// planner can still forbid the command or drop it. For an epic's child the runner never starts a main-only kind, so the
+/// advice is to forbid or drop the name, not to pick another kind.
+pub(crate) fn go_checked(
+    env: &Env<'_>,
+    project: &str,
+    kind: &str,
+    brief: &str,
+    of: BriefOf,
+) -> Result<()> {
+    let Some(config) = ProjectName::new(project.trim())
+        .ok()
+        .and_then(|name| env.config.project(&name).map(|config| (name, config)))
+    else {
+        return Ok(());
+    };
+    let (name, config) = config;
+    let refusal = user_go::check_go(&GoFacts {
+        project: &name,
+        main_only: &config.main_only,
+        user_only: &env.config.all_user_only(),
+        kind,
+        brief,
+        allow_ask: &[],
+        lead_allowed: None,
+    });
+    match (refusal, of) {
+        (Ok(_), _) => Ok(()),
+        (Err(GoRefusal::NotMainOnly { pattern, .. }), BriefOf::Child) => bail!(
+            "the brief names `{pattern}`, a user-only command, and the epic runner never starts a main-only kind: forbid it \
+             right before it, as in \"never run `{pattern}`\", or take it out; the worker rules already keep it the user's"
+        ),
+        (Err(refusal), _) => Err(refusal.into()),
     }
 }
 
@@ -526,6 +563,15 @@ pub fn add(
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
     plannable(env, &project, plan.task_kind.as_deref())?;
+    if let Some(brief) = plan.brief.as_deref() {
+        go_checked(
+            env,
+            &project,
+            plan.task_kind.as_deref().unwrap_or(DEFAULT_CHILD_KIND),
+            brief,
+            BriefOf::Child,
+        )?;
+    }
     let add = AddRequest {
         project,
         text: request.text,
@@ -589,6 +635,18 @@ pub fn edit(
         None => store.backlog_plan(id)?.task_kind,
     };
     plannable(env, &item.draft.project, kind.as_deref())?;
+    if plan.brief.is_some() || plan.task_kind.is_some() {
+        let stored = store.backlog_plan(id)?.brief;
+        if let Some(brief) = plan.brief.clone().or(stored) {
+            go_checked(
+                env,
+                &item.draft.project,
+                kind.as_deref().unwrap_or(DEFAULT_CHILD_KIND),
+                &brief,
+                BriefOf::Child,
+            )?;
+        }
+    }
     let edit = BacklogEdit {
         text,
         plan,

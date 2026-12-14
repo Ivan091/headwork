@@ -384,6 +384,13 @@ the table lists where the spelling differs.
 
 A worker's `board` is scoped to its lead and parts; the CLI shows the whole machine.
 
+The spawn's user-only check (`core::user_go::check_go`, called from `ops::spawn`) refuses a brief or allow-ask that names a
+configured user-only command unless the kind is main-only. A task of kind `explore` without allow-asks is exempt: an
+explorer edits nothing, and the `user_only` guard refuses the command itself for every task, so it may quote the name
+(`docs/decisions/2026-12-14-replan-loop.md`). An explorer with an allow-ask is still refused. `plan_add`, `plan_edit` and
+`analysis_brief` run the same check on the planned brief, with the planned kind (default `code`), the item's project and no
+allow-asks, so the planner sees the refusal while it can still forbid the name (`never run \`x\``) or drop it.
+
 ## Console tools
 
 A console session (role `console`, `headwork console`) or a desk session (role `desk`, `headwork desk`, whose writes are logged as actor `desk`) lists only the console tier of the MCP server, and every other

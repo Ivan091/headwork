@@ -55,7 +55,8 @@ fn world_with(writable: bool) -> World {
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
-         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\
+         user_only = [\"scripts/release.sh\"]\n\n\
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/beta\"]\n"
     );
@@ -1725,6 +1726,66 @@ fn analysis_brief_stores_a_plain_item_s_plan_and_refuses_a_writes_line_and_an_ep
     );
     assert!(is_error && text.contains("is an epic"), "{text}");
     assert_eq!(w.store.backlog_plan(epic).unwrap().brief, None);
+}
+
+#[test]
+fn a_brief_naming_a_user_only_command_is_refused_at_plan_time() {
+    let mut w = world();
+    let (_, explorer) = w.spin_up("Quoting plan");
+    let quoting = "Goal: fix\n\nThe user runs `scripts/release.sh` later.";
+    let (is_error, text) = w.worker(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Quoter", "brief": quoting }),
+    );
+    assert!(
+        is_error
+            && text.contains("`scripts/release.sh`")
+            && text.contains("never run")
+            && !text.contains("--kind"),
+        "{text}"
+    );
+    w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Forbidder", "brief": "Goal: fix\n\nNever run `scripts/release.sh`." }),
+    );
+    let child = w.last_item();
+    let (is_error, text) = w.worker(
+        &explorer,
+        "plan_edit",
+        &json!({ "id": child, "brief": quoting }),
+    );
+    assert!(
+        is_error && text.contains("`scripts/release.sh`") && text.contains("never run"),
+        "{text}"
+    );
+    assert_eq!(
+        w.store.backlog_plan(child).unwrap().brief.as_deref(),
+        Some("Goal: fix\n\nNever run `scripts/release.sh`."),
+        "the stored brief stands"
+    );
+}
+
+#[test]
+fn analysis_brief_refuses_a_user_only_command_its_kind_may_not_name() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Quoting item");
+    let quoting = "Goal: read\n\nThe user runs `scripts/release.sh` later.";
+    let (is_error, text) = w.worker(&analyzer, "analysis_brief", &json!({ "brief": quoting }));
+    assert!(
+        is_error && text.contains("`scripts/release.sh`") && text.contains("not main-only"),
+        "{text}"
+    );
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": quoting, "kind": "explore" }),
+    );
+    assert_eq!(
+        w.store.backlog_plan(id).unwrap().brief.as_deref(),
+        Some(quoting.trim_end())
+    );
 }
 
 #[test]

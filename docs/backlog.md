@@ -621,6 +621,7 @@ gathers the facts and the pure `core::backlog::epic_step` decides:
 | Facts | Step |
 |---|---|
 | a live explorer of the epic (a live task whose `epic_id` is the epic: its spun-up explorer or a re-plan child; or the live task linked to the epic), or an `explore` child `in_progress` (claimed, its task perhaps not created yet) | hold: nothing starts, no re-plan fires; running children keep running |
+| an `explore` child (a re-plan, or a planned exploration) blocked `task_lost` or `partial` (checked after hold, before any trigger) | the epic is blocked `decision` with the note `re-plan #<child> could not run: <its note>; fix its brief (backlog_edit) and unblock #<child>, or cancel it, then unblock #<epic>` (at most 300 characters; the child's own note is cut first) and `epic-replan-lost` (`epic`, `child`, `note`) is logged; no re-plan is added and nothing is retried. Unblocking the epic while the child still stands blocks it again at the next pass with the same note |
 | a re-plan trigger (below) and `max_replans` re-plans already counted | churn: the epic is blocked `decision` |
 | a re-plan trigger, and a re-plan child could never start (`child_refusal` refuses kind `explore` in the epic's project: main-only there, or an `extra_writable` entry covers it) | the epic is blocked `decision` with the note `re-plan cannot start: <reason>` and `epic-replan-refused` is logged; no child is added, and the digest shows the block |
 | a re-plan trigger | a re-plan child is added and started in the same pass |
@@ -658,7 +659,9 @@ A spawn can return an error after its task row exists (a later step of `spawn_sh
 the name it chose and links the child to it only when the task is whole: its brief file written and, for an explore task,
 its epic recorded; then the task's lifecycle settles it. A half-made task is dropped through the store's own transition, so
 it never starts. With such a task, no row or a task already over (`failed`), the child is blocked `task_lost` with the
-error as its note (one line, at most 300 characters), which is a re-plan trigger. The spawn error is logged in `epic-runner-error` with the child either
+error as its note (one line, at most 300 characters), which is a re-plan trigger. When the spawn was refused because the brief
+names a user-only command (`GoRefusal::NotMainOnly`), the note instead says `#<id>'s brief names `<pattern>`, a user-only
+command; edit the brief (console backlog_edit) to forbid ("never run `<pattern>`") or drop it, then unblock #<id>`. The spawn error is logged in `epic-runner-error` with the child either
 way, and a link or block that fails is logged with it and left to the reconcile.
 
 **Reconcile.** Before its step, each pass settles every child of the epic headwork claimed more than ten minutes ago (the
@@ -683,11 +686,12 @@ With no live explorer and no `explore` child holding the triggers (one that can 
 by an agent, past `not_before`, with no refusal; or `in_progress`: `core::backlog::holds_triggers`, which the store's recheck
 calls too), the step looks for a trigger, in this order:
 
-1. children blocked `task_lost`, `partial` or `dep_cancelled` whose block caused no re-plan yet: the cause is the id of the
+1. children blocked `task_lost`, `partial` or `dep_cancelled` whose block caused no re-plan yet (an `explore` child blocked
+   `task_lost` or `partial` is no cause: it blocks the epic, `core::backlog::lost_explore_child`; the store's recheck refuses
+   a re-plan while one stands; an `explore` child blocked `dep_cancelled` is a cause): the cause is the id of the
    `backlog-moved` event into that block, kept in `epic_replans.cause_event` with the child in `cause_item`, so an unchanged
    block triggers once and a child blocked again later triggers again. An `explore` child that can never start (the
-   user's, refused, not yet due, or blocked: a lost re-plan, an explicit re-plan waiting `depends` on a lost child) holds
-   nothing, and a blocked one's block is a cause like any child's;
+   user's, refused, not yet due, or blocked) holds nothing;
 2. no open child at all: "plan complete?".
 
 `Store::add_epic_replan` adds, in one immediate transaction that checks again that the epic is in progress and no `explore`
@@ -886,7 +890,7 @@ analyzer's tool").
 
 | Tool | What it does |
 |---|---|
-| `analysis_brief` `{brief, kind?, model?, review?, merge?, close?, effort?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug), but not the epic runner's
+| `analysis_brief` `{brief, kind?, model?, review?, merge?, close?, effort?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug) and the spawn's user-only check (`check_go` on the brief, the planned kind, the item's project and no allow-asks: a brief that names a user-only command for a kind that is not main-only, other than `explore`, is refused, so the analyzer forbids the name or drops it; `plan_add` and `plan_edit` run it too and, for an epic child, advise only forbidding or dropping the name, since the runner never starts a main-only kind), but not the epic runner's
 kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
 main-only kind runs in the main checkout, `kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |

@@ -6,7 +6,7 @@
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, EpicChild,
-    EpicFacts, ItemKind, LinkedTask, Target, holds_triggers,
+    EpicFacts, ItemKind, LinkedTask, Target, holds_triggers, lost_explore_child,
 };
 use headwork_core::{Actor, EXPLORE_KIND};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -24,6 +24,10 @@ pub const EVENT_EPIC_REPLAN: &str = "epic-replan";
 /// The event of an epic the runner blocked for the user's decision because its re-plan could never start (`epic`,
 /// `note`).
 pub const EVENT_EPIC_REPLAN_REFUSED: &str = "epic-replan-refused";
+
+/// The event of an epic the runner blocked for the user's decision because a re-plan or planned exploration of it was
+/// lost (`epic`, `child`, `note`).
+pub const EVENT_EPIC_REPLAN_LOST: &str = "epic-replan-lost";
 
 /// The event of an epic the runner blocked for the user's decision after too many re-plans (`epic`, `replans`).
 pub const EVENT_EPIC_CHURN: &str = "epic-churn";
@@ -382,6 +386,7 @@ impl Store {
             .children
             .iter()
             .any(|child| holds_triggers(child, &facts.today))
+            || lost_explore_child(&facts.children).is_some()
         {
             return Ok(None);
         }
@@ -442,6 +447,47 @@ impl Store {
         note: &str,
         by: Actor,
     ) -> Result<Option<BacklogItem>, StoreError> {
+        self.block_epic_decision(
+            epic,
+            note,
+            EVENT_EPIC_REPLAN_REFUSED,
+            &serde_json::json!({ "epic": epic, "note": note }),
+            by,
+        )
+    }
+
+    /// Blocks an epic in progress for the user's decision with `note` because explore child `child` (a re-plan or a planned
+    /// exploration) is lost, and logs `epic-replan-lost`, in one immediate transaction. Returns `None` when the epic is no
+    /// longer in progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, [`StoreError::BacklogRefused`] when the guard
+    /// refuses, or a read or write error.
+    pub fn block_epic_replan_lost(
+        &mut self,
+        epic: i64,
+        child: i64,
+        note: &str,
+        by: Actor,
+    ) -> Result<Option<BacklogItem>, StoreError> {
+        self.block_epic_decision(
+            epic,
+            note,
+            EVENT_EPIC_REPLAN_LOST,
+            &serde_json::json!({ "epic": epic, "child": child, "note": note }),
+            by,
+        )
+    }
+
+    fn block_epic_decision(
+        &mut self,
+        epic: i64,
+        note: &str,
+        event: &str,
+        payload: &serde_json::Value,
+        by: Actor,
+    ) -> Result<Option<BacklogItem>, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -460,14 +506,7 @@ impl Store {
         );
         let step = check(&tx, &item, &request)?;
         let blocked = write_move(&tx, &item, &step, &request)?;
-        insert_event(
-            &tx,
-            by,
-            None,
-            None,
-            EVENT_EPIC_REPLAN_REFUSED,
-            &serde_json::json!({ "epic": epic, "note": note }),
-        )?;
+        insert_event(&tx, by, None, None, event, payload)?;
         tx.commit()?;
         Ok(Some(blocked))
     }

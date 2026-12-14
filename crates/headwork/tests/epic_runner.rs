@@ -1175,6 +1175,92 @@ fn reconcile_leaves_a_hand_moved_child_alone_and_reads_only_the_newest_move() {
 }
 
 #[test]
+fn a_child_naming_a_user_only_command_is_lost_once_its_re_plan_starts_and_a_lost_re_plan_blocks_the_epic()
+ {
+    let mut rig = world_with(
+        "max_parallel = 2\nmax_replans = 5\n",
+        "user_only = [\"scripts/release.sh\"]\n",
+    );
+    let epic = rig.epic("Quoting epic");
+    let quoter = rig.add(
+        "Quoter",
+        &ItemShape {
+            parent: Some(epic),
+            plan: ItemPlan {
+                brief: Some("Goal: fix\n\nThe user runs `scripts/release.sh` later.".to_owned()),
+                task_kind: Some("code".to_owned()),
+                ..ItemPlan::default()
+            },
+            ..ItemShape::default()
+        },
+    );
+    assert!(
+        started(&rig.pump()).is_empty(),
+        "the refused child starts nothing"
+    );
+    let started = started(&rig.pump());
+    assert_eq!(started.len(), 1, "only the re-plan starts: {started:?}");
+    let block = rig.status(quoter).block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::TaskLost);
+    let note = block.note.unwrap();
+    assert_eq!(
+        note,
+        format!(
+            "#{quoter}'s brief names `scripts/release.sh`, a user-only command; edit the brief (console backlog_edit) to \
+             forbid (\"never run `scripts/release.sh`\") or drop it, then unblock #{quoter}"
+        )
+    );
+    let replans: Vec<_> = rig
+        .children(epic)
+        .into_iter()
+        .filter(|item| item.draft.text.starts_with("Re-plan"))
+        .collect();
+    assert_eq!(replans.len(), 1, "exactly one re-plan");
+    let replan = replans[0].id;
+    let explorer = rig.task_of(replan).unwrap();
+    assert_eq!(explorer.kind, EXPLORE_KIND, "the explorer may quote it");
+    assert!(
+        rig.events("epic-runner-error")
+            .iter()
+            .any(|event| event["error"].as_str().unwrap().contains("not main-only")),
+        "the whole spawn error is logged"
+    );
+
+    rig.drop_child_task(replan);
+    let children = rig.children(epic).len();
+    let tasks = rig.tasks();
+    rig.pump();
+    assert_eq!(rig.children(epic).len(), children, "no second re-plan");
+    assert_eq!(rig.tasks(), tasks);
+    let block = rig.status(epic).block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::Decision);
+    let note = block.note.unwrap();
+    assert!(
+        note.starts_with(&format!("re-plan #{replan} could not run: "))
+            && note.ends_with(&format!(
+                "unblock #{replan}, or cancel it, then unblock #{epic}"
+            )),
+        "{note}"
+    );
+    assert_eq!(rig.events("epic-replan-lost").len(), 1);
+
+    let unblock = BacklogMove::new(Target::Unblock, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(epic, &unblock).unwrap();
+    rig.pump();
+    assert_eq!(
+        rig.status(epic).block().map(|block| block.reason),
+        Some(BlockReason::Decision),
+        "unblocked with the lost explorer standing, it blocks again"
+    );
+    assert_eq!(
+        rig.children(epic).len(),
+        children,
+        "still no second re-plan"
+    );
+    assert_eq!(rig.events("epic-replan-lost").len(), 2);
+}
+
+#[test]
 fn a_re_plan_that_could_never_start_blocks_the_epic_with_its_reason() {
     let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
     let epic = rig.epic_in("lonely", "Lonely epic");

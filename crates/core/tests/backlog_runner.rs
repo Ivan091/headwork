@@ -306,15 +306,36 @@ fn only_an_explore_child_in_the_backlog_or_in_progress_holds_the_triggers() {
 }
 
 #[test]
-fn a_lost_re_plan_child_is_itself_a_cause() {
-    let lost_replan = EpicChild {
-        block_event: Some(50),
-        ..explore(3, blocked(R::TaskLost))
+fn a_lost_re_plan_child_blocks_the_epic_instead_of_a_new_re_plan() {
+    for reason in [R::TaskLost, R::Partial] {
+        let lost_replan = EpicChild {
+            block_event: Some(50),
+            ..explore(3, blocked(reason))
+        };
+        let step = epic_step(
+            &facts(vec![child(2, BacklogStatus::Done), lost_replan]),
+            &LIMITS,
+        );
+        assert_eq!(
+            step,
+            EpicStep::ReplanLost {
+                child: 3,
+                note: format!(
+                    "re-plan #3 could not run: {reason} note; fix its brief (backlog_edit) and unblock #3, or cancel it, then unblock #1"
+                )
+            },
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_dependency_of_an_explore_child_is_still_a_cause() {
+    let cancelled = EpicChild {
+        block_event: Some(52),
+        ..explore(3, blocked(R::DepCancelled))
     };
-    let step = epic_step(
-        &facts(vec![child(2, BacklogStatus::Done), lost_replan]),
-        &LIMITS,
-    );
+    let step = epic_step(&facts(vec![cancelled]), &LIMITS);
     let EpicStep::Replan(ReplanTrigger::Blocked(causes)) = step else {
         unreachable!("{step:?}")
     };
@@ -322,6 +343,46 @@ fn a_lost_re_plan_child_is_itself_a_cause() {
         causes.iter().map(|cause| cause.child).collect::<Vec<_>>(),
         vec![3]
     );
+}
+
+#[test]
+fn the_743_sequence_ends_with_one_re_plan_and_a_block() {
+    let lost = EpicChild {
+        block_event: Some(60),
+        ..child(2, blocked(R::TaskLost))
+    };
+    let first = epic_step(&facts(vec![lost.clone()]), &LIMITS);
+    assert!(matches!(first, EpicStep::Replan(_)), "{first:?}");
+    let replanned = EpicChild {
+        block_replanned: true,
+        ..lost
+    };
+    let lost_replan = EpicChild {
+        block_event: Some(61),
+        replan_counted: true,
+        ..explore(3, blocked(R::TaskLost))
+    };
+    let mut after = facts(vec![replanned, lost_replan]);
+    after.replans = 1;
+    let step = epic_step(&after, &LIMITS);
+    assert!(
+        matches!(step, EpicStep::ReplanLost { child: 3, .. }),
+        "{step:?}"
+    );
+}
+
+#[test]
+fn the_lost_note_keeps_the_fix_within_the_cap() {
+    use headwork_core::backlog::{BLOCK_NOTE_CHARS, replan_lost_note};
+    let long = "x ".repeat(400);
+    let note = replan_lost_note(12, 34, Some(&long));
+    assert!(note.chars().count() <= BLOCK_NOTE_CHARS, "{note}");
+    assert!(
+        note.starts_with("re-plan #34 could not run: ")
+            && note.ends_with("or cancel it, then unblock #12"),
+        "{note}"
+    );
+    assert!(!note.contains('\n'));
 }
 
 #[test]
