@@ -3097,6 +3097,26 @@ fn a_pull_request_closed_unmerged_does_not_make_a_task_unclean() {
         )
         .unwrap();
     assert!(clean_unmerged(&w), "the pull request was closed");
+    for state in ["open", "merged"] {
+        w.store
+            .record_pr(
+                w.task.id,
+                &headwork_store::PrSeen {
+                    repo: "o/r",
+                    number: 2,
+                    url: "https://github.com/o/r/pull/2",
+                    state,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        assert_eq!(
+            clean_unmerged(&w),
+            state == "merged",
+            "{state} beside a closed one"
+        );
+    }
+    assert!(clean_unmerged(&w), "a merged one beside a closed one");
 }
 
 #[test]
