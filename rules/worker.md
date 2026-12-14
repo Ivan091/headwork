@@ -48,7 +48,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 
 ## Merge when clean
 
-`merge: auto` (the default; `merge ask` waits): once any planned review is done with no open finding and `gh pr checks`
+`merge: auto` (the default unless the kind is a `done_check` kind or the project is `merge = "human"`; `merge ask` waits): once any planned review is done with no open finding and `gh pr checks`
 is green on every platform (a `deliver` script's gate counts), merge without the `Review` ask. Pending: `headwork wait
 --checks`. Failing: fix, push. Conflict: rebase, `--force-with-lease`. Then `report` (status `review`, `pr` URL).
 

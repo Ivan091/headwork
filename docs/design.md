@@ -27,6 +27,8 @@ Design of 2026-11-13, built on `research.md` and the four trials in `trials/`. *
 
 ### Glossary
 
+History: this is the glossary of the root and child era. The current one is `docs/glossary.md`.
+
 | Term | Meaning |
 |---|---|
 | root | The coordinating session (`--agent root`). Owns no code. One per machine. |

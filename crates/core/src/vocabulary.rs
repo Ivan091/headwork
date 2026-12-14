@@ -144,7 +144,8 @@ impl TaskState {
         !matches!(self, Self::Closed)
     }
 
-    /// Whether the task occupies a worker slot: a session is starting, running, or being closed.
+    /// Whether the task has a live or closing session. "Worker slot" is the old name: session caps were removed on
+    /// 2026-12-03 and nothing is limited by it (`docs/glossary.md`).
     #[must_use]
     pub const fn takes_slot(self) -> bool {
         match self {
