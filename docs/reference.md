@@ -66,7 +66,7 @@ Show projects, tasks, sessions, states and asks
 
 - `--all`: Include closed tasks
 - `--json`: Print JSON instead of text
-- `--items`: Print the eight stages with their items and tasks
+- `--items`: Print the six columns with their items and tasks
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork status`

@@ -85,7 +85,7 @@ enum Command {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the eight stages with their items and tasks.
+        /// Print the six columns with their items and tasks.
         #[arg(long)]
         items: bool,
     },

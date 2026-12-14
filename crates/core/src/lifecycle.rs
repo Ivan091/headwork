@@ -45,7 +45,7 @@ pub enum FableGate {
 /// How a task claims its place among the machine's sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotClaim {
-    /// An ordinary task that waits for a worker slot.
+    /// An ordinary task; the name is from when a worker slot limited the sessions (`docs/glossary.md`).
     Worker,
     /// A review part, which its lead waits on and which runs no builds.
     Review,

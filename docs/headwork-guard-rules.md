@@ -5,8 +5,8 @@ deny blocks the call; `Log` means the hook logs a `would-deny` event and lets th
 lists them by rule). Promoting a rule is a reviewed change to that table, backed by its `shadow-report` evidence, not a
 config edit on each machine.
 
-The retired `[hooks] enforce` key is still read: on, every rule blocks even where its mode
-is `Log`. `[hooks] enforce_rules` is a retired key (2026-12-10): ignored with one warning. The rules text keeps its
+`[hooks] enforce` and `[hooks] enforce_rules` are retired keys (2026-12-11 and 2026-12-10): a config that sets them loads, is
+stripped and warns once; every rule follows its mode in code (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). The rules text keeps its
 `{mode}` placeholder, filled with "enforced or only logged, rule by rule".
 
 ## Enforce

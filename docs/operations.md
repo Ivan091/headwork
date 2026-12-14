@@ -2,6 +2,7 @@
 
 How headwork runs on this machine, moved out of `CLAUDE.md` unchanged: scheduling the tick, panes and titles, folder
 trust, park and resume around a restart, and the step-0 migration with its undo and rename notes.
+The words themselves are in `docs/glossary.md`.
 
 ## Scheduling the tick
 
