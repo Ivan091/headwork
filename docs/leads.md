@@ -124,7 +124,7 @@ section "Ask before you close" only while the setting is on. A user's drop and t
 Set it to `false` to let leads close themselves again.
 A task's `close` mode picks how the setting applies. `confirm` always asks, as above. `auto-when-clean` (the default for
 every kind) asks only when the task is not clean: a lead whose pull request is merged (the gate passed), or that has no
-recorded pull request and has sent a message to some session, whose newest review is done or cancelled (or none was
+recorded pull request still open (none, or only ones merged or closed unmerged) and has sent a message to some session, whose newest review is done or cancelled (or none was
 planned), with no waiting ask, running job, live part or open review,
 and no `keep` flag, closes with `done` (or the tick's merged-grace close) without a `Close` ask, logs `auto-closed`, and
 the digest says `merged for you <task>: <pull requests> - <outcome>` for a day. Any other lead is refused with `lead-close-unasked`

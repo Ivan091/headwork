@@ -474,7 +474,8 @@ pub fn close_go(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
 ///
 /// Its pull request is merged (which the gate passed), its newest review, if one ever ran, is done or was cancelled (a planned
 /// review that never started is moot once the merge happened), and no ask, job, part or open review is left. A task with no
-/// recorded pull request is clean when its report went to some session and the same holds. A `keep` task is never clean.
+/// recorded pull request, or none still open, is clean when its report went to some session and the same
+/// holds. A `keep` task is never clean.
 ///
 /// # Errors
 ///
@@ -489,7 +490,13 @@ pub fn is_clean(store: &Store, task: &Task, merged: bool) -> Result<bool> {
     {
         return Ok(false);
     }
-    if !merged && (!store.recorded_prs(id)?.is_empty() || !store.report_sent(id)?) {
+    if !merged
+        && (store
+            .recorded_prs(id)?
+            .iter()
+            .any(|pr| pr.state == headwork_adapters::git::PrState::Open.as_str())
+            || !store.report_sent(id)?)
+    {
         return Ok(false);
     }
     if store.live_parts(id)? > 0 || store.open_review(id)?.is_some() {

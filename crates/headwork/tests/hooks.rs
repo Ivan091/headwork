@@ -3078,6 +3078,48 @@ fn a_task_without_a_pull_request_stays_unclean_while_something_is_left() {
 }
 
 #[test]
+fn a_pull_request_closed_unmerged_does_not_make_a_task_unclean() {
+    let mut w = world(LEADS, false);
+    w.start();
+    w.reported();
+    record_pr(&mut w);
+    assert!(!clean_unmerged(&w), "an open pull request");
+    w.store
+        .record_pr(
+            w.task.id,
+            &headwork_store::PrSeen {
+                repo: "o/r",
+                number: 1,
+                url: "https://github.com/o/r/pull/1",
+                state: "closed",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(clean_unmerged(&w), "the pull request was closed");
+    for state in ["open", "merged"] {
+        w.store
+            .record_pr(
+                w.task.id,
+                &headwork_store::PrSeen {
+                    repo: "o/r",
+                    number: 2,
+                    url: "https://github.com/o/r/pull/2",
+                    state,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        assert_eq!(
+            clean_unmerged(&w),
+            state == "merged",
+            "{state} beside a closed one"
+        );
+    }
+    assert!(clean_unmerged(&w), "a merged one beside a closed one");
+}
+
+#[test]
 fn a_task_with_a_running_job_is_unclean_whatever_else_holds() {
     let mut w = world(LEADS, false);
     w.start();
