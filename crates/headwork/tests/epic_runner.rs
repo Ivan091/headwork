@@ -1175,8 +1175,7 @@ fn reconcile_leaves_a_hand_moved_child_alone_and_reads_only_the_newest_move() {
 }
 
 #[test]
-fn a_child_naming_a_user_only_command_is_lost_once_its_re_plan_starts_and_a_lost_re_plan_blocks_the_epic()
- {
+fn a_child_naming_a_user_only_command_is_lost_with_a_fix_it_note_and_no_re_plan() {
     let mut rig = world_with(
         "max_parallel = 2\nmax_replans = 5\n",
         "user_only = [\"scripts/release.sh\"]\n",
@@ -1198,33 +1197,46 @@ fn a_child_naming_a_user_only_command_is_lost_once_its_re_plan_starts_and_a_lost
         started(&rig.pump()).is_empty(),
         "the refused child starts nothing"
     );
-    let started = started(&rig.pump());
-    assert_eq!(started.len(), 1, "only the re-plan starts: {started:?}");
     let block = rig.status(quoter).block().cloned().unwrap();
     assert_eq!(block.reason, BlockReason::TaskLost);
-    let note = block.note.unwrap();
     assert_eq!(
-        note,
+        block.note.unwrap(),
         format!(
             "#{quoter}'s brief names `scripts/release.sh`, a user-only command; edit the brief (console backlog_edit) to \
              forbid (\"never run `scripts/release.sh`\") or drop it, then unblock #{quoter}"
         )
     );
-    let replans: Vec<_> = rig
-        .children(epic)
-        .into_iter()
-        .filter(|item| item.draft.text.starts_with("Re-plan"))
-        .collect();
-    assert_eq!(replans.len(), 1, "exactly one re-plan");
-    let replan = replans[0].id;
-    let explorer = rig.task_of(replan).unwrap();
-    assert_eq!(explorer.kind, EXPLORE_KIND, "the explorer may quote it");
     assert!(
         rig.events("epic-runner-error")
             .iter()
             .any(|event| event["error"].as_str().unwrap().contains("not main-only")),
         "the whole spawn error is logged"
     );
+    let children = rig.children(epic).len();
+    rig.pump();
+    assert_eq!(
+        rig.children(epic).len(),
+        children,
+        "a user-only refusal is no re-plan cause"
+    );
+}
+
+#[test]
+fn a_lost_re_plan_blocks_the_epic_once_and_again_after_an_unblock() {
+    let mut rig = world();
+    let epic = rig.epic("Lossy epic");
+    let piece = rig.child(epic, "Piece", &[]);
+    rig.pump();
+    rig.drop_child_task(piece);
+    let started = started(&rig.pump());
+    assert_eq!(started.len(), 1, "one re-plan starts: {started:?}");
+    let replan = rig
+        .children(epic)
+        .into_iter()
+        .find(|item| item.draft.text.starts_with("Re-plan"))
+        .unwrap()
+        .id;
+    assert_eq!(rig.task_of(replan).unwrap().kind, EXPLORE_KIND);
 
     rig.drop_child_task(replan);
     let children = rig.children(epic).len();

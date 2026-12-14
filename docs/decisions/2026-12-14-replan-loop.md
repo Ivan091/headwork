@@ -18,6 +18,7 @@ Date: 2026-12-14. Backlog #752 (covers #749). Amends `docs/backlog.md`, sections
   refused event means the re-plan could never start. Nothing is retried and no store state is added: unblocking the epic
   while the child stands blocks it again with the same note. A `dep_cancelled` explore child stays a cause. The store's
   `add_epic_replan` refuses while one stands, so the store and the core agree.
+- **No re-plan for a user-only refusal.** Master's rule (#477) stands: a child lost to a user-only refusal is no re-plan cause; its note is recognised by the words `a user-only command`.
 - **Notes.** The epic's note is `re-plan #<child> could not run: <its note>; fix its brief (backlog_edit) and unblock
   #<child>, or cancel it, then unblock #<epic>`, within 300 characters, the child's note cut first so the fix stays. A child
   lost to a user-only refusal gets `#<id>'s brief names `<pattern>`, a user-only command; edit the brief (console
