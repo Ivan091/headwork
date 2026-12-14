@@ -408,6 +408,10 @@ fn config_and_flag_override_the_built_in_model() {
 fn a_console_start_keeps_the_console_role_and_its_forward_only_flags() {
     let w = world();
     let argv = argv_of(&w, &ConsoleStart::default());
-    assert_eq!(after(&argv, "--tools"), "AskUserQuestion", "{argv:?}");
+    assert_eq!(
+        after(&argv, "--tools"),
+        "AskUserQuestion,SendUserFile",
+        "{argv:?}"
+    );
     assert!(argv.contains(&"--strict-mcp-config".to_owned()), "{argv:?}");
 }

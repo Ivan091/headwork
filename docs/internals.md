@@ -445,7 +445,7 @@ The `prs` row of a task holds, besides the state, what the git host said when th
 `headwork snapshot [--out P | --stdout] [--all] [--json]` writes one Markdown file with the board and the backlog, to
 paste or share. It is read only: no store write, no event, no tick stage, no commit, and it writes into a repository only
 when the user names that path. `headwork backlog export` stays the `backlog.md` sync file (import checks, hashes,
-backups); the snapshot is the view.
+backups); the snapshot is the view. The console runs it as its `snapshot` tool (`all` only, always the default path; docs/decisions/2026-12-14-console-snapshot.md).
 
 - Without `--out` the file is `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`, the folder created. `--out` takes a file or a
   folder (a folder gets the stamped name). `--stdout` prints it. `--json` prints `{ path, bytes }`. `--all` adds closed
