@@ -716,3 +716,31 @@ fn a_re_plan_that_could_never_start_blocks_the_epic_instead() {
         "re-plan cannot start: kind `explore` is main-only"
     );
 }
+
+#[test]
+fn a_child_refused_for_a_user_only_command_is_no_re_plan_cause() {
+    let refused = EpicChild {
+        status: BacklogStatus::Blocked(Block {
+            reason: R::TaskLost,
+            note: Some(
+                "spawn failed: the task names `scripts/release.sh`, a user-only command, but kind `code` is not main-only"
+                    .to_owned(),
+            ),
+            before: ReturnTo::InProgress,
+        }),
+        ..child(2, BacklogStatus::Done)
+    };
+    assert!(
+        !matches!(
+            epic_step(&facts(vec![refused.clone()]), &LIMITS),
+            EpicStep::Replan(_)
+        ),
+        "no re-plan of a spawn refusal"
+    );
+    let lost = child(3, blocked(R::TaskLost));
+    let EpicStep::Replan(trigger) = epic_step(&facts(vec![refused, lost]), &LIMITS) else {
+        unreachable!("the other lost child still triggers a re-plan");
+    };
+    let causes: Vec<i64> = trigger.causes().iter().map(|cause| cause.child).collect();
+    assert_eq!(causes, vec![3], "only the other lost child");
+}

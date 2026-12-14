@@ -630,6 +630,15 @@ fn ready(child: &EpicChild, today: &BacklogDate) -> bool {
         && child.not_before.as_ref().is_none_or(|from| from <= today)
 }
 
+/// Whether a block note says the spawn was refused for a user-only command the brief names.
+///
+/// A re-plan cannot answer it: its brief would quote the refused name and be refused the same way, so the child stays
+/// blocked for the console to fix its brief or allow the command until its block changes.
+#[must_use]
+fn is_user_only_refusal(note: Option<&str>) -> bool {
+    note.is_some_and(|note| note.contains("spawn failed") && note.contains("a user-only command"))
+}
+
 #[must_use]
 fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
     let held = facts
@@ -645,6 +654,9 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
         .filter(|child| !child.block_replanned)
         .filter_map(|child| {
             let block = child.status.block()?;
+            if is_user_only_refusal(block.note.as_deref()) {
+                return None;
+            }
             matches!(
                 block.reason,
                 BlockReason::TaskLost | BlockReason::Partial | BlockReason::DepCancelled

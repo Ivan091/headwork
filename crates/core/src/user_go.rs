@@ -64,10 +64,11 @@ pub enum GoRefusal {
     NotUserOnly(String),
     /// A user-only command named by a task whose kind is not main-only.
     #[error(
-        "the task names `{pattern}`, a user-only command, but kind `{kind}` of {project} is not main-only: {}; add \
-         `--allow-ask \"<exact command>\"` when the user asked a worker to run it. If the brief only warns against it, \
-         forbid it right before it, as in \"never run `{pattern}`\", or take it out: the worker rules already keep it \
-         the user's",
+        "the task names `{pattern}` as a command to run in the line \"{line}\", a user-only command, but kind `{kind}` of \
+         {project} is not main-only: {}; add `--allow-ask \"<exact command>\"` when the user asked a worker to run it. If \
+         the line only mentions it, drop the name or forbid it right before it, as in \"never run `{pattern}`\": the \
+         worker rules already keep it the user's. The console fixes a planned item with `backlog_edit` of its brief (at \
+         most 2000 characters) or an allow-ask on the item",
         kind_hint(.project, .suggested)
     )]
     NotMainOnly {
@@ -77,6 +78,8 @@ pub enum GoRefusal {
         kind: String,
         /// The user-only pattern named.
         pattern: String,
+        /// The brief line that names it, trimmed; empty when an allow-ask names it.
+        line: String,
         /// The main-only kinds to use instead, best first; empty when the project has none.
         suggested: Vec<String>,
     },
@@ -126,8 +129,10 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
         .iter()
         .map(|command| allow_ask(command, facts.user_only))
         .collect::<Result<Vec<_>, _>>()?;
-    let named: Vec<String> = named_user_only(facts.brief, facts.user_only)
-        .into_iter()
+    let named_lines = named_with_lines(facts.brief, facts.user_only);
+    let named: Vec<String> = named_lines
+        .iter()
+        .map(|(pattern, _)| pattern.clone())
         .chain(asks.iter().flat_map(|ask| ask.patterns.iter().cloned()))
         .collect();
     if let Some(allowed) = facts.lead_allowed
@@ -137,7 +142,13 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
     }
     match named.into_iter().next() {
         Some(pattern) if !facts.main_only.iter().any(|kind| kind == facts.kind) => {
+            let line = named_lines
+                .iter()
+                .find(|(named, _)| *named == pattern)
+                .map(|(_, line)| line.clone())
+                .unwrap_or_default();
             Err(GoRefusal::NotMainOnly {
+                line,
                 project: facts.project.clone(),
                 kind: facts.kind.to_owned(),
                 suggested: suggested_kinds(&pattern, facts.main_only),
@@ -176,19 +187,27 @@ fn allow_ask(command: &str, user_only: &[String]) -> Result<AllowAsk, GoRefusal>
 /// The user-only patterns the commands of a brief run, in configured order.
 ///
 /// Commands in backticks and in fenced code blocks count. Prose outside them names nothing, so "the user publishes"
-/// is no command, and neither does a command in backticks that the words right before it forbid. A
-/// fenced block always counts.
+/// is no command, and neither does a command in backticks that the words right before it forbid or introduce as
+/// context ("after `x`", "the wrapper `x`"). A fenced block always counts.
 #[must_use]
 pub fn named_user_only(brief: &str, user_only: &[String]) -> Vec<String> {
+    named_with_lines(brief, user_only)
+        .into_iter()
+        .map(|(pattern, _)| pattern)
+        .collect()
+}
+
+/// The user-only patterns a brief names, in configured order, each with the first line that names it.
+fn named_with_lines(brief: &str, user_only: &[String]) -> Vec<(String, String)> {
     let mut fenced = false;
-    let mut found = Vec::new();
+    let mut found: Vec<(SimpleCommand, &str)> = Vec::new();
     for line in brief.lines() {
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
             continue;
         }
         if fenced {
-            found.extend(commands(line));
+            found.extend(commands(line).into_iter().map(|command| (command, line)));
             continue;
         }
         let mut pieces = line.split('`');
@@ -196,17 +215,52 @@ pub fn named_user_only(brief: &str, user_only: &[String]) -> Vec<String> {
         let mut negated = false;
         while let Some(span) = pieces.next() {
             let Some(after) = pieces.next() else {
-                found.extend(commands(span));
+                found.extend(commands(span).into_iter().map(|command| (command, line)));
                 break;
             };
             negated = forbidden(before, negated);
-            if !negated {
-                found.extend(commands(span));
+            if !negated && !mentioned(before) {
+                found.extend(commands(span).into_iter().map(|command| (command, line)));
             }
             before = after;
         }
     }
-    patterns_run(&found, user_only)
+    user_only
+        .iter()
+        .filter_map(|pattern| {
+            found
+                .iter()
+                .find(|(command, _)| command.runs(pattern))
+                .map(|(_, line)| (pattern.clone(), line.trim().to_owned()))
+        })
+        .collect()
+}
+
+/// The words that introduce a command named as context, not as a thing to run: "the hourly release wrapper `x`".
+const MENTION_CUES: &[&str] = &[
+    "after",
+    "see",
+    "named",
+    "called",
+    "script",
+    "wrapper",
+    "of",
+    "from",
+    "cites",
+    "mentions",
+    "mentioned",
+    "context",
+];
+
+/// Whether the text right before a command in backticks introduces it as a mention ("what pipeline-check runs after
+/// `x`", "the wrapper `x`"). A run verb right before it, or any other word, leaves it a command to run.
+fn mentioned(before: &str) -> bool {
+    let lower = before.to_lowercase();
+    lower
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\u{201c}'))
+        .map(|word| word.trim_matches(['-', '*', '_']))
+        .rfind(|word| !word.is_empty())
+        .is_some_and(|last| MENTION_CUES.contains(&last))
 }
 
 /// The words that forbid what follows them: "never", "not" (as in "do not", "must not"), "don't", "no", "nor".
@@ -597,6 +651,50 @@ mod tests {
                 "{name}: a worktree task is refused"
             );
         }
+    }
+
+    #[test]
+    fn a_command_named_as_context_is_no_command_to_run() {
+        for (name, brief) in [
+            ("after", "pipeline-check runs after `scripts/release.sh`."),
+            (
+                "wrapper",
+                "The hourly release wrapper `scripts/release.sh` writes it.",
+            ),
+            (
+                "cites",
+                "The analysis cites `scripts/release.sh` as evidence.",
+            ),
+        ] {
+            assert_eq!(
+                check(&Case {
+                    kind: "task",
+                    brief,
+                    allow_ask: &[],
+                }),
+                Ok(Vec::new()),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_line_and_how_to_fix_it() {
+        let refusal = check(&Case {
+            kind: "task",
+            brief: "Goal: fix it.\n  Then run `scripts/release.sh` now.\nDone.",
+            allow_ask: &[],
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            refusal.contains("\"Then run `scripts/release.sh` now.\""),
+            "names the line: {refusal}"
+        );
+        assert!(
+            refusal.contains("backlog_edit") && refusal.contains("2000"),
+            "says how the console fixes it: {refusal}"
+        );
     }
 
     #[test]
