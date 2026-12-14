@@ -10,6 +10,7 @@
 
 use std::fmt::Write as _;
 
+use crate::config::EXPLORE_KIND;
 use crate::guard::{ALLOW_HEADER, SimpleCommand, commands};
 use crate::names::{ProjectName, TaskName};
 
@@ -122,7 +123,8 @@ pub fn quoted_list(words: &[String]) -> String {
 ///
 /// Returns a [`GoRefusal`] when an allow-ask is malformed or runs no user-only command, when a part names a
 /// user-only command its lead was not allowed, or when any other task's brief or allow-ask names a user-only command
-/// while its kind is not main-only.
+/// while its kind is not main-only. A task of kind `explore` without allow-asks may quote them: an explorer edits
+/// nothing and its guard refuses the command itself.
 pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
     let asks = facts
         .allow_ask
@@ -140,8 +142,11 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
     {
         return Err(GoRefusal::NotLeadAllowed(pattern.clone()));
     }
+    let explorer_quoting = facts.kind == EXPLORE_KIND && asks.is_empty();
     match named.into_iter().next() {
-        Some(pattern) if !facts.main_only.iter().any(|kind| kind == facts.kind) => {
+        Some(pattern)
+            if !explorer_quoting && !facts.main_only.iter().any(|kind| kind == facts.kind) =>
+        {
             let line = named_lines
                 .iter()
                 .find(|(named, _)| *named == pattern)
@@ -909,6 +914,50 @@ mod tests {
                 other => panic!("{name}: expected a main-only refusal, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn an_explorer_may_quote_a_user_only_command() {
+        let brief =
+            "Read how `scripts/release.sh` works.\n\n```bash\nme-studio publish list\n```\n";
+        assert_eq!(
+            check(&Case {
+                kind: "explore",
+                brief,
+                allow_ask: &[],
+            }),
+            Ok(Vec::new()),
+            "an explorer only reads"
+        );
+        assert!(
+            matches!(
+                check(&Case {
+                    kind: "explore",
+                    brief: "Look.",
+                    allow_ask: &["me-studio publish embed"],
+                }),
+                Err(GoRefusal::NotMainOnly { .. })
+            ),
+            "an explorer asking for a go is refused"
+        );
+        assert!(
+            matches!(
+                check(&Case {
+                    kind: "code",
+                    brief,
+                    allow_ask: &[],
+                }),
+                Err(GoRefusal::NotMainOnly { .. })
+            ),
+            "code is still refused"
+        );
+        assert!(
+            matches!(
+                check_part_of_kind("explore", brief, &[], &[]),
+                Err(GoRefusal::NotLeadAllowed(_))
+            ),
+            "a part's lead check stays first"
+        );
     }
 
     #[test]

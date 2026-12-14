@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use super::Env;
 use super::backlog::{Change, changed, edit_for, planned_item_project};
-use super::epic::{BriefOf, DEFAULT_CHILD_KIND, PlanFields, analysis_file, epic_of};
+use super::epic::{BriefOf, DEFAULT_CHILD_KIND, PlanFields, analysis_file, epic_of, go_checked};
 use super::outputs::ANALYSIS_PLAN_TITLE;
 
 /// What the analyzer does once `analysis_finish` carried out the pick.
@@ -140,6 +140,15 @@ pub fn brief(
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
     planned_item_project(env.config, &item.draft.project)?;
+    if let Some(brief) = plan.brief.as_deref() {
+        go_checked(
+            env,
+            &item.draft.project,
+            plan.task_kind.as_deref().unwrap_or(DEFAULT_CHILD_KIND),
+            brief,
+            BriefOf::Item,
+        )?;
+    }
     let edit = BacklogEdit {
         plan,
         ..BacklogEdit::default()

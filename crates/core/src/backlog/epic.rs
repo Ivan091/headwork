@@ -530,6 +530,14 @@ pub enum EpicStep {
         /// Why the re-plan child could not start.
         reason: String,
     },
+    /// A re-plan, or a planned exploration, is blocked `task_lost` or `partial`: block the epic for the user's decision
+    /// with `note` ([`replan_lost_note`]) instead of re-planning a re-plan.
+    ReplanLost {
+        /// The explore child that is lost.
+        child: i64,
+        /// The epic's block note.
+        note: String,
+    },
     /// The epic has had `max_replans` re-plans: block it for the user's decision instead.
     Churn {
         /// The counted re-plans.
@@ -541,6 +549,38 @@ pub enum EpicStep {
 #[must_use]
 pub fn replan_stuck_note(reason: &str) -> String {
     block_note_from_error(&format!("re-plan cannot start: {reason}"))
+}
+
+/// The explore child of an epic that is blocked `task_lost` or `partial`.
+///
+/// A re-plan, or a planned exploration, that could not run or did not finish. It is never a re-plan cause; it stops the
+/// epic for the user. The store's re-plan recheck calls this too.
+#[must_use]
+pub fn lost_explore_child(children: &[EpicChild]) -> Option<&EpicChild> {
+    children.iter().find(|child| {
+        child.explore
+            && child.status.block().is_some_and(|block| {
+                matches!(block.reason, BlockReason::TaskLost | BlockReason::Partial)
+            })
+    })
+}
+
+/// The block note of an epic whose lost explore child stands.
+///
+/// `re-plan #<child> could not run: <its note>; fix its brief (backlog_edit) and unblock #<child>, or cancel it, then
+/// unblock #<epic>`, one line within [`BLOCK_NOTE_CHARS`]; the child's own note is cut first so the fix always fits.
+#[must_use]
+pub fn replan_lost_note(epic: i64, child: i64, note: Option<&str>) -> String {
+    let head = format!("re-plan #{child} could not run: ");
+    let tail = format!(
+        "; fix its brief (backlog_edit) and unblock #{child}, or cancel it, then unblock #{epic}"
+    );
+    let room = BLOCK_NOTE_CHARS.saturating_sub(head.chars().count() + tail.chars().count());
+    let own: String = block_note_from_error(note.unwrap_or("no note"))
+        .chars()
+        .take(room)
+        .collect();
+    block_note_from_error(&format!("{head}{own}{tail}"))
 }
 
 /// The task kind of a child whose plan names none.
@@ -636,7 +676,7 @@ fn ready(child: &EpicChild, today: &BacklogDate) -> bool {
 /// blocked for the console to fix its brief or allow the command until its block changes.
 #[must_use]
 fn is_user_only_refusal(note: Option<&str>) -> bool {
-    note.is_some_and(|note| note.contains("spawn failed") && note.contains("a user-only command"))
+    note.is_some_and(|note| note.contains("a user-only command"))
 }
 
 #[must_use]
@@ -657,11 +697,16 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
             if is_user_only_refusal(block.note.as_deref()) {
                 return None;
             }
-            matches!(
-                block.reason,
-                BlockReason::TaskLost | BlockReason::Partial | BlockReason::DepCancelled
-            )
-            .then(|| ReplanCause {
+            let cause = match block.reason {
+                BlockReason::DepCancelled => true,
+                BlockReason::TaskLost | BlockReason::Partial => !child.explore,
+                BlockReason::Depends
+                | BlockReason::Decision
+                | BlockReason::Event
+                | BlockReason::Paused
+                | BlockReason::DepPaused => false,
+            };
+            cause.then(|| ReplanCause {
                 child: child.id,
                 text: child.text.clone(),
                 reason: block.reason,
@@ -682,8 +727,10 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
 /// The runner's decision for one epic in progress (`docs/backlog.md`, section 13).
 ///
 /// A live explorer, or an explore child in progress (claimed, its task perhaps not created yet), holds everything.
-/// Otherwise, with no explore child that can start ([`holds_triggers`]), a child blocked `task_lost`, `partial` or
-/// `dep_cancelled` whose block caused no re-plan yet (an explore child too), else no open child at all, triggers a
+/// A re-plan or planned exploration blocked `task_lost` or `partial` ([`lost_explore_child`]) stops the epic for the
+/// user ([`EpicStep::ReplanLost`]). Otherwise, with no explore child that can start ([`holds_triggers`]), a child blocked
+/// `task_lost` or `partial` (not an explore child) or `dep_cancelled` (an explore child too) whose block caused no
+/// re-plan yet, else no open child at all, triggers a
 /// re-plan, or the churn block once `max_replans` re-plans are counted. Without a trigger, ready children start: in the
 /// backlog (so every dependency is done), owned by an agent, past `not_before`, with no refusal (`skip`). A ready
 /// explore child starts alone, unless it is not counted yet and `max_replans` re-plans are: then the epic churns
@@ -693,6 +740,16 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
 pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
     if facts.explorer_live || facts.children.iter().any(holds_epic) {
         return EpicStep::Hold;
+    }
+    if let Some(child) = lost_explore_child(&facts.children) {
+        return EpicStep::ReplanLost {
+            child: child.id,
+            note: replan_lost_note(
+                facts.epic,
+                child.id,
+                child.status.block().and_then(|block| block.note.as_deref()),
+            ),
+        };
     }
     if let Some(trigger) = trigger(facts) {
         if let Some(reason) = &facts.replan_refusal {

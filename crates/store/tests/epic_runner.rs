@@ -159,7 +159,7 @@ fn an_explore_child_is_claimed_beside_others_but_never_beside_another_explore_ch
 }
 
 #[test]
-fn a_blocked_explore_child_does_not_hold_the_next_re_plan() {
+fn a_lost_explore_child_refuses_the_next_re_plan() {
     let mut db = store();
     let ep = epic(&mut db);
     let x = child(&mut db, ep, "X", EXPLORE_KIND, &[]);
@@ -182,7 +182,10 @@ fn a_blocked_explore_child_does_not_hold_the_next_re_plan() {
             Actor::Tick,
         )
         .unwrap();
-    assert!(added.is_some(), "a lost explore child holds nothing");
+    assert!(
+        added.is_none(),
+        "a lost explore child stops the epic: no re-plan of a re-plan"
+    );
 }
 
 #[test]
