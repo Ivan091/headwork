@@ -267,7 +267,10 @@ fn answer_open_ask(
         Ok(_) | Err(StoreError::Refused { .. }) => {}
         Err(error) => return Err(error),
     }
-    store.answer_ask(ask, ASK_SETTLED, env.actor)
+    match store.answer_ask(ask, ASK_SETTLED, env.actor) {
+        Err(StoreError::AskNotWaiting { .. }) => Ok(()),
+        other => other,
+    }
 }
 
 fn inspect(

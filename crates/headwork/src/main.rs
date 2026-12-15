@@ -516,8 +516,8 @@ enum Command {
         name: Option<String>,
     },
     /// Open the desk, a general Claude session for work across the projects and the machine (no task, no worktree), in a
-    /// host pane (`headwork desk` workspace, one tab each); a live desk is focused unless `--new` starts another
-    /// (docs/operations.md, "The desk").
+    /// host pane (`headwork desk` workspace, one tab each); every call starts a new desk, `--focus` focuses the newest
+    /// live one instead (docs/operations.md, "The desk").
     Desk {
         /// The model; `[desk] model` in config.toml when absent, else opus.
         #[arg(long, value_parser = one_of::<Model>())]
@@ -525,15 +525,18 @@ enum Command {
         /// The effort; `[desk] effort` in config.toml when absent, else high.
         #[arg(long, value_parser = one_of::<Effort>())]
         effort: Option<Effort>,
-        /// Run the desk in this terminal instead of a host pane; with a live desk, name it and start none.
+        /// Run the desk in this terminal instead of a host pane; with `--focus` and a live desk, name it and start none.
         #[arg(long)]
         here: bool,
         /// Continue the newest ended desk conversation instead of starting a new one.
         #[arg(long = "continue")]
         resume: bool,
-        /// Start another desk in its own tab even while one runs, instead of focusing the newest.
-        #[arg(long = "new")]
+        /// Start a new desk in its own tab: the default, accepted for older callers.
+        #[arg(long = "new", conflicts_with = "focus")]
         new: bool,
+        /// Focus the newest live desk (the one in `--project`'s checkout with a project) and start none; starts one when none runs.
+        #[arg(long)]
+        focus: bool,
         /// Run the desk in this project's main checkout instead of `<home>/desk/`.
         #[arg(long)]
         project: Option<String>,
@@ -1756,7 +1759,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             effort,
             here,
             resume,
-            new,
+            new: _,
+            focus,
             project,
             json,
             home,
@@ -1771,7 +1775,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 model: model.unwrap_or(defaults.model),
                 effort: effort.unwrap_or(defaults.effort),
                 resume,
-                new,
+                new: !focus,
                 project,
                 role: Role::Desk,
             };

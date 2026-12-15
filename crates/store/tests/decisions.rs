@@ -201,7 +201,7 @@ fn answering_an_ask_twice_stores_one_decision() {
     link(&mut store, item, &worker);
     let id = ask(&mut store, &worker, AskKind::Question, "Once?", None);
     store.answer_ask(id, "Yes", Actor::User).unwrap();
-    store.answer_ask(id, "Yes", Actor::User).unwrap();
+    store.answer_ask(id, "Yes", Actor::User).unwrap_err();
     assert_eq!(
         store.item_outputs(item).unwrap().current.len(),
         1,
@@ -536,4 +536,35 @@ fn a_review_end_for_a_task_with_no_single_item_ends_the_review_and_stores_no_sum
     }
     assert_eq!(review_summaries(&store, first), 0, "several items");
     assert_eq!(review_summaries(&store, second), 0, "several items");
+}
+
+#[test]
+fn a_second_answer_is_refused_and_logs_no_second_event() {
+    let (mut store, config) = store();
+    let worker = task(&mut store, &config, "worker");
+    let id = ask(&mut store, &worker, AskKind::Question, "Once?", None);
+    store.answer_ask(id, "Yes", Actor::User).unwrap();
+    let error = store.answer_ask(id, "No", Actor::User).unwrap_err();
+    assert!(
+        matches!(error, headwork_store::StoreError::AskNotWaiting { .. }),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("\"Yes\""),
+        "names the first answer: {error}"
+    );
+    let events = store
+        .events(EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == "ask-answered")
+            .count(),
+        1,
+        "one ask-answered event"
+    );
 }

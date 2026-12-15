@@ -9,7 +9,7 @@
 
 use anyhow::Result;
 use headwork_core::{Actor, SessionState, TaskState};
-use headwork_store::{AskId, Store, StoredAsk};
+use headwork_store::{AskId, Store, StoreError, StoredAsk};
 use serde::Serialize;
 
 use super::Env;
@@ -53,13 +53,6 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
         return Err(Refusal::not_found(format!("no ask with id {}", id.0)).into());
     };
     let gone_session = gone_session_of(store, &ask)?;
-    if !ask.state.is_waiting() {
-        return Err(Refusal::wrong_state(format!(
-            "ask {} is {}: it no longer waits on an answer",
-            id.0, ask.state
-        ))
-        .into());
-    }
     let Some(option) = chosen(&ask, choice) else {
         return Err(Refusal::bad_input(format!(
             "`{choice}` is none of the options of ask {}: {}",
@@ -68,7 +61,13 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
         ))
         .into());
     };
-    store.answer_ask(id, &option, env.actor)?;
+    match store.answer_ask(id, &option, env.actor) {
+        Ok(()) => {}
+        Err(error @ StoreError::AskNotWaiting { .. }) => {
+            return Err(Refusal::wrong_state(error.to_string()).into());
+        }
+        Err(error) => return Err(error.into()),
+    }
     let task = ask.task.map(|task| store.task(task)).transpose()?;
     let close = match &task {
         Some(task) if ask.topic.as_deref() == Some(WORKTREE_TOPIC) => {

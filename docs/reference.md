@@ -774,13 +774,14 @@ Open the console, a Claude session for steering headwork through its tools, in a
 
 ### `headwork desk`
 
-Open the desk, a general Claude session for work across the projects and the machine (no task, no worktree), in a host pane (`headwork desk` workspace, one tab each); a live desk is focused unless `--new` starts another (docs/operations.md, "The desk")
+Open the desk, a general Claude session for work across the projects and the machine (no task, no worktree), in a host pane (`headwork desk` workspace, one tab each); every call starts a new desk, `--focus` focuses the newest live one instead (docs/operations.md, "The desk")
 
 - `--model` (haiku|sonnet|opus|fable): The model; `[desk] model` in config.toml when absent, else opus
 - `--effort` (low|medium|high|xhigh|max): The effort; `[desk] effort` in config.toml when absent, else high
-- `--here`: Run the desk in this terminal instead of a host pane; with a live desk, name it and start none
+- `--here`: Run the desk in this terminal instead of a host pane; with `--focus` and a live desk, name it and start none
 - `--continue`: Continue the newest ended desk conversation instead of starting a new one
-- `--new`: Start another desk in its own tab even while one runs, instead of focusing the newest
+- `--new`: Start a new desk in its own tab: the default, accepted for older callers
+- `--focus`: Focus the newest live desk (the one in `--project`'s checkout with a project) and start none; starts one when none runs
 - `--project`: Run the desk in this project's main checkout instead of `<home>/desk/`
 - `--json`: Print JSON instead of text (not with --here)
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused

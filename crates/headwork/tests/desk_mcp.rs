@@ -31,7 +31,7 @@ struct World {
     host: FakeHost,
     git: FakeGit,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
-    _dir: common::TestDir,
+    dir: common::TestDir,
 }
 
 fn world() -> World {
@@ -68,7 +68,7 @@ fn world() -> World {
             .unwrap();
     }
     World {
-        _dir: dir,
+        dir,
         home,
         config,
         store,
@@ -295,4 +295,51 @@ fn the_desk_puts_a_round_of_proposals_without_a_task() {
     );
     let (is_error, text) = w.desk("proposals", &two);
     assert!(is_error && text.contains("still unanswered"), "{text}");
+}
+
+#[test]
+fn desk_open_and_console_open_start_new_sessions_and_refuse_when_the_host_is_down_or_the_project_unknown()
+ {
+    let mut w = world();
+    let main = w
+        .dir
+        .path()
+        .join("demo")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    std::fs::write(
+        w.home.config_path(),
+        format!(
+            "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main}\"\n\
+             worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+             deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
+        ),
+    )
+    .unwrap();
+    let (error, text) = w.desk("desk_open", &json!({}));
+    assert!(!error, "{text}");
+    assert_eq!(text, "opened desk");
+    let (error, text) = w.desk("console_open", &json!({}));
+    assert!(!error, "{text}");
+    assert_eq!(text, "opened console");
+    let (error, text) = w.desk("desk_open", &json!({ "project": "nope" }));
+    assert!(error, "{text}");
+    assert!(text.contains("demo"), "names the known projects: {text}");
+    w.host.set_down(true);
+    let (error, text) = w.desk("desk_open", &json!({}));
+    assert!(error, "{text}");
+    assert!(text.contains("not running"), "{text}");
+    let events = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap();
+    let opened = events
+        .iter()
+        .filter(|event| event.kind == "session-open")
+        .count();
+    assert_eq!(opened, 2, "one event per start");
 }

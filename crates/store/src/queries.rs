@@ -1229,7 +1229,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns the SQLite error.
+    /// Returns the SQLite error, or [`StoreError::AskNotWaiting`] when the ask was answered or closed already.
     pub fn answer_ask(&mut self, id: AskId, answer: &str, actor: Actor) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         let (task, session): (Option<i64>, Option<String>) = tx.query_row(
@@ -1237,12 +1237,25 @@ impl Store {
             params![id.0],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        tx.execute(
+        let changed = tx.execute(
             &format!(
-                "UPDATE asks SET state = 'answered', answer = ?1, answered_at = {NOW} WHERE id = ?2"
+                "UPDATE asks SET state = 'answered', answer = ?1, answered_at = {NOW} WHERE id = ?2 AND state IN ('pending', 'open')"
             ),
             params![answer, id.0],
         )?;
+        if changed == 0 {
+            let (state, previous, at): (String, Option<String>, Option<String>) = tx.query_row(
+                "SELECT state, answer, answered_at FROM asks WHERE id = ?1",
+                params![id.0],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            return Err(StoreError::AskNotWaiting {
+                ask: id.0,
+                state,
+                answer: previous,
+                at,
+            });
+        }
         let data = serde_json::json!({ "ask": id.0, "answer": answer });
         insert_event(
             &tx,

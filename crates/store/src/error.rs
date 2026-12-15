@@ -59,6 +59,18 @@ pub enum StoreError {
         #[source]
         refusal: Refusal,
     },
+    /// An ask no longer waits: it was answered (or closed) before.
+    #[error("ask {ask} no longer waits: it is {state}{}", answered(.answer.as_deref(), .at.as_deref()))]
+    AskNotWaiting {
+        /// The ask.
+        ask: i64,
+        /// Its state.
+        state: String,
+        /// The answer it got, when it has one.
+        answer: Option<String>,
+        /// When it was answered.
+        at: Option<String>,
+    },
     /// A new task was refused.
     #[error(transparent)]
     NotAdmitted(#[from] AdmissionRefusal),
@@ -147,4 +159,12 @@ pub enum StoreError {
     /// An output was refused.
     #[error("item output: {0}")]
     OutputRefused(#[source] headwork_core::backlog::OutputRefusal),
+}
+
+fn answered(answer: Option<&str>, at: Option<&str>) -> String {
+    match (answer, at) {
+        (Some(answer), Some(at)) => format!(", answered \"{answer}\" at {at}"),
+        (Some(answer), None) => format!(", answered \"{answer}\""),
+        _ => String::new(),
+    }
 }

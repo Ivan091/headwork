@@ -3515,6 +3515,27 @@ fn the_user_answers_keep_at_the_cli_and_the_dropped_task_closes() {
     );
     let again = answer(&mut w.store, &env, ask, "1").unwrap_err();
     assert!(again.to_string().contains("no longer waits"), "{again}");
+    assert_eq!(
+        answered_by(&w).len(),
+        1,
+        "the second answer recorded and carried out nothing"
+    );
+}
+
+#[test]
+fn a_second_answer_that_loses_the_race_is_refused_with_the_first_answer_and_runs_no_follow_up() {
+    use headwork::ops::answer::answer;
+    let mut w = world();
+    let (task, dir) = dropped_dirty_asked(&mut w, "sand");
+    run_tick(&mut w);
+    let ask = worktree_ask(&w, &task);
+    w.store.answer_ask(ask, KEEP_WORKTREE, Actor::User).unwrap();
+    let env = env_as!(w, Actor::User);
+    let refused = answer(&mut w.store, &env, ask, DELETE_WORKTREE).unwrap_err();
+    let text = refused.to_string();
+    assert!(text.contains("no longer waits"), "{text}");
+    assert!(text.contains(KEEP_WORKTREE), "names the answer: {text}");
+    assert!(dir.exists(), "no delete ran");
 }
 
 #[test]
