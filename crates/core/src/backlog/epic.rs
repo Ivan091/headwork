@@ -41,34 +41,110 @@ pub fn short_slug(text: &str) -> String {
     out
 }
 
-/// The slug of item `id`'s analyzer task (`backlog analyze`): `idea-<id>-<short slug of the text>`, or `idea-<id>` when
-/// the text gives no word.
+/// How many characters the words of a topic slug keep.
+const TOPIC_CHARS: usize = 32;
+
+/// How many words a topic slug keeps.
+const TOPIC_WORDS: usize = 4;
+
+/// The words a topic slug drops: filler, then the analysis boilerplate. A tunable heuristic
+/// (`docs/decisions/2026-12-15-topic-names.md`); content verbs such as `fix`, `add` and `run` stay.
+const TOPIC_STOP_WORDS: [&str; 32] = [
+    "a", "an", "the", "to", "of", "for", "on", "by", "with", "and", "or", "is", "are", "be", "it",
+    "its", "this", "that", "we", "do", "does", "need", "make", "possible", "whether", "should",
+    "can", "analysis", "analyze", "explore", "read", "only",
+];
+
+/// The topic words of an item in kebab case, from its `title` (else the title derived from its `text`).
+///
+/// ASCII letters and digits in lower case, without filler, analysis boilerplate (`idea` too) or the words of the `project`
+/// name, at most four words and 32 characters, cut at a word (one longer word is cut to 32). When nothing is left,
+/// [`short_slug`] of the text; empty when that is empty too.
 #[must_use]
-pub fn analysis_slug(id: i64, text: &str) -> String {
-    match short_slug(text) {
-        short if short.is_empty() => format!("idea-{id}"),
-        short => format!("idea-{id}-{short}"),
+pub fn topic_slug(title: &str, text: &str, project: &str) -> String {
+    let source = if title.trim().is_empty() {
+        crate::backlog::derive_title(text)
+    } else {
+        title.to_owned()
+    };
+    let project_words: Vec<String> = words_of(project).collect();
+    let kept = words_of(&source)
+        .filter(|word| {
+            word != "idea"
+                && !TOPIC_STOP_WORDS.contains(&word.as_str())
+                && !project_words.contains(word)
+        })
+        .take(TOPIC_WORDS);
+    let mut out = String::new();
+    for word in kept {
+        let extra = usize::from(!out.is_empty());
+        if out.len() + extra + word.len() > TOPIC_CHARS {
+            if out.is_empty() {
+                out.extend(word.chars().take(TOPIC_CHARS));
+            }
+            break;
+        }
+        if extra == 1 {
+            out.push('-');
+        }
+        out.push_str(&word);
+    }
+    if out.is_empty() {
+        short_slug(text)
+    } else {
+        out
     }
 }
 
-/// The slug of the task a start spawns for analyzed item `id` from its stored plan: `item-<id>-<short slug of the text>`,
-/// or `item-<id>` when the text gives no word.
-#[must_use]
-pub fn item_slug(id: i64, text: &str) -> String {
-    match short_slug(text) {
-        short if short.is_empty() => format!("item-{id}"),
-        short => format!("item-{id}-{short}"),
+fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+fn with_words(prefix: String, words: &str) -> String {
+    if words.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}-{words}")
     }
+}
+
+/// The id part of the slug of the task a start spawns for item `id` (`item-<id>`), which every [`item_slug`] starts with.
+#[must_use]
+pub fn item_id_prefix(id: i64) -> String {
+    format!("item-{id}")
+}
+
+/// The id part of the slug of the task of child `child` of epic `epic` (`e<epic>-<child>`), which every [`child_slug`]
+/// starts with.
+#[must_use]
+pub fn child_id_prefix(epic: i64, child: i64) -> String {
+    format!("e{epic}-{child}")
+}
+
+/// The slug of item `id`'s analyzer task (`backlog analyze`): `idea-<id>-<topic words>` ([`topic_slug`]), or `idea-<id>`
+/// when they are empty.
+#[must_use]
+pub fn analysis_slug(id: i64, title: &str, text: &str, project: &str) -> String {
+    with_words(format!("idea-{id}"), &topic_slug(title, text, project))
+}
+
+/// The slug of the task a start spawns for analyzed item `id` from its stored plan: `item-<id>-<topic words>`, or
+/// `item-<id>` when they are empty.
+#[must_use]
+pub fn item_slug(id: i64, title: &str, text: &str, project: &str) -> String {
+    with_words(item_id_prefix(id), &topic_slug(title, text, project))
 }
 
 /// The file name of an epic's plan notes (under `epics/`) or an item's analysis (under `ideas/`), below the first
-/// `[hooks] brief_writable` root: `<id>-<short slug>.md`, or `<id>.md`.
+/// `[hooks] brief_writable` root: `<id>-<topic words>.md`, or `<id>.md`.
 #[must_use]
-pub fn plan_file_name(id: i64, text: &str) -> String {
-    match short_slug(text) {
-        short if short.is_empty() => format!("{id}.md"),
-        short => format!("{id}-{short}.md"),
-    }
+pub fn plan_file_name(id: i64, title: &str, text: &str, project: &str) -> String {
+    format!(
+        "{}.md",
+        with_words(id.to_string(), &topic_slug(title, text, project))
+    )
 }
 
 /// What an analyzer's brief is made of.
@@ -188,7 +264,8 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          pick; any pushback keeps the analysis going. Put the accepted decisions into the `analysis_brief` or the \
          children's briefs (headwork also appends `## Decisions` to a plain item's brief). Send the draft plan file \
          with `SendUserFile` before the first round.\n\n\
-         Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
+         Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later, and a 3 to 6 word \
+         `title` when the item's own is long or vague): it writes the fixed \
          headings and starts the item (a plain item's task spawned from its plan, an epic's runner once you close). \
          Pass `park` only when the user explicitly said to park the item (in the item text, a note, the note of \
          `analyze`, or what they typed in your pane), quoting their words: the item then goes back to the backlog, \
@@ -260,14 +337,14 @@ pub fn item_brief(brief: &ItemBrief<'_>) -> String {
     out
 }
 
-/// The slug of the task of child `child` of epic `epic`: `e<epic>-<child>-<short slug of the text>`, or `e<epic>-<child>`
-/// when the text gives no word.
+/// The slug of the task of child `child` of epic `epic`: `e<epic>-<child>-<topic words>`, or `e<epic>-<child>` when they
+/// are empty.
 #[must_use]
-pub fn child_slug(epic: i64, child: i64, text: &str) -> String {
-    match short_slug(text) {
-        short if short.is_empty() => format!("e{epic}-{child}"),
-        short => format!("e{epic}-{child}-{short}"),
-    }
+pub fn child_slug(epic: i64, child: i64, title: &str, text: &str, project: &str) -> String {
+    with_words(
+        child_id_prefix(epic, child),
+        &topic_slug(title, text, project),
+    )
 }
 
 /// What the brief of a child added without one is made of.

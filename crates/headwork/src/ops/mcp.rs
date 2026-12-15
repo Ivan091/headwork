@@ -59,6 +59,7 @@ const SPAWN_MERGE_HELP: &str = concat!(
 
 const TITLE_HELP: &str = concat!(
     "A short title, at most 70 characters, for a card and a list; `text` stays the description. ",
+    "Write a 3 to 6 word topic: its words name the task, branch and plan file of the item. ",
     "Set it: absent, it is cut from the first clause of the text.",
 );
 
@@ -465,7 +466,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
             "starts it by default (a plain item's task spawned from its plan, an epic's runner). It parks it (back in the ",
             "backlog, analyzed) when the user asked to park it while you worked or you pass `park`. Drop is the user's ",
             "(`backlog cancel`). Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; a ",
-            "`reject` with no park stays in Review for the user.",
+            "`reject` with no park stays in Review for the user. A `title` (3 to 6 words) renames the item's topic first, so ",
+            "the task or children spawned carry its words.",
         ),
         schema: || {
             object(
@@ -478,6 +480,12 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "items": { "type": "string" },
                         "maxItems": 5,
                         "description": "Questions left open for later; normally none after the grill.",
+                    },
+                    "title": {
+                        "type": "string",
+                        "maxLength": 70,
+                        "description": "Optional: a 3 to 6 word topic for the item, set before its build task or its children are \
+                                        spawned, whose names carry its words.",
                     },
                     "park": {
                         "type": "string",
@@ -1372,12 +1380,13 @@ impl<'a> Server<'a> {
                     &strings(args, "questions")?,
                 )?;
                 let park = args.get("park").and_then(Value::as_str);
+                let title = args.get("title").and_then(Value::as_str);
                 to_text(&analysis::finish(
                     self.store,
                     &self.env,
                     &analyzer,
                     &report,
-                    (verdict, park),
+                    (verdict, park, title),
                 )?)
             }
             other => bail!("unknown tool `{other}`"),

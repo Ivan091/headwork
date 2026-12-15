@@ -708,7 +708,7 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
     assert_eq!(
         config
             .layout
-            .title_for("me-sim-cars", "worker", "opus", Some("high")),
+            .title_for("me-sim-cars", "worker", "opus", Some("high"), ""),
         "me-sim-cars",
         "pane title"
     );
@@ -1228,4 +1228,30 @@ fn the_fixture_configuration_lints_clean_of_failures() {
         .filter(|found| found.status == headwork_core::config_lint::LintStatus::Fail)
         .collect();
     assert!(failing.is_empty(), "{failing:?}");
+}
+
+#[test]
+fn the_title_placeholder_is_the_items_title_and_empty_without_one() {
+    let layout = headwork_core::config::LayoutConfig {
+        title: "{name}: {title}".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(
+        layout.title_for("p-s", "worker", "opus", None, "Web UI"),
+        "p-s: Web UI"
+    );
+    assert_eq!(layout.title_for("p-s", "worker", "opus", None, ""), "p-s: ");
+    let leads = headwork_core::config::LeadsConfig {
+        part_title: "{part} {title}".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(
+        leads.title_for("a", "p-s", "part", "opus", None, "T"),
+        "a T"
+    );
+    assert_eq!(layout_default(), "p-s");
+}
+
+fn layout_default() -> String {
+    headwork_core::config::LayoutConfig::default().title_for("p-s", "worker", "opus", None, "T")
 }

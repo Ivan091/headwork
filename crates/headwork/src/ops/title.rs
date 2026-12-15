@@ -38,6 +38,7 @@ pub fn title_of(store: &Store, env: &Env<'_>, task: &Task) -> Result<String> {
     let name = task.name.to_string();
     let effort = effort::of_task(env.home, env.config, task);
     let role = role_of(task);
+    let title = item_title_of(store, task.id.0)?;
     Ok(match task.shape {
         TaskShape::Part { parent } => {
             let lead = store.task(parent)?;
@@ -47,13 +48,23 @@ pub fn title_of(store: &Store, env: &Env<'_>, task: &Task) -> Result<String> {
                 role,
                 task.model.as_str(),
                 Some(effort.as_str()),
+                &title,
             )
         }
-        TaskShape::Lead | TaskShape::Plain => {
-            env.config
-                .layout
-                .title_for(&name, role, task.model.as_str(), Some(effort.as_str()))
-        }
+        TaskShape::Lead | TaskShape::Plain => env.config.layout.title_for(
+            &name,
+            role,
+            task.model.as_str(),
+            Some(effort.as_str()),
+            &title,
+        ),
+    })
+}
+
+fn item_title_of(store: &Store, task: i64) -> Result<String> {
+    Ok(match store.task_items(task)?.single() {
+        Some(item) => store.backlog_item(item)?.title,
+        None => String::new(),
     })
 }
 

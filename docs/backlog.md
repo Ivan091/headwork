@@ -513,7 +513,7 @@ Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (l
 
 P4 spun an epic up with `backlog start`, which spawned its explorer (`ops::epic::spin_up`, slug `epic-<id>-<words>`, plan
 file under `epics/`). Since the idea flow (section 15) that path is gone: an epic's explorer is its analyzer, spawned by
-`backlog analyze` like any item's (slug `idea-<id>-<words>`, plan file `<home>/ideas/<id>-<words>.md`, never committed),
+`backlog analyze` like any item's (slug `idea-<id>-<topic words>`, plan file `<home>/ideas/<id>-<topic words>.md`, never committed),
 and `backlog start` of an analyzed epic spawns no explorer: the epic moves to `in_progress` and the runner starts its
 children. The spawn records the epic on the task (`SpawnRequest::epic`, `tasks.epic_id`); the plan
 file is always `<home>/ideas/<id>-<words>.md` (section 15, "Stored first"), with or without `brief_writable`. An epic P4 spun up keeps its `<home>/epics/` file: the runner's re-plans and
@@ -674,7 +674,7 @@ moved to `in_progress` by hand is left alone, and only the newest move into `in_
 The spawn: project the child's; kind its `task_kind`, else `code`; model, review, close, effort and merge the planned ones,
 else the flag table's (`core::flags::defaults`; a planned review is decided by `judged`, reason `planned by the epic
 explorer`); main-only from the kind; slug
-`e<epic>-<child>-<first words>` (`core::backlog::child_slug`, then `-2`, `-3`). The brief is the stored one, else one made
+`e<epic>-<child>-<topic words>` (`core::backlog::child_slug`, then `-2`, `-3`). The brief is the stored one, else one made
 from the child's text and notes and the epic's text (`core::backlog::child_brief`). The runner alone chooses a child's write
 grant (`core::backlog::runner_brief`): every `Writes:` line of the brief is dropped (`plan_add` and `plan_edit` refuse one
 already), and an `explore` child, spawned with `epic` set so it is an epic explorer with the `plan_*` tools, gets one
@@ -855,12 +855,12 @@ or the refusal. Refused before anything moves: an item of an epic (`#N belongs t
 the user's words) is quoted in the brief and appended to the item as a note line once the analyzer is spawned, so a refused
 item keeps its notes.
 
-The analyzer is an `explore` task (the kind's model and silent close), slug `idea-<id>-<first words>`
+The analyzer is an `explore` task (the kind's model and silent close), slug `idea-<id>-<topic words>`
 (`core::backlog::analysis_slug`, `-2`, `-3`, ... when taken), `tasks.epic_id` = the item (`Store::set_task_epic` takes any
 item that has no parent), spawned through `ops::epic::spawn_with_brief` (the brief file in `<home>/incoming`, removed after
 the spawn, then `spawn_linked`). Its brief (`core::backlog::analysis_brief`) has the goal line `Analyze backlog item #<id>
 (<project>): <text>`, the item's notes, the user's words, a `Writes:` line naming the plan file
-`<home>/ideas/<id>-<first words>.md`, with or without a `brief_writable` root (`ops::epic::IDEAS_DIR`,
+`<home>/ideas/<id>-<topic words>.md`, with or without a `brief_writable` root (`ops::epic::IDEAS_DIR`,
 `notes_file`, `plan_file_name`), and says: analysis
 only, read only on code; a previous analysis may be in the file (update it); `analysis_finish` writes the fixed headings
 and the analyzer writes free sections; one task: `analysis_brief`; several: `analysis_split`, then `plan_add` and
@@ -1045,7 +1045,7 @@ an agent owns it: then the user's start spawns its task from its stored plan, li
 from its stored plan, else (no `analysis_brief` stored) the kind's defaults and a generic brief: `planned_request` (the epic
 runner's request builder) with the planned kind (`code` when unset), model, review level, close, effort and merge, the
 flag table's for any left out, slug
-`item-<id>-<first words>` (`core::backlog::item_slug`), no epic recorded, the stored brief or, when it is empty,
+`item-<id>-<topic words>` (`core::backlog::item_slug`), no epic recorded, the stored brief or, when it is empty,
 `core::backlog::item_brief` (its text, notes and the analysis file to read first), through `runner_brief`. The analysis
 file is named as read-only context and never put on a `Writes:` line (a planned `Writes:` line is dropped); an `explore`
 task, which needs a report path, writes `<analysis file stem>-report.md`. A start of an item never analyzed is refused

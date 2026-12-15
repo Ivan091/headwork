@@ -625,9 +625,9 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
-    /// The newest live task of `project` whose slug is exactly a name the runner gives: `base` (`child_slug`), or `base`
-    /// with a `-<number>` suffix the runner adds when the name was taken. Case-sensitive; a longer slug a user chose
-    /// does not match.
+    /// The newest live task of `project` whose slug is `base` (`e<epic>-<child>` or `item-<id>`, the id part of a runner
+    /// name) or `base-` followed by anything: the topic words, a `-<number>` re-spawn suffix, or both. A title edited
+    /// after the spawn does not change the match. `e7-1` does not match `e7-12-x`. Case-sensitive.
     ///
     /// # Errors
     ///
@@ -637,25 +637,17 @@ impl Store {
         project: &str,
         base: &str,
     ) -> Result<Option<TaskId>, StoreError> {
-        let rows: Vec<(i64, String)> = self
+        Ok(self
             .conn
             .prepare(
-                "SELECT id, slug FROM tasks WHERE project = ?1 AND (slug = ?2 OR slug GLOB ?2 || '-[0-9]*')
-                 AND state NOT IN ('closed', 'dropped', 'failed') ORDER BY id DESC",
+                "SELECT id FROM tasks WHERE project = ?1
+                 AND (slug = ?2 OR substr(slug, 1, length(?2) + 1) = ?2 || '-')
+                 AND state NOT IN ('closed', 'dropped', 'failed') ORDER BY id DESC LIMIT 1",
             )?
-            .query_map(params![project, base], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(rows
-            .into_iter()
-            .find(|(_, slug)| {
-                slug.strip_prefix(base).is_some_and(|rest| {
-                    rest.is_empty()
-                        || rest
-                            .strip_prefix('-')
-                            .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
-                })
-            })
-            .map(|(id, _)| TaskId(id)))
+            .query_map(params![project, base], |row| row.get(0))?
+            .next()
+            .transpose()?
+            .map(TaskId))
     }
 
     /// Whether the runner already logged `error` for `epic` and `child` since the epic's last error-free pass, so it is

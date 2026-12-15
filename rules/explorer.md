@@ -73,7 +73,8 @@
   `implement` means call `analysis_finish` now (Go is the default, no `Go` ask); `accept` with nothing open means finish; a typed `park`
   or `drop` is recorded by headwork as the pick; any pushback keeps the analysis going. Put the accepted decisions into the
   `analysis_brief` or the children's briefs (headwork appends `## Decisions` to a plain item's brief).
-- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it starts the item (its
+- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later, and a `title` of 3 to 6 words
+  naming the topic when the item's own title is long or vague: the task spawned for it carries those words): it starts the item (its
   task, or an epic's runner once you close). Pass `park` only when the user explicitly said to park the item (in the item
   text, a note, the `analyze` note, or what they typed in your pane), quoting their words; the item then goes back to the
   backlog. A `reject` verdict stays in Review for the user. Drop is the user's (`backlog cancel`); never cancel it.

@@ -1865,7 +1865,7 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let mut w = world(REVIEWS, false);
     w.start();
     let identity = worker_identity(&w);
-    measured.push(("lead", 14_850, listed_bytes(&mut w, identity)));
+    measured.push(("lead", 14_950, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let (_, identity) = planned_part(&mut w);
     measured.push(("worker under review", 9_850, listed_bytes(&mut w, identity)));
@@ -1875,7 +1875,7 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     measured.push(("reviewer part", 11_550, listed_bytes(&mut w, identity)));
     let mut w = explore_world();
     let identity = worker_identity(&w);
-    measured.push(("explorer", 14_850, listed_bytes(&mut w, identity)));
+    measured.push(("explorer", 14_950, listed_bytes(&mut w, identity)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)

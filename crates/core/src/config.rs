@@ -664,7 +664,8 @@ pub struct LayoutConfig {
     /// is cut smaller than a quarter.
     pub panes: NonZeroU32,
     /// The title of a worker's pane or tab. `{name}` is `<project>-<slug>`, `{role}` the kind of session (`lead`, `part`,
-    /// `reviewer` or `worker`), `{model}` the model, `{effort}` the effort word, or `?` when it is unknown.
+    /// `reviewer` or `worker`), `{model}` the model, `{effort}` the effort word, or `?` when it is unknown, `{title}` the title of the
+    /// item the task works on, empty when it has none.
     #[serde(skip_serializing)]
     pub title: String,
 }
@@ -683,14 +684,22 @@ impl Default for LayoutConfig {
 }
 
 impl LayoutConfig {
-    /// The title of a worker's pane or tab: the template with `{name}`, `{role}`, `{model}` and `{effort}` filled in.
+    /// The title of a worker's pane or tab: the template with `{name}`, `{role}`, `{model}`, `{effort}` and `{title}` filled in.
     #[must_use]
     #[expect(
         clippy::literal_string_with_formatting_args,
         reason = "the placeholders are the config template's own, not format arguments"
     )]
-    pub fn title_for(&self, name: &str, role: &str, model: &str, effort: Option<&str>) -> String {
+    pub fn title_for(
+        &self,
+        name: &str,
+        role: &str,
+        model: &str,
+        effort: Option<&str>,
+        title: &str,
+    ) -> String {
         self.title
+            .replace("{title}", title)
             .replace("{name}", name)
             .replace("{role}", role)
             .replace("{model}", model)
@@ -1413,7 +1422,7 @@ pub const DEFAULT_PART_TITLE: &str = "{part}";
 #[serde(deny_unknown_fields, default)]
 pub struct LeadsConfig {
     /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name,
-    /// `{role}`, `{model}` and `{effort}` as in `[layout] title`.
+    /// `{role}`, `{model}`, `{effort}` and `{title}` as in `[layout] title`.
     #[serde(skip_serializing)]
     pub part_title: String,
     /// A lead asks the user before its task closes: its own close and the tick's merged-grace close wait for the
@@ -1539,8 +1548,10 @@ impl LeadsConfig {
         role: &str,
         model: &str,
         effort: Option<&str>,
+        title: &str,
     ) -> String {
         self.part_title
+            .replace("{title}", title)
             .replace("{part}", part)
             .replace("{name}", name)
             .replace("{role}", role)

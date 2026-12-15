@@ -1121,7 +1121,7 @@ fn planned_item_request_by(
         &item.draft.project,
         plan,
         &defaults,
-        &item_slug(item.id, &item.draft.text),
+        &item_slug(item.id, &item.title, &item.draft.text, &item.draft.project),
     )
 }
 
@@ -1440,7 +1440,11 @@ fn analyze_one(
         .config
         .project(&project)
         .is_some_and(|config| config.is_main_only(EXPLORE_KIND));
-    let slug = free_slug(store, &project, &analysis_slug(id, &item.draft.text))?;
+    let slug = free_slug(
+        store,
+        &project,
+        &analysis_slug(id, &item.title, &item.draft.text, &item.draft.project),
+    )?;
     let table = headwork_core::flags::defaults(
         EXPLORE_KIND,
         Some(None),

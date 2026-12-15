@@ -2199,3 +2199,41 @@ fn a_spawn_timeout_failure_is_retried_in_one_step_with_its_item() {
     assert_eq!(retries.len(), 1, "{retries:?}");
     assert_eq!(retries[0]["error"], "spawn-timeout");
 }
+
+#[test]
+fn the_runner_finds_a_live_task_by_its_id_prefix_after_a_title_edit() {
+    let (mut store, config) = store();
+    let old = task(&mut store, &config, "item-9-old-words");
+    let spawned = task(&mut store, &config, "e7-1-store-piece");
+    let other = task(&mut store, &config, "e7-12-other-piece");
+    assert_eq!(
+        store.live_task_runner_named("me-sim", "item-9").unwrap(),
+        Some(old.id)
+    );
+    assert_eq!(
+        store.live_task_runner_named("me-sim", "e7-1").unwrap(),
+        Some(spawned.id)
+    );
+    assert_eq!(
+        store.live_task_runner_named("me-sim", "e7-12").unwrap(),
+        Some(other.id)
+    );
+    assert_eq!(
+        store.live_task_runner_named("me-sim", "e7-2").unwrap(),
+        None
+    );
+    assert_eq!(
+        store.live_task_runner_named("me-sim", "item-99").unwrap(),
+        None
+    );
+    assert_eq!(
+        store.live_task_runner_named("headwork", "item-9").unwrap(),
+        None
+    );
+    let respawn = task(&mut store, &config, "item-9-old-words-2");
+    assert_eq!(
+        store.live_task_runner_named("me-sim", "item-9").unwrap(),
+        Some(respawn.id),
+        "the newest live task wins"
+    );
+}
