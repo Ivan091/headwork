@@ -797,6 +797,9 @@ enum GateAction {
         /// `cpu` or `gpu`.
         #[arg(value_parser = one_of::<headwork_core::gate::GateClass>())]
         class: headwork_core::gate::GateClass,
+        /// Run a render in the `gpu` class anyway; that class is for training and renders hold a `cpu` slot.
+        #[arg(long)]
+        force: bool,
         /// The command and its arguments, after `--`.
         #[arg(last = true, required = true, num_args = 1..)]
         command: Vec<std::ffi::OsString>,
@@ -1587,8 +1590,12 @@ fn gate_command(action: GateAction, out: &mut impl Write) -> Result<ExitCode> {
     use headwork::ops::gate;
     let home = Home::locate()?;
     match action {
-        GateAction::Run { class, command } => {
-            let code = gate::run(&home, class, &command, &mut io::stderr())?;
+        GateAction::Run {
+            class,
+            force,
+            command,
+        } => {
+            let code = gate::run(&home, class, force, &command, &mut io::stderr())?;
             Ok(ExitCode::from(code))
         }
         GateAction::Status { json } => {
