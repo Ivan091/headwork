@@ -102,6 +102,16 @@ pub fn session_name(title: &str) -> String {
     }
 }
 
+/// Parses `zellij list-sessions -n`: the names of the exited sessions Zellij would resurrect with their old panes.
+#[must_use]
+pub fn parse_exited_sessions(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| line.contains("EXITED"))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The Zellij program, found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cli {
@@ -188,9 +198,30 @@ impl Runner for Cli {
         for name in variables_to_drop(names.iter().map(String::as_str)) {
             command.env_remove(name);
         }
-        self.finish(command, &args).map(drop)
+        leave_the_job(&mut command);
+        match self.finish(command, &args) {
+            Err(HostError::Run { .. }) if cfg!(windows) => {
+                let mut again = self.command(&args);
+                again.current_dir(cwd);
+                for name in variables_to_drop(names.iter().map(String::as_str)) {
+                    again.env_remove(name);
+                }
+                self.finish(again, &args).map(drop)
+            }
+            other => other.map(drop),
+        }
     }
 }
+
+#[cfg(windows)]
+fn leave_the_job(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    command.creation_flags(CREATE_BREAKAWAY_FROM_JOB);
+}
+
+#[cfg(not(windows))]
+const fn leave_the_job(_command: &mut Command) {}
 
 /// One pane of `zellij action list-panes --json --all`.
 #[derive(Debug, Clone, Deserialize)]
@@ -689,6 +720,7 @@ pub struct Zellij<R> {
     runner: R,
     labels: PathBuf,
     shell: PathBuf,
+    notes: std::sync::Mutex<Vec<String>>,
 }
 
 impl<R: Runner> Zellij<R> {
@@ -699,6 +731,7 @@ impl<R: Runner> Zellij<R> {
             runner,
             labels,
             shell: crate::shell::default_shell(),
+            notes: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -758,13 +791,23 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    fn sessions(&self) -> Result<Vec<String>, HostError> {
+    fn session_listing(&self) -> Result<String, HostError> {
         match self.runner.run(None, &["list-sessions", "-n"]) {
-            Ok(text) => Ok(parse_sessions(&text)),
+            Ok(text) => Ok(text),
             Err(HostError::Failed { message, .. }) if message.contains("No active") => {
-                Ok(Vec::new())
+                Ok(String::new())
             }
             Err(error) => Err(error),
+        }
+    }
+
+    fn sessions(&self) -> Result<Vec<String>, HostError> {
+        self.session_listing().map(|text| parse_sessions(&text))
+    }
+
+    fn note(&self, text: String) {
+        if let Ok(mut notes) = self.notes.lock() {
+            notes.push(text);
         }
     }
 
@@ -956,8 +999,16 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
         let name = session_name(title);
-        if self.sessions()?.contains(&name) {
+        let listing = self.session_listing()?;
+        if parse_sessions(&listing).contains(&name) {
             return Ok((WorkspaceId(name), false));
+        }
+        if parse_exited_sessions(&listing).contains(&name) {
+            tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop))?;
+            drop(std::fs::remove_dir_all(self.labels.join(&name)));
+            self.note(format!(
+                "deleted the exited Zellij session `{name}` before creating it again, so its old panes are not resurrected"
+            ));
         }
         self.runner.attach(&name, cwd)?;
         self.wait_for_session(&name)?;
@@ -1237,6 +1288,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         }
     }
 
+    fn take_notes(&self) -> Vec<String> {
+        self.notes
+            .lock()
+            .map(|mut notes| std::mem::take(&mut *notes))
+            .unwrap_or_default()
+    }
+
     fn notify(&self, text: &str) -> Result<(), HostError> {
         let Some(session) = self.sessions()?.into_iter().next() else {
             return Ok(());
@@ -1244,6 +1302,21 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         let Some(pane) = self.terminals(&session)?.first().map(|pane| pane.id) else {
             return Ok(());
         };
-        self.notice(&session, pane, text)
+        tolerate_gone(
+            self.act(
+                &session,
+                Some(pane),
+                &[
+                    "prompt",
+                    "notify",
+                    text,
+                    "--title",
+                    "headwork",
+                    "--timeout",
+                    "10s",
+                ],
+            )
+            .map(drop),
+        )
     }
 }

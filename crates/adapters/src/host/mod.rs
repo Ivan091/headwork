@@ -288,6 +288,12 @@ pub trait TerminalHost: fmt::Debug {
     /// Returns the host's failure.
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError>;
 
+    /// What the host did on its own since the last call, such as deleting an exited session before creating it again;
+    /// the caller records it as an event. Empty for a host that does nothing of the kind.
+    fn take_notes(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Starts `argv` in a new surface of the workspace, labelled `label`. The program runs directly, not through a
     /// shell. `target` says which pane, and whether it replaces that pane's active tab (the shell of a fresh workspace
     /// or of a new split, so the pane holds only the program and closes with it).

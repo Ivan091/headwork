@@ -779,6 +779,54 @@ fn a_blocked_title_round_trips_and_a_gone_pane_is_fine() {
 }
 
 #[test]
+fn an_exited_session_of_the_same_name_is_deleted_before_a_new_one_is_made() {
+    let labels = common::tempdir();
+    let old = labels.path().join("hw");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("3.label"), "old").unwrap();
+    let ready = listing(&[plugin(), json_pane(0, "bash", None, (0, 1, 50, 48), "Idle")]);
+    let recorder = Recorder::answering(&[
+        "other\nhw [Created 1h ago] (EXITED - attach to resurrect)\n",
+        "",
+        &ready,
+        &ready,
+    ]);
+    let zellij = host(&recorder, labels.path());
+    let (id, created) = zellij.ensure_workspace("hw", Path::new("C:/Code")).unwrap();
+    assert_eq!((id.as_str(), created), ("hw", true), "created again");
+    assert_eq!(
+        recorder.calls().get(1).unwrap(),
+        "delete-session hw",
+        "the exited one is deleted first"
+    );
+    assert_eq!(recorder.attached.borrow().as_slice(), ["hw in C:/Code"]);
+    assert!(!old.join("3.label").exists(), "the old labels are gone");
+    let notes = zellij.take_notes();
+    assert_eq!(notes.len(), 1, "one note: {notes:?}");
+    assert!(notes[0].contains("hw"), "names the session");
+    assert!(zellij.take_notes().is_empty(), "drained");
+
+    let live = Recorder::answering(&["hw [Created 1m ago]\n"]);
+    host(&live, labels.path())
+        .ensure_workspace("hw", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(live.calls().len(), 1, "a live session deletes nothing");
+}
+
+#[test]
+fn notify_fails_when_no_client_is_attached_but_show_blocked_does_not() {
+    let labels = common::tempdir();
+    let one = listing(&[json_pane(0, "bash", Some("x"), (0, 1, 50, 48), "Idle")]);
+    let recorder =
+        Recorder::answering(&["hw\n", &one]).then_failing("No user is attached to this session");
+    let error = host(&recorder, labels.path()).notify("hi").unwrap_err();
+    assert!(
+        matches!(&error, HostError::Failed { message, .. } if message.contains("No user is attached")),
+        "reported: {error:?}"
+    );
+}
+
+#[test]
 fn closing_ends_the_pane_and_the_workspace_and_tolerates_what_is_gone() {
     let labels = common::tempdir();
     let dir = labels.path().join("hw");
