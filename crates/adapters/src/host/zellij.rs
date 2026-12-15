@@ -14,12 +14,13 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
+use unicode_width::UnicodeWidthChar;
 
 use crate::timed::{self, TimedError};
 
 use super::{
-    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId, SurfaceState,
-    Target, TerminalHost, Workspace, WorkspaceId, command_line,
+    AgentId, Choice, Cursor, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
+    SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
 };
 
 /// Runs Zellij commands and returns what they printed.
@@ -212,6 +213,14 @@ pub struct ListedPane {
     #[serde(default)]
     pane_columns: i32,
     #[serde(default)]
+    pane_content_x: Option<i32>,
+    #[serde(default)]
+    pane_content_y: Option<i32>,
+    #[serde(default)]
+    pane_content_columns: Option<i32>,
+    #[serde(default)]
+    cursor_coordinates_in_pane: Option<(i32, i32)>,
+    #[serde(default)]
     terminal_command: Option<String>,
     #[serde(default)]
     pane_command: Option<String>,
@@ -295,6 +304,19 @@ impl ListedPane {
             .or_else(|| detail("kind"))
     }
 
+    fn columns(&self) -> Option<usize> {
+        self.pane_content_columns
+            .and_then(|columns| usize::try_from(columns).ok())
+            .filter(|columns| *columns > 0)
+    }
+
+    fn cursor_cell(&self) -> Option<(usize, usize)> {
+        let (x, y) = self.cursor_coordinates_in_pane?;
+        let column = x - (self.pane_content_x? - self.pane_x);
+        let row = y - (self.pane_content_y? - self.pane_y);
+        Some((usize::try_from(column).ok()?, usize::try_from(row).ok()?))
+    }
+
     fn session_id(&self) -> Option<String> {
         let command = self.terminal_command.as_deref()?;
         let mut words = command.split_whitespace();
@@ -312,6 +334,74 @@ impl ListedPane {
 /// Returns the parser's error.
 pub fn parse_panes(text: &str) -> Result<Vec<ListedPane>, serde_json::Error> {
     serde_json::from_str(text)
+}
+
+/// Cuts the lines of `zellij action dump-screen` into the pane's rows, `columns` cells each.
+///
+/// Zellij prints a soft-wrapped line as one line, and Claude Code's screen fills its rows to the last column, so a rule,
+/// the input line and the status line come out glued together. Widths are those of the terminal: two cells for a wide
+/// character, none for a combining one.
+#[must_use]
+pub fn screen_rows(text: &str, columns: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut row = String::new();
+        let mut used = 0;
+        for c in line.chars() {
+            let width = c.width().unwrap_or(0);
+            if used + width > columns && used > 0 {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(c);
+            used += width;
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// The screen `read_screen` makes of a pane's viewport `dump`.
+///
+/// `columns` is the pane's width in cells and `cursor` its cursor (cell, row). The screen is the last `lines` rows
+/// without trailing blank ones, with the cursor when it falls inside them.
+#[must_use]
+pub fn viewport_screen(
+    dump: &str,
+    columns: Option<usize>,
+    cursor: Option<(usize, usize)>,
+    lines: u32,
+) -> Screen {
+    let mut rows: Vec<String> = columns.map_or_else(
+        || dump.lines().map(str::to_owned).collect(),
+        |columns| screen_rows(dump, columns),
+    );
+    for row in &mut rows {
+        row.truncate(row.trim_end().len());
+    }
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    let wanted = usize::try_from(lines).unwrap_or(usize::MAX);
+    let skip = rows.len().saturating_sub(wanted);
+    let kept = rows.get(skip..).unwrap_or_default();
+    let cursor = cursor.and_then(|(cell, row)| {
+        let line = row.checked_sub(skip)?;
+        let text = kept.get(line)?;
+        let mut used = 0;
+        let column = text
+            .chars()
+            .take_while(|c| {
+                used += c.width().unwrap_or(0);
+                used <= cell
+            })
+            .count();
+        Some(Cursor { line, column })
+    });
+    Screen {
+        text: kept.join("\n"),
+        cursor,
+    }
 }
 
 /// Parses `zellij list-sessions -n`: the names of the live sessions; exited, resurrectable ones are left out.
@@ -1016,15 +1106,17 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
-        let screen = self.act_on(surface, &["dump-screen", "--full"])?;
-        let mut kept: Vec<&str> = screen.lines().map(str::trim_end).collect();
-        while kept.last().is_some_and(|line| line.is_empty()) {
-            kept.pop();
-        }
-        let wanted = usize::try_from(lines).unwrap_or(usize::MAX);
-        let skip = kept.len().saturating_sub(wanted);
-        Ok(Screen::plain(
-            kept.get(skip..).unwrap_or_default().join("\n"),
+        let (session, number) = split_id(surface.as_str())?;
+        let pane = self
+            .terminals(session)?
+            .into_iter()
+            .find(|pane| pane.id == number);
+        let dump = self.act_on(surface, &["dump-screen"])?;
+        Ok(viewport_screen(
+            &dump,
+            pane.as_ref().and_then(ListedPane::columns),
+            pane.as_ref().and_then(ListedPane::cursor_cell),
+            lines,
         ))
     }
 

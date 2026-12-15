@@ -14,12 +14,14 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use headwork_adapters::host::zellij::{
-    ListedPane, Runner, Zellij, pane_tree, parse_panes, parse_sessions, session_name,
-    variables_to_drop,
+    ListedPane, Runner, Zellij, pane_tree, parse_panes, parse_sessions, screen_rows, session_name,
+    variables_to_drop, viewport_screen,
 };
 use headwork_adapters::host::{
-    AgentId, Choice, HostError, Key, PaneId, PaneTree, SurfaceId, Target, TerminalHost, WorkspaceId,
+    AgentId, Choice, Cursor, HostError, Key, PaneId, PaneTree, SurfaceId, Target, TerminalHost,
+    WorkspaceId,
 };
+use headwork_core::watch::{PromptState, prompt_state};
 
 #[derive(Debug, Default)]
 struct Recorder {
@@ -591,7 +593,7 @@ fn keys_and_text_map_to_zellij_actions() {
 #[test]
 fn the_screen_is_the_last_lines_without_trailing_blanks() {
     let labels = common::tempdir();
-    let recorder = Recorder::answering(&["one\ntwo  \nthree\n\n   \n\n"]);
+    let recorder = Recorder::answering(&["[]", "one\ntwo  \nthree\n\n   \n\n"]);
     let screen = host(&recorder, labels.path())
         .read_screen(&surface(2), 2)
         .unwrap();
@@ -599,8 +601,102 @@ fn the_screen_is_the_last_lines_without_trailing_blanks() {
     assert_eq!(screen.cursor, None, "cursor");
     assert_eq!(
         recorder.calls(),
-        ["-s hw action dump-screen --full --pane-id terminal_2"],
-        "call"
+        [
+            "-s hw action list-panes --json --all",
+            "-s hw action dump-screen --pane-id terminal_2"
+        ],
+        "calls"
+    );
+}
+
+fn rule(columns: usize) -> String {
+    "\u{2500}".repeat(columns)
+}
+
+/// The bottom of an idle Claude Code pane ten cells wide as `dump-screen` prints it: rows that reach the last column
+/// glued to the next one.
+fn glued_claude_bottom() -> String {
+    format!(
+        "\u{25cf} You answered Red.\n\n\u{276f} hi\n{}\u{276f}\u{a0}\n{}  \u{1f343} Haiku 5\n  auto\n",
+        rule(10),
+        rule(10)
+    )
+}
+
+#[test]
+fn glued_rows_are_cut_at_the_pane_width_counting_wide_characters_twice() {
+    assert_eq!(
+        screen_rows("ab\u{1f343}cd\nxy", 4),
+        ["ab\u{1f343}", "cd", "xy"],
+        "a wide character fills two cells"
+    );
+    assert_eq!(
+        screen_rows("abcd\u{1f343}", 5),
+        ["abcd", "\u{1f343}"],
+        "a wide character that does not fit starts the next row"
+    );
+    assert_eq!(
+        screen_rows(&glued_claude_bottom(), 10),
+        [
+            "\u{25cf} You answ".to_owned(),
+            "ered Red.".to_owned(),
+            String::new(),
+            "\u{276f} hi".to_owned(),
+            rule(10),
+            "\u{276f}\u{a0}".to_owned(),
+            rule(10),
+            "  \u{1f343} Haiku".to_owned(),
+            " 5".to_owned(),
+            "  auto".to_owned(),
+        ],
+        "rows"
+    );
+}
+
+#[test]
+fn an_idle_claude_pane_reads_as_idle_once_its_rows_are_cut_apart() {
+    let glued = viewport_screen(&glued_claude_bottom(), None, None, 60);
+    assert_eq!(
+        prompt_state(&glued),
+        PromptState::Draft("hi".to_owned()),
+        "glued, the old prompt line counts"
+    );
+    let screen = viewport_screen(&glued_claude_bottom(), Some(10), Some((2, 5)), 60);
+    assert_eq!(prompt_state(&screen), PromptState::Idle, "cut");
+    assert_eq!(
+        screen.cursor,
+        Some(Cursor { line: 5, column: 1 }),
+        "the cursor after the marker, on the trimmed row"
+    );
+    let last = viewport_screen(&glued_claude_bottom(), Some(10), Some((2, 5)), 6);
+    assert_eq!(
+        last.cursor,
+        Some(Cursor { line: 1, column: 1 }),
+        "the cursor follows the rows kept"
+    );
+    assert_eq!(
+        viewport_screen(&glued_claude_bottom(), Some(10), Some((2, 5)), 3).cursor,
+        None,
+        "a cursor above the rows kept"
+    );
+}
+
+#[test]
+fn read_screen_takes_the_width_and_cursor_from_the_listing() {
+    let labels = common::tempdir();
+    let pane = r#"[{"id":2,"is_plugin":false,"title":"claude","pane_x":10,"pane_y":1,"pane_content_x":11,
+        "pane_content_y":2,"pane_columns":12,"pane_rows":12,"pane_content_columns":10,"pane_content_rows":10,
+        "cursor_coordinates_in_pane":[3,6],"terminal_command":"claude"}]"#;
+    let dump = glued_claude_bottom();
+    let recorder = Recorder::answering(&[pane, &dump]);
+    let screen = host(&recorder, labels.path())
+        .read_screen(&surface(2), 60)
+        .unwrap();
+    assert_eq!(prompt_state(&screen), PromptState::Idle, "idle");
+    assert_eq!(
+        screen.cursor,
+        Some(Cursor { line: 5, column: 1 }),
+        "the pane's frame row is not a screen row"
     );
 }
 

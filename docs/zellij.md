@@ -4,7 +4,8 @@
 its command line. Select it with `[machine] host = "zellij"`; `host_bin` overrides the program, else `zellij` on `PATH`,
 else `%LOCALAPPDATA%/Zellij/zellij.exe` (Windows) or `/opt/homebrew/bin/zellij`, `/usr/local/bin/zellij` (macOS). It
 works from a plain shell outside any session: every call addresses a session with `zellij -s <session> ...`.
-`[V]` marks what was run live on this machine (sessions `hw-zellij-probe*`, all killed and deleted afterwards).
+`[V]` marks what was run live on this machine (sessions `hw-zellij-probe*` and, in the trial of 2026-12, `hw-trial-*`, all
+killed and deleted afterwards).
 
 ## Model
 
@@ -33,13 +34,13 @@ grow within a session and are not reused.
 | `panes` | `list-panes` of every live session | see "Labels" |
 | `surfaces` | the session's non-plugin pane ids **[V]** | |
 | `surface_states` | `list-panes` attention **[V]** | see "States" |
-| `read_screen` | `action dump-screen --full --pane-id` **[V]** | trailing blank lines trimmed, last N lines |
-| `send_text` | `action write-chars --pane-id P -- <text>` **[V]** | the `--` lets text start with `-` |
-| `send_key` | `send-keys Enter`, `send-keys Esc`, `send-keys "Ctrl c"` **[V]**; a char as text | |
+| `read_screen` | `list-panes`, then `action dump-screen --pane-id` (the viewport) **[V]** | see "Screen" |
+| `send_text` | `action write-chars --pane-id P -- <text>` **[V]** | the `--` lets text start with `-`; reaches Claude's input line **[V]** |
+| `send_key` | `send-keys Enter`, `send-keys Esc`, `send-keys "Ctrl c"` **[V]**; a char as text **[V]** | Enter submits Claude's prompt, Esc interrupts its turn, `1` picks an `AskUserQuestion` option **[V]** |
 | `rename_surface` | `action rename-pane --pane-id` **[V]** | a missing pane exits 0 |
 | `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, then `prompt notify` | see "Blocked state" |
 | `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]** | |
-| `notify` | `prompt notify` in the first live session | no session: nothing to do |
+| `notify` | `prompt notify` in the first live session **[V]** | no session: nothing to do |
 
 ## Environment
 
@@ -58,6 +59,19 @@ therefore `<ZELLIJ_SESSION_NAME>:<ZELLIJ_PANE_ID>` (`HostKind::surface_from_env`
 focus-pane-id` nor the variable aims `action new-pane` (it splits the pane the session considers focused) **[V]**, which is
 why `split` uses `run` rather than `new-pane`.
 
+## Screen
+
+`dump-screen` prints a soft-wrapped line as one line, and Claude Code fills its rows to the last column, so the rule above
+the input line, the input line and the status line come out glued into one or two lines **[V]**. Read that way an idle
+Claude pane classified as `Absent` (the rule hid the `❯` line) or as a `Draft` holding an old prompt of the transcript,
+so a PR comment line or a nudge would never be typed. `read_screen` therefore cuts every printed line into rows of
+`pane_content_columns` cells (`zellij::screen_rows`; two cells for a wide character such as an emoji, none for a
+combining one, as Zellij counts them) and takes the cursor from `cursor_coordinates_in_pane`, which counts from the pane's
+frame: the row is `y - (pane_content_y - pane_y)`, the cell `x - (pane_content_x - pane_x)` **[V]**. It reads the viewport,
+not the scrollback, because only there does the cursor fall on a known row; the dump leaves out trailing blank rows. With
+both, an idle pane reads `Idle` (also with a dim suggestion after `❯`), a typed line `Draft`, a running turn `Busy`
+**[V]**, at 25, 50 and 100 columns.
+
 ## Labels
 
 Zellij keeps one title per pane, and `rename_surface` overwrites it. The label a program was started with is written to
@@ -69,8 +83,8 @@ not listed. The label falls back to the title; `running` is `!exited`; `pid` and
 ## Layout
 
 `list-panes` gives each pane's `pane_x`, `pane_y`, `pane_columns`, `pane_rows`. Panes in the same rectangle (Zellij
-suppresses all but one when a pane is stacked with no client attached) and vertical runs of one-row panes beside their
-expanded pane (a stack with a client) form one leaf with several surfaces; the leaf's pane is its first surface. The
+suppresses all but one when a pane is stacked, with or without a client attached **[V]**) and vertical runs of one-row
+panes beside their expanded pane (a stack a user makes in the client) form one leaf with several surfaces; the leaf's pane is its first surface. The
 panes are then cut by a full-height line (side by side) or a full-width line (down), recursively; the ratio comes from
 the sizes. Without a clean cut they sit side by side in equal parts. A one-row pane that is really a split is
 indistinguishable from a collapsed stack entry, and a stack's collapsed entries below the expanded one next to another
@@ -78,24 +92,40 @@ pane in the same column can be grouped with that pane; both are rare.
 
 ## States
 
-`attention.status` of `list-panes` (Claude Code reports it through OSC 7501) takes Idle, Working, Done, NeedsYou, Failed,
-Quiet and NewOutput (read from the binary and `zellij.dev/documentation/inbox.html`). `NeedsYou` becomes `blocked`,
-`Working` becomes `working`, everything else `idle`. Only panes with a command that have not exited are listed. The
-Claude session id is the token after `--session-id` or `--resume` in `terminal_command`. A blocked reason is the
-attention text, else its detail body, title or kind. The live probe saw only `Idle`, `NewOutput` and plain programs, so
-the Claude-driven transitions are not verified.
+`attention.status` of `list-panes` takes Idle, Working, Done, NeedsYou, Failed, Quiet and NewOutput (read from the binary
+and `zellij.dev/documentation/inbox.html`). `NeedsYou` becomes `blocked`, `Working` becomes `working`, everything else
+`idle`. Only panes with a command that have not exited are listed. The Claude session id is the token after
+`--session-id` or `--resume` in `terminal_command` **[V]**. A blocked reason is the attention text, else its detail body,
+title or kind.
+
+A program reports its state with OSC 7501 (`ESC ] 7501 ; state=working ESC \`, `state=blocked:kind=question:msg=<base64>`):
+printed from a pane, it reaches Zellij through the Windows console and shows as `Working` and as `NeedsYou` with the text
+"has a question: ..." (source `ProgramStatus`), which the adapter reads as `working` and `blocked` with that reason
+**[V]**. Claude Code (2.1.348) sends these only when the terminal answers its probe `ESC ] 7501 ; ? ESC \`, and Zellij
+0.46.1 on Windows does not answer it, with or without a client attached, while it answers XTVERSION in the same pane
+**[V]**; Claude's debug log says `programStatus=no (probe: no reply to OSC 7501 ; ?)`. So a Claude pane never shows
+`Working` or `NeedsYou` here: through a turn, a 25-second tool call and an open `AskUserQuestion` it stayed `NewOutput`,
+`Quiet` or `Idle` **[V]**. headwork does not depend on it: the session's state comes from its hooks, and of
+`surface_states` only the session id is read (`place::busy_on_host`, the restart's restored panes).
 
 ## Blocked state
 
-Claude itself raises "Needs you" in Zellij's inbox. headwork adds the question to the pane title and sends `prompt notify
-"needs you: ..." --timeout 10s`. With no client attached `prompt notify` fails ("No user is attached to this session",
-exit 2) and the adapter ignores that. The renamed title held in the live probe **[V]**. There are no
-clickable choices: the user types the key.
+headwork adds the question to the pane title (`<label> · needs you: Red or blue? (1 Red · 2 Blue)`) and sends `prompt
+notify "needs you: ..." --timeout 10s` **[V]**; Claude itself does not raise "Needs you" in Zellij's inbox on Windows (see
+"States"). With no client attached `prompt notify` fails ("No user is attached to this session", exit 2) and the adapter
+ignores that; with a client attached the notice reaches the client **[V]**. `clear_blocked` puts the label back **[V]**.
+There are no clickable choices: the user types the key, which `send_key` can also send (`1` answered an
+`AskUserQuestion` **[V]**).
 
 ## What a close ends
 
-On Windows `action close-pane` ended the pane's whole process tree: a pane running `cmd.exe /c "ping -n 700 ..."` lost
-its `ping.exe` child when closed, and a pane started with a bare `ping` lost it, checked with `tasklist` **[V]**.
+On Windows `action close-pane` ends what is attached to the pane's console: a pane running `cmd.exe /c "ping -n 700 ..."`
+lost its `ping.exe` child when closed, and a pane started with a bare `ping` lost it, checked with `tasklist` **[V]**. It
+does not end processes with a console of their own: a bare `claude` pane closed in the middle of a tool call lost
+`claude.exe`, while the Git Bash shells, their `conhost.exe` and `sleep.exe` of the tool call ran on **[V]**. Under the
+launcher, which holds `claude` in a kill-on-close Job Object (`proc::OwnedChild`, what `headwork launch` uses), closing
+the pane ended the whole tree: launcher, `claude.exe`, the `pwsh.exe` and `cmd.exe` of a running tool call and their
+`conhost.exe` **[V]** (`zellij_probe hold`, below).
 Closing the last pane of a session was not tried; a session without panes ends, which `close_workspace` makes no
 difference to. `run --in-place --close-replaced-pane` ends the replaced pane's program the same way **[V]**.
 
@@ -104,7 +134,49 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
 - No tabs without a client, so one session per workspace.
 - No pid for a pane, no start time.
 - No clickable choices.
-- A session's size with no client is 50 columns by 50 rows, so geometry is only relative until a client attaches.
+- A session's size with no client is 50 columns by 50 rows, so geometry is only relative until a client attaches; a
+  session keeps the size of the last client after it leaves **[V]**. At 50 columns Claude still shows "esc to interrupt",
+  so a busy pane reads `Busy` **[V]**; panes split from such a session are 25 columns wide.
+- A client shows one session, and in `workspaces` mode every task has its own session, so the user switches sessions to
+  see another task.
+- Claude Code reports no state to Zellij on Windows (see "States").
 - The server's environment is that of whoever created the session (cleaned as above).
 - A stack made with no client attached hides the covered panes (`is_suppressed`) instead of collapsing them; it is the same
   rectangle in `list-panes`, which the layout treats as one leaf.
+
+## Trial 2026-12
+
+A live trial of the adapter on this Windows machine (Zellij 0.46.1, Claude Code 2.1.348 on Haiku, sessions `hw-trial-a`,
+`-b`, `-c`), driven through `crates/adapters/examples/zellij_probe.rs`: one command per trait method, run against real
+sessions whose names must start with `hw-`, with pane labels in `target/zellij-probe`. A client was attached headless
+through a ConPTY (pywinpty) at 200x50 and 160x45. Run it as
+`cargo run -p headwork-adapters --example zellij_probe -- <command> ...`; with no command it prints the list.
+
+Passed:
+
+- A new session from a plain shell, a program spawned into it with its label, a fresh session's shell replaced in place,
+  two more panes split beside it as a client shows them (lead left, parts stacked down the right), and a pane stacked
+  under another (one leaf, the covered one suppressed) **[V]**.
+- `read_screen`, after the fix in "Screen", and `send_text` and `send_key` on a Claude pane: a prompt typed and
+  submitted, a turn interrupted with Esc, an `AskUserQuestion` answered with `1` **[V]**.
+- A PR comment line (`headwork: PR #12 comment from ...: [src/lib.rs:10] ... (pr_reply 345)`, a fake comment, nothing
+  sent to GitHub) typed into an idle pane: `Idle` before, `Draft` once typed, `Busy` after Enter, Claude answered it,
+  `Idle` after **[V]**.
+- The blocked title and `prompt notify`, with and without a client; `clear_blocked` **[V]**.
+- The session id of a Claude pane started with `--session-id` and, after its pane was closed, with `--resume` in a new
+  pane; the resumed session remembered its conversation, as a park and resume restarts it **[V]**.
+- A close under the launcher's Job Object ends the whole tree **[V]**; a bare close does not (see "What a close ends").
+- `session_procs`, `reap` and `leftovers` use the pids the launcher and the hooks record and the machine's process
+  table, never a pane's pid, so they need none from the host (read in the code, not run).
+
+Failed:
+
+- `read_screen` glued Claude's rows, so an idle pane read as `Absent` or as a `Draft` of an old prompt; fixed in this
+  change (see "Screen").
+- `surface_states` never showed `Working` or `NeedsYou` for Claude, because Zellij 0.46.1 on Windows does not answer
+  Claude's OSC 7501 probe (see "States"). headwork reads its states from hooks, so only Zellij's own inbox misses them (backlog #788).
+
+Not run: `headwork spawn`, `park`, `resume`, `close` and `console` over a separate home. The guard rule `worker-admin`
+lets a worker point `HEADWORK_HOME` only at a sandbox home (`target/headwork-dev/<name>`), over which the binary uses the
+fake hosts, so a worker session cannot run headwork against real Zellij in a separate home; these steps wait for the
+user or a guard change (backlog #787).

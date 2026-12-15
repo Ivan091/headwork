@@ -1,0 +1,198 @@
+//! A live probe of the Zellij host: one trait method per call, run by hand against real Zellij sessions.
+//!
+//! `cargo run -p headwork-adapters --example zellij_probe -- <command> ...`. Every session it touches must be named
+//! `hw-...`, so it never reaches a session someone else uses. Pane labels go to `target/zellij-probe` under the
+//! current folder. The commands and what they check are in `docs/zellij.md`, "Trial 2026-12".
+
+use std::error::Error;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use headwork_adapters::host::zellij::{Cli, Zellij};
+use headwork_adapters::host::{
+    AgentId, Choice, Key, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId,
+};
+use headwork_adapters::proc::{self, OwnedChild};
+use headwork_core::watch;
+
+const USAGE: &str = "usage: zellij_probe <command> ...
+  ping | workspaces | panes | states
+  ensure <session> <cwd>
+  spawn <session> <cwd> <label> [--pane <id> [--replace]] -- <argv...>
+  layout <session> | surfaces <session> | close-workspace <session>
+  split <surface> [down] | split-pane <session> <pane>
+  screen <surface> [lines] | prompt <surface> | text <surface> <text> | key <surface> enter|esc|ctrl-<c>|<char>
+  rename <surface> <title> | focus <surface> | close <surface> | kill <agent>
+  blocked <surface> <question> [<key>=<label>...] | unblocked <surface> | notify <text>
+  hold -- <argv...>   runs argv in a kill-on-close Job Object and waits, as `headwork launch` runs claude";
+
+const PREFIX: &str = "hw-";
+
+type Outcome = Result<(), Box<dyn Error>>;
+
+fn main() -> Outcome {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let host = Zellij::new(Cli::locate(None), PathBuf::from("target/zellij-probe"));
+    let mut out = std::io::stdout().lock();
+    let Some((command, rest)) = args.split_first() else {
+        writeln!(out, "{USAGE}")?;
+        return Ok(());
+    };
+    run(&host, &mut out, command, rest)
+}
+
+fn guarded(id: &str) -> Result<&str, Box<dyn Error>> {
+    if id.starts_with(PREFIX) {
+        Ok(id)
+    } else {
+        Err(format!("`{id}` is not a probe session: names start with `{PREFIX}`").into())
+    }
+}
+
+fn arg(rest: &[String], at: usize, what: &str) -> Result<String, Box<dyn Error>> {
+    rest.get(at)
+        .cloned()
+        .ok_or_else(|| format!("missing <{what}>\n{USAGE}").into())
+}
+
+fn surface(rest: &[String]) -> Result<SurfaceId, Box<dyn Error>> {
+    Ok(SurfaceId(guarded(&arg(rest, 0, "surface")?)?.to_owned()))
+}
+
+fn key(word: &str) -> Result<Key, Box<dyn Error>> {
+    let lower = word.to_ascii_lowercase();
+    if lower == "enter" {
+        return Ok(Key::Enter);
+    }
+    if lower == "esc" {
+        return Ok(Key::Escape);
+    }
+    if let Some(letter) = lower
+        .strip_prefix("ctrl-")
+        .and_then(|tail| tail.chars().next())
+    {
+        return Ok(Key::Ctrl(letter));
+    }
+    let mut chars = word.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Ok(Key::Char(c)),
+        _ => Err(format!("unknown key `{word}`").into()),
+    }
+}
+
+fn choices(words: &[String]) -> Vec<Choice> {
+    words
+        .iter()
+        .filter_map(|word| word.split_once('='))
+        .map(|(key, label)| Choice {
+            id: key.to_owned(),
+            label: label.to_owned(),
+            key: key.to_owned(),
+        })
+        .collect()
+}
+
+fn spawn(host: &impl TerminalHost, out: &mut impl Write, rest: &[String]) -> Outcome {
+    let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+    let cwd = PathBuf::from(arg(rest, 1, "cwd")?);
+    let label = arg(rest, 2, "label")?;
+    let split = rest
+        .iter()
+        .position(|word| word == "--")
+        .ok_or("missing `--` before the argv")?;
+    let options = rest.get(3..split).unwrap_or_default();
+    let argv = rest.get(split + 1..).unwrap_or_default().to_vec();
+    let target = match options.iter().position(|word| word == "--pane") {
+        Some(at) => Target::Pane {
+            pane: PaneId(guarded(&arg(options, at + 1, "pane")?)?.to_owned()),
+            replace_tab: options.iter().any(|word| word == "--replace"),
+        },
+        None => Target::Tab,
+    };
+    let pane = host.spawn(&WorkspaceId(session), &cwd, &label, &argv, &target)?;
+    writeln!(out, "{pane:#?}")?;
+    Ok(())
+}
+
+fn hold(out: &mut impl Write, rest: &[String]) -> Outcome {
+    let command = rest
+        .iter()
+        .position(|word| word == "--")
+        .and_then(|split| rest.get(split + 1..))
+        .unwrap_or_default();
+    let (program, words) = command.split_first().ok_or("missing the argv after `--`")?;
+    proc::ignore_interrupts()?;
+    let child = OwnedChild::spawn(std::process::Command::new(program).args(words))?;
+    writeln!(out, "holding {} in {:?}", child.pid(), child.ownership())?;
+    writeln!(out, "{:?}", child.wait()?)?;
+    Ok(())
+}
+
+fn run(host: &impl TerminalHost, out: &mut impl Write, command: &str, rest: &[String]) -> Outcome {
+    match command {
+        "ping" => host.ping()?,
+        "workspaces" => writeln!(out, "{:#?}", host.workspaces()?)?,
+        "panes" => writeln!(out, "{:#?}", host.panes()?)?,
+        "states" => writeln!(out, "{:#?}", host.surface_states()?)?,
+        "ensure" => {
+            let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+            let cwd = arg(rest, 1, "cwd")?;
+            writeln!(
+                out,
+                "{:?}",
+                host.ensure_workspace(&session, Path::new(&cwd))?
+            )?;
+        }
+        "spawn" => spawn(host, out, rest)?,
+        "layout" => {
+            let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+            writeln!(out, "{:#?}", host.layout(&WorkspaceId(session))?)?;
+        }
+        "surfaces" => {
+            let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+            writeln!(out, "{:?}", host.surfaces(&WorkspaceId(session))?)?;
+        }
+        "close-workspace" => {
+            let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+            host.close_workspace(&WorkspaceId(session))?;
+        }
+        "split" => {
+            let down = rest.get(1).is_some_and(|word| word == "down");
+            writeln!(out, "{:?}", host.split(&surface(rest)?, down)?)?;
+        }
+        "split-pane" => {
+            let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+            let pane = PaneId(guarded(&arg(rest, 1, "pane")?)?.to_owned());
+            writeln!(out, "{:?}", host.split_pane(&WorkspaceId(session), &pane)?)?;
+        }
+        "screen" => {
+            let lines = rest.get(1).map_or(Ok(40), |word| word.parse())?;
+            writeln!(out, "{}", host.read_screen(&surface(rest)?, lines)?.text)?;
+        }
+        "prompt" => {
+            let screen = host.read_screen(&surface(rest)?, 60)?;
+            writeln!(
+                out,
+                "cursor {:?}: {:?}",
+                screen.cursor,
+                watch::prompt_state(&screen)
+            )?;
+        }
+        "text" => host.send_text(&surface(rest)?, &arg(rest, 1, "text")?)?,
+        "key" => host.send_key(&surface(rest)?, key(&arg(rest, 1, "key")?)?)?,
+        "rename" => host.rename_surface(&surface(rest)?, &arg(rest, 1, "title")?)?,
+        "focus" => host.focus(None, &surface(rest)?)?,
+        "close" => host.close_surface(&surface(rest)?)?,
+        "kill" => host.kill_agent(&AgentId(surface(rest)?.0))?,
+        "blocked" => host.show_blocked(
+            &surface(rest)?,
+            &arg(rest, 1, "question")?,
+            &choices(rest.get(2..).unwrap_or_default()),
+        )?,
+        "unblocked" => host.clear_blocked(&surface(rest)?)?,
+        "notify" => host.notify(&arg(rest, 0, "text")?)?,
+        "hold" => hold(out, rest)?,
+        other => return Err(format!("unknown command `{other}`\n{USAGE}").into()),
+    }
+    Ok(())
+}
