@@ -687,9 +687,7 @@ pub fn write_launch_files(home: &Home, exe: &Path, model: Model) -> Result<Launc
     let claude_dir = dir.join(".claude");
     std::fs::create_dir_all(&claude_dir)
         .with_context(|| format!("making {}", claude_dir.display()))?;
-    let write = |path: &Path, text: &str| {
-        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
-    };
+    let write = write_atomic;
     write(&claude_dir.join("settings.json"), &pinned)?;
     let files = LaunchFiles {
         mcp_config: dir.join("mcp.json"),
@@ -698,6 +696,26 @@ pub fn write_launch_files(home: &Home, exe: &Path, model: Model) -> Result<Launc
     write(&files.settings, &pinned)?;
     write(&files.mcp_config, &console_mcp_config(exe))?;
     Ok(files)
+}
+
+/// Writes `text` to a temporary file beside `path` and renames it over `path`, so a reader or a concurrent launch never
+/// sees a half-written file.
+///
+/// # Errors
+///
+/// Fails when the temporary file cannot be written or renamed.
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let temp = path.with_file_name(format!(".{name}.{}.{unique}.tmp", std::process::id()));
+    std::fs::write(&temp, text).with_context(|| format!("writing {}", temp.display()))?;
+    std::fs::rename(&temp, path).map_err(|error| {
+        std::fs::remove_file(&temp).ok();
+        anyhow::Error::new(error).context(format!("replacing {}", path.display()))
+    })
 }
 
 /// The flags that make a console forward only: the one built-in tool, headwork's MCP server alone with its tools allowed,
@@ -764,12 +782,9 @@ pub fn write_desk_files(home: &Home, model: Model, effort: Effort) -> Result<Pat
     let claude_dir = dir.join(".claude");
     std::fs::create_dir_all(&claude_dir)
         .with_context(|| format!("making {}", claude_dir.display()))?;
-    let write = |path: &Path| {
-        std::fs::write(path, &pinned).with_context(|| format!("writing {}", path.display()))
-    };
-    write(&claude_dir.join("settings.json"))?;
+    write_atomic(&claude_dir.join("settings.json"), &pinned)?;
     let settings = dir.join("settings.json");
-    write(&settings)?;
+    write_atomic(&settings, &pinned)?;
     Ok(settings)
 }
 

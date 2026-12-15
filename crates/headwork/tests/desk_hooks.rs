@@ -270,3 +270,35 @@ fn session_start_injects_the_desk_rules_and_no_worker_or_console_rules() {
     assert!(!text.contains("rules for the console"), "{text}");
     assert!(!text.contains("{exe}"), "{text}");
 }
+
+#[test]
+fn clear_gives_the_desk_a_fresh_conversation_in_the_same_row_tab_and_name() {
+    let mut w = world();
+    w.store
+        .set_session_surface(SESSION, "surf-1", Actor::User)
+        .unwrap();
+    let next = "99999999-2222-4333-8444-555555555555";
+    w.hook(
+        HookEvent::SessionEnd,
+        &json!({ "session_id": SESSION, "reason": "clear" }),
+    );
+    let reply = w.hook(
+        HookEvent::SessionStart,
+        &json!({ "session_id": next, "source": "clear" }),
+    );
+    assert_eq!(reply.exit, 0, "{reply:?}");
+    let body: Value = serde_json::from_str(reply.stdout.as_deref().unwrap()).unwrap();
+    let text = body["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.contains("rules for the desk"),
+        "the rules come again: {text}"
+    );
+    let (row, _) = w.store.session(SESSION).unwrap().unwrap();
+    assert_ne!(row.state, headwork_core::SessionState::Ended, "still live");
+    assert_eq!(row.rc_name, "desk", "same name");
+    assert_eq!(row.host_surface.as_deref(), Some("surf-1"), "same tab");
+    let hooked = w.store.hook_session(SESSION).unwrap().unwrap();
+    assert_eq!(hooked.conversation_id.as_deref(), Some(next), "adopted");
+}

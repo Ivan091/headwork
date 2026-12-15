@@ -11,6 +11,7 @@ use headwork_store::EventFilter;
 use serde_json::{Value, json};
 
 use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
+use super::console::{ConsoleOpened, ConsoleStart, Profile, open};
 use super::mcp::{Server, TOOLS, ToolDef, object, to_text};
 use super::spawn::pump;
 
@@ -55,6 +56,8 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "review_show",
     "config_show",
     "config_edit",
+    "desk_open",
+    "console_open",
 ];
 
 fn id_schema(what: &str) -> Value {
@@ -67,6 +70,13 @@ fn ids_schema(what: &str) -> Value {
 
 fn item_only() -> Value {
     object(json!({ "id": id_schema("The backlog item.") }), &["id"])
+}
+
+fn open_schema() -> Value {
+    object(
+        json!({ "project": { "type": "string", "description": "A configured project; none runs it in its own folder." } }),
+        &[],
+    )
 }
 
 const CONSOLE_TOOLS: &[ToolDef] = &[
@@ -388,6 +398,24 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                 &["review"],
             )
         },
+    },
+    ToolDef {
+        name: "desk_open",
+        description: concat!(
+            "Open a new, independent desk (a general Claude session) in the host, on this machine. Every call starts a ",
+            "new one; it never focuses a running desk. Returns its title (`desk-2`, ...), under which it shows in the ",
+            "Claude app. `project` runs it in that project's main checkout."
+        ),
+        schema: open_schema,
+    },
+    ToolDef {
+        name: "console_open",
+        description: concat!(
+            "Open a new, independent console in the host, on this machine. Every call starts a new one; it never ",
+            "focuses a running console. Returns its title (`console-2`, ...), under which it shows in the Claude app. ",
+            "`project` runs it in that project's main checkout."
+        ),
+        schema: open_schema,
     },
     ToolDef {
         name: "config_show",
@@ -744,6 +772,8 @@ impl Server<'_> {
             "review_show" => self.console_review(args),
             "config_show" => self.console_config_show(),
             "config_edit" => self.console_config_edit(session, args),
+            "desk_open" => self.console_open_session(session, Role::Desk, args),
+            "console_open" => self.console_open_session(session, Role::Console, args),
             other => bail!("unknown tool `{other}`"),
         }
     }
@@ -779,6 +809,36 @@ impl Server<'_> {
         let path = super::snapshot::target(self.env.home, None);
         let bytes = super::snapshot::write(&path, &text)?;
         Ok(format!("{} ({bytes} bytes)\n\n{text}", path.display()))
+    }
+
+    fn console_open_session(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
+        let profile = Profile::of(role);
+        let mut start = if role == Role::Desk {
+            ConsoleStart::desk_from_config(&self.env.config.desk)
+        } else {
+            ConsoleStart::from_config(&self.env.config.console)
+        };
+        start.new = true;
+        start.project = word(args, "project").map(ToOwned::to_owned);
+        let opened = open(
+            self.env.home,
+            self.store,
+            self.env.host,
+            self.env.exe,
+            &start,
+        )
+        .map_err(|error| anyhow!("no new {} was opened: {error:#}", profile.name))?;
+        let ConsoleOpened::Opened { title, .. } = opened else {
+            bail!("no new {} was opened", profile.name);
+        };
+        self.store.append_event(
+            self.identity.actor(),
+            None,
+            Some(session),
+            "session-open",
+            &json!({ "role": role.as_str(), "title": title, "project": start.project }),
+        )?;
+        Ok(format!("opened {title}"))
     }
 
     fn console_config_show(&self) -> Result<String> {

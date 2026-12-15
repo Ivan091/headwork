@@ -869,3 +869,32 @@ fn a_pane_opened_from_config_passes_its_model_to_the_here_process() {
     let argv = w.host.panes().unwrap().first().unwrap().command.clone();
     assert!(argv.contains("--model sonnet --effort low"), "{argv}");
 }
+
+#[test]
+fn the_settings_files_are_whole_after_two_writes_and_leave_no_temporary_file() {
+    let w = world();
+    for model in [Model::Sonnet, Model::Haiku] {
+        let files =
+            headwork::ops::console::write_launch_files(&w.home, Path::new(EXE), model).unwrap();
+        headwork::ops::console::write_desk_files(&w.home, model, Effort::Low).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&files.settings).unwrap()).unwrap();
+        assert_eq!(settings["model"], model.as_str());
+        let mcp: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&files.mcp_config).unwrap()).unwrap();
+        assert!(mcp["mcpServers"]["headwork"].is_object());
+        let desk: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(w.home.root().join("desk/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(desk["model"], model.as_str());
+    }
+    for folder in ["console", "console/.claude", "desk", "desk/.claude"] {
+        let left: Vec<_> = std::fs::read_dir(w.home.root().join(folder))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{folder}: {left:?}");
+    }
+}

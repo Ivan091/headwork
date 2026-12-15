@@ -162,6 +162,7 @@ in `<home>/rules/console.md`).
   (`docs/decisions/2026-12-10-several-consoles.md`). `--project P` runs it in P's main checkout instead of `<home>/console/`, so
   P's `CLAUDE.md` is its context; without `--new`, `--project P` focuses the console already running in P's checkout and otherwise starts one. The rules and guard are the same there (no edits, git writes or builds), and an unknown
   project is an error naming the known ones.
+- `/clear` in a console gives it a fresh context in the same tab, under the same title and Remote Control name: the row stays live, adopts the new conversation and gets the rules again (`docs/decisions/2026-12-15-fresh-desks.md`). The `console_open` tool starts another console from a console or a desk, which shows in the Claude app under its title.
 - `--continue` resumes the newest ended console conversation in the folder it ran in (`--project` with a different folder is refused), under the title the opener chose or, when a live console holds it, the lowest free one; without it every console starts fresh. Close it with `/exit`.
 - It has read tools (also `recap_show`, a task's newest recap, `review_show`, a review's findings, and `snapshot`, which writes the board and the backlog to `<home>/snapshots/<stamp>.md` and returns the path and text; the console hands the file on with `SendUserFile`), the backlog's tools
   and the task actions (close, drop, cancel, queue, answer, clean, reap, review reopen), and no spawn: work starts from a
@@ -175,11 +176,16 @@ in `<home>/rules/console.md`).
 
 ## The desk
 
-`headwork desk [--model M] [--effort E] [--here] [--continue] [--new] [--project P]` opens a general Claude session with no
+`headwork desk [--model M] [--effort E] [--here] [--continue] [--focus] [--project P]` opens a general Claude session with no
 task and no worktree, for work across the projects and the machine that is not a ticketed task (`docs/decisions/2026-12-11-desk-session.md`).
 It is the console's launcher over another profile (`ops::console::Profile`): a pane in the workspace `headwork desk`, tabs
-`desk`, `desk-2`, ..., the folder `<home>/desk/` (or `--project P`'s main checkout), the same `--here`, `--new`, `--continue`
-and focus rules, and the role `desk` in its environment.
+`desk`, `desk-2`, ..., the folder `<home>/desk/` (or `--project P`'s main checkout), the same `--here` and `--continue`,
+and the role `desk` in its environment. Unlike the console, every call starts a new, independent desk (`--new` is still
+accepted and does nothing); `--focus` focuses the newest live desk instead (with `--project P`, the one in P's checkout)
+and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
+- **Fresh context.** `/clear` in a desk gives it an empty context in the same tab, under the same title and Remote Control
+  name, with the rules injected again. For another, independent desk, run `headwork desk` or call `desk_open` (from a
+  console or a desk, so from the phone too); it shows in the Claude app as `desk-2`, ...
 
 - **Model.** Opus at effort high unless named: the flag, else `[desk] model` and `effort` in `config.toml`, else opus and high
   Auto mode. Each launch writes `<home>/desk/.claude/settings.json` with
