@@ -174,9 +174,9 @@ Failed:
 - `read_screen` glued Claude's rows, so an idle pane read as `Absent` or as a `Draft` of an old prompt; fixed in this
   change (see "Screen").
 - `surface_states` never showed `Working` or `NeedsYou` for Claude, because Zellij 0.46.1 on Windows does not answer
-  Claude's OSC 7501 probe (see "States"). headwork reads its states from hooks, so only Zellij's own inbox misses them.
+  Claude's OSC 7501 probe (see "States"). headwork reads its states from hooks, so only Zellij's own inbox misses them (backlog #788).
 
 Not run: `headwork spawn`, `park`, `resume`, `close` and `console` over a separate home. The guard rule `worker-admin`
 lets a worker point `HEADWORK_HOME` only at a sandbox home (`target/headwork-dev/<name>`), over which the binary uses the
 fake hosts, so a worker session cannot run headwork against real Zellij in a separate home; these steps wait for the
-user or a guard change (backlog).
+user or a guard change (backlog #787).
