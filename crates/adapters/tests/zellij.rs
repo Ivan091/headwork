@@ -684,9 +684,9 @@ fn an_idle_claude_pane_reads_as_idle_once_its_rows_are_cut_apart() {
 #[test]
 fn read_screen_takes_the_width_and_cursor_from_the_listing() {
     let labels = common::tempdir();
-    let pane = r#"[{"id":2,"is_plugin":false,"title":"claude","pane_x":10,"pane_y":1,"pane_content_x":10,
-        "pane_content_y":2,"pane_columns":10,"pane_rows":12,"pane_content_columns":10,"pane_content_rows":10,
-        "cursor_coordinates_in_pane":[2,6],"terminal_command":"claude"}]"#;
+    let pane = r#"[{"id":2,"is_plugin":false,"title":"claude","pane_x":10,"pane_y":1,"pane_content_x":11,
+        "pane_content_y":2,"pane_columns":12,"pane_rows":12,"pane_content_columns":10,"pane_content_rows":10,
+        "cursor_coordinates_in_pane":[3,6],"terminal_command":"claude"}]"#;
     let dump = glued_claude_bottom();
     let recorder = Recorder::answering(&[pane, &dump]);
     let screen = host(&recorder, labels.path())
