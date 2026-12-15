@@ -105,7 +105,12 @@ fn the_builders_keep_their_prefixes() {
 
 proptest! {
     #[test]
-    fn every_builder_makes_a_valid_slug(title in ".{0,120}", text in ".{0,120}", project in "[a-z]{1,8}(-[a-z]{1,8}){0,2}", id in 1i64..100_000) {
+    fn every_builder_makes_a_valid_slug(
+        title in ".{0,120}",
+        text in ".{0,120}",
+        project in "[a-z]{1,8}(-[a-z]{1,8}){0,2}",
+        id in 1i64..100_000,
+    ) {
         let topic = topic_slug(&title, &text, &project);
         prop_assert!(topic.len() <= 32 || topic == headwork_core::backlog::short_slug(&text), "{topic}");
         prop_assert!(Slug::new(analysis_slug(id, &title, &text, &project)).is_ok());
