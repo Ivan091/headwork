@@ -59,7 +59,7 @@ restart` ends the launcher first, then the loop, and starts the task again.
 `panes = 4`, gives each worker its own pane, at most a grid of four equal quarters, two rows of two, and never a pane
 smaller than a quarter: the first worker holds the whole workspace, the second takes the bottom half, the third the top
 right quarter, the fourth the bottom right; a fifth and later stack as tabs on the pane with the fewest sessions (then
-the largest, then the later one). Rows, not columns, because wmux splits only the first pane top and bottom; any other
+the largest, then the later one). Rows, not columns, because wmux (the constraint is wmux's; Zellij places panes by its own `run`, `docs/zellij.md`) splits only the first pane top and bottom; any other
 pane it splits only side by side (`layout agents --anchor-pane`). A worker takes a free pane when there is one, and no
 empty pane is cut ahead of time. A worker that closes takes its pane away and the pane beside it takes the space; the
 next worker splits that half back into quarters. When both workers of a row close, the other row grows into two
@@ -79,7 +79,7 @@ side by side).
 `mode = "workspaces"` gives every worker a workspace of its own, titled with the task name (`<project>-<slug>`) and
 holding one full-screen pane: no splits, no stacked tabs, and the workspace closes with its worker. Workers opened
 earlier in a project workspace stay where they are. A worker opens a short-lived helper session of its own (a separate
-program in wmux, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled
+program in the terminal host, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled
 `headwork:helper`, which does not keep the workspace open when the worker closes. See `docs/decisions.md` (2026-11-19, one workspace per worker).
 
 ## Notification policy
@@ -206,7 +206,7 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
 `headwork restart` (below) does all of this in one go. Before restarting the computer, run `headwork park` (or ask the console to; `headwork resume` after the restart); a finished park sends a notification saying whether it is safe to restart. It waits
 up to `--deadline` seconds (default 300) for each session's recap and each `checkpoint` job's next checkpoint, asks
 every worker to exit in one pass of the outside exit ladder (so the park takes one ladder however many workers run),
-then closes the panes, ends what stayed and prints "safe to restart". After the restart start wmux and run `headwork resume`; the panes come
+then closes the panes, ends what stayed and prints "safe to restart". After the restart start the terminal host (wmux, or the Zellij app, which is how the user views sessions on Windows) and run `headwork resume`; the panes come
 back as new Claude sessions with an empty context (resume never continues the old conversation; the recap carries what
 the session knew: its own, or a mechanical one from the store, and after a crash the handoff file is built at resume),
 with the same names and Remote Control, the permission mode each was last in (its transcript's last `permissionMode`,
@@ -315,7 +315,7 @@ as a `Log` rule in `RuleId::mode`; promoting it is a reviewed change
 ## Migration on this machine (step 0)
 
 Milestone 7 installed headwork for real, with every rule and tick stage at its mode in code. `headwork doctor` checks all of it
-(binary, PATH, config, store, wmux, gh, claude, plugin entry, hooks file, rule modes, disk, deprecated config keys,
+(binary, PATH, config, store, the terminal host and, on Zellij, its version, exited sessions, leftover wmux hooks and attached client, gh, claude, plugin entry, hooks file, rule modes, disk, deprecated config keys,
 claude processes) and exits 1 on a problem; `headwork shadow-report` lists the would-deny events by rule id.
 
 What changed in the live setup:

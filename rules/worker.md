@@ -19,7 +19,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   one `AskUserQuestion` headed `Proposals`).
 - One choice: ask with `AskUserQuestion`: concrete options (at least 2), never "needs changes" or
   "other", recommendation first, marked `(Recommended)`; send a `PushNotification` just before. headwork shows the
-  blocked state itself; never run `wmux report-agent`.
+  blocked state itself; never raise a host blocked state yourself.
 - Review, on `merge: ask` only: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in
   the Good label (`Good, merge`).
 - Remote Control cannot open a local path: hand a file over with `SendUserFile`. Never answer with only a path.
