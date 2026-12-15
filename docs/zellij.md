@@ -21,7 +21,7 @@ grow within a session and are not reused.
 |---|---|---|
 | `ping` | `zellij --version` **[V]** | Zellij has no always-on server; failing to run it is `NotRunning` |
 | `workspaces` | `list-sessions -n` **[V]** | lines marked `EXITED` are ignored; "No active zellij sessions found." (exit 1) is an empty list |
-| `ensure_workspace` | live session of that name, else `attach -b <name>` in `cwd` with a cleaned environment **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
+| `ensure_workspace` | live session of that name, else (after `delete-session <name>` when an `EXITED` one of that name exists **[V]**) `attach -b <name>` in `cwd` with a cleaned environment, the server outside the caller's Job Object **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
 | `spawn` | `-s S run --close-on-exit --no-focus --cwd D --name LABEL [...] -- argv` prints `terminal_<n>` **[V]** | the program runs directly, no shell |
 | `spawn` `Target::Tab` | plain `run` **[V]** | Zellij picks the biggest free area |
 | `spawn` `Pane{replace_tab:false}` | `run --stacked` with `ZELLIJ_PANE_ID=<n>` **[V]** | lands in the pane's rectangle |
@@ -40,7 +40,7 @@ grow within a session and are not reused.
 | `rename_surface` | `action rename-pane --pane-id` **[V]** | a missing pane exits 0 |
 | `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, then `prompt notify` | see "Blocked state" |
 | `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]** | |
-| `notify` | `prompt notify` in the first live session **[V]** | no session: nothing to do |
+| `notify` | `prompt notify` in the first live session **[V]** | no session: nothing to do; no client attached: an error (see "Blocked state") |
 
 ## Environment
 
@@ -108,12 +108,29 @@ printed from a pane, it reaches Zellij through the Windows console and shows as 
 `Quiet` or `Idle` **[V]**. headwork does not depend on it: the session's state comes from its hooks, and of
 `surface_states` only the session id is read (`place::busy_on_host`, the restart's restored panes).
 
+## Session server lifetime and resurrection
+
+`zellij attach -b` starts the server as a child of the process that ran it, and with `[layout] mode = "workspaces"` that is
+whoever spawns a task: the tick, `headwork console`, a lead's `part_spawn`. Under `headwork launch` and the MCP server that
+process sits in a kill-on-close Job Object (`proc::job_for`), so a server left in it would end every pane of the session
+when its creator closed. On Windows `Cli::attach` therefore starts `attach -b` with `CREATE_BREAKAWAY_FROM_JOB` (the job
+allows it), falling back to a plain start when the job forbids it, and still waits for the session. Verified: a session
+created by a probe running in a kill-on-close job stayed, with its panes, after the job closed; with the flag removed it
+was gone **[V]**. macOS has no job objects and keeps the plain start. See
+`docs/decisions/2026-12-16-zellij-session-lifetime.md`.
+
+A killed session stays listed as `EXITED` (once Zellij has serialized it, about a minute after it began) and `attach -b` on
+that name resurrects it with its old panes. `ensure_workspace` runs `delete-session <name>` first when such a session
+exists, removes the session's label files, and records a note (`TerminalHost::take_notes`) that `place::workspace_for`
+stores as the event `host-session-reset` **[V]**: after kill and a new `ensure_workspace`, the session had no old pane.
+
 ## Blocked state
 
 headwork adds the question to the pane title (`<label> · needs you: Red or blue? (1 Red · 2 Blue)`) and sends `prompt
 notify "needs you: ..." --timeout 10s` **[V]**; Claude itself does not raise "Needs you" in Zellij's inbox on Windows (see
-"States"). With no client attached `prompt notify` fails ("No user is attached to this session", exit 2) and the adapter
-ignores that; with a client attached the notice reaches the client **[V]**. `clear_blocked` puts the label back **[V]**.
+"States"). With no client attached `prompt notify` fails ("No user is attached to this session", exit 2): `show_blocked` ignores
+that (the title carries the question), but `notify` reports it as an error, so the tick's push outbox keeps its cursor and
+retries the line until a client is attached; with a client attached the notice reaches the client **[V]**. `clear_blocked` puts the label back **[V]**.
 There are no clickable choices: the user types the key, which `send_key` can also send (`1` answered an
 `AskUserQuestion` **[V]**).
 

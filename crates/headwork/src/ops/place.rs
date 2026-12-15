@@ -170,9 +170,19 @@ pub(super) fn workspace_for(
     main: &Path,
 ) -> Result<(WorkspaceId, bool)> {
     let TaskShape::Part { parent } = task.shape else {
-        return Ok(env
+        let ensured = env
             .host
-            .ensure_workspace(&workspace_title(env, task), main)?);
+            .ensure_workspace(&workspace_title(env, task), main)?;
+        for note in env.host.take_notes() {
+            store.append_event(
+                env.actor,
+                Some(task.id),
+                None,
+                "host-session-reset",
+                &serde_json::json!({ "note": note }),
+            )?;
+        }
+        return Ok(ensured);
     };
     Ok((lead_workspace(store, env, parent)?, false))
 }
