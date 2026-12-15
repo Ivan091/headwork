@@ -1,4 +1,4 @@
-//! `topic_slug` and the builders made from it (`docs/decisions/2026-12-15-topic-names.md`).
+//! `topic_slug` and the builders made from it (the topic-names decision in `docs/decisions`).
 
 use headwork_core::Slug;
 use headwork_core::backlog::{
