@@ -14,7 +14,7 @@ use headwork_adapters::disk::Disks;
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::trust::Trust;
 use headwork_adapters::{proc, shell};
-use headwork_core::config::RetiredHit;
+use headwork_core::config::{HostKind, RetiredHit};
 use headwork_core::vocabulary::RuleMode;
 use headwork_core::{Actor, Config, Platform, Role, RuleId};
 use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store};
@@ -217,6 +217,9 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     let store = store_check(d, &mut checks);
     if let Ok(config) = &config {
         checks.push(host_check(d, config));
+        if config.machine.host == HostKind::Zellij {
+            checks.push(zellij_web_check(d, config));
+        }
         checks.push(shell_check(config));
         checks.push(rules_folder_check(d, config));
     }
@@ -690,6 +693,75 @@ fn host_check(d: &Doctor<'_>, config: &Config) -> Check {
                 config.machine.host.as_str()
             ),
         ),
+    }
+}
+
+/// What `zellij web --status` says: the address it checked and whether a server answered there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WebStatus {
+    online: bool,
+    address: Option<String>,
+}
+
+impl WebStatus {
+    fn parse(text: &str) -> Self {
+        Self {
+            online: text.contains("Web server online"),
+            address: text
+                .split_once("http://")
+                .map(|(_, rest)| {
+                    rest.split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches('.')
+                        .to_owned()
+                })
+                .filter(|address| !address.is_empty()),
+        }
+    }
+
+    fn on_localhost(&self) -> bool {
+        self.address.as_deref().is_none_or(|address| {
+            let host = address.rsplit_once(':').map_or(address, |(host, _)| host);
+            matches!(
+                host.trim_matches(['[', ']']),
+                "127.0.0.1" | "localhost" | "::1"
+            )
+        })
+    }
+}
+
+/// The phone view serves Zellij sessions through `zellij web`; it is optional, so a server that is down is only a note.
+fn zellij_web_check(d: &Doctor<'_>, config: &Config) -> Check {
+    let program = config.machine.host_bin.as_deref().unwrap_or("zellij");
+    let Some(text) = d.probe.run(program, &["web", "--status"]) else {
+        return Check::ok(
+            "zellij-web",
+            "`zellij web --status` did not answer; the phone view is not set up",
+        );
+    };
+    let status = WebStatus::parse(&text);
+    let address = status.address.as_deref().unwrap_or("an unknown address");
+    if !status.online {
+        return Check::ok(
+            "zellij-web",
+            format!(
+                "not running (checked {address}); the phone view needs `zellij web --start -d`"
+            ),
+        );
+    }
+    if status.on_localhost() {
+        Check::ok(
+            "zellij-web",
+            format!("listening on {address}, localhost only"),
+        )
+    } else {
+        Check::warn(
+            "zellij-web",
+            format!("listening on {address}, not localhost"),
+            "bind it to 127.0.0.1 (`web_server_ip` in the Zellij config.kdl) and publish it with `tailscale serve`; \
+             see docs/zellij.md, \"Phone\"",
+        )
     }
 }
 
@@ -1380,6 +1452,25 @@ fn shadow_count(store: &Store) -> Check {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_web_status_tells_online_from_offline_and_localhost_from_the_rest() {
+        let online = WebStatus::parse(
+            "Web server online with version: 0.46.1. Checked: http://127.0.0.1:8082\n",
+        );
+        assert!(online.online, "online text");
+        assert!(online.on_localhost(), "127.0.0.1 is local");
+        let offline = WebStatus::parse("Web server is offline, checked: http://127.0.0.1:8082\n");
+        assert!(!offline.online, "offline text");
+        assert_eq!(offline.address.as_deref(), Some("127.0.0.1:8082"));
+        let lan = WebStatus::parse(
+            "Web server online with version: 0.46.1. Checked: http://192.168.1.5:8082",
+        );
+        assert!(
+            lan.online && !lan.on_localhost(),
+            "a LAN address is not local"
+        );
+    }
 
     #[test]
     fn the_stale_tick_limit_is_the_interval_plus_the_hung_limit() {

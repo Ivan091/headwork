@@ -34,6 +34,7 @@ struct FakeProbe {
     agent_prints: Option<&'static str>,
     task_xml: Option<String>,
     origin: Option<&'static str>,
+    web_status: Option<&'static str>,
 }
 
 impl Probe for FakeProbe {
@@ -53,6 +54,10 @@ impl Probe for FakeProbe {
                 self.agent_prints
                     .unwrap_or("arguments = {\n\t\ttick\n\t\t--loop\n\t}")
             ),
+            ("zellij", Some("web")) => self
+                .web_status
+                .unwrap_or("Web server is offline, checked: http://127.0.0.1:8082")
+                .to_owned(),
             ("claude", Some("plugin")) => "headwork@headwork enabled".to_owned(),
             _ => "2.1.325 (Claude Code)".to_owned(),
         })
@@ -1540,4 +1545,53 @@ fn a_scratch_home_with_no_projects_has_no_config_refusal_failure() {
     ] {
         assert_ne!(status(&report, id), Status::Fail, "{id}");
     }
+}
+
+fn zellij_install() -> Install {
+    let install = install();
+    let path = install.home.config_path();
+    let text = std::fs::read_to_string(&path).unwrap();
+    write(&path, &text.replace("host = \"wmux\"", "host = \"zellij\""));
+    install
+}
+
+#[test]
+fn the_zellij_web_check_runs_only_on_a_zellij_machine_and_is_a_note_when_down() {
+    let wmux = run(&install(), &FakeProbe::default());
+    assert!(
+        wmux.checks.iter().all(|check| check.id != "zellij-web"),
+        "no check on wmux"
+    );
+    let report = run(&zellij_install(), &FakeProbe::default());
+    assert_eq!(
+        status(&report, "zellij-web"),
+        Status::Ok,
+        "a server that is down is only a note"
+    );
+    assert!(
+        detail(&report, "zellij-web").contains("not running"),
+        "says so"
+    );
+}
+
+#[test]
+fn the_zellij_web_check_warns_when_the_server_listens_beyond_localhost() {
+    let probe = FakeProbe {
+        web_status: Some("Web server online with version: 0.46.1. Checked: http://0.0.0.0:8082"),
+        ..FakeProbe::default()
+    };
+    assert_eq!(
+        status(&run(&zellij_install(), &probe), "zellij-web"),
+        Status::Warn,
+        "0.0.0.0 is not local"
+    );
+    let local = FakeProbe {
+        web_status: Some("Web server online with version: 0.46.1. Checked: http://127.0.0.1:8082"),
+        ..FakeProbe::default()
+    };
+    assert_eq!(
+        status(&run(&zellij_install(), &local), "zellij-web"),
+        Status::Ok,
+        "localhost is fine"
+    );
 }
