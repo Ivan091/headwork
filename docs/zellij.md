@@ -197,3 +197,37 @@ Not run: `headwork spawn`, `park`, `resume`, `close` and `console` over a separa
 lets a worker point `HEADWORK_HOME` only at a sandbox home (`target/headwork-dev/<name>`), over which the binary uses the
 fake hosts, so a worker session cannot run headwork against real Zellij in a separate home; these steps wait for the
 user or a guard change (backlog #787).
+
+## Phone
+
+The phone views and types into the Zellij sessions through `zellij web`, bound to localhost and published on the tailnet
+only with `tailscale serve`. Answers to Claude asks on the phone keep going through Claude Remote Control. Checked on
+Zellij 0.46.1 on Windows **[V]**: `zellij web --start -d` printed `Web Server started on 127.0.0.1 port 8082`, `--status`
+printed `Web server online with version: 0.46.1. Checked: http://127.0.0.1:8082`, `netstat` showed one listener on
+`127.0.0.1:8082`, and `--stop` ended it; offline, `--status` prints `Web server is offline, checked: ...` and exits 0.
+
+Config, in `%APPDATA%/Zellij/config/config.kdl` (the defaults, spelled out so a later edit cannot widen them silently;
+a change needs a server restart):
+
+```kdl
+web_server_ip "127.0.0.1"
+web_server_port 8082
+```
+
+Never set `web_server_ip` to anything but `127.0.0.1`, and never set `dangerously_allow_web_serving_without_a_certificate`:
+there is no LAN bind and no `tailscale funnel`. Tailscale terminates the HTTPS.
+
+- Start at logon: a scheduled task that runs `"%LOCALAPPDATA%\Zellij\zellij.exe" web --start -d` at logon of the user
+  (for example `schtasks /Create /TN "zellij web" /SC ONLOGON /TR "\"%LOCALAPPDATA%\Zellij\zellij.exe\" web --start -d"`). By hand:
+  `zellij web --start -d`; `zellij web --status`; `zellij web --stop`.
+- Token: `zellij web --create-token --token-name phone` prints the token once; it cannot be read again. Use
+  `--create-read-only-token` for a watch-only login. `zellij web --list-tokens` lists names and dates.
+- Publish on the tailnet only: `"C:\Program Files\Tailscale\tailscale.exe" serve --bg 8082` serves
+  `https://<machine>.<tailnet>.ts.net` to the tailnet and forwards to `127.0.0.1:8082`; `tailscale serve status` shows it.
+  Open that address on the phone and log in with the token.
+- Revoke: `zellij web --revoke-token phone` (one), `zellij web --revoke-all-tokens` (all). To take the phone view away
+  entirely: `tailscale serve reset`, then `zellij web --stop` and remove the scheduled task.
+
+Only the user creates tokens and runs `tailscale serve`. `headwork doctor` has a read-only `zellij-web` check on a Zellij
+host: it runs `zellij web --status`, is fine and says so when the server is down (the phone view is optional), and warns
+when the address it reports is not localhost.
