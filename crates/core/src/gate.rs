@@ -461,9 +461,31 @@ pub fn short_command(command: &str) -> String {
     short
 }
 
+/// Whether a command names a render: a word whose file name, without its extension, is `render` or `review-render`
+/// (`sim -- render` included).
+///
+/// The `gpu` class is for trainings; a render holds a `cpu` slot.
+#[must_use]
+pub fn names_render<S: AsRef<str>>(words: &[S]) -> bool {
+    words.iter().any(|word| {
+        let name = last_segment(word.as_ref());
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        matches!(stem, "render" | "review-render")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_are_recognised_by_name() {
+        assert!(names_render(&["sim", "--", "render", "x"]));
+        assert!(names_render(&["bash", "scripts/review-render.sh"]));
+        assert!(names_render(&["C:\\bin\\render.exe"]));
+        assert!(!names_render(&["cargo", "run", "train", "--renderer"]));
+        assert!(!names_render(&["sim", "train"]));
+    }
 
     fn count(n: u32) -> NonZeroU32 {
         NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)

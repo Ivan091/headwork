@@ -153,6 +153,27 @@ fn a_command_that_does_not_start_exits_127_and_frees_its_slot() {
 }
 
 #[test]
+fn a_render_is_refused_in_the_gpu_class_unless_forced() {
+    let gate = Gate::new(None);
+    let refused = gate.run(&["gate", "run", "gpu", "--", "sim", "--", "render"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused.stderr));
+    assert!(
+        text(&refused.stderr).contains("--force"),
+        "{}",
+        text(&refused.stderr)
+    );
+    let forced = gate.run(&[
+        "gate",
+        "run",
+        "gpu",
+        "--force",
+        "--",
+        "headwork-no-such-render",
+    ]);
+    assert_eq!(forced.status.code(), Some(127), "{}", text(&forced.stderr));
+}
+
+#[test]
 fn a_second_holder_waits_for_the_first() {
     let gate = Gate::new(Some(&format!("{MACHINE}[gates]\ncpu = 1\n")));
     let marks = gate.home.path().join("marks");

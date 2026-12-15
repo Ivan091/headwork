@@ -116,3 +116,10 @@ wrapping a command itself; token limits are warning only. This entry records how
 - me-sim's `heavy.sh` becomes a wrapper around `headwork gate run cpu` with its `mkdir` fallback for CI; its renders and scans
   become `cpu` jobs and training a `gpu` job (a separate me-sim task).
 - A free-disk wait inside the `cpu` gate, `long_jobs` default classes and a token window warning are later items.
+
+## Update 2026-12-15: `gate run gpu` refuses renders
+
+The `gpu` class is for training only. On 2026-12-15 a me-sim render waited 1h36m in the `gpu` gate behind two multi-day
+trainings. `headwork gate run gpu -- <cmd>` now prints a warning and exits 2 without running when the command names a render
+(a word whose file name, without extension, is `render` or `review-render`, so `sim -- render` too); renders hold a `cpu`
+slot. `--force` runs it in the `gpu` class anyway (`core::gate::names_render`).

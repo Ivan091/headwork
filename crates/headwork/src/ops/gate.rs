@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use headwork_adapters::gate::{self, Attempt, ClassView, Held, Slots};
 use headwork_core::config::GatesConfig;
-use headwork_core::gate::{ClassLine, GateClass, Owner, gates_line, held_for, short_command};
+use headwork_core::gate::{
+    ClassLine, GateClass, Owner, gates_line, held_for, names_render, short_command,
+};
 use headwork_core::{Actor, Config};
 use headwork_store::{Store, TaskId};
 use serde::Serialize;
@@ -43,6 +45,9 @@ pub const POLL: Duration = Duration::from_secs(1);
 
 /// The exit code of a gate interrupted while it waited.
 pub const INTERRUPTED: u8 = 130;
+
+/// The exit code of a render refused in the gpu class.
+pub const RENDER_REFUSED: u8 = 2;
 
 /// The exit code when the command could not be started.
 pub const NOT_STARTED: u8 = 127;
@@ -99,6 +104,31 @@ pub fn waiting_tasks(home: &Home, gates: &GatesConfig) -> Vec<(i64, GateClass)> 
         .collect()
 }
 
+/// Whether a render in the gpu class is refused (and said so on `err`): `force` lets it run.
+fn refuses_render(
+    class: GateClass,
+    force: bool,
+    argv: &[OsString],
+    err: &mut impl Write,
+) -> Result<bool> {
+    if class != GateClass::Gpu || force {
+        return Ok(false);
+    }
+    let words: Vec<String> = argv
+        .iter()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    if !names_render(&words) {
+        return Ok(false);
+    }
+    writeln!(
+        err,
+        "headwork: refused: the gpu class is for training, a render holds a cpu slot (`headwork gate run cpu -- ...`); \
+         `--force` runs it in the gpu class anyway"
+    )?;
+    Ok(true)
+}
+
 /// Runs `argv` holding a slot of `class`, waiting for one first; returns the command's exit code.
 ///
 /// Waiting prints `headwork: waiting for cpu (...)` to `err` at once and every [`REPORT_EVERY`] ([`REPORT_VAR`]). In CI, with
@@ -110,8 +140,17 @@ pub fn waiting_tasks(home: &Home, gates: &GatesConfig) -> Vec<(i64, GateClass)> 
 /// # Errors
 ///
 /// Fails when `argv` is empty or writing to `err` fails.
-pub fn run(home: &Home, class: GateClass, argv: &[OsString], err: &mut impl Write) -> Result<u8> {
+pub fn run(
+    home: &Home,
+    class: GateClass,
+    force: bool,
+    argv: &[OsString],
+    err: &mut impl Write,
+) -> Result<u8> {
     let (program, rest) = argv.split_first().context("no command to run")?;
+    if refuses_render(class, force, argv, err)? {
+        return Ok(RENDER_REFUSED);
+    }
     let config = home.load_config().ok();
     let gates = config
         .as_ref()

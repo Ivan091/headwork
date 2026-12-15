@@ -718,6 +718,7 @@ Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the 
 Wait for a slot of the class, run the command holding it, give it back, and exit with the command's code
 
 - `<class>` (cpu|gpu): `cpu` or `gpu`
+- `--force`: Run a render in the `gpu` class anyway; that class is for training and renders hold a `cpu` slot
 - `<command>`: The command and its arguments, after `--`
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
