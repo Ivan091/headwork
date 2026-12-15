@@ -12,8 +12,8 @@ use headwork_core::MergeMode;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
     EpicLimits, EpicStep, ItemKind, ItemStatus, MoveVia, ReplanBrief, ReplanTrigger, Target,
-    TaskHolds, block_note_from_error, child_brief, child_refusal, child_slug, epic_step,
-    replan_brief, replan_stuck_note, runner_brief,
+    TaskHolds, block_note_from_error, child_brief, child_id_prefix, child_refusal, child_slug,
+    epic_step, replan_brief, replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::user_go::GoRefusal;
@@ -534,7 +534,7 @@ const NEVER_LINKED: &str = "claimed but never linked";
 fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> Result<()> {
     for id in store.stale_epic_claims(epic, CLAIM_GRACE_S)? {
         let child = store.backlog_item(id)?;
-        let base = child_slug(epic, id, &child.draft.text);
+        let base = child_id_prefix(epic, id);
         let task = store.live_task_runner_named(&child.draft.project, &base)?;
         let moved = match task {
             Some(task) => link(store, env, id, task),
@@ -752,7 +752,13 @@ fn prepare(
         item: child.id,
         decided_by: DecidedBy::Judged,
     };
-    let slug_base = child_slug(epic.id, child.id, &child.draft.text);
+    let slug_base = child_slug(
+        epic.id,
+        child.id,
+        &child.title,
+        &child.draft.text,
+        &child.draft.project,
+    );
     let request = planned_request(
         store,
         env,

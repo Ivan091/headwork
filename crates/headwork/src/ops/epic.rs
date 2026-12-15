@@ -76,15 +76,36 @@ pub fn home_notes_dirs(home: &crate::home::Home) -> Vec<std::path::PathBuf> {
 /// How many slugs and brief file names a spawn tries before it gives up: `<base>`, then `-2` up to this.
 const SLUG_TRIES: usize = 100;
 
-/// A file for `item` under `dir` below the headwork home: `<home>/<dir>/<id>-<slug>.md`, never committed. The ticket holds
-/// the notes as an output; no `[hooks] brief_writable` root is written to.
+/// A file for `item` under `dir` below the headwork home: `<home>/<dir>/<id>-<topic words>.md`, never committed. The
+/// ticket holds the notes as an output; no `[hooks] brief_writable` root is written to.
+///
+/// A file the folder already holds for the item (`<id>.md` or `<id>-*.md`) is reused, the first by name, so a title edited
+/// since keeps the file of the earlier analysis.
 #[must_use]
 pub fn notes_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> String {
-    format!(
-        "{}/{dir}/{}",
-        slashed(env.home.root()).trim_end_matches('/'),
-        plan_file_name(item.id, &item.draft.text)
-    )
+    let folder = format!("{}/{dir}", slashed(env.home.root()).trim_end_matches('/'));
+    let name = existing_notes_name(std::path::Path::new(&folder), item.id).unwrap_or_else(|| {
+        plan_file_name(item.id, &item.title, &item.draft.text, &item.draft.project)
+    });
+    format!("{folder}/{name}")
+}
+
+fn has_md_extension(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+fn existing_notes_name(folder: &std::path::Path, id: i64) -> Option<String> {
+    let exact = format!("{id}.md");
+    let prefix = format!("{id}-");
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name == &exact || (name.starts_with(&prefix) && has_md_extension(name)))
+        .collect();
+    names.sort();
+    names.into_iter().next()
 }
 
 /// The plan notes file of an epic: `<home>/epics/<id>-<slug>.md`.

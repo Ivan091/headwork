@@ -673,7 +673,7 @@ pub fn explorer_report_path(
     Ok(Some(format!(
         "{}/{REPORTS_DIR}/{}",
         slashed(env.home.root()).trim_end_matches('/'),
-        headwork_core::backlog::plan_file_name(item, title)
+        headwork_core::backlog::plan_file_name(item, title, "", "")
     )))
 }
 

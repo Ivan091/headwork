@@ -470,7 +470,7 @@ fn analyze_refuses_each_item_on_its_own_and_a_bare_start_of_an_idea_is_refused()
     );
     assert_eq!(
         results[3]["spawned"]["task"],
-        json!(format!("demo-idea-{good}-good-idea")),
+        json!(format!("demo-idea-{good}-good")),
         "{results}"
     );
     let (is_error, text) = w.tool(
@@ -499,7 +499,7 @@ fn an_analysis_without_a_brief_writable_folder_keeps_its_file_in_the_home_and_st
     let mut w = world_with(false);
     let (id, analyzer) = w.analyze_plain("Nowhere to write");
     let expected = format!(
-        "{}/ideas/{id}-nowhere-to-write.md",
+        "{}/ideas/{id}-nowhere-write.md",
         w.home.root().display().to_string().replace('\\', "/")
     );
     let task = w.store.find_task(&analyzer).unwrap().unwrap();
@@ -570,7 +570,7 @@ fn an_analysis_with_a_root_stays_in_the_home_and_stores_meta_too() {
         "analysis_finish",
         &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" }),
     );
-    let path = format!("{}/ideas/{id}-rooted-idea.md", w.home_dir());
+    let path = format!("{}/ideas/{id}-rooted.md", w.home_dir());
     assert_eq!(finished["plan_file"], json!(path));
     assert!(Path::new(&path).is_file());
     let outputs = w.store.item_outputs(id).unwrap();
@@ -840,7 +840,7 @@ fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
     let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
     close_task(&mut w, &analyzer);
     let change = w.ok("backlog_unblock", &json!({ "id": id }));
-    let task = format!("demo-item-{id}-ship-it");
+    let task = format!("demo-item-{id}-ship");
     assert_eq!(change["spawned"]["task"], json!(task), "{change}");
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(item.draft.status, BacklogStatus::InProgress);
@@ -848,7 +848,7 @@ fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
     let spawned = w.store.find_task(&task).unwrap().unwrap();
     assert_eq!(spawned.kind, "code", "the default kind of a plan");
     let brief = std::fs::read_to_string(&spawned.brief_path).unwrap();
-    let analysis = format!("{}/ideas/{id}-ship-it.md", w.home_dir());
+    let analysis = format!("{}/ideas/{id}-ship.md", w.home_dir());
     assert!(brief.starts_with("Goal: Ship it"), "{brief}");
     assert!(!brief.contains(&format!("Writes: {analysis}")), "{brief}");
     assert!(!brief.contains(&w.notes()), "{brief}");
@@ -2330,7 +2330,7 @@ fn analysis_finish_writes_the_plan_file_headwork_named_even_when_a_note_starts_w
         "analysis_finish",
         &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" }),
     );
-    let path = format!("{}/ideas/{id}-noted-idea.md", w.home_dir());
+    let path = format!("{}/ideas/{id}-noted.md", w.home_dir());
     assert_eq!(finished["plan_file"], json!(path));
     assert!(Path::new(&path).is_file());
     assert!(
@@ -3456,10 +3456,10 @@ impl World {
 fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Visible plan");
-    let mut measured = vec![("epic explorer", 19_300, w.listed_bytes(&explorer))];
+    let mut measured = vec![("epic explorer", 19_700, w.listed_bytes(&explorer))];
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Weigh the idea");
-    measured.push(("analyzer", 14_500, w.listed_bytes(&analyzer)));
+    measured.push(("analyzer", 15_000, w.listed_bytes(&analyzer)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -3628,7 +3628,7 @@ fn analyze_park_parks_the_item_when_it_finishes() {
 fn an_analyzer_park_argument_parks_the_item_and_quotes_the_words() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Park by words");
-    let path = plan_with_brief(&mut w, id, &analyzer, "park-by-words");
+    let path = plan_with_brief(&mut w, id, &analyzer, "park-words");
     let (is_error, text) = w.worker(
         &analyzer,
         "analysis_finish",
@@ -3996,4 +3996,53 @@ fn a_typed_park_on_an_analyzer_is_the_users_pick_and_open_questions_pass_on() {
     );
     assert_eq!(finished["pick"], json!("go"));
     assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_re_analysis_after_a_title_edit_reuses_the_plan_file_and_a_prefix_is_not_another_item() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Reuse the file", "title": "Old topic words" }),
+    );
+    let id = w.last_item();
+    let ideas = format!("{}/ideas", w.home_dir());
+    std::fs::create_dir_all(&ideas).unwrap();
+    let old = format!("{ideas}/{id}-old-topic-words.md");
+    std::fs::write(&old, "# Old\n").unwrap();
+    let other = format!("{ideas}/{id}0-lookalike.md");
+    std::fs::write(&other, "# Other item\n").unwrap();
+    w.ok(
+        "backlog_edit",
+        &json!({ "id": id, "title": "Completely different title" }),
+    );
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    assert_eq!(started[0]["spawned"]["plan"], json!(old), "{started}");
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(brief.contains(&format!("Writes: {old}")), "{brief}");
+}
+
+#[test]
+fn analysis_finish_with_a_title_names_the_topic_before_the_task_spawns_and_refuses_a_long_one() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Voice ideas");
+    plan_with_brief(&mut w, id, &analyzer, "voice-ideas");
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "S.", "verdict": "single", "estimate": "M", "title": "x".repeat(71) }),
+    );
+    assert!(is_error, "{text}");
+    assert_eq!(w.store.backlog_item(id).unwrap().title, "Voice ideas");
+    let mut report = single_report();
+    report["title"] = json!("Voice capture for ideas");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &report);
+    assert_eq!(
+        w.store.backlog_item(id).unwrap().title,
+        "Voice capture for ideas"
+    );
+    let spawned = assert_started(&w, id, &finished, &analyzer);
+    assert_eq!(spawned, format!("demo-item-{id}-voice-capture-ideas"));
 }

@@ -317,7 +317,7 @@ fn the_runner_starts_children_in_order_re_plans_a_lost_one_and_blocks_on_churn()
     assert_eq!(
         started(&first),
         vec![
-            format!("demo-e{epic}-{a}-a-piece"),
+            format!("demo-e{epic}-{a}-piece"),
             format!("demo-e{epic}-{c}-c-piece")
         ],
         "{first:?}"
@@ -991,7 +991,7 @@ fn a_child_whose_pane_cannot_open_is_blocked_as_failed_to_start() {
     assert_eq!(block.reason, BlockReason::TaskLost);
     assert_eq!(
         block.note.as_deref(),
-        Some(format!("task broken-e{epic}-{piece}-broken-piece failed to start").as_str())
+        Some(format!("task broken-e{epic}-{piece}-piece failed to start").as_str())
     );
 }
 
@@ -1295,7 +1295,7 @@ fn a_re_plan_that_could_never_start_blocks_the_epic_with_its_reason() {
 }
 
 #[test]
-fn reconcile_links_only_a_task_with_the_runner_s_own_name() {
+fn reconcile_links_a_task_by_the_id_prefix_whatever_its_words() {
     let mut rig = world_with("max_parallel = 0\n", "");
     let epic = rig.epic("Named epic");
     let piece = rig.child(epic, "Named piece", &[]);
@@ -1334,13 +1334,10 @@ fn reconcile_links_only_a_task_with_the_runner_s_own_name() {
     headwork::ops::spawn::spawn(&mut rig.store, &env, &request).unwrap();
     rig.backdate_claim(piece);
     rig.pump();
-    assert_eq!(
-        rig.task_of(piece),
-        None,
-        "a hand-spawned task with a longer slug is not the runner's"
+    assert!(
+        rig.task_of(piece).is_some(),
+        "a task named e<epic>-<child>-<any words> is the child's, so a title edit loses nothing"
     );
-    let block = rig.status(piece).block().cloned().unwrap();
-    assert_eq!(block.note.as_deref(), Some("claimed but never linked"));
 }
 
 impl World {

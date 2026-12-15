@@ -306,8 +306,9 @@ pub fn finish(
     env: &Env<'_>,
     analyzer: &Analyzer<'_>,
     report: &AnalysisReport,
-    (verdict, park): (Verdict, Option<&str>),
+    (verdict, park, title): (Verdict, Option<&str>, Option<&str>),
 ) -> Result<Finished> {
+    let title = title.map(headwork_core::backlog::check_title).transpose()?;
     let item = analyzer.item(store)?;
     let (children, open_children) = checked_verdict(store, &item, verdict)?;
     let Outcome { pick, how } = outcome(store, analyzer, verdict, park)?;
@@ -317,6 +318,7 @@ pub fn finish(
              (on a reject, recommend Drop or Park)"
         );
     }
+    let item = retitled(store, item, title)?;
     let line = verdict_line(verdict, open_children);
     refuse_open_proposals(store, analyzer, pick, report)?;
     let answers = store_answers(store, env, analyzer.task, item.id)?;
@@ -403,6 +405,21 @@ pub fn finish(
         change,
         next,
     })
+}
+
+/// `item` with `title` as its title, written to the store when it differs.
+fn retitled(store: &mut Store, item: BacklogItem, title: Option<String>) -> Result<BacklogItem> {
+    let Some(title) = title.filter(|title| *title != item.title) else {
+        return Ok(item);
+    };
+    Ok(store.edit_backlog_item(
+        item.id,
+        &BacklogEdit {
+            title: Some(title),
+            ..BacklogEdit::default()
+        },
+        Actor::Hook,
+    )?)
 }
 
 /// Records the user's go on item `id` while dispatch is paused, as headwork, so the item runner starts it after the resume.

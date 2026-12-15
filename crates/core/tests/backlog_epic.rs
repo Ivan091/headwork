@@ -360,7 +360,7 @@ fn releasing_an_epic_unlinks_it_in_progress_only_for_its_own_ending_task() {
 }
 
 #[test]
-fn the_analyzer_slug_the_item_slug_and_plan_file_come_from_the_item_s_first_words() {
+fn the_analyzer_slug_the_item_slug_and_plan_file_come_from_the_item_s_topic_words() {
     let cases = [
         ("Backlog workflow v2: epics!", "backlog-workflow-v2"),
         ("Épic façade (big) one two three", "pic-fa-ade-big"),
@@ -382,22 +382,24 @@ fn the_analyzer_slug_the_item_slug_and_plan_file_come_from_the_item_s_first_word
         assert!(short.len() <= 24 && !short.ends_with('-'), "{short}");
     }
     assert_eq!(
-        analysis_slug(7, "Backlog workflow v2"),
+        analysis_slug(7, "Backlog workflow v2", "", "headwork"),
         "idea-7-backlog-workflow-v2"
     );
-    assert_eq!(analysis_slug(7, "!!!"), "idea-7");
+    assert_eq!(analysis_slug(7, "", "!!!", "headwork"), "idea-7");
     assert_eq!(
-        item_slug(7, "Backlog workflow v2"),
+        item_slug(7, "", "Backlog workflow v2", "headwork"),
         "item-7-backlog-workflow-v2"
     );
-    assert_eq!(item_slug(7, ""), "item-7");
+    assert_eq!(item_slug(7, "", "", "headwork"), "item-7");
     assert_eq!(
-        plan_file_name(7, "Backlog workflow v2"),
+        plan_file_name(7, "Backlog workflow v2", "", "headwork"),
         "7-backlog-workflow-v2.md"
     );
-    assert_eq!(plan_file_name(7, ""), "7.md");
-    assert!(headwork_core::Slug::new(analysis_slug(12, "Épic, façade (big)!")).is_ok());
-    assert!(headwork_core::Slug::new(item_slug(12, "Épic, façade (big)!")).is_ok());
+    assert_eq!(plan_file_name(7, "", "", "headwork"), "7.md");
+    assert!(
+        headwork_core::Slug::new(analysis_slug(12, "Épic, façade (big)!", "", "headwork")).is_ok()
+    );
+    assert!(headwork_core::Slug::new(item_slug(12, "Épic, façade (big)!", "", "headwork")).is_ok());
 }
 
 #[test]

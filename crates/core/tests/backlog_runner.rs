@@ -432,11 +432,13 @@ fn a_trigger_at_max_replans_blocks_for_churn_and_zero_means_no_limit() {
 #[test]
 fn child_slugs_name_the_epic_and_the_child_and_are_valid_slugs() {
     assert_eq!(
-        child_slug(7, 12, "Store piece: add rows"),
+        child_slug(7, 12, "Store piece: add rows", "", "me-sim"),
         "e7-12-store-piece-add-rows"
     );
-    assert_eq!(child_slug(7, 12, "!!"), "e7-12");
-    assert!(headwork_core::Slug::new(child_slug(7, 12, "Épic, façade (big)!")).is_ok());
+    assert_eq!(child_slug(7, 12, "!!", "", "me-sim"), "e7-12");
+    assert!(
+        headwork_core::Slug::new(child_slug(7, 12, "Épic, façade (big)!", "", "me-sim")).is_ok()
+    );
 }
 
 #[test]
