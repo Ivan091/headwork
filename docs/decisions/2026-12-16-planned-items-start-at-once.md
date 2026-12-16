@@ -18,6 +18,8 @@ start_now_kinds`. The stored go is the user's own, set only from the terminal, a
 
 ## Decision: C, with the default in config and an override per add
 
+The user chose C over B on 2026-12-16.
+
 **(a) Where the default lives.** A config key `[dispatch] planned_start`, values `"go"` (default) and `"idea"`, read by the
 console tier's `backlog_add`. The tool takes an optional `start` (`"go"`, `"analyze"`, `"idea"`) that overrides it per
 add. The desk and console rules say when to pass a non-default: `"idea"` when the user says note it, later or not now;
