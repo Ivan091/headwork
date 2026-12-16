@@ -144,6 +144,28 @@ impl HostKind {
     }
 }
 
+/// How the Zellij host groups tasks into sessions (`[machine] zellij_sessions`, `docs/zellij.md`, "Tabs").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ZellijSessions {
+    /// One Zellij session per workspace, named after it.
+    #[default]
+    Task,
+    /// One Zellij session per project, with one tab per lead or task; console and desk keep sessions of their own.
+    Project,
+}
+
+impl ZellijSessions {
+    /// The config spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Project => "project",
+        }
+    }
+}
+
 /// Who pushes notifications to the phone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -404,6 +426,10 @@ pub struct MachineConfig {
     /// The terminal host's command line program; found on `PATH` or in its default install folder when absent.
     #[serde(default)]
     pub host_bin: Option<String>,
+    /// With the Zellij host: `task` gives each workspace a session of its own; `project` puts a project's tasks in one
+    /// session, one tab each.
+    #[serde(default)]
+    pub zellij_sessions: ZellijSessions,
     /// The push outbox me-studio appends one JSON line to per failing streak; the tick pushes each new line to the phone.
     /// Absent means no outbox is read.
     #[serde(default)]

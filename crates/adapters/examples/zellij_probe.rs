@@ -2,7 +2,9 @@
 //!
 //! `cargo run -p headwork-adapters --example zellij_probe -- <command> ...`. Every session it touches must be named
 //! `hw-...`, so it never reaches a session someone else uses. Pane labels go to `target/zellij-probe` under the
-//! current folder. The commands and what they check are in `docs/zellij.md`, "Trial 2026-12".
+//! current folder. The host runs with `zellij_sessions = "project"`, so `ensure-in` opens a tab of a project session and
+//! a `<session>#<tab_id>` id names that tab wherever a session is asked for. The commands and what they check are in
+//! `docs/zellij.md`, "Trial 2026-12" and "Tabs".
 
 use std::error::Error;
 use std::io::Write;
@@ -17,7 +19,7 @@ use headwork_core::watch;
 
 const USAGE: &str = "usage: zellij_probe <command> ...
   ping | workspaces | panes | states
-  ensure <session> <cwd>
+  ensure <session> <cwd> | ensure-in <project session> <tab title> <cwd>
   spawn <session> <cwd> <label> [--pane <id> [--replace]] -- <argv...>
   layout <session> | surfaces <session> | close-workspace <session>
   split <surface> [down] | split-pane <session> <pane>
@@ -32,7 +34,8 @@ type Outcome = Result<(), Box<dyn Error>>;
 
 fn main() -> Outcome {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let host = Zellij::new(Cli::locate(None), PathBuf::from("target/zellij-probe"));
+    let host = Zellij::new(Cli::locate(None), PathBuf::from("target/zellij-probe"))
+        .with_project_sessions(true);
     let mut out = std::io::stdout().lock();
     let Some((command, rest)) = args.split_first() else {
         writeln!(out, "{USAGE}")?;
@@ -142,6 +145,17 @@ fn run(host: &impl TerminalHost, out: &mut impl Write, command: &str, rest: &[St
                 "{:?}",
                 host.ensure_workspace(&session, Path::new(&cwd))?
             )?;
+        }
+        "ensure-in" => {
+            let session = guarded(&arg(rest, 0, "project session")?)?.to_owned();
+            let title = arg(rest, 1, "tab title")?;
+            let cwd = arg(rest, 2, "cwd")?;
+            writeln!(
+                out,
+                "{:?}",
+                host.ensure_workspace_in(Some(&session), &title, Path::new(&cwd))?
+            )?;
+            writeln!(out, "notes: {:?}", host.take_notes())?;
         }
         "spawn" => spawn(host, out, rest)?,
         "layout" => {

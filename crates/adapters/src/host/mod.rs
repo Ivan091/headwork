@@ -288,6 +288,23 @@ pub trait TerminalHost: fmt::Debug {
     /// Returns the host's failure.
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError>;
 
+    /// [`TerminalHost::ensure_workspace`] for a workspace that belongs to `group`, a project: a host that keeps a
+    /// group's workspaces together (Zellij with `zellij_sessions = "project"`: one session per project, one tab per
+    /// workspace) puts it there. `None`, and every other host, gives a workspace of its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn ensure_workspace_in(
+        &self,
+        group: Option<&str>,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<(WorkspaceId, bool), HostError> {
+        let _ = group;
+        self.ensure_workspace(title, cwd)
+    }
+
     /// What the host did on its own since the last call, such as deleting an exited session before creating it again;
     /// the caller records it as an event. Empty for a host that does nothing of the kind.
     fn take_notes(&self) -> Vec<String> {

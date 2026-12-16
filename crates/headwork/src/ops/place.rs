@@ -170,9 +170,11 @@ pub(super) fn workspace_for(
     main: &Path,
 ) -> Result<(WorkspaceId, bool)> {
     let TaskShape::Part { parent } = task.shape else {
-        let ensured = env
-            .host
-            .ensure_workspace(&workspace_title(env, task), main)?;
+        let ensured = env.host.ensure_workspace_in(
+            Some(task.project().as_str()),
+            &workspace_title(env, task),
+            main,
+        )?;
         for note in env.host.take_notes() {
             store.append_event(
                 env.actor,

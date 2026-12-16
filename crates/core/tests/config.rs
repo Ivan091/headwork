@@ -6,7 +6,7 @@ use std::path::Path;
 
 use headwork_core::config::{
     ConfigError, Delivery, HostKind, ParkPolicy, PushMode, TaskVars, TemplateProblem,
-    WorktreeCommand, check_template, expand_home,
+    WorktreeCommand, ZellijSessions, check_template, expand_home,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -462,6 +462,30 @@ fn machine_shell_and_host_bin_are_optional() {
         "shell"
     );
     assert_eq!(config.machine.host_bin, None, "host_bin");
+}
+
+#[test]
+fn zellij_sessions_default_to_one_per_task_and_take_project() {
+    let plain = Config::parse("[machine]\nhost = \"zellij\"\n", "plain").unwrap();
+    assert_eq!(
+        plain.machine.zellij_sessions,
+        ZellijSessions::Task,
+        "the default keeps a session per task"
+    );
+    let project = Config::parse(
+        "[machine]\nhost = \"zellij\"\nzellij_sessions = \"project\"\n",
+        "project",
+    )
+    .unwrap();
+    assert_eq!(
+        project.machine.zellij_sessions,
+        ZellijSessions::Project,
+        "project"
+    );
+    assert!(
+        Config::parse("[machine]\nzellij_sessions = \"tab\"\n", "bad").is_err(),
+        "an unknown word is refused"
+    );
 }
 
 #[test]

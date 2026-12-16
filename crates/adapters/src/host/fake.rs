@@ -20,6 +20,7 @@ struct State {
     panes: Vec<Pane>,
     states: Vec<SurfaceState>,
     calls: Vec<String>,
+    groups: Vec<(Option<String>, String)>,
     screens: Vec<(SurfaceId, Screen)>,
     unreadable: Vec<SurfaceId>,
     refusing_keys: Vec<SurfaceId>,
@@ -131,6 +132,12 @@ impl FakeHost {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Every [`TerminalHost::ensure_workspace_in`] so far: the group asked for and the title.
+    #[must_use]
+    pub fn groups(&self) -> Vec<(Option<String>, String)> {
+        self.state.borrow().groups.clone()
     }
 
     /// Every call so far, one line each, such as `spawn ws-1 me-sim/sand in S:/w tab`.
@@ -299,6 +306,19 @@ impl TerminalHost for FakeHost {
 
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError> {
         Ok(self.state.borrow().workspaces.clone())
+    }
+
+    fn ensure_workspace_in(
+        &self,
+        group: Option<&str>,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<(WorkspaceId, bool), HostError> {
+        self.state
+            .borrow_mut()
+            .groups
+            .push((group.map(str::to_owned), title.to_owned()));
+        self.ensure_workspace(title, cwd)
     }
 
     fn ensure_workspace(&self, title: &str, _cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
