@@ -361,7 +361,7 @@ installed-program stamp check. Test knobs `--runs N` and `--every-s S` let `test
 over a sandbox home. Events: `tick-loop-run`, `tick-woke`, `tick-loop-restart`. `[tick] every_s` is the interval
 (`docs/reference.md`).
 
-Two cadences (`core/src/tick_cadence.rs`, `docs/decisions/2026-12-10-tick-cadence-groups.md`): `Pass::Full` runs all 39 stages every
+Two cadences (`core/src/tick_cadence.rs`, `docs/decisions/2026-12-10-tick-cadence-groups.md`): `Pass::Full` runs all 40 stages every
 `every_s` and is the only pass that sweeps `tick-error`/`tick-hung` and stamps `last_tick_at`; `Pass::Fast` runs the 10 stages in
 `fast_stages()` every `[tick] fast_s` (60) or on a nudge. `ops/tick.rs` `tick_pass` takes the pass and a `TickCache` (the host
 answer, re-asked in a fast pass while it is down, and `queue_paused` of the last full pass) that the loop keeps between passes; `waiting::CachedSlots` reads the process table

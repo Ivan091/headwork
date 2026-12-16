@@ -11,6 +11,7 @@
 //! pane. The table of every trait method and the Zellij call behind it is in `docs/zellij.md`.
 
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -22,7 +23,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::timed::{self, TimedError};
 
 use super::{
-    AgentId, Choice, Cursor, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
+    AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
     SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
 };
 
@@ -52,6 +53,81 @@ pub trait Runner: std::fmt::Debug {
     /// Returns [`HostError::Run`] when the program cannot start, and [`HostError::Missing`] where no hidden client can
     /// be made (outside Windows).
     fn hidden_client(&self, session: &str) -> Result<Client, HostError>;
+
+    /// Gives `session` one keypress of client input: starts a client of it under a pty of [`TOUCH_COLUMNS`] by
+    /// [`TOUCH_ROWS`], waits until `attached` answers true (at most `wait`), presses `Ctrl o` and `Esc`, ends the
+    /// client and waits for it to exit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostError::Run`] or [`HostError::Failed`] when the pty or the client cannot start, and
+    /// [`HostError::Missing`] when the client never attached.
+    fn touch_client(
+        &self,
+        session: &str,
+        wait: Duration,
+        attached: &mut dyn FnMut() -> bool,
+    ) -> Result<(), HostError>;
+}
+
+/// The width of the pty a touch runs in; wide enough that the client never shrinks the session's view.
+pub const TOUCH_COLUMNS: u16 = 500;
+
+/// The height of the pty a touch runs in.
+pub const TOUCH_ROWS: u16 = 200;
+
+/// How long a touch may take in all before it is reported as failed.
+pub const TOUCH_WAIT: Duration = Duration::from_secs(8);
+
+const TOUCHED_MARK: &str = ".touched";
+
+const TOUCH_ATTEMPTS_MARK: &str = ".touch-attempts";
+
+const TOUCH_ATTEMPTS: u32 = 3;
+
+/// The event kind of a session that got its keypress.
+pub const EVENT_TOUCHED: &str = "host-session-touched";
+
+/// The event kind of a touch that failed.
+pub const EVENT_TOUCH_FAILED: &str = "host-touch-failed";
+
+/// The event kind of a touch skipped because Zellij starts in locked mode.
+pub const EVENT_TOUCH_SKIPPED: &str = "host-touch-skipped";
+
+/// Whether Zellij config text sets `default_mode "locked"`.
+#[must_use]
+pub fn default_mode_locked(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("default_mode")
+            && words
+                .next()
+                .is_some_and(|mode| mode.trim_end_matches(';').trim_matches('"') == "locked")
+    })
+}
+
+/// The Zellij config file in effect: `ZELLIJ_CONFIG_FILE`, else `config.kdl` in `ZELLIJ_CONFIG_DIR`, the XDG config
+/// folder, `~/.config/zellij` or `%APPDATA%/Zellij/config`, the first that exists.
+#[must_use]
+pub fn config_file() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(file) = var("ZELLIJ_CONFIG_FILE") {
+        return Some(PathBuf::from(file));
+    }
+    let mut places = Vec::new();
+    if let Some(dir) = var("ZELLIJ_CONFIG_DIR") {
+        places.push(PathBuf::from(dir).join("config.kdl"));
+    }
+    if let Some(dir) = var("XDG_CONFIG_HOME") {
+        places.push(PathBuf::from(dir).join("zellij/config.kdl"));
+    }
+    if let Some(home) = var("HOME").or_else(|| var("USERPROFILE")) {
+        places.push(PathBuf::from(home).join(".config/zellij/config.kdl"));
+    }
+    if let Some(dir) = var("APPDATA") {
+        places.push(PathBuf::from(dir).join("Zellij/config/config.kdl"));
+    }
+    places.into_iter().find(|place| place.is_file())
 }
 
 /// A hidden Zellij client from [`Runner::hidden_client`]; dropping it ends the process and waits for it.
@@ -328,6 +404,90 @@ impl Runner for Cli {
         Err(HostError::Missing(
             "a hidden Zellij client is made only on Windows".to_owned(),
         ))
+    }
+
+    fn touch_client(
+        &self,
+        session: &str,
+        wait: Duration,
+        attached: &mut dyn FnMut() -> bool,
+    ) -> Result<(), HostError> {
+        let failed = |message: String| HostError::Failed {
+            command: format!("attach {session} (touch)"),
+            message,
+        };
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: TOUCH_ROWS,
+                cols: TOUCH_COLUMNS,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| failed(error.to_string()))?;
+        let mut command = portable_pty::CommandBuilder::new(&self.program);
+        command.args(["attach", session]);
+        let names: Vec<String> = std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .collect();
+        for name in variables_to_drop(names.iter().map(String::as_str)) {
+            command.env_remove(name);
+        }
+        for name in [PANE_VAR, SESSION_VAR, "ZELLIJ"] {
+            command.env_remove(name);
+        }
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|error| HostError::Run {
+                program: self.program.display().to_string(),
+                source: std::io::Error::other(error.to_string()),
+            })?;
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|error| failed(error.to_string()))?;
+        let mut writer = pair
+            .master
+            .take_writer()
+            .map_err(|error| failed(error.to_string()))?;
+        std::thread::spawn(move || {
+            let mut sink = [0_u8; 4096];
+            while reader.read(&mut sink).is_ok_and(|read| read > 0) {}
+        });
+        let step = Duration::from_millis(100);
+        let mut waited = Duration::ZERO;
+        let mut seen = attached();
+        while !seen && waited < wait {
+            std::thread::sleep(step);
+            waited += step;
+            seen = attached();
+        }
+        let pressed = if seen {
+            let mut press = |bytes: &[u8]| {
+                writer
+                    .write_all(bytes)
+                    .and_then(|()| writer.flush())
+                    .map_err(|error| failed(error.to_string()))
+            };
+            let first = press(b"\x0f");
+            if first.is_ok() {
+                std::thread::sleep(Duration::from_millis(200));
+                press(b"\x1b")
+            } else {
+                first
+            }
+        } else {
+            Err(HostError::Missing(format!(
+                "the touch client of session `{session}` did not attach within {} ms",
+                wait.as_millis()
+            )))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        drop(child.kill());
+        drop(child.wait());
+        drop(writer);
+        pressed
     }
 }
 
@@ -856,6 +1016,9 @@ pub struct Zellij<R> {
     notes: std::sync::Mutex<Vec<String>>,
     per_project: bool,
     client_wait: Duration,
+    events: std::sync::Mutex<Vec<HostEvent>>,
+    config: Option<PathBuf>,
+    touch_wait: Duration,
 }
 
 impl<R: Runner> Zellij<R> {
@@ -869,7 +1032,23 @@ impl<R: Runner> Zellij<R> {
             notes: std::sync::Mutex::new(Vec::new()),
             per_project: false,
             client_wait: CLIENT_WAIT,
+            events: std::sync::Mutex::new(Vec::new()),
+            config: config_file(),
+            touch_wait: TOUCH_WAIT,
         }
+    }
+
+    /// The same host reading the Zellij config from `config` (the file in effect by default), where it looks for
+    /// `default_mode "locked"`.
+    #[must_use]
+    pub fn with_config(self, config: Option<PathBuf>) -> Self {
+        Self { config, ..self }
+    }
+
+    /// The same host waiting at most `touch_wait` for a touch ([`TOUCH_WAIT`] by default).
+    #[must_use]
+    pub fn with_touch_wait(self, touch_wait: Duration) -> Self {
+        Self { touch_wait, ..self }
     }
 
     /// The same host waiting at most `client_wait` for its hidden client ([`CLIENT_WAIT`] by default).
@@ -1002,6 +1181,93 @@ impl<R: Runner> Zellij<R> {
             Err(error) if is_gone(&error) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    fn event(&self, kind: &'static str, text: String) {
+        if let Ok(mut events) = self.events.lock() {
+            events.push(HostEvent { kind, text });
+        }
+    }
+
+    fn locked_start(&self) -> bool {
+        self.config
+            .as_deref()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .is_some_and(|text| default_mode_locked(&text))
+    }
+
+    fn mark_file(&self, session: &str, mark: &str) -> PathBuf {
+        self.labels.join(session).join(mark)
+    }
+
+    fn write_mark(&self, session: &str, mark: &str, text: &str) {
+        let file = self.mark_file(session, mark);
+        if let Some(dir) = file.parent() {
+            drop(std::fs::create_dir_all(dir));
+        }
+        drop(std::fs::write(file, text));
+    }
+
+    /// Gives `session` one keypress of client input (see [`TerminalHost::touch_untouched`]) unless it had one, a client
+    /// is attached or Zellij starts locked. Never fails: the outcome is an event.
+    fn touch(&self, session: &str, fresh: bool) {
+        if self.mark_file(session, TOUCHED_MARK).exists() {
+            return;
+        }
+        if self.locked_start() {
+            self.write_mark(session, TOUCHED_MARK, "skipped");
+            self.event(
+                EVENT_TOUCH_SKIPPED,
+                format!(
+                    "{session}: Zellij starts in locked mode (`default_mode \"locked\"`), where Ctrl o would reach the pane"
+                ),
+            );
+            return;
+        }
+        if !fresh && self.has_client(session).unwrap_or(true) {
+            return;
+        }
+        let mut attached = || self.has_client(session).unwrap_or(false);
+        match self
+            .runner
+            .touch_client(session, self.touch_wait, &mut attached)
+        {
+            Ok(()) => {
+                self.write_mark(session, TOUCHED_MARK, "touched");
+                self.event(EVENT_TOUCHED, session.to_owned());
+            }
+            Err(error) => {
+                let tried = std::fs::read_to_string(self.mark_file(session, TOUCH_ATTEMPTS_MARK))
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok())
+                    .unwrap_or(0)
+                    + 1;
+                self.write_mark(session, TOUCH_ATTEMPTS_MARK, &tried.to_string());
+                self.event(EVENT_TOUCH_FAILED, format!("{session}: {error}"));
+            }
+        }
+    }
+
+    fn touch_candidates(&self) -> Result<Vec<String>, HostError> {
+        let live = self.sessions()?;
+        let Ok(entries) = std::fs::read_dir(&self.labels) else {
+            return Ok(Vec::new());
+        };
+        let mut found: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| live.contains(name))
+            .filter(|name| !self.mark_file(name, TOUCHED_MARK).exists())
+            .filter(|name| {
+                std::fs::read_to_string(self.mark_file(name, TOUCH_ATTEMPTS_MARK))
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok())
+                    .is_none_or(|tried| tried < TOUCH_ATTEMPTS)
+            })
+            .collect();
+        found.sort();
+        Ok(found)
     }
 
     fn note(&self, text: String) {
@@ -1404,6 +1670,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         self.runner.attach(&name, cwd)?;
         self.wait_for_session(&name)?;
         self.close_floating_plugins(&name, &self.listed(&name)?);
+        self.touch(&name, true);
         Ok((WorkspaceId(name), true))
     }
 
@@ -1728,6 +1995,34 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             .lock()
             .map(|mut notes| std::mem::take(&mut *notes))
             .unwrap_or_default()
+    }
+
+    fn take_events(&self) -> Vec<HostEvent> {
+        self.events
+            .lock()
+            .map(|mut events| std::mem::take(&mut *events))
+            .unwrap_or_default()
+    }
+
+    fn touch_untouched(&self) -> Result<(), HostError> {
+        for session in self.touch_candidates()? {
+            self.touch(&session, false);
+        }
+        Ok(())
+    }
+
+    fn session_deleted(&self, surface: &SurfaceId) -> bool {
+        let Ok((session, _)) = split_id(surface.as_str()) else {
+            return false;
+        };
+        let Ok(listing) = self.session_listing() else {
+            return false;
+        };
+        self.labels.join(session).is_dir()
+            && !parse_sessions(&listing).iter().any(|name| name == session)
+            && !parse_exited_sessions(&listing)
+                .iter()
+                .any(|name| name == session)
     }
 
     fn notify(&self, text: &str) -> Result<(), HostError> {

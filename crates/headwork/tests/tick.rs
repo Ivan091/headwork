@@ -462,6 +462,54 @@ fn reconcile_interrupts_a_task_whose_session_ended_while_its_launcher_lingers() 
 }
 
 #[test]
+fn a_lost_session_the_host_deleted_says_so_in_the_event_and_the_recap() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let surface = w.store.session_of(task.id).unwrap().unwrap().host_surface;
+    assert!(surface.is_some(), "the fake host recorded a surface");
+    w.host.set_session_deleted(true);
+    w.store
+        .set_session_state(&session, SessionState::Ended, Actor::Hook)
+        .unwrap();
+    assert_eq!(reconcile(&mut w).len(), 1, "moved");
+    let recap = w.store.latest_recap(task.id).unwrap().unwrap().body;
+    assert!(
+        recap.contains("the Zellij session was deleted (gone without a headwork close)"),
+        "{recap}"
+    );
+    assert_eq!(count(&w, "host-session-deleted"), 1, "event");
+}
+
+#[test]
+fn a_lost_session_the_host_still_has_keeps_the_plain_recap() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    w.store
+        .set_session_state(&session, SessionState::Ended, Actor::Hook)
+        .unwrap();
+    assert_eq!(reconcile(&mut w).len(), 1, "moved");
+    let recap = w.store.latest_recap(task.id).unwrap().unwrap().body;
+    assert!(!recap.contains("Zellij session was deleted"), "{recap}");
+    assert_eq!(count(&w, "host-session-deleted"), 0, "no event");
+}
+
+#[test]
+fn the_tick_gives_the_host_a_chance_to_touch_untouched_sessions() {
+    let mut w = world();
+    working(&mut w, "sand");
+    assert!(
+        count(&w, "host-session-touched") >= 1,
+        "a new workspace was touched"
+    );
+    run_tick(&mut w);
+    assert!(
+        w.host.calls().contains(&"touch-untouched".to_owned()),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
 fn reconcile_waits_while_the_machine_parks() {
     let mut w = world();
     let task = spawn_task(&mut w, "sand");

@@ -25,7 +25,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use headwork_adapters::host::{PaneCell, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_core::layout::{self, Cell, Placement};
-use headwork_core::{LayoutMode, PlaceKind, TaskShape};
+use headwork_core::{Actor, LayoutMode, PlaceKind, TaskShape};
 use headwork_store::{Place, Store, Task, TaskId};
 
 use super::{Env, label, title};
@@ -184,9 +184,34 @@ pub(super) fn workspace_for(
                 &serde_json::json!({ "note": note }),
             )?;
         }
+        record_host_events(store, env.host, env.actor, Some(task.id))?;
         return Ok(ensured);
     };
     Ok((lead_workspace(store, env, parent)?, false))
+}
+
+/// Records the events the host raised on its own (a Zellij session touched, a touch that failed or was skipped) as
+/// events of `task`, or global ones.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub(super) fn record_host_events(
+    store: &Store,
+    host: &dyn TerminalHost,
+    actor: Actor,
+    task: Option<TaskId>,
+) -> Result<()> {
+    for event in host.take_events() {
+        store.append_event(
+            actor,
+            task,
+            None,
+            event.kind,
+            &serde_json::json!({ "text": event.text }),
+        )?;
+    }
+    Ok(())
 }
 
 /// The open workspace of the lead `lead`: its newest session's recorded one by id, else the one titled with its name.

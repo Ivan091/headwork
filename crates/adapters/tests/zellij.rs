@@ -30,6 +30,7 @@ struct Recorder {
     calls: RefCell<Vec<String>>,
     attached: RefCell<Vec<String>>,
     no_hidden_client: bool,
+    touch_error: Option<String>,
 }
 
 impl Recorder {
@@ -86,10 +87,27 @@ impl Runner for &Recorder {
         }
         Ok(Client::none())
     }
+
+    fn touch_client(
+        &self,
+        session: &str,
+        _wait: Duration,
+        attached: &mut dyn FnMut() -> bool,
+    ) -> Result<(), HostError> {
+        let seen = attached();
+        self.calls
+            .borrow_mut()
+            .push(format!("[touch] {session} (client seen: {seen})"));
+        self.touch_error
+            .as_ref()
+            .map_or(Ok(()), |message| Err(HostError::Missing(message.clone())))
+    }
 }
 
 fn host<'a>(recorder: &'a Recorder, labels: &Path) -> Zellij<&'a Recorder> {
-    Zellij::new(recorder, labels.to_path_buf()).with_shell(PathBuf::from("bash"))
+    Zellij::new(recorder, labels.to_path_buf())
+        .with_shell(PathBuf::from("bash"))
+        .with_config(None)
 }
 
 fn json_pane(
@@ -348,9 +366,10 @@ fn an_existing_session_is_not_created_again_and_a_new_one_is_made_in_the_folder(
         ("my-project", true),
         "created under a clean name"
     );
-    assert_eq!(
-        fresh.calls().last().unwrap(),
-        "-s my-project action close-pane --pane-id plugin_4",
+    assert!(
+        fresh
+            .calls()
+            .contains(&"-s my-project action close-pane --pane-id plugin_4".to_owned()),
         "the floating welcome plugin that blocks splits is closed"
     );
     assert_eq!(
@@ -1047,7 +1066,7 @@ fn a_tab_with_the_title_in_the_project_session_is_found_even_when_marked() {
 fn a_fresh_project_session_renames_its_first_tab() {
     let labels = common::tempdir();
     let first = tabs(&[(0, 0, "Tab #1")]);
-    let recorder = Recorder::answering(&["other\n", &ready(), &ready(), &first]);
+    let recorder = Recorder::answering(&["other\n", &ready(), &ready(), "", &first]);
     let (id, created) = projects(&recorder, labels.path())
         .ensure_workspace_in(Some("proj"), "alpha", Path::new("C:/Code"))
         .unwrap();
@@ -1454,13 +1473,14 @@ fn a_tab_is_found_by_title_after_a_lying_id_without_a_second_new_tab() {
 fn a_fresh_session_whose_first_tab_cannot_be_renamed_is_closed_before_the_fallback() {
     let labels = common::tempdir();
     let first = tabs(&[(0, 0, "Tab #1")]);
-    let recorder = Recorder::answering(&["other\n", &ready(), &ready(), &first])
+    let recorder = Recorder::answering(&["other\n", &ready(), &ready(), "", &first])
         .then_failing("boom")
         .then_answering("")
         .then_answering("")
         .then_answering("other\n")
         .then_answering(&ready())
-        .then_answering(&ready());
+        .then_answering(&ready())
+        .then_answering("");
     let zellij = projects(&recorder, labels.path());
     falls_back(&recorder, &zellij);
     let calls = recorder.calls();
@@ -1693,5 +1713,179 @@ fn notify_fails_when_the_only_client_detached_before_the_send() {
     assert!(
         matches!(&error, HostError::Failed { message, .. } if message.contains("No user is attached")),
         "reported: {error:?}"
+    );
+}
+
+fn fresh_session(recorder: &Recorder, zellij: &Zellij<&Recorder>) {
+    let _ = recorder;
+    zellij
+        .ensure_workspace("my project", Path::new("C:/Code"))
+        .unwrap();
+}
+
+fn created_answers() -> Vec<String> {
+    vec![
+        "other\n".to_owned(),
+        listing(&[plugin(), json_pane(0, "bash", None, (0, 1, 50, 48), "Idle")]),
+        listing(&[plugin(), json_pane(0, "bash", None, (0, 1, 50, 48), "Idle")]),
+    ]
+}
+
+fn fresh_recorder() -> Recorder {
+    let answers = created_answers();
+    Recorder::answering(&answers.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn touches(recorder: &Recorder) -> Vec<String> {
+    recorder
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("[touch]"))
+        .collect()
+}
+
+#[test]
+fn a_new_session_is_touched_once_and_the_event_says_so() {
+    let labels = common::tempdir();
+    let recorder = fresh_recorder();
+    let zellij = host(&recorder, labels.path());
+    fresh_session(&recorder, &zellij);
+    assert_eq!(
+        touches(&recorder),
+        ["[touch] my-project (client seen: false)"],
+        "one touch after the session was made"
+    );
+    let events = zellij.take_events();
+    assert_eq!(events.len(), 1, "one event");
+    assert_eq!(events[0].kind, "host-session-touched", "kind");
+    assert_eq!(events[0].text, "my-project", "session");
+    assert!(zellij.take_events().is_empty(), "drained");
+    zellij.touch_untouched().unwrap();
+    assert_eq!(
+        touches(&recorder).len(),
+        1,
+        "a touched session is not touched again"
+    );
+}
+
+#[test]
+fn a_failed_touch_is_an_event_and_the_tick_tries_again_up_to_three_times() {
+    let labels = common::tempdir();
+    let recorder = Recorder {
+        touch_error: Some("no pty".to_owned()),
+        ..fresh_recorder()
+    };
+    let zellij = host(&recorder, labels.path());
+    fresh_session(&recorder, &zellij);
+    let events = zellij.take_events();
+    assert_eq!(events[0].kind, "host-touch-failed", "kind");
+    assert!(events[0].text.contains("no pty"), "the error: {events:?}");
+    for _ in 0..4 {
+        recorder
+            .answers
+            .borrow_mut()
+            .push_back(Ok("my-project [Created 1m ago]\n".to_owned()));
+        zellij.touch_untouched().unwrap();
+    }
+    assert_eq!(touches(&recorder).len(), 3, "the creation and two retries");
+}
+
+#[test]
+fn the_tick_touches_a_live_session_that_was_never_touched_once() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("old-task")).unwrap();
+    std::fs::create_dir_all(labels.path().join("gone-task")).unwrap();
+    let recorder = Recorder::answering(&["old-task [Created 2h ago]\nother\n"]);
+    let zellij = host(&recorder, labels.path());
+    zellij.touch_untouched().unwrap();
+    assert_eq!(
+        touches(&recorder),
+        ["[touch] old-task (client seen: false)"],
+        "only the live session headwork has a folder for"
+    );
+    assert_eq!(
+        zellij.take_events()[0].kind,
+        "host-session-touched",
+        "event"
+    );
+    recorder
+        .answers
+        .borrow_mut()
+        .push_back(Ok("old-task [Created 2h ago]\n".to_owned()));
+    zellij.touch_untouched().unwrap();
+    assert_eq!(touches(&recorder).len(), 1, "once");
+}
+
+#[test]
+fn a_session_with_a_client_is_left_for_a_later_touch() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("busy")).unwrap();
+    let recorder = Recorder::answering(&["busy [Created 2h ago]\n", "1 | Zellij | 80x24\n"]);
+    let zellij = host(&recorder, labels.path());
+    zellij.touch_untouched().unwrap();
+    assert!(
+        touches(&recorder).is_empty(),
+        "no second client beside the user's"
+    );
+    assert!(zellij.take_events().is_empty(), "no event");
+}
+
+#[test]
+fn zellij_starting_locked_skips_the_touch_with_a_named_event() {
+    let labels = common::tempdir();
+    let config = labels.path().join("config.kdl");
+    std::fs::write(&config, "default_mode \"locked\"\n").unwrap();
+    let recorder = fresh_recorder();
+    let zellij = host(&recorder, labels.path()).with_config(Some(config));
+    fresh_session(&recorder, &zellij);
+    assert!(touches(&recorder).is_empty(), "no keypress");
+    let events = zellij.take_events();
+    assert_eq!(events[0].kind, "host-touch-skipped", "kind");
+    assert!(
+        events[0].text.contains("default_mode"),
+        "names the setting: {events:?}"
+    );
+}
+
+#[test]
+fn locked_mode_is_read_from_the_config_text() {
+    use headwork_adapters::host::zellij::default_mode_locked;
+    assert!(default_mode_locked("default_mode \"locked\"\n"), "plain");
+    assert!(
+        default_mode_locked("theme x\n  default_mode locked\n"),
+        "indented, bare"
+    );
+    assert!(!default_mode_locked("default_mode \"normal\"\n"), "normal");
+    assert!(
+        !default_mode_locked("// default_mode \"locked\"\n"),
+        "commented out"
+    );
+    assert!(
+        !default_mode_locked("default_shell \"locked\"\n"),
+        "another key"
+    );
+}
+
+#[test]
+fn a_session_headwork_never_closed_and_zellij_no_longer_lists_is_deleted() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("task-a")).unwrap();
+    let surface = SurfaceId("task-a:1".to_owned());
+    let gone = Recorder::answering(&["other\n"]);
+    assert!(host(&gone, labels.path()).session_deleted(&surface), "gone");
+    let alive = Recorder::answering(&["task-a [Created 1m ago]\n"]);
+    assert!(
+        !host(&alive, labels.path()).session_deleted(&surface),
+        "alive"
+    );
+    let exited = Recorder::answering(&["task-a [Created 1m ago] (EXITED - attach to resurrect)\n"]);
+    assert!(
+        !host(&exited, labels.path()).session_deleted(&surface),
+        "exited can be resurrected"
+    );
+    let closed = Recorder::answering(&["other\n"]);
+    assert!(
+        !host(&closed, labels.path()).session_deleted(&SurfaceId("task-b:1".to_owned())),
+        "headwork closed it: no folder"
     );
 }

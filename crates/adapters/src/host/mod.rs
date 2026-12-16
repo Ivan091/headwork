@@ -265,6 +265,15 @@ pub struct Choice {
     pub key: String,
 }
 
+/// Something a host did on its own that the caller records as an event of the given kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostEvent {
+    /// The event kind, such as `host-session-touched`.
+    pub kind: &'static str,
+    /// What happened, for the event's data.
+    pub text: String,
+}
+
 /// A terminal multiplexer.
 pub trait TerminalHost: fmt::Debug {
     /// Fails when the host is not running.
@@ -319,6 +328,30 @@ pub trait TerminalHost: fmt::Debug {
     /// the caller records it as an event. Empty for a host that does nothing of the kind.
     fn take_notes(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The events the host raised on its own since the last call (a Zellij session touched, a touch that failed or was
+    /// skipped); the caller records them. Empty for a host that raises none.
+    fn take_events(&self) -> Vec<HostEvent> {
+        Vec::new()
+    }
+
+    /// Gives every session the host made that never had client input one keypress of it (Zellij deletes such a
+    /// session when the user switches away from it). Sessions with a client attached are left for a later call.
+    /// A host with no such rule does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn touch_untouched(&self) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    /// Whether the session that held `surface` is gone without the host having closed it: a host that deletes sessions
+    /// of its own accord answers yes for one it never closed. `false` for a host that does not.
+    fn session_deleted(&self, surface: &SurfaceId) -> bool {
+        let _ = surface;
+        false
     }
 
     /// Starts `argv` in a new surface of the workspace, labelled `label`. The program runs directly, not through a
