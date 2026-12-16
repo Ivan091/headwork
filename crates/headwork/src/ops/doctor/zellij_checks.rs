@@ -28,11 +28,6 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
         exited_check(program, &names, &exited),
         hooks_check(d),
         client_check(d, program, &names, &live),
-        locked_check(
-            headwork_adapters::host::zellij::config_file()
-                .and_then(|file| std::fs::read_to_string(file).ok())
-                .as_deref(),
-        ),
     ]);
     found
 }
@@ -64,20 +59,6 @@ pub(super) fn sessions_key_check(config: &Config, windows: bool) -> Option<Check
         "zellij-sessions",
         "a project's tasks open as tabs of one Zellij session",
     ))
-}
-
-/// Whether Zellij starts in locked mode, where the keypress that keeps a session alive on a switch away would reach
-/// the pane, so headwork skips it (`docs/decisions/2026-12-16-zellij-untouched-sessions.md`).
-pub(super) fn locked_check(config: Option<&str>) -> Check {
-    if config.is_some_and(headwork_adapters::host::zellij::default_mode_locked) {
-        return Check::warn(
-            "zellij-locked",
-            "the Zellij config sets `default_mode \"locked\"`: headwork cannot press the key that keeps its sessions \
-             alive when you switch away from them, so Zellij deletes the ones you never typed in",
-            "start Zellij in normal mode, or leave task sessions with `Ctrl o d` (detach)",
-        );
-    }
-    Check::ok("zellij-locked", "Zellij does not start in locked mode")
 }
 
 fn workspace_names(config: &Config, store: Option<&Store>) -> Vec<String> {
@@ -231,21 +212,6 @@ mod tests {
         assert_eq!(parse_version("zellij 1.2"), Some([1, 2, 0]), "two parts");
         assert_eq!(parse_version("zellij"), None, "none");
         assert!(parse_version("zellij 0.45.9") < Some(MIN_VERSION), "older");
-    }
-
-    #[test]
-    fn locked_mode_is_a_warning() {
-        assert_eq!(locked_check(None).status, super::super::Status::Ok, "none");
-        assert_eq!(
-            locked_check(Some("default_mode \"normal\"\n")).status,
-            super::super::Status::Ok,
-            "normal"
-        );
-        assert_eq!(
-            locked_check(Some("theme \"x\"\ndefault_mode \"locked\"\n")).status,
-            super::super::Status::Warn,
-            "locked"
-        );
     }
 
     fn parsed(text: &str) -> Result<Config, headwork_core::ConfigError> {

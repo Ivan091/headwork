@@ -353,8 +353,8 @@ pub trait TerminalHost: fmt::Debug {
         Vec::new()
     }
 
-    /// Gives every session the host made that never had client input one keypress of it (Zellij deletes such a
-    /// session when the user switches away from it). Sessions with a client attached are left for a later call.
+    /// Gives every live session the host made one Enter of client input (Zellij deletes a session that never had
+    /// one when the user switches away from it). Sessions with a client attached are left for a later call.
     /// A host with no such rule does nothing.
     ///
     /// # Errors

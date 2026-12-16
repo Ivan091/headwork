@@ -183,16 +183,20 @@ Zellij 0.46 deletes a session that never had input from a client when the user l
 (`write-chars`, `rename-tab`) does not count, a plain detach (`Ctrl o d`) never deletes a session. headwork's task
 sessions get no keypress, so without a fix the worker is ended and recorded `process-lost`.
 
-Every session `ensure_workspace` creates is therefore touched right after it is up: `Runner::touch_client` starts
-`zellij attach <session>` under a pty of 500x200 (`portable-pty`; no `ZELLIJ*` variables), drains its output, waits until
-`list-clients` shows it, writes `Ctrl o` then `Esc`, ends the client and waits for it to exit (at most `TOUCH_WAIT`, 8 s).
-The size keeps the session's view from shrinking. The tick stage `session_touches` does the same once for a live session
-that has a label folder and no `.touched` marker. Outcomes are events: `host-session-touched`, `host-touch-failed` (three
-attempts at most), `host-touch-skipped`. With `default_mode "locked"` in the Zellij config (`ZELLIJ_CONFIG_FILE`,
-`ZELLIJ_CONFIG_DIR`, `~/.config/zellij/config.kdl`, `%APPDATA%/Zellij/config/config.kdl`) `Ctrl o` would reach the pane,
-so the touch is skipped and `headwork doctor` warns (`zellij-locked`); leave such sessions with `Ctrl o d`.
-`docs/decisions/2026-12-16-zellij-untouched-sessions.md` holds the probes. A lost worker whose session Zellij deleted says
-so in its recap and in the event `host-session-deleted`.
+The flag behind the deletion (`terminal_command_submitted`) is set only by an Enter (`\r`) a real client writes into a
+focused terminal pane; `Ctrl o` and `Esc` do not set it (item 795), and it lives in the server, so the client may leave
+at once. headwork therefore gives a session one Enter on every open and spawn, whatever its panes or earlier touches:
+`Zellij::spawn`, `ensure_workspace` (new or reused session) and `ensure_workspace_in` call `touch`, which runs
+`Runner::touch_client`: `zellij attach <session>` under a pty of 500x200 (`portable-pty`; no `ZELLIJ*` variables) that
+answers the cursor query, waits until `list-clients` shows one client more than before, writes `\r`, ends the client and
+waits for it to exit (at most `TOUCH_WAIT`, 8 s). A process touches a session at most once a second (`TOUCH_DEBOUNCE`),
+so a burst of spawns costs one client. No marker is kept. The tick stage `session_touches` touches every live session that
+has a label folder and no client attached, every slow pass, as a safety net. Outcomes are events: `host-session-touched`,
+`host-touch-failed`; a touch never fails a spawn. An Enter needs no mode switch, so `default_mode "locked"` is no
+obstacle and there is no doctor check for it. The example `zellij_probe touch <session>` runs one touch by hand.
+`docs/decisions/2026-12-16-zellij-enter-touch.md` holds the choice; the earlier probes are in
+`docs/decisions/2026-12-16-zellij-untouched-sessions.md`. A lost worker whose session Zellij deleted says so in its recap
+and in the event `host-session-deleted`.
 
 ## Blocked state
 
