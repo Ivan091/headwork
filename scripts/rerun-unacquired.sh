@@ -13,7 +13,7 @@ dry_run="${2:-}"
 min_wait="${UNACQUIRED_MIN_SECONDS:-840}"
 max_attempts="${UNACQUIRED_MAX_ATTEMPTS:-3}"
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd; })"
 
 attempt=$(gh api "repos/$repo/actions/runs/$run_id" --jq .run_attempt)
 if (( attempt >= max_attempts )); then

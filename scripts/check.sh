@@ -202,6 +202,9 @@ checker="${NO_COMMENTS_CHECK:-$HOME/.claude/skills/no-comments/scripts/check.js}
 if [[ -f "$checker" ]]; then
   mapfile -t files < <(git ls-files -- ':!docs/' '*.rs' '*.sh' '*.yml' '*.sql')
   if (( ${#files[@]} )); then
+    if command -v cygpath > /dev/null; then
+      checker=$(cygpath -m "$checker")
+    fi
     node "$checker" "${files[@]}"
   fi
 elif [[ -n "${CI:-}" ]]; then

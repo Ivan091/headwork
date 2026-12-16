@@ -1,16 +1,10 @@
 //! The backlog status guard and the task-end table (`docs/backlog.md`, section 10), row by row.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "tests fail loudly on an unexpected error"
-)]
-
 use headwork_core::TaskState;
 use headwork_core::backlog::{
-    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DESK_PLAN_REASON, DateEffect,
-    DeskPlanFacts, EndedBy, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, MoveFacts,
-    MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, TaskEndEffect, TaskOutcome, on_linked_end,
-    on_task_end, transition,
+    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, EndedBy, ItemKind,
+    ItemStatus, LinkEffect, LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
+    TaskEndEffect, TaskOutcome, on_linked_end, on_task_end, transition,
 };
 
 fn blocked(reason: R, before: ReturnTo) -> BacklogStatus {
@@ -55,7 +49,6 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     go_default: false,
     live_children: 0,
     before_pause: None,
-    desk_plan: None,
 };
 
 const OWN: MoveFacts<'static> = MoveFacts {
@@ -2097,7 +2090,6 @@ fn only_the_user_and_the_orchestrator_unpause_to_the_status_or_the_block_it_had(
     );
     let was_lost = MoveFacts {
         before_pause: Some((R::TaskLost, Some("task headwork-x dropped"))),
-        desk_plan: None,
         ..PLAIN
     };
     assert_eq!(
@@ -2269,196 +2261,4 @@ fn a_forced_end_in_any_other_state_is_what_a_checked_end_is() {
             );
         }
     }
-}
-
-const DESK: DeskPlanFacts<'static> = DeskPlanFacts {
-    console_tier: true,
-    typed_turn: true,
-    kind: "code",
-    kind_listed: true,
-    kind_main_only: false,
-    is_child: false,
-    agent_owned: true,
-};
-
-fn planned(
-    facts: MoveFacts<'static>,
-    from: &BacklogStatus,
-    actor: A,
-) -> Result<ItemMove, MoveRefusal> {
-    transition(Some(from), &Target::Backlog, actor, &facts)
-}
-
-const fn desk_plan_facts(desk: DeskPlanFacts<'static>) -> MoveFacts<'static> {
-    MoveFacts {
-        via: MoveVia::DeskPlan,
-        analyzed: false,
-        reason: Some(DESK_PLAN_REASON),
-        desk_plan: Some(desk),
-        ..PLAIN
-    }
-}
-
-#[test]
-fn a_typed_plan_from_the_console_keeps_the_item_in_the_backlog_as_analyzed() {
-    let step = planned(desk_plan_facts(DESK), &BacklogStatus::Backlog, A::User).unwrap();
-    assert_eq!(step.kind, MoveKind::Analysis);
-    assert_eq!(step.to, BacklogStatus::Backlog);
-    assert_eq!(step.from, Some(ItemStatus::Backlog));
-    assert_eq!(step.link, LinkEffect::Clear);
-    assert!(!step.kind.ends_go(), "the go set with the plan stays");
-}
-
-#[test]
-fn a_planned_go_is_refused_row_by_row() {
-    type Case = (
-        &'static str,
-        fn(MoveFacts<'static>) -> MoveFacts<'static>,
-        fn(&MoveRefusal) -> bool,
-    );
-    let table: &[Case] = &[
-        (
-            "not typed",
-            |f| with_desk(f, |d| d.typed_turn = false),
-            |r| matches!(r, MoveRefusal::NotTyped),
-        ),
-        (
-            "not the console tier",
-            |f| with_desk(f, |d| d.console_tier = false),
-            |r| matches!(r, MoveRefusal::NotAllowed { .. }),
-        ),
-        (
-            "no desk facts",
-            |f| MoveFacts {
-                desk_plan: None,
-                ..f
-            },
-            |r| matches!(r, MoveRefusal::NotAllowed { .. }),
-        ),
-        (
-            "an epic",
-            |f| MoveFacts { is_epic: true, ..f },
-            |r| matches!(r, MoveRefusal::PlannedEpic),
-        ),
-        (
-            "an epic's child",
-            |f| with_desk(f, |d| d.is_child = true),
-            |r| matches!(r, MoveRefusal::PlannedChild),
-        ),
-        (
-            "the user's own item",
-            |f| with_desk(f, |d| d.agent_owned = false),
-            |r| matches!(r, MoveRefusal::PlannedForUser),
-        ),
-        (
-            "a main-only kind",
-            |f| with_desk(f, |d| d.kind_main_only = true),
-            |r| matches!(r, MoveRefusal::PlannedMainOnly(kind) if kind == "code"),
-        ),
-        (
-            "a main-only kind the config lists",
-            |f| {
-                with_desk(f, |d| {
-                    d.kind_main_only = true;
-                    d.kind_listed = true;
-                })
-            },
-            |r| matches!(r, MoveRefusal::PlannedMainOnly(_)),
-        ),
-        (
-            "a kind not listed",
-            |f| with_desk(f, |d| d.kind_listed = false),
-            |r| matches!(r, MoveRefusal::PlannedKindNotListed(kind) if kind == "code"),
-        ),
-        (
-            "analyzed",
-            |f| MoveFacts {
-                analyzed: true,
-                ..f
-            },
-            |r| matches!(r, MoveRefusal::PlannedAnalyzed),
-        ),
-        (
-            "a live task",
-            |f| MoveFacts {
-                live_task: Some("headwork-x"),
-                ..f
-            },
-            |r| matches!(r, MoveRefusal::TaskWorks(_)),
-        ),
-        (
-            "no project",
-            |f| MoveFacts {
-                has_project: false,
-                ..f
-            },
-            |r| matches!(r, MoveRefusal::NoProject),
-        ),
-    ];
-    for (name, change, expected) in table {
-        let facts = change(desk_plan_facts(DESK));
-        let refusal = planned(facts, &BacklogStatus::Backlog, A::User).unwrap_err();
-        assert!(expected(&refusal), "{name}: got {refusal:?}");
-    }
-}
-
-fn with_desk(
-    facts: MoveFacts<'static>,
-    change: fn(&mut DeskPlanFacts<'static>),
-) -> MoveFacts<'static> {
-    let mut desk = DESK;
-    change(&mut desk);
-    MoveFacts {
-        desk_plan: Some(desk),
-        ..facts
-    }
-}
-
-#[test]
-fn only_the_user_actor_plans_from_the_backlog() {
-    for actor in [A::Worker, A::Explorer, A::Headwork] {
-        let facts = MoveFacts {
-            linked_to_actor: true,
-            in_actor_epic: true,
-            ..desk_plan_facts(DESK)
-        };
-        assert!(
-            planned(facts, &BacklogStatus::Backlog, actor).is_err(),
-            "{actor:?}"
-        );
-    }
-    for from in [
-        BacklogStatus::InProgress,
-        BacklogStatus::Done,
-        BacklogStatus::Cancelled,
-        blocked(R::Decision, ReturnTo::Backlog),
-    ] {
-        assert!(
-            planned(desk_plan_facts(DESK), &from, A::User).is_err(),
-            "{from:?}"
-        );
-    }
-    assert!(
-        transition(None, &Target::Backlog, A::User, &desk_plan_facts(DESK)).is_err(),
-        "a new item"
-    );
-    assert!(
-        transition(
-            Some(&BacklogStatus::Backlog),
-            &Target::InProgress,
-            A::User,
-            &desk_plan_facts(DESK)
-        )
-        .is_err(),
-        "no start"
-    );
-}
-
-#[test]
-fn the_desk_plan_via_is_serialized_by_its_word() {
-    assert_eq!(
-        serde_json::to_value(MoveVia::DeskPlan).ok(),
-        Some(serde_json::json!("desk_plan"))
-    );
-    assert_eq!(DESK_PLAN_REASON, "planned with the user at the desk");
 }

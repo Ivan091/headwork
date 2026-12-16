@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd; })"
 source "$here/failing-tests.sh"
 
 repo="${GITHUB_REPOSITORY:?}"
