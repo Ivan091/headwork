@@ -11,7 +11,7 @@ killed and deleted afterwards).
 
 With `[machine] zellij_sessions = "task"` (the default) one Zellij session is one headwork workspace. With
 `zellij_sessions = "project"` a lead's or a task's workspace is a tab of one session per project, named after the
-project; the console and the desk keep sessions of their own (see "Tabs"). Zellij panes are headwork's panes and
+project; the desk and the consoles share the session `headwork-control` (see "Tabs"). Zellij panes are headwork's panes and
 surfaces (a pane never holds several tabs of its own, except a stack, below). Ids: a workspace is the session name
 (letters, digits, `-`, `_`; anything else in a title becomes `-`) or, for a tab, `<session>#<tab_id>` with Zellij's
 stable tab id; pane = surface = agent = `<session>:<n>` where `n` is the number of `terminal_<n>`, in either mode. An id
@@ -26,6 +26,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 | `workspaces` | `list-sessions -n` **[V]**; with project sessions also `action list-tabs -j` per session **[V]** | lines marked `EXITED` are ignored; "No active zellij sessions found." (exit 1) is an empty list; with project sessions every session is listed whole and with each tab (`<session>#<tab_id>`, titled with the tab name less ` · needs you`) |
 | `ensure_workspace` | live session of that name, else (after `delete-session <name>` when an `EXITED` one of that name exists **[V]**) `attach -b <name>` in `cwd` with a cleaned environment, the server outside the caller's Job Object **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
 | `workspace_exists` | `list-sessions -n`, and `action list-tabs -j` for a tab id, whatever `zellij_sessions` says | so tabs recorded under `"project"` are found after a switch back to `"task"` |
+| `ensure_control_tab` | with project sessions: the tab of that title in `headwork-control`, as `ensure_workspace_in`; else `ensure_workspace` of the role's workspace | desk and consoles |
 | `ensure_workspace_in` | with project sessions and a group: the tab of that title in the group's session, else a new one (see "Tabs") **[V]** | without either, `ensure_workspace` |
 | `spawn` | `-s S run --close-on-exit --no-focus --cwd D --name LABEL [...] -- argv` prints `terminal_<n>` **[V]** | the program runs directly, no shell |
 | `spawn` `Target::Tab` | plain `run` **[V]**; `run --tab-id T` into a tab workspace **[V]** | Zellij picks the biggest free area of the session's active tab, or of tab `T` |
@@ -83,8 +84,12 @@ both, an idle pane reads `Idle` (also with a dim suggestion after `❯`), a type
 leads and tasks in one session named after the project, one tab each, titled with what `place::workspace_title` names:
 the task's name for a lead and in `[layout] mode = "workspaces"`, else the project's (so in `panes` and `tabs` mode the
 project's tasks share the one tab named after the project). `place::workspace_for` passes the project as the group of
-`TerminalHost::ensure_workspace_in`; the console and the desk call `ensure_workspace` and keep sessions of their own; a
-lead's parts and helpers open as panes in the lead's tab, and a lead's release closes its tab. Checked on Zellij 0.46.1,
+`TerminalHost::ensure_workspace_in`; the desk and every console call `TerminalHost::ensure_control_tab`, which puts each in one shared session
+`headwork-control` as a tab titled with its name (`desk`, `console`, `console-2`, ...), touched like any new session; closing
+one closes only its tab, and a blocked mark or notify reaches its tab by the tab id kept as the session's workspace. Without
+`"project"` (and on other hosts) they keep the workspaces `headwork desk` and `headwork console`. Sessions `headwork-desk`
+and `headwork-console` left by an older version stay as they are and end when their last pane does; new opens go to
+`headwork-control`, so no migration note is needed. A lead's parts and helpers open as panes in the lead's tab, and a lead's release closes its tab. Checked on Zellij 0.46.1,
 Windows:
 
 | Fact | Checked |

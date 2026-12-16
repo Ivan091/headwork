@@ -244,6 +244,9 @@ pub fn variables_to_drop<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<St
         .collect()
 }
 
+/// The one session that holds the desk and every console as tabs when `zellij_sessions = "project"`.
+pub const CONTROL_SESSION: &str = "headwork-control";
+
 /// A Zellij session name made of what Zellij and a file name both take: letters, digits, `-` and `_`; anything else
 /// becomes `-`.
 #[must_use]
@@ -1708,6 +1711,27 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                     session_name(title)
                 ));
                 self.ensure_workspace(title, cwd)
+            }
+        }
+    }
+
+    fn ensure_control_tab(
+        &self,
+        workspace: &str,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<(WorkspaceId, bool), HostError> {
+        if !self.per_project {
+            return self.ensure_workspace(workspace, cwd);
+        }
+        match self.project_tab(CONTROL_SESSION, title, cwd) {
+            Ok(found) => Ok(found),
+            Err(error) => {
+                self.note(format!(
+                    "could not open the tab `{title}` in the Zellij session `{CONTROL_SESSION}` ({error}); fell back to the session `{}`",
+                    session_name(workspace)
+                ));
+                self.ensure_workspace(workspace, cwd)
             }
         }
     }

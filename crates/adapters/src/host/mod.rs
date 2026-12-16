@@ -314,6 +314,23 @@ pub trait TerminalHost: fmt::Debug {
         self.ensure_workspace(title, cwd)
     }
 
+    /// [`TerminalHost::ensure_workspace`] for the desk or a console: a host that keeps one shared control place (Zellij
+    /// with `zellij_sessions = "project"`: the session `headwork-control`, one tab per desk or console, titled
+    /// `title`) puts it there. Every other host gives the workspace named `workspace`, shared by all of that role.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn ensure_control_tab(
+        &self,
+        workspace: &str,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<(WorkspaceId, bool), HostError> {
+        let _ = title;
+        self.ensure_workspace(workspace, cwd)
+    }
+
     /// Whether `workspace` is open. Zellij answers for a tab id (`<session>#<tab_id>`) whatever `zellij_sessions` says,
     /// so workspaces recorded under one setting are still found under the other.
     ///

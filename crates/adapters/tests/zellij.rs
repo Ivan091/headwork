@@ -1064,6 +1064,65 @@ fn a_tab_with_the_title_in_the_project_session_is_found_even_when_marked() {
 }
 
 #[test]
+fn the_control_tab_is_a_session_of_its_own_while_project_sessions_are_off() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&["other\n", &ready(), &ready()]);
+    let (id, created) = host(&recorder, labels.path())
+        .ensure_control_tab("headwork desk", "desk", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(
+        (id.as_str(), created),
+        ("headwork-desk", true),
+        "the role's own session"
+    );
+    assert_eq!(
+        recorder.attached.borrow().as_slice(),
+        ["headwork-desk in C:/Code"],
+        "attached under the workspace name"
+    );
+}
+
+#[test]
+fn control_tabs_share_one_session_with_a_tab_each() {
+    let labels = common::tempdir();
+    let before = tabs(&[(0, 0, "desk")]);
+    let after = tabs(&[(0, 0, "desk"), (3, 1, "console")]);
+    let recorder =
+        Recorder::answering(&["headwork-control\n", &before, CLIENTS_ONE, "3\n", &after]);
+    let (id, created) = projects(&recorder, labels.path())
+        .ensure_control_tab("headwork console", "console", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(
+        (id.as_str(), created),
+        ("headwork-control#3", true),
+        "new tab"
+    );
+    assert!(
+        recorder.calls().contains(
+            &"-s headwork-control action new-tab --name console --cwd C:/Code --no-focus"
+                .to_owned()
+        ),
+        "new-tab line: {:?}",
+        recorder.calls()
+    );
+}
+
+#[test]
+fn an_open_control_tab_is_found_again() {
+    let labels = common::tempdir();
+    let listed = tabs(&[(0, 0, "desk"), (3, 1, "console \u{b7} needs you")]);
+    let recorder = Recorder::answering(&["headwork-control\n", &listed]);
+    let (id, created) = projects(&recorder, labels.path())
+        .ensure_control_tab("headwork console", "console", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(
+        (id.as_str(), created),
+        ("headwork-control#3", false),
+        "found"
+    );
+}
+
+#[test]
 fn a_fresh_project_session_renames_its_first_tab() {
     let labels = common::tempdir();
     let first = tabs(&[(0, 0, "Tab #1")]);
