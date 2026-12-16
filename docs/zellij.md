@@ -171,6 +171,24 @@ that name resurrects it with its old panes. `ensure_workspace` runs `delete-sess
 exists, removes the session's label files, and records a note (`TerminalHost::take_notes`) that `place::workspace_for`
 stores as the event `host-session-reset` **[V]**: after kill and a new `ensure_workspace`, the session had no old pane.
 
+## Session lifetime on a switch away
+
+Zellij 0.46 deletes a session that never had input from a client when the user leaves it through the session manager
+(`Ctrl o w`, then another session); no setting turns it off (upstream #5879). Input from the command line
+(`write-chars`, `rename-tab`) does not count, a plain detach (`Ctrl o d`) never deletes a session. headwork's task
+sessions get no keypress, so without a fix the worker is ended and recorded `process-lost`.
+
+Every session `ensure_workspace` creates is therefore touched right after it is up: `Runner::touch_client` starts
+`zellij attach <session>` under a pty of 500x200 (`portable-pty`; no `ZELLIJ*` variables), drains its output, waits until
+`list-clients` shows it, writes `Ctrl o` then `Esc`, ends the client and waits for it to exit (at most `TOUCH_WAIT`, 8 s).
+The size keeps the session's view from shrinking. The tick stage `session_touches` does the same once for a live session
+that has a label folder and no `.touched` marker. Outcomes are events: `host-session-touched`, `host-touch-failed` (three
+attempts at most), `host-touch-skipped`. With `default_mode "locked"` in the Zellij config (`ZELLIJ_CONFIG_FILE`,
+`ZELLIJ_CONFIG_DIR`, `~/.config/zellij/config.kdl`, `%APPDATA%/Zellij/config/config.kdl`) `Ctrl o` would reach the pane,
+so the touch is skipped and `headwork doctor` warns (`zellij-locked`); leave such sessions with `Ctrl o d`.
+`docs/decisions/2026-12-16-zellij-untouched-sessions.md` holds the probes. A lost worker whose session Zellij deleted says
+so in its recap and in the event `host-session-deleted`.
+
 ## Blocked state
 
 headwork adds the question to the pane title (`<label> · needs you: Red or blue? (1 Red · 2 Blue)`) and sends `prompt
@@ -210,6 +228,9 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
   so a busy pane reads `Busy` **[V]**; panes split from such a session are 25 columns wide.
 - A client shows one session, and in `workspaces` mode with `zellij_sessions = "task"` every task has its own session, so
   the user switches sessions to see another task; with `"project"` the project's tasks are tabs of one session.
+- A session nobody typed in is deleted when the user switches away through the session manager unless headwork touched it
+  (see "Session lifetime on a switch away"); not with locked mode, where `Ctrl o d` (detach) is the safe way out. The
+  Windows (ConPTY) touch is not verified yet.
 - Claude Code reports no state to Zellij on Windows (see "States").
 - The server's environment is that of whoever created the session (cleaned as above).
 - A stack made with no client attached hides the covered panes (`is_suppressed`) instead of collapsing them; it is the same

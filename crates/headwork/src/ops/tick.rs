@@ -336,6 +336,7 @@ pub fn tick_pass(
     run.stage("lost_sessions", Run::lost_sessions)?;
     run.stage("auto_resumes", Run::auto_resumes)?;
     run.stage("orphan_panes", Run::orphan_panes)?;
+    run.stage("session_touches", Run::session_touches)?;
     run.stage("titles", |run| run.titles())?;
     run.stage("pull_requests", Run::pull_requests)?;
     run.stage("pr_comments", Run::pr_comments)?;
@@ -1475,6 +1476,19 @@ impl<'b> Run<'_, 'b> {
         if self.report.host_up {
             super::title::reassert(self.store, self.env())?;
         }
+        Ok(())
+    }
+
+    /// Gives every Zellij session headwork made that never had client input one keypress of it, and records what the
+    /// host did as events.
+    fn session_touches(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        let env = self.env();
+        let touched = env.host.touch_untouched();
+        super::place::record_host_events(self.store, env.host, env.actor, None)?;
+        touched?;
         Ok(())
     }
 

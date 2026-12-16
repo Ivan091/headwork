@@ -7,6 +7,7 @@
 use anyhow::Result;
 
 use crate::home::Home;
+use headwork_adapters::host::SurfaceId;
 use headwork_core::{MachineMode, RecapKind, SessionState, TaskState, Trigger};
 use headwork_store::{SessionRow, Store, StoreError, TaskId};
 use serde::Serialize;
@@ -20,6 +21,12 @@ pub const RUNNING: [TaskState; 4] = [
     TaskState::InReview,
     TaskState::Merged,
 ];
+
+/// What the interrupted recap and the `host-session-deleted` event say when the host deleted the session itself.
+pub const ZELLIJ_DELETED: &str = "the Zellij session was deleted (gone without a headwork close)";
+
+/// The event kind that records [`ZELLIJ_DELETED`].
+pub const EVENT_SESSION_DELETED: &str = "host-session-deleted";
 
 /// Why a running task's session counts as lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -89,6 +96,23 @@ pub fn mark(
         LostCause::SessionEnded => "the session ended",
         LostCause::Launcher | LostCause::Pane => "the session was found gone",
     };
+    let deleted = session
+        .host_surface
+        .as_deref()
+        .is_some_and(|surface| env.host.session_deleted(&SurfaceId(surface.to_owned())));
+    let reason = if deleted {
+        store.append_event(
+            env.actor,
+            Some(id),
+            Some(&session.id),
+            EVENT_SESSION_DELETED,
+            &serde_json::json!({ "text": ZELLIJ_DELETED }),
+        )?;
+        format!("{reason}; {ZELLIJ_DELETED}")
+    } else {
+        reason.to_owned()
+    };
+    let reason = reason.as_str();
     let asked = store.supersede_session_asks_listed(
         &session.id,
         env.actor,

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use super::{
-    AgentId, Choice, Cursor, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
+    AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
     SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
 };
 
@@ -31,6 +31,8 @@ struct State {
     typed: bool,
     notify_error: Option<&'static str>,
     ping_error: Option<&'static str>,
+    events: Vec<HostEvent>,
+    deleted: Option<()>,
 }
 
 impl State {
@@ -215,6 +217,11 @@ impl FakeHost {
         self.state.borrow_mut().unreadable.push(surface.clone());
     }
 
+    /// Makes [`TerminalHost::session_deleted`] answer `deleted`.
+    pub fn set_session_deleted(&self, deleted: bool) {
+        self.state.borrow_mut().deleted = deleted.then_some(());
+    }
+
     /// Makes `ping` fail (`true`) or answer (`false`) from now on, as a host that is not running and then starts again.
     pub fn set_down(&self, down: bool) {
         self.state.borrow_mut().ping_error = down.then_some("the host is not running");
@@ -340,7 +347,24 @@ impl TerminalHost for FakeHost {
             },
         ));
         state.calls.push(format!("new-workspace {title}"));
+        state.events.push(HostEvent {
+            kind: "host-session-touched",
+            text: title.to_owned(),
+        });
         Ok((id, true))
+    }
+
+    fn take_events(&self) -> Vec<HostEvent> {
+        std::mem::take(&mut self.state.borrow_mut().events)
+    }
+
+    fn touch_untouched(&self) -> Result<(), HostError> {
+        self.record("touch-untouched".to_owned());
+        Ok(())
+    }
+
+    fn session_deleted(&self, _surface: &SurfaceId) -> bool {
+        self.state.borrow().deleted.is_some()
     }
 
     fn spawn(
