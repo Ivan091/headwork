@@ -2185,7 +2185,7 @@ impl<'a> Server<'a> {
         } else {
             None
         };
-        let untracked = self.untracked_pr_links(task, &links, pr.as_ref())?;
+        let untracked = self.untracked_pr_links(&links, pr.as_ref());
         let note = match (note, untracked) {
             (Some(note), Some(extra)) => Some(format!("{note} {extra}")),
             (note, extra) => note.or(extra),
@@ -2197,25 +2197,24 @@ impl<'a> Server<'a> {
         to_text(&reply)
     }
 
-    fn untracked_pr_links(
-        &self,
-        task: &Task,
-        links: &[String],
-        reported: Option<&NewPr>,
-    ) -> Result<Option<String>> {
-        let recorded = self.store.recorded_prs(task.id)?;
-        let notes: Vec<String> = links
-            .iter()
-            .filter_map(|link| parse_pr(link).ok().map(|parsed| (link, parsed)))
-            .filter(|(_, parsed)| {
-                reported.is_none_or(|pr| pr.url != parsed.url)
-                    && !recorded.iter().any(|known| known.url == parsed.url)
-            })
-            .map(|(link, _)| {
-                format!("{link} is not tracked as this task's pull request; if you work on it, report it as `pr`.")
-            })
-            .collect();
-        Ok((!notes.is_empty()).then(|| notes.join(" ")))
+    fn untracked_pr_links(&self, links: &[String], reported: Option<&NewPr>) -> Option<String> {
+        let mut notes: Vec<String> = Vec::new();
+        for link in links {
+            let Ok(parsed) = parse_pr(link) else { continue };
+            let tracked = reported.is_some_and(|pr| {
+                pr.repo.eq_ignore_ascii_case(&parsed.repo) && pr.number == parsed.number
+            }) || self
+                .store
+                .pr_recorded_anywhere(&parsed.repo, parsed.number)
+                .unwrap_or(true);
+            let note = format!(
+                "{link} is not tracked as this task's pull request; if you work on it, report it as `pr`."
+            );
+            if !tracked && !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 
     fn auto_start(

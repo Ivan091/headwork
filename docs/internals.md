@@ -49,7 +49,7 @@ after it became interrupted, at most once per 12 h (event `auto-resume` with the
 room (`Refusal::is_room`) is left silently, with no event, and tried again on a later tick; a task with no interrupted transition counts
 as settled. Leads come before parts; a part whose lead is not back is skipped without an event and tried again later.
 A task may deliver in several pull requests: close and the tick find them through one lookup (`ops/prs.rs`: recorded
-URLs, the stored branch, the branch checked out; a pull request opened before the task, such as a teammate's, is adopted by `report` with `pr`, `docs/decisions/2026-12-16-adopt-pr-by-report.md`), a later pull request takes a `merged` task back to `in_review`, and
+URLs, the stored branch, the branch checked out; a pull request opened before the task, such as a teammate's, is adopted by `report` with `pr`, `docs/decisions/2026-12-16-adopt-pr-by-report.md`; the `report` reply notes a pull request URL only in `links`), a later pull request takes a `merged` task back to `in_review`, and
 `finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close; `headwork clean` deletes the lock files of closed tasks that no finisher holds
 (`locks` in its report, `docs/decisions/2026-11-29-clean-sweeps-close-locks.md`).
 A lead gets helper worktrees for its parts from the worker tool `worktree_add` (`ops/helpers.rs`, migration 0012): made by
