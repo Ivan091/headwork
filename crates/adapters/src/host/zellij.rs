@@ -1242,9 +1242,22 @@ impl<R: Runner> Zellij<R> {
     fn listed(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
         let args = ["-s", session, "action", "list-panes", "--json", "--all"];
         let text = self.runner.run(None, &args)?;
-        parse_panes(&text).map_err(|source| HostError::Parse {
-            command: args.join(" "),
-            source,
+        parse_panes(&text).map_err(|source| {
+            if self
+                .sessions()
+                .is_ok_and(|live| !live.iter().any(|name| name == session))
+            {
+                return HostError::Failed {
+                    command: args.join(" "),
+                    message: format!(
+                        "session `{session}` not found: it ended while its panes were listed"
+                    ),
+                };
+            }
+            HostError::Parse {
+                command: args.join(" "),
+                source,
+            }
         })
     }
 
@@ -1782,8 +1795,12 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn surfaces(&self, workspace: &WorkspaceId) -> Result<Vec<SurfaceId>, HostError> {
         let (session, tab) = workspace_parts(workspace.as_str())?;
-        Ok(self
-            .terminals(session)?
+        let listed = match self.terminals(session) {
+            Ok(listed) => listed,
+            Err(error) if is_gone(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(listed
             .into_iter()
             .filter(|pane| pane.in_tab(tab))
             .map(|pane| SurfaceId(format!("{session}:{}", pane.id)))
