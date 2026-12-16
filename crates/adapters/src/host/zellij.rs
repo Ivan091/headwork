@@ -447,13 +447,29 @@ impl Runner for Cli {
             .master
             .try_clone_reader()
             .map_err(|error| failed(error.to_string()))?;
-        let mut writer = pair
-            .master
-            .take_writer()
-            .map_err(|error| failed(error.to_string()))?;
+        let writer = std::sync::Arc::new(std::sync::Mutex::new(
+            pair.master
+                .take_writer()
+                .map_err(|error| failed(error.to_string()))?,
+        ));
+        let answerer = std::sync::Arc::clone(&writer);
         std::thread::spawn(move || {
             let mut sink = [0_u8; 4096];
-            while reader.read(&mut sink).is_ok_and(|read| read > 0) {}
+            let mut queries = CursorQueries::default();
+            while let Ok(read) = reader.read(&mut sink) {
+                let Some(chunk) = sink.get(..read).filter(|chunk| !chunk.is_empty()) else {
+                    break;
+                };
+                for _ in 0..queries.feed(chunk) {
+                    if let Ok(mut answer) = answerer.lock() {
+                        drop(
+                            answer
+                                .write_all(CURSOR_ANSWER)
+                                .and_then(|()| answer.flush()),
+                        );
+                    }
+                }
+            }
         });
         let step = Duration::from_millis(100);
         let mut waited = Duration::ZERO;
@@ -464,10 +480,13 @@ impl Runner for Cli {
             seen = attached();
         }
         let pressed = if seen {
-            let mut press = |bytes: &[u8]| {
-                writer
+            let press = |bytes: &[u8]| {
+                let mut input = writer
+                    .lock()
+                    .map_err(|_| failed("the touch client's input is poisoned".to_owned()))?;
+                input
                     .write_all(bytes)
-                    .and_then(|()| writer.flush())
+                    .and_then(|()| input.flush())
                     .map_err(|error| failed(error.to_string()))
             };
             let first = press(b"\x0f");
@@ -727,6 +746,45 @@ pub fn parse_sessions(text: &str) -> Vec<String> {
         .filter_map(|line| line.split_whitespace().next())
         .map(str::to_owned)
         .collect()
+}
+
+/// The cursor position query (DSR 6) a terminal must answer. The Windows pseudo console sends it once at start and
+/// holds the client's output until the answer comes, so a touch client that never answers never attaches.
+const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+
+/// The answer to [`CURSOR_QUERY`]: the cursor at the top left corner.
+const CURSOR_ANSWER: &[u8] = b"\x1b[1;1R";
+
+/// Counts the cursor position queries in a pty's output read in chunks, a query split across two chunks included.
+#[derive(Debug, Default)]
+pub struct CursorQueries {
+    carry: Vec<u8>,
+}
+
+impl CursorQueries {
+    /// The number of queries that end in `chunk`.
+    pub fn feed(&mut self, chunk: &[u8]) -> usize {
+        self.carry.extend_from_slice(chunk);
+        let found = self
+            .carry
+            .windows(CURSOR_QUERY.len())
+            .filter(|window| *window == CURSOR_QUERY)
+            .count();
+        let keep = if self.carry.ends_with(CURSOR_QUERY) {
+            0
+        } else {
+            (1..CURSOR_QUERY.len())
+                .rev()
+                .find(|&tail| {
+                    self.carry
+                        .ends_with(CURSOR_QUERY.get(..tail).unwrap_or_default())
+                })
+                .unwrap_or(0)
+        };
+        let start = self.carry.len() - keep;
+        self.carry.drain(..start);
+        found
+    }
 }
 
 /// Parses `zellij action list-clients`: the ids of the attached clients; the header, blank lines and any other text read as none.
