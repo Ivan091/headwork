@@ -200,12 +200,13 @@ pub(super) fn lead_workspace(store: &Store, env: &Env<'_>, lead: TaskId) -> Resu
         .session_of(lead)?
         .and_then(|session| session.host_workspace)
         .map(WorkspaceId);
+    if let Some(id) = &recorded
+        && env.host.workspace_exists(id)?
+    {
+        return Ok(id.clone());
+    }
     let open = env.host.workspaces()?;
-    let found = recorded
-        .as_ref()
-        .and_then(|id| open.iter().find(|w| &w.id == id))
-        .or_else(|| open.iter().find(|w| w.title == title));
-    match found {
+    match open.iter().find(|w| w.title == title) {
         Some(workspace) => Ok(workspace.id.clone()),
         None => bail!(
             "the workspace of the lead {title} is gone (recorded: {}); a part or helper opens only in its lead's workspace",

@@ -12,6 +12,7 @@ mod common;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use headwork_adapters::host::zellij::{
     Client, ListedPane, Runner, Zellij, pane_tree, parse_clients, parse_panes, parse_sessions,
@@ -1125,8 +1126,10 @@ fn a_new_tab_that_never_appears_falls_back_to_a_session_of_its_own() {
         CLIENTS_ONE,
         "4\n",
         &before,
+        &before,
         CLIENTS_ONE,
         "4\n",
+        &before,
         &before,
         "proj\n",
         &ready(),
@@ -1301,6 +1304,274 @@ fn a_blocked_pane_marks_its_tab_only_with_project_sessions() {
         !off.calls().iter().any(|call| call.contains("rename-tab")),
         "no tab rename: {:?}",
         off.calls()
+    );
+}
+
+fn new_tabs(recorder: &Recorder) -> usize {
+    recorder
+        .calls()
+        .iter()
+        .filter(|call| call.contains("action new-tab"))
+        .count()
+}
+
+fn falls_back(recorder: &Recorder, zellij: &Zellij<&Recorder>) {
+    let (id, created) = zellij
+        .ensure_workspace_in(Some("proj"), "alpha", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!((id.as_str(), created), ("alpha", true), "own session");
+    let notes = zellij.take_notes();
+    assert!(
+        notes.len() == 1 && notes.first().unwrap().contains("proj"),
+        "one note naming the project session: {notes:?}"
+    );
+    assert_eq!(
+        recorder.attached.borrow().last().unwrap(),
+        "alpha in C:/Code",
+        "attached under the title"
+    );
+}
+
+#[test]
+fn panes_of_a_project_session_belong_to_their_tab() {
+    let labels = common::tempdir();
+    let shown = listing(&[
+        plugin(),
+        tabbed(
+            &json_pane(3, "x", Some("claude"), (0, 1, 50, 48), "Idle"),
+            1,
+        ),
+    ]);
+    let recorder = Recorder::answering(&["hw\n", &shown]);
+    let found = projects(&recorder, labels.path()).panes().unwrap();
+    assert_eq!(found.len(), 1, "one program");
+    assert_eq!(
+        found.first().unwrap().workspace,
+        Some(WorkspaceId("hw#1".to_owned())),
+        "workspace is the tab"
+    );
+}
+
+#[test]
+fn workspaces_skip_a_session_whose_tabs_cannot_be_listed() {
+    let labels = common::tempdir();
+    let listed = tabs(&[(0, 0, "alpha")]);
+    let recorder = Recorder::answering(&["a\nb\nc\n"])
+        .then_failing("No session named \"a\" found.")
+        .then_failing("boom")
+        .then_answering(&listed);
+    let found = projects(&recorder, labels.path()).workspaces().unwrap();
+    let ids: Vec<&str> = found
+        .iter()
+        .map(|workspace| workspace.id.as_str())
+        .collect();
+    assert_eq!(ids, ["a", "b", "c", "c#0"], "the others are still listed");
+}
+
+#[test]
+fn no_attached_user_in_list_clients_means_no_client() {
+    let labels = common::tempdir();
+    let before = tabs(&[(0, 0, "other")]);
+    let after = tabs(&[(0, 0, "other"), (4, 1, "alpha")]);
+    let recorder = Recorder::answering(&["proj\n", &before])
+        .then_failing("No user is attached to this session")
+        .then_answering(CLIENTS_ONE)
+        .then_answering("4\n")
+        .then_answering(&after);
+    let (id, created) = projects(&recorder, labels.path())
+        .ensure_workspace_in(Some("proj"), "alpha", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!((id.as_str(), created), ("proj#4", true), "new tab");
+    assert!(
+        recorder
+            .calls()
+            .contains(&"[hidden client] proj".to_owned()),
+        "hidden client: {:?}",
+        recorder.calls()
+    );
+}
+
+#[test]
+fn a_hidden_client_that_never_attaches_falls_back_to_a_session_of_its_own() {
+    let labels = common::tempdir();
+    let before = tabs(&[(0, 0, "other")]);
+    let recorder = Recorder::answering(&[
+        "proj\n",
+        &before,
+        CLIENTS_HEADER,
+        CLIENTS_HEADER,
+        "proj\n",
+        &ready(),
+        &ready(),
+    ]);
+    let zellij = projects(&recorder, labels.path()).with_client_wait(Duration::ZERO);
+    falls_back(&recorder, &zellij);
+    assert!(
+        recorder
+            .calls()
+            .contains(&"[hidden client] proj".to_owned()),
+        "hidden client started: {:?}",
+        recorder.calls()
+    );
+}
+
+#[test]
+fn unparseable_new_tab_output_counts_as_no_tab() {
+    let labels = common::tempdir();
+    let before = tabs(&[(0, 0, "other")]);
+    let recorder = Recorder::answering(&[
+        "proj\n",
+        &before,
+        CLIENTS_ONE,
+        "oops\n",
+        &before,
+        CLIENTS_ONE,
+        "oops\n",
+        &before,
+        "proj\n",
+        &ready(),
+        &ready(),
+    ]);
+    let zellij = projects(&recorder, labels.path());
+    falls_back(&recorder, &zellij);
+    assert_eq!(new_tabs(&recorder), 2, "tried twice");
+}
+
+#[test]
+fn a_tab_is_found_by_title_after_a_lying_id_without_a_second_new_tab() {
+    let labels = common::tempdir();
+    let before = tabs(&[(0, 0, "other")]);
+    let titled = tabs(&[(0, 0, "other"), (7, 1, "alpha")]);
+    let recorder = Recorder::answering(&["proj\n", &before, CLIENTS_ONE, "4\n", &before, &titled]);
+    let (id, created) = projects(&recorder, labels.path())
+        .ensure_workspace_in(Some("proj"), "alpha", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!((id.as_str(), created), ("proj#7", true), "found by title");
+    assert_eq!(new_tabs(&recorder), 1, "one new-tab call");
+}
+
+#[test]
+fn a_fresh_session_whose_first_tab_cannot_be_renamed_is_closed_before_the_fallback() {
+    let labels = common::tempdir();
+    let first = tabs(&[(0, 0, "Tab #1")]);
+    let recorder = Recorder::answering(&["other\n", &ready(), &ready(), &first])
+        .then_failing("boom")
+        .then_answering("")
+        .then_answering("")
+        .then_answering("other\n")
+        .then_answering(&ready())
+        .then_answering(&ready());
+    let zellij = projects(&recorder, labels.path());
+    falls_back(&recorder, &zellij);
+    let calls = recorder.calls();
+    assert!(
+        calls.contains(&"kill-session proj".to_owned()),
+        "killed: {calls:?}"
+    );
+    assert!(
+        calls.contains(&"delete-session proj".to_owned()),
+        "deleted: {calls:?}"
+    );
+}
+
+#[test]
+fn a_tab_stays_marked_while_another_pane_of_it_is_blocked() {
+    let labels = common::tempdir();
+    let shown = listing(&[
+        plugin(),
+        tabbed(
+            &json_pane(
+                3,
+                "a \u{b7} needs you: q",
+                Some("claude"),
+                (0, 1, 25, 48),
+                "Idle",
+            ),
+            1,
+        ),
+        tabbed(
+            &json_pane(
+                4,
+                "b \u{b7} needs you: q",
+                Some("claude"),
+                (25, 1, 25, 48),
+                "Idle",
+            ),
+            1,
+        ),
+    ]);
+    let recorder = Recorder::answering(&[&shown]);
+    projects(&recorder, labels.path())
+        .clear_blocked(&surface(3))
+        .unwrap();
+    let calls = recorder.calls();
+    assert_eq!(calls.len(), 2, "list and rename-pane only: {calls:?}");
+    assert!(
+        !calls.iter().any(|call| call.contains("rename-tab")),
+        "tab mark kept: {calls:?}"
+    );
+}
+
+#[test]
+fn clearing_a_blocked_pane_strips_the_tab_mark_even_with_project_sessions_off() {
+    let labels = common::tempdir();
+    let shown = listing(&[
+        plugin(),
+        tabbed(
+            &json_pane(3, "w", Some("claude"), (0, 1, 50, 48), "Idle"),
+            1,
+        ),
+    ]);
+    let marked = tabs(&[(1, 0, "beta \u{b7} needs you")]);
+    let recorder = Recorder::answering(&[&shown, &marked]);
+    host(&recorder, labels.path())
+        .clear_blocked(&surface(3))
+        .unwrap();
+    assert_eq!(
+        recorder.calls().last().unwrap(),
+        "-s hw action rename-tab-by-id 1 beta",
+        "suffix stripped"
+    );
+}
+
+#[test]
+fn a_workspace_exists_when_its_session_and_tab_do() {
+    let labels = common::tempdir();
+    let listed = tabs(&[(1, 0, "alpha")]);
+    let tab = |id: &str| WorkspaceId(id.to_owned());
+
+    let session = Recorder::answering(&["hw\n"]);
+    assert!(
+        host(&session, labels.path())
+            .workspace_exists(&ws())
+            .unwrap(),
+        "session present"
+    );
+    let present = Recorder::answering(&["hw\n", &listed]);
+    assert!(
+        host(&present, labels.path())
+            .workspace_exists(&tab("hw#1"))
+            .unwrap(),
+        "tab present with project sessions off"
+    );
+    let absent = Recorder::answering(&["hw\n", &listed]);
+    assert!(
+        !host(&absent, labels.path())
+            .workspace_exists(&tab("hw#2"))
+            .unwrap(),
+        "tab absent"
+    );
+    let missing = Recorder::answering(&["other\n"]);
+    assert!(
+        !host(&missing, labels.path())
+            .workspace_exists(&tab("hw#1"))
+            .unwrap(),
+        "session missing"
+    );
+    assert_eq!(
+        missing.calls(),
+        ["list-sessions -n"],
+        "no list-tabs for a missing session"
     );
 }
 

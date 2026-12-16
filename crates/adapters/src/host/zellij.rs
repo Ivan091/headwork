@@ -98,7 +98,8 @@ const TAB_BLOCKED: &str = " \u{b7} needs you";
 
 const TAB_MARK: char = '#';
 
-const CLIENT_WAIT: Duration = Duration::from_secs(5);
+/// How long [`Zellij`] waits for its hidden client to be listed before it gives up on a tab.
+pub const CLIENT_WAIT: Duration = Duration::from_secs(5);
 
 /// A tab's title without the mark `show_blocked` adds.
 #[must_use]
@@ -854,6 +855,7 @@ pub struct Zellij<R> {
     shell: PathBuf,
     notes: std::sync::Mutex<Vec<String>>,
     per_project: bool,
+    client_wait: Duration,
 }
 
 impl<R: Runner> Zellij<R> {
@@ -866,6 +868,16 @@ impl<R: Runner> Zellij<R> {
             shell: crate::shell::default_shell(),
             notes: std::sync::Mutex::new(Vec::new()),
             per_project: false,
+            client_wait: CLIENT_WAIT,
+        }
+    }
+
+    /// The same host waiting at most `client_wait` for its hidden client ([`CLIENT_WAIT`] by default).
+    #[must_use]
+    pub fn with_client_wait(self, client_wait: Duration) -> Self {
+        Self {
+            client_wait,
+            ..self
         }
     }
 
@@ -1127,7 +1139,11 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn has_client(&self, session: &str) -> Result<bool, HostError> {
-        self.clients(session).map(|clients| !clients.is_empty())
+        match self.clients(session) {
+            Ok(clients) => Ok(!clients.is_empty()),
+            Err(HostError::Failed { message, .. }) if message.contains(NO_CLIENT) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn wait_for_client(&self, session: &str) -> Result<(), HostError> {
@@ -1137,10 +1153,10 @@ impl<R: Runner> Zellij<R> {
             if self.has_client(session)? {
                 return Ok(());
             }
-            if waited >= CLIENT_WAIT {
+            if waited >= self.client_wait {
                 return Err(HostError::Missing(format!(
-                    "the hidden client of session `{session}` did not attach within {} s",
-                    CLIENT_WAIT.as_secs()
+                    "the hidden client of session `{session}` did not attach within {} ms",
+                    self.client_wait.as_millis()
                 )));
             }
             std::thread::sleep(step);
@@ -1183,9 +1199,20 @@ impl<R: Runner> Zellij<R> {
             .then_some(tab))
     }
 
+    fn titled_tab(&self, session: &str, title: &str) -> Result<Option<u32>, HostError> {
+        Ok(self
+            .tabs(session)?
+            .iter()
+            .find(|tab| tab_title(&tab.name) == title)
+            .map(|tab| tab.tab_id))
+    }
+
     fn new_tab(&self, session: &str, title: &str, cwd: &Path) -> Result<u32, HostError> {
         for _ in 0..2 {
             if let Some(tab) = self.new_tab_once(session, title, cwd)? {
+                return Ok(tab);
+            }
+            if let Some(tab) = self.titled_tab(session, title)? {
                 return Ok(tab);
             }
         }
@@ -1208,7 +1235,11 @@ impl<R: Runner> Zellij<R> {
                 HostError::Missing(format!("the new session `{session}` has no tab"))
             })?;
             let id = first.tab_id.to_string();
-            self.act(session, None, &["action", "rename-tab-by-id", &id, title])?;
+            if let Err(error) = self.act(session, None, &["action", "rename-tab-by-id", &id, title])
+            {
+                drop(self.close_workspace(&WorkspaceId(session.to_owned())));
+                return Err(error);
+            }
             return Ok((tab_workspace(session, first.tab_id), true));
         }
         if let Some(open) = tabs.iter().find(|tab| tab_title(&tab.name) == title) {
@@ -1227,7 +1258,7 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn mark_tab(&self, session: &str, tab: Option<u32>, blocked: bool) -> Result<(), HostError> {
-        let Some(tab) = tab.filter(|_| self.per_project) else {
+        let Some(tab) = tab.filter(|_| self.per_project || !blocked) else {
             return Ok(());
         };
         let Some(listed) = self
@@ -1324,10 +1355,8 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             if !self.per_project {
                 continue;
             }
-            let tabs = match self.tabs(&name) {
-                Ok(tabs) => tabs,
-                Err(error) if is_gone(&error) => continue,
-                Err(error) => return Err(error),
+            let Ok(tabs) = self.tabs(&name) else {
+                continue;
             };
             found.extend(tabs.iter().map(|tab| Workspace {
                 id: tab_workspace(&name, tab.tab_id),
@@ -1351,7 +1380,8 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             Ok(found) => Ok(found),
             Err(error) => {
                 self.note(format!(
-                    "could not open the tab `{title}` in the Zellij session `{session}` ({error}); opened a session of its own"
+                    "could not open the tab `{title}` in the Zellij session `{session}` ({error}); fell back to the session `{}`",
+                    session_name(title)
                 ));
                 self.ensure_workspace(title, cwd)
             }
@@ -1652,7 +1682,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             .split_once(BLOCKED_MARK)
             .map_or(pane.title.as_str(), |(base, _)| base);
         tolerate_gone(self.rename_surface(surface, &format!("{base}{BLOCKED_MARK}{shown}")))?;
-        tolerate_gone(self.mark_tab(session, pane.tab_id, true))?;
+        drop(self.mark_tab(session, pane.tab_id, true));
         self.notice(session, number, &format!("needs you: {shown}"))
     }
 
@@ -1669,7 +1699,28 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         if let Some((base, _)) = pane.title.split_once(BLOCKED_MARK) {
             tolerate_gone(self.rename_surface(surface, base))?;
         }
-        tolerate_gone(self.mark_tab(session, pane.tab_id, false))
+        let still_waiting = listed.iter().any(|other| {
+            other.id != number && other.tab_id == pane.tab_id && other.title.contains(BLOCKED_MARK)
+        });
+        if !still_waiting {
+            drop(self.mark_tab(session, pane.tab_id, false));
+        }
+        Ok(())
+    }
+
+    fn workspace_exists(&self, workspace: &WorkspaceId) -> Result<bool, HostError> {
+        let (session, tab) = workspace_parts(workspace.as_str())?;
+        if !self.sessions()?.iter().any(|name| name == session) {
+            return Ok(false);
+        }
+        let Some(tab) = tab else {
+            return Ok(true);
+        };
+        match self.tabs(session) {
+            Ok(tabs) => Ok(tabs.iter().any(|listed| listed.tab_id == tab)),
+            Err(error) if is_gone(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn take_notes(&self) -> Vec<String> {

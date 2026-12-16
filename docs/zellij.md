@@ -25,6 +25,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 | `ping` | `zellij --version` **[V]** | Zellij has no always-on server; failing to run it is `NotRunning` |
 | `workspaces` | `list-sessions -n` **[V]**; with project sessions also `action list-tabs -j` per session **[V]** | lines marked `EXITED` are ignored; "No active zellij sessions found." (exit 1) is an empty list; with project sessions every session is listed whole and with each tab (`<session>#<tab_id>`, titled with the tab name less ` · needs you`) |
 | `ensure_workspace` | live session of that name, else (after `delete-session <name>` when an `EXITED` one of that name exists **[V]**) `attach -b <name>` in `cwd` with a cleaned environment, the server outside the caller's Job Object **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
+| `workspace_exists` | `list-sessions -n`, and `action list-tabs -j` for a tab id, whatever `zellij_sessions` says | so tabs recorded under `"project"` are found after a switch back to `"task"` |
 | `ensure_workspace_in` | with project sessions and a group: the tab of that title in the group's session, else a new one (see "Tabs") **[V]** | without either, `ensure_workspace` |
 | `spawn` | `-s S run --close-on-exit --no-focus --cwd D --name LABEL [...] -- argv` prints `terminal_<n>` **[V]** | the program runs directly, no shell |
 | `spawn` `Target::Tab` | plain `run` **[V]**; `run --tab-id T` into a tab workspace **[V]** | Zellij picks the biggest free area of the session's active tab, or of tab `T` |
@@ -43,7 +44,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 | `send_key` | `send-keys Enter`, `send-keys Esc`, `send-keys "Ctrl c"` **[V]**; a char as text **[V]** | Enter submits Claude's prompt, Esc interrupts its turn, `1` picks an `AskUserQuestion` option **[V]** |
 | `rename_surface` | `action rename-pane --pane-id` **[V]** | a missing pane exits 0 |
 | `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, with project sessions also `action rename-tab-by-id T "<tab> · needs you"` **[V]**, then `prompt notify` | see "Blocked state" |
-| `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]**, and ` · needs you` from the tab name **[V]** | |
+| `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]**, and ` · needs you` from the tab name **[V]** once no other pane of the tab carries the mark | the tab renames are best effort |
 | `notify` | `prompt notify` in the first terminal pane of every live session that has a client attached (`action list-clients`) **[V]** | no session: nothing to do; no client attached to any session: an error (see "Blocked state") |
 
 ## Environment
@@ -104,10 +105,11 @@ Windows:
    "Session server lifetime and resurrection").
 2. A fresh session: its first tab is renamed to `title` and returned as fresh, so its shell is replaced in place.
 3. Else a tab whose name, less ` · needs you`, is `title` is reused.
-4. Else `new-tab --name title --cwd cwd --no-focus`, returned as fresh. With no client attached it runs under a hidden
+4. Else `new-tab --name title --cwd cwd --no-focus`, returned as fresh (a fresh session whose first tab cannot be renamed
+   is closed first, so no stray session stays). With no client attached it runs under a hidden
    client (`Runner::hidden_client`: `zellij attach <project>` with `CREATE_NO_WINDOW`, also outside the caller's Job
    Object), waited for in `list-clients` for at most 5 s and ended right after. The printed id must then be in
-   `list-tabs`; one retry, then
+   `list-tabs`, else a tab of that title is looked for; one retry, then
 5. the fallback: a session of its own named after `title` (today's path), with a note (`take_notes`, stored as
    `host-session-reset`). On macOS `hidden_client` refuses, so with no client attached every task falls back.
 
@@ -197,6 +199,8 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
 
 ## Limits
 
+- With project sessions a workspace is one tab: a pane the user moves to another tab leaves it, and the tick reports the
+  worker's pane lost.
 - No tabs without a client: project sessions make each tab under a hidden client (Windows only); macOS falls back to a
   session per task.
 - No pid for a pane, no start time.

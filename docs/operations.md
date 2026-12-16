@@ -83,7 +83,7 @@ program in the terminal host, not an `Agent` subagent) with the `helper_tab` MCP
 `headwork:helper`, which does not keep the workspace open when the worker closes. See `docs/decisions.md` (2026-11-19, one workspace per worker).
 On the Zellij host a workspace is a session of its own unless `[machine] zellij_sessions = "project"`: then a project's
 leads and tasks are tabs of one session named after the project, and the console and the desk keep sessions of their own
-(`docs/zellij.md`, "Tabs").
+(`docs/zellij.md`, "Tabs"). There a closing workspace closes only its tab; the session ends with its last tab.
 
 ## Notification policy
 

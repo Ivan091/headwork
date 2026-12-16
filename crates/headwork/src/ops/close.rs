@@ -1131,7 +1131,7 @@ pub(super) fn surface_present(
             .iter()
             .any(|pane| &pane.surface == surface && pane.running));
     };
-    let exists = host.workspaces()?.iter().any(|w| &w.id == workspace);
+    let exists = host.workspace_exists(workspace)?;
     Ok(exists && host.surfaces(workspace)?.contains(surface))
 }
 

@@ -305,6 +305,16 @@ pub trait TerminalHost: fmt::Debug {
         self.ensure_workspace(title, cwd)
     }
 
+    /// Whether `workspace` is open. Zellij answers for a tab id (`<session>#<tab_id>`) whatever `zellij_sessions` says,
+    /// so workspaces recorded under one setting are still found under the other.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn workspace_exists(&self, workspace: &WorkspaceId) -> Result<bool, HostError> {
+        Ok(self.workspaces()?.iter().any(|open| &open.id == workspace))
+    }
+
     /// What the host did on its own since the last call, such as deleting an exited session before creating it again;
     /// the caller records it as an event. Empty for a host that does nothing of the kind.
     fn take_notes(&self) -> Vec<String> {
