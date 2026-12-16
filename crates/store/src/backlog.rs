@@ -9,12 +9,12 @@ use std::collections::HashSet;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
-    BlockReason, DateEffect, DepNode, EndedBy, GrillPick, ItemKind, ItemMove, ItemStatus,
-    LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia,
-    PROPOSE_CAP, ParentFacts, Relation, Target, TaskEndEffect, TaskOutcome, WaitingDependencies,
-    check_dependency, check_make_epic, check_parent, check_title, dependency_block, derive_title,
-    drop_cancels_child, identity, on_analyzer_end, on_linked_end, on_task_end, proposals_left,
-    transition, with_relation_note,
+    BlockReason, DESK_PLAN_REASON, DateEffect, DepNode, DeskPlanFacts, EndedBy, GrillPick,
+    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts,
+    MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP, ParentFacts, Relation, Target, TaskEndEffect,
+    TaskOutcome, WaitingDependencies, check_dependency, check_make_epic, check_parent, check_title,
+    dependency_block, derive_title, drop_cancels_child, identity, on_analyzer_end, on_linked_end,
+    on_task_end, proposals_left, transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -200,6 +200,34 @@ pub struct BacklogMove<'a> {
     /// of a child that is not `explore` is refused, in the move's own transaction, while that many other non-explore
     /// children of the epic are in progress. `None` checks no cap.
     pub epic_cap: Option<u32>,
+    /// What a planned go from the console tier names ([`MoveVia::DeskPlan`]); `None` for every other move.
+    pub desk_plan: Option<DeskPlanRequest<'a>>,
+}
+
+/// A planned go from the console tier ([`Store::plan_at_desk`]).
+#[derive(Debug, Clone, Copy)]
+pub struct DeskPlan<'a> {
+    /// Who plans: a console or desk session, logged with the changes.
+    pub by: Actor,
+    /// Whether a task can work on the item.
+    pub has_project: bool,
+    /// What the guard checks.
+    pub request: DeskPlanRequest<'a>,
+    /// The plan to store: the brief and the flags; its kind is [`DeskPlanRequest::kind`].
+    pub plan: &'a ItemPlan,
+}
+
+/// What a planned go from the console tier names, for the guard's [`DeskPlanFacts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeskPlanRequest<'a> {
+    /// The acting console or desk session.
+    pub session: &'a str,
+    /// The task kind the plan names.
+    pub kind: &'a str,
+    /// Whether `[dispatch] start_now_kinds` lists the kind.
+    pub kind_listed: bool,
+    /// Whether the item's project has the kind in its `main_only`.
+    pub kind_main_only: bool,
 }
 
 /// The moves that finish an analysis ([`Store::finish_analysis`]).
@@ -241,6 +269,7 @@ impl<'a> BacklogMove<'a> {
             actor_epic: None,
             via: MoveVia::Plain,
             epic_cap: None,
+            desk_plan: None,
         }
     }
 
@@ -254,6 +283,17 @@ impl<'a> BacklogMove<'a> {
     #[must_use]
     pub fn with_via(self, via: MoveVia) -> Self {
         Self { via, ..self }
+    }
+
+    /// The same move as a planned go from the console tier ([`MoveVia::DeskPlan`]), with its reason.
+    #[must_use]
+    pub fn with_desk_plan(self, request: DeskPlanRequest<'a>) -> Self {
+        Self {
+            via: MoveVia::DeskPlan,
+            reason: Some(DESK_PLAN_REASON),
+            desk_plan: Some(request),
+            ..self
+        }
     }
 
     /// The same move checked against the stage cap `cap` of the item's epic ([`BacklogMove::epic_cap`]).
@@ -725,7 +765,28 @@ fn facts<'a>(
         go_default,
         live_children: 0,
         before_pause: None,
+        desk_plan: None,
     }
+}
+
+/// The facts of a planned go: who moves, whether the session's newest prompt is typed, the kind and the item's shape.
+fn desk_plan_facts<'a>(
+    conn: &Connection,
+    item: &BacklogItem,
+    request: &BacklogMove<'a>,
+) -> Result<Option<DeskPlanFacts<'a>>, StoreError> {
+    let Some(plan) = request.desk_plan else {
+        return Ok(None);
+    };
+    Ok(Some(DeskPlanFacts {
+        console_tier: matches!(request.by, Actor::Console | Actor::Desk),
+        typed_turn: crate::hooks::newest_prompt_typed(conn, plan.session)?,
+        kind: plan.kind,
+        kind_listed: plan.kind_listed,
+        kind_main_only: plan.kind_main_only,
+        is_child: item.parent.is_some(),
+        agent_owned: item.draft.owner == BacklogOwner::Agent,
+    }))
 }
 
 /// How many open children of epic `epic` a live task works on.
@@ -914,6 +975,7 @@ pub(crate) fn check(
         &request.target,
         request.actor,
         &MoveFacts {
+            desk_plan: desk_plan_facts(conn, item, request)?,
             live_children,
             before_pause: before_pause
                 .as_ref()
@@ -953,6 +1015,34 @@ pub(crate) fn check(
         return Err(refused(item.id, reason));
     }
     Ok(step)
+}
+
+/// Writes the fields of `plan` that are set; the others stay.
+fn write_plan(tx: &Transaction<'_>, id: i64, plan: &ItemPlan) -> Result<(), StoreError> {
+    tx.execute(
+            &format!(
+                "UPDATE backlog_items SET brief = coalesce(?2, brief), task_kind = coalesce(?3, task_kind),
+                                          model = coalesce(?4, model), review = coalesce(?5, review),
+                                          merge = coalesce(?6, merge), close = coalesce(?7, close),
+                                          effort = coalesce(?8, effort), migration = coalesce(?9, migration),
+                                          scene = CASE WHEN ?10 IS NULL THEN scene WHEN trim(?10) = '' THEN NULL ELSE trim(?10) END,
+                                          updated_at = {NOW}
+                 WHERE id = ?1"
+            ),
+            params![
+                id,
+                plan.brief,
+                plan.task_kind,
+                plan.model,
+                plan.review,
+                plan.merge.map(MergeMode::as_str),
+                plan.close.map(CloseMode::as_str),
+                plan.effort.map(Effort::as_str),
+                plan.migration,
+                plan.scene.as_deref().map(str::trim)
+            ],
+        )?;
+    Ok(())
 }
 
 /// Writes an allowed move and its `backlog-moved` event, applying the move's link and date effects ([`ItemMove`]); a move that
@@ -2039,6 +2129,60 @@ impl Store {
         Ok(item)
     }
 
+    /// Stores the plan the user made with the desk or a console for item `id` and sets the go, in one transaction: the
+    /// plan (brief, kind and flags), the move of kind `analysis` that stands in for the analysis (`via desk_plan`, the item
+    /// stays in the backlog) and `go_at`. The guard decides ([`MoveVia::DeskPlan`]); nothing is written when it refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BacklogRefused`] with the guard's reason, or when the plan has no brief,
+    /// [`StoreError::UnknownBacklogItem`] when there is no such item, or a read or write error.
+    pub fn plan_at_desk(
+        &mut self,
+        id: i64,
+        desk: &DeskPlan<'_>,
+    ) -> Result<BacklogItem, StoreError> {
+        if desk
+            .plan
+            .brief
+            .as_deref()
+            .is_none_or(|brief| brief.trim().is_empty())
+        {
+            return Err(refused(
+                id,
+                "a planned go needs the plan's brief".to_owned(),
+            ));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = load(&tx, id)?;
+        let request = BacklogMove::new(
+            Target::Backlog,
+            BacklogActor::User,
+            desk.by,
+            desk.has_project,
+        )
+        .with_desk_plan(desk.request);
+        let step = check(&tx, &before, &request)?;
+        let plan = ItemPlan {
+            task_kind: Some(desk.request.kind.to_owned()),
+            ..desk.plan.clone()
+        };
+        write_plan(&tx, id, &plan)?;
+        write_move(&tx, &before, &step, &request)?;
+        tx.execute(
+            &format!(
+                "UPDATE backlog_items SET go_at = coalesce(go_at, {NOW}), updated_at = {NOW} WHERE id = ?1"
+            ),
+            params![id],
+        )?;
+        let item = load(&tx, id)?;
+        event(&tx, desk.by, None, EVENT_BACKLOG_EDITED, &item)?;
+        tx.commit()?;
+        Ok(item)
+    }
+
     /// Finishes the analysis of item `id` in one transaction, nothing moving when one move is refused
     /// (`docs/backlog.md`, section 15, "The grill"): first the analysis block, then each child of the item that
     /// [`drop_cancels_child`] takes is cancelled by `cancel_children`, then the follow-up move. Everything it returns is
@@ -2324,30 +2468,7 @@ impl Store {
                 params![id, title],
             )?;
         }
-        let plan = &edit.plan;
-        tx.execute(
-            &format!(
-                "UPDATE backlog_items SET brief = coalesce(?2, brief), task_kind = coalesce(?3, task_kind),
-                                          model = coalesce(?4, model), review = coalesce(?5, review),
-                                          merge = coalesce(?6, merge), close = coalesce(?7, close),
-                                          effort = coalesce(?8, effort), migration = coalesce(?9, migration),
-                                          scene = CASE WHEN ?10 IS NULL THEN scene WHEN trim(?10) = '' THEN NULL ELSE trim(?10) END,
-                                          updated_at = {NOW}
-                 WHERE id = ?1"
-            ),
-            params![
-                id,
-                plan.brief,
-                plan.task_kind,
-                plan.model,
-                plan.review,
-                plan.merge.map(MergeMode::as_str),
-                plan.close.map(CloseMode::as_str),
-                plan.effort.map(Effort::as_str),
-                plan.migration,
-                plan.scene.as_deref().map(str::trim)
-            ],
-        )?;
+        write_plan(&tx, id, &edit.plan)?;
         if let Some(go) = edit.go {
             tx.execute(
                 &format!(
