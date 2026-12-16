@@ -6637,6 +6637,43 @@ fn an_answer_that_is_an_array_of_labels_counts_as_picks() {
 }
 
 #[test]
+fn a_quoted_comma_joined_multiselect_answer_counts_as_picks() {
+    let mut w = explore_world();
+    w.start();
+    let question = "Which items go on the backlog?";
+    let labels = [
+        "Chaos glass porthole",
+        "Jet vs glass, porthole",
+        "Portal game vs real split",
+        "Light vs heavy saw split",
+    ];
+    let options: Vec<Value> = labels
+        .iter()
+        .map(|label| json!({ "label": label, "description": "d" }))
+        .collect();
+    let answer = format!("\"{}\", \"{}\", \"{}\"", labels[0], labels[1], labels[3]);
+    let input = json!({
+        "tool_name": "AskUserQuestion",
+        "tool_input": { "questions": [{
+            "question": question, "header": "Backlog", "options": options, "multiSelect": true
+        }] },
+        "tool_response": { "answers": { question: answer } },
+    });
+    w.hook(HookEvent::PostToolUse, &input);
+    let picked: Vec<EventRecord> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "backlog-picked")
+        .collect();
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].data["count"], 3);
+    assert_eq!(
+        picked[0].data["picks"],
+        json!([labels[0], labels[1], labels[3]])
+    );
+}
+
+#[test]
 fn an_explorer_with_open_questions_must_ask_them_before_the_backlog_ask() {
     let mut w = world_of(
         &format!(
