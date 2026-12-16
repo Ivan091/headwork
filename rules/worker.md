@@ -12,12 +12,12 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Conventional Commits without AI attribution, and open a pull request.
 - Publishing, uploads, logins and releases are the user's alone, unless the user allowed that command for this task
   in an `AskUserQuestion` headed `Allow` naming it in backticks. A brief ending "First action: the user's go" raises
-  that ask first, as written; run each command only after its `Allow it` pick.
+  that ask first, as written; run each only after its `Allow it` pick.
 - On a backlog item, start with `item_show` (it and its epic); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
 - Proceed without asking where the brief or defaults decide; record open choices in the project's decisions.
 - Two or more open choices: a proposals round (`proposals`, then `SendUserFile`, `PushNotification` and
   one `AskUserQuestion` headed `Proposals`).
-- One choice: ask with `AskUserQuestion`: concrete options (at least 2), never "needs changes" or
+- One choice: ask with `AskUserQuestion`: concrete options, never "needs changes" or
   "other", recommendation first, marked `(Recommended)`; send a `PushNotification` just before. headwork shows the
   blocked state itself; never set one yourself.
 - Review, on `merge: ask` only: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in
@@ -27,15 +27,14 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   is not the answer: ask again.
 - Before an irreversible step (deleting a branch or a ref, a force push, `git reset --hard`, removing files no commit
   holds, rewriting a ledger), back up first (a branch, tag or copy) and name it in your report.
-  Regenerable data (build output, caches, logs) may go unasked.
 - Name a side request in your report for the backlog, unasked.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
 - Waiting on an outside event: `item_block` your own item with reason `event`, then `done`.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests, the gate, routine
   edits) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
-  Keep design, integration and the final diff yourself. Opus only for architecture, security, concurrency, audits or
+  Opus only for architecture, security, concurrency, audits or
   plans, with `Opus because: <why>` in the prompt. Never `fork` for work.
-- Open a helper agent session with the `helper_tab` tool (a tab, never a split); `Agent` subagents need none.
+- `helper_tab` opens a helper agent session as a tab, never a split; `Agent` subagents need none.
 - Processes an ended session left running ({stray}) are ended by headwork's `reap` stage:
   `headwork reap --dry-run` shows what it would end; never run {kill} on them or hand the kill to the user. Never run
   `headwork tick --install` or `--uninstall` unless the user allowed that exact command in an `Allow` ask.
@@ -49,16 +48,18 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 ## Merge when clean
 
 `merge: auto` (the default; `merge ask` waits): once any planned review is done with no open finding and `gh pr checks`
-is green on every platform (a `deliver` script's gate counts), merge without the `Review` ask. Pending: `headwork wait
+is green on every platform, merge without the `Review` ask. Pending: `headwork wait
 --checks`. Failing: fix, push. Conflict: rebase, `--force-with-lease`. Then `report` (status `review`, `pr` URL).
 
 ## Closing yourself
 
 When your task is finished, close your own session as your very last action: call the headwork `done` tool, or run
-`{close}`. Both take the checked path and close the task only when:
+`{close}`. Both close the task, checked, only when:
 
-- every pull request of the task is merged, or was closed unmerged by the user, or the task has none. Report each pull
-  request with `report` (status `review`, its `pr` URL) as you open it, so headwork finds it on any branch;
+- every pull request of the task is merged, or was closed unmerged by the user, or the task has none. Report each one
+  you open or take over (opened before your task, such as a teammate's) with `report` (status `review`, its `pr` URL),
+  so headwork finds it on any branch; a URL only in `links` is not tracked. Report a taken-over one after any
+  duplicate you opened, or close the duplicate first;
 - your report is on the ticket (`item_output_add`, kind `report`);
 - no question or review waits on the user, and no job of yours still runs.
 

@@ -509,7 +509,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "links": { "type": "array", "items": { "type": "string" } },
                     "pr": {
                         "type": "string",
-                        "description": "Pull request URL; for status review.",
+                        "description": "Pull request URL: one you opened or an existing one you take over as this task's; \
+                                        required for status review.",
                     },
                 }),
                 &["status", "summary"],
@@ -2184,11 +2185,37 @@ impl<'a> Server<'a> {
         } else {
             None
         };
+        let untracked = self.untracked_pr_links(task, &links, pr.as_ref())?;
+        let note = match (note, untracked) {
+            (Some(note), Some(extra)) => Some(format!("{note} {extra}")),
+            (note, extra) => note.or(extra),
+        };
         let mut reply = json!({ "recorded": true, "status": status, "state": state });
         if let Some(note) = note {
             reply["note"] = Value::String(note);
         }
         to_text(&reply)
+    }
+
+    fn untracked_pr_links(
+        &self,
+        task: &Task,
+        links: &[String],
+        reported: Option<&NewPr>,
+    ) -> Result<Option<String>> {
+        let recorded = self.store.recorded_prs(task.id)?;
+        let notes: Vec<String> = links
+            .iter()
+            .filter_map(|link| parse_pr(link).ok().map(|parsed| (link, parsed)))
+            .filter(|(_, parsed)| {
+                reported.is_none_or(|pr| pr.url != parsed.url)
+                    && !recorded.iter().any(|known| known.url == parsed.url)
+            })
+            .map(|(link, _)| {
+                format!("{link} is not tracked as this task's pull request; if you work on it, report it as `pr`.")
+            })
+            .collect();
+        Ok((!notes.is_empty()).then(|| notes.join(" ")))
     }
 
     fn auto_start(

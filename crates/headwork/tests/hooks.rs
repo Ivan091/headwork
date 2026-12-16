@@ -1861,21 +1861,21 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    measured.push(("worker", 8_750, listed_bytes(&mut w, identity)));
+    measured.push(("worker", 8_800, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     w.start();
     let identity = worker_identity(&w);
-    measured.push(("lead", 14_950, listed_bytes(&mut w, identity)));
+    measured.push(("lead", 15_000, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let (_, identity) = planned_part(&mut w);
-    measured.push(("worker under review", 9_850, listed_bytes(&mut w, identity)));
+    measured.push(("worker under review", 9_900, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let part = started_review(&mut w, 1);
     let identity = reviewer(&w, &part);
-    measured.push(("reviewer part", 11_550, listed_bytes(&mut w, identity)));
+    measured.push(("reviewer part", 11_600, listed_bytes(&mut w, identity)));
     let mut w = explore_world();
     let identity = worker_identity(&w);
-    measured.push(("explorer", 14_950, listed_bytes(&mut w, identity)));
+    measured.push(("explorer", 15_000, listed_bytes(&mut w, identity)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -1909,7 +1909,8 @@ fn mcp_report_schema_is_golden() {
                 "links": { "type": "array", "items": { "type": "string" } },
                 "pr": {
                     "type": "string",
-                    "description": "Pull request URL; for status review.",
+                    "description": "Pull request URL: one you opened or an existing one you take over as this task's; \
+                                    required for status review.",
                 },
             },
             "required": ["status", "summary"],
@@ -2267,6 +2268,116 @@ fn done_ignores_an_earlier_tasks_merged_pull_request_on_a_reused_branch() {
     assert!(
         w.store.recorded_prs(w.task.id).unwrap().is_empty(),
         "and is not recorded for it"
+    );
+}
+
+fn teammate_pr(state: PrState) -> PrInfo {
+    PrInfo {
+        created_at: Some("2020-01-01T00:00:00Z".to_owned()),
+        ..pr(state)
+    }
+}
+
+#[test]
+fn an_adopted_pull_request_opened_before_the_task_closes_it_through_the_merged_path() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "report",
+        &json!({ "status": "review", "summary": "taking it over", "pr": PR_URL }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(w.state(), TaskState::InReview, "reported into review");
+    w.prs.set("teammate-branch", teammate_pr(PrState::Open));
+    w.prs.set("teammate-branch", teammate_pr(PrState::Merged));
+    w.reported();
+    let (is_error, text) = w.tool(identity, "done", &json!({ "summary": "merged" }));
+    assert!(!is_error && !text.contains("lead-close-unasked"), "{text}");
+    let moves: Vec<String> = w.transitions().into_iter().map(|(t, _)| t).collect();
+    assert_eq!(
+        moves,
+        ["session-started", "review-opened", "merged", "close"],
+        "no Close ask"
+    );
+    assert_eq!(
+        w.store.recorded_prs(w.task.id).unwrap().len(),
+        1,
+        "kept although the host says it predates the task"
+    );
+}
+
+#[test]
+fn an_adopted_pull_request_reported_after_a_closed_duplicate_decides_the_end() {
+    let own = "https://github.com/Ivan091/demo/pull/6";
+    let mut w = world(LEADS, false);
+    w.start();
+    let identity = worker_identity(&w);
+    for url in [own, PR_URL] {
+        let (is_error, text) = w.tool(
+            identity.clone(),
+            "report",
+            &json!({ "status": "review", "summary": "please review", "pr": url }),
+        );
+        assert!(!is_error, "{text}");
+    }
+    w.prs.set(
+        "sand",
+        PrInfo {
+            number: 6,
+            url: own.to_owned(),
+            ..pr(PrState::Closed)
+        },
+    );
+    w.prs.set("teammate-branch", teammate_pr(PrState::Merged));
+    w.reported();
+    let (is_error, text) = w.tool(identity, "done", &json!({ "summary": "merged" }));
+    assert!(!is_error && !text.contains("lead-close-unasked"), "{text}");
+    let moves: Vec<String> = w.transitions().into_iter().map(|(t, _)| t).collect();
+    assert_eq!(
+        moves,
+        ["session-started", "review-opened", "merged", "close"],
+        "the adopted merged pull request decides, no Close ask"
+    );
+}
+
+#[test]
+fn a_report_notes_a_pull_request_link_that_is_not_tracked() {
+    let own = "https://github.com/Ivan091/demo/pull/6";
+    let mut w = world("", false);
+    w.start();
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "report",
+        &json!({ "status": "progress", "summary": "looking", "links": [PR_URL, "https://example.com/x"] }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains(&format!(
+            "{PR_URL} is not tracked as this task's pull request"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("example.com"), "{text}");
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "report",
+        &json!({ "status": "review", "summary": "mine", "pr": own, "links": [own] }),
+    );
+    assert!(
+        !is_error && !text.contains("not tracked"),
+        "the pr itself: {text}"
+    );
+    let (is_error, text) = w.tool(
+        identity,
+        "report",
+        &json!({ "status": "progress", "summary": "again", "links": [own] }),
+    );
+    assert!(
+        !is_error && !text.contains("not tracked"),
+        "a recorded one: {text}"
     );
 }
 

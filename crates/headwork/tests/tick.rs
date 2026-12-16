@@ -665,6 +665,47 @@ fn a_pull_request_merged_while_working_goes_straight_to_merged() {
 }
 
 #[test]
+fn an_adopted_pull_request_opened_before_the_task_merges_the_task() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    let url = "https://github.com/acme/demo/pull/31";
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: "acme/demo",
+                number: 31,
+                url,
+                state: "open",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.git.set(
+        "teammate-branch",
+        PrInfo {
+            number: 31,
+            url: url.to_owned(),
+            created_at: Some("2020-01-01T00:00:00Z".to_owned()),
+            ..pr(PrState::Merged)
+        },
+    );
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Merged,
+        "the adopted pull request merged the task"
+    );
+}
+
+#[test]
 fn a_merged_pull_request_of_an_interrupted_task_is_recorded_and_the_task_stays_interrupted() {
     let mut w = world();
     let (task, _) = working(&mut w, "sand");
