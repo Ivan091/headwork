@@ -43,5 +43,11 @@ headwork close), the interrupted recap and the event `host-session-deleted` say 
 without a headwork close)`. The `process-lost` event itself is written by the lifecycle transition and carries no extra
 data, so the cause is its own event next to it.
 
+On Windows the touch client must answer the terminal: ConPTY writes a cursor position query (`ESC[6n`) when it starts
+and holds `zellij attach` until the answer comes, so a client that only drained its output never attached and every
+touch failed after 8 s (`did not attach within 8000 ms`, backlog item #794). The client answers each query with the
+cursor at the top left (`ESC[1;1R`); with it the client lists in `list-clients` at once, and `Ctrl o` and `Esc` reach
+Zellij 0.46.1 (its status bar redraws after each).
+
 Not covered here: macOS project sessions (a hidden client for tabs on the same pty) and the upstream report are separate
-backlog items. The Windows (ConPTY) check is the user's, after the release.
+backlog items. Whether a touched session survives `Ctrl o w` on Windows is the user's check, after the release.

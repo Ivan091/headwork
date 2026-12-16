@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use headwork_adapters::host::zellij::{
-    Client, ListedPane, Runner, Zellij, pane_tree, parse_clients, parse_panes, parse_sessions,
-    screen_rows, session_name, tab_title, variables_to_drop, viewport_screen, workspace_parts,
+    Client, CursorQueries, ListedPane, Runner, Zellij, pane_tree, parse_clients, parse_panes,
+    parse_sessions, screen_rows, session_name, tab_title, variables_to_drop, viewport_screen,
+    workspace_parts,
 };
 use headwork_adapters::host::{
     AgentId, Choice, Cursor, HostError, Key, PaneId, PaneTree, SurfaceId, Target, TerminalHost,
@@ -1888,4 +1889,23 @@ fn a_session_headwork_never_closed_and_zellij_no_longer_lists_is_deleted() {
         !host(&closed, labels.path()).session_deleted(&SurfaceId("task-b:1".to_owned())),
         "headwork closed it: no folder"
     );
+}
+
+#[test]
+fn cursor_queries_are_counted_also_when_split_across_reads() {
+    let table: &[(&[&[u8]], &[usize])] = &[
+        (&[b"\x1b[6n"], &[1]),
+        (&[b"text"], &[0]),
+        (&[b"\x1b[6n\x1b[6n"], &[2]),
+        (&[b"a\x1b[", b"6nb"], &[0, 1]),
+        (&[b"\x1b", b"[", b"6", b"n"], &[0, 0, 0, 1]),
+        (&[b"\x1b[6n", b"6n"], &[1, 0]),
+        (&[b"\x1b[?6n", b"\x1b[6"], &[0, 0]),
+        (&[b"\x1b[?9001h"], &[0]),
+    ];
+    for (chunks, expected) in table {
+        let mut queries = CursorQueries::default();
+        let found: Vec<usize> = chunks.iter().map(|chunk| queries.feed(chunk)).collect();
+        assert_eq!(&found, expected, "{chunks:?}");
+    }
 }
