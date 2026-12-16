@@ -139,6 +139,11 @@ fn with_no_console_open_starts_one_in_its_own_workspace() {
         calls.contains(&format!("new-workspace {CONSOLE_WORKSPACE}")),
         "{calls:?}"
     );
+    assert!(
+        w.host.groups().iter().all(|(group, _)| group.is_none()),
+        "the console keeps a workspace of its own, in no project: {:?}",
+        w.host.groups()
+    );
     let spawns = w.spawns();
     assert_eq!(spawns.len(), 1, "{calls:?}");
     assert!(spawns[0].contains(" console in "), "{spawns:?}");

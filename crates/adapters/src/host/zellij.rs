@@ -1,9 +1,12 @@
 //! The Zellij host (zellij 0.46, Windows and macOS), driven through its command line.
 //!
-//! One Zellij session is one headwork workspace, and Zellij panes are headwork's panes and surfaces: a session with no
-//! client attached creates no tabs. Every id is `<session>:<n>`, where `n` is the number of the Zellij pane
-//! (`terminal_<n>`). Sessions are made on demand with `zellij attach -b` and addressed with `zellij -s <session>`, which
-//! works from any shell. A command that must act on one pane (`run`, which has no pane option) gets the pane's number in
+//! One Zellij session is one headwork workspace, and Zellij panes are headwork's panes and surfaces. Every pane id is
+//! `<session>:<n>`, where `n` is the number of the Zellij pane (`terminal_<n>`). With `zellij_sessions = "project"`
+//! a project's workspaces are tabs of one session named after the project, with ids `<session>#<tab_id>`; an id
+//! without `#` still names a whole session, so sessions made before the switch keep working. A session with no client
+//! attached makes no tab, so a tab is made under a hidden client headwork starts and ends around `new-tab`.
+//! Sessions are made on demand with `zellij attach -b` and addressed with `zellij -s <session>`, which works from any
+//! shell. A command that must act on one pane (`run`, which has no pane option) gets the pane's number in
 //! `ZELLIJ_PANE_ID`. Zellij keeps only a title per pane, so the label a program was started with is kept in one file per
 //! pane. The table of every trait method and the Zellij call behind it is in `docs/zellij.md`.
 
@@ -40,6 +43,38 @@ pub trait Runner: std::fmt::Debug {
     ///
     /// Returns [`HostError::Run`] when the program cannot start and [`HostError::Failed`] when it exits with a failure.
     fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError>;
+
+    /// Starts a client of `session` that nobody sees (`zellij attach <session>` with a hidden console), so commands
+    /// that need a client, such as `new-tab`, take effect. The client ends when the returned [`Client`] drops.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostError::Run`] when the program cannot start, and [`HostError::Missing`] where no hidden client can
+    /// be made (outside Windows).
+    fn hidden_client(&self, session: &str) -> Result<Client, HostError>;
+}
+
+/// A hidden Zellij client from [`Runner::hidden_client`]; dropping it ends the process and waits for it.
+#[derive(Debug)]
+pub struct Client {
+    child: Option<std::process::Child>,
+}
+
+impl Client {
+    /// A client with no process of its own, for runners that start none.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self { child: None }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            drop(child.kill());
+            drop(child.wait());
+        }
+    }
 }
 
 /// How long one Zellij call may take before it is ended and reported as a failure.
@@ -58,6 +93,58 @@ const SESSION_VAR: &str = "ZELLIJ_SESSION_NAME";
 const BLOCKED_MARK: &str = " \u{b7} needs you: ";
 
 const NO_CLIENT: &str = "No user is attached";
+
+const TAB_BLOCKED: &str = " \u{b7} needs you";
+
+const TAB_MARK: char = '#';
+
+/// How long [`Zellij`] waits for its hidden client to be listed before it gives up on a tab.
+pub const CLIENT_WAIT: Duration = Duration::from_secs(5);
+
+/// A tab's title without the mark `show_blocked` adds.
+#[must_use]
+pub fn tab_title(name: &str) -> &str {
+    name.strip_suffix(TAB_BLOCKED).unwrap_or(name)
+}
+
+/// Splits a workspace id into its session and, for a tab (`<session>#<tab_id>`), the tab's id.
+///
+/// # Errors
+///
+/// Returns [`HostError::Missing`] when the part after `#` is not a number.
+pub fn workspace_parts(id: &str) -> Result<(&str, Option<u32>), HostError> {
+    match id.rsplit_once(TAB_MARK) {
+        None => Ok((id, None)),
+        Some((session, tab)) => tab.parse().map(|tab| (session, Some(tab))).map_err(|_| {
+            HostError::Missing(format!(
+                "`{id}` is not a Zellij workspace id (`<session>` or `<session>#<tab_id>`)"
+            ))
+        }),
+    }
+}
+
+fn tab_workspace(session: &str, tab: u32) -> WorkspaceId {
+    WorkspaceId(format!("{session}{TAB_MARK}{tab}"))
+}
+
+/// One tab of `zellij action list-tabs -j`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListedTab {
+    tab_id: u32,
+    #[serde(default)]
+    position: u32,
+    #[serde(default)]
+    name: String,
+}
+
+/// Parses `zellij action list-tabs -j`.
+///
+/// # Errors
+///
+/// Returns the parser's error.
+pub fn parse_tabs(text: &str) -> Result<Vec<ListedTab>, serde_json::Error> {
+    serde_json::from_str(text)
+}
 
 /// The variables of the creating process that must not reach a session's server.
 ///
@@ -211,6 +298,37 @@ impl Runner for Cli {
             other => other.map(drop),
         }
     }
+
+    #[cfg(windows)]
+    fn hidden_client(&self, session: &str) -> Result<Client, HostError> {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let start = |flags: u32| {
+            let mut command = self.command(&["attach", session]);
+            command
+                .creation_flags(flags)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command.spawn()
+        };
+        let child = start(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| start(CREATE_NO_WINDOW))
+            .map_err(|source| HostError::Run {
+                program: self.program.display().to_string(),
+                source,
+            })?;
+        Ok(Client { child: Some(child) })
+    }
+
+    #[cfg(not(windows))]
+    fn hidden_client(&self, _session: &str) -> Result<Client, HostError> {
+        Err(HostError::Missing(
+            "a hidden Zellij client is made only on Windows".to_owned(),
+        ))
+    }
 }
 
 #[cfg(windows)]
@@ -259,6 +377,8 @@ pub struct ListedPane {
     pane_cwd: Option<String>,
     #[serde(default)]
     attention: Option<RawAttention>,
+    #[serde(default)]
+    tab_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -284,6 +404,10 @@ impl ListedPane {
 
     const fn is_terminal(&self) -> bool {
         !self.is_plugin
+    }
+
+    fn in_tab(&self, tab: Option<u32>) -> bool {
+        tab.is_none() || self.tab_id == tab
     }
 
     const fn is_program(&self) -> bool {
@@ -730,6 +854,8 @@ pub struct Zellij<R> {
     labels: PathBuf,
     shell: PathBuf,
     notes: std::sync::Mutex<Vec<String>>,
+    per_project: bool,
+    client_wait: Duration,
 }
 
 impl<R: Runner> Zellij<R> {
@@ -741,6 +867,27 @@ impl<R: Runner> Zellij<R> {
             labels,
             shell: crate::shell::default_shell(),
             notes: std::sync::Mutex::new(Vec::new()),
+            per_project: false,
+            client_wait: CLIENT_WAIT,
+        }
+    }
+
+    /// The same host waiting at most `client_wait` for its hidden client ([`CLIENT_WAIT`] by default).
+    #[must_use]
+    pub fn with_client_wait(self, client_wait: Duration) -> Self {
+        Self {
+            client_wait,
+            ..self
+        }
+    }
+
+    /// The same host keeping a project's workspaces as tabs of one session (`zellij_sessions = "project"`) when
+    /// `per_project`, else one session per workspace.
+    #[must_use]
+    pub fn with_project_sessions(self, per_project: bool) -> Self {
+        Self {
+            per_project,
+            ..self
         }
     }
 
@@ -982,8 +1129,168 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    fn first_pane(&self, session: &str) -> Result<u32, HostError> {
-        let tree = pane_tree(session, &self.listed(session)?)
+    fn tabs(&self, session: &str) -> Result<Vec<ListedTab>, HostError> {
+        let args = ["-s", session, "action", "list-tabs", "-j"];
+        let text = self.runner.run(None, &args)?;
+        parse_tabs(&text).map_err(|source| HostError::Parse {
+            command: args.join(" "),
+            source,
+        })
+    }
+
+    fn has_client(&self, session: &str) -> Result<bool, HostError> {
+        match self.clients(session) {
+            Ok(clients) => Ok(!clients.is_empty()),
+            Err(HostError::Failed { message, .. }) if message.contains(NO_CLIENT) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn wait_for_client(&self, session: &str) -> Result<(), HostError> {
+        let step = Duration::from_millis(100);
+        let mut waited = Duration::ZERO;
+        loop {
+            if self.has_client(session)? {
+                return Ok(());
+            }
+            if waited >= self.client_wait {
+                return Err(HostError::Missing(format!(
+                    "the hidden client of session `{session}` did not attach within {} ms",
+                    self.client_wait.as_millis()
+                )));
+            }
+            std::thread::sleep(step);
+            waited += step;
+        }
+    }
+
+    fn new_tab_once(
+        &self,
+        session: &str,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<Option<u32>, HostError> {
+        let cwd = cwd.display().to_string();
+        let words = [
+            "action",
+            "new-tab",
+            "--name",
+            title,
+            "--cwd",
+            &cwd,
+            "--no-focus",
+        ];
+        let printed = if self.has_client(session)? {
+            self.act(session, None, &words)?
+        } else {
+            let client = self.runner.hidden_client(session)?;
+            self.wait_for_client(session)?;
+            let printed = self.act(session, None, &words);
+            drop(client);
+            printed?
+        };
+        let Ok(tab) = printed.trim().parse::<u32>() else {
+            return Ok(None);
+        };
+        Ok(self
+            .tabs(session)?
+            .iter()
+            .any(|listed| listed.tab_id == tab)
+            .then_some(tab))
+    }
+
+    fn titled_tab(&self, session: &str, title: &str) -> Result<Option<u32>, HostError> {
+        Ok(self
+            .tabs(session)?
+            .iter()
+            .find(|tab| tab_title(&tab.name) == title)
+            .map(|tab| tab.tab_id))
+    }
+
+    fn new_tab(&self, session: &str, title: &str, cwd: &Path) -> Result<u32, HostError> {
+        for _ in 0..2 {
+            if let Some(tab) = self.new_tab_once(session, title, cwd)? {
+                return Ok(tab);
+            }
+            if let Some(tab) = self.titled_tab(session, title)? {
+                return Ok(tab);
+            }
+        }
+        Err(HostError::Missing(format!(
+            "`new-tab` in session `{session}` made no tab twice"
+        )))
+    }
+
+    fn project_tab(
+        &self,
+        session: &str,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<(WorkspaceId, bool), HostError> {
+        let (_, created) = self.ensure_workspace(session, cwd)?;
+        let mut tabs = self.tabs(session)?;
+        if created {
+            tabs.sort_by_key(|tab| tab.position);
+            let first = tabs.first().ok_or_else(|| {
+                HostError::Missing(format!("the new session `{session}` has no tab"))
+            })?;
+            let id = first.tab_id.to_string();
+            if let Err(error) = self.act(session, None, &["action", "rename-tab-by-id", &id, title])
+            {
+                drop(self.close_workspace(&WorkspaceId(session.to_owned())));
+                return Err(error);
+            }
+            return Ok((tab_workspace(session, first.tab_id), true));
+        }
+        if let Some(open) = tabs.iter().find(|tab| tab_title(&tab.name) == title) {
+            return Ok((tab_workspace(session, open.tab_id), false));
+        }
+        let tab = self.new_tab(session, title, cwd)?;
+        Ok((tab_workspace(session, tab), true))
+    }
+
+    fn tab_of(&self, session: &str, number: u32) -> Result<Option<u32>, HostError> {
+        Ok(self
+            .listed(session)?
+            .iter()
+            .find(|pane| pane.is_terminal() && pane.id == number)
+            .and_then(|pane| pane.tab_id))
+    }
+
+    fn mark_tab(&self, session: &str, tab: Option<u32>, blocked: bool) -> Result<(), HostError> {
+        let Some(tab) = tab.filter(|_| self.per_project || !blocked) else {
+            return Ok(());
+        };
+        let Some(listed) = self
+            .tabs(session)?
+            .into_iter()
+            .find(|listed| listed.tab_id == tab)
+        else {
+            return Ok(());
+        };
+        let base = tab_title(&listed.name);
+        let wanted = if blocked {
+            format!("{base}{TAB_BLOCKED}")
+        } else {
+            base.to_owned()
+        };
+        if wanted == listed.name {
+            return Ok(());
+        }
+        let id = tab.to_string();
+        tolerate_gone(
+            self.act(session, None, &["action", "rename-tab-by-id", &id, &wanted])
+                .map(drop),
+        )
+    }
+
+    fn first_pane(&self, session: &str, tab: Option<u32>) -> Result<u32, HostError> {
+        let listed: Vec<ListedPane> = self
+            .listed(session)?
+            .into_iter()
+            .filter(|pane| pane.in_tab(tab))
+            .collect();
+        let tree = pane_tree(session, &listed)
             .ok_or_else(|| HostError::Missing(format!("session `{session}` has no pane")))?;
         let cell = tree
             .cells()
@@ -1039,14 +1346,46 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError> {
-        Ok(self
-            .sessions()?
-            .into_iter()
-            .map(|name| Workspace {
+        let mut found = Vec::new();
+        for name in self.sessions()? {
+            found.push(Workspace {
                 id: WorkspaceId(name.clone()),
-                title: name,
-            })
-            .collect())
+                title: name.clone(),
+            });
+            if !self.per_project {
+                continue;
+            }
+            let Ok(tabs) = self.tabs(&name) else {
+                continue;
+            };
+            found.extend(tabs.iter().map(|tab| Workspace {
+                id: tab_workspace(&name, tab.tab_id),
+                title: tab_title(&tab.name).to_owned(),
+            }));
+        }
+        Ok(found)
+    }
+
+    fn ensure_workspace_in(
+        &self,
+        group: Option<&str>,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<(WorkspaceId, bool), HostError> {
+        let Some(group) = group.filter(|_| self.per_project) else {
+            return self.ensure_workspace(title, cwd);
+        };
+        let session = session_name(group);
+        match self.project_tab(&session, title, cwd) {
+            Ok(found) => Ok(found),
+            Err(error) => {
+                self.note(format!(
+                    "could not open the tab `{title}` in the Zellij session `{session}` ({error}); fell back to the session `{}`",
+                    session_name(title)
+                ));
+                self.ensure_workspace(title, cwd)
+            }
+        }
     }
 
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
@@ -1076,9 +1415,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         argv: &[String],
         target: &Target,
     ) -> Result<Pane, HostError> {
-        let session = workspace.as_str();
+        let (session, tab) = workspace_parts(workspace.as_str())?;
+        let tab = tab.map(|tab| tab.to_string());
+        let in_tab: Vec<&str> = tab
+            .as_deref()
+            .map_or_else(Vec::new, |tab| vec!["--tab-id", tab]);
         let (near, flags, replaced): (Option<u32>, &[&str], bool) = match target {
-            Target::Tab => (None, &[], false),
+            Target::Tab => (None, &in_tab, false),
             Target::Pane { pane, replace_tab } => {
                 let (pane_session, number) = split_id(pane.as_str())?;
                 if pane_session != session {
@@ -1112,14 +1455,20 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn layout(&self, workspace: &WorkspaceId) -> Result<PaneTree, HostError> {
-        let session = workspace.as_str();
-        pane_tree(session, &self.listed(session)?)
+        let (session, tab) = workspace_parts(workspace.as_str())?;
+        let listed: Vec<ListedPane> = self
+            .listed(session)?
+            .into_iter()
+            .filter(|pane| pane.in_tab(tab))
+            .collect();
+        pane_tree(session, &listed)
             .ok_or_else(|| HostError::Missing(format!("workspace `{workspace}` has no pane")))
     }
 
     fn split(&self, beside: &SurfaceId, down: bool) -> Result<(PaneId, SurfaceId), HostError> {
-        let (session, _) = split_id(beside.as_str())?;
-        let first = self.first_pane(session)?;
+        let (session, number) = split_id(beside.as_str())?;
+        let tab = self.tab_of(session, number)?;
+        let first = self.first_pane(session, tab)?;
         self.split_at(session, first, down)
     }
 
@@ -1129,7 +1478,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         pane: &PaneId,
     ) -> Result<(PaneId, SurfaceId), HostError> {
         let (session, number) = split_id(pane.as_str())?;
-        if session != workspace.as_str() {
+        if session != workspace_parts(workspace.as_str())?.0 {
             return Err(HostError::Missing(format!(
                 "pane `{pane}` is not in workspace `{workspace}`"
             )));
@@ -1156,10 +1505,14 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                     continue;
                 }
                 let id = format!("{session}:{}", pane.id);
+                let workspace = pane.tab_id.filter(|_| self.per_project).map_or_else(
+                    || WorkspaceId(session.clone()),
+                    |tab| tab_workspace(&session, tab),
+                );
                 programs.push(Pane {
                     agent: AgentId(id.clone()),
                     surface: SurfaceId(id),
-                    workspace: Some(WorkspaceId(session.clone())),
+                    workspace: Some(workspace),
                     label: label.unwrap_or_else(|| pane.title.clone()),
                     command: pane.command(),
                     running: !pane.exited,
@@ -1172,10 +1525,11 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn surfaces(&self, workspace: &WorkspaceId) -> Result<Vec<SurfaceId>, HostError> {
-        let session = workspace.as_str();
+        let (session, tab) = workspace_parts(workspace.as_str())?;
         Ok(self
             .terminals(session)?
             .into_iter()
+            .filter(|pane| pane.in_tab(tab))
             .map(|pane| SurfaceId(format!("{session}:{}", pane.id)))
             .collect())
     }
@@ -1270,7 +1624,14 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), HostError> {
-        let session = workspace.as_str();
+        let (session, tab) = workspace_parts(workspace.as_str())?;
+        if let Some(tab) = tab {
+            let id = tab.to_string();
+            return tolerate_gone(
+                self.act(session, None, &["action", "close-tab-by-id", &id])
+                    .map(drop),
+            );
+        }
         tolerate_gone(self.runner.run(None, &["kill-session", session]).map(drop))?;
         tolerate_gone(
             self.runner
@@ -1321,6 +1682,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             .split_once(BLOCKED_MARK)
             .map_or(pane.title.as_str(), |(base, _)| base);
         tolerate_gone(self.rename_surface(surface, &format!("{base}{BLOCKED_MARK}{shown}")))?;
+        drop(self.mark_tab(session, pane.tab_id, true));
         self.notice(session, number, &format!("needs you: {shown}"))
     }
 
@@ -1334,9 +1696,30 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         let Some(pane) = listed.iter().find(|pane| pane.id == number) else {
             return Ok(());
         };
-        match pane.title.split_once(BLOCKED_MARK) {
-            Some((base, _)) => tolerate_gone(self.rename_surface(surface, base)),
-            None => Ok(()),
+        if let Some((base, _)) = pane.title.split_once(BLOCKED_MARK) {
+            tolerate_gone(self.rename_surface(surface, base))?;
+        }
+        let still_waiting = listed.iter().any(|other| {
+            other.id != number && other.tab_id == pane.tab_id && other.title.contains(BLOCKED_MARK)
+        });
+        if !still_waiting {
+            drop(self.mark_tab(session, pane.tab_id, false));
+        }
+        Ok(())
+    }
+
+    fn workspace_exists(&self, workspace: &WorkspaceId) -> Result<bool, HostError> {
+        let (session, tab) = workspace_parts(workspace.as_str())?;
+        if !self.sessions()?.iter().any(|name| name == session) {
+            return Ok(false);
+        }
+        let Some(tab) = tab else {
+            return Ok(true);
+        };
+        match self.tabs(session) {
+            Ok(tabs) => Ok(tabs.iter().any(|listed| listed.tab_id == tab)),
+            Err(error) if is_gone(&error) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 

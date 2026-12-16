@@ -255,6 +255,11 @@ fn spawn_makes_the_worktree_the_workspace_and_the_launcher_pane() {
     );
     let calls = w.host.calls();
     assert_eq!(calls.first().unwrap(), "new-workspace demo", "{calls:?}");
+    assert_eq!(
+        w.host.groups(),
+        [(Some("demo".to_owned()), "demo".to_owned())],
+        "a plain task's workspace belongs to its project"
+    );
     assert!(
         calls
             .get(1)
@@ -1199,6 +1204,13 @@ fn a_lead_opens_full_screen_in_a_workspace_of_its_own_whatever_the_layout_mode()
         calls.contains(&"new-workspace demo-plan".to_owned())
             && calls.contains(&"new-workspace demo-dune".to_owned()),
         "a workspace per lead, titled with its name, though the mode is panes: {calls:?}"
+    );
+    assert!(
+        w.host
+            .groups()
+            .contains(&(Some("demo".to_owned()), "demo-plan".to_owned())),
+        "a lead's workspace belongs to its project: {:?}",
+        w.host.groups()
     );
     assert!(
         calls

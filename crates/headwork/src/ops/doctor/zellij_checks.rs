@@ -2,7 +2,7 @@
 //! [`Probe`](super::Probe) and the settings file, so tests run against fakes.
 
 use headwork_core::Config;
-use headwork_core::config::HostKind;
+use headwork_core::config::{HostKind, ZellijSessions};
 use headwork_store::Store;
 
 use super::{Check, Doctor};
@@ -15,18 +15,50 @@ const HOOKS_FIX: &str = "bash ~/.claude/install.sh machines/<machine> --settings
 
 /// The checks of a Zellij-hosted machine; none for any other host.
 pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Vec<Check> {
+    let key = sessions_key_check(config, cfg!(windows));
     if config.machine.host != HostKind::Zellij {
-        return Vec::new();
+        return key.into_iter().collect();
     }
     let program = config.machine.host_bin.as_deref().unwrap_or("zellij");
     let names = workspace_names(config, store);
     let (live, exited) = sessions(d, program);
-    vec![
+    let mut found: Vec<Check> = key.into_iter().collect();
+    found.extend([
         version_check(d, program),
         exited_check(program, &names, &exited),
         hooks_check(d),
         client_check(d, program, &names, &live),
-    ]
+    ]);
+    found
+}
+
+/// `[machine] zellij_sessions = "project"` where it has no effect: on another host, or outside Windows, where no hidden
+/// client makes a tab and every task falls back to a session of its own. `None` when the key is unset or `"task"`.
+pub(super) fn sessions_key_check(config: &Config, windows: bool) -> Option<Check> {
+    if config.machine.zellij_sessions != ZellijSessions::Project {
+        return None;
+    }
+    if config.machine.host != HostKind::Zellij {
+        return Some(Check::warn(
+            "zellij-sessions",
+            format!(
+                "`machine.zellij_sessions = \"project\"` has no effect on the {} host",
+                config.machine.host.as_str()
+            ),
+            "remove `machine.zellij_sessions` from config.toml",
+        ));
+    }
+    if !windows {
+        return Some(Check::warn(
+            "zellij-sessions",
+            "project sessions make tabs only on Windows; here every task gets a session of its own",
+            "remove `machine.zellij_sessions` from config.toml",
+        ));
+    }
+    Some(Check::ok(
+        "zellij-sessions",
+        "a project's tasks open as tabs of one Zellij session",
+    ))
 }
 
 fn workspace_names(config: &Config, store: Option<&Store>) -> Vec<String> {
@@ -180,5 +212,34 @@ mod tests {
         assert_eq!(parse_version("zellij 1.2"), Some([1, 2, 0]), "two parts");
         assert_eq!(parse_version("zellij"), None, "none");
         assert!(parse_version("zellij 0.45.9") < Some(MIN_VERSION), "older");
+    }
+
+    fn parsed(text: &str) -> Result<Config, headwork_core::ConfigError> {
+        Config::parse(text, "test")
+    }
+
+    #[test]
+    fn the_sessions_key_warns_only_where_it_has_no_effect() -> Result<(), headwork_core::ConfigError>
+    {
+        let unset = parsed("[machine]\nhost = \"zellij\"\n")?;
+        assert!(
+            sessions_key_check(&unset, true).is_none(),
+            "unset: no check"
+        );
+        let on_zellij = parsed("[machine]\nhost = \"zellij\"\nzellij_sessions = \"project\"\n")?;
+        assert!(
+            sessions_key_check(&on_zellij, true).is_some_and(|check| check.fix.is_none()),
+            "Windows Zellij: fine"
+        );
+        assert!(
+            sessions_key_check(&on_zellij, false).is_some_and(|check| check.fix.is_some()),
+            "elsewhere: a warning"
+        );
+        let on_wmux = parsed("[machine]\nhost = \"wmux\"\nzellij_sessions = \"project\"\n")?;
+        assert!(
+            sessions_key_check(&on_wmux, true).is_some_and(|check| check.detail.contains("wmux")),
+            "another host: a warning naming it"
+        );
+        Ok(())
     }
 }

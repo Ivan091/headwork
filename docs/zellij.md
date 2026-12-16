@@ -9,37 +9,42 @@ killed and deleted afterwards).
 
 ## Model
 
-One Zellij session is one headwork workspace; Zellij panes are headwork's panes and surfaces (a pane never holds several
-tabs of its own, except a stack, below). Tabs are not used: `zellij action new-tab` in a session with no client attached
-prints an id and creates nothing **[V]**. Ids: workspace = the session name (letters, digits, `-`, `_`; anything else in
-a title becomes `-`); pane = surface = agent = `<session>:<n>` where `n` is the number of `terminal_<n>`. Pane numbers
-grow within a session and are not reused.
+With `[machine] zellij_sessions = "task"` (the default) one Zellij session is one headwork workspace. With
+`zellij_sessions = "project"` a lead's or a task's workspace is a tab of one session per project, named after the
+project; the console and the desk keep sessions of their own (see "Tabs"). Zellij panes are headwork's panes and
+surfaces (a pane never holds several tabs of its own, except a stack, below). Ids: a workspace is the session name
+(letters, digits, `-`, `_`; anything else in a title becomes `-`) or, for a tab, `<session>#<tab_id>` with Zellij's
+stable tab id; pane = surface = agent = `<session>:<n>` where `n` is the number of `terminal_<n>`, in either mode. An id
+without `#` always names a whole session, so sessions recorded before the key changed keep working and switching it
+needs no park. Pane numbers grow within a session and are not reused.
 
 ## Trait methods
 
 | Trait method | Zellij | Notes |
 |---|---|---|
 | `ping` | `zellij --version` **[V]** | Zellij has no always-on server; failing to run it is `NotRunning` |
-| `workspaces` | `list-sessions -n` **[V]** | lines marked `EXITED` are ignored; "No active zellij sessions found." (exit 1) is an empty list |
+| `workspaces` | `list-sessions -n` **[V]**; with project sessions also `action list-tabs -j` per session **[V]** | lines marked `EXITED` are ignored; "No active zellij sessions found." (exit 1) is an empty list; with project sessions every session is listed whole and with each tab (`<session>#<tab_id>`, titled with the tab name less ` · needs you`) |
 | `ensure_workspace` | live session of that name, else (after `delete-session <name>` when an `EXITED` one of that name exists **[V]**) `attach -b <name>` in `cwd` with a cleaned environment, the server outside the caller's Job Object **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
+| `workspace_exists` | `list-sessions -n`, and `action list-tabs -j` for a tab id, whatever `zellij_sessions` says | so tabs recorded under `"project"` are found after a switch back to `"task"` |
+| `ensure_workspace_in` | with project sessions and a group: the tab of that title in the group's session, else a new one (see "Tabs") **[V]** | without either, `ensure_workspace` |
 | `spawn` | `-s S run --close-on-exit --no-focus --cwd D --name LABEL [...] -- argv` prints `terminal_<n>` **[V]** | the program runs directly, no shell |
-| `spawn` `Target::Tab` | plain `run` **[V]** | Zellij picks the biggest free area |
+| `spawn` `Target::Tab` | plain `run` **[V]**; `run --tab-id T` into a tab workspace **[V]** | Zellij picks the biggest free area of the session's active tab, or of tab `T` |
 | `spawn` `Pane{replace_tab:false}` | `run --stacked` with `ZELLIJ_PANE_ID=<n>` **[V]** | lands in the pane's rectangle |
 | `spawn` `Pane{replace_tab:true}` | `run --in-place --close-replaced-pane` with `ZELLIJ_PANE_ID=<n>` **[V]** | the new pane takes the old pane's place, the old one is closed |
-| `layout` | `action list-panes --json --all`, geometry of terminal, non-floating panes **[V]** | see "Layout" |
-| `split` | first pane of the layout: `run --direction down/right --cwd <its cwd> -- <shell>` with `ZELLIJ_PANE_ID` **[V]** | the shell is Git Bash on Windows, `bash` elsewhere |
+| `layout` | `action list-panes --json --all`, geometry of terminal, non-floating panes **[V]**, only those of tab `T` for a tab workspace **[V]** | see "Layout" |
+| `split` | first pane of the layout of the tab that holds `beside`: `run --direction down/right --cwd <its cwd> -- <shell>` with `ZELLIJ_PANE_ID` **[V]** | the shell is Git Bash on Windows, `bash` elsewhere |
 | `split_pane` | the same, direction right **[V]** | |
 | `close_pane`, `close_surface`, `kill_agent` | `action close-pane --pane-id terminal_<n>` **[V]** | closing an unknown pane exits 0; a session already gone is tolerated |
-| `close_workspace` | `kill-session`, then `delete-session` **[V]** | "not found" is ignored; the labels folder of the session is removed |
+| `close_workspace` | `kill-session`, then `delete-session` **[V]**; a tab workspace: `action close-tab-by-id T` **[V]** | "not found" is ignored; the labels folder of a whole session is removed, a closed tab's labels are pruned by `panes`; a session whose last tab closes ends by itself **[V]** |
 | `panes` | `list-panes` of every live session | see "Labels" |
-| `surfaces` | the session's non-plugin pane ids **[V]** | |
+| `surfaces` | the session's non-plugin pane ids, only those of tab `T` for a tab workspace **[V]** | |
 | `surface_states` | `list-panes` attention **[V]** | see "States" |
 | `read_screen` | `list-panes`, then `action dump-screen --pane-id` (the viewport) **[V]** | see "Screen" |
 | `send_text` | `action write-chars --pane-id P -- <text>` **[V]** | the `--` lets text start with `-`; reaches Claude's input line **[V]** |
 | `send_key` | `send-keys Enter`, `send-keys Esc`, `send-keys "Ctrl c"` **[V]**; a char as text **[V]** | Enter submits Claude's prompt, Esc interrupts its turn, `1` picks an `AskUserQuestion` option **[V]** |
 | `rename_surface` | `action rename-pane --pane-id` **[V]** | a missing pane exits 0 |
-| `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, then `prompt notify` | see "Blocked state" |
-| `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]** | |
+| `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, with project sessions also `action rename-tab-by-id T "<tab> · needs you"` **[V]**, then `prompt notify` | see "Blocked state" |
+| `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]**, and ` · needs you` from the tab name **[V]** once no other pane of the tab carries the mark | the tab renames are best effort |
 | `notify` | `prompt notify` in the first terminal pane of every live session that has a client attached (`action list-clients`) **[V]** | no session: nothing to do; no client attached to any session: an error (see "Blocked state") |
 
 ## Environment
@@ -71,6 +76,48 @@ frame: the row is `y - (pane_content_y - pane_y)`, the cell `x - (pane_content_x
 not the scrollback, because only there does the cursor fall on a known row; the dump leaves out trailing blank rows. With
 both, an idle pane reads `Idle` (also with a dim suggestion after `❯`), a typed line `Draft`, a running turn `Busy`
 **[V]**, at 25, 50 and 100 columns.
+
+## Tabs
+
+`[machine] zellij_sessions = "project"` (opt-in; `"task"`, one session per workspace, is the default) puts each project's
+leads and tasks in one session named after the project, one tab each, titled with what `place::workspace_title` names:
+the task's name for a lead and in `[layout] mode = "workspaces"`, else the project's (so in `panes` and `tabs` mode the
+project's tasks share the one tab named after the project). `place::workspace_for` passes the project as the group of
+`TerminalHost::ensure_workspace_in`; the console and the desk call `ensure_workspace` and keep sessions of their own; a
+lead's parts and helpers open as panes in the lead's tab, and a lead's release closes its tab. Checked on Zellij 0.46.1,
+Windows:
+
+| Fact | Checked |
+|---|---|
+| `zellij -s S action new-tab [-n N] [--cwd D] [--no-focus] [-- argv]` prints the new tab's id | **[V]** |
+| With no client attached `new-tab` prints an id and exits 0 but makes nothing; with a client it makes the tab, which outlives the client | **[V]** |
+| `zellij attach S` started with `CREATE_NO_WINDOW` (a hidden console) and null standard handles is a client: `action list-clients` lists it within about half a second, `new-tab` works, and ending the process leaves no client | **[V]** |
+| `zellij watch`, `events` and `subscribe` do not count as clients | **[V]** |
+| With no client: `run --tab-id T` lands in tab `T`; `rename-tab-by-id T NAME` and `close-tab-by-id T` work | **[V]** |
+| Closing a tab's only pane closes the tab; closing a session's last tab ends the session | **[V]** |
+| `action list-tabs -j` gives each tab's stable `tab_id`, `position`, `name`, `active`, sizes and `attention`; `list-panes --json --all` gives each pane's `tab_id` | **[V]** |
+| `prompt notify` aimed at a pane of a background tab exits 0 with a client attached; with none, exit 2 as before | **[V]** |
+| `action override-layout` replaces the session's tabs and kills panes, so it is never used to add one | **[V]** |
+
+`ensure_workspace_in(Some(project), title, cwd)`:
+
+1. `ensure_workspace(project)`: the project's session, live, or made fresh (an `EXITED` one is deleted first, as in
+   "Session server lifetime and resurrection").
+2. A fresh session: its first tab is renamed to `title` and returned as fresh, so its shell is replaced in place.
+3. Else a tab whose name, less ` · needs you`, is `title` is reused.
+4. Else `new-tab --name title --cwd cwd --no-focus`, returned as fresh (a fresh session whose first tab cannot be renamed
+   is closed first, so no stray session stays). With no client attached it runs under a hidden
+   client (`Runner::hidden_client`: `zellij attach <project>` with `CREATE_NO_WINDOW`, also outside the caller's Job
+   Object), waited for in `list-clients` for at most 5 s and ended right after. The printed id must then be in
+   `list-tabs`, else a tab of that title is looked for; one retry, then
+5. the fallback: a session of its own named after `title` (today's path), with a note (`take_notes`, stored as
+   `host-session-reset`). On macOS `hidden_client` refuses, so with no client attached every task falls back.
+
+Live check (`zellij_probe ensure-in`, sessions `hw-proj`, killed and deleted afterwards) **[V]**: two task tabs made with no
+client attached (about one second each), the first tab of the fresh session renamed, the second ensure of a title reusing
+its tab, a shell replaced in place in each tab and a `Target::Tab` pane landing in tab 1, `layout` and `surfaces` of each
+tab showing only its own panes, the blocked tab renamed `beta · needs you` and back, both tabs closed by id and the session
+gone with its last tab, and no client left behind.
 
 ## Labels
 
@@ -152,14 +199,17 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
 
 ## Limits
 
-- No tabs without a client, so one session per workspace.
+- With project sessions a workspace is one tab: a pane the user moves to another tab leaves it, and the tick reports the
+  worker's pane lost.
+- No tabs without a client: project sessions make each tab under a hidden client (Windows only); macOS falls back to a
+  session per task.
 - No pid for a pane, no start time.
 - No clickable choices.
 - A session's size with no client is 50 columns by 50 rows, so geometry is only relative until a client attaches; a
   session keeps the size of the last client after it leaves **[V]**. At 50 columns Claude still shows "esc to interrupt",
   so a busy pane reads `Busy` **[V]**; panes split from such a session are 25 columns wide.
-- A client shows one session, and in `workspaces` mode every task has its own session, so the user switches sessions to
-  see another task.
+- A client shows one session, and in `workspaces` mode with `zellij_sessions = "task"` every task has its own session, so
+  the user switches sessions to see another task; with `"project"` the project's tasks are tabs of one session.
 - Claude Code reports no state to Zellij on Windows (see "States").
 - The server's environment is that of whoever created the session (cleaned as above).
 - A stack made with no client attached hides the covered panes (`is_suppressed`) instead of collapsing them; it is the same
