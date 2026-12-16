@@ -2040,6 +2040,9 @@ pub fn spawn_linked(
         }
     };
     if let Some(id) = item
+        && item_row
+            .as_ref()
+            .is_some_and(|row| row.draft.status == BacklogStatus::Backlog)
         && store.task(task.id)?.state == TaskState::Failed
     {
         let error = anyhow::anyhow!(
