@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 mod config_refusals;
+mod zellij_checks;
 
 use super::install::Stamp;
 use super::reload::{self, Freshness};
@@ -220,6 +221,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         if config.machine.host == HostKind::Zellij {
             checks.push(zellij_web_check(d, config));
         }
+        checks.extend(zellij_checks::checks(d, config, store.as_ref()));
         checks.push(shell_check(config));
         checks.push(rules_folder_check(d, config));
     }
@@ -1129,7 +1131,12 @@ fn migrations_check(d: &Doctor<'_>, config: &Config, store: &Store) -> Check {
 
 /// The tick's host notifications are how the user hears of failures: the host must answer.
 fn notifier_check(config: &Config, host_up: bool) -> Check {
-    if host_up {
+    if host_up && config.machine.host == HostKind::Zellij {
+        Check::ok(
+            "notifier",
+            "the tick's notices reach only a client attached to a Zellij session; there is no phone push",
+        )
+    } else if host_up {
         Check::ok(
             "notifier",
             format!("the tick notifies through {}", config.machine.host.as_str()),

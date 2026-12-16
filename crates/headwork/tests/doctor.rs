@@ -35,6 +35,9 @@ struct FakeProbe {
     task_xml: Option<String>,
     origin: Option<&'static str>,
     web_status: Option<&'static str>,
+    zellij_version: Option<&'static str>,
+    zellij_sessions: &'static str,
+    zellij_clients: &'static str,
 }
 
 impl Probe for FakeProbe {
@@ -44,6 +47,9 @@ impl Probe for FakeProbe {
         }
         Some(match (program, args.first().copied()) {
             ("git", Some("-C")) => self.origin?.to_owned(),
+            ("zellij", Some("--version")) => self.zellij_version?.to_owned(),
+            ("zellij", Some("list-sessions")) => self.zellij_sessions.to_owned(),
+            ("zellij", Some("-s")) => self.zellij_clients.to_owned(),
             ("gh", _) => "Logged in to github.com account someone".to_owned(),
             ("id", _) => "501\n".to_owned(),
             ("schtasks", _) => self.task_xml.clone()?,
@@ -1593,5 +1599,153 @@ fn the_zellij_web_check_warns_when_the_server_listens_beyond_localhost() {
         status(&run(&zellij_install(), &local), "zellij-web"),
         Status::Ok,
         "localhost is fine"
+    );
+}
+
+fn zellij_probe() -> FakeProbe {
+    FakeProbe {
+        zellij_version: Some("zellij 0.46.1\n"),
+        ..FakeProbe::default()
+    }
+}
+
+fn project_name(install: &Install) -> String {
+    install
+        .home
+        .load_config()
+        .unwrap()
+        .projects
+        .keys()
+        .next()
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
+#[test]
+fn the_zellij_checks_run_only_for_a_zellij_host() {
+    let install = install();
+    let report = run(&install, &zellij_probe());
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|check| !check.id.starts_with("zellij")),
+        "{:?}",
+        report.checks
+    );
+    let install = zellij_install();
+    let report = run(&install, &zellij_probe());
+    assert_eq!(status(&report, "zellij-version"), Status::Ok, "version");
+}
+
+#[test]
+fn an_old_or_missing_zellij_warns() {
+    let install = zellij_install();
+    for (version, expected) in [
+        (Some("zellij 0.46.1"), Status::Ok),
+        (Some("zellij 0.47.0"), Status::Ok),
+        (Some("zellij 0.46.0"), Status::Warn),
+        (Some("zellij 0.45.9"), Status::Warn),
+        (Some("zellij"), Status::Warn),
+        (None, Status::Warn),
+    ] {
+        let probe = FakeProbe {
+            zellij_version: version,
+            ..FakeProbe::default()
+        };
+        let report = run(&install, &probe);
+        assert_eq!(status(&report, "zellij-version"), expected, "{version:?}");
+    }
+}
+
+#[test]
+fn exited_sessions_with_a_workspace_name_are_listed() {
+    let install = zellij_install();
+    let project = project_name(&install);
+    let report = run(&install, &zellij_probe());
+    assert_eq!(status(&report, "zellij-exited"), Status::Ok, "none");
+    let unrelated = FakeProbe {
+        zellij_sessions: "scratch [Created 1h ago] (EXITED - attach to resurrect)\n",
+        ..zellij_probe()
+    };
+    assert_eq!(
+        status(&run(&install, &unrelated), "zellij-exited"),
+        Status::Ok,
+        "not ours"
+    );
+    let ours: &'static str = Box::leak(
+        format!("{project} [Created 1h ago] (EXITED - attach to resurrect)\n").into_boxed_str(),
+    );
+    let probe = FakeProbe {
+        zellij_sessions: ours,
+        ..zellij_probe()
+    };
+    let report = run(&install, &probe);
+    assert_eq!(status(&report, "zellij-exited"), Status::Warn);
+    assert!(detail(&report, "zellij-exited").contains(&project));
+}
+
+#[test]
+fn wmux_hooks_in_settings_warn_while_the_host_is_not_wmux() {
+    let install = zellij_install();
+    let report = run(&install, &zellij_probe());
+    assert_eq!(status(&report, "wmux-hooks"), Status::Ok, "clean");
+    let settings = json!({
+        "enabledPlugins": { "headwork@headwork": true },
+        "extraKnownMarketplaces": {
+            "headwork": { "source": { "source": "directory", "path": install.repo.display().to_string() } }
+        },
+        "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "node C:/x/wmux-hook.js stop" }] }] }
+    });
+    write(&install.claude.join("settings.json"), &settings.to_string());
+    let report = run(&install, &zellij_probe());
+    assert_eq!(status(&report, "wmux-hooks"), Status::Warn);
+    let fix = report
+        .checks
+        .iter()
+        .find(|c| c.id == "wmux-hooks")
+        .unwrap()
+        .fix
+        .clone()
+        .unwrap();
+    assert!(
+        fix.contains("install.sh machines/<machine> --settings"),
+        "{fix}"
+    );
+}
+
+#[test]
+fn a_missing_client_is_said_and_an_attached_one_is_not() {
+    let install = zellij_install();
+    let project = project_name(&install);
+    let live: &'static str = Box::leak(format!("{project} [Created 1h ago]\n").into_boxed_str());
+    let none = FakeProbe {
+        zellij_sessions: live,
+        zellij_clients: "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n",
+        ..zellij_probe()
+    };
+    let report = run(&install, &none);
+    assert!(detail(&report, "zellij-client").contains("no client is attached"));
+    assert!(detail(&report, "zellij-client").contains("zellij-terminal.exe"));
+    let attached = FakeProbe {
+        zellij_clients: "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 bash\n",
+        ..none
+    };
+    let report = run(&install, &attached);
+    assert!(detail(&report, "zellij-client").contains("a client is attached"));
+    let idle = run(&install, &zellij_probe());
+    assert!(detail(&idle, "zellij-client").contains("no headwork session is running"));
+}
+
+#[test]
+fn the_notifier_says_zellij_notices_reach_only_an_attached_client() {
+    let install = zellij_install();
+    let report = run(&install, &zellij_probe());
+    assert_eq!(status(&report, "notifier"), Status::Ok);
+    assert!(
+        detail(&report, "notifier").contains("no phone push"),
+        "{}",
+        detail(&report, "notifier")
     );
 }
