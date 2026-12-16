@@ -857,6 +857,43 @@ fn an_empty_folder_git_no_longer_counts_as_a_worktree_closes() {
 }
 
 #[test]
+fn a_remove_script_that_fails_after_the_worktree_is_gone_closes() {
+    let mut w = world();
+    let main = w.main.display().to_string().replace('\\', "/");
+    let script = format!(
+        "git -C '{main}' worktree remove --force '{{worktree}}'; echo no extra worktree has {{slug}} checked out >&2; exit 1"
+    );
+    w.config = world_removing(&script).config;
+    let (task, _) = spawn_task(&mut w, "gone", false, false);
+    let worktree = w.dir.path().join("demo-gone");
+    let env = env!(w);
+    let report = close(&mut w.store, &env, task.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    assert!(!worktree.exists(), "gone");
+}
+
+#[test]
+fn an_empty_unregistered_folder_closes_even_after_many_transient_failures() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "held", false, false);
+    let worktree = w.dir.path().join("demo-held");
+    git(
+        &w.main,
+        &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+    );
+    std::fs::create_dir(&worktree).unwrap();
+    for _ in 0..7 {
+        w.store
+            .record_removal_failure(task.id, "fatal: Permission denied", Actor::User)
+            .unwrap();
+    }
+    let env = env!(w);
+    let report = close(&mut w.store, &env, task.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    assert!(!worktree.exists(), "the empty folder is deleted");
+}
+
+#[test]
 fn a_stray_folder_with_files_is_refused_and_kept() {
     let mut w = world();
     let (task, _) = spawn_task(&mut w, "stray", false, false);
