@@ -193,7 +193,6 @@ pub fn plugin_loaded(home: &Home, config: &Config) -> bool {
 ///
 /// Fails when the store or config cannot be read; a `claude` that does not start moves the task to `failed` first.
 pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
-    let config = home.load_config()?;
     let mut store = home.open_store()?;
     let task = store.task(id)?;
     let session = store.session_of(id)?.with_context(|| {
@@ -202,6 +201,8 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
             task.name
         )
     })?;
+    refuse_second_worker(home, &store, &task, &session)?;
+    let config = home.load_config()?;
     std::env::set_current_dir(home.root())
         .with_context(|| format!("entering {}", home.root().display()))?;
     proc::ignore_interrupts()?;
@@ -231,6 +232,56 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
     hand_exit(home, &session.id, Some(id), code)?;
     status?;
     Ok(code)
+}
+
+/// Refuses to start a worker when another session of the same task still has a process that runs as itself, and logs
+/// `duplicate-launch-refused`, so a task never holds two live worker sessions.
+fn refuse_second_worker(
+    home: &Home,
+    store: &Store,
+    task: &Task,
+    session: &SessionRow,
+) -> Result<()> {
+    let own = std::process::id();
+    let Some(other) = running_other_session(home, store, task.id, own)? else {
+        return Ok(());
+    };
+    store.append_event(
+        Actor::Worker,
+        Some(task.id),
+        Some(&session.id),
+        "duplicate-launch-refused",
+        &serde_json::json!({
+            "running_session": other.id,
+            "launcher_pid": other.launcher_pid,
+            "claude_pid": other.claude_pid,
+        }),
+    )?;
+    anyhow::bail!(
+        "task {} already has a running session {}; this launcher does not start a second one",
+        task.name,
+        other.id
+    )
+}
+
+/// The first session of the task (this one included, for a launcher started twice) with a recorded process that still
+/// runs as itself, apart from `own_pid`.
+///
+/// # Errors
+///
+/// Fails when the store cannot be read.
+pub(super) fn running_other_session(
+    home: &Home,
+    store: &Store,
+    task: TaskId,
+    own_pid: u32,
+) -> Result<Option<SessionRow>> {
+    Ok(store.sessions_of_task(task)?.into_iter().find(|other| {
+        other
+            .processes()
+            .iter()
+            .any(|record| record.pid != own_pid && super::session_procs::runs(home, record))
+    }))
 }
 
 /// The data of a `launch-error` event: the error text, and `host_timeout` when the terminal host did not answer in time,

@@ -215,6 +215,22 @@ impl Store {
             .transpose()
     }
 
+    /// Every session of a task, in any state, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn sessions_of_task(&self, task: TaskId) -> Result<Vec<SessionRow>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions WHERE task_id = ?1
+             ORDER BY started_at DESC, rowid DESC"
+        ))?;
+        let raws = statement
+            .query_map(params![task.0], read_session)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(into_row).collect()
+    }
+
     /// The session with this id and its task.
     ///
     /// # Errors
