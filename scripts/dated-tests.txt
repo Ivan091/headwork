@@ -1,7 +1,7 @@
 crates/core/tests/backlog.rs 13
 crates/core/tests/backlog_runner.rs 4
 crates/core/tests/guard.rs 3
-crates/headwork/tests/actions.rs 3
+crates/headwork/tests/actions.rs 5
 crates/headwork/tests/backlog.rs 6
 crates/headwork/tests/cli.rs 1
 crates/headwork/tests/close_reap.rs 1
