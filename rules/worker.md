@@ -57,8 +57,8 @@ is green on every platform (a `deliver` script's gate counts), merge without the
 When your task is finished, close your own session as your very last action: call the headwork `done` tool, or run
 `{close}`. Both take the checked path and close the task only when:
 
-- every pull request of the task is merged, or was closed unmerged by the user, or the task has none. Report each pull
-  request with `report` (status `review`, its `pr` URL) as you open it, so headwork finds it on any branch;
+- every pull request of the task is merged, or was closed unmerged by the user, or the task has none. Report each one
+  you open or take over (a teammate's) with `report` (status `review`, its `pr` URL); `links` track none;
 - your report is on the ticket (`item_output_add`, kind `report`);
 - no question or review waits on the user, and no job of yours still runs.
 

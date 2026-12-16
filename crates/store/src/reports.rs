@@ -83,6 +83,40 @@ impl Store {
         Ok(())
     }
 
+    /// The pull request URLs the task's reports named as `pr`, each once, in the order of its latest report.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn reported_pr_urls(&self, task: TaskId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(data, '$.pr') FROM events
+             WHERE task_id = ?1 AND type = ?2 AND json_extract(data, '$.pr') IS NOT NULL ORDER BY id",
+        )?;
+        let rows =
+            statement.query_map(params![task.0, EVENT_REPORT], |row| row.get::<_, String>(0))?;
+        let mut urls: Vec<String> = Vec::new();
+        for url in rows {
+            let url = url?;
+            urls.retain(|known| *known != url);
+            urls.push(url);
+        }
+        Ok(urls)
+    }
+
+    /// Whether any task recorded the pull request `number` of `repo` (the repository compared without case).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn pr_recorded_anywhere(&self, repo: &str, number: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM prs WHERE lower(repo) = lower(?1) AND number = ?2)",
+            params![repo, number],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Every pull request recorded for the task, oldest first.
     ///
     /// # Errors

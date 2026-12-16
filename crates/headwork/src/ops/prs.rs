@@ -14,7 +14,8 @@ use super::{Env, slashed};
 /// Where a task's pull requests stand together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrLookup {
-    /// Every pull request found, oldest recorded first.
+    /// Every pull request found, oldest recorded first; those the worker reported come after the others, in the
+    /// order of their latest report, so a pull request reported last decides.
     pub seen: Vec<PrInfo>,
 }
 
@@ -103,6 +104,13 @@ pub fn lookup(
             }
         }
     }
+    let reported = store.reported_pr_urls(task.id)?;
+    seen.sort_by_key(|pr| {
+        reported
+            .iter()
+            .position(|url| *url == pr.url)
+            .map_or(0, |at| at + 1)
+    });
     for pr in &fresh {
         store.record_pr(
             task.id,
