@@ -1202,6 +1202,7 @@ pub(super) fn remove_worktree(
         &env.project(&task)?.worktree_remove
     };
     let worktrees = env.worktrees(&task)?;
+    leave_folder(env, Path::new(&worktree.path));
     if !worktrees.is_registered(Path::new(&worktree.path))? {
         let end = remove_stray_folder(store, env, id, &worktree.path)?;
         if matches!(end, WorktreeEnd::Removed) {
@@ -1224,7 +1225,9 @@ pub(super) fn remove_worktree(
         delete_empty_branches(store, env, &task, &branches)?;
         return Ok(WorktreeEnd::Removed);
     };
-    if classify(&error) == RemovalFailure::NotAWorktree {
+    if classify(&error) == RemovalFailure::NotAWorktree
+        || !worktrees.is_registered(Path::new(&worktree.path))?
+    {
         let end = remove_stray_folder(store, env, id, &worktree.path)?;
         if matches!(end, WorktreeEnd::Removed) {
             delete_empty_branches(store, env, &task, &branches)?;
@@ -1293,6 +1296,7 @@ pub(super) fn removal_status(store: &Store, id: TaskId) -> Result<Option<Removal
     let attempts = store.removal_attempts(id)?;
     let decision = if worktree.state != "present"
         || !Path::new(&worktree.path).exists()
+        || is_empty_folder(Path::new(&worktree.path))
         || attempts.failures == 0
     {
         RemovalDecision::Try
@@ -1320,17 +1324,69 @@ fn remove_stray_folder(
     path: &str,
 ) -> Result<WorktreeEnd> {
     let folder = Path::new(path);
-    let empty = std::fs::read_dir(folder)?.next().is_none();
-    if empty {
-        std::fs::remove_dir(folder)?;
+    if !folder.exists() {
         store.set_worktree_state(id, "removed", env.actor)?;
         return Ok(WorktreeEnd::Removed);
+    }
+    if is_empty_folder(folder) {
+        leave_folder(env, folder);
+        return match remove_empty_dir(folder) {
+            Ok(()) => {
+                store.set_worktree_state(id, "removed", env.actor)?;
+                Ok(WorktreeEnd::Removed)
+            }
+            Err(error) => {
+                refuse_removal(
+                    store,
+                    env,
+                    id,
+                    &format!("deleting the empty folder {path}: {error}"),
+                )?;
+                Ok(WorktreeEnd::Present)
+            }
+        };
     }
     let error = format!(
         "{path} is not a worktree of the repository and still holds files; remove it by hand"
     );
     refuse_removal(store, env, id, &error)?;
     Ok(WorktreeEnd::Present)
+}
+
+/// Whether `folder` is a directory with nothing in it.
+pub(super) fn is_empty_folder(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Moves this process out of `folder` when it is the working directory, so the folder can be deleted: Windows refuses
+/// to delete the current directory of any process.
+fn leave_folder(env: &Env<'_>, folder: &Path) {
+    let inside =
+        std::env::current_dir().is_ok_and(|cwd| slashed(&cwd).starts_with(&slashed(folder)));
+    if inside {
+        drop(std::env::set_current_dir(env.home.root()));
+    }
+}
+
+const EMPTY_DIR_TRIES: u32 = 5;
+
+/// Deletes an empty folder, retrying with a doubling wait while something briefly holds it (a scanner, a shell that
+/// is leaving); a folder that is already gone counts as deleted.
+fn remove_empty_dir(folder: &Path) -> std::io::Result<()> {
+    let mut wait = Duration::from_millis(100);
+    let mut tries = 1;
+    loop {
+        match std::fs::remove_dir(folder) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if tries >= EMPTY_DIR_TRIES => return Err(error),
+            Err(_) => {
+                std::thread::sleep(wait);
+                wait *= 2;
+                tries += 1;
+            }
+        }
+    }
 }
 
 /// The branches a task's worktree leaves behind: the stored one, and the one checked out in the folder when the worker
