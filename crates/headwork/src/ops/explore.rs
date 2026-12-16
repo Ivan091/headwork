@@ -120,7 +120,8 @@ fn is_decline(label: &str) -> bool {
 
 const CONSUMED: char = '\u{1}';
 
-/// The option labels `answer` names, each bounded by the start, the end or `, `, longest first so a label inside a longer
+/// The option labels `answer` names, each bounded by the start, the end or `, ` and optionally wrapped in double quotes
+/// (the form Claude Code gives a multi-select answer: `"A", "B"`), longest first so a label inside a longer
 /// picked one does not count; the decline labels never count, and typed text names none.
 pub(crate) fn named_options(answer: &str, options: Vec<String>) -> Vec<String> {
     let mut longest_first: Vec<usize> = (0..options.len()).collect();
@@ -155,6 +156,8 @@ fn bounded_match(answer: &str, label: &str) -> Option<std::ops::Range<usize>> {
         let end = start + label.len();
         let before = answer.get(..start).unwrap_or_default();
         let after = answer.get(end..).unwrap_or_default();
+        let before = before.strip_suffix('"').unwrap_or(before);
+        let after = after.strip_prefix('"').unwrap_or(after);
         ((before.is_empty() || before.ends_with(", "))
             && (after.is_empty() || after.starts_with(", ")))
         .then_some(start..end)
