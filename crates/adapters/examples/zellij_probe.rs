@@ -10,7 +10,7 @@ use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use headwork_adapters::host::zellij::{Cli, Zellij};
+use headwork_adapters::host::zellij::{Cli, Runner, TOUCH_WAIT, Zellij};
 use headwork_adapters::host::{
     AgentId, Choice, Key, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId,
 };
@@ -26,6 +26,7 @@ const USAGE: &str = "usage: zellij_probe <command> ...
   screen <surface> [lines] | prompt <surface> | text <surface> <text> | key <surface> enter|esc|ctrl-<c>|<char>
   rename <surface> <title> | focus <surface> | close <surface> | kill <agent>
   blocked <surface> <question> [<key>=<label>...] | unblocked <surface> | notify <text>
+  touch <session>     one real-client Enter (the touch); then leave the session with `Ctrl o w` to see it survive
   hold -- <argv...>   runs argv in a kill-on-close Job Object and waits, as `headwork launch` runs claude";
 
 const PREFIX: &str = "hw-";
@@ -41,6 +42,12 @@ fn main() -> Outcome {
         writeln!(out, "{USAGE}")?;
         return Ok(());
     };
+    if command == "touch" {
+        let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+        Cli::locate(None).touch_client(&session, TOUCH_WAIT)?;
+        writeln!(out, "touched {session}")?;
+        return Ok(());
+    }
     run(&host, &mut out, command, rest)
 }
 

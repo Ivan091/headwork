@@ -1479,8 +1479,8 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Gives every Zellij session headwork made that never had client input one keypress of it, and records what the
-    /// host did as events.
+    /// Gives every live Zellij session headwork made, with no client attached, one Enter of client input, and records
+    /// what the host did as events.
     fn session_touches(&mut self) -> Result<()> {
         if !self.report.host_up {
             return Ok(());
