@@ -14,8 +14,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use headwork_adapters::host::zellij::{
-    ListedPane, Runner, Zellij, pane_tree, parse_panes, parse_sessions, screen_rows, session_name,
-    variables_to_drop, viewport_screen,
+    ListedPane, Runner, Zellij, pane_tree, parse_clients, parse_panes, parse_sessions, screen_rows,
+    session_name, variables_to_drop, viewport_screen,
 };
 use headwork_adapters::host::{
     AgentId, Choice, Cursor, HostError, Key, PaneId, PaneTree, SurfaceId, Target, TerminalHost,
@@ -817,8 +817,8 @@ fn an_exited_session_of_the_same_name_is_deleted_before_a_new_one_is_made() {
 fn notify_fails_when_no_client_is_attached_but_show_blocked_does_not() {
     let labels = common::tempdir();
     let one = listing(&[json_pane(0, "bash", Some("x"), (0, 1, 50, 48), "Idle")]);
-    let recorder =
-        Recorder::answering(&["hw\n", &one]).then_failing("No user is attached to this session");
+    let recorder = Recorder::answering(&["hw\n", CLIENTS_ONE, &one])
+        .then_failing("No user is attached to this session");
     let error = host(&recorder, labels.path()).notify("hi").unwrap_err();
     assert!(
         matches!(&error, HostError::Failed { message, .. } if message.contains("No user is attached")),
@@ -945,11 +945,132 @@ fn ping_needs_the_program_and_notify_without_a_session_is_fine() {
     assert_eq!(none.calls().len(), 1, "no session: only the listing");
 
     let listing = listing(&[plugin(), json_pane(0, "a", None, (0, 1, 50, 48), "Idle")]);
-    let one = Recorder::answering(&["hw\n", &listing]);
+    let one = Recorder::answering(&["hw\n", CLIENTS_ONE, &listing]);
     host(&one, labels.path()).notify("hi").unwrap();
     assert_eq!(
         one.calls().last().unwrap(),
         "[pane 0] -s hw prompt notify hi --title headwork --timeout 10s",
         "notice"
+    );
+}
+
+const CLIENTS_HEADER: &str = "CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND\n";
+const CLIENTS_ONE: &str =
+    "CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND\n10         plugin_8       zellij:session-manager\n";
+
+#[test]
+fn list_clients_rows_with_a_numeric_id_are_the_clients() {
+    let table: [(&str, &[u32]); 7] = [
+        (CLIENTS_HEADER, &[]),
+        (CLIENTS_ONE, &[10]),
+        (
+            "CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND\n1  terminal_3  bash\n2  plugin_8  zellij:tab-bar\n7  terminal_1  claude\n",
+            &[1, 2, 7],
+        ),
+        ("1 terminal_0 bash\n", &[1]),
+        ("", &[]),
+        ("\n  \n", &[]),
+        ("garbage in\nnot a table\n", &[]),
+    ];
+    for (text, expected) in table {
+        assert_eq!(parse_clients(text), expected, "{text:?}");
+    }
+}
+
+fn one_pane() -> String {
+    listing(&[json_pane(0, "a", None, (0, 1, 50, 48), "Idle")])
+}
+
+fn prompts(recorder: &Recorder) -> Vec<String> {
+    recorder
+        .calls()
+        .into_iter()
+        .filter(|call| call.contains("prompt notify"))
+        .collect()
+}
+
+#[test]
+fn notify_goes_to_the_session_that_has_a_client_and_to_no_other() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&[
+        "a\nb\nc\n",
+        CLIENTS_HEADER,
+        CLIENTS_HEADER,
+        CLIENTS_ONE,
+        &one_pane(),
+    ]);
+    host(&recorder, labels.path()).notify("hi").unwrap();
+    assert_eq!(
+        prompts(&recorder),
+        ["[pane 0] -s c prompt notify hi --title headwork --timeout 10s"],
+        "only c"
+    );
+}
+
+#[test]
+fn notify_reaches_every_session_with_a_client() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&[
+        "a\nb\nc\n",
+        CLIENTS_ONE,
+        &one_pane(),
+        "",
+        CLIENTS_HEADER,
+        CLIENTS_ONE,
+        &one_pane(),
+    ]);
+    host(&recorder, labels.path()).notify("hi").unwrap();
+    let sent = prompts(&recorder);
+    assert_eq!(sent.len(), 2, "two notices: {sent:?}");
+    assert!(sent[0].contains("-s a "), "first: {sent:?}");
+    assert!(sent[1].contains("-s c "), "second: {sent:?}");
+}
+
+#[test]
+fn notify_with_no_client_anywhere_fails_without_a_prompt() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&["a\nb\n", CLIENTS_HEADER, CLIENTS_HEADER]);
+    let error = host(&recorder, labels.path()).notify("hi").unwrap_err();
+    assert!(
+        matches!(&error, HostError::Failed { message, .. } if message.contains("No user is attached")),
+        "reported: {error:?}"
+    );
+    assert!(
+        prompts(&recorder).is_empty(),
+        "no prompt: {:?}",
+        recorder.calls()
+    );
+}
+
+#[test]
+fn notify_without_a_session_makes_no_further_call() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&[""]);
+    host(&recorder, labels.path()).notify("hi").unwrap();
+    assert_eq!(recorder.calls().len(), 1, "only the listing");
+}
+
+#[test]
+fn notify_skips_a_session_that_went_away_and_notifies_the_rest() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&["a\nb\n"])
+        .then_failing("Session 'a' not found")
+        .then_answering(CLIENTS_ONE)
+        .then_answering(&one_pane());
+    host(&recorder, labels.path()).notify("hi").unwrap();
+    let sent = prompts(&recorder);
+    assert_eq!(sent.len(), 1, "one notice: {sent:?}");
+    assert!(sent[0].contains("-s b "), "to b: {sent:?}");
+}
+
+#[test]
+fn notify_fails_when_the_only_client_detached_before_the_send() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&["a\n", CLIENTS_ONE, &one_pane()])
+        .then_failing("No user is attached to this session to answer the prompt");
+    let error = host(&recorder, labels.path()).notify("hi").unwrap_err();
+    assert!(
+        matches!(&error, HostError::Failed { message, .. } if message.contains("No user is attached")),
+        "reported: {error:?}"
     );
 }

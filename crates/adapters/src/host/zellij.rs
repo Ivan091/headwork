@@ -445,6 +445,15 @@ pub fn parse_sessions(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Parses `zellij action list-clients`: the ids of the attached clients; the header, blank lines and any other text read as none.
+#[must_use]
+pub fn parse_clients(text: &str) -> Vec<u32> {
+    text.lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter_map(|token| token.parse().ok())
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 struct Block {
     surfaces: Vec<u32>,
@@ -803,6 +812,49 @@ impl<R: Runner> Zellij<R> {
 
     fn sessions(&self) -> Result<Vec<String>, HostError> {
         self.session_listing().map(|text| parse_sessions(&text))
+    }
+
+    fn clients(&self, session: &str) -> Result<Vec<u32>, HostError> {
+        self.act(session, None, &["action", "list-clients"])
+            .map(|text| parse_clients(&text))
+    }
+
+    fn deliver_notice(&self, session: &str, text: &str) -> Result<bool, HostError> {
+        let clients = match self.clients(session) {
+            Ok(clients) => clients,
+            Err(error) if is_gone(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if clients.is_empty() {
+            return Ok(false);
+        }
+        let pane = match self.terminals(session) {
+            Ok(listed) => listed.first().map(|pane| pane.id),
+            Err(error) if is_gone(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let Some(pane) = pane else {
+            return Ok(false);
+        };
+        let sent = self.act(
+            session,
+            Some(pane),
+            &[
+                "prompt",
+                "notify",
+                text,
+                "--title",
+                "headwork",
+                "--timeout",
+                "10s",
+            ],
+        );
+        match sent {
+            Ok(_) => Ok(true),
+            Err(HostError::Failed { message, .. }) if message.contains(NO_CLIENT) => Ok(false),
+            Err(error) if is_gone(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn note(&self, text: String) {
@@ -1296,27 +1348,22 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn notify(&self, text: &str) -> Result<(), HostError> {
-        let Some(session) = self.sessions()?.into_iter().next() else {
+        let sessions = self.sessions()?;
+        if sessions.is_empty() {
             return Ok(());
-        };
-        let Some(pane) = self.terminals(&session)?.first().map(|pane| pane.id) else {
+        }
+        let mut delivered = false;
+        for session in &sessions {
+            if self.deliver_notice(session, text)? {
+                delivered = true;
+            }
+        }
+        if delivered {
             return Ok(());
-        };
-        tolerate_gone(
-            self.act(
-                &session,
-                Some(pane),
-                &[
-                    "prompt",
-                    "notify",
-                    text,
-                    "--title",
-                    "headwork",
-                    "--timeout",
-                    "10s",
-                ],
-            )
-            .map(drop),
-        )
+        }
+        Err(HostError::Failed {
+            command: "prompt notify".to_owned(),
+            message: format!("{NO_CLIENT} to any session to answer the prompt"),
+        })
     }
 }

@@ -40,7 +40,7 @@ grow within a session and are not reused.
 | `rename_surface` | `action rename-pane --pane-id` **[V]** | a missing pane exits 0 |
 | `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, then `prompt notify` | see "Blocked state" |
 | `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]** | |
-| `notify` | `prompt notify` in the first live session **[V]** | no session: nothing to do; no client attached: an error (see "Blocked state") |
+| `notify` | `prompt notify` in the first terminal pane of every live session that has a client attached (`action list-clients`) **[V]** | no session: nothing to do; no client attached to any session: an error (see "Blocked state") |
 
 ## Environment
 
@@ -130,7 +130,11 @@ headwork adds the question to the pane title (`<label> · needs you: Red or blue
 notify "needs you: ..." --timeout 10s` **[V]**; Claude itself does not raise "Needs you" in Zellij's inbox on Windows (see
 "States"). With no client attached `prompt notify` fails ("No user is attached to this session", exit 2): `show_blocked` ignores
 that (the title carries the question), but `notify` reports it as an error, so the tick's push outbox keeps its cursor and
-retries the line until a client is attached; with a client attached the notice reaches the client **[V]**. `clear_blocked` puts the label back **[V]**.
+retries the line until a client is attached; with a client attached the notice reaches the client **[V]**. `notify` asks every live
+session for its clients (`zellij -s <session> action list-clients`, which works from outside the session; header-only output
+when none is attached, checked on 0.46.1 Windows **[V]**) and sends the notice to every session with at least one; a session
+that goes away in between is skipped, and none reached is the error above. Clients of `zellij web` are unchecked: whether they
+appear in `list-clients` is not recorded yet. `clear_blocked` puts the label back **[V]**.
 There are no clickable choices: the user types the key, which `send_key` can also send (`1` answered an
 `AskUserQuestion` **[V]**).
 
