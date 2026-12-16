@@ -1823,3 +1823,45 @@ fn closing_a_working_task_does_not_look_up_its_pull_requests_first() {
     let kinds = event_kinds(&w.store, &task);
     assert!(!kinds.iter().any(|k| k == "pr-lookup-failed"), "{kinds:?}");
 }
+
+#[test]
+fn a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "twice", false, false);
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    let (mut launcher, mut claude) = (sleeper(), sleeper());
+    let identity = |pid: u32| headwork_adapters::proc::identify(pid);
+    let (launcher_identity, claude_identity) = (identity(launcher.id()), identity(claude.id()));
+    w.store
+        .session_launched_identified(
+            &session.id,
+            headwork_store::Launched {
+                pid: launcher.id(),
+                identity: launcher_identity.as_ref(),
+            },
+            headwork_store::Launched {
+                pid: claude.id(),
+                identity: claude_identity.as_ref(),
+            },
+            "job",
+        )
+        .unwrap();
+    let error = headwork::ops::launch::launch(
+        &w.home,
+        task.id,
+        headwork::ops::launch::StartMode::Fresh { crash: true },
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("already has a running session"),
+        "{error:#}"
+    );
+    assert!(
+        event_kinds(&w.store, &task).contains(&"duplicate-launch-refused".to_owned()),
+        "logged"
+    );
+    for child in [&mut launcher, &mut claude] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}

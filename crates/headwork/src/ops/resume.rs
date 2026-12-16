@@ -514,6 +514,7 @@ fn resume_task(
     store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
     store.supersede_dead_session_asks_of(task.id, env.actor)?;
     let mode = parked_mode(opts, store.session_of(task.id)?.as_ref());
+    end_earlier_sessions(store, env, task.id)?;
     let prepared =
         ensure_handoff(store, env, task, crash).and_then(|()| session_for(store, env, task));
     let (session_id, fresh_reason) = match prepared {
@@ -544,16 +545,7 @@ fn resume_task(
     } else {
         &["--fresh"]
     };
-    let opened = open_pane(store, env, task, &dir, &session_id, flags).or_else(|first| {
-        store.append_event(
-            env.actor,
-            Some(task.id),
-            Some(&session_id),
-            "resume-retry",
-            &serde_json::json!({ "error": format!("{first:#}") }),
-        )?;
-        open_pane(store, env, task, &dir, &session_id, flags)
-    });
+    let opened = open_or_retry(store, env, task, &dir, (&session_id, flags));
     Ok(match opened {
         Ok(surface) => ResumedTask {
             name,
@@ -582,6 +574,60 @@ fn resume_task(
             }
         }
     })
+}
+
+/// Opens the pane, and once more when the first try failed, unless a launcher of the task already runs: the host may
+/// have made the pane though it answered with an error, and a second pane would start a second worker.
+fn open_or_retry(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    dir: &Path,
+    (session_id, flags): (&str, &[&str]),
+) -> Result<String> {
+    let first = match open_pane(store, env, task, dir, session_id, flags) {
+        Ok(surface) => return Ok(surface),
+        Err(first) => first,
+    };
+    if let Some(running) = super::launch::running_other_session(env.home, store, task.id, 0)? {
+        store.append_event(
+            env.actor,
+            Some(task.id),
+            Some(session_id),
+            "resume-retry-skipped",
+            &serde_json::json!({ "error": format!("{first:#}"), "running_session": running.id }),
+        )?;
+        return Ok(running.host_surface.unwrap_or_default());
+    }
+    store.append_event(
+        env.actor,
+        Some(task.id),
+        Some(session_id),
+        "resume-retry",
+        &serde_json::json!({ "error": format!("{first:#}") }),
+    )?;
+    open_pane(store, env, task, dir, session_id, flags)
+}
+
+/// Ends the processes of every earlier session of the task that still run as themselves, so the new session is the
+/// task's only worker and the handoff reads the branch after the last of them stopped committing; logs
+/// `earlier-session-ended` for each.
+fn end_earlier_sessions(store: &Store, env: &Env<'_>, task: headwork_store::TaskId) -> Result<()> {
+    for earlier in store.sessions_of_task(task)? {
+        if !super::session_procs::any_runs(env.home, &earlier) {
+            continue;
+        }
+        let ended = super::session_procs::end_all(env.home, &earlier)?;
+        ended.log(store, env.actor, Some(task), &earlier.id)?;
+        store.append_event(
+            env.actor,
+            Some(task),
+            Some(&earlier.id),
+            "earlier-session-ended",
+            &serde_json::json!({ "ended": ended.any }),
+        )?;
+    }
+    Ok(())
 }
 
 /// Makes sure the file the new session reads holds what the old one knew. A park wrote it; after a crash (or when it is
