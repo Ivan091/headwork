@@ -16,7 +16,7 @@ use headwork_core::backlog::{MoveVia, TaskHolds};
 use headwork_core::config::{EXPLORE_KIND, TaskVars};
 use headwork_core::lifecycle::Trigger;
 use headwork_core::user_go::{self, GoFacts};
-use headwork_core::{PermissionMode, Role, TaskName, TaskRequest, TaskShape};
+use headwork_core::{PermissionMode, Role, SessionState, TaskName, TaskRequest, TaskShape};
 use headwork_store::{NewSession, NewTask, Store, StoreError, Task, TaskId};
 use serde::Serialize;
 
@@ -374,6 +374,7 @@ pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
                         &launch::launch_error_data(&error),
                     )?;
                     store.transition(id, &Trigger::LaunchFailed, env.actor)?;
+                    end_launched(store, env, id);
                     Outcome::Failed {
                         error: format!("{error:#}"),
                     }
@@ -387,6 +388,18 @@ pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
         out.push(Pumped { name, outcome });
     }
     Ok(out)
+}
+
+/// Ends what a task whose launch failed already started: its recorded processes, so a pane that opened despite the
+/// error never leaves `claude` running untracked. Best effort; the failure is already recorded.
+fn end_launched(store: &mut Store, env: &Env<'_>, id: TaskId) {
+    let Ok(Some(session)) = store.session_of(id) else {
+        return;
+    };
+    if let Ok(ended) = super::session_procs::end_all(env.home, &session) {
+        drop(ended.log(store, env.actor, Some(id), &session.id));
+    }
+    drop(store.set_session_state(&session.id, SessionState::Ended, env.actor));
 }
 
 /// Makes the worktree when the task needs one, trusts the project's main checkout, records the session, and starts
