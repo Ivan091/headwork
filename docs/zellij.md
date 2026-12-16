@@ -277,10 +277,21 @@ Failed:
 - `surface_states` never showed `Working` or `NeedsYou` for Claude, because Zellij 0.46.1 on Windows does not answer
   Claude's OSC 7501 probe (see "States"). headwork reads its states from hooks, so only Zellij's own inbox misses them (backlog #788).
 
-Not run: `headwork spawn`, `park`, `resume`, `close` and `console` over a separate home. The guard rule `worker-admin`
-lets a worker point `HEADWORK_HOME` only at a sandbox home (`target/headwork-dev/<name>`), over which the binary uses the
-fake hosts, so a worker session cannot run headwork against real Zellij in a separate home; these steps wait for the
-user or a guard change (backlog #787).
+### Live use since 2026-12-16
+
+The separate trial home of backlog #787 was not run, because headwork's own use on Zellij since the switch from wmux
+(2026-12-16 01:42 local, 00:42Z) covers its steps; the guard rule `worker-admin` is unchanged. Counts come from
+`headwork log --limit 200000`, events from 2026-12-16T00:42Z on unless noted.
+
+| Step | Evidence (event names from `headwork log`) | Status |
+|---|---|---|
+| spawn into a Zellij session, the shell replaced, the title set | every task since the switch; `host-session-reset` 2026-12-16T18:42Z (an exited session deleted and created again) | Verified by use |
+| hooks drive working, an ask and idle; blocked title and notify | `ask-opened`: 108 on 2026-12-15 and 16, 46 of them since the switch; states come from hooks (Zellij's own inbox gap stays backlog #788) | Verified by use |
+| the tick types a PR comment line into an idle pane | none yet: the last `pr-comment-delivered` is 2026-12-12T02:09Z, before the switch; the probe verified the same `send_text` path | Watch: the first `pr-comment-delivered` after 2026-12-16T00:42Z confirms it; a failure shows as `pr-comment-held` and the comment is not lost |
+| park, then resume with `--resume` in a new pane | `park-finished` 2, `auto-resume` 6, `resume-finished` 4, `resume-retry` 1 | Verified by use |
+| close ends the whole tree | `auto-closed` 19, `self-close` 26 | Verified by use |
+| console | shares the `ensure_workspace` path the desk took when it made and remade the `headwork` session | Verified through the shared path |
+| leftovers and reap | do not depend on the host (pids from the launcher and the hooks, the machine's process table) | Need no Zellij trial |
 
 ## Phone
 
