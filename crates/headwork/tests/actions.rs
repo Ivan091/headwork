@@ -459,6 +459,136 @@ fn start_now_refuses_what_it_must_not_start() {
 }
 
 #[test]
+fn start_now_refuses_an_item_that_waits_for_an_open_dependency() {
+    let mut w = analysis_world();
+    let first = add_item(&mut w, "The first step");
+    let second = add_item(&mut w, "The second step");
+    let env = env!(w);
+    backlog::depend(&mut w.store, &env, second, &[first]).unwrap();
+    let answer = item_write(&mut w, second, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(
+        error_of(&answer).contains(&format!("#{first}")),
+        "{}",
+        answer.body
+    );
+    assert_ne!(status(&w, second), BacklogStatus::InProgress);
+}
+
+fn add_held(w: &mut World, text: &str, from: &str) -> i64 {
+    let env = env!(w);
+    backlog::add(
+        &mut w.store,
+        &env,
+        &AddRequest {
+            project: "demo".to_owned(),
+            text: text.to_owned(),
+            title: None,
+            section: None,
+            owner: None,
+            not_before: Some(headwork_core::backlog::BacklogDate::parse(from).unwrap()),
+            due: None,
+            notes: Vec::new(),
+            shape: ItemShape::default(),
+        },
+    )
+    .unwrap();
+    w.store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .last()
+        .unwrap()
+        .id
+}
+
+#[test]
+fn start_now_refuses_an_item_held_by_a_future_not_before() {
+    let mut w = analysis_world();
+    let id = add_held(&mut w, "Later, not now", "2099-01-01");
+    let answer = item_write(&mut w, id, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(error_of(&answer).contains("2099-01-01"), "{}", answer.body);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+}
+
+#[test]
+fn start_now_takes_an_item_whose_not_before_is_today_or_past() {
+    let mut w = analysis_world();
+    let today = w.store.backlog_today().unwrap().to_string();
+    let due = add_held(&mut w, "Due today", &today);
+    assert_eq!(item_write(&mut w, due, ItemVerb::StartNow).status, 200);
+    let past = add_held(&mut w, "Long past", "2000-01-01");
+    assert_eq!(item_write(&mut w, past, ItemVerb::StartNow).status, 200);
+}
+
+#[test]
+fn start_now_takes_an_item_whose_dependencies_are_done_and_refuses_a_cancelled_one() {
+    let mut w = analysis_world();
+    let finished = add_item(&mut w, "Finished step");
+    let dropped = add_item(&mut w, "Dropped step");
+    let next = add_item(&mut w, "Next step");
+    let env = env!(w);
+    backlog::depend(&mut w.store, &env, next, &[finished, dropped]).unwrap();
+    backlog::finish(&mut w.store, &env, finished, None).unwrap();
+    backlog::cancel(&mut w.store, &env, dropped, None).unwrap();
+    let answer = item_write(&mut w, next, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(
+        error_of(&answer).contains(&format!("#{dropped}")),
+        "{}",
+        answer.body
+    );
+    assert!(
+        !error_of(&answer).contains(&format!("#{finished}")),
+        "{}",
+        answer.body
+    );
+
+    let only = add_item(&mut w, "Only after the finished one");
+    let ready = add_item(&mut w, "Ready after done");
+    let env = env!(w);
+    backlog::depend(&mut w.store, &env, ready, &[only]).unwrap();
+    backlog::finish(&mut w.store, &env, only, None).unwrap();
+    assert_eq!(item_write(&mut w, ready, ItemVerb::StartNow).status, 200);
+}
+
+#[test]
+fn start_now_refuses_a_main_only_kind_the_config_does_not_name() {
+    let mut w = analysis_world();
+    let text = std::fs::read_to_string(w.home.config_path()).unwrap();
+    let text = text.replace(
+        "[project.demo]\n",
+        "[project.demo]\nmain_only = [\"explore\"]\n",
+    );
+    let text = format!("{text}\n[dispatch]\nstart_now_kinds = [\"code\"]\n");
+    w.config = Config::parse_tuned(&text, "test").unwrap();
+    let id = add_shaped(&mut w, "A question", flagged("explore"));
+    let answer = item_write(&mut w, id, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(error_of(&answer).contains("main-only"), "{}", answer.body);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+}
+
+#[test]
+fn start_now_starts_a_main_only_kind_the_config_names_and_words_a_plain_refusal_without_main_only()
+{
+    let mut w = analysis_world();
+    let text = std::fs::read_to_string(w.home.config_path()).unwrap();
+    let text = text.replace(
+        "[project.demo]\n",
+        "[project.demo]\nmain_only = [\"explore\"]\n",
+    );
+    let text = format!("{text}\n[dispatch]\nstart_now_kinds = [\"explore\"]\n");
+    w.config = Config::parse_tuned(&text, "test").unwrap();
+    let named = add_shaped(&mut w, "A question", flagged("explore"));
+    assert_eq!(item_write(&mut w, named, ItemVerb::StartNow).status, 200);
+    let plain = add_shaped(&mut w, "A code task", flagged("code"));
+    let answer = item_write(&mut w, plain, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(!error_of(&answer).contains("main-only"), "{}", answer.body);
+}
+
+#[test]
 fn start_now_follows_the_configured_kinds() {
     let mut w = analysis_world();
     let text = std::fs::read_to_string(w.home.config_path()).unwrap();

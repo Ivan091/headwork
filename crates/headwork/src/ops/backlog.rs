@@ -937,8 +937,9 @@ pub const START_NOW_REASON: &str = "start now: the user's go, no analysis";
 ///
 /// # Errors
 ///
-/// A [`Refusal`] when the item is an epic, an epic's child, the user's own item, not in the backlog, already analyzed, of
-/// a kind `[dispatch] start_now_kinds` does not list, or in a project headwork does not run; else as [`spawn_linked`].
+/// A [`Refusal`] when the item is an epic, an epic's child, the user's own item, waits for a dependency not done, is held
+/// by a future `not_before`, is not in the backlog, was already analyzed, is of a kind `[dispatch] start_now_kinds` does
+/// not list (a main-only kind included), or is in a project headwork does not run; else as [`spawn_linked`].
 pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
@@ -959,6 +960,27 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
         ))
         .into());
     }
+    let mut waiting = Vec::new();
+    for dep in &item.deps {
+        if store.backlog_item(*dep)?.draft.status.kind() != ItemStatus::Done {
+            waiting.push(format!("#{dep}"));
+        }
+    }
+    if !waiting.is_empty() {
+        return Err(Refusal::guard(format!(
+            "#{id} waits for {}: Start now does not skip an open dependency",
+            waiting.join(", ")
+        ))
+        .into());
+    }
+    if let Some(from) = &item.draft.not_before
+        && *from > store.backlog_today()?
+    {
+        return Err(Refusal::guard(format!(
+            "#{id} is held until {from}: Start now does not skip a `not_before` date"
+        ))
+        .into());
+    }
     if item.draft.status.kind() != ItemStatus::Backlog {
         return Err(Refusal::wrong_state(format!(
             "#{id} is {}: Start now takes an item in the backlog",
@@ -974,9 +996,11 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     }
     let plan = store.backlog_plan(id)?;
     let kind = plan.task_kind.as_deref().unwrap_or(DEFAULT_CHILD_KIND);
+    let main_only = planned_item_project(env.config, &item.draft.project)?.is_main_only(kind);
     if !env.config.dispatch.allows_start_now(kind) {
+        let scope = if main_only { "main-only " } else { "" };
         return Err(Refusal::guard(format!(
-            "a `{kind}` task is not started at once: analyze #{id} first, or list `{kind}` in \
+            "a {scope}`{kind}` task is not started at once: analyze #{id} first, or list `{kind}` in \
              `[dispatch] start_now_kinds` (now {})",
             env.config.dispatch.start_now_kinds.join(", ")
         ))
