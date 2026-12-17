@@ -1,4 +1,4 @@
-# Tests never end real processes or close real host sessions (2026-12-17)
+# 2026-12-17: tests never end real processes or close real host sessions
 
 Backlog #816. Extends `2026-12-09-spawn-budget.md` (#570, tests opening real wmux panes): the same class of fault, a test
 reaching the machine it runs on.
@@ -30,10 +30,14 @@ for any older process.
   `target/tmp/test-spawned.log` when it runs under test, and a target that descends from such a record (pid and start
   time both match) is allowed.
 - **Host verbs are guarded in the CLIs, not the hosts.** `zellij::Cli` refuses `kill-session`, `delete-session`,
-  `kill-all-sessions`, `delete-all-sessions`, `attach`, `quit`, `action close-tab*`, `action close-pane` and `action quit`
-  on any session not named `hw-test-*` (the touch test's session is now `hw-test-touch-<pid>`). wmux and cmux name nothing
-  a test could own, so under test their CLIs refuse every close verb (`close-pane`, `close-surface`, `close-workspace`,
-  `agent kill`; `surface.close`, `workspace.close`, `pane.close`). Hosts built on a recording runner are untouched.
+  `kill-all-sessions`, `delete-all-sessions`, `attach`, `quit`, `run` and every `action` but the reading ones
+  (`list-*`, `dump-*`, `query-*`), so typing `/exit` with `write-chars` counts too, on any session not named `hw-test-*`
+  (the touch test's session is now `hw-test-touch-<pid>`). wmux and cmux name nothing a test could own, so under test
+  their CLIs refuse every close and send verb. Hosts built on a recording runner are untouched.
+- **A descendant of a detached start is under test too**, though its link to the runner is gone, so a test's orphaned
+  `headwork` cannot end a live worker either.
+- **The scan is gated by `HEADWORK_TEST_TMP`.** The variable never decides that a process runs under test, but while it
+  is unset (an installed headwork) nothing is scanned; cargo sets it for tests and `.config/nextest.toml` for nextest.
 - **Every refusal is one log line** in `target/tmp/refused-kills.log`: time, test binary and its arguments (nextest names
   the test there), thread (a `cargo test` thread is named after its test), program and pid, `HEADWORK_HOME`, the target,
   the reason and the caller (`#[track_caller]`). `scripts/check.sh` clears it (and the spawn record) before the tests and
@@ -41,9 +45,20 @@ for any older process.
 - **`close_workspace` never ends a shared session.** With `zellij_sessions = "project"` a bare workspace id naming a
   configured project's session or `headwork-control` closes nothing; a note and the event `host-shared-session-kept` say
   why. Only a session named after the task itself (the fallback when its tab could not be made) is killed and deleted.
-  `project_tab`'s cleanup after a failed `rename-tab` closes the tab it made, not the session. With one session per
-  workspace the session is the workspace and still closes.
+  A bare session that lists more than one tab is kept as well, whatever the config says. `place::release` then closes the
+  task's own surface. `project_tab`'s cleanup after a failed `rename-tab` closes the tab it made, not the session. With
+  one session per workspace the session is the workspace and still closes.
 
 ## The guarded runs
 
-CULPRIT
+No test tripped the guard. Three guarded runs on this machine, each with the live `headwork` Zellij session up:
+
+- `scripts/check.sh` on master plus the guards: about 46 test binaries, then it stopped at `tick`'s timing test
+  `a_transient_removal_failure_backs_off_without_asking` (over 60 s under three parallel gates); no refusal.
+- `cargo test --workspace --no-fail-fast` with `check.sh`'s environment on master plus the guards and the review fixes:
+  all 110 binaries passed, `refused-kills.log` empty.
+- The same on #814's tree as it stood at the incident (38a8a3e0 plus its uncommitted changes, in a scratch worktree) with
+  the guards added: 107 binaries, `park_resume` 61 of 61 passed, one unrelated store timing failure
+  (`concurrent_writers_wait_for_each_other_instead_of_failing`), `refused-kills.log` empty.
+
+The kill was not reproduced; the guards now make any test that tries it fail loudly and name itself in the log.
