@@ -50,7 +50,7 @@ A note is needed when a machine that only runs `git pull` (and headwork's autoup
 |---|---|---|---|
 | **`migrations/` folder per repository on GitHub, one TOML file per note** | yes | yes: merged with the change that needs it | **recommended: the source of truth, read from GitHub's default branch** |
 | Release notes | partly | headwork only (others have no releases) | **generated from the folder** for headwork: `release.yml` adds a "Migration notes" section listing notes added since the last tag |
-| PR description | no | yes | **a pointer line**: `Migration: migrations/<id>.toml` or `Migration: none (<reason>)` |
+| PR description | no | yes | **a pointer line**: `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`; a second line, `Rollback: <reason>`, only when the change meant to undo what master holds (`docs/decisions/2026-12-17-rollback-guard.md`) |
 | `MIGRATIONS.md` single file | weak | yes | no: merge conflicts, hard to mark per note |
 | Commit trailer | weak | yes | no: the `commit` skill keeps commits single-line |
 | GitHub issue label | no | no | optional: ship scripts add label `migration` so `gh pr list -l migration` finds them; not relied on |

@@ -695,6 +695,8 @@ text_enum!(
         WorkerLongJob => "worker-long-job" | "child-long-job",
         /// A worker runs cargo build, test, clippy or bench, or `check.sh`, outside `headwork gate run` or `heavy.sh`.
         HeavyUngated => "heavy-ungated",
+        /// A worker runs `git reset --soft` onto a remote-tracking ref (`origin/...`, `@{u}`), which a fetch moves under it.
+        ResetSoftMoving => "reset-soft-moving",
         /// A worker or an explorer runs a writing `headwork backlog` subcommand (add, done, start, cancel, ...).
         WorkerBacklogCli => "worker-backlog-cli",
         /// A worker or an explorer runs `headwork hook ...` from its shell instead of leaving hooks to Claude Code.
@@ -829,6 +831,7 @@ impl RuleId {
             | Self::WorkerFable
             | Self::SubagentOpus
             | Self::WorkerLongJob
+            | Self::ResetSoftMoving
             | Self::WorkerBacklogCli
             | Self::WorkerGitOutside
             | Self::AskPush

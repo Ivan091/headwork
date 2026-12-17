@@ -47,12 +47,12 @@ if [[ "$listed" != "$present" ]]; then
   fail=1
 fi
 
-if [[ "$base" == origin/* ]]; then
-  git fetch -q origin "${base#origin/}" 2> /dev/null || echo "note: could not fetch $base; comparing with the copy already here" >&2
+if [[ "$base" == origin/* ]] && git rev-parse --verify -q "$base" > /dev/null 2>&1; then
+  echo "note: comparing with $base as it is here, last updated $(git log -1 --format=%cr "$base"); no fetch, CI checks the base out" >&2
 fi
 
 if ! git rev-parse --verify -q "$base" > /dev/null 2>&1; then
-  echo "note: $base not found, so numbers are not compared with the base branch (fetch it: git fetch origin)" >&2
+  echo "note: $base not found, so numbers are not compared with the base branch (git fetch origin, outside the gate)" >&2
 elif ! added=$(git diff --name-only --no-renames --diff-filter=A "$base"...HEAD -- "$dir/" 2> /dev/null); then
   echo "note: no common history with $base, so numbers are not compared with the base branch" >&2
 else
