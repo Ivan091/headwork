@@ -217,7 +217,7 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
                 "launch-error",
                 &launch_error_data(&error),
             )?;
-            if task.state == TaskState::Spawning {
+            if store.task(id)?.state == TaskState::Spawning {
                 store.transition(id, &Trigger::LaunchFailed, Actor::Worker)?;
             }
             return Err(error);
@@ -396,6 +396,13 @@ fn start(
     };
     record_launch(store, &session.id, &child, &tree)?;
     record_build(store, Some(task.id), &session.id, &exe)?;
+    if store.task(task.id)?.state == TaskState::Failed {
+        end_orphan(home, &*store, task, &session.id)?;
+        anyhow::bail!(
+            "task {} had already failed at launch; its claude was ended",
+            task.name
+        );
+    }
     if plugin_dir(home, config).is_some() {
         return Ok(child);
     }
@@ -413,6 +420,16 @@ fn start(
         )?;
     }
     Ok(child)
+}
+
+/// Ends the `claude` of a launch whose task failed before this launcher got going, so no session runs untracked.
+fn end_orphan(home: &Home, store: &Store, task: &Task, session: &str) -> Result<()> {
+    let Some(row) = store.session_of(task.id)?.filter(|row| row.id == session) else {
+        return Ok(());
+    };
+    let claude: Vec<_> = row.processes().into_iter().take(1).collect();
+    super::session_procs::end(home, &claude)?.log(store, Actor::Worker, Some(task.id), session)?;
+    Ok(())
 }
 
 /// Records both processes of a session with their identities, read right after `claude` started, so that every later

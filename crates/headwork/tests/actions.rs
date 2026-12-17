@@ -2144,3 +2144,28 @@ fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
         answer.body
     );
 }
+
+#[test]
+fn an_analysis_whose_launch_fails_leaves_the_item_in_the_backlog_and_can_be_retried() {
+    let mut w = analysis_world();
+    let idea = add_item(&mut w, "Weigh me");
+    w.host.fail_spawn();
+    let analyze = WriteAction::Analyze {
+        ids: vec![idea],
+        note: None,
+        park: false,
+    };
+    let failed = write(&mut w, &analyze);
+    assert_ne!(failed.status, 200, "{}", failed.body);
+    assert_ne!(
+        status(&w, idea),
+        BacklogStatus::InProgress,
+        "a failed launch must not hold the item in progress"
+    );
+    let again = write(&mut w, &analyze);
+    assert!(
+        !again.body.to_string().contains("may not move an item"),
+        "the retry is not refused by the guard: {}",
+        again.body
+    );
+}

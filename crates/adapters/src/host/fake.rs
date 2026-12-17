@@ -30,6 +30,7 @@ struct State {
     states_fail_once_typed: bool,
     typed: bool,
     notify_error: Option<&'static str>,
+    spawn_error: Option<&'static str>,
     ping_error: Option<&'static str>,
     events: Vec<HostEvent>,
     deleted: Option<()>,
@@ -227,6 +228,11 @@ impl FakeHost {
         self.state.borrow_mut().ping_error = down.then_some("the host is not running");
     }
 
+    /// Makes `spawn` fail from now on, as a host whose `run` prints no pane id does.
+    pub fn fail_spawn(&self) {
+        self.state.borrow_mut().spawn_error = Some("`zellij run` printed ``, not a pane id");
+    }
+
     /// Makes `notify` fail from now on, as a host whose notification channel is down does.
     pub fn fail_notify(&self) {
         self.state.borrow_mut().notify_error = Some("the host does not take notifications");
@@ -376,6 +382,9 @@ impl TerminalHost for FakeHost {
         target: &Target,
     ) -> Result<Pane, HostError> {
         let mut state = self.state.borrow_mut();
+        if let Some(message) = state.spawn_error {
+            return Err(HostError::Missing(message.to_owned()));
+        }
         let surface = SurfaceId(state.id("surf"));
         let pane = Pane {
             agent: AgentId(state.id("agent")),

@@ -1962,3 +1962,26 @@ fn cursor_queries_are_counted_also_when_split_across_reads() {
         assert_eq!(&found, expected, "{chunks:?}");
     }
 }
+
+#[test]
+fn a_run_that_printed_no_pane_id_is_found_by_its_title() {
+    let labels = common::tempdir();
+    let shell = json_pane(3, "bash", Some("bash"), (0, 0, 80, 24), "Idle");
+    let started = json_pane(9, "demo/sand", Some("claude"), (0, 24, 80, 24), "Idle");
+    let recorder = Recorder::answering(&["\n", &listing(&[shell, started])]);
+    let pane = host(&recorder, labels.path())
+        .spawn(
+            &ws(),
+            Path::new("C:/Code/x"),
+            "demo/sand",
+            &["claude".to_owned()],
+            &Target::Tab,
+        )
+        .unwrap();
+    assert_eq!(pane.surface, surface(9), "the pane titled with the label");
+    assert_eq!(
+        recorder.calls()[1],
+        "-s hw action list-panes --json --all",
+        "the lookup lists the panes"
+    );
+}

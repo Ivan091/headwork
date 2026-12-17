@@ -77,6 +77,12 @@ pub const TOUCH_WAIT: Duration = Duration::from_secs(8);
 /// The least time between two touches of one session by one process.
 pub const TOUCH_DEBOUNCE: Duration = Duration::from_secs(1);
 
+/// How many times the pane of a `zellij run` that printed no pane id is looked for.
+const RUN_LOOKUPS: u32 = 10;
+
+/// The pause between two looks for the pane of a `zellij run` that printed no pane id.
+const RUN_LOOKUP_PAUSE: Duration = Duration::from_millis(200);
+
 /// The event kind of a session that got its keypress.
 pub const EVENT_TOUCHED: &str = "host-session-touched";
 
@@ -1004,6 +1010,10 @@ fn control(c: char) -> Option<char> {
     c.is_ascii_alphabetic().then(|| c.to_ascii_lowercase())
 }
 
+fn pane_number(printed: &str) -> Option<u32> {
+    printed.trim().strip_prefix("terminal_")?.parse().ok()
+}
+
 fn split_id(id: &str) -> Result<(&str, u32), HostError> {
     id.rsplit_once(':')
         .and_then(|(session, number)| Some((session, number.parse().ok()?)))
@@ -1319,16 +1329,38 @@ impl<R: Runner> Zellij<R> {
         words.push("--");
         words.extend(argv.iter().map(String::as_str));
         let printed = self.act(session, pane, &words)?;
-        printed
-            .trim()
-            .strip_prefix("terminal_")
-            .and_then(|number| number.parse().ok())
-            .ok_or_else(|| {
-                HostError::Missing(format!(
-                    "`zellij run` in session `{session}` printed `{}`, not a pane id",
-                    printed.trim()
-                ))
-            })
+        if let Some(number) = pane_number(&printed) {
+            return Ok(number);
+        }
+        if printed.trim().is_empty()
+            && let Some(number) = self.found_by_title(session, label)?
+        {
+            return Ok(number);
+        }
+        Err(HostError::Missing(format!(
+            "`zellij run` in session `{session}` printed `{}`, not a pane id",
+            printed.trim()
+        )))
+    }
+
+    /// The newest terminal pane of `session` titled `label`: where a `zellij run` that printed no pane id (right after a
+    /// client attached or left) put its pane. Looks a few times, since the pane may not be listed at once.
+    fn found_by_title(&self, session: &str, label: &str) -> Result<Option<u32>, HostError> {
+        for attempt in 0..RUN_LOOKUPS {
+            if attempt > 0 {
+                std::thread::sleep(RUN_LOOKUP_PAUSE);
+            }
+            let found = self
+                .terminals(session)?
+                .into_iter()
+                .filter(|pane| !pane.exited && pane.title == label)
+                .map(|pane| pane.id)
+                .max();
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
 
     fn split_at(

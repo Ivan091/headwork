@@ -2039,6 +2039,21 @@ pub fn spawn_linked(
             return Err(error);
         }
     };
+    if let Some(id) = item
+        && item_row
+            .as_ref()
+            .is_some_and(|row| row.draft.status == BacklogStatus::Backlog)
+        && store.task(task.id)?.state == TaskState::Failed
+    {
+        let error = anyhow::anyhow!(
+            "task {} failed at launch; backlog item {id} was not started and can be started again",
+            task.name
+        );
+        if claimed {
+            release_claim(store, env, id, &error);
+        }
+        return Err(error);
+    }
     let mut unlinked = None;
     match item {
         Some(id) => match store.move_backlog_item(id, &link(Some(TaskId(task.id.0)))) {
