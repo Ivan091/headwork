@@ -111,6 +111,13 @@ jobs:
         run: |
           "${{ matrix.binary }}" --version
           "${{ matrix.binary }}" --version | grep -F "headwork $HEADWORK_VERSION ($HEADWORK_COMMIT, schema "
+      - name: sign the macOS binary
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: bash scripts/sign-macos.sh "${{ matrix.binary }}"
       - name: release notes
         if: matrix.os == 'windows-latest'
         shell: bash

@@ -255,7 +255,9 @@ So:
   from its job, which `spawn_detached` asks for and silently drops when refused; it is tried before the tick trigger is
   relied on, and `update-started` records whether the breakaway held.
 - macOS: `curl` sets no quarantine attribute, and the arm64 linker signs the binary ad hoc, which is all an
-  unquarantined binary needs. The launch agent's `PATH` (`TICK_PROGRAMS` in `ops/launchd.rs`) already reaches `curl`
+  unquarantined binary needs to run. The release signs it again with a stable identity (`scripts/sign-macos.sh`, called from
+  `release.yml`) so privacy grants survive an update (`docs/operations.md`, "macOS privacy grants"); `update` only
+  downloads, hashes, runs `--version`, copies the bytes and sets mode 0755, so it never re-links or strips the signature. The launch agent's `PATH` (`TICK_PROGRAMS` in `ops/launchd.rs`) already reaches `curl`
   in `/usr/bin`; `git` stays for the checkout step.
 
 ## Before the repository goes public
