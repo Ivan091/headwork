@@ -1,0 +1,175 @@
+//! The I/O side of [`headwork_core::test_guard`].
+//!
+//! It reads the process table, keeps the record of the programs tests started detached, and appends every refusal to
+//! `refused-kills.log` in the tests' temporary root (`target/tmp`).
+//!
+//! The table is read only when something is about to be ended or closed, or a program is started detached; outside a
+//! test runner every call lets the operation through.
+
+use std::io::Write as _;
+use std::panic::Location;
+use std::path::PathBuf;
+
+use headwork_core::test_guard::{self, KillVerdict, Process, Spawned};
+
+/// The file every refusal is appended to, in the tests' temporary root; `scripts/check.sh` fails when it is not empty.
+pub const REFUSED_LOG: &str = "refused-kills.log";
+
+/// The file the programs tests started detached are recorded in, one `<pid> <start>` per line.
+pub const SPAWNED_LOG: &str = "test-spawned.log";
+
+/// The tests' temporary root: `HEADWORK_TEST_TMP` at run time, else the one this build was made with.
+fn tmp_root() -> Option<PathBuf> {
+    std::env::var_os("HEADWORK_TEST_TMP")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| option_env!("HEADWORK_TEST_TMP").map(PathBuf::from))
+}
+
+/// Every process with its parent and start time; the command line only for this process and its ancestors.
+fn read_table() -> Vec<Process> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let mut table: Vec<Process> = system
+        .processes()
+        .values()
+        .map(|process| Process {
+            pid: process.pid().as_u32(),
+            parent: process.parent().map(Pid::as_u32),
+            image: process.name().to_string_lossy().into_owned(),
+            started: process.start_time(),
+            argv: Vec::new(),
+        })
+        .collect();
+    let chain: Vec<Pid> = test_guard::ancestry(&table, std::process::id())
+        .iter()
+        .map(|process| Pid::from_u32(process.pid))
+        .collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&chain),
+        false,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    for row in &mut table {
+        if let Some(process) = system
+            .process(Pid::from_u32(row.pid))
+            .filter(|_| chain.contains(&Pid::from_u32(row.pid)))
+        {
+            row.argv = process
+                .cmd()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+        }
+    }
+    table
+}
+
+fn read_spawned() -> Vec<Spawned> {
+    let Some(text) =
+        tmp_root().and_then(|root| std::fs::read_to_string(root.join(SPAWNED_LOG)).ok())
+    else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let (pid, started) = line.split_once(' ')?;
+            Some(Spawned {
+                pid: pid.trim().parse().ok()?,
+                started: started.trim().parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+fn append(name: &str, line: &str) {
+    let Some(root) = tmp_root() else {
+        return;
+    };
+    drop(std::fs::create_dir_all(&root));
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(name))
+    {
+        drop(file.write_all(line.as_bytes()));
+    }
+}
+
+/// One refusal line: the time, the test binary and its arguments (nextest names the test there), the thread (a
+/// `cargo test` thread is named after its test), this program, `HEADWORK_HOME`, what was refused, why, and the caller.
+fn log_refusal(table: &[Process], what: &str, why: &str, caller: &Location<'_>) {
+    let me = std::process::id();
+    let chain = test_guard::ancestry(table, me);
+    let runner = chain
+        .iter()
+        .position(|process| test_guard::is_runner(&process.image, &process.argv));
+    let binary = runner
+        .and_then(|at| at.checked_sub(1))
+        .and_then(|at| chain.get(at))
+        .map_or_else(String::new, |process| {
+            if process.argv.is_empty() {
+                process.image.clone()
+            } else {
+                process.argv.join(" ")
+            }
+        });
+    let program = chain
+        .first()
+        .map_or_else(String::new, |process| process.argv.join(" "));
+    let thread = std::thread::current().name().unwrap_or("").to_owned();
+    let home = std::env::var("HEADWORK_HOME").unwrap_or_default();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let line = format!(
+        "at={at}\ttest_binary={binary}\tthread={thread}\tprogram={program}\tpid={me}\tHEADWORK_HOME={home}\trefused={what}\twhy={why}\tcaller={caller}\n"
+    );
+    append(REFUSED_LOG, &line);
+}
+
+/// Why ending process `target` is refused, when this process runs under a test runner and `target` is not its to end
+/// (see [`test_guard::judge_kill`]); the refusal is logged. `None` lets the kill through.
+#[must_use]
+pub fn kill_refusal(target: u32, caller: &Location<'_>) -> Option<String> {
+    let table = read_table();
+    match test_guard::judge_kill(&table, std::process::id(), target, &read_spawned()) {
+        KillVerdict::NotUnderTest | KillVerdict::Allowed => None,
+        KillVerdict::Refused(refusal) => {
+            let image = table
+                .iter()
+                .find(|process| process.pid == target)
+                .map_or("?", |process| process.image.as_str());
+            let what = format!("process {target} ({image})");
+            log_refusal(&table, &what, refusal.describe(), caller);
+            Some(format!(
+                "refused under test to end {what}: {}",
+                refusal.describe()
+            ))
+        }
+    }
+}
+
+/// Why a destructive host command is refused, when this process runs under a test runner; the refusal is logged.
+/// Call it only for a command the host's guard watches. `None` lets it through.
+#[must_use]
+pub fn host_refusal(host: &str, command: &str, why: &str, caller: &Location<'_>) -> Option<String> {
+    let table = read_table();
+    test_guard::runner(&table, std::process::id())?;
+    let what = format!("{host} {command}");
+    log_refusal(&table, &what, why, caller);
+    Some(format!("refused under test: `{what}`: {why}"))
+}
+
+/// Records a program a test started detached, so a later kill of it is allowed although its parent may have ended.
+/// Outside a test runner it records nothing.
+pub fn record_spawn(pid: u32) {
+    let table = read_table();
+    if test_guard::runner(&table, std::process::id()).is_none() {
+        return;
+    }
+    if let Some(process) = table.iter().find(|process| process.pid == pid) {
+        append(SPAWNED_LOG, &format!("{pid} {}\n", process.started));
+    }
+}

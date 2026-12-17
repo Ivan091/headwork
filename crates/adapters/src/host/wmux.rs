@@ -85,6 +85,17 @@ impl Cli {
 
 impl Runner for Cli {
     fn run_as(&self, caller: Option<&str>, args: &[&str]) -> Result<String, HostError> {
+        if headwork_core::test_guard::wmux_closes(args) {
+            let command = args.join(" ");
+            if let Some(message) = crate::test_guard::host_refusal(
+                "wmux",
+                &command,
+                "under test no wmux surface, workspace or agent may be closed",
+                std::panic::Location::caller(),
+            ) {
+                return Err(HostError::Failed { command, message });
+            }
+        }
         let mut command = Command::new(&self.node);
         command
             .arg(&self.script)

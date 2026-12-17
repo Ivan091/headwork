@@ -106,6 +106,7 @@ use headwork_adapters::host::wmux::{Cli as WmuxCli, Wmux};
 use headwork_adapters::host::zellij::{Cli as ZellijCli, Zellij};
 use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::{HostKind, ProjectConfig, TaskVars, ZellijSessions};
+use headwork_core::names::ProjectName;
 use headwork_core::{Actor, Config};
 use headwork_store::{Store, Task};
 
@@ -239,7 +240,8 @@ fn build_host(
                 ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
                 home_root()?.join("host/zellij"),
             )
-            .with_project_sessions(config.machine.zellij_sessions == ZellijSessions::Project),
+            .with_project_sessions(config.machine.zellij_sessions == ZellijSessions::Project)
+            .with_shared_sessions(config.projects.keys().map(ProjectName::as_str)),
         )),
         HostKind::Wmux => Ok(Box::new(Wmux::new(WmuxCli::locate(
             config.machine.host_bin.as_deref().map(Path::new),

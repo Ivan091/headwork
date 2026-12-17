@@ -34,6 +34,7 @@ pub mod slots;
 pub mod snapshot;
 pub mod stalls;
 pub mod stuck;
+pub mod test_guard;
 pub mod tick_cadence;
 pub mod tick_loop;
 pub mod update;
