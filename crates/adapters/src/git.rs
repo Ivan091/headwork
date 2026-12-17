@@ -1359,6 +1359,7 @@ pub struct FakeGit {
     lookups: std::cell::Cell<u64>,
     comments: RefCell<HashMap<String, Vec<PrComment>>>,
     comments_down: std::cell::Cell<bool>,
+    posts_down: std::cell::Cell<bool>,
     posts: RefCell<Vec<PostedReply>>,
     user: RefCell<Option<String>>,
     reads: RefCell<Vec<String>>,
@@ -1418,6 +1419,11 @@ impl FakeGit {
     /// Makes every read of a pull request's comments or of the signed-in login fail (`down`) or work again.
     pub fn set_comments_down(&self, down: bool) {
         self.comments_down.set(down);
+    }
+
+    /// Makes every post of a reply fail (`down`) or work again, while reads of comments keep working.
+    pub fn set_posts_down(&self, down: bool) {
+        self.posts_down.set(down);
     }
 
     /// Sets the login the host is signed in as; `me` until then.
@@ -1619,7 +1625,7 @@ impl GitHost for FakeGit {
         thread: Option<&str>,
         body: &str,
     ) -> Result<String, GitHostError> {
-        if self.comments_down.get() {
+        if self.comments_down.get() || self.posts_down.get() {
             return Err(GitHostError::Failed {
                 command: "api reply".to_owned(),
                 message: "post refused".to_owned(),

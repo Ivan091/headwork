@@ -190,6 +190,8 @@ pub fn poll(
         match read {
             Ok(comments) => {
                 polled.counted += record_comments(store, pr, comments, &users, actor)?;
+                let seen: Vec<&str> = comments.iter().map(|comment| comment.id.as_str()).collect();
+                store.reconcile_pr_comments(pr.pr_id, &seen, actor)?;
                 if let Some(Some(mark)) = reads.stamps.get(&pr.url) {
                     store.set_comments_stamp(&pr.url, mark)?;
                 }

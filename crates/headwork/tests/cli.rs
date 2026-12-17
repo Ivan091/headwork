@@ -1898,3 +1898,85 @@ fn every_command_the_parity_map_names_exists_with_its_flags() {
     }
     assert!(named > 20, "the map names {named} commands");
 }
+
+#[test]
+fn comment_list_and_dismiss_release_a_counting_comment() {
+    use headwork_core::pr_comments::{CommentKind, Counting};
+    let home = common::tempdir();
+    let config = fixture("config.toml").replace(
+        "[machine]",
+        "[machine]
+host_bin = \"S:/no-such-host/wmux.js\"",
+    );
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    std::fs::write(home.path().join("brief.md"), "# Task\n\nDo it.\n").unwrap();
+    let brief = home.path().join("brief.md").display().to_string();
+    let spawned = headwork(home.path(), &["spawn", "me-sim", "sand", &brief]);
+    assert!(
+        stdout(&spawned).contains("me-sim-sand"),
+        "{}",
+        stderr(&spawned)
+    );
+    let id = {
+        let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+        let task = store.find_task("me-sim-sand").unwrap().unwrap();
+        let pr = headwork_store::NewPr {
+            repo: "o/r".to_owned(),
+            number: 3,
+            url: "https://github.com/o/r/pull/3".to_owned(),
+        };
+        store
+            .record_report(task.id, "s", "review", "opened", &[], Some(&pr))
+            .unwrap();
+        let pr_id = store.prs_to_poll(36500).unwrap()[0].pr_id;
+        let seen = headwork_store::SeenComment {
+            gh_id: "IC_1",
+            database_id: Some(1),
+            kind: CommentKind::Issue,
+            thread_id: None,
+            resolved: false,
+            author: "me",
+            body: "please rename",
+            path: None,
+            line: None,
+            created_at: "2026-12-01T10:00:00Z",
+            counting: Counting::Counts,
+        };
+        store
+            .record_pr_comment(pr_id, &seen, headwork_core::Actor::Tick)
+            .unwrap();
+        store.new_pr_comments(task.id).unwrap()[0].id
+    };
+    let listed = headwork(home.path(), &["comment", "list", "me-sim-sand"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(
+        stdout(&listed).contains("[new]") && stdout(&listed).contains("please rename"),
+        "{}",
+        stdout(&listed)
+    );
+    let no_note = headwork(home.path(), &["comment", "dismiss", &id.to_string()]);
+    assert!(!no_note.status.success(), "a note is required");
+    let dismissed = headwork(
+        home.path(),
+        &["comment", "dismiss", &id.to_string(), "--note", "deleted"],
+    );
+    assert!(dismissed.status.success(), "{}", stderr(&dismissed));
+    assert!(
+        stdout(&dismissed).contains("dismissed"),
+        "{}",
+        stdout(&dismissed)
+    );
+    let after = headwork(home.path(), &["comment", "list", "--json"]);
+    assert!(
+        stdout(&after).contains("dismissed (user)"),
+        "{}",
+        stdout(&after)
+    );
+    let store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    let task = store.find_task("me-sim-sand").unwrap().unwrap();
+    assert_eq!(
+        store.unanswered_pr_comments(task.id).unwrap().len(),
+        0,
+        "the dismissed comment holds nothing"
+    );
+}

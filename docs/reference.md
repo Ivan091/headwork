@@ -171,6 +171,30 @@ Answer an ask the tick raised (one no session's dialog takes, such as keeping or
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork comment`
+
+The comments the user left on tasks' pull requests: list them, or dismiss ones that should stop holding a worker
+
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork comment list`
+
+List the comments of one task, or of every task, with their state
+
+- `<task>`: The task, as `<project>-<slug>`; every task when absent
+- `--all`: Also the comments that do not count (headwork's own, bots, strangers)
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork comment dismiss`
+
+Dismiss counting, unanswered comments: they stop holding their task's worker. The user's alone
+
+- `<ids>`: The comment rows, as `comment list` and `pr_reply` show them
+- `--note`: Why they are dismissed
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork tick`
 
 Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, runaway files, stuck sessions and asks. Meant to run every few minutes from a scheduler

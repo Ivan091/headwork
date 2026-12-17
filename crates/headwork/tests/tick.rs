@@ -8909,6 +8909,51 @@ fn a_users_comment_is_recorded_and_counted_and_the_others_are_recorded_only() {
 }
 
 #[test]
+fn a_comment_deleted_on_the_host_stops_holding_after_one_pass_and_a_failed_read_dismisses_nothing()
+{
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    w.git.set("sand", pr(PrState::Open));
+    w.git.set_user("Ivan091");
+    run_tick(&mut w);
+    w.git.set_comments(
+        PR_URL,
+        vec![
+            remark("IC_1", "Ivan091", "one"),
+            remark("IC_2", "Ivan091", "two"),
+        ],
+    );
+    run_tick(&mut w);
+    assert_eq!(w.store.unanswered_pr_comments(task.id).unwrap().len(), 2);
+    w.git.set_comments_down(true);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.unanswered_pr_comments(task.id).unwrap().len(),
+        2,
+        "a failed read changes nothing"
+    );
+    w.git.set_comments_down(false);
+    w.git
+        .set_comments(PR_URL, vec![remark("IC_2", "Ivan091", "two")]);
+    run_tick(&mut w);
+    let left = w.store.unanswered_pr_comments(task.id).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].gh_id, "IC_2");
+    assert_eq!(count(&w, "pr-comment-gone"), 1);
+    w.git.set_comments(PR_URL, Vec::new());
+    run_tick(&mut w);
+    assert!(
+        w.store.unanswered_pr_comments(task.id).unwrap().is_empty(),
+        "nothing unanswered is left for the Stop hook or `done`"
+    );
+    w.git
+        .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "one")]);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "pr-comment-back"), 1);
+    assert_eq!(w.store.unanswered_pr_comments(task.id).unwrap().len(), 1);
+}
+
+#[test]
 fn the_configured_users_replace_the_signed_in_login() {
     let mut w = world_extra(false, "[pr_comments]\nusers = [\"reviewer\"]\n");
     let (task, _) = working(&mut w, "sand");

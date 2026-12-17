@@ -83,6 +83,6 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `stop-reported-done` | `Enforce`; a worker that reported `done` and stops: the hook runs the checked close of the `done` tool (`begin_own_close`) and, when it refuses, denies the stop with the refusal (`docs/decisions/2026-12-11-report-done-closes.md`) |
 | `merge-auto-deletes` | retired 2026-12-09 (one merge flow, `docs/decisions/2026-12-09-one-merge-flow.md`): the id still parses, nothing produces it |
 | `merge-auto-comment` | `gh pr merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Review` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
-| `pr-comment-raw` | a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
+| `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
 | `ask-push` | open decision: backlog #178 |
 | `worker-git-outside` | open decision: backlog #354 |

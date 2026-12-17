@@ -57,6 +57,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Graph { .. }
         | Command::Log { .. }
         | Command::Spawn(_)
+        | Command::Comment { .. }
         | Command::Queue { .. }
         | Command::Dispatch { .. }
         | Command::Close { .. }
@@ -147,6 +148,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
             uninstall: false,
             ..
         }
+        | Command::Comment { .. }
         | Command::Dev { .. } => None,
         Command::Backlog(args) => backlog_outside(args),
         Command::Config { action } => match action {

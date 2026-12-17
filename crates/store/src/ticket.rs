@@ -430,7 +430,7 @@ fn comments_of(conn: &Connection, id: i64) -> Result<Vec<ItemComment>, StoreErro
     ))?;
     let rows = statement.query_map(params![id], |row| {
         let comment = crate::pr_comments::read_row(row)?;
-        let task = task_name(&row.get::<_, String>(20)?, &row.get::<_, String>(21)?);
+        let task = task_name(&row.get::<_, String>(21)?, &row.get::<_, String>(22)?);
         Ok((comment, task))
     })?;
     let mut found = Vec::new();
@@ -441,7 +441,10 @@ fn comments_of(conn: &Connection, id: i64) -> Result<Vec<ItemComment>, StoreErro
             pr_number: comment.pr_number,
             pr_url: comment.pr_url.clone(),
             kind: comment.kind.as_str().to_owned(),
-            state: comment.state().as_str().to_owned(),
+            state: comment.dismissed.map_or_else(
+                || comment.state().as_str().to_owned(),
+                |reason| format!("dismissed ({reason})"),
+            ),
             author: comment.author,
             body: comment.body,
             path: comment.path,

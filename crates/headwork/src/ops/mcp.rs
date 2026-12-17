@@ -2260,6 +2260,17 @@ impl<'a> Server<'a> {
         Ok(self.store.task(task.id)?)
     }
 
+    fn comment_gone(&mut self, comment: &headwork_store::PrCommentRow) -> Result<bool> {
+        let Ok(read) = self.git.pr_comments(&comment.pr_url) else {
+            return Ok(false);
+        };
+        let seen: Vec<&str> = read.iter().map(|listed| listed.id.as_str()).collect();
+        let gone = self
+            .store
+            .reconcile_pr_comments(comment.pr_id, &seen, self.env.actor)?;
+        Ok(gone.contains(&comment.id))
+    }
+
     fn pr_reply(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
         let id = args
             .get("comment_id")
@@ -2288,7 +2299,25 @@ impl<'a> Server<'a> {
             body.trim_end(),
             headwork_core::pr_comments::AGENT_MARKER
         );
-        let reply = self.git.post_pr_reply(&comment.pr_url, thread, &posted)?;
+        if let Some(reason) = comment.dismissed {
+            bail!(
+                "comment {id} is dismissed ({reason}) and no longer needs an answer: nothing to reply to"
+            );
+        }
+        let reply = match self.git.post_pr_reply(&comment.pr_url, thread, &posted) {
+            Ok(reply) => reply,
+            Err(error) => {
+                if self.comment_gone(&comment)? {
+                    return to_text(&json!({
+                        "gone": comment.id,
+                        "pr": comment.pr_url,
+                        "note": "deleted on GitHub, nothing to answer",
+                        "left": self.store.unanswered_pr_comments(task.id)?.len(),
+                    }));
+                }
+                return Err(error.into());
+            }
+        };
         self.store
             .answer_pr_comment(&comment, &reply, Some(session), self.env.actor)
             .map_err(|error| {

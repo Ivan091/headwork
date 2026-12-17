@@ -4,8 +4,9 @@
 use headwork_core::Actor;
 use headwork_core::digest::CommentFact;
 use headwork_core::pr_comments::{
-    CommentKind, CommentState, Counting, DeliveredVia, EVENT_PR_COMMENT_ANSWERED,
-    EVENT_PR_COMMENT_DELIVERED, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_RELAUNCH,
+    CommentKind, CommentState, Counting, DeliveredVia, Dismissal, EVENT_PR_COMMENT_ANSWERED,
+    EVENT_PR_COMMENT_BACK, EVENT_PR_COMMENT_DELIVERED, EVENT_PR_COMMENT_DISMISSED,
+    EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_GONE, EVENT_PR_COMMENT_RELAUNCH,
     EVENT_PR_COMMENT_ROUTED, EVENT_PR_COMMENT_SEEN,
 };
 use rusqlite::{OptionalExtension, Row, params};
@@ -120,6 +121,8 @@ pub struct PrCommentRow {
     pub own: bool,
     /// Why it does not count; none for a comment that does.
     pub skipped: Option<String>,
+    /// Why it no longer holds its task although it counts; none for a comment that holds.
+    pub dismissed: Option<Dismissal>,
 }
 
 impl PrCommentRow {
@@ -157,7 +160,7 @@ impl CommentCounts {
 
 pub(crate) const COLUMNS: &str = "c.id, c.pr_id, COALESCE(c.routed_task, p.task_id), p.url, p.number, c.gh_id, c.database_id,
     c.kind, c.thread_id, c.resolved,
-    c.author, c.body, c.path, c.line, c.created_at, c.seen_at, c.delivered_at, c.answered_at, c.own, c.skipped";
+    c.author, c.body, c.path, c.line, c.created_at, c.seen_at, c.delivered_at, c.answered_at, c.own, c.skipped, c.dismissed";
 
 pub(crate) fn read_row(row: &Row<'_>) -> rusqlite::Result<PrCommentRow> {
     let kind: String = row.get(7)?;
@@ -190,7 +193,106 @@ pub(crate) fn read_row(row: &Row<'_>) -> rusqlite::Result<PrCommentRow> {
         answered_at: row.get(17)?,
         own: row.get(18)?,
         skipped: row.get(19)?,
+        dismissed: row
+            .get::<_, Option<String>>(20)?
+            .map(|text| text.parse())
+            .transpose()
+            .map_err(|error: headwork_core::pr_comments::UnknownDismissal| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    20,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
     })
+}
+
+fn comment_task(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+) -> Result<(TaskId, String, i64), StoreError> {
+    Ok(tx.query_row(
+        "SELECT COALESCE(c.routed_task, p.task_id), p.url, p.number FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+         WHERE c.id = ?1",
+        params![id],
+        |row| Ok((TaskId(row.get(0)?), row.get(1)?, row.get(2)?)),
+    )?)
+}
+
+fn mark_dismissed(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    reason: Dismissal,
+    note: Option<&str>,
+    event: &str,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    tx.execute(
+        &format!("UPDATE pr_comments SET dismissed = ?2, dismissed_at = {NOW} WHERE id = ?1"),
+        params![id, reason.as_str()],
+    )?;
+    let (task, url, number) = comment_task(tx, id)?;
+    let data = serde_json::json!({
+        "comment": id, "pr": url, "number": number, "reason": reason.as_str(), "note": note,
+    });
+    insert_event(tx, actor, Some(task), None, event, &data)?;
+    Ok(())
+}
+
+fn mark_back(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    was: Dismissal,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE pr_comments SET dismissed = NULL, dismissed_at = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    let (task, url, number) = comment_task(tx, id)?;
+    let data =
+        serde_json::json!({ "comment": id, "pr": url, "number": number, "was": was.as_str() });
+    insert_event(tx, actor, Some(task), None, EVENT_PR_COMMENT_BACK, &data)?;
+    Ok(())
+}
+
+/// Brings the dismissal of the stored comment `id` in line with a read that saw it: a gone comment is back, a thread
+/// resolved releases a counting, unanswered comment and a thread unresolved takes it back. A user dismissal stays.
+fn follow_thread(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    comment: &SeenComment<'_>,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    let (skipped, answered, dismissed): (Option<String>, bool, Option<String>) = tx.query_row(
+        "SELECT skipped, answered_at IS NOT NULL, dismissed FROM pr_comments WHERE id = ?1",
+        params![id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if skipped.is_some() || answered {
+        return Ok(());
+    }
+    let mut current = dismissed.and_then(|text| text.parse::<Dismissal>().ok());
+    if current == Some(Dismissal::Gone) {
+        mark_back(tx, id, Dismissal::Gone, actor)?;
+        current = None;
+    }
+    let thread_resolved = comment.kind == CommentKind::Thread && comment.resolved;
+    match current {
+        None if thread_resolved => mark_dismissed(
+            tx,
+            id,
+            Dismissal::Resolved,
+            None,
+            EVENT_PR_COMMENT_DISMISSED,
+            actor,
+        )?,
+        Some(Dismissal::Resolved) if !thread_resolved => {
+            mark_back(tx, id, Dismissal::Resolved, actor)?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 impl Store {
@@ -398,6 +500,7 @@ impl Store {
                     "UPDATE pr_comments SET resolved = ?2 WHERE id = ?1",
                     params![id, comment.resolved],
                 )?;
+                follow_thread(&tx, id, comment, actor)?;
                 tx.commit()?;
                 return Ok(false);
             }
@@ -447,8 +550,107 @@ impl Store {
                 &data,
             )?;
         }
+        if fresh {
+            follow_thread(&tx, row_id, comment, actor)?;
+        }
         tx.commit()?;
         Ok(fresh)
+    }
+
+    /// Settles the counting, unanswered comments of the pull request `pr_id` a complete, successful read of it did not
+    /// list (`seen`, their host ids): each is marked [`Dismissal::Gone`] and logged as `pr-comment-gone`. A comment
+    /// headwork posted itself, one that does not count and one already answered or dismissed are left alone. Returns the
+    /// row ids marked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn reconcile_pr_comments(
+        &mut self,
+        pr_id: i64,
+        seen: &[&str],
+        actor: Actor,
+    ) -> Result<Vec<i64>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut statement = tx.prepare(
+            "SELECT c.id, c.gh_id FROM pr_comments c
+             WHERE c.pr_id = ?1 AND c.skipped IS NULL AND c.own = 0 AND c.answered_at IS NULL AND c.dismissed IS NULL
+             ORDER BY c.id",
+        )?;
+        let candidates: Vec<(i64, String)> = statement
+            .query_map(params![pr_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        let mut gone = Vec::new();
+        for (id, gh_id) in candidates {
+            if seen.contains(&gh_id.as_str()) {
+                continue;
+            }
+            mark_dismissed(&tx, id, Dismissal::Gone, None, EVENT_PR_COMMENT_GONE, actor)?;
+            gone.push(id);
+        }
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// Dismisses by the user's hand the counting, unanswered comments among `ids` that still hold: each is marked
+    /// [`Dismissal::User`] and logged as `pr-comment-dismissed` with `note`. Returns the row ids marked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn dismiss_pr_comments(
+        &mut self,
+        ids: &[i64],
+        note: &str,
+        actor: Actor,
+    ) -> Result<Vec<i64>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut done = Vec::new();
+        for &id in ids {
+            let holds: bool = tx
+                .query_row(
+                    "SELECT skipped IS NULL AND answered_at IS NULL AND dismissed IS NULL FROM pr_comments WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !holds {
+                continue;
+            }
+            mark_dismissed(
+                &tx,
+                id,
+                Dismissal::User,
+                Some(note),
+                EVENT_PR_COMMENT_DISMISSED,
+                actor,
+            )?;
+            done.push(id);
+        }
+        tx.commit()?;
+        Ok(done)
+    }
+
+    /// The comments of the user's on the pull requests of `task` (every task when none), dismissed ones included, oldest
+    /// first; with `all` also those that do not count.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn listed_pr_comments(
+        &self,
+        task: Option<TaskId>,
+        all: bool,
+    ) -> Result<Vec<PrCommentRow>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+             WHERE (?1 IS NULL OR COALESCE(c.routed_task, p.task_id) = ?1) AND (?2 OR c.skipped IS NULL)
+             ORDER BY c.created_at, c.id"
+        ))?;
+        let rows = statement.query_map(params![task.map(|task| task.0), all], read_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Marks the comment `gh_id` of pull request `pr_id` as posted by headwork itself, so it never counts. A comment
@@ -482,7 +684,8 @@ impl Store {
     ) -> Result<Vec<PrCommentRow>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id
-             WHERE COALESCE(c.routed_task, p.task_id) = ?1 AND c.skipped IS NULL ORDER BY c.created_at, c.id"
+             WHERE COALESCE(c.routed_task, p.task_id) = ?1 AND c.skipped IS NULL AND c.dismissed IS NULL
+             ORDER BY c.created_at, c.id"
         ))?;
         let rows = statement.query_map(params![task.0], read_row)?;
         let mut found = Vec::new();
@@ -525,7 +728,7 @@ impl Store {
     pub fn tasks_with_new_pr_comments(&self) -> Result<Vec<TaskId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT COALESCE(c.routed_task, p.task_id) FROM pr_comments c JOIN prs p ON p.id = c.pr_id
-             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+             WHERE c.skipped IS NULL AND c.dismissed IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
              GROUP BY COALESCE(c.routed_task, p.task_id) ORDER BY MIN(c.created_at), MIN(c.id)",
         )?;
         let rows = statement.query_map([], |row| Ok(TaskId(row.get(0)?)))?;
@@ -545,7 +748,7 @@ impl Store {
     ) -> Result<Vec<PrCommentRow>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id
-             WHERE p.url = ?1 AND c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+             WHERE p.url = ?1 AND c.skipped IS NULL AND c.dismissed IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
                AND (?2 IS NULL OR COALESCE(c.routed_task, p.task_id) = ?2)
              ORDER BY c.created_at, c.id"
         ))?;
@@ -677,7 +880,7 @@ impl Store {
     ) -> Result<std::collections::BTreeMap<TaskId, CommentCounts>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT COALESCE(c.routed_task, p.task_id), c.delivered_at IS NOT NULL, c.answered_at IS NOT NULL, COUNT(*)
-             FROM pr_comments c JOIN prs p ON p.id = c.pr_id WHERE c.skipped IS NULL
+             FROM pr_comments c JOIN prs p ON p.id = c.pr_id WHERE c.skipped IS NULL AND c.dismissed IS NULL
              GROUP BY COALESCE(c.routed_task, p.task_id), c.delivered_at IS NOT NULL, c.answered_at IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| {
@@ -711,7 +914,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id JOIN tasks t ON t.id = p.task_id
              LEFT JOIN tasks r ON r.id = c.routed_task
-             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+             WHERE c.skipped IS NULL AND c.dismissed IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
                AND (c.routed_task IS NULL OR r.state IN ('dropped', 'failed', 'closed'))
                AND p.state != 'open' AND t.state = 'closed'
                AND NOT EXISTS (SELECT 1 FROM events d WHERE d.task_id = t.id AND d.type = 'transition' AND json_valid(d.data)
@@ -797,7 +1000,7 @@ impl Store {
                     SELECT 1 FROM events e WHERE e.task_id = ?1 AND e.type = ?2
                       AND e.at >= (SELECT MAX(c.seen_at) FROM pr_comments c JOIN prs p ON p.id = c.pr_id
                                    WHERE COALESCE(c.routed_task, p.task_id) = ?1 AND c.skipped IS NULL
-                                     AND c.delivered_at IS NULL AND c.answered_at IS NULL))",
+                                     AND c.dismissed IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL))",
             params![task.0, EVENT_PR_COMMENT_RELAUNCH, per_day],
             |row| row.get(0),
         )?)
@@ -818,7 +1021,7 @@ impl Store {
                      ORDER BY h.id DESC LIMIT 1)
              FROM pr_comments c JOIN prs p ON p.id = c.pr_id
              JOIN tasks t ON t.id = COALESCE(c.routed_task, p.task_id)
-             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+             WHERE c.skipped IS NULL AND c.dismissed IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM events d WHERE d.task_id = t.id AND d.type = 'transition' AND json_valid(d.data)
                                AND json_extract(d.data, '$.to') = 'dropped')
                AND julianday('now') - julianday(c.seen_at) > ?1 / 1440.0

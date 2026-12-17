@@ -70,6 +70,9 @@ const LIVE: SessionFacts = SessionFacts {
     launcher_alive: true,
 };
 
+const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
+     ALTER TABLE pr_comments DROP COLUMN dismissed;";
+
 #[test]
 fn migrations_bring_a_new_database_to_the_latest_version() {
     let store = Store::open_in_memory().unwrap();
@@ -3133,13 +3136,17 @@ fn the_events_session_index_exists_and_its_migration_reruns() {
     };
     let conn = rusqlite::Connection::open(&path).unwrap();
     assert_eq!(count(&conn), 1, "a fresh store has the index");
-    conn.execute_batch("DROP INDEX events_session; PRAGMA user_version = 66;")
-        .unwrap();
+    conn.execute_batch(&format!(
+        "{DROP_DISMISSED} {}",
+        "DROP INDEX events_session; PRAGMA user_version = 66;"
+    ))
+    .unwrap();
     drop(conn);
     drop(Store::open(&path).unwrap());
     let conn = rusqlite::Connection::open(&path).unwrap();
     assert_eq!(count(&conn), 1, "migration 67 recreated it");
-    conn.execute_batch("PRAGMA user_version = 66;").unwrap();
+    conn.execute_batch(&format!("{DROP_DISMISSED} {}", "PRAGMA user_version = 66;"))
+        .unwrap();
     drop(conn);
     drop(Store::open(&path).unwrap());
     let conn = rusqlite::Connection::open(&path).unwrap();
