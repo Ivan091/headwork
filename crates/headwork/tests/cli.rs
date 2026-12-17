@@ -1954,6 +1954,26 @@ host_bin = \"S:/no-such-host/wmux.js\"",
         "{}",
         stdout(&listed)
     );
+    let as_worker = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["comment", "dismiss", &id.to_string(), "--note", "mine"])
+        .env("HEADWORK_HOME", home.path())
+        .env("HEADWORK_CLAUDE_JSON", home.path().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", home.path().join(".claude"))
+        .env("HEADWORK_SESSION", "some-worker-session")
+        .output()
+        .unwrap();
+    assert!(!as_worker.status.success(), "a worker may not dismiss");
+    assert!(
+        stderr(&as_worker).contains("does not dismiss comments"),
+        "{}",
+        stderr(&as_worker)
+    );
+    let still = headwork(home.path(), &["comment", "list", "me-sim-sand"]);
+    assert!(stdout(&still).contains("[new]"), "{}", stdout(&still));
+    let unknown = headwork(home.path(), &["comment", "list", "me-sim-nope"]);
+    assert!(!unknown.status.success(), "an unknown task is an error");
+    let all = headwork(home.path(), &["comment", "list", "--all"]);
+    assert!(stdout(&all).contains("please rename"), "{}", stdout(&all));
     let no_note = headwork(home.path(), &["comment", "dismiss", &id.to_string()]);
     assert!(!no_note.status.success(), "a note is required");
     let dismissed = headwork(
