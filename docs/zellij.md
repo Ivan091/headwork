@@ -239,7 +239,8 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
   the user switches sessions to see another task; with `"project"` the project's tasks are tabs of one session.
 - A session nobody typed in is deleted when the user switches away through the session manager unless headwork touched it
   (see "Session lifetime on a switch away"); not with locked mode, where `Ctrl o d` (detach) is the safe way out. The
-  Windows (ConPTY) touch is not verified yet.
+  Windows (ConPTY) Enter touch is verified (2026-12-17, item 795): a touched probe session survived `Ctrl o w`, an untouched
+  one was deleted.
 - Claude Code reports no state to Zellij on Windows (see "States").
 - The server's environment is that of whoever created the session (cleaned as above).
 - A stack made with no client attached hides the covered panes (`is_suppressed`) instead of collapsing them; it is the same
