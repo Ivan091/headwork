@@ -66,6 +66,17 @@ pub const CMUX_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Runner for Cli {
     fn run(&self, args: &[&str]) -> Result<String, HostError> {
+        if headwork_core::test_guard::cmux_closes(args) {
+            let command = args.join(" ");
+            if let Some(message) = crate::test_guard::host_refusal(
+                "cmux",
+                &command,
+                "under test no cmux surface or workspace may be closed",
+                std::panic::Location::caller(),
+            ) {
+                return Err(HostError::Failed { command, message });
+            }
+        }
         let ran = timed::run(
             Command::new(&self.program)
                 .args(args)

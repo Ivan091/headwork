@@ -353,6 +353,23 @@ task is `interrupted` fires the core trigger `SessionAlive`: `interrupted` back 
 The tick's pull request pass also walks `interrupted` tasks (it records, it moves nothing), and a close of an `interrupted` or
 `parked` task records its pull requests before the worktree goes (`docs/decisions/2026-12-11-nested-claude-hooks.md`).
 
+## The test guard
+
+A process runs under test when an ancestor in the process table is `cargo test`, `cargo nextest` or `cargo-nextest`, with
+start times in order along the chain so a reused pid does not count (`headwork_core::test_guard`). `HEADWORK_TEST_TMP`
+is not the sign: `.cargo/config.toml` sets it for `cargo run` too. The table is read only by a destructive call and by a
+detached start. Under test, `proc::kill_tree`, `kill_one` and `end_recorded_tree` (park, close, the exit ladder, restart,
+reap, jobs) refuse an ancestor of the asking process and any process that descends neither from the runner nor from a
+program a test started detached (`proc::spawn_detached` records it in `target/tmp/test-spawned.log`); the Zellij CLI
+refuses `kill-session`, `delete-session`, the kill-all and delete-all verbs, `attach`, `quit`, `run` and every `action`
+but the reading ones (`list-*`, `dump-*`, `query-*`; typing with `write-chars` or `send-keys` counts) on a session not
+named `hw-test-*`; the wmux and cmux CLIs refuse every close and send verb. A process that descends from a recorded
+detached start runs under test too, though its link to the runner is gone. The scan runs only while `HEADWORK_TEST_TMP`
+is set (cargo and nextest set it for tests; an installed headwork never scans). A refusal is an error and one line in
+`target/tmp/refused-kills.log` (test binary, thread, program, target, reason, caller; stderr when the file cannot be
+written), and `scripts/check.sh` clears it and the spawn record before the tests and fails when it is not empty after
+them (`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
+
 ## The tick loop
 
 `headwork tick --loop` (`ops/tick_loop.rs`) runs `tick_command` repeatedly. The pure decisions are in `core/src/tick_loop.rs`:

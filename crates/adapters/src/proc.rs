@@ -45,6 +45,15 @@ pub enum ProcError {
     /// The interrupt handler could not be installed.
     #[error("ignoring Ctrl+C: {0}")]
     Interrupts(String),
+    /// A process under a test runner asked to end a process that is not its to end (see [`crate::test_guard`]).
+    #[error("{0}")]
+    Refused(String),
+}
+
+#[track_caller]
+fn guard(pid: u32) -> Result<(), ProcError> {
+    crate::test_guard::kill_refusal(pid, std::panic::Location::caller())
+        .map_or(Ok(()), |why| Err(ProcError::Refused(why)))
 }
 
 /// How the tool holds a child's tree.
@@ -130,7 +139,7 @@ impl OwnedChild {
 ///
 /// Returns [`ProcError::Spawn`] when the program does not start.
 pub fn spawn_detached(command: &mut Command) -> Result<(u32, Option<String>), ProcError> {
-    imp::spawn_detached(
+    spawn_detached_to(
         command,
         std::process::Stdio::null(),
         std::process::Stdio::null(),
@@ -147,17 +156,24 @@ pub fn spawn_detached_to(
     stdout: std::process::Stdio,
     stderr: std::process::Stdio,
 ) -> Result<(u32, Option<String>), ProcError> {
-    imp::spawn_detached(command, stdout, stderr)
+    let started = imp::spawn_detached(command, stdout, stderr)?;
+    crate::test_guard::record_spawn(started.0);
+    Ok(started)
 }
 
 /// Ends the process `pid` and all its descendants.
 ///
 /// Returns `false` when no such process was running.
 ///
+/// Under a test runner a process that does not descend from it, or that is an ancestor of this one, is refused.
+///
 /// # Errors
 ///
-/// Returns [`ProcError::Tool`] when the system tool cannot run.
+/// Returns [`ProcError::Tool`] when the system tool cannot run, and [`ProcError::Refused`] when the test guard
+/// refuses the target.
+#[track_caller]
 pub fn kill_tree(pid: u32) -> Result<bool, ProcError> {
+    guard(pid)?;
     imp::kill_tree(pid)
 }
 
@@ -205,10 +221,13 @@ pub fn recorded_liveness(record: &RecordedPid) -> Liveness {
 ///
 /// # Errors
 ///
-/// Returns [`ProcError::Tool`] when the system tool cannot run.
+/// Returns [`ProcError::Tool`] when the system tool cannot run, and [`ProcError::Refused`] when the test guard
+/// refuses the target (see [`kill_tree`]).
+#[track_caller]
 pub fn end_recorded_tree(record: &RecordedPid) -> Result<Liveness, ProcError> {
     let now = recorded_liveness(record);
     if now.is_alive() {
+        guard(record.pid)?;
         imp::kill_tree(record.pid)?;
     }
     Ok(now)
@@ -401,11 +420,14 @@ pub fn parse_git_bash_ps(text: &str) -> std::collections::HashMap<u32, Option<u3
 ///
 /// # Errors
 ///
-/// Returns [`ProcError::Tool`] when the system tool cannot run.
+/// Returns [`ProcError::Tool`] when the system tool cannot run, and [`ProcError::Refused`] when the test guard
+/// refuses the target (see [`kill_tree`]).
+#[track_caller]
 pub fn kill_one(pid: u32, expected: &ProcessIdentity) -> Result<bool, ProcError> {
     if !headwork_core::process::judge(Some(expected), &[], identify(pid)).is_alive() {
         return Ok(false);
     }
+    guard(pid)?;
     imp::kill_one(pid)
 }
 

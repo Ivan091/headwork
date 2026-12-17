@@ -1,0 +1,224 @@
+//! The test guard against the real process table: under `cargo test` or nextest a kill of an ancestor and a
+//! destructive host command on a session no test made are refused and logged; a descendant, and an orphan a test
+//! started detached, may still be ended.
+//!
+//! The refusals run in a helper (this binary again, an ignored test that acts only when its variable is set) with its
+//! own `HEADWORK_TEST_TMP`, so they land in its own log and never in the suite's `refused-kills.log`. The host
+//! programs named are missing files: were the guard to let a command through, it would fail to start and touch nothing.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "tests fail loudly when a process does not start or a command is let through"
+)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use headwork_adapters::host::HostError;
+use headwork_adapters::host::cmux::{Cli as CmuxCli, Runner as _};
+use headwork_adapters::host::wmux::{Cli as WmuxCli, Runner as _};
+use headwork_adapters::host::zellij::{Cli as ZellijCli, Runner as _};
+use headwork_adapters::proc::{
+    OwnedChild, ProcError, RecordedPid, end_recorded_tree, identify, is_alive, kill_one, kill_tree,
+    spawn_detached,
+};
+use headwork_adapters::test_guard::REFUSED_LOG;
+
+const ROLE: &str = "HEADWORK_GUARD_ROLE";
+const PARENT: &str = "HEADWORK_GUARD_PARENT";
+const PID_FILE: &str = "HEADWORK_GUARD_PID_FILE";
+
+fn helper(name: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args([
+        "--exact",
+        name,
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ]);
+    command
+}
+
+fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < limit {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    done()
+}
+
+fn role_is(role: &str) -> bool {
+    std::env::var_os(ROLE).is_some_and(|value| value == role)
+}
+
+#[test]
+#[ignore = "a helper the guard tests start"]
+fn helper_sleeper() {
+    if role_is("sleeper") {
+        std::thread::sleep(Duration::from_secs(120));
+    }
+}
+
+#[test]
+#[ignore = "a helper the guard tests start"]
+fn helper_detacher() {
+    if role_is("detacher") {
+        let mut sleeper = helper("helper_sleeper");
+        sleeper.env(ROLE, "sleeper");
+        let (pid, _) = spawn_detached(&mut sleeper).expect("detached sleeper");
+        std::fs::write(
+            std::env::var_os(PID_FILE).expect("pid file"),
+            pid.to_string(),
+        )
+        .unwrap();
+    }
+}
+
+fn refused(result: Result<String, HostError>, what: &str) {
+    match result {
+        Err(HostError::Failed { message, .. }) => {
+            assert!(message.contains("refused under test"), "{what}: {message}");
+        }
+        other => panic!("{what} was let through: {other:?}"),
+    }
+}
+
+#[test]
+#[ignore = "a helper the guard tests start"]
+fn helper_guarded() {
+    if !role_is("guarded") {
+        return;
+    }
+    let missing =
+        PathBuf::from(std::env::var_os("HEADWORK_TEST_TMP").expect("own tmp")).join("no-such-host");
+    let parent: u32 = std::env::var(PARENT).unwrap().parse().unwrap();
+    assert!(
+        matches!(kill_tree(parent), Err(ProcError::Refused(_))),
+        "the test binary that started this helper is an ancestor"
+    );
+    let identity = identify(parent).expect("the parent runs");
+    assert!(
+        matches!(kill_one(parent, &identity), Err(ProcError::Refused(_))),
+        "kill_one refuses the ancestor too"
+    );
+    let record = RecordedPid {
+        pid: parent,
+        identity: Some(identity),
+        recorded_at: None,
+    };
+    assert!(
+        matches!(end_recorded_tree(&record), Err(ProcError::Refused(_))),
+        "end_recorded_tree refuses the ancestor too"
+    );
+    let mut sleeper = helper("helper_sleeper");
+    sleeper.env(ROLE, "sleeper");
+    let owned = OwnedChild::spawn(&mut sleeper).unwrap();
+    assert!(kill_tree(owned.pid()).unwrap(), "an own child may be ended");
+    owned.wait().unwrap();
+
+    let zellij = ZellijCli::locate(Some(&missing));
+    refused(
+        zellij.run(None, &["kill-session", "headwork"]),
+        "kill-session headwork",
+    );
+    refused(
+        zellij.run(None, &["-s", "headwork", "action", "close-tab-by-id", "1"]),
+        "close-tab-by-id in headwork",
+    );
+    refused(
+        zellij
+            .attach("headwork", Path::new("."))
+            .map(|()| String::new()),
+        "attach headwork",
+    );
+    assert!(
+        matches!(
+            zellij.run(None, &["kill-session", "hw-test-guard"]),
+            Err(HostError::Run { .. })
+        ),
+        "a test session is let through (and the missing program fails to start)"
+    );
+    refused(
+        WmuxCli::locate(Some(&missing)).run(&["close-workspace", "w"]),
+        "wmux close-workspace",
+    );
+    refused(
+        CmuxCli::locate(Some(&missing)).run(&["rpc", "workspace.close", "{}"]),
+        "cmux workspace.close",
+    );
+}
+
+#[test]
+fn refusals_are_errors_and_each_is_logged() {
+    let dir = common::tempdir();
+    let status = helper("helper_guarded")
+        .env(ROLE, "guarded")
+        .env(PARENT, std::process::id().to_string())
+        .env("HEADWORK_TEST_TMP", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "the guarded helper passed");
+    let log = std::fs::read_to_string(dir.path().join(REFUSED_LOG)).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    let expected = [
+        format!("refused=process {}", std::process::id()),
+        format!("refused=process {}", std::process::id()),
+        format!("refused=process {}", std::process::id()),
+        "refused=zellij kill-session headwork".to_owned(),
+        "refused=zellij -s headwork action close-tab-by-id 1".to_owned(),
+        "refused=zellij attach -b headwork".to_owned(),
+        "refused=wmux close-workspace w".to_owned(),
+        "refused=cmux rpc workspace.close {}".to_owned(),
+    ];
+    assert_eq!(lines.len(), expected.len(), "one line per refusal: {log}");
+    for (line, wanted) in lines.iter().zip(&expected) {
+        assert!(line.contains(wanted.as_str()), "{wanted} in {line}");
+        assert!(
+            line.contains("thread=helper_guarded"),
+            "the test is named: {line}"
+        );
+        assert!(line.contains("caller="), "the caller is named: {line}");
+    }
+    assert!(
+        !log.contains("hw-test-guard"),
+        "a test session is not refused"
+    );
+}
+
+#[test]
+fn an_orphan_a_test_started_detached_may_still_be_ended() {
+    let dir = common::tempdir();
+    let pid_file = dir.path().join("orphan.pid");
+    let status = helper("helper_detacher")
+        .env(ROLE, "detacher")
+        .env(PID_FILE, &pid_file)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the detacher ran and ended");
+    let orphan: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || is_alive(orphan).unwrap()),
+        "the orphan runs"
+    );
+    assert!(
+        kill_tree(orphan).unwrap(),
+        "the orphan is ended though its parent is gone"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || !is_alive(orphan).unwrap()),
+        "gone"
+    );
+}

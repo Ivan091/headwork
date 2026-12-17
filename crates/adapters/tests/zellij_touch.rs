@@ -16,7 +16,7 @@ fn a_real_session_shows_a_client_during_the_touch_and_survives_it() {
         return;
     }
     let cwd = common::tempdir();
-    let session = format!("hw-touch-test-{}", std::process::id());
+    let session = format!("hw-test-touch-{}", std::process::id());
     if zellij.attach(&session, cwd.path()).is_err() {
         return;
     }

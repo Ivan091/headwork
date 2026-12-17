@@ -17,6 +17,7 @@ pub mod shell;
 pub mod spawn;
 pub mod spawns;
 pub mod ssh;
+pub mod test_guard;
 #[cfg(test)]
 mod test_tmp;
 pub mod timed;

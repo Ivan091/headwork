@@ -58,6 +58,15 @@ leftover_marker="$tests_tmp/tests-started"
 begin_temp_check() {
   find target/tmp -maxdepth 1 -name '.tmp*' -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
   touch "$leftover_marker"
+  rm -f target/tmp/refused-kills.log target/tmp/test-spawned.log
+}
+
+end_refused_check() {
+  if [[ -s target/tmp/refused-kills.log ]]; then
+    printf 'tests asked to end a process or close a host session that was not theirs (target/tmp/refused-kills.log):\n' >&2
+    cat target/tmp/refused-kills.log >&2
+    exit 1
+  fi
 }
 
 end_temp_check() {
@@ -104,6 +113,8 @@ run_tests() {
   fi
   step "tests left no temporary folders"
   end_temp_check
+  step "tests ended no process and closed no host session of the machine"
+  end_refused_check
   if [[ -z "$partition" || "${partition##*:}" == 1/* ]]; then
     step "cargo test --doc"
     cargo test --workspace --locked --doc

@@ -89,6 +89,10 @@ const EVENT_TOUCHED: &str = "host-session-touched";
 /// The event kind of a touch that failed.
 const EVENT_TOUCH_FAILED: &str = "host-touch-failed";
 
+/// The event kind of a whole-session close that was not done because the session is shared (a project's or
+/// `headwork-control`).
+pub const EVENT_SHARED_SESSION_KEPT: &str = "host-shared-session-kept";
+
 /// A hidden Zellij client from [`Runner::hidden_client`]; dropping it ends the process and waits for it.
 #[derive(Debug)]
 pub struct Client {
@@ -341,6 +345,28 @@ impl Cli {
     }
 }
 
+/// Refuses, under a test runner, a command that closes or takes over a Zellij session not named `hw-test-*` (see
+/// [`headwork_core::test_guard::zellij_target`]).
+#[track_caller]
+fn guard(args: &[&str]) -> Result<(), HostError> {
+    let Some(target) = headwork_core::test_guard::zellij_target(args) else {
+        return Ok(());
+    };
+    if headwork_core::test_guard::zellij_allowed(&target) {
+        return Ok(());
+    }
+    let command = args.join(" ");
+    crate::test_guard::host_refusal(
+        "zellij",
+        &command,
+        "under test only a session named `hw-test-*` may be closed, killed or attached",
+        std::panic::Location::caller(),
+    )
+    .map_or(Ok(()), |message| {
+        Err(HostError::Failed { command, message })
+    })
+}
+
 fn on_path() -> Option<PathBuf> {
     let name = format!("zellij{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH")?)
@@ -360,6 +386,7 @@ fn installed() -> Option<PathBuf> {
 
 impl Runner for Cli {
     fn run(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
+        guard(args)?;
         let mut command = self.command(args);
         if let Some(pane) = pane {
             command.env(PANE_VAR, pane);
@@ -369,6 +396,7 @@ impl Runner for Cli {
 
     fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError> {
         let args = ["attach", "-b", session];
+        guard(&args)?;
         let mut command = self.attach_command(&args, cwd);
         leave_the_job(&mut command);
         match self.run_timed(command, &args) {
@@ -385,6 +413,7 @@ impl Runner for Cli {
         use std::process::Stdio;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        guard(&["attach", session])?;
         let start = |flags: u32| {
             let mut command = self.command(&["attach", session]);
             command
@@ -411,6 +440,7 @@ impl Runner for Cli {
     }
 
     fn touch_client(&self, session: &str, wait: Duration) -> Result<(), HostError> {
+        guard(&["attach", session])?;
         let count = || {
             self.run(None, &["-s", session, "action", "list-clients"])
                 .map_or(0, |text| parse_clients(&text).len())
@@ -1086,6 +1116,7 @@ pub struct Zellij<R> {
     shell: PathBuf,
     notes: std::sync::Mutex<Vec<String>>,
     per_project: bool,
+    shared: BTreeSet<String>,
     client_wait: Duration,
     events: std::sync::Mutex<Vec<HostEvent>>,
     touched_at: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
@@ -1102,6 +1133,7 @@ impl<R: Runner> Zellij<R> {
             shell: crate::shell::default_shell(),
             notes: std::sync::Mutex::new(Vec::new()),
             per_project: false,
+            shared: BTreeSet::new(),
             client_wait: CLIENT_WAIT,
             events: std::sync::Mutex::new(Vec::new()),
             touched_at: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1132,6 +1164,33 @@ impl<R: Runner> Zellij<R> {
             per_project,
             ..self
         }
+    }
+
+    /// The same host knowing the projects whose sessions hold many tasks' tabs: with project sessions,
+    /// [`TerminalHost::close_workspace`] never ends such a session, nor `headwork-control`.
+    #[must_use]
+    pub fn with_shared_sessions<I, S>(self, projects: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Self {
+            shared: projects
+                .into_iter()
+                .map(|project| session_name(project.as_ref()))
+                .collect(),
+            ..self
+        }
+    }
+
+    /// Whether a bare session holds more than one task's tabs: with project sessions, [`CONTROL_SESSION`], a configured
+    /// project's session, or any session that lists more than one tab (so a project missing from the config, or a host
+    /// built without [`Zellij::with_shared_sessions`], still keeps it).
+    fn is_shared(&self, session: &str) -> bool {
+        self.per_project
+            && (session == CONTROL_SESSION
+                || self.shared.contains(session)
+                || self.tabs(session).is_ok_and(|tabs| tabs.len() > 1))
     }
 
     /// The same host opening `shell` in the panes [`TerminalHost::split`] makes.
@@ -1549,7 +1608,7 @@ impl<R: Runner> Zellij<R> {
             if let Err(error) =
                 self.run_in_session(session, None, &["action", "rename-tab-by-id", &id, title])
             {
-                drop(self.close_workspace(&WorkspaceId(session.to_owned())));
+                drop(self.close_workspace(&tab_workspace(session, first.tab_id)));
                 return Err(error);
             }
             return Ok((tab_workspace(session, first.tab_id), true));
@@ -1978,6 +2037,14 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                 self.run_in_session(session, None, &["action", "close-tab-by-id", &id])
                     .map(drop),
             );
+        }
+        if self.is_shared(session) {
+            let text = format!(
+                "kept the shared Zellij session `{session}`: closing the bare workspace `{session}` would end every tab in it"
+            );
+            self.record_note(text.clone());
+            self.record_event(EVENT_SHARED_SESSION_KEPT, text);
+            return Ok(());
         }
         tolerate_gone(self.runner.run(None, &["kill-session", session]).map(drop))?;
         tolerate_gone(
