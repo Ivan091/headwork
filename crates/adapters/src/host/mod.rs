@@ -347,8 +347,8 @@ pub trait TerminalHost: fmt::Debug {
         Vec::new()
     }
 
-    /// The events the host raised on its own since the last call (a Zellij session touched, a touch that failed or was
-    /// skipped); the caller records them. Empty for a host that raises none.
+    /// The events the host raised on its own since the last call (a Zellij session touched, a touch that failed); the
+    /// caller records them. Empty for a host that raises none.
     fn take_events(&self) -> Vec<HostEvent> {
         Vec::new()
     }

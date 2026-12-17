@@ -54,8 +54,8 @@ pub trait Runner: std::fmt::Debug {
     /// be made (outside Windows).
     fn hidden_client(&self, session: &str) -> Result<Client, HostError>;
 
-    /// Gives `session` one Enter of client input: starts a client of it under a pty of [`TOUCH_COLUMNS`] by
-    /// [`TOUCH_ROWS`], waits until `list-clients` shows one more client than before (at most `wait`), writes `\r`,
+    /// Gives `session` one Enter of client input: starts a client of it under a pty of `TOUCH_COLUMNS` by
+    /// `TOUCH_ROWS`, waits until `list-clients` shows one more client than before (at most `wait`), writes `\r`,
     /// ends the client and waits for it to exit.
     ///
     /// # Errors
@@ -66,16 +66,16 @@ pub trait Runner: std::fmt::Debug {
 }
 
 /// The width of the pty a touch runs in; wide enough that the client never shrinks the session's view.
-pub const TOUCH_COLUMNS: u16 = 500;
+const TOUCH_COLUMNS: u16 = 500;
 
 /// The height of the pty a touch runs in.
-pub const TOUCH_ROWS: u16 = 200;
+const TOUCH_ROWS: u16 = 200;
 
 /// How long a touch may take in all before it is reported as failed.
 pub const TOUCH_WAIT: Duration = Duration::from_secs(8);
 
 /// The least time between two touches of one session by one process.
-pub const TOUCH_DEBOUNCE: Duration = Duration::from_secs(1);
+const TOUCH_DEBOUNCE: Duration = Duration::from_secs(1);
 
 /// How many times the pane of a `zellij run` that printed no pane id is looked for.
 const RUN_LOOKUPS: u32 = 10;
@@ -84,10 +84,10 @@ const RUN_LOOKUPS: u32 = 10;
 const RUN_LOOKUP_PAUSE: Duration = Duration::from_millis(200);
 
 /// The event kind of a session that got its keypress.
-pub const EVENT_TOUCHED: &str = "host-session-touched";
+const EVENT_TOUCHED: &str = "host-session-touched";
 
 /// The event kind of a touch that failed.
-pub const EVENT_TOUCH_FAILED: &str = "host-touch-failed";
+const EVENT_TOUCH_FAILED: &str = "host-touch-failed";
 
 /// A hidden Zellij client from [`Runner::hidden_client`]; dropping it ends the process and waits for it.
 #[derive(Debug)]
@@ -113,7 +113,7 @@ impl Drop for Client {
 }
 
 /// How long one Zellij call may take before it is ended and reported as a failure.
-pub const ZELLIJ_TIMEOUT: Duration = Duration::from_secs(60);
+const ZELLIJ_TIMEOUT: Duration = Duration::from_secs(60);
 
 const PREFIXES_TO_DROP: [&str; 4] = ["CLAUDE", "ZELLIJ", "WMUX_", "CMUX_"];
 
@@ -125,6 +125,8 @@ const PANE_VAR: &str = "ZELLIJ_PANE_ID";
 
 const SESSION_VAR: &str = "ZELLIJ_SESSION_NAME";
 
+const OWN_VARS: [&str; 3] = [PANE_VAR, SESSION_VAR, "ZELLIJ"];
+
 const BLOCKED_MARK: &str = " \u{b7} needs you: ";
 
 const NO_CLIENT: &str = "No user is attached";
@@ -134,7 +136,7 @@ const TAB_BLOCKED: &str = " \u{b7} needs you";
 const TAB_MARK: char = '#';
 
 /// How long [`Zellij`] waits for its hidden client to be listed before it gives up on a tab.
-pub const CLIENT_WAIT: Duration = Duration::from_secs(5);
+const CLIENT_WAIT: Duration = Duration::from_secs(5);
 
 /// A tab's title without the mark `show_blocked` adds.
 #[must_use]
@@ -203,8 +205,15 @@ pub fn variables_to_drop<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<St
         .collect()
 }
 
+fn inherited_variables_to_drop() -> Vec<String> {
+    let names: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    variables_to_drop(names.iter().map(String::as_str))
+}
+
 /// The one session that holds the desk and every console as tabs when `zellij_sessions = "project"`.
-pub const CONTROL_SESSION: &str = "headwork-control";
+const CONTROL_SESSION: &str = "headwork-control";
 
 /// A Zellij session name made of what Zellij and a file name both take: letters, digits, `-` and `_`; anything else
 /// becomes `-`.
@@ -227,14 +236,50 @@ pub fn session_name(title: &str) -> String {
     }
 }
 
+/// `zellij list-sessions -n` parsed: the live sessions and the exited ones Zellij would resurrect with their old panes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionList {
+    /// The names of the live sessions.
+    pub live: Vec<String>,
+    /// The names of the exited, resurrectable sessions.
+    pub exited: Vec<String>,
+}
+
+impl SessionList {
+    /// Whether `name` is a live session.
+    #[must_use]
+    pub fn is_live(&self, name: &str) -> bool {
+        self.live.iter().any(|live| live == name)
+    }
+
+    /// Whether `name` is an exited session Zellij would resurrect.
+    #[must_use]
+    pub fn is_exited(&self, name: &str) -> bool {
+        self.exited.iter().any(|exited| exited == name)
+    }
+}
+
+/// Parses `zellij list-sessions -n` into the live and the exited sessions.
+#[must_use]
+pub fn parse_session_list(text: &str) -> SessionList {
+    let mut list = SessionList::default();
+    for line in text.lines() {
+        let Some(name) = line.split_whitespace().next() else {
+            continue;
+        };
+        if line.contains("EXITED") {
+            list.exited.push(name.to_owned());
+        } else {
+            list.live.push(name.to_owned());
+        }
+    }
+    list
+}
+
 /// Parses `zellij list-sessions -n`: the names of the exited sessions Zellij would resurrect with their old panes.
 #[must_use]
 pub fn parse_exited_sessions(text: &str) -> Vec<String> {
-    text.lines()
-        .filter(|line| line.contains("EXITED"))
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_owned)
-        .collect()
+    parse_session_list(text).exited
 }
 
 /// The Zellij program, found.
@@ -259,8 +304,17 @@ impl Cli {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         command.args(args).env("MSYS2_ARG_CONV_EXCL", "*");
-        for var in [PANE_VAR, SESSION_VAR, "ZELLIJ"] {
+        for var in OWN_VARS {
             command.env_remove(var);
+        }
+        command
+    }
+
+    fn attach_command(&self, args: &[&str], cwd: &Path) -> Command {
+        let mut command = self.command(args);
+        command.current_dir(cwd);
+        for name in inherited_variables_to_drop() {
+            command.env_remove(name);
         }
         command
     }
@@ -315,24 +369,12 @@ impl Runner for Cli {
 
     fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError> {
         let args = ["attach", "-b", session];
-        let mut command = self.command(&args);
-        command.current_dir(cwd);
-        let names: Vec<String> = std::env::vars_os()
-            .filter_map(|(name, _)| name.into_string().ok())
-            .collect();
-        for name in variables_to_drop(names.iter().map(String::as_str)) {
-            command.env_remove(name);
-        }
+        let mut command = self.attach_command(&args, cwd);
         leave_the_job(&mut command);
         match self.finish(command, &args) {
-            Err(HostError::Run { .. }) if cfg!(windows) => {
-                let mut again = self.command(&args);
-                again.current_dir(cwd);
-                for name in variables_to_drop(names.iter().map(String::as_str)) {
-                    again.env_remove(name);
-                }
-                self.finish(again, &args).map(drop)
-            }
+            Err(HostError::Run { .. }) if cfg!(windows) => self
+                .finish(self.attach_command(&args, cwd), &args)
+                .map(drop),
             other => other.map(drop),
         }
     }
@@ -389,13 +431,10 @@ impl Runner for Cli {
             .map_err(|error| failed(error.to_string()))?;
         let mut command = portable_pty::CommandBuilder::new(&self.program);
         command.args(["attach", session]);
-        let names: Vec<String> = std::env::vars_os()
-            .filter_map(|(name, _)| name.into_string().ok())
-            .collect();
-        for name in variables_to_drop(names.iter().map(String::as_str)) {
+        for name in inherited_variables_to_drop() {
             command.env_remove(name);
         }
-        for name in [PANE_VAR, SESSION_VAR, "ZELLIJ"] {
+        for name in OWN_VARS {
             command.env_remove(name);
         }
         let mut child = pair
@@ -528,12 +567,6 @@ struct RawAttention {
 }
 
 impl ListedPane {
-    /// The pane's number in its session.
-    #[must_use]
-    pub const fn number(&self) -> u32 {
-        self.id
-    }
-
     const fn is_floating_plugin(&self) -> bool {
         self.is_plugin && self.is_floating
     }
@@ -698,11 +731,7 @@ pub fn viewport_screen(
 /// Parses `zellij list-sessions -n`: the names of the live sessions; exited, resurrectable ones are left out.
 #[must_use]
 pub fn parse_sessions(text: &str) -> Vec<String> {
-    text.lines()
-        .filter(|line| !line.contains("EXITED"))
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_owned)
-        .collect()
+    parse_session_list(text).live
 }
 
 /// The cursor position query (DSR 6) a terminal must answer. The Windows pseudo console sends it once at start and
@@ -897,11 +926,11 @@ fn leaf(session: &str, block: &Block) -> PaneTree {
     let surfaces: Vec<SurfaceId> = block
         .surfaces
         .iter()
-        .map(|number| SurfaceId(format!("{session}:{number}")))
+        .map(|number| SurfaceId(surface_id(session, *number)))
         .collect();
     let first = block.surfaces.first().copied().unwrap_or_default();
     PaneTree::Leaf {
-        pane: PaneId(format!("{session}:{first}")),
+        pane: PaneId(surface_id(session, first)),
         surfaces,
     }
 }
@@ -992,6 +1021,18 @@ fn is_gone(error: &HostError) -> bool {
     }
 }
 
+fn is_no_client(error: &HostError) -> bool {
+    matches!(error, HostError::Failed { message, .. } if message.contains(NO_CLIENT))
+}
+
+fn unless_gone<T>(result: Result<T, HostError>) -> Result<Option<T>, HostError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if is_gone(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn tolerate_gone(result: Result<(), HostError>) -> Result<(), HostError> {
     match result {
         Err(error) if is_gone(&error) => Ok(()),
@@ -1001,7 +1042,7 @@ fn tolerate_gone(result: Result<(), HostError>) -> Result<(), HostError> {
 
 fn tolerate_no_client(result: Result<(), HostError>) -> Result<(), HostError> {
     match result {
-        Err(HostError::Failed { message, .. }) if message.contains(NO_CLIENT) => Ok(()),
+        Err(error) if is_no_client(&error) => Ok(()),
         other => tolerate_gone(other),
     }
 }
@@ -1020,6 +1061,17 @@ fn split_id(id: &str) -> Result<(&str, u32), HostError> {
         .ok_or_else(|| {
             HostError::Missing(format!("`{id}` is not a Zellij pane id (`<session>:<n>`)"))
         })
+}
+
+fn pane_numbered<'a>(
+    panes: impl IntoIterator<Item = &'a ListedPane>,
+    number: u32,
+) -> Option<&'a ListedPane> {
+    panes.into_iter().find(|pane| pane.id == number)
+}
+
+fn surface_id(session: &str, number: u32) -> String {
+    format!("{session}:{number}")
 }
 
 fn terminal(number: u32) -> String {
@@ -1063,7 +1115,7 @@ impl<R: Runner> Zellij<R> {
         Self { touch_wait, ..self }
     }
 
-    /// The same host waiting at most `client_wait` for its hidden client ([`CLIENT_WAIT`] by default).
+    /// The same host waiting at most `client_wait` for its hidden client (`CLIENT_WAIT` by default).
     #[must_use]
     pub fn with_client_wait(self, client_wait: Duration) -> Self {
         Self {
@@ -1138,18 +1190,18 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    fn session_listing(&self) -> Result<String, HostError> {
+    fn session_list(&self) -> Result<SessionList, HostError> {
         match self.runner.run(None, &["list-sessions", "-n"]) {
-            Ok(text) => Ok(text),
+            Ok(text) => Ok(parse_session_list(&text)),
             Err(HostError::Failed { message, .. }) if message.contains("No active") => {
-                Ok(String::new())
+                Ok(SessionList::default())
             }
             Err(error) => Err(error),
         }
     }
 
     fn sessions(&self) -> Result<Vec<String>, HostError> {
-        self.session_listing().map(|text| parse_sessions(&text))
+        self.session_list().map(|list| list.live)
     }
 
     fn clients(&self, session: &str) -> Result<Vec<u32>, HostError> {
@@ -1158,39 +1210,21 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn deliver_notice(&self, session: &str, text: &str) -> Result<bool, HostError> {
-        let clients = match self.clients(session) {
-            Ok(clients) => clients,
-            Err(error) if is_gone(&error) => return Ok(false),
-            Err(error) => return Err(error),
+        let Some(clients) = unless_gone(self.clients(session))? else {
+            return Ok(false);
         };
         if clients.is_empty() {
             return Ok(false);
         }
-        let pane = match self.terminals(session) {
-            Ok(listed) => listed.first().map(|pane| pane.id),
-            Err(error) if is_gone(&error) => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        let Some(pane) = pane else {
+        let Some(listed) = unless_gone(self.terminals(session))? else {
             return Ok(false);
         };
-        let sent = self.act(
-            session,
-            Some(pane),
-            &[
-                "prompt",
-                "notify",
-                text,
-                "--title",
-                "headwork",
-                "--timeout",
-                "10s",
-            ],
-        );
-        match sent {
+        let Some(pane) = listed.first().map(|pane| pane.id) else {
+            return Ok(false);
+        };
+        match self.prompt_notify(session, pane, text) {
             Ok(_) => Ok(true),
-            Err(HostError::Failed { message, .. }) if message.contains(NO_CLIENT) => Ok(false),
-            Err(error) if is_gone(&error) => Ok(false),
+            Err(error) if is_no_client(&error) || is_gone(&error) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -1229,7 +1263,7 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn touch_candidates(&self) -> Result<Vec<String>, HostError> {
-        let live = self.sessions()?;
+        let live = self.session_list()?;
         let Ok(entries) = std::fs::read_dir(&self.labels) else {
             return Ok(Vec::new());
         };
@@ -1237,7 +1271,7 @@ impl<R: Runner> Zellij<R> {
             .flatten()
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| live.contains(name))
+            .filter(|name| live.is_live(name))
             .collect();
         found.sort();
         Ok(found)
@@ -1372,9 +1406,7 @@ impl<R: Runner> Zellij<R> {
         let all = self.listed(session)?;
         self.close_floating_plugins(session, &all);
         let panes: Vec<&ListedPane> = all.iter().filter(|pane| pane.is_terminal()).collect();
-        let cwd = panes
-            .iter()
-            .find(|listed| listed.id == pane)
+        let cwd = pane_numbered(panes.iter().copied(), pane)
             .and_then(|listed| listed.pane_cwd.clone())
             .map(PathBuf::from);
         let argv = [self.shell.display().to_string()];
@@ -1388,7 +1420,7 @@ impl<R: Runner> Zellij<R> {
             &argv,
         )?;
         self.write_label(session, created, "shell")?;
-        let id = format!("{session}:{created}");
+        let id = surface_id(session, created);
         Ok((PaneId(id.clone()), SurfaceId(id)))
     }
 
@@ -1415,7 +1447,7 @@ impl<R: Runner> Zellij<R> {
     fn has_client(&self, session: &str) -> Result<bool, HostError> {
         match self.clients(session) {
             Ok(clients) => Ok(!clients.is_empty()),
-            Err(HostError::Failed { message, .. }) if message.contains(NO_CLIENT) => Ok(false),
+            Err(error) if is_no_client(&error) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -1523,12 +1555,32 @@ impl<R: Runner> Zellij<R> {
         Ok((tab_workspace(session, tab), true))
     }
 
+    fn project_tab_or_session(
+        &self,
+        session: &str,
+        title: &str,
+        fallback: &str,
+        cwd: &Path,
+    ) -> Result<((WorkspaceId, bool), bool), HostError> {
+        match self.project_tab(session, title, cwd) {
+            Ok(found) => Ok((found, true)),
+            Err(error) => {
+                self.note(format!(
+                    "could not open the tab `{title}` in the Zellij session `{session}` ({error}); fell back to the session `{}`",
+                    session_name(fallback)
+                ));
+                self.ensure_workspace(fallback, cwd)
+                    .map(|found| (found, false))
+            }
+        }
+    }
+
     fn tab_of(&self, session: &str, number: u32) -> Result<Option<u32>, HostError> {
-        Ok(self
-            .listed(session)?
-            .iter()
-            .find(|pane| pane.is_terminal() && pane.id == number)
-            .and_then(|pane| pane.tab_id))
+        let listed = self.listed(session)?;
+        Ok(
+            pane_numbered(listed.iter().filter(|pane| pane.is_terminal()), number)
+                .and_then(|pane| pane.tab_id),
+        )
     }
 
     fn mark_tab(&self, session: &str, tab: Option<u32>, blocked: bool) -> Result<(), HostError> {
@@ -1590,23 +1642,24 @@ impl<R: Runner> Zellij<R> {
             .unwrap_or_else(|| HostError::Missing(format!("session `{session}` opened no pane"))))
     }
 
-    fn notice(&self, session: &str, pane: u32, text: &str) -> Result<(), HostError> {
-        tolerate_no_client(
-            self.act(
-                session,
-                Some(pane),
-                &[
-                    "prompt",
-                    "notify",
-                    text,
-                    "--title",
-                    "headwork",
-                    "--timeout",
-                    "10s",
-                ],
-            )
-            .map(drop),
+    fn prompt_notify(&self, session: &str, pane: u32, text: &str) -> Result<String, HostError> {
+        self.act(
+            session,
+            Some(pane),
+            &[
+                "prompt",
+                "notify",
+                text,
+                "--title",
+                "headwork",
+                "--timeout",
+                "10s",
+            ],
         )
+    }
+
+    fn notice(&self, session: &str, pane: u32, text: &str) -> Result<(), HostError> {
+        tolerate_no_client(self.prompt_notify(session, pane, text).map(drop))
     }
 }
 
@@ -1650,19 +1703,11 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             return self.ensure_workspace(title, cwd);
         };
         let session = session_name(group);
-        match self.project_tab(&session, title, cwd) {
-            Ok(found) => {
-                self.touch(&session);
-                Ok(found)
-            }
-            Err(error) => {
-                self.note(format!(
-                    "could not open the tab `{title}` in the Zellij session `{session}` ({error}); fell back to the session `{}`",
-                    session_name(title)
-                ));
-                self.ensure_workspace(title, cwd)
-            }
+        let (found, in_tab) = self.project_tab_or_session(&session, title, title, cwd)?;
+        if in_tab {
+            self.touch(&session);
         }
+        Ok(found)
     }
 
     fn ensure_control_tab(
@@ -1674,26 +1719,18 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         if !self.per_project {
             return self.ensure_workspace(workspace, cwd);
         }
-        match self.project_tab(CONTROL_SESSION, title, cwd) {
-            Ok(found) => Ok(found),
-            Err(error) => {
-                self.note(format!(
-                    "could not open the tab `{title}` in the Zellij session `{CONTROL_SESSION}` ({error}); fell back to the session `{}`",
-                    session_name(workspace)
-                ));
-                self.ensure_workspace(workspace, cwd)
-            }
-        }
+        self.project_tab_or_session(CONTROL_SESSION, title, workspace, cwd)
+            .map(|(found, _)| found)
     }
 
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
         let name = session_name(title);
-        let listing = self.session_listing()?;
-        if parse_sessions(&listing).contains(&name) {
+        let sessions = self.session_list()?;
+        if sessions.is_live(&name) {
             self.touch(&name);
             return Ok((WorkspaceId(name), false));
         }
-        if parse_exited_sessions(&listing).contains(&name) {
+        if sessions.is_exited(&name) {
             tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop))?;
             drop(std::fs::remove_dir_all(self.labels.join(&name)));
             self.note(format!(
@@ -1742,7 +1779,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         if let (true, Some(old)) = (replaced, near) {
             self.drop_label(session, old);
         }
-        let id = format!("{session}:{created}");
+        let id = surface_id(session, created);
         Ok(Pane {
             agent: AgentId(id.clone()),
             surface: SurfaceId(id),
@@ -1794,10 +1831,8 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     fn panes(&self) -> Result<Vec<Pane>, HostError> {
         let mut programs = Vec::new();
         for session in self.sessions()? {
-            let listed = match self.listed(&session) {
-                Ok(listed) => listed,
-                Err(error) if is_gone(&error) => continue,
-                Err(error) => return Err(error),
+            let Some(listed) = unless_gone(self.listed(&session))? else {
+                continue;
             };
             self.prune_labels(&session, &listed);
             for pane in listed.iter().filter(|pane| pane.is_terminal()) {
@@ -1805,7 +1840,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                 if label.is_none() && !pane.is_program() {
                     continue;
                 }
-                let id = format!("{session}:{}", pane.id);
+                let id = surface_id(&session, pane.id);
                 let workspace = pane.tab_id.filter(|_| self.per_project).map_or_else(
                     || WorkspaceId(session.clone()),
                     |tab| tab_workspace(&session, tab),
@@ -1835,17 +1870,15 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         Ok(listed
             .into_iter()
             .filter(|pane| pane.in_tab(tab))
-            .map(|pane| SurfaceId(format!("{session}:{}", pane.id)))
+            .map(|pane| SurfaceId(surface_id(session, pane.id)))
             .collect())
     }
 
     fn surface_states(&self) -> Result<Vec<SurfaceState>, HostError> {
         let mut states = Vec::new();
         for session in self.sessions()? {
-            let listed = match self.terminals(&session) {
-                Ok(listed) => listed,
-                Err(error) if is_gone(&error) => continue,
-                Err(error) => return Err(error),
+            let Some(listed) = unless_gone(self.terminals(&session))? else {
+                continue;
             };
             for pane in listed
                 .iter()
@@ -1853,7 +1886,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             {
                 let state = pane.state();
                 states.push(SurfaceState {
-                    surface: SurfaceId(format!("{session}:{}", pane.id)),
+                    surface: SurfaceId(surface_id(&session, pane.id)),
                     state: state.to_owned(),
                     session_id: pane.session_id(),
                     blocked_reason: if state == "blocked" {
@@ -1869,15 +1902,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
         let (session, number) = split_id(surface.as_str())?;
-        let pane = self
-            .terminals(session)?
-            .into_iter()
-            .find(|pane| pane.id == number);
+        let listed = self.terminals(session)?;
+        let pane = pane_numbered(&listed, number);
         let dump = self.act_on(surface, &["dump-screen"])?;
         Ok(viewport_screen(
             &dump,
-            pane.as_ref().and_then(ListedPane::columns),
-            pane.as_ref().and_then(ListedPane::cursor_cell),
+            pane.and_then(ListedPane::columns),
+            pane.and_then(ListedPane::cursor_cell),
             lines,
         ))
     }
@@ -1958,12 +1989,10 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         choices: &[Choice],
     ) -> Result<(), HostError> {
         let (session, number) = split_id(surface.as_str())?;
-        let listed = match self.terminals(session) {
-            Ok(listed) => listed,
-            Err(error) if is_gone(&error) => return Ok(()),
-            Err(error) => return Err(error),
+        let Some(listed) = unless_gone(self.terminals(session))? else {
+            return Ok(());
         };
-        let Some(pane) = listed.iter().find(|pane| pane.id == number) else {
+        let Some(pane) = pane_numbered(&listed, number) else {
             return Ok(());
         };
         let answers = choices
@@ -1993,12 +2022,10 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn clear_blocked(&self, surface: &SurfaceId) -> Result<(), HostError> {
         let (session, number) = split_id(surface.as_str())?;
-        let listed = match self.terminals(session) {
-            Ok(listed) => listed,
-            Err(error) if is_gone(&error) => return Ok(()),
-            Err(error) => return Err(error),
+        let Some(listed) = unless_gone(self.terminals(session))? else {
+            return Ok(());
         };
-        let Some(pane) = listed.iter().find(|pane| pane.id == number) else {
+        let Some(pane) = pane_numbered(&listed, number) else {
             return Ok(());
         };
         if let Some((base, _)) = pane.title.split_once(BLOCKED_MARK) {
@@ -2015,17 +2042,14 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn workspace_exists(&self, workspace: &WorkspaceId) -> Result<bool, HostError> {
         let (session, tab) = workspace_parts(workspace.as_str())?;
-        if !self.sessions()?.iter().any(|name| name == session) {
+        if !self.session_list()?.is_live(session) {
             return Ok(false);
         }
         let Some(tab) = tab else {
             return Ok(true);
         };
-        match self.tabs(session) {
-            Ok(tabs) => Ok(tabs.iter().any(|listed| listed.tab_id == tab)),
-            Err(error) if is_gone(&error) => Ok(false),
-            Err(error) => Err(error),
-        }
+        Ok(unless_gone(self.tabs(session))?
+            .is_some_and(|tabs| tabs.iter().any(|listed| listed.tab_id == tab)))
     }
 
     fn take_notes(&self) -> Vec<String> {
@@ -2055,14 +2079,12 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         let Ok((session, _)) = split_id(surface.as_str()) else {
             return false;
         };
-        let Ok(listing) = self.session_listing() else {
+        let Ok(sessions) = self.session_list() else {
             return false;
         };
         self.labels.join(session).is_dir()
-            && !parse_sessions(&listing).iter().any(|name| name == session)
-            && !parse_exited_sessions(&listing)
-                .iter()
-                .any(|name| name == session)
+            && !sessions.is_live(session)
+            && !sessions.is_exited(session)
     }
 
     fn notify(&self, text: &str) -> Result<(), HostError> {
