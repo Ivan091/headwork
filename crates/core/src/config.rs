@@ -86,6 +86,26 @@ pub enum TemplateProblem {
     Unclosed,
 }
 
+/// The variable in which wmux tells a program its surface.
+const WMUX_SURFACE_VAR: &str = "WMUX_SURFACE_ID";
+/// The variable in which cmux tells a program its surface.
+const CMUX_SURFACE_VAR: &str = "CMUX_SURFACE_ID";
+/// The variable Zellij sets in every pane it starts.
+const ZELLIJ_MARKER_VAR: &str = "ZELLIJ";
+/// The variable holding the name of the Zellij session a program runs in.
+const ZELLIJ_SESSION_VAR: &str = "ZELLIJ_SESSION_NAME";
+/// The variable holding the id of the Zellij pane a program runs in.
+const ZELLIJ_PANE_VAR: &str = "ZELLIJ_PANE_ID";
+
+/// The environment variables in which a terminal host tells a program the surface it runs in.
+pub const SURFACE_VARS: [&str; 5] = [
+    WMUX_SURFACE_VAR,
+    CMUX_SURFACE_VAR,
+    ZELLIJ_MARKER_VAR,
+    ZELLIJ_SESSION_VAR,
+    ZELLIJ_PANE_VAR,
+];
+
 /// The terminal multiplexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -125,11 +145,11 @@ impl HostKind {
     pub fn surface_from_env(self, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
         let read = |name: &str| lookup(name).filter(|value| !value.is_empty());
         match self {
-            Self::Wmux => read("WMUX_SURFACE_ID"),
-            Self::Cmux => read("CMUX_SURFACE_ID"),
+            Self::Wmux => read(WMUX_SURFACE_VAR),
+            Self::Cmux => read(CMUX_SURFACE_VAR),
             Self::Zellij => {
-                let session = read("ZELLIJ_SESSION_NAME")?;
-                let pane = read("ZELLIJ_PANE_ID")?;
+                let session = read(ZELLIJ_SESSION_VAR)?;
+                let pane = read(ZELLIJ_PANE_VAR)?;
                 Some(format!("{session}:{pane}"))
             }
         }

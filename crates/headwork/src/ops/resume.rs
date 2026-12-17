@@ -827,14 +827,7 @@ pub fn would_close(store: &Store, env: &Env<'_>, surface: &str) -> Result<bool> 
     }))
 }
 
-/// The environment variables in which a terminal host tells a program the surface it runs in.
-pub const SURFACE_VARS: [&str; 5] = [
-    "WMUX_SURFACE_ID",
-    "CMUX_SURFACE_ID",
-    "ZELLIJ",
-    "ZELLIJ_SESSION_NAME",
-    "ZELLIJ_PANE_ID",
-];
+pub use headwork_core::config::SURFACE_VARS;
 
 /// The surface this process runs in, as whichever terminal host started it tells it, or `None` outside any pane.
 #[must_use]

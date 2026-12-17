@@ -1,6 +1,7 @@
 //! Doctor checks that run only while `[machine] host = "zellij"` (`docs/zellij.md`). All of them read through
 //! [`Probe`](super::Probe) and the settings file, so tests run against fakes.
 
+use headwork_adapters::host::zellij::{parse_exited_sessions, parse_sessions};
 use headwork_core::Config;
 use headwork_core::config::{HostKind, ZellijSessions};
 use headwork_store::Store;
@@ -79,19 +80,7 @@ fn sessions(d: &Doctor<'_>, program: &str) -> (Vec<String>, Vec<String>) {
         .probe
         .run(program, &["list-sessions", "-n"])
         .unwrap_or_default();
-    let mut live = Vec::new();
-    let mut exited = Vec::new();
-    for line in text.lines() {
-        let Some(name) = line.split_whitespace().next() else {
-            continue;
-        };
-        if line.contains("EXITED") {
-            exited.push(name.to_owned());
-        } else {
-            live.push(name.to_owned());
-        }
-    }
-    (live, exited)
+    (parse_sessions(&text), parse_exited_sessions(&text))
 }
 
 /// The three numbers of `zellij 0.46.1`.

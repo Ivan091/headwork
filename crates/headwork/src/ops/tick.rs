@@ -1483,8 +1483,8 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Gives every live Zellij session headwork made, with no client attached, one Enter of client input, and records
-    /// what the host did as events.
+    /// Lets the host touch every session headwork made that no client has attached to yet, and records what the host
+    /// did as events. Hosts with nothing to touch do nothing.
     fn session_touches(&mut self) -> Result<()> {
         if !self.report.host_up {
             return Ok(());
