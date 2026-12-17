@@ -90,7 +90,7 @@ const EVENT_TOUCHED: &str = "host-session-touched";
 const EVENT_TOUCH_FAILED: &str = "host-touch-failed";
 
 /// The event kind of a whole-session close that was not done because the session is shared (a project's or
-/// [`CONTROL_SESSION`]).
+/// `headwork-control`).
 pub const EVENT_SHARED_SESSION_KEPT: &str = "host-shared-session-kept";
 
 /// A hidden Zellij client from [`Runner::hidden_client`]; dropping it ends the process and waits for it.
@@ -1167,7 +1167,7 @@ impl<R: Runner> Zellij<R> {
     }
 
     /// The same host knowing the projects whose sessions hold many tasks' tabs: with project sessions,
-    /// [`TerminalHost::close_workspace`] never ends such a session, nor [`CONTROL_SESSION`].
+    /// [`TerminalHost::close_workspace`] never ends such a session, nor `headwork-control`.
     #[must_use]
     pub fn with_shared_sessions<I, S>(self, projects: I) -> Self
     where
