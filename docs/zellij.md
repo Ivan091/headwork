@@ -246,6 +246,71 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
 - A stack made with no client attached hides the covered panes (`is_suppressed`) instead of collapsing them; it is the same
   rectangle in `list-panes`, which the layout treats as one leaf.
 
+## Fixes since the adapter
+
+Every Zellij change merged after the adapter (`55903b98`, PR #324), by area: what broke, what fixed it, and the test that
+covers it. Backlog items are `item N`, pull requests `#N`. Tests are in `crates/adapters/tests/zellij.rs` unless named
+otherwise.
+
+### Sessions and touch
+
+| Change | What broke | What fixed it | Covered by |
+|---|---|---|---|
+| item 778, #484 | A session's server ran inside its creator's kill-on-close Job Object and died with it; an `EXITED` session of the same name came back with its old panes | `Cli::attach` starts `attach -b` with `CREATE_BREAKAWAY_FROM_JOB` (`leave_the_job`); `ensure_workspace` deletes an `EXITED` session of that name first (`parse_exited_sessions`), event `host-session-reset` | `an_exited_session_of_the_same_name_is_deleted_before_a_new_one_is_made`; the job breakaway was checked live **[V]** (`docs/decisions/2026-12-16-zellij-session-lifetime.md`) |
+| item 102, #490 | Zellij 0.46 deletes a session that never had client input when the user switches away (upstream #5879); the worker was lost as `process-lost` | A pty client (`Runner::touch_client`, `portable-pty`) pressed `Ctrl o`, `Esc` once per session, with markers and three tries; the tick stage `session_touches`; `session_deleted` and the event `host-session-deleted` in `lost.rs` | Superseded by #500 below; kept: `a_lost_session_the_host_deleted_says_so_in_the_event_and_the_recap` and `a_lost_session_the_host_still_has_keeps_the_plain_recap` (`crates/headwork/tests/tick.rs`) |
+| item 794, #492 | On Windows the touch client never attached: ConPTY's cursor query (`ESC[6n`) went unanswered, so every touch timed out after 8 s | `CursorQueries` counts the queries in the client's output, also split across reads, and `touch_client` answers each with `ESC[1;1R` | `cursor_queries_are_counted_also_when_split_across_reads`; `crates/adapters/tests/zellij_touch.rs` (live, real session) |
+| item 802, #500 | `Ctrl o` and `Esc` do not count as input (`terminal_command_submitted` is set only by an Enter), so touched sessions were still deleted; markers left sessions untouched for good | `touch` writes `\r` through a real client on every open and spawn (`spawn`, `ensure_workspace`, `ensure_workspace_in`), at most once a second (`TOUCH_DEBOUNCE`); the tick touches every live session with no client every pass; markers, attempts, the locked-mode skip and the `zellij-locked` doctor check removed | `a_new_session_is_touched_and_the_event_says_so`, `a_burst_of_touches_in_one_second_costs_one_client`, `an_existing_session_is_touched_when_it_is_opened_again`, `a_spawn_touches_its_session_and_a_failed_touch_does_not_fail_it`, `the_tick_touches_a_live_session_with_no_client_every_pass`; `the_tick_gives_the_host_a_chance_to_touch_untouched_sessions` (`crates/headwork/tests/tick.rs`) |
+| item 795, #505 | The Enter touch was unverified on Windows; a session that ended while the tick listed its panes failed the pass with a parse error | Live check: a touched session survived `Ctrl o w`, an untouched one was deleted **[V]**; `Zellij::terminals` re-lists sessions on a parse error and reports a vanished session as not found, which `surfaces` treats as gone | The live check; no unit test in #505 (added in the #810 test cleanup) |
+
+### Pane lookup
+
+| Change | What broke | What fixed it | Covered by |
+|---|---|---|---|
+| trial, #483 | `dump-screen` glues soft-wrapped rows, so an idle Claude pane read as `Absent` or as a `Draft` of an old prompt and PR comment lines were never typed | `read_screen` cuts lines at `pane_content_columns` (`screen_rows`, wide characters counted twice) and takes the cursor from the listing (`viewport_screen`) | `glued_rows_are_cut_at_the_pane_width_counting_wide_characters_twice`, `an_idle_claude_pane_reads_as_idle_once_its_rows_are_cut_apart`, `read_screen_takes_the_width_and_cursor_from_the_listing` |
+| item 105, #491 (item 808 settled it) | `zellij run` right after a client attached or left printed no pane id, so a launch found no pane, and the failed launch left its `claude` running | `started` falls back to the newest pane with the label as title (`found_by_title`, `RUN_LOOKUPS` x `RUN_LOOKUP_PAUSE`); `launch.rs` `end_orphan` and `spawn.rs` `end_launched` end the claude of a failed launch; a failed analysis returns its item to the backlog | `a_run_that_printed_no_pane_id_is_found_by_its_title`; `an_analysis_whose_launch_fails_leaves_the_item_in_the_backlog_and_can_be_retried` (`crates/headwork/tests/actions.rs`) |
+
+Item 808 rebased #491 onto master after #492 to #503 had landed, found none of its three changes covered there, and merged
+it whole (`af6b718a`).
+
+### Launch and resume
+
+| Change | What broke | What fixed it | Covered by |
+|---|---|---|---|
+| item 805, #499 | A resume could start a second worker session for a task that still had one | Host-neutral: `launch.rs` `refuse_second_worker`, `resume.rs` `open_or_retry` and `end_earlier_sessions` (`docs/decisions/2026-12-16-one-worker-session-per-task.md`) | `a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged` (`crates/headwork/tests/close_reap.rs`) |
+
+### Notify
+
+| Change | What broke | What fixed it | Covered by |
+|---|---|---|---|
+| item 778, #484 | `notify` reported success with no client attached, so the push outbox moved its cursor past a notice nobody saw | No client is an error from `notify` (not from `show_blocked`), so the outbox retries | `notify_fails_when_no_client_is_attached_but_show_blocked_does_not` |
+| item 789, #487 | `notify` went to the first session only, so a user attached to another session got nothing | `notify` asks each live session for its clients (`action list-clients`, `parse_clients`) and sends to every session with one (`deliver_notice`); a session gone in between is skipped; none reached is the error above | `list_clients_rows_with_a_numeric_id_are_the_clients`, `notify_goes_to_the_session_that_has_a_client_and_to_no_other`, `notify_reaches_every_session_with_a_client`, `notify_with_no_client_anywhere_fails_without_a_prompt`, `notify_without_a_session_makes_no_further_call`, `notify_skips_a_session_that_went_away_and_notifies_the_rest`, `notify_fails_when_the_only_client_detached_before_the_send` |
+
+### Desk and console layout
+
+| Change | What broke | What fixed it | Covered by |
+|---|---|---|---|
+| item 790, #488 | One session per task meant switching sessions for every task | Opt-in `[machine] zellij_sessions = "project"`: a project's tasks are tabs of one session, made under a hidden client when none is attached, with a fallback to a session of their own (see "Tabs"; `docs/decisions/2026-12-16-zellij-project-sessions.md`) | `a_fresh_project_session_renames_its_first_tab`, `a_new_tab_is_made_through_the_attached_client`, `a_hidden_client_is_started_when_none_is_attached`, `a_new_tab_that_never_appears_falls_back_to_a_session_of_its_own`, `a_tab_is_found_by_title_after_a_lying_id_without_a_second_new_tab`, `a_blocked_pane_marks_its_tab_only_with_project_sessions`, and the other tab tests |
+| item 796, #495 | The desk and every console made sessions of their own beside the project sessions | `ensure_control_tab`: with project sessions they are tabs of one session `headwork-control`, else their own workspace as before | `the_control_tab_is_a_session_of_its_own_while_project_sessions_are_off`, `control_tabs_share_one_session_with_a_tab_each`, `an_open_control_tab_is_found_again` |
+
+### Doctor
+
+| Change | What broke | What fixed it | Covered by |
+|---|---|---|---|
+| item 779, #485 | Nothing checked a Zellij machine: version, exited sessions, leftover wmux hooks, an attached client | `ops/doctor/zellij_checks.rs`: `zellij-version` (at least 0.46.1), exited sessions named like a workspace, wmux hooks while the host is not wmux, an attached client; worker rules and `docs/operations.md` made host-neutral | `the_zellij_checks_run_only_for_a_zellij_host`, `an_old_or_missing_zellij_warns`, `exited_sessions_with_a_workspace_name_are_listed`, `wmux_hooks_in_settings_warn_while_the_host_is_not_wmux`, `a_missing_client_is_said_and_an_attached_one_is_not`, `the_notifier_says_zellij_notices_reach_only_an_attached_client` (`crates/headwork/tests/doctor.rs`) |
+| item 780, #486 | Phone access had no setup or check | The "Phone" section and the read-only `zellij-web` doctor check | `the_zellij_web_check_runs_only_on_a_zellij_machine_and_is_a_note_when_down`, `the_zellij_web_check_warns_when_the_server_listens_beyond_localhost` (`crates/headwork/tests/doctor.rs`) |
+
+### Before the cutover
+
+- Item 784, the user's: cut this machine over on a quiet evening (pause dispatch, merge the claude-config cutover pull
+  request of item 783, park, `install.sh --settings`, `headwork migrate apply`, open the Zellij app, resume, check).
+- Item 788, parked until 2026-12-31: Zellij's inbox shows no Claude state on Windows, because Zellij 0.46.1 there never
+  answers Claude's OSC 7501 probe. The plan lets the launcher write the states. headwork's own states come from hooks and
+  are unaffected; it matters for the phone view.
+- Item 780 is merged; its steps still to do are the user's, in the cutover note: the `zellij web` login token, the
+  logon task and `tailscale serve`.
+- Item 785, after the two-week rollback window (from about 2026-12-30): uninstall wmux, then item 786 removes its leftovers
+  from the Claude config. The wmux adapter stays in headwork.
+
 ## Trial 2026-12
 
 A live trial of the adapter on this Windows machine (Zellij 0.46.1, Claude Code 2.1.348 on Haiku, sessions `hw-trial-a`,

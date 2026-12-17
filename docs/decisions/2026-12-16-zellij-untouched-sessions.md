@@ -1,5 +1,9 @@
 # 2026-12-16: Zellij sessions get one keypress of client input when headwork makes them
 
+Superseded by `2026-12-16-zellij-enter-touch.md` (item 802, PR #500): the touch is now an Enter on every open and spawn;
+the `Ctrl o`, `Esc` keypress, the `.touched` and `.touch-attempts` markers and the `zellij-locked` doctor check described
+below are gone.
+
 Zellij 0.46 deletes a session that never had input from a client when the user leaves it through the session manager
 (`Ctrl o w`, then picking another session); there is no setting for it (upstream zellij-org/zellij#5879; PR #5889 in
 0.46.1 fixed it only for resurrected sessions). headwork's task sessions never get a keypress (Claude writes, the user
