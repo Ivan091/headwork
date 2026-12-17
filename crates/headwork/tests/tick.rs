@@ -10228,6 +10228,98 @@ mod quiet_nudges {
     }
 
     #[test]
+    fn a_kept_task_a_down_host_and_an_open_ask_are_left_alone() {
+        let mut w = world();
+        let (kept, kept_session, _) = quiet_session(&mut w, "kept", IDLE_SCREEN);
+        db(&w)
+            .execute("UPDATE tasks SET keep = 1 WHERE id = ?1", [kept.id.0])
+            .unwrap();
+        quiet_for(&w, &kept_session, 40);
+        let (asking, asking_session, _) = quiet_session(&mut w, "asking", IDLE_SCREEN);
+        open_ask(&mut w, &asking, &asking_session);
+        quiet_for(&w, &asking_session, 40);
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "{:?}", w.host.calls());
+        let (_, down, _) = quiet_session(&mut w, "down", IDLE_SCREEN);
+        quiet_for(&w, &down, 40);
+        w.host.set_down(true);
+        run_tick(&mut w);
+        w.host.set_down(false);
+        assert!(lines(&w).is_empty(), "{:?}", w.host.calls());
+        assert_eq!(quiet_events(&w, "quiet-nudge"), 0);
+    }
+
+    #[test]
+    fn a_session_that_is_not_live_has_no_surface_or_runs_background_work_is_left_alone() {
+        let mut w = world();
+        let (ended, ended_session, _) = quiet_session(&mut w, "ended", IDLE_SCREEN);
+        quiet_for(&w, &ended_session, 40);
+        db(&w)
+            .execute(
+                "UPDATE sessions SET state = 'ended' WHERE id = ?1",
+                [&ended_session],
+            )
+            .unwrap();
+        let (_, bare, _) = quiet_session(&mut w, "bare", IDLE_SCREEN);
+        quiet_for(&w, &bare, 40);
+        db(&w)
+            .execute(
+                "UPDATE sessions SET host_surface = NULL WHERE id = ?1",
+                [&bare],
+            )
+            .unwrap();
+        let (background, running, _) = quiet_session(&mut w, "running", IDLE_SCREEN);
+        quiet_for(&w, &running, 40);
+        w.store
+            .append_event(
+                Actor::Hook,
+                Some(background.id),
+                Some(&running),
+                "tool-used",
+                &serde_json::json!({ "tool": "Bash", "background": true, "key": "b9" }),
+            )
+            .unwrap();
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "{:?} {ended:?}", w.host.calls());
+    }
+
+    #[test]
+    fn a_part_is_left_alone() {
+        let mut w = world();
+        let (lead, _, _) = quiet_session(&mut w, "lead", BUSY_SCREEN);
+        let (part, session, _) = quiet_session(&mut w, "part", IDLE_SCREEN);
+        quiet_for(&w, &session, 40);
+        db(&w)
+            .execute(
+                "UPDATE tasks SET parent_id = ?1 WHERE id = ?2",
+                [lead.id.0, part.id.0],
+            )
+            .unwrap();
+        assert!(w.store.task(part.id).unwrap().shape.is_part());
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "{:?}", w.host.calls());
+        db(&w)
+            .execute(
+                "UPDATE tasks SET parent_id = NULL WHERE id = ?1",
+                [part.id.0],
+            )
+            .unwrap();
+        quiet_for(&w, &session, 40);
+        run_tick(&mut w);
+        assert_eq!(
+            lines(&w).len(),
+            1,
+            "the same session is typed once it is no part"
+        );
+    }
+
+    #[test]
+    fn the_typed_line_is_a_headwork_line_and_not_a_user_prompt() {
+        assert!(headwork_core::ladder::is_quiet_line(CARRY_ON));
+        assert!(headwork_core::ladder::is_quiet_line(MERGE_IT));
+    }
+
+    #[test]
     fn a_session_that_worked_after_the_line_is_not_pushed_about() {
         let mut w = world();
         let (_, session, _) = quiet_session(&mut w, "sand", IDLE_SCREEN);
@@ -10304,6 +10396,116 @@ mod stall_report {
             .find(|cause| cause.let_through == LetThrough::UserPresent)
             .unwrap();
         assert_eq!(user_present.gaps, 1);
+    }
+
+    #[test]
+    fn a_killed_wait_hides_its_own_gap_but_not_the_later_ones() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let wait = serde_json::json!({ "pid": 77 });
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 12 * 3600);
+        event_seconds_ago(&w, &task, &session, "wait-started", &wait, 12 * 3600 - 10);
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 10 * 3600);
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 6 * 3600);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert_eq!(report.gaps, 1, "{report:?}");
+        assert_eq!(report.stalls[0].seconds(), 4 * 3600);
+    }
+
+    #[test]
+    fn work_started_with_an_id_holds_the_gap_until_a_notification_ends_it() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 12 * 3600);
+        event_seconds_ago(
+            &w,
+            &task,
+            &session,
+            "tool-used",
+            &serde_json::json!({ "tool": "Bash", "background": true, "key": "b1" }),
+            12 * 3600 - 10,
+        );
+        let ended = serde_json::json!({
+            "notification": true, "agent": "b1", "final": true, "neutral": false,
+            "pr_comment": false, "cross_session": false
+        });
+        event_seconds_ago(&w, &task, &session, "prompt", &ended, 8 * 3600);
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 4 * 3600);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert_eq!(report.gaps, 1, "{report:?}");
+        assert_eq!(
+            report.stalls[0].seconds(),
+            4 * 3600,
+            "only the gap after it ended"
+        );
+    }
+
+    fn final_notification(agent: &str) -> serde_json::Value {
+        serde_json::json!({
+            "notification": true, "agent": agent, "final": true, "neutral": false,
+            "pr_comment": false, "cross_session": false
+        })
+    }
+
+    #[test]
+    fn a_final_notification_of_a_stopped_keyed_start_finishes_nothing_unkeyed() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let h = 3600;
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 20 * h);
+        let unkeyed = serde_json::json!({ "tool": "Bash", "background": true });
+        event_seconds_ago(&w, &task, &session, "tool-used", &unkeyed, 20 * h - 600);
+        let keyed = serde_json::json!({ "tool": "Bash", "background": true, "key": "k1" });
+        event_seconds_ago(&w, &task, &session, "tool-used", &keyed, 20 * h - 700);
+        let stop = serde_json::json!({ "tool": "TaskStop", "stopped": "k1" });
+        event_seconds_ago(&w, &task, &session, "tool-used", &stop, 20 * h - 800);
+        event_seconds_ago(
+            &w,
+            &task,
+            &session,
+            "prompt",
+            &final_notification("k1"),
+            16 * h,
+        );
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 12 * h);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert_eq!(
+            report.gaps, 0,
+            "the unkeyed start is still pending: {report:?}"
+        );
+    }
+
+    #[test]
+    fn a_final_notification_counts_once_per_turn_and_an_earlier_turn_does_not_carry() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let h = 3600;
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 30 * h);
+        event_seconds_ago(
+            &w,
+            &task,
+            &session,
+            "prompt",
+            &final_notification("a1"),
+            29 * h,
+        );
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 28 * h);
+        let unkeyed = serde_json::json!({ "tool": "Bash", "background": true });
+        event_seconds_ago(&w, &task, &session, "tool-used", &unkeyed, 28 * h - 600);
+        event_seconds_ago(
+            &w,
+            &task,
+            &session,
+            "prompt",
+            &final_notification("a1"),
+            27 * h,
+        );
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 20 * h);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert!(
+            report.stalls.iter().any(|stall| stall.seconds() == 7 * h),
+            "the gap after the second final is no longer held: {report:?}"
+        );
     }
 
     #[test]

@@ -483,6 +483,27 @@ fn a_long_session_is_nudged_once_per_step_of_the_context_threshold() {
 }
 
 #[test]
+fn a_line_headwork_typed_is_stored_as_a_neutral_notification() {
+    let mut w = world("", false);
+    w.start();
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "headwork: review 4 finished: read its result, then report and call done." }),
+    );
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" }));
+    let prompts: Vec<_> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "prompt")
+        .map(|event| event.data)
+        .collect();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[0]["notification"], true, "{prompts:?}");
+    assert_eq!(prompts[0]["neutral"], true, "{prompts:?}");
+    assert_eq!(prompts[1]["notification"], false, "{prompts:?}");
+}
+
+#[test]
 fn the_context_nudge_is_off_at_zero() {
     let mut w = world("", false);
     w.start();

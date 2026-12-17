@@ -717,7 +717,8 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let text = call.text("prompt").unwrap_or_default();
     let kind = Notice::of(text);
     let typed_comment = headwork_core::pr_comments::is_typed_line(text);
-    let notification = kind.is_some() || typed_comment;
+    let quiet_line = headwork_core::ladder::is_headwork_line(text);
+    let notification = kind.is_some() || typed_comment || quiet_line;
     let from = text
         .strip_prefix("<cross-session-message")
         .and_then(|rest| rest.split_once("from-name=\""))
@@ -735,7 +736,7 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             "agent": kind.as_ref().and_then(Notice::agent),
             "final": kind.as_ref().is_none_or(Notice::is_final),
             "ended": kind.as_ref().map(Notice::ended).unwrap_or_default(),
-            "neutral": typed_comment || matches!(kind, Some(Notice::Reminder)),
+            "neutral": typed_comment || quiet_line || matches!(kind, Some(Notice::Reminder)),
             "pr_comment": typed_comment,
         }),
     )?;
