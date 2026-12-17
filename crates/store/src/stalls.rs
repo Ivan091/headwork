@@ -12,14 +12,14 @@ const EPOCH: &str = "CAST(strftime('%s', at) AS INTEGER)";
 
 fn prompt_kind(data: &serde_json::Value) -> PromptKind {
     let flag = |key: &str| data.get(key).and_then(serde_json::Value::as_bool) == Some(true);
-    if flag("notification") {
-        PromptKind::Notification
-    } else if flag("pr_comment") {
+    if flag("pr_comment") {
         PromptKind::PrComment
-    } else if flag("cross_session") {
-        PromptKind::CrossSession
     } else if flag("neutral") {
         PromptKind::Headwork
+    } else if flag("notification") {
+        PromptKind::Notification
+    } else if flag("cross_session") {
+        PromptKind::CrossSession
     } else {
         PromptKind::User
     }
@@ -134,6 +134,16 @@ impl Store {
             "SELECT session_id, type, {EPOCH}, json_extract(data, '$.pid') FROM events
              WHERE session_id IS NOT NULL AND type IN ('wait-started', 'wait-ended') ORDER BY id"
         ))?;
+        let mut last_event: BTreeMap<String, i64> = BTreeMap::new();
+        let mut latest = self.conn.prepare(&format!(
+            "SELECT session_id, MAX({EPOCH}) FROM events WHERE session_id IS NOT NULL GROUP BY session_id"
+        ))?;
+        for row in latest.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })? {
+            let (session, at) = row?;
+            last_event.insert(session, at);
+        }
         let mut open: BTreeMap<(String, i64), i64> = BTreeMap::new();
         for row in statement.query_map([], |row| {
             Ok((
@@ -156,11 +166,13 @@ impl Store {
             }
         }
         for ((session, _), start) in open {
+            let end = last_event
+                .get(&session)
+                .copied()
+                .unwrap_or(start)
+                .max(start);
             if let Some((_, trace)) = traces.get_mut(&session) {
-                trace.waits.push(Span {
-                    start,
-                    end: i64::MAX,
-                });
+                trace.waits.push(Span { start, end });
             }
         }
         Ok(())
@@ -231,5 +243,30 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+
+    fn kind(json: &str) -> PromptKind {
+        prompt_kind(&serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn a_headwork_line_is_neither_a_user_prompt_nor_a_notification() {
+        assert_eq!(
+            kind(r#"{"notification":true,"neutral":true}"#),
+            PromptKind::Headwork
+        );
+        assert_eq!(
+            kind(r#"{"notification":true,"neutral":true,"pr_comment":true}"#),
+            PromptKind::PrComment
+        );
+        assert_eq!(kind(r#"{"notification":true}"#), PromptKind::Notification);
+        assert_eq!(kind(r#"{"cross_session":true}"#), PromptKind::CrossSession);
+        assert_eq!(kind("{}"), PromptKind::User);
     }
 }

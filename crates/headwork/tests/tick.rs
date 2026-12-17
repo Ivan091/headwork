@@ -10130,6 +10130,34 @@ mod quiet_nudges {
     }
 
     #[test]
+    fn a_kept_task_a_down_host_and_an_open_ask_are_left_alone() {
+        let mut w = world();
+        let (kept, kept_session, _) = quiet_session(&mut w, "kept", IDLE_SCREEN);
+        db(&w)
+            .execute("UPDATE tasks SET keep = 1 WHERE id = ?1", [kept.id.0])
+            .unwrap();
+        quiet_for(&w, &kept_session, 40);
+        let (asking, asking_session, _) = quiet_session(&mut w, "asking", IDLE_SCREEN);
+        open_ask(&mut w, &asking, &asking_session);
+        quiet_for(&w, &asking_session, 40);
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "{:?}", w.host.calls());
+        let (_, down, _) = quiet_session(&mut w, "down", IDLE_SCREEN);
+        quiet_for(&w, &down, 40);
+        w.host.set_down(true);
+        run_tick(&mut w);
+        w.host.set_down(false);
+        assert!(lines(&w).is_empty(), "{:?}", w.host.calls());
+        assert_eq!(quiet_events(&w, "quiet-nudge"), 0);
+    }
+
+    #[test]
+    fn the_typed_line_is_a_headwork_line_and_not_a_user_prompt() {
+        assert!(headwork_core::ladder::is_quiet_line(CARRY_ON));
+        assert!(headwork_core::ladder::is_quiet_line(MERGE_IT));
+    }
+
+    #[test]
     fn a_session_that_worked_after_the_line_is_not_pushed_about() {
         let mut w = world();
         let (_, session, _) = quiet_session(&mut w, "sand", IDLE_SCREEN);

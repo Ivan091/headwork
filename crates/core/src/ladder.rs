@@ -179,16 +179,32 @@ pub const fn quiet_step(facts: &QuietFacts) -> Option<QuietStep> {
     }
 }
 
+/// The start of every line [`quiet_line`] types.
+pub const QUIET_LINE_PREFIX: &str = "headwork: you stopped with nothing running and no ask open:";
+
+/// Whether the quiet nudge handles a stall of the cause with this [`StuckCause::word`].
+///
+/// Only a session that stopped with nothing pending or left its pull request open is typed the quiet line; the failing
+/// and conflicting causes have their own line in the stuck stage.
+#[must_use]
+pub fn quiet_nudges(word: &str) -> bool {
+    word == StuckCause::NothingPending.word() || word == StuckCause::PrOpen(0).word()
+}
+
+/// Whether a prompt is a line [`quiet_line`] typed.
+#[must_use]
+pub fn is_quiet_line(prompt: &str) -> bool {
+    prompt.trim_start().starts_with(QUIET_LINE_PREFIX)
+}
+
 /// The line typed to a quiet session whose stall has the cause with this [`StuckCause::word`].
 #[must_use]
 pub fn quiet_line(cause: &StuckCause) -> String {
     if matches!(cause, StuckCause::PrOpen(_)) {
-        return "headwork: you stopped with nothing running and no ask open: merge it (merge auto) or ask Review.".to_owned();
+        format!("{QUIET_LINE_PREFIX} merge it (merge auto) or ask Review.")
+    } else {
+        format!("{QUIET_LINE_PREFIX} carry on, ask with AskUserQuestion, or call done.")
     }
-    cause.nudge().unwrap_or_else(|| {
-        "headwork: you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done."
-            .to_owned()
-    })
 }
 
 #[cfg(test)]
@@ -323,6 +339,16 @@ mod tests {
                 .contains("carry on, ask with AskUserQuestion, or call done")
         );
         assert!(quiet_line(&StuckCause::PrOpen(4)).contains("merge it (merge auto) or ask Review"));
-        assert!(quiet_line(&StuckCause::PrChecksFailing(4)).contains("gh pr checks"));
+        assert!(is_quiet_line(&quiet_line(&StuckCause::NothingPending)));
+        assert!(is_quiet_line(&quiet_line(&StuckCause::PrOpen(4))));
+        assert!(!is_quiet_line("fix the failing checks"));
+    }
+
+    #[test]
+    fn the_quiet_nudge_leaves_the_failing_causes_to_the_stuck_stage() {
+        assert!(quiet_nudges(StuckCause::NothingPending.word()));
+        assert!(quiet_nudges(StuckCause::PrOpen(0).word()));
+        assert!(!quiet_nudges(StuckCause::PrChecksFailing(0).word()));
+        assert!(!quiet_nudges(StuckCause::PrConflicting(0).word()));
     }
 }

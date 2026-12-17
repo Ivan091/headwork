@@ -2787,7 +2787,7 @@ impl<'b> Run<'_, 'b> {
     /// is still quiet 20 minutes after it the user is told once. Parts, kept tasks and the sessions of tasks that wait on
     /// something are left alone.
     fn quiet_nudge(&mut self) -> Result<()> {
-        if !self.report.host_up {
+        if !self.report.host_up || !self.acts(TickStage::QuietNudge) {
             return Ok(());
         }
         let snapshot = std::cell::OnceCell::new();
@@ -2795,55 +2795,59 @@ impl<'b> Run<'_, 'b> {
         let procs = || snapshot.get_or_init(|| slots.processes()).clone();
         for state in [TaskState::Working, TaskState::InReview] {
             for id in self.store.tasks_in(state)? {
-                let Some(session) = self.store.session_of(id)? else {
-                    continue;
-                };
-                let (Some(idle_s), SessionState::Live, Some(surface)) = (
-                    self.store.session_clock(&session.id)?.idle_age_s,
-                    session.state,
-                    session.host_surface.as_deref(),
-                ) else {
-                    continue;
-                };
-                let facts = QuietFacts {
-                    idle_s,
-                    nudge_age_s: self.store.seconds_since_event(id, EVENT_QUIET_NUDGE)?,
-                    push_age_s: self.store.seconds_since_event(id, EVENT_QUIET_PUSH)?,
-                };
-                let Some(step) = ladder::quiet_step(&facts) else {
-                    continue;
-                };
-                let task = self.store.task(id)?;
-                if task.keep
-                    || task.shape.is_part()
-                    || self.store.session_waiting_marked(&session.id)?
-                {
-                    continue;
-                }
-                let busy = super::waiting::busy_facts(
-                    self.store,
-                    id,
-                    &session.id,
-                    session.claude_pid,
-                    &procs,
-                )?;
-                let (cause, _) = self.stuck_verdict(id, &session, busy)?;
-                if !ladder::climbs(cause.word()) {
-                    continue;
-                }
-                let surface = SurfaceId(surface.to_owned());
-                let Ok(screen) = self.env().host.read_screen(&surface, 60) else {
-                    continue;
-                };
-                match step {
-                    QuietStep::Nudge => {
-                        self.type_quiet_line(&task, &session, &cause, &surface, &screen)?;
-                    }
-                    QuietStep::Push => self.push_quiet(&task, &session, &cause, &screen)?,
+                if let Err(error) = self.quiet_task(id, &procs) {
+                    self.error(
+                        &format!("quiet-nudge-task:{id}"),
+                        Some(id),
+                        &error.to_string(),
+                    )?;
                 }
             }
         }
         Ok(())
+    }
+
+    fn quiet_task(
+        &mut self,
+        id: TaskId,
+        procs: &dyn Fn() -> Vec<headwork_core::reap::Proc>,
+    ) -> Result<()> {
+        let Some(session) = self.store.session_of(id)? else {
+            return Ok(());
+        };
+        let (Some(idle_s), SessionState::Live, Some(surface)) = (
+            self.store.session_clock(&session.id)?.idle_age_s,
+            session.state,
+            session.host_surface.as_deref(),
+        ) else {
+            return Ok(());
+        };
+        let facts = QuietFacts {
+            idle_s,
+            nudge_age_s: self.store.seconds_since_event(id, EVENT_QUIET_NUDGE)?,
+            push_age_s: self.store.seconds_since_event(id, EVENT_QUIET_PUSH)?,
+        };
+        let Some(step) = ladder::quiet_step(&facts) else {
+            return Ok(());
+        };
+        let task = self.store.task(id)?;
+        if task.keep || task.shape.is_part() || self.store.session_waiting_marked(&session.id)? {
+            return Ok(());
+        }
+        let busy =
+            super::waiting::busy_facts(self.store, id, &session.id, session.claude_pid, procs)?;
+        let (cause, _) = self.stuck_verdict(id, &session, busy)?;
+        if !ladder::quiet_nudges(cause.word()) {
+            return Ok(());
+        }
+        let surface = SurfaceId(surface.to_owned());
+        let Ok(screen) = self.env().host.read_screen(&surface, 60) else {
+            return Ok(());
+        };
+        match step {
+            QuietStep::Nudge => self.type_quiet_line(&task, &session, &cause, &surface, &screen),
+            QuietStep::Push => self.push_quiet(&task, &session, &cause, &screen),
+        }
     }
 
     fn type_quiet_line(
@@ -2907,7 +2911,6 @@ impl<'b> Run<'_, 'b> {
             task.name,
             cause.word()
         );
-        self.notify_finding(FindingId::Stuck, &text);
         let data = serde_json::json!({ "cause": cause.word(), "text": text });
         self.store.append_event(
             self.actor(),
@@ -2916,6 +2919,7 @@ impl<'b> Run<'_, 'b> {
             EVENT_QUIET_PUSH,
             &data,
         )?;
+        self.notify_finding(FindingId::Stuck, &text);
         Ok(())
     }
 
@@ -3226,6 +3230,9 @@ impl<'b> Run<'_, 'b> {
         verdict: &mut StuckVerdict,
         (surface, screen): (&SurfaceId, &watch::Screen),
     ) -> Result<bool> {
+        if !self.acts(TickStage::Nudge) {
+            return Ok(false);
+        }
         let Some(line) = verdict.nudge_due(cause, state, screen) else {
             return Ok(false);
         };
