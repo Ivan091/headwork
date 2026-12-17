@@ -74,6 +74,11 @@ const TOUCH_ROWS: u16 = 200;
 /// How long a touch may take in all before it is reported as failed.
 pub const TOUCH_WAIT: Duration = Duration::from_secs(8);
 
+/// The file in a session's label folder that records a successful touch; the tick's safety net skips a session that has
+/// it, because every touch sends the session's focused pane focus events a running Claude may answer with a terminal
+/// query, and the reply then lands in its prompt as typed text. A reset of the session removes the folder and the marker.
+const TOUCHED_MARKER: &str = ".entered";
+
 /// The least time between two touches of one session by one process.
 const TOUCH_DEBOUNCE: Duration = Duration::from_secs(1);
 
@@ -1316,9 +1321,20 @@ impl<R: Runner> Zellij<R> {
             return;
         }
         match self.runner.touch_client(session, self.touch_wait) {
-            Ok(()) => self.record_event(EVENT_TOUCHED, session.to_owned()),
+            Ok(()) => {
+                let marked = std::fs::create_dir_all(self.labels.join(session))
+                    .and_then(|()| std::fs::write(self.touched_marker(session), b""));
+                if let Err(error) = marked {
+                    self.record_event(EVENT_TOUCH_FAILED, format!("{session}: marker: {error}"));
+                }
+                self.record_event(EVENT_TOUCHED, session.to_owned());
+            }
             Err(error) => self.record_event(EVENT_TOUCH_FAILED, format!("{session}: {error}")),
         }
+    }
+
+    fn touched_marker(&self, session: &str) -> PathBuf {
+        self.labels.join(session).join(TOUCHED_MARKER)
     }
 
     fn sessions_to_touch(&self) -> Result<Vec<String>, HostError> {
@@ -1331,6 +1347,7 @@ impl<R: Runner> Zellij<R> {
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|name| live.is_live(name))
+            .filter(|name| !self.touched_marker(name).is_file())
             .collect();
         found.sort();
         Ok(found)
@@ -1807,6 +1824,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                 "deleted the exited Zellij session `{name}` before creating it again, so its old panes are not resurrected"
             ));
         }
+        drop(std::fs::remove_file(self.touched_marker(&name)));
         self.runner.attach(&name, cwd)?;
         self.wait_for_session(&name)?;
         self.close_floating_plugins(&name, &self.list_panes(&name)?);

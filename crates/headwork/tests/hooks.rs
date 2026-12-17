@@ -1190,6 +1190,29 @@ fn open_asks(w: &World) -> usize {
 }
 
 #[test]
+fn a_terminal_reply_typed_into_the_session_answers_no_ask() {
+    let mut w = world("", false);
+    w.start();
+    w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Ship it (Recommended)", "Drop it"], "Ship"),
+    );
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "[?61;6;7;21;22;23;24;28;32;42c" }),
+    );
+    assert_eq!(open_asks(&w), 1, "a terminal reply is no answer");
+    assert_eq!(w.state(), TaskState::NeedsUser, "still waiting");
+    let prompt = w
+        .events()
+        .into_iter()
+        .rfind(|event| event.kind == "prompt")
+        .unwrap();
+    assert_eq!(prompt.data["notification"], true, "a notification");
+    assert_eq!(prompt.data["neutral"], true, "neutral");
+}
+
+#[test]
 fn a_new_ask_or_a_typed_prompt_supersedes_an_abandoned_one() {
     let mut w = world("", false);
     w.start();
