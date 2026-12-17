@@ -333,6 +333,27 @@ impl Store {
         Ok(age.map(seconds))
     }
 
+    /// The tasks that moved to `interrupted` through `process-lost` within the last `within_s` seconds, each with the id of
+    /// that transition event, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn recent_process_lost(&self, within_s: u64) -> Result<Vec<(TaskId, i64)>, StoreError> {
+        let sql = format!(
+            "SELECT task_id, MAX(id) FROM events WHERE type = 'transition' AND task_id IS NOT NULL
+             AND json_extract(data, '$.to') = 'interrupted' AND json_extract(data, '$.trigger') = 'process-lost'
+             AND {} <= ?1 GROUP BY task_id ORDER BY MAX(id)",
+            age_of("at")
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(
+            params![i64::try_from(within_s).unwrap_or(i64::MAX)],
+            |row| Ok((TaskId(row.get(0)?), row.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// The name of the trigger of the task's newest transition into `state`, or none when it never made one.
     ///
     /// # Errors

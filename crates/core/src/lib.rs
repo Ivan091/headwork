@@ -9,6 +9,7 @@ pub mod config;
 pub mod config_lint;
 pub mod digest;
 pub mod exit;
+pub mod exit_verdict;
 pub mod flags;
 pub mod gate;
 pub mod graph;
