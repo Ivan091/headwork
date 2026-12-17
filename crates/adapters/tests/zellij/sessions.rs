@@ -1,0 +1,270 @@
+use std::path::Path;
+use std::time::Duration;
+
+use crate::common;
+use crate::support::{Recorder, host, json_pane, listing, live, plugin, ready, ws};
+use headwork_adapters::host::zellij::Zellij;
+use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
+
+#[test]
+fn an_existing_session_is_not_created_again_and_a_new_one_is_made_in_the_folder() {
+    let labels = common::tempdir();
+    let existing = Recorder::answering(&[&live(&["hw", "other"]).text()]);
+    let (id, created) = host(&existing, labels.path())
+        .ensure_workspace("hw", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!((id.as_str(), created), ("hw", false), "found");
+    assert!(existing.attached.borrow().is_empty(), "nothing attached");
+
+    let welcome = listing(&[
+        plugin(),
+        json_pane(0, "bash", None, (0, 1, 50, 48), "Idle"),
+        plugin()
+            .replace("\"id\":2", "\"id\":4")
+            .replace("\"is_floating\":false", "\"is_floating\":true"),
+    ]);
+    let fresh = Recorder::answering(&["other\n", &ready(), &welcome]);
+    let (id, created) = host(&fresh, labels.path())
+        .ensure_workspace("my project", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(
+        (id.as_str(), created),
+        ("my-project", true),
+        "created under a clean name"
+    );
+    assert!(
+        fresh
+            .calls()
+            .contains(&"-s my-project action close-pane --pane-id plugin_4".to_owned()),
+        "the floating welcome plugin that blocks splits is closed"
+    );
+    assert_eq!(
+        fresh.attached.borrow().as_slice(),
+        ["my-project in C:/Code"],
+        "attached"
+    );
+
+    let none = Recorder::answering(&[]).then_failing("No active zellij sessions found.");
+    assert!(
+        host(&none, labels.path()).workspaces().unwrap().is_empty(),
+        "no session is no workspace"
+    );
+}
+
+#[test]
+fn an_exited_session_of_the_same_name_is_deleted_before_a_new_one_is_made() {
+    let labels = common::tempdir();
+    let old = labels.path().join("hw");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("3.label"), "old").unwrap();
+    let recorder = Recorder::answering(&[
+        &live(&["other"]).exited(&["hw"]).text(),
+        "",
+        &ready(),
+        &ready(),
+    ]);
+    let zellij = host(&recorder, labels.path());
+    let (id, created) = zellij.ensure_workspace("hw", Path::new("C:/Code")).unwrap();
+    assert_eq!((id.as_str(), created), ("hw", true), "created again");
+    assert_eq!(
+        recorder.calls().get(1).unwrap(),
+        "delete-session hw",
+        "the exited one is deleted first"
+    );
+    assert_eq!(recorder.attached.borrow().as_slice(), ["hw in C:/Code"]);
+    assert!(!old.join("3.label").exists(), "the old labels are gone");
+    let notes = zellij.take_notes();
+    assert_eq!(notes.len(), 1, "one note: {notes:?}");
+    assert!(notes[0].contains("hw"), "names the session");
+    assert!(zellij.take_notes().is_empty(), "drained");
+
+    let running = Recorder::answering(&[&live(&["hw"]).text()]);
+    host(&running, labels.path())
+        .ensure_workspace("hw", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(running.calls().len(), 1, "a live session deletes nothing");
+}
+
+fn fresh_session(zellij: &Zellij<&Recorder>) {
+    zellij
+        .ensure_workspace("my project", Path::new("C:/Code"))
+        .unwrap();
+}
+
+fn created_answers() -> Vec<String> {
+    vec!["other\n".to_owned(), ready(), ready()]
+}
+
+fn fresh_recorder() -> Recorder {
+    let answers = created_answers();
+    Recorder::answering(&answers.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn touches(recorder: &Recorder) -> Vec<String> {
+    recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter(|call| call.starts_with("[touch]"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_new_session_is_touched_and_the_event_says_so() {
+    let labels = common::tempdir();
+    let recorder = fresh_recorder();
+    let zellij = host(&recorder, labels.path());
+    fresh_session(&zellij);
+    assert_eq!(
+        touches(&recorder),
+        ["[touch] my-project"],
+        "one touch after the session was made"
+    );
+    let events = zellij.take_events();
+    assert_eq!(events.len(), 1, "one event");
+    assert_eq!(events[0].kind, "host-session-touched", "kind");
+    assert_eq!(events[0].text, "my-project", "session");
+    assert!(zellij.take_events().is_empty(), "drained");
+}
+
+#[test]
+fn a_burst_of_touches_in_one_second_costs_one_client() {
+    let labels = common::tempdir();
+    let recorder = fresh_recorder();
+    let zellij = host(&recorder, labels.path());
+    fresh_session(&zellij);
+    for _ in 0..3 {
+        recorder
+            .answers
+            .borrow_mut()
+            .push_back(Ok(live(&["my-project"]).text()));
+        zellij
+            .ensure_workspace("my-project", Path::new("C:/Code"))
+            .unwrap();
+    }
+    assert_eq!(touches(&recorder).len(), 1, "debounced");
+    std::thread::sleep(Duration::from_millis(1100));
+    recorder
+        .answers
+        .borrow_mut()
+        .push_back(Ok(live(&["my-project"]).text()));
+    zellij
+        .ensure_workspace("my-project", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(touches(&recorder).len(), 2, "touched again after a second");
+}
+
+#[test]
+fn an_existing_session_is_touched_when_it_is_opened_again() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&[&live(&["my-project"]).text()]);
+    let zellij = host(&recorder, labels.path());
+    let (_, created) = zellij
+        .ensure_workspace("my-project", Path::new("C:/Code"))
+        .unwrap();
+    assert!(!created, "reused");
+    assert_eq!(touches(&recorder).len(), 1, "touched though it existed");
+}
+
+#[test]
+fn a_spawn_touches_its_session_and_a_failed_touch_does_not_fail_it() {
+    let labels = common::tempdir();
+    let ok = Recorder {
+        touch_error: Some("no pty".to_owned()),
+        ..Recorder::answering(&["terminal_3\n"])
+    };
+    let zellij = host(&ok, labels.path());
+    let pane = zellij
+        .spawn(
+            &WorkspaceId("my-project".to_owned()),
+            Path::new("C:/Code"),
+            "task",
+            &["claude".to_owned()],
+            &Target::Tab,
+        )
+        .unwrap();
+    assert_eq!(
+        pane.surface.as_str(),
+        "my-project:3",
+        "the spawn went through"
+    );
+    assert_eq!(touches(&ok).len(), 1, "touched after the spawn");
+    let events = zellij.take_events();
+    assert_eq!(events[0].kind, "host-touch-failed", "kind");
+    assert!(events[0].text.contains("no pty"), "the error: {events:?}");
+}
+
+#[test]
+fn the_tick_touches_a_live_session_with_no_client_every_pass() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("old-task")).unwrap();
+    std::fs::create_dir_all(labels.path().join("gone-task")).unwrap();
+    let recorder = Recorder::answering(&[&live(&["old-task", "other"]).text()]);
+    let zellij = host(&recorder, labels.path());
+    zellij.touch_untouched().unwrap();
+    assert_eq!(
+        touches(&recorder),
+        ["[touch] old-task"],
+        "only the live session headwork has a folder for"
+    );
+    assert_eq!(
+        zellij.take_events()[0].kind,
+        "host-session-touched",
+        "event"
+    );
+}
+
+#[test]
+fn a_session_with_a_client_is_left_for_a_later_touch() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("busy")).unwrap();
+    let recorder = Recorder::answering(&[&live(&["busy"]).text(), "1 | Zellij | 80x24\n"]);
+    let zellij = host(&recorder, labels.path());
+    zellij.touch_untouched().unwrap();
+    assert!(
+        touches(&recorder).is_empty(),
+        "no second client beside the user's"
+    );
+    assert!(zellij.take_events().is_empty(), "no event");
+}
+
+#[test]
+fn a_session_headwork_never_closed_and_zellij_no_longer_lists_is_deleted() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("task-a")).unwrap();
+    let surface = SurfaceId("task-a:1".to_owned());
+    let gone = Recorder::answering(&["other\n"]);
+    assert!(host(&gone, labels.path()).session_deleted(&surface), "gone");
+    let alive = Recorder::answering(&[&live(&["task-a"]).text()]);
+    assert!(
+        !host(&alive, labels.path()).session_deleted(&surface),
+        "alive"
+    );
+    let exited = Recorder::answering(&[&live(&[]).exited(&["task-a"]).text()]);
+    assert!(
+        !host(&exited, labels.path()).session_deleted(&surface),
+        "exited can be resurrected"
+    );
+    let closed = Recorder::answering(&["other\n"]);
+    assert!(
+        !host(&closed, labels.path()).session_deleted(&SurfaceId("task-b:1".to_owned())),
+        "headwork closed it: no folder"
+    );
+}
+
+#[test]
+fn a_session_that_ended_while_its_panes_were_listed_has_no_surfaces() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&["not json", &live(&["other"]).text()]);
+    let zellij = host(&recorder, labels.path());
+    assert!(
+        zellij.surfaces(&ws()).unwrap().is_empty(),
+        "a session that ended lists no surfaces"
+    );
+    assert_eq!(
+        recorder.calls(),
+        ["-s hw action list-panes --json --all", "list-sessions -n"],
+        "calls"
+    );
+}
