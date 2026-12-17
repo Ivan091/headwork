@@ -319,7 +319,7 @@ impl Cli {
         command
     }
 
-    fn finish(&self, mut command: Command, args: &[&str]) -> Result<String, HostError> {
+    fn run_timed(&self, mut command: Command, args: &[&str]) -> Result<String, HostError> {
         let ran = timed::run(&mut command, ZELLIJ_TIMEOUT).map_err(|error| match error {
             TimedError::Start { source, .. } => HostError::Run {
                 program: self.program.display().to_string(),
@@ -364,16 +364,16 @@ impl Runner for Cli {
         if let Some(pane) = pane {
             command.env(PANE_VAR, pane);
         }
-        self.finish(command, args)
+        self.run_timed(command, args)
     }
 
     fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError> {
         let args = ["attach", "-b", session];
         let mut command = self.attach_command(&args, cwd);
         leave_the_job(&mut command);
-        match self.finish(command, &args) {
+        match self.run_timed(command, &args) {
             Err(HostError::Run { .. }) if cfg!(windows) => self
-                .finish(self.attach_command(&args, cwd), &args)
+                .run_timed(self.attach_command(&args, cwd), &args)
                 .map(drop),
             other => other.map(drop),
         }
@@ -1047,7 +1047,7 @@ fn tolerate_no_client(result: Result<(), HostError>) -> Result<(), HostError> {
     }
 }
 
-fn control(c: char) -> Option<char> {
+fn ctrl_key_letter(c: char) -> Option<char> {
     c.is_ascii_alphabetic().then(|| c.to_ascii_lowercase())
 }
 
@@ -1055,7 +1055,7 @@ fn pane_number(printed: &str) -> Option<u32> {
     printed.trim().strip_prefix("terminal_")?.parse().ok()
 }
 
-fn split_id(id: &str) -> Result<(&str, u32), HostError> {
+fn parse_pane_id(id: &str) -> Result<(&str, u32), HostError> {
     id.rsplit_once(':')
         .and_then(|(session, number)| Some((session, number.parse().ok()?)))
         .ok_or_else(|| {
@@ -1074,7 +1074,7 @@ fn surface_id(session: &str, number: u32) -> String {
     format!("{session}:{number}")
 }
 
-fn terminal(number: u32) -> String {
+fn terminal_target(number: u32) -> String {
     format!("terminal_{number}")
 }
 
@@ -1205,18 +1205,18 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn clients(&self, session: &str) -> Result<Vec<u32>, HostError> {
-        self.act(session, None, &["action", "list-clients"])
+        self.run_in_session(session, None, &["action", "list-clients"])
             .map(|text| parse_clients(&text))
     }
 
-    fn deliver_notice(&self, session: &str, text: &str) -> Result<bool, HostError> {
+    fn notify_session(&self, session: &str, text: &str) -> Result<bool, HostError> {
         let Some(clients) = unless_gone(self.clients(session))? else {
             return Ok(false);
         };
         if clients.is_empty() {
             return Ok(false);
         }
-        let Some(listed) = unless_gone(self.terminals(session))? else {
+        let Some(listed) = unless_gone(self.list_terminal_panes(session))? else {
             return Ok(false);
         };
         let Some(pane) = listed.first().map(|pane| pane.id) else {
@@ -1229,13 +1229,13 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    fn event(&self, kind: &'static str, text: String) {
+    fn record_event(&self, kind: &'static str, text: String) {
         if let Ok(mut events) = self.events.lock() {
             events.push(HostEvent { kind, text });
         }
     }
 
-    fn debounced(&self, session: &str) -> bool {
+    fn touched_recently(&self, session: &str) -> bool {
         let Ok(mut seen) = self.touched_at.lock() else {
             return false;
         };
@@ -1253,16 +1253,16 @@ impl<R: Runner> Zellij<R> {
     /// Gives `session` one Enter of client input (see [`TerminalHost::touch_untouched`]), at most once a second per
     /// session in this process. Never fails: the outcome is an event.
     fn touch(&self, session: &str) {
-        if self.debounced(session) {
+        if self.touched_recently(session) {
             return;
         }
         match self.runner.touch_client(session, self.touch_wait) {
-            Ok(()) => self.event(EVENT_TOUCHED, session.to_owned()),
-            Err(error) => self.event(EVENT_TOUCH_FAILED, format!("{session}: {error}")),
+            Ok(()) => self.record_event(EVENT_TOUCHED, session.to_owned()),
+            Err(error) => self.record_event(EVENT_TOUCH_FAILED, format!("{session}: {error}")),
         }
     }
 
-    fn touch_candidates(&self) -> Result<Vec<String>, HostError> {
+    fn sessions_to_touch(&self) -> Result<Vec<String>, HostError> {
         let live = self.session_list()?;
         let Ok(entries) = std::fs::read_dir(&self.labels) else {
             return Ok(Vec::new());
@@ -1277,13 +1277,13 @@ impl<R: Runner> Zellij<R> {
         Ok(found)
     }
 
-    fn note(&self, text: String) {
+    fn record_note(&self, text: String) {
         if let Ok(mut notes) = self.notes.lock() {
             notes.push(text);
         }
     }
 
-    fn listed(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
+    fn list_panes(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
         let args = ["-s", session, "action", "list-panes", "--json", "--all"];
         let text = self.runner.run(None, &args)?;
         parse_panes(&text).map_err(|source| {
@@ -1305,34 +1305,39 @@ impl<R: Runner> Zellij<R> {
         })
     }
 
-    fn terminals(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
+    fn list_terminal_panes(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
         Ok(self
-            .listed(session)?
+            .list_panes(session)?
             .into_iter()
             .filter(ListedPane::is_terminal)
             .collect())
     }
 
-    fn act(&self, session: &str, pane: Option<u32>, rest: &[&str]) -> Result<String, HostError> {
+    fn run_in_session(
+        &self,
+        session: &str,
+        pane: Option<u32>,
+        rest: &[&str],
+    ) -> Result<String, HostError> {
         let mut args = vec!["-s", session];
         args.extend_from_slice(rest);
         let pane = pane.map(|number| number.to_string());
         self.runner.run(pane.as_deref(), &args)
     }
 
-    fn act_on(&self, surface: &SurfaceId, rest: &[&str]) -> Result<String, HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let target = terminal(number);
+    fn run_on_pane(&self, surface: &SurfaceId, rest: &[&str]) -> Result<String, HostError> {
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let target = terminal_target(number);
         let mut args = vec!["action"];
         args.extend_from_slice(rest);
         args.extend(["--pane-id", &target]);
-        self.act(session, None, &args)
+        self.run_in_session(session, None, &args)
     }
 
-    fn typed(&self, surface: &SurfaceId, text: &str) -> Result<(), HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let target = terminal(number);
-        self.act(
+    fn write_chars(&self, surface: &SurfaceId, text: &str) -> Result<(), HostError> {
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let target = terminal_target(number);
+        self.run_in_session(
             session,
             None,
             &["action", "write-chars", "--pane-id", &target, "--", text],
@@ -1340,11 +1345,11 @@ impl<R: Runner> Zellij<R> {
         .map(drop)
     }
 
-    fn keyed(&self, surface: &SurfaceId, key: &str) -> Result<(), HostError> {
-        self.act_on(surface, &["send-keys", key]).map(drop)
+    fn send_keys(&self, surface: &SurfaceId, key: &str) -> Result<(), HostError> {
+        self.run_on_pane(surface, &["send-keys", key]).map(drop)
     }
 
-    fn started(
+    fn run_program(
         &self,
         session: &str,
         pane: Option<u32>,
@@ -1362,12 +1367,12 @@ impl<R: Runner> Zellij<R> {
         words.extend_from_slice(flags);
         words.push("--");
         words.extend(argv.iter().map(String::as_str));
-        let printed = self.act(session, pane, &words)?;
+        let printed = self.run_in_session(session, pane, &words)?;
         if let Some(number) = pane_number(&printed) {
             return Ok(number);
         }
         if printed.trim().is_empty()
-            && let Some(number) = self.found_by_title(session, label)?
+            && let Some(number) = self.newest_pane_titled(session, label)?
         {
             return Ok(number);
         }
@@ -1379,13 +1384,13 @@ impl<R: Runner> Zellij<R> {
 
     /// The newest terminal pane of `session` titled `label`: where a `zellij run` that printed no pane id (right after a
     /// client attached or left) put its pane. Looks a few times, since the pane may not be listed at once.
-    fn found_by_title(&self, session: &str, label: &str) -> Result<Option<u32>, HostError> {
+    fn newest_pane_titled(&self, session: &str, label: &str) -> Result<Option<u32>, HostError> {
         for attempt in 0..RUN_LOOKUPS {
             if attempt > 0 {
                 std::thread::sleep(RUN_LOOKUP_PAUSE);
             }
             let found = self
-                .terminals(session)?
+                .list_terminal_panes(session)?
                 .into_iter()
                 .filter(|pane| !pane.exited && pane.title == label)
                 .map(|pane| pane.id)
@@ -1397,13 +1402,13 @@ impl<R: Runner> Zellij<R> {
         Ok(None)
     }
 
-    fn split_at(
+    fn split_pane_number(
         &self,
         session: &str,
         pane: u32,
         down: bool,
     ) -> Result<(PaneId, SurfaceId), HostError> {
-        let all = self.listed(session)?;
+        let all = self.list_panes(session)?;
         self.close_floating_plugins(session, &all);
         let panes: Vec<&ListedPane> = all.iter().filter(|pane| pane.is_terminal()).collect();
         let cwd = pane_numbered(panes.iter().copied(), pane)
@@ -1411,7 +1416,7 @@ impl<R: Runner> Zellij<R> {
             .map(PathBuf::from);
         let argv = [self.shell.display().to_string()];
         let direction = if down { "down" } else { "right" };
-        let created = self.started(
+        let created = self.run_program(
             session,
             Some(pane),
             &["--direction", direction],
@@ -1427,7 +1432,7 @@ impl<R: Runner> Zellij<R> {
     fn close_floating_plugins(&self, session: &str, listed: &[ListedPane]) {
         for pane in listed.iter().filter(|pane| pane.is_floating_plugin()) {
             let target = format!("plugin_{}", pane.id);
-            drop(self.act(
+            drop(self.run_in_session(
                 session,
                 None,
                 &["action", "close-pane", "--pane-id", &target],
@@ -1470,7 +1475,7 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    fn new_tab_once(
+    fn try_new_tab(
         &self,
         session: &str,
         title: &str,
@@ -1487,11 +1492,11 @@ impl<R: Runner> Zellij<R> {
             "--no-focus",
         ];
         let printed = if self.has_client(session)? {
-            self.act(session, None, &words)?
+            self.run_in_session(session, None, &words)?
         } else {
             let client = self.runner.hidden_client(session)?;
             self.wait_for_client(session)?;
-            let printed = self.act(session, None, &words);
+            let printed = self.run_in_session(session, None, &words);
             drop(client);
             printed?
         };
@@ -1505,7 +1510,7 @@ impl<R: Runner> Zellij<R> {
             .then_some(tab))
     }
 
-    fn titled_tab(&self, session: &str, title: &str) -> Result<Option<u32>, HostError> {
+    fn tab_id_by_title(&self, session: &str, title: &str) -> Result<Option<u32>, HostError> {
         Ok(self
             .tabs(session)?
             .iter()
@@ -1515,10 +1520,10 @@ impl<R: Runner> Zellij<R> {
 
     fn new_tab(&self, session: &str, title: &str, cwd: &Path) -> Result<u32, HostError> {
         for _ in 0..2 {
-            if let Some(tab) = self.new_tab_once(session, title, cwd)? {
+            if let Some(tab) = self.try_new_tab(session, title, cwd)? {
                 return Ok(tab);
             }
-            if let Some(tab) = self.titled_tab(session, title)? {
+            if let Some(tab) = self.tab_id_by_title(session, title)? {
                 return Ok(tab);
             }
         }
@@ -1527,7 +1532,7 @@ impl<R: Runner> Zellij<R> {
         )))
     }
 
-    fn project_tab(
+    fn ensure_project_tab(
         &self,
         session: &str,
         title: &str,
@@ -1541,7 +1546,8 @@ impl<R: Runner> Zellij<R> {
                 HostError::Missing(format!("the new session `{session}` has no tab"))
             })?;
             let id = first.tab_id.to_string();
-            if let Err(error) = self.act(session, None, &["action", "rename-tab-by-id", &id, title])
+            if let Err(error) =
+                self.run_in_session(session, None, &["action", "rename-tab-by-id", &id, title])
             {
                 drop(self.close_workspace(&WorkspaceId(session.to_owned())));
                 return Err(error);
@@ -1562,10 +1568,10 @@ impl<R: Runner> Zellij<R> {
         fallback: &str,
         cwd: &Path,
     ) -> Result<((WorkspaceId, bool), bool), HostError> {
-        match self.project_tab(session, title, cwd) {
+        match self.ensure_project_tab(session, title, cwd) {
             Ok(found) => Ok((found, true)),
             Err(error) => {
-                self.note(format!(
+                self.record_note(format!(
                     "could not open the tab `{title}` in the Zellij session `{session}` ({error}); fell back to the session `{}`",
                     session_name(fallback)
                 ));
@@ -1575,15 +1581,20 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    fn tab_of(&self, session: &str, number: u32) -> Result<Option<u32>, HostError> {
-        let listed = self.listed(session)?;
+    fn tab_id_of_pane(&self, session: &str, number: u32) -> Result<Option<u32>, HostError> {
+        let listed = self.list_panes(session)?;
         Ok(
             pane_numbered(listed.iter().filter(|pane| pane.is_terminal()), number)
                 .and_then(|pane| pane.tab_id),
         )
     }
 
-    fn mark_tab(&self, session: &str, tab: Option<u32>, blocked: bool) -> Result<(), HostError> {
+    fn set_tab_blocked_mark(
+        &self,
+        session: &str,
+        tab: Option<u32>,
+        blocked: bool,
+    ) -> Result<(), HostError> {
         let Some(tab) = tab.filter(|_| self.per_project || !blocked) else {
             return Ok(());
         };
@@ -1605,14 +1616,14 @@ impl<R: Runner> Zellij<R> {
         }
         let id = tab.to_string();
         tolerate_gone(
-            self.act(session, None, &["action", "rename-tab-by-id", &id, &wanted])
+            self.run_in_session(session, None, &["action", "rename-tab-by-id", &id, &wanted])
                 .map(drop),
         )
     }
 
-    fn first_pane(&self, session: &str, tab: Option<u32>) -> Result<u32, HostError> {
+    fn first_pane_of_layout(&self, session: &str, tab: Option<u32>) -> Result<u32, HostError> {
         let listed: Vec<ListedPane> = self
-            .listed(session)?
+            .list_panes(session)?
             .into_iter()
             .filter(|pane| pane.in_tab(tab))
             .collect();
@@ -1623,13 +1634,13 @@ impl<R: Runner> Zellij<R> {
             .into_iter()
             .next()
             .ok_or_else(|| HostError::Missing(format!("session `{session}` has no pane")))?;
-        split_id(cell.pane.as_str()).map(|(_, number)| number)
+        parse_pane_id(cell.pane.as_str()).map(|(_, number)| number)
     }
 
     fn wait_for_session(&self, session: &str) -> Result<(), HostError> {
         let mut last = None;
         for attempt in 0..25 {
-            match self.terminals(session) {
+            match self.list_terminal_panes(session) {
                 Ok(panes) if !panes.is_empty() => return Ok(()),
                 Ok(_) => {}
                 Err(error) => last = Some(error),
@@ -1643,7 +1654,7 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn prompt_notify(&self, session: &str, pane: u32, text: &str) -> Result<String, HostError> {
-        self.act(
+        self.run_in_session(
             session,
             Some(pane),
             &[
@@ -1658,7 +1669,7 @@ impl<R: Runner> Zellij<R> {
         )
     }
 
-    fn notice(&self, session: &str, pane: u32, text: &str) -> Result<(), HostError> {
+    fn notify_pane(&self, session: &str, pane: u32, text: &str) -> Result<(), HostError> {
         tolerate_no_client(self.prompt_notify(session, pane, text).map(drop))
     }
 }
@@ -1733,13 +1744,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         if sessions.is_exited(&name) {
             tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop))?;
             drop(std::fs::remove_dir_all(self.labels.join(&name)));
-            self.note(format!(
+            self.record_note(format!(
                 "deleted the exited Zellij session `{name}` before creating it again, so its old panes are not resurrected"
             ));
         }
         self.runner.attach(&name, cwd)?;
         self.wait_for_session(&name)?;
-        self.close_floating_plugins(&name, &self.listed(&name)?);
+        self.close_floating_plugins(&name, &self.list_panes(&name)?);
         self.touch(&name);
         Ok((WorkspaceId(name), true))
     }
@@ -1760,7 +1771,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         let (near, flags, replaced): (Option<u32>, &[&str], bool) = match target {
             Target::Tab => (None, &in_tab, false),
             Target::Pane { pane, replace_tab } => {
-                let (pane_session, number) = split_id(pane.as_str())?;
+                let (pane_session, number) = parse_pane_id(pane.as_str())?;
                 if pane_session != session {
                     return Err(HostError::Missing(format!(
                         "pane `{pane}` is not in workspace `{workspace}`"
@@ -1773,7 +1784,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                 }
             }
         };
-        let created = self.started(session, near, flags, Some(cwd), label, argv)?;
+        let created = self.run_program(session, near, flags, Some(cwd), label, argv)?;
         self.write_label(session, created, label)?;
         self.touch(session);
         if let (true, Some(old)) = (replaced, near) {
@@ -1795,7 +1806,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     fn layout(&self, workspace: &WorkspaceId) -> Result<PaneTree, HostError> {
         let (session, tab) = workspace_parts(workspace.as_str())?;
         let listed: Vec<ListedPane> = self
-            .listed(session)?
+            .list_panes(session)?
             .into_iter()
             .filter(|pane| pane.in_tab(tab))
             .collect();
@@ -1804,10 +1815,10 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn split(&self, beside: &SurfaceId, down: bool) -> Result<(PaneId, SurfaceId), HostError> {
-        let (session, number) = split_id(beside.as_str())?;
-        let tab = self.tab_of(session, number)?;
-        let first = self.first_pane(session, tab)?;
-        self.split_at(session, first, down)
+        let (session, number) = parse_pane_id(beside.as_str())?;
+        let tab = self.tab_id_of_pane(session, number)?;
+        let first = self.first_pane_of_layout(session, tab)?;
+        self.split_pane_number(session, first, down)
     }
 
     fn split_pane(
@@ -1815,13 +1826,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         workspace: &WorkspaceId,
         pane: &PaneId,
     ) -> Result<(PaneId, SurfaceId), HostError> {
-        let (session, number) = split_id(pane.as_str())?;
+        let (session, number) = parse_pane_id(pane.as_str())?;
         if session != workspace_parts(workspace.as_str())?.0 {
             return Err(HostError::Missing(format!(
                 "pane `{pane}` is not in workspace `{workspace}`"
             )));
         }
-        self.split_at(session, number, false)
+        self.split_pane_number(session, number, false)
     }
 
     fn close_pane(&self, pane: &PaneId) -> Result<(), HostError> {
@@ -1831,7 +1842,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     fn panes(&self) -> Result<Vec<Pane>, HostError> {
         let mut programs = Vec::new();
         for session in self.sessions()? {
-            let Some(listed) = unless_gone(self.listed(&session))? else {
+            let Some(listed) = unless_gone(self.list_panes(&session))? else {
                 continue;
             };
             self.prune_labels(&session, &listed);
@@ -1862,7 +1873,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn surfaces(&self, workspace: &WorkspaceId) -> Result<Vec<SurfaceId>, HostError> {
         let (session, tab) = workspace_parts(workspace.as_str())?;
-        let listed = match self.terminals(session) {
+        let listed = match self.list_terminal_panes(session) {
             Ok(listed) => listed,
             Err(error) if is_gone(&error) => return Ok(Vec::new()),
             Err(error) => return Err(error),
@@ -1877,7 +1888,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     fn surface_states(&self) -> Result<Vec<SurfaceState>, HostError> {
         let mut states = Vec::new();
         for session in self.sessions()? {
-            let Some(listed) = unless_gone(self.terminals(&session))? else {
+            let Some(listed) = unless_gone(self.list_terminal_panes(&session))? else {
                 continue;
             };
             for pane in listed
@@ -1901,10 +1912,10 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let listed = self.terminals(session)?;
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let listed = self.list_terminal_panes(session)?;
         let pane = pane_numbered(&listed, number);
-        let dump = self.act_on(surface, &["dump-screen"])?;
+        let dump = self.run_on_pane(surface, &["dump-screen"])?;
         Ok(viewport_screen(
             &dump,
             pane.and_then(ListedPane::columns),
@@ -1914,18 +1925,18 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn send_text(&self, surface: &SurfaceId, text: &str) -> Result<(), HostError> {
-        self.typed(surface, text)
+        self.write_chars(surface, text)
     }
 
     fn send_key(&self, surface: &SurfaceId, key: Key) -> Result<(), HostError> {
         match key {
-            Key::Enter => self.keyed(surface, "Enter"),
-            Key::Escape => self.keyed(surface, "Esc"),
-            Key::Char(c) => self.typed(surface, &c.to_string()),
+            Key::Enter => self.send_keys(surface, "Enter"),
+            Key::Escape => self.send_keys(surface, "Esc"),
+            Key::Char(c) => self.write_chars(surface, &c.to_string()),
             Key::Ctrl(c) => {
-                let letter = control(c)
+                let letter = ctrl_key_letter(c)
                     .ok_or_else(|| HostError::Missing(format!("no Ctrl key for `{c}`")))?;
-                self.keyed(surface, &format!("Ctrl {letter}"))
+                self.send_keys(surface, &format!("Ctrl {letter}"))
             }
         }
     }
@@ -1935,16 +1946,16 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         _workspace: Option<&WorkspaceId>,
         surface: &SurfaceId,
     ) -> Result<(), HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let target = terminal(number);
-        self.act(session, None, &["action", "focus-pane-id", &target])
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let target = terminal_target(number);
+        self.run_in_session(session, None, &["action", "focus-pane-id", &target])
             .map(drop)
     }
 
     fn rename_surface(&self, surface: &SurfaceId, title: &str) -> Result<(), HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let target = terminal(number);
-        self.act(
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let target = terminal_target(number);
+        self.run_in_session(
             session,
             None,
             &["action", "rename-pane", "--pane-id", &target, title],
@@ -1953,8 +1964,8 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn close_surface(&self, surface: &SurfaceId) -> Result<(), HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let closed = self.act_on(surface, &["close-pane"]).map(drop);
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let closed = self.run_on_pane(surface, &["close-pane"]).map(drop);
         self.drop_label(session, number);
         tolerate_gone(closed)
     }
@@ -1964,7 +1975,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         if let Some(tab) = tab {
             let id = tab.to_string();
             return tolerate_gone(
-                self.act(session, None, &["action", "close-tab-by-id", &id])
+                self.run_in_session(session, None, &["action", "close-tab-by-id", &id])
                     .map(drop),
             );
         }
@@ -1988,8 +1999,8 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         question: &str,
         choices: &[Choice],
     ) -> Result<(), HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let Some(listed) = unless_gone(self.terminals(session))? else {
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let Some(listed) = unless_gone(self.list_terminal_panes(session))? else {
             return Ok(());
         };
         let Some(pane) = pane_numbered(&listed, number) else {
@@ -2016,13 +2027,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             .split_once(BLOCKED_MARK)
             .map_or(pane.title.as_str(), |(base, _)| base);
         tolerate_gone(self.rename_surface(surface, &format!("{base}{BLOCKED_MARK}{shown}")))?;
-        drop(self.mark_tab(session, pane.tab_id, true));
-        self.notice(session, number, &format!("needs you: {shown}"))
+        drop(self.set_tab_blocked_mark(session, pane.tab_id, true));
+        self.notify_pane(session, number, &format!("needs you: {shown}"))
     }
 
     fn clear_blocked(&self, surface: &SurfaceId) -> Result<(), HostError> {
-        let (session, number) = split_id(surface.as_str())?;
-        let Some(listed) = unless_gone(self.terminals(session))? else {
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let Some(listed) = unless_gone(self.list_terminal_panes(session))? else {
             return Ok(());
         };
         let Some(pane) = pane_numbered(&listed, number) else {
@@ -2035,7 +2046,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             other.id != number && other.tab_id == pane.tab_id && other.title.contains(BLOCKED_MARK)
         });
         if !still_waiting {
-            drop(self.mark_tab(session, pane.tab_id, false));
+            drop(self.set_tab_blocked_mark(session, pane.tab_id, false));
         }
         Ok(())
     }
@@ -2067,7 +2078,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn touch_untouched(&self) -> Result<(), HostError> {
-        for session in self.touch_candidates()? {
+        for session in self.sessions_to_touch()? {
             if !self.has_client(&session).unwrap_or(true) {
                 self.touch(&session);
             }
@@ -2076,7 +2087,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn session_deleted(&self, surface: &SurfaceId) -> bool {
-        let Ok((session, _)) = split_id(surface.as_str()) else {
+        let Ok((session, _)) = parse_pane_id(surface.as_str()) else {
             return false;
         };
         let Ok(sessions) = self.session_list() else {
@@ -2094,7 +2105,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         }
         let mut delivered = false;
         for session in &sessions {
-            if self.deliver_notice(session, text)? {
+            if self.notify_session(session, text)? {
                 delivered = true;
             }
         }
