@@ -773,6 +773,13 @@ Open the console, a Claude session for steering headwork through its tools, in a
 - `--json`: Print JSON instead of text (not with --here)
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork start`
+
+Open a desk and a console together, each its own independent session in its own tab, and print both titles (`headwork desk` and `headwork console` with their configured defaults; docs/operations.md, "The desk")
+
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork desk`
 
 Open the desk, a general Claude session for work across the projects and the machine (no task, no worktree), in a host pane (`headwork desk` workspace, one tab each); every call starts a new desk, `--focus` focuses the newest live one instead (docs/operations.md, "The desk")

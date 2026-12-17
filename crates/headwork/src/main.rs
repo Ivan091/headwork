@@ -515,6 +515,16 @@ enum Command {
         #[arg(long, hide = true, requires = "here")]
         name: Option<String>,
     },
+    /// Open a desk and a console together, each its own independent session in its own tab, and print both titles
+    /// (`headwork desk` and `headwork console` with their configured defaults; docs/operations.md, "The desk").
+    Start {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// The headwork home; panes do not inherit the caller's environment.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
+    },
     /// Open the desk, a general Claude session for work across the projects and the machine (no task, no worktree), in a
     /// host pane (`headwork desk` workspace, one tab each); every call starts a new desk, `--focus` focuses the newest
     /// live one instead (docs/operations.md, "The desk").
@@ -1792,6 +1802,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 out,
             );
         }
+        Command::Start { json, home } => return start_command(&Home::at(home)?, json, out),
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
         Command::Wait(args) => return wait_command(&args, out),
@@ -2078,6 +2089,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Doctor { .. }
         | Command::Console { .. }
         | Command::Desk { .. }
+        | Command::Start { .. }
         | Command::Restore { .. }
         | Command::Gate { .. }
         | Command::Wait(_)
@@ -4341,6 +4353,51 @@ fn console_command(
         }
     };
     writeln!(out, "{line}")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn start_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {
+    let config = home.load_config().ok();
+    let console_defaults = config
+        .as_ref()
+        .map_or_else(ConsoleConfig::default, |config| config.console);
+    let desk_defaults = config.map_or_else(DeskConfig::default, |config| config.desk);
+    let starts = [
+        ConsoleStart {
+            model: desk_defaults.model,
+            effort: desk_defaults.effort,
+            new: true,
+            role: Role::Desk,
+            ..ConsoleStart::default()
+        },
+        ConsoleStart {
+            model: console_defaults.model,
+            effort: console_defaults.effort,
+            new: true,
+            ..ConsoleStart::default()
+        },
+    ];
+    let mut opened = Vec::new();
+    for start in &starts {
+        let result = standalone(home, Actor::User, |store, env| {
+            headwork::ops::console::open(home, store, env.host, env.exe, start)
+        })?;
+        opened.push(result);
+    }
+    if json {
+        json_out(out, &opened)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    for (start, result) in starts.iter().zip(&opened) {
+        let name = start.profile().name;
+        let line = match result {
+            ConsoleOpened::Opened { title, .. } => format!("opened the {name}: {title}"),
+            ConsoleOpened::Focused { session } | ConsoleOpened::Running { session } => {
+                format!("the {name} runs already (session {session})")
+            }
+        };
+        writeln!(out, "{line}")?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
