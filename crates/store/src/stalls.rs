@@ -56,6 +56,7 @@ fn activity_of(kind: &str, data: &serde_json::Value) -> Option<ActivityKind> {
 struct OpenBackground {
     open: BTreeMap<String, usize>,
     finished: BTreeSet<String>,
+    keyed: BTreeSet<String>,
 }
 
 fn text_of(data: &serde_json::Value, key: &str) -> Option<String> {
@@ -112,24 +113,23 @@ fn apply_event(
         }
     }
     let notification = kind == "prompt" && flag_of(data, "notification") == Some(true);
-    let mut ended_a_start = false;
     if notification {
         for key in notified_keys(data) {
             if let Some(index) = open.open.remove(&key) {
                 trace.background[index].end = at;
-                ended_a_start = true;
             }
         }
+    } else if kind == "prompt" {
+        open.finished.clear();
     }
     let Some(mut activity) = activity_of(kind, data) else {
         return;
     };
-    let repeated = notification
+    let finishes = notification
         && flag_of(data, "final") != Some(false)
-        && text_of(data, "agent").is_some_and(|agent| !open.finished.insert(agent));
-    let monitor =
-        ended_a_start || repeated || (notification && flag_of(data, "final") == Some(false));
-    if monitor && activity == ActivityKind::Prompt(PromptKind::Notification) {
+        && text_of(data, "agent")
+            .is_none_or(|agent| !open.keyed.contains(&agent) && open.finished.insert(agent));
+    if notification && !finishes && activity == ActivityKind::Prompt(PromptKind::Notification) {
         activity = ActivityKind::Prompt(PromptKind::Monitor);
     }
     trace.activity.push(Activity { at, kind: activity });
@@ -188,6 +188,20 @@ impl Store {
             );
         }
         let mut open_background: BTreeMap<String, OpenBackground> = BTreeMap::new();
+        let mut keyed = self.conn.prepare(
+            "SELECT DISTINCT session_id, json_extract(data, '$.key') FROM events
+             WHERE session_id IS NOT NULL AND type = 'tool-used' AND json_extract(data, '$.key') IS NOT NULL",
+        )?;
+        for row in keyed.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })? {
+            let (session, key) = row?;
+            open_background
+                .entry(session)
+                .or_default()
+                .keyed
+                .insert(key);
+        }
         let mut events = self.conn.prepare(&format!(
             "SELECT session_id, type, {EPOCH}, data FROM events
              WHERE session_id IS NOT NULL

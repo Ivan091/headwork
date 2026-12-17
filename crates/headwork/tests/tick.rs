@@ -10342,6 +10342,74 @@ mod stall_report {
         );
     }
 
+    fn final_notification(agent: &str) -> serde_json::Value {
+        serde_json::json!({
+            "notification": true, "agent": agent, "final": true, "neutral": false,
+            "pr_comment": false, "cross_session": false
+        })
+    }
+
+    #[test]
+    fn a_final_notification_of_a_stopped_keyed_start_finishes_nothing_unkeyed() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let h = 3600;
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 20 * h);
+        let unkeyed = serde_json::json!({ "tool": "Bash", "background": true });
+        event_seconds_ago(&w, &task, &session, "tool-used", &unkeyed, 20 * h - 600);
+        let keyed = serde_json::json!({ "tool": "Bash", "background": true, "key": "k1" });
+        event_seconds_ago(&w, &task, &session, "tool-used", &keyed, 20 * h - 700);
+        let stop = serde_json::json!({ "tool": "TaskStop", "stopped": "k1" });
+        event_seconds_ago(&w, &task, &session, "tool-used", &stop, 20 * h - 800);
+        event_seconds_ago(
+            &w,
+            &task,
+            &session,
+            "prompt",
+            &final_notification("k1"),
+            16 * h,
+        );
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 12 * h);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert_eq!(
+            report.gaps, 0,
+            "the unkeyed start is still pending: {report:?}"
+        );
+    }
+
+    #[test]
+    fn a_final_notification_counts_once_per_turn_and_an_earlier_turn_does_not_carry() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let h = 3600;
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 30 * h);
+        event_seconds_ago(
+            &w,
+            &task,
+            &session,
+            "prompt",
+            &final_notification("a1"),
+            29 * h,
+        );
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 28 * h);
+        let unkeyed = serde_json::json!({ "tool": "Bash", "background": true });
+        event_seconds_ago(&w, &task, &session, "tool-used", &unkeyed, 28 * h - 600);
+        event_seconds_ago(
+            &w,
+            &task,
+            &session,
+            "prompt",
+            &final_notification("a1"),
+            27 * h,
+        );
+        event_seconds_ago(&w, &task, &session, "prompt", &user_prompt(), 20 * h);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert!(
+            report.stalls.iter().any(|stall| stall.seconds() == 7 * h),
+            "the gap after the second final is no longer held: {report:?}"
+        );
+    }
+
     #[test]
     fn a_gap_with_an_ask_open_or_before_the_window_is_left_out() {
         let mut w = world();
