@@ -270,7 +270,7 @@ fn background_pending(trace: &SessionTrace, before: &[Activity], gap_start: i64)
     for activity in &before[turn_start(before)..] {
         match activity.kind {
             ActivityKind::Tool { background: true } => pending += 1,
-            ActivityKind::Prompt(PromptKind::Notification) => pending = (pending - 1).max(0),
+            ActivityKind::Prompt(PromptKind::Notification) => pending -= 1,
             ActivityKind::Prompt(_)
             | ActivityKind::Tool { background: false }
             | ActivityKind::Report { .. }
@@ -513,6 +513,18 @@ mod tests {
             stalls_of(&monitor, 0, i64::MAX).len(),
             0,
             "a monitor event ends no start"
+        );
+        let mut early = trace(vec![
+            user(0),
+            at(1000, ActivityKind::Prompt(PromptKind::Notification)),
+            tool(1010, true),
+            user(1010 + 4 * H),
+        ]);
+        early.states = vec![(0, TaskState::Working)];
+        assert_eq!(
+            stalls_of(&early, 0, i64::MAX).len(),
+            1,
+            "started 1, finished 1: the gate holds nothing"
         );
     }
 }

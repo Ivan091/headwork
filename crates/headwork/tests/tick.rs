@@ -10186,6 +10186,36 @@ mod quiet_nudges {
     }
 
     #[test]
+    fn a_part_is_left_alone() {
+        let mut w = world();
+        let (lead, _, _) = quiet_session(&mut w, "lead", BUSY_SCREEN);
+        let (part, session, _) = quiet_session(&mut w, "part", IDLE_SCREEN);
+        quiet_for(&w, &session, 40);
+        db(&w)
+            .execute(
+                "UPDATE tasks SET parent_id = ?1 WHERE id = ?2",
+                [lead.id.0, part.id.0],
+            )
+            .unwrap();
+        assert!(w.store.task(part.id).unwrap().shape.is_part());
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "{:?}", w.host.calls());
+        db(&w)
+            .execute(
+                "UPDATE tasks SET parent_id = NULL WHERE id = ?1",
+                [part.id.0],
+            )
+            .unwrap();
+        quiet_for(&w, &session, 40);
+        run_tick(&mut w);
+        assert_eq!(
+            lines(&w).len(),
+            1,
+            "the same session is typed once it is no part"
+        );
+    }
+
+    #[test]
     fn the_typed_line_is_a_headwork_line_and_not_a_user_prompt() {
         assert!(headwork_core::ladder::is_quiet_line(CARRY_ON));
         assert!(headwork_core::ladder::is_quiet_line(MERGE_IT));

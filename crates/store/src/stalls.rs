@@ -1,6 +1,6 @@
 //! The events and intervals `headwork usage --stalls` measures quiet gaps from (`headwork_core::stalls`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use headwork_core::TaskState;
 use headwork_core::stalls::{Activity, ActivityKind, PromptKind, SessionTrace, Span};
@@ -52,7 +52,11 @@ fn activity_of(kind: &str, data: &serde_json::Value) -> Option<ActivityKind> {
     })
 }
 
-type OpenBackground = BTreeMap<String, usize>;
+#[derive(Default)]
+struct OpenBackground {
+    open: BTreeMap<String, usize>,
+    finished: BTreeSet<String>,
+}
 
 fn text_of(data: &serde_json::Value, key: &str) -> Option<String> {
     data.get(key)
@@ -88,7 +92,7 @@ fn apply_event(
     data: &serde_json::Value,
 ) {
     if kind == EVENT_SESSION_END {
-        for index in std::mem::take(open).into_values() {
+        for index in std::mem::take(&mut open.open).into_values() {
             trace.background[index].end = at;
         }
         return;
@@ -101,9 +105,9 @@ fn apply_event(
                 start: at,
                 end: at + i64::from(BACKGROUND_MAX_AGE),
             });
-            open.insert(key, trace.background.len() - 1);
+            open.open.insert(key, trace.background.len() - 1);
         }
-        if let Some(index) = text_of(data, "stopped").and_then(|key| open.remove(&key)) {
+        if let Some(index) = text_of(data, "stopped").and_then(|key| open.open.remove(&key)) {
             trace.background[index].end = at;
         }
     }
@@ -111,7 +115,7 @@ fn apply_event(
     let mut ended_a_start = false;
     if notification {
         for key in notified_keys(data) {
-            if let Some(index) = open.remove(&key) {
+            if let Some(index) = open.open.remove(&key) {
                 trace.background[index].end = at;
                 ended_a_start = true;
             }
@@ -120,7 +124,11 @@ fn apply_event(
     let Some(mut activity) = activity_of(kind, data) else {
         return;
     };
-    let monitor = ended_a_start || (notification && flag_of(data, "final") == Some(false));
+    let repeated = notification
+        && flag_of(data, "final") != Some(false)
+        && text_of(data, "agent").is_some_and(|agent| !open.finished.insert(agent));
+    let monitor =
+        ended_a_start || repeated || (notification && flag_of(data, "final") == Some(false));
     if monitor && activity == ActivityKind::Prompt(PromptKind::Notification) {
         activity = ActivityKind::Prompt(PromptKind::Monitor);
     }
@@ -179,7 +187,7 @@ impl Store {
                 ),
             );
         }
-        let mut open_background: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+        let mut open_background: BTreeMap<String, OpenBackground> = BTreeMap::new();
         let mut events = self.conn.prepare(&format!(
             "SELECT session_id, type, {EPOCH}, data FROM events
              WHERE session_id IS NOT NULL
