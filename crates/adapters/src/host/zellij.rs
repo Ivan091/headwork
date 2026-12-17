@@ -2036,8 +2036,8 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             let text = format!(
                 "kept the shared Zellij session `{session}`: closing the bare workspace `{session}` would end every tab in it"
             );
-            self.note(text.clone());
-            self.event(EVENT_SHARED_SESSION_KEPT, text);
+            self.record_note(text.clone());
+            self.record_event(EVENT_SHARED_SESSION_KEPT, text);
             return Ok(());
         }
         tolerate_gone(self.runner.run(None, &["kill-session", session]).map(drop))?;
