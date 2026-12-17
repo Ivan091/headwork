@@ -32,6 +32,7 @@ pub mod review;
 pub mod sandbox;
 pub mod slots;
 pub mod snapshot;
+pub mod stalls;
 pub mod stuck;
 pub mod tick_cadence;
 pub mod tick_loop;

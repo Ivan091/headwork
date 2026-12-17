@@ -120,7 +120,7 @@ pub struct StuckVerdict {
     /// The word of the actionable cause the user was last told of, kept so a cause that flips back is not told again.
     #[serde(default)]
     pub told: Option<String>,
-    /// The words of the causes the tick already nudged the session about (or logged `would-nudge` for) in this episode.
+    /// The words of the causes the tick already nudged the session about in this episode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nudged: Vec<String>,
 }

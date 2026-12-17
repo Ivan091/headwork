@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, bail};
 use headwork_core::UsageGroup;
+use headwork_core::stalls::{LetThrough, Stall, stalls_of};
 use headwork_core::usage::{
     AgentMeta, Delegation, DelegationInput, Estimate, OPUS_PREFIX, UsageConfig, agent_meta,
     parse_line, transcript_of,
@@ -410,6 +411,80 @@ pub fn report(store: &Store, options: &UsageOptions, prices: &UsageConfig) -> Re
         total,
         delegation,
         ingest: None,
+    })
+}
+
+/// One line of the stall report: what let the stop through, with its gaps and hours.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StallCause {
+    /// What let the stop through.
+    pub let_through: LetThrough,
+    /// Gaps.
+    pub gaps: usize,
+    /// Hours they add up to.
+    pub hours: f64,
+}
+
+/// The quiet gaps `headwork usage --stalls` lists.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StallReport {
+    /// The start of the window, UTC.
+    pub since: String,
+    /// Gaps in the window.
+    pub gaps: usize,
+    /// Hours they add up to.
+    pub hours: f64,
+    /// One line per cause, in print order.
+    pub causes: Vec<StallCause>,
+    /// Each gap, oldest first.
+    pub stalls: Vec<Stall>,
+}
+
+/// Seconds as hours.
+fn hours_of(seconds: i64) -> f64 {
+    let whole = u32::try_from(seconds.max(0)).unwrap_or(u32::MAX);
+    f64::from(whole) / 3600.0
+}
+
+/// Lists the quiet gaps of 30 minutes or more on worker sessions that ended in the last `since` (default 7 days).
+///
+/// Each says what let the stop through and what ended the gap. Gaps with an ask open, a live `headwork wait`,
+/// background work or a running job are left out (`headwork_core::stalls`).
+///
+/// # Errors
+///
+/// Fails when `since` is not a time or the store cannot be read.
+pub fn stalls(store: &Store, since: Option<&str>) -> Result<StallReport> {
+    let since = super::instant(store, since.unwrap_or("7d"))?;
+    let from = store
+        .epoch_of(&since)?
+        .context("cannot read the start of the window")?;
+    let mut found: Vec<Stall> = store
+        .stall_traces()?
+        .iter()
+        .flat_map(|trace| stalls_of(trace, from, i64::MAX))
+        .collect();
+    found.sort_by_key(|stall| (stall.to, stall.from));
+    let causes = LetThrough::ALL
+        .iter()
+        .map(|cause| {
+            let mine = found.iter().filter(|stall| stall.let_through == *cause);
+            let (gaps, seconds) = mine.fold((0, 0), |(gaps, sum), stall| {
+                (gaps + 1, sum + stall.seconds())
+            });
+            StallCause {
+                let_through: *cause,
+                gaps,
+                hours: hours_of(seconds),
+            }
+        })
+        .collect();
+    Ok(StallReport {
+        since,
+        gaps: found.len(),
+        hours: hours_of(found.iter().map(Stall::seconds).sum()),
+        causes,
+        stalls: found,
     })
 }
 

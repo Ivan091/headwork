@@ -32,6 +32,7 @@ mod reports;
 mod reviews;
 mod sessions;
 mod stalled;
+mod stalls;
 #[cfg(test)]
 mod test_tmp;
 mod tick;

@@ -642,6 +642,10 @@ enum Command {
         /// List what transcripts cannot show, so the totals are not read as complete.
         #[arg(long)]
         gaps: bool,
+        /// List the quiet gaps of 30 min or more on worker sessions instead of tokens (`--since` defaults to 7d): what let
+        /// the stop through and what ended the gap; gaps with an ask open, a live wait, background work or a job are left out.
+        #[arg(long, conflicts_with_all = ["backfill", "gaps", "unmanaged", "task"])]
+        stalls: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2035,8 +2039,18 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             backfill,
             no_read,
             gaps,
+            stalls,
             json,
         } => {
+            if stalls {
+                let report = usage::stalls(&store, since.as_deref())?;
+                if json {
+                    json_out(out, &report)?;
+                } else {
+                    out.write_all(render::usage_stalls(&report).as_bytes())?;
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let options = UsageOptions {
                 by: by.parse()?,
                 since,

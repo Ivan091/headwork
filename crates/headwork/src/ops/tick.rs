@@ -21,7 +21,7 @@ use headwork_core::backlog::{
 use headwork_core::config::ResumeOccasion;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
-use headwork_core::ladder::{self, LadderFacts, Rung};
+use headwork_core::ladder::{self, LadderFacts, QuietFacts, QuietStep, Rung};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
 use headwork_core::slots::WaitFacts;
 use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFacts, StuckVerdict};
@@ -116,8 +116,11 @@ pub(super) const WORKTREE_TOPIC: &str = "worktree";
 /// The event of a nudge line typed into a quiet session's pane, with its `cause` word and `text`.
 const EVENT_NUDGE: &str = "nudge";
 
-/// The event of a nudge that shadow mode only logged, with its `cause` word and `text`.
-const EVENT_WOULD_NUDGE: &str = "would-nudge";
+/// The event of the one line typed into a session that sat quiet, with its `cause` word and `text`.
+const EVENT_QUIET_NUDGE: &str = "quiet-nudge";
+
+/// The event of the one push about a session that stayed quiet after the line.
+const EVENT_QUIET_PUSH: &str = "quiet-push";
 
 fn stuck_key(session: &str) -> String {
     format!("stuck:{session}")
@@ -352,6 +355,7 @@ pub fn tick_pass(
     run.stage("reap", Run::reap)?;
     run.stage("stuck", Run::stuck)?;
     run.stage("ladder", Run::ladder)?;
+    run.stage("quiet_nudge", Run::quiet_nudge)?;
     run.stage("many_sessions", Run::many_sessions)?;
     run.stage("asks", Run::asks)?;
     run.stage("waiting", Run::waiting)?;
@@ -2751,7 +2755,7 @@ impl<'b> Run<'_, 'b> {
                     .store
                     .finding_detail(&key)?
                     .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok())
-                    .filter(|verdict| ladder::climbs(&verdict.word))
+                    .filter(|verdict| ladder::restarts_on(&verdict.word))
                 else {
                     continue;
                 };
@@ -2775,6 +2779,143 @@ impl<'b> Run<'_, 'b> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The one line and the one push for a session that sat quiet at its prompt (`headwork_core::ladder::quiet_step`): after
+    /// 20 quiet minutes with nothing running, no ask open and no dialog waiting, the line is typed once, and when the session
+    /// is still quiet 20 minutes after it the user is told once. Parts, kept tasks and the sessions of tasks that wait on
+    /// something are left alone.
+    fn quiet_nudge(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        let snapshot = std::cell::OnceCell::new();
+        let slots = self.t.slots;
+        let procs = || snapshot.get_or_init(|| slots.processes()).clone();
+        for state in [TaskState::Working, TaskState::InReview] {
+            for id in self.store.tasks_in(state)? {
+                let Some(session) = self.store.session_of(id)? else {
+                    continue;
+                };
+                let (Some(idle_s), SessionState::Live, Some(surface)) = (
+                    self.store.session_clock(&session.id)?.idle_age_s,
+                    session.state,
+                    session.host_surface.as_deref(),
+                ) else {
+                    continue;
+                };
+                let facts = QuietFacts {
+                    idle_s,
+                    nudge_age_s: self.store.seconds_since_event(id, EVENT_QUIET_NUDGE)?,
+                    push_age_s: self.store.seconds_since_event(id, EVENT_QUIET_PUSH)?,
+                };
+                let Some(step) = ladder::quiet_step(&facts) else {
+                    continue;
+                };
+                let task = self.store.task(id)?;
+                if task.keep
+                    || task.shape.is_part()
+                    || self.store.session_waiting_marked(&session.id)?
+                {
+                    continue;
+                }
+                let busy = super::waiting::busy_facts(
+                    self.store,
+                    id,
+                    &session.id,
+                    session.claude_pid,
+                    &procs,
+                )?;
+                let (cause, _) = self.stuck_verdict(id, &session, busy)?;
+                if !ladder::climbs(cause.word()) {
+                    continue;
+                }
+                let surface = SurfaceId(surface.to_owned());
+                let Ok(screen) = self.env().host.read_screen(&surface, 60) else {
+                    continue;
+                };
+                match step {
+                    QuietStep::Nudge => {
+                        self.type_quiet_line(&task, &session, &cause, &surface, &screen)?;
+                    }
+                    QuietStep::Push => self.push_quiet(&task, &session, &cause, &screen)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn type_quiet_line(
+        &mut self,
+        task: &Task,
+        session: &SessionRow,
+        cause: &StuckCause,
+        surface: &SurfaceId,
+        screen: &watch::Screen,
+    ) -> Result<()> {
+        if !watch::idle_prompt(screen) {
+            return Ok(());
+        }
+        let line = ladder::quiet_line(cause);
+        let key = format!("quiet-nudge:{}", session.id);
+        let host = self.env().host;
+        if let Err(error) = host.send_text(surface, &line) {
+            return self.error(&key, Some(task.id), &error.to_string());
+        }
+        let entered = host.send_key(surface, Key::Enter);
+        let data =
+            serde_json::json!({ "cause": cause.word(), "text": line, "entered": entered.is_ok() });
+        self.store.append_event(
+            self.actor(),
+            Some(task.id),
+            Some(&session.id),
+            EVENT_QUIET_NUDGE,
+            &data,
+        )?;
+        if let Err(error) = entered {
+            self.error(
+                &key,
+                Some(task.id),
+                &format!("the quiet line was typed but Enter failed: {error}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn push_quiet(
+        &self,
+        task: &Task,
+        session: &SessionRow,
+        cause: &StuckCause,
+        screen: &watch::Screen,
+    ) -> Result<()> {
+        let last = screen
+            .text
+            .lines()
+            .map(str::trim)
+            .rev()
+            .find(|line| {
+                !line.is_empty()
+                    && !line.starts_with('>')
+                    && !line.chars().all(|c| !c.is_alphanumeric())
+            })
+            .unwrap_or_default();
+        let last: String = last.chars().take(160).collect();
+        let text = format!(
+            "{} stayed quiet for 20 minutes after the nudge ({}); last line: {last}",
+            task.name,
+            cause.word()
+        );
+        self.notify_finding(FindingId::Stuck, &text);
+        let data = serde_json::json!({ "cause": cause.word(), "text": text });
+        self.store.append_event(
+            self.actor(),
+            Some(task.id),
+            Some(&session.id),
+            EVENT_QUIET_PUSH,
+            &data,
+        )?;
         Ok(())
     }
 
@@ -2806,32 +2947,8 @@ impl<'b> Run<'_, 'b> {
             }
             return Ok(());
         }
-        let surface = session
-            .host_surface
-            .as_deref()
-            .map(|surface| SurfaceId(surface.to_owned()));
         match rung {
-            Rung::Nudge => {
-                let Some(surface) = surface else {
-                    return Ok(());
-                };
-                let idle = self
-                    .env()
-                    .host
-                    .read_screen(&surface, 60)
-                    .is_ok_and(|screen| watch::idle_prompt(&screen));
-                if !idle {
-                    return Ok(());
-                }
-                let host = self.env().host;
-                if host
-                    .send_text(&surface, &ladder::nudge_line(&task.name.to_string()))
-                    .is_err()
-                {
-                    return Ok(());
-                }
-                drop(host.send_key(&surface, Key::Enter));
-            }
+            Rung::Nudge => return Ok(()),
             Rung::Restart | Rung::OpusRetry => {
                 if rung == Rung::OpusRetry {
                     self.store
@@ -3060,8 +3177,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Types the cause's nudge line into a quiet session's pane, once per cause per episode (the words already nudged
-    /// ride in the finding's detail), only while the screen shows the idle prompt, and never into a session that is not a task's. In
-    /// shadow mode it logs a `would-nudge` event instead; under `TickStage::Nudge` it sends the line and logs `nudge`.
+    /// ride in the finding's detail), only while the screen shows the idle prompt, and never into a session that is not a task's.
     /// The verdict a `stuck` finding of this session would carry on this look, with the words already nudged in the
     /// episode carried over from the open finding's detail. A detail that does not parse starts the memory afresh.
     fn stuck_verdict(
@@ -3098,9 +3214,9 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Types the nudge due for the cause into the session's pane (see `StuckVerdict::nudge_due`) and returns whether it
-    /// did. In shadow mode it logs a `would-nudge` event instead; under `TickStage::Nudge` it sends the line and Enter and
-    /// logs `nudge`. The word counts as nudged once the line is in the pane, even when Enter then fails, so a stranded
-    /// line is reported as a tick error and never typed twice; a line that could not be typed is tried again later.
+    /// did: it sends the line and Enter and logs `nudge`. The word counts as nudged once the line is in the pane, even
+    /// when Enter then fails, so a stranded line is reported as a tick error and never typed twice; a line
+    /// that could not be typed is tried again later.
     fn nudge(
         &mut self,
         state: TaskState,
@@ -3115,18 +3231,6 @@ impl<'b> Run<'_, 'b> {
         };
         let word = cause.word();
         let actor = self.actor();
-        if !self.acts(TickStage::Nudge) {
-            verdict.nudged.push(word.to_owned());
-            let data = serde_json::json!({ "cause": word, "text": line });
-            self.store.append_event(
-                actor,
-                Some(id),
-                Some(&session.id),
-                EVENT_WOULD_NUDGE,
-                &data,
-            )?;
-            return Ok(true);
-        }
         let host = self.env().host;
         let key = format!("nudge:{}", session.id);
         if let Err(error) = host.send_text(surface, &line) {
@@ -3171,11 +3275,7 @@ impl<'b> Run<'_, 'b> {
         };
         let mut notice = format!("{name} looks stuck{place}: {}", verdict.line());
         if nudged {
-            notice.push_str(if self.acts(TickStage::Nudge) {
-                " (nudged)"
-            } else {
-                " (would nudge)"
-            });
+            notice.push_str(" (nudged)");
         }
         let actor = self.actor();
         if !verdict.informational {
