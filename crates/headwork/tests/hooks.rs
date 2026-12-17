@@ -9484,3 +9484,117 @@ fn a_hook_of_the_sessions_own_conversation_heals_a_false_interruption() {
         "nothing left to resume"
     );
 }
+
+fn started_bash(w: &mut World, id: &str) {
+    post_tool(
+        w,
+        "Bash",
+        &json!({ "command": "sleep 99", "run_in_background": true }),
+        &json!({ "backgroundTaskId": id }),
+    );
+}
+
+#[test]
+fn a_start_and_its_task_stop_in_one_turn_leave_nothing_running() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    post_tool(&mut w, "TaskStop", &json!({ "task_id": "b1" }), &json!({}));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": STOP_PROSE }),
+    );
+    assert!(
+        w.denies().iter().any(|(_, rule)| rule == "stop-unfinished"),
+        "denied: {:?}",
+        w.denies()
+    );
+}
+
+#[test]
+fn kill_shell_closes_a_start_like_task_stop() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    assert!(w.store.background_live(&w.session).unwrap(), "running");
+    post_tool(
+        &mut w,
+        "KillShell",
+        &json!({ "shell_id": "b1" }),
+        &json!({}),
+    );
+    assert!(!w.store.background_live(&w.session).unwrap(), "killed");
+}
+
+#[test]
+fn one_prompt_with_two_notifications_closes_both_starts() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    started_bash(&mut w, "b2");
+    let block = |id: &str| {
+        format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n</task-notification>"
+        )
+    };
+    let both = json!({ "prompt": format!("{}\n{}", block("b1"), block("b2")) });
+    w.hook(HookEvent::UserPromptSubmit, &both);
+    assert!(
+        !w.store.background_live(&w.session).unwrap(),
+        "both closed by one prompt"
+    );
+}
+
+#[test]
+fn a_session_end_closes_the_keyed_starts_of_the_session() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    assert!(w.store.background_live(&w.session).unwrap(), "running");
+    w.hook(HookEvent::SessionEnd, &json!({ "reason": "clear" }));
+    assert!(
+        !w.store.background_live(&w.session).unwrap(),
+        "a conversation switch ends its background work"
+    );
+}
+
+#[test]
+fn a_shell_of_claude_lets_the_stop_through_and_without_it_the_stop_is_denied() {
+    let stop = json!({ "last_assistant_message": STOP_PROSE });
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.slots.set_shell(true);
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(w.denies().len(), 0, "a shell runs: {:?}", w.denies());
+    w.slots.set_shell(false);
+    w.hook(HookEvent::Stop, &stop);
+    assert!(
+        w.denies().iter().any(|(_, rule)| rule == "stop-unfinished"),
+        "no shell: {:?}",
+        w.denies()
+    );
+}
+
+#[test]
+fn the_tick_counts_a_keyed_start_of_an_earlier_turn_as_background_work() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "later" }));
+    let facts =
+        headwork::ops::waiting::busy_facts(&w.store, w.task.id, &w.session, None, &Vec::new)
+            .unwrap();
+    assert!(facts.background_work, "still running after a prompt");
+    assert!(!facts.shell_running, "not read when work shows");
+    post_tool(&mut w, "TaskStop", &json!({ "task_id": "b1" }), &json!({}));
+    let facts =
+        headwork::ops::waiting::busy_facts(&w.store, w.task.id, &w.session, None, &Vec::new)
+            .unwrap();
+    assert!(!facts.background_work, "stopped");
+}

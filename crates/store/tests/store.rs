@@ -2977,3 +2977,205 @@ fn an_unkeyed_background_start_lasts_for_the_turn() {
         "forgotten after a user prompt"
     );
 }
+
+#[test]
+fn a_final_notice_closes_the_keyed_start_and_then_the_unkeyed_one() {
+    let (store, task, id) = hook_world();
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    event("prompt", serde_json::json!({ "notification": false }));
+    event("tool-used", keyed_start("b1"));
+    event(
+        "tool-used",
+        serde_json::json!({ "tool": "Bash", "background": true }),
+    );
+    event("prompt", notice("b1", true));
+    assert!(
+        store.background_live(&id).unwrap(),
+        "the keyed start is closed, the unkeyed one still runs"
+    );
+    event("prompt", notice("unknown", true));
+    assert!(
+        !store.background_live(&id).unwrap(),
+        "a notice of an unknown id closes the unkeyed start"
+    );
+}
+
+#[test]
+fn neutral_and_non_final_notices_do_not_close_an_unkeyed_start() {
+    let (store, task, id) = hook_world();
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    event("prompt", serde_json::json!({ "notification": false }));
+    event(
+        "tool-used",
+        serde_json::json!({ "tool": "Bash", "background": true }),
+    );
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "agent": "x", "final": true, "neutral": true }),
+    );
+    assert!(store.background_live(&id).unwrap(), "a neutral notice");
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "agent": "y", "final": false }),
+    );
+    assert!(store.background_live(&id).unwrap(), "a non-final notice");
+}
+
+#[test]
+fn a_notice_lists_every_keyed_start_it_ends() {
+    let (store, task, id) = hook_world();
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    event("tool-used", keyed_start("b1"));
+    event("tool-used", keyed_start("b2"));
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "agent": "b9", "final": true, "ended": ["b1"] }),
+    );
+    assert!(store.background_live(&id).unwrap(), "b2 still runs");
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "agent": "b9", "final": true, "ended": ["b2"] }),
+    );
+    assert!(!store.background_live(&id).unwrap(), "both ended");
+}
+
+#[test]
+fn a_keyed_start_older_than_the_age_limit_is_over() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    let config = config();
+    store.sync_projects(&config).unwrap();
+    let task = create(&mut store, &config, "me-sim", "sand");
+    let id = "0b6c1d2e-0000-4000-8000-0000000000bb";
+    store
+        .record_session(
+            &NewSession {
+                id: id.to_owned(),
+                task_id: Some(task.id),
+                role: Role::Worker,
+                rc_name: "me-sim-sand".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: Some("surf-1".to_owned()),
+            },
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(id),
+            "tool-used",
+            &keyed_start("b1"),
+        )
+        .unwrap();
+    assert!(store.background_live(id).unwrap(), "fresh");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1) WHERE type = 'tool-used'",
+        [format!(
+            "-{} seconds",
+            headwork_store::BACKGROUND_MAX_AGE + 60
+        )],
+    )
+    .unwrap();
+    assert!(!store.background_live(id).unwrap(), "past the age limit");
+}
+
+#[test]
+fn a_session_end_closes_the_keyed_starts_before_it() {
+    let (store, task, id) = hook_world();
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    event("tool-used", keyed_start("b1"));
+    assert!(store.background_live(&id).unwrap(), "live");
+    event(
+        headwork_store::EVENT_SESSION_END,
+        serde_json::json!({ "reason": "clear" }),
+    );
+    assert!(!store.background_live(&id).unwrap(), "closed by the end");
+    event("tool-used", keyed_start("b2"));
+    assert!(
+        store.background_live(&id).unwrap(),
+        "a start after the end counts"
+    );
+}
+
+#[test]
+fn the_events_session_index_exists_and_its_migration_reruns() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    drop(Store::open(&path).unwrap());
+    let count = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'events_session' AND tbl_name = 'events'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(count(&conn), 1, "a fresh store has the index");
+    conn.execute_batch("DROP INDEX events_session; PRAGMA user_version = 66;")
+        .unwrap();
+    drop(conn);
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(count(&conn), 1, "migration 67 recreated it");
+    conn.execute_batch("PRAGMA user_version = 66;").unwrap();
+    drop(conn);
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        count(&conn),
+        1,
+        "rerunning over an existing index does not fail"
+    );
+}
+
+#[test]
+fn an_ask_of_an_ended_session_that_is_not_the_newest_does_not_count() {
+    let (mut store, task, id) = hook_world();
+    ask_for(&mut store, &task, Some(&id));
+    assert!(store.ask_open(&id, None).unwrap(), "live session");
+    store.session_ended(&id, Some(0)).unwrap();
+    assert!(
+        store.ask_open(&id, None).unwrap(),
+        "an ended newest session still counts"
+    );
+    store
+        .record_session(
+            &NewSession {
+                id: "0b6c1d2e-0000-4000-8000-0000000000cc".to_owned(),
+                task_id: Some(task.id),
+                role: Role::Worker,
+                rc_name: "me-sim-sand".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: Some("surf-2".to_owned()),
+            },
+            Actor::User,
+        )
+        .unwrap();
+    assert!(
+        !store.ask_open(&id, None).unwrap(),
+        "ended and no longer the newest"
+    );
+}
