@@ -196,7 +196,7 @@ fn a_spawn_touches_its_session_and_a_failed_touch_does_not_fail_it() {
 }
 
 #[test]
-fn the_tick_touches_a_live_session_with_no_client_every_pass() {
+fn the_tick_touches_a_live_session_with_no_client_once() {
     let labels = common::tempdir();
     std::fs::create_dir_all(labels.path().join("old-task")).unwrap();
     std::fs::create_dir_all(labels.path().join("gone-task")).unwrap();
@@ -213,6 +213,20 @@ fn the_tick_touches_a_live_session_with_no_client_every_pass() {
         "host-session-touched",
         "event"
     );
+    assert!(
+        labels.path().join("old-task/.touched").is_file(),
+        "the touch is recorded"
+    );
+}
+
+#[test]
+fn a_session_the_tick_already_touched_is_not_touched_again() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("old-task")).unwrap();
+    std::fs::write(labels.path().join("old-task/.touched"), b"").unwrap();
+    let recorder = Recorder::answering(&[&live(&["old-task"]).text()]);
+    host(&recorder, labels.path()).touch_untouched().unwrap();
+    assert!(touches(&recorder).is_empty(), "no second touch");
 }
 
 #[test]

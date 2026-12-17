@@ -203,6 +203,32 @@ pub fn is_headwork_line(prompt: &str) -> bool {
     prompt.trim_start().starts_with("headwork: ")
 }
 
+/// Whether a prompt is only a terminal's reply to a query, not typed by the user.
+///
+/// Such as the Primary Device Attributes answer `[?61;6;7;21;22;23;24;28;32;42c` (its `ESC` often lost on the way), a
+/// cursor position report or a focus event.
+#[must_use]
+pub fn is_terminal_reply(prompt: &str) -> bool {
+    let text = prompt.trim().trim_start_matches('\u{1b}');
+    let Some(body) = text.strip_prefix('[') else {
+        return false;
+    };
+    let Some(final_byte) = body.chars().last() else {
+        return false;
+    };
+    let params = body
+        .strip_suffix(final_byte)
+        .unwrap_or_default()
+        .trim_start_matches(['?', '>', '=']);
+    let numeric = params.chars().all(|c| c.is_ascii_digit() || c == ';');
+    match final_byte {
+        'c' => numeric,
+        'R' | 'n' => numeric && !params.is_empty(),
+        'I' | 'O' => params.is_empty(),
+        _ => false,
+    }
+}
+
 /// The line typed to a quiet session whose stall has the cause with this [`StuckCause::word`].
 #[must_use]
 pub fn quiet_line(cause: &StuckCause) -> String {
@@ -352,6 +378,27 @@ mod tests {
             "headwork: review 4 finished: read its result."
         ));
         assert!(!is_headwork_line("fix the headwork: config"));
+    }
+
+    #[test]
+    fn terminal_replies_are_told_from_typed_text() {
+        let table: &[(&str, bool)] = &[
+            ("[?61;6;7;21;22;23;24;28;32;42c", true),
+            ("\u{1b}[?61;6;7;21;22;23;24;28;32;42c\n", true),
+            ("[>0;10;1c", true),
+            ("[12;40R", true),
+            ("[I", true),
+            ("[c", true),
+            ("fix the c", false),
+            ("[ ] todo c", false),
+            ("[?abc", false),
+            ("[", false),
+            ("", false),
+            ("[1;2x", false),
+        ];
+        for (text, expected) in table {
+            assert_eq!(is_terminal_reply(text), *expected, "{text:?}");
+        }
     }
 
     #[test]
