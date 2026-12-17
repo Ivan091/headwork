@@ -249,7 +249,7 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
 ## Fixes since the adapter
 
 Every Zellij fix merged after the adapter (`55903b98`, PR #324), by area: what broke, what fixed it, and the test that
-covers it. Backlog items are `item N`, pull requests `#N`. Tests are in `crates/adapters/tests/zellij.rs` unless named
+covers it. Backlog items are `item N`, pull requests `#N`. Tests are in `crates/adapters/tests/zellij/` unless named
 otherwise.
 
 ### Sessions and touch
@@ -260,7 +260,7 @@ otherwise.
 | item 102, #490 | Zellij 0.46 deletes a session that never had client input when the user switches away (upstream #5879); the worker was lost as `process-lost` | A pty client (`Runner::touch_client`, `portable-pty`) pressed `Ctrl o`, `Esc` once per session, with markers and three tries; the tick stage `session_touches`; `session_deleted` and the event `host-session-deleted` in `lost.rs` | Superseded by #500 below; kept: `a_lost_session_the_host_deleted_says_so_in_the_event_and_the_recap` and `a_lost_session_the_host_still_has_keeps_the_plain_recap` (`crates/headwork/tests/tick.rs`) |
 | item 794, #492 | On Windows the touch client never attached: ConPTY's cursor query (`ESC[6n`) went unanswered, so every touch timed out after 8 s | `CursorQueries` counts the queries in the client's output, also split across reads, and `touch_client` answers each with `ESC[1;1R` | `cursor_queries_are_counted_also_when_split_across_reads`; `crates/adapters/tests/zellij_touch.rs` (live, real session) |
 | item 802, #500 | `Ctrl o` and `Esc` do not count as input (`terminal_command_submitted` is set only by an Enter), so touched sessions were still deleted; markers left sessions untouched for good | `touch` writes `\r` through a real client on every open and spawn (`spawn`, `ensure_workspace`, `ensure_workspace_in`), at most once a second (`TOUCH_DEBOUNCE`); the tick stage `session_touches` touches, every slow pass, every live session with a label folder and no client (see "Session lifetime on a switch away"); markers, attempts, the locked-mode skip and the `zellij-locked` doctor check removed | `a_new_session_is_touched_and_the_event_says_so`, `a_burst_of_touches_in_one_second_costs_one_client`, `an_existing_session_is_touched_when_it_is_opened_again`, `a_spawn_touches_its_session_and_a_failed_touch_does_not_fail_it`, `the_tick_touches_a_live_session_with_no_client_every_pass`; `the_tick_gives_the_host_a_chance_to_touch_untouched_sessions` (`crates/headwork/tests/tick.rs`) |
-| item 795, #505 | The Enter touch was unverified on Windows; a session that ended while the tick listed its panes failed the pass with a parse error | Live check: a touched session survived `Ctrl o w`, an untouched one was deleted **[V]**; `Zellij::listed` re-lists sessions when `list-panes` prints something it cannot parse and reports a vanished session as not found, which `surfaces` treats as gone | The live check; not yet covered by a unit test (planned in item 810) |
+| item 795, #505 | The Enter touch was unverified on Windows; a session that ended while the tick listed its panes failed the pass with a parse error | Live check: a touched session survived `Ctrl o w`, an untouched one was deleted **[V]**; `Zellij::listed` re-lists sessions when `list-panes` prints something it cannot parse and reports a vanished session as not found, which `surfaces` treats as gone | The live check; `a_session_that_ended_while_its_panes_were_listed_has_no_surfaces` (`crates/adapters/tests/zellij/sessions.rs`) |
 
 ### Pane lookup
 
