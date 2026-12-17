@@ -171,7 +171,9 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
     if !stops_unfinished(facts) {
         return Decision::Allow;
     }
-    if facts.waiting_on.is_none() && (facts.merged_pr || matches!(facts.task, Some(TaskState::Merged))) {
+    if facts.waiting_on.is_none()
+        && (facts.merged_pr || matches!(facts.task, Some(TaskState::Merged)))
+    {
         return Decision::deny(
             RuleId::StopMergedNotDone,
             "your pull request merged and nothing is left open: call the headwork `done` tool to close the task \

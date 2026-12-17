@@ -618,9 +618,8 @@ pub struct HooksConfig {
     /// [`PUSH_SETTLE_MS_MAX`].
     #[serde(skip_serializing)]
     pub push_settle_ms: u32,
-    /// The stop gate presumes the user in a live chat for this long after their last prompt (or `push_window_secs` if
-    /// that is longer), so a turn another session's message started during the chat is no silent stop. `0` leaves
-    /// the stop gate on `push_window_secs` alone.
+    /// Retired 2026-12-17: the stop gate no longer presumes the user in a live chat, so nothing reads it; the key still
+    /// loads (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
     #[serde(skip_serializing)]
     pub stop_presence_secs: u32,
     /// A sent file counts for a review ask within this many seconds.
