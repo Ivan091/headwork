@@ -4587,3 +4587,60 @@ fn stop_after_reporting_done() {
         assert_eq!(stop(*facts), *expected, "{why}");
     }
 }
+
+#[test]
+fn reset_soft_moving_table() {
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "git reset --soft origin/master",
+            Some(RuleId::ResetSoftMoving),
+        ),
+        (
+            "git reset -q --soft origin/master",
+            Some(RuleId::ResetSoftMoving),
+        ),
+        (
+            "git reset --soft origin/master~1",
+            Some(RuleId::ResetSoftMoving),
+        ),
+        (
+            "git reset --soft upstream/main",
+            Some(RuleId::ResetSoftMoving),
+        ),
+        (
+            "git reset --soft refs/remotes/origin/master",
+            Some(RuleId::ResetSoftMoving),
+        ),
+        ("git reset --soft @{u}", Some(RuleId::ResetSoftMoving)),
+        (
+            "git reset --soft @{upstream}",
+            Some(RuleId::ResetSoftMoving),
+        ),
+        ("git reset --soft sand@{u}", Some(RuleId::ResetSoftMoving)),
+        (
+            "git -C . reset --soft origin/master",
+            Some(RuleId::ResetSoftMoving),
+        ),
+        (
+            "git reset --soft \"$(git merge-base HEAD origin/master)\"",
+            None,
+        ),
+        ("git reset --soft HEAD~2", None),
+        ("git reset --soft feature/x", None),
+        ("git reset --mixed origin/master", None),
+        ("git reset origin/master", None),
+        ("git reset --soft abc1234", None),
+        ("git log origin/master", None),
+    ];
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&worker("sand"), &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        RuleId::ResetSoftMoving.mode(),
+        headwork_core::vocabulary::RuleMode::Log
+    );
+}

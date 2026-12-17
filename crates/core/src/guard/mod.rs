@@ -14,6 +14,7 @@ mod hook_cli;
 mod merge_ask;
 pub mod paths;
 mod pr_comment;
+mod reset_soft;
 pub mod shell;
 pub mod stop;
 mod worktree_add;
@@ -656,6 +657,7 @@ fn check_worker_command(
             "never commit on the default branch: create a kebab-case branch first",
         ),
         "push" => check_push(scope, &args, on_default),
+        "reset" => reset_soft::check_reset_soft(&args).unwrap_or(Decision::Allow),
         _ => Decision::Allow,
     }
 }

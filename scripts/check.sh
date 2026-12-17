@@ -173,6 +173,32 @@ else
   printf 'not a pull request run: the Migration: line of the body is checked in the pull request gate\n'
 fi
 
+step "rollback check"
+bash scripts/test-rollback-check.sh
+rollback_base=$(git rev-parse --verify -q origin/master || git rev-parse --verify -q master || true)
+if [[ -z "$rollback_base" ]]; then
+  printf 'no master ref to compare against\n'
+  exit 1
+fi
+if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && -f "${GITHUB_EVENT_PATH:-}" ]]; then
+  rollback_body=$(mktemp)
+  number=$(node scripts/pr-body.js --number)
+  live=false
+  if [[ -n "${GH_TOKEN:-}" && -n "$number" ]]; then
+    if gh pr view "$number" --repo "${GITHUB_REPOSITORY:-}" --json body -q .body > "$rollback_body"; then
+      live=true
+    fi
+  fi
+  if [[ "$live" == false ]]; then
+    node scripts/pr-body.js > "$rollback_body"
+  fi
+  rollback_base="origin/${GITHUB_BASE_REF:-master}"
+  bash scripts/rollback-check.sh "$rollback_base" "$rollback_body"
+  rm -f "$rollback_body"
+else
+  bash scripts/rollback-check.sh "$rollback_base"
+fi
+
 step "generated reference"
 if ! cargo run -q --locked -p headwork -- config reference | diff -u docs/reference.md -; then
   printf 'docs/reference.md is stale: regenerate it with `headwork config reference > docs/reference.md`\n'

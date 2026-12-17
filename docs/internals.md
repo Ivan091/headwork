@@ -230,7 +230,9 @@ tree), parsed and checked by `core/src/migrate.rs`, recorded per machine in `mig
 finding `migration-pending` (which reaches the user through the notifier and the digest) surface pending notes (a note the installed build does not carry yet is `unreleased` and waits; exit 5 of `apply`, `docs/decisions/2026-12-10-notes-wait-for-release.md`)
 (the `update.json` notices were removed on 2026-12-08);
 `scripts/check.sh` validates `migrations/` and, on a pull request, its `Migration:` line; `release.yml` lists new notes in the
-release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`.
+release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`. A body line `Rollback: <reason>` lets a
+change through that goes back to an older master version of a file (`scripts/rollback-check.sh`, a step of `check.sh`;
+`docs/decisions/2026-12-17-rollback-guard.md`).
 The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `core/src/backlog.rs` parses and renders `backlog.md` (pure),
 `store/src/backlog.rs` holds the rows (`backlog_items`) and `backlog_files`, `ops/backlog.rs` imports, exports and changes items for `headwork backlog` and
 the console. `headwork backlog export --file P` writes the generated file on demand only (nothing exports after a change, a close or in
