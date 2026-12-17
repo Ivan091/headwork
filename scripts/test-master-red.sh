@@ -13,24 +13,25 @@ fi
 
 tmp="$(mktemp -d "${HEADWORK_TEST_TMP:-${TMPDIR:-/tmp}}/master-red.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/bin"
-cat >"$tmp/bin/gh" <<'GH'
-#!/usr/bin/env bash
-echo "gh $*" >>"$FAKE_GH_LOG"
-case "$1 $2" in
-"api repos/o/r/actions/runs/7/jobs"*) cat "$FAKE_JOBS" ;;
-"api repos/o/r/actions/runs/7") echo "$FAKE_STATUS" ;;
-"run rerun")
-    if [ -n "${FAKE_RERUN_ERR:-}" ]; then echo "$FAKE_RERUN_ERR" >&2; exit 1; fi
-    ;;
-*) exit 0 ;;
-esac
-GH
-chmod +x "$tmp/bin/gh"
+gh() {
+    echo "gh $*" >>"$FAKE_GH_LOG"
+    case "$1 $2" in
+    "api repos/o/r/actions/runs/7/jobs"*) cat "$FAKE_JOBS" ;;
+    "api repos/o/r/actions/runs/7") echo "$FAKE_STATUS" ;;
+    "run rerun")
+        if [ -n "${FAKE_RERUN_ERR:-}" ]; then
+            echo "$FAKE_RERUN_ERR" >&2
+            return 1
+        fi
+        ;;
+    *) return 0 ;;
+    esac
+}
+export -f gh
 
 run_master_red() {
     : >"$tmp/log"
-    PATH="$tmp/bin:$PATH" FAKE_GH_LOG="$tmp/log" FAKE_JOBS="$tmp/jobs.json" GITHUB_REPOSITORY=o/r RUN_ID=7 \
+    FAKE_GH_LOG="$tmp/log" FAKE_JOBS="$tmp/jobs.json" GITHUB_REPOSITORY=o/r RUN_ID=7 \
         HEAD_SHA=0123456789abcdef CONCLUSION=failure RUN_ATTEMPT=1 bash "$here/master-red.sh" >"$tmp/out" 2>&1
 }
 
