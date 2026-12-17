@@ -593,6 +593,81 @@ impl Store {
         })
     }
 
+    /// Whether background work the session started since it began still runs, by the ids the events carry.
+    ///
+    /// A start (a `tool-used` event with `background` and a `key`: the `backgroundTaskId`, `taskId` or `agentId` Claude
+    /// Code answered with) is open until a later notification prompt names the same id and is `final` (a `Monitor`'s
+    /// event notifications are not), or a `TaskStop` names it in `stopped`. Starts with no key count as
+    /// [`TurnSoFar::background`] does, within the turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn background_live(&self, session: &str) -> Result<bool, StoreError> {
+        let keyed: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events s WHERE s.session_id = ?1 AND s.type = ?2
+                 AND json_extract(s.data, '$.background') = 1 AND json_extract(s.data, '$.key') IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ?1 AND e.id > s.id AND (
+                     (e.type = ?3 AND json_extract(e.data, '$.notification') = 1
+                         AND COALESCE(json_extract(e.data, '$.final'), 1)
+                         AND json_extract(e.data, '$.agent') = json_extract(s.data, '$.key'))
+                     OR (e.type = ?2 AND json_extract(e.data, '$.stopped') = json_extract(s.data, '$.key')))))",
+            params![session, EVENT_TOOL, EVENT_PROMPT],
+            |row| row.get(0),
+        )?;
+        if keyed {
+            return Ok(true);
+        }
+        let since: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM events WHERE session_id = ?1 AND type = ?2
+                 AND NOT COALESCE(json_extract(data, '$.notification'), 0)",
+            params![session, EVENT_PROMPT],
+            |row| row.get(0),
+        )?;
+        let started: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
+                 AND json_extract(data, '$.background') = 1 AND json_extract(data, '$.key') IS NULL",
+            params![session, since, EVENT_TOOL],
+            |row| row.get(0),
+        )?;
+        if started == 0 {
+            return Ok(false);
+        }
+        let finished: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT COALESCE(json_extract(e.data, '$.agent'), e.id)) FROM events e
+                 WHERE e.session_id = ?1 AND e.id > ?2 AND e.type = ?3
+                 AND json_extract(e.data, '$.notification') = 1
+                 AND COALESCE(json_extract(e.data, '$.final'), 1)
+                 AND NOT COALESCE(json_extract(e.data, '$.neutral'), 0)
+                 AND NOT EXISTS (SELECT 1 FROM events s WHERE s.session_id = ?1 AND s.type = ?4
+                     AND json_extract(s.data, '$.key') = json_extract(e.data, '$.agent'))",
+            params![session, since, EVENT_PROMPT, EVENT_TOOL],
+            |row| row.get(0),
+        )?;
+        Ok(started > finished)
+    }
+
+    /// Whether an ask waits on the user now for the session or its task: an open or pending ask of the session, or one
+    /// [`Store::open_ask_for_task`] finds for the task.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn ask_open(&self, session: &str, task: Option<TaskId>) -> Result<bool, StoreError> {
+        let own: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM asks WHERE session_id = ?1 AND state IN ('pending', 'open'))",
+            params![session],
+            |row| row.get(0),
+        )?;
+        if own {
+            return Ok(true);
+        }
+        match task {
+            Some(task) => Ok(self.open_ask_for_task(task)?.is_some()),
+            None => Ok(false),
+        }
+    }
+
     /// The newest open ask of a session.
     ///
     /// # Errors

@@ -742,9 +742,11 @@ text_enum!(
         AskReviewFile => "ask-review-file",
         /// An ask headed `Proposals` while the task has no stored round: the `proposals` tool writes the round first.
         ProposalsUnstored => "proposals-unstored",
-        /// A worker stops while working, without asking, reporting or closing.
+        /// A worker of an open task (working, in review or merged) stops with no way out: it is not done, no ask of it is
+        /// open and nothing running will wake it.
         StopUnfinished => "stop-unfinished",
-        /// A worker stops while waiting on its pull request, review or job with no `headwork wait` running.
+        /// Retired 2026-12-17: folded into `stop-unfinished`, whose refusal names the unwatched target; kept so events
+        /// that hold it still read.
         StopWaitUnwatched => "stop-wait-unwatched",
         /// A worker stops although its pull request merged and its task has nothing left open, without calling `done`.
         StopMergedNotDone => "stop-merged-not-done",
@@ -806,6 +808,7 @@ impl RuleId {
             | Self::UserOnly
             | Self::StopUnfinished
             | Self::StopReportedDone
+            | Self::StopMergedNotDone
             | Self::WorkerAdmin
             | Self::HeavyUngated
             | Self::WorkerHookCli
@@ -830,7 +833,6 @@ impl RuleId {
             | Self::WorkerGitOutside
             | Self::AskPush
             | Self::StopWaitUnwatched
-            | Self::StopMergedNotDone
             | Self::ReviewerWrite
             | Self::ExploreWrite
             | Self::ExploreQuestionsUnasked
