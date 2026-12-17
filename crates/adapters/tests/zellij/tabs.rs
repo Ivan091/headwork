@@ -362,10 +362,34 @@ fn a_bare_task_session_is_still_ended_with_project_sessions() {
     assert_eq!(
         recorder.calls(),
         [
+            "-s headwork-item-816-fix action list-tabs -j",
             "kill-session headwork-item-816-fix",
             "delete-session headwork-item-816-fix"
         ],
         "the task's own fallback session goes"
+    );
+}
+
+#[test]
+fn a_bare_session_with_several_tabs_is_kept_though_no_project_names_it() {
+    let labels = common::tempdir();
+    let listed = tabs(&[(0, 0, "alpha"), (3, 1, "beta")]);
+    let recorder = Recorder::answering(&[&listed]);
+    let zellij = projects(&recorder, labels.path());
+    zellij
+        .close_workspace(&WorkspaceId("renamed-project".to_owned()))
+        .unwrap();
+    assert_eq!(
+        recorder.calls(),
+        ["-s renamed-project action list-tabs -j"],
+        "only the tabs were read"
+    );
+    assert!(
+        zellij
+            .take_events()
+            .iter()
+            .any(|event| event.kind == EVENT_SHARED_SESSION_KEPT),
+        "an event records it"
     );
 }
 

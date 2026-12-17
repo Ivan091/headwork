@@ -108,7 +108,8 @@ pub(super) fn open(store: &mut Store, env: &Env<'_>, opening: &Opening<'_>) -> R
 /// `workspaces` or `panes` mode, closes when no other surface holds a session (helpers do not count); in `tabs` mode a
 /// plain task's workspace closes when it holds nothing else. Otherwise only the surface closes: a pane whose last
 /// surface it was leaves the layout and the host gives its space to the panes beside it. Placeholders that builds
-/// before this one left in the workspace close first.
+/// before this one left in the workspace close first. A workspace the host keeps open (a shared Zellij session) closes
+/// only the surface.
 ///
 /// # Errors
 ///
@@ -137,7 +138,9 @@ pub fn release(
         };
         if last {
             host.close_workspace(workspace)?;
-            return Ok(());
+            if !host.workspace_exists(workspace)? {
+                return Ok(());
+            }
         }
     }
     host.close_surface(surface)?;

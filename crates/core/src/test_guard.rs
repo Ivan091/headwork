@@ -11,6 +11,7 @@
 //! after the real parent ended does not make an unrelated process look like an ancestor.
 
 use crate::process::START_SLACK_S;
+use crate::reap::stem;
 
 /// One row of the process table the guard reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,14 +68,6 @@ pub enum KillVerdict {
     Refused(Refusal),
 }
 
-fn stem(image: &str) -> String {
-    let name = image.rsplit(['/', '\\']).next().unwrap_or(image);
-    let lower = name.to_ascii_lowercase();
-    lower
-        .strip_suffix(".exe")
-        .map_or_else(|| lower.clone(), str::to_owned)
-}
-
 /// Whether a process is a test runner: `cargo test`, `cargo t`, `cargo nextest`, or `cargo-nextest` itself.
 ///
 /// The cargo subcommand is the first argument after the program that is neither a toolchain (`+stable`) nor a flag.
@@ -128,34 +121,43 @@ pub fn runner(table: &[Process], me: u32) -> Option<&Process> {
         .find(|process| is_runner(&process.image, &process.argv))
 }
 
+fn recorded(spawned: &[Spawned], process: &Process) -> bool {
+    spawned.iter().any(|record| {
+        record.pid == process.pid && record.started.abs_diff(process.started) <= START_SLACK_S
+    })
+}
+
+/// Whether `me` runs under test: a test runner is among its ancestors, or it descends from a program a test started
+/// detached (whose parent, and so the link to the runner, may be gone).
+#[must_use]
+pub fn under_test(table: &[Process], me: u32, spawned: &[Spawned]) -> bool {
+    ancestry(table, me).iter().enumerate().any(|(at, process)| {
+        (at > 0 && is_runner(&process.image, &process.argv)) || recorded(spawned, process)
+    })
+}
+
 /// Whether `me` may end the process `target` (and its tree).
 ///
-/// Not under test, everything is allowed. Under test, an ancestor of `me` is refused, and so is any process whose own
-/// ancestry reaches neither the runner nor a program in `spawned` (matched by pid and start time). A target that does
-/// not run is allowed: there is nothing to end.
+/// Not under test ([`under_test`]), everything is allowed. Under test, an ancestor of `me` is refused, and so is any
+/// process whose own ancestry reaches neither a test runner nor a program in `spawned` (matched by pid and start
+/// time). A target that does not run is allowed: there is nothing to end.
 #[must_use]
 pub fn judge_kill(table: &[Process], me: u32, target: u32, spawned: &[Spawned]) -> KillVerdict {
-    let mine = ancestry(table, me);
-    let Some(root) = mine
+    if !under_test(table, me, spawned) {
+        return KillVerdict::NotUnderTest;
+    }
+    if ancestry(table, me)
         .iter()
         .skip(1)
-        .find(|process| is_runner(&process.image, &process.argv))
-    else {
-        return KillVerdict::NotUnderTest;
-    };
-    if mine.iter().skip(1).any(|process| process.pid == target) {
+        .any(|process| process.pid == target)
+    {
         return KillVerdict::Refused(Refusal::Ancestor);
     }
     if find(table, target).is_none() {
         return KillVerdict::Allowed;
     }
-    let started_by_test = |process: &&Process| {
-        process.pid == root.pid
-            || spawned.iter().any(|record| {
-                record.pid == process.pid
-                    && record.started.abs_diff(process.started) <= START_SLACK_S
-            })
-    };
+    let started_by_test =
+        |process: &&Process| is_runner(&process.image, &process.argv) || recorded(spawned, process);
     if ancestry(table, target).iter().any(started_by_test) {
         KillVerdict::Allowed
     } else {
@@ -166,12 +168,12 @@ pub fn judge_kill(table: &[Process], me: u32, target: u32, spawned: &[Spawned]) 
 /// The prefix of a Zellij session a test may close.
 pub const TEST_SESSION_PREFIX: &str = "hw-test-";
 
-/// What a Zellij command would close or take over, when it is one the guard watches.
+/// What a Zellij command would change, when it is one the guard watches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZellijTarget {
-    /// A verb on one named session.
+    /// A command on one named session.
     Session(String),
-    /// A verb on every session, or on a session the command does not name.
+    /// A command on every session, or on a session the command does not name.
     Unnamed,
 }
 
@@ -179,12 +181,15 @@ const ZELLIJ_SESSION_VERBS: [&str; 3] = ["kill-session", "delete-session", "atta
 
 const ZELLIJ_ALL_VERBS: [&str; 2] = ["kill-all-sessions", "delete-all-sessions"];
 
-const ZELLIJ_ACTIONS: [&str; 3] = ["close-pane", "quit", "close-tab"];
+const ZELLIJ_SESSION_COMMANDS: [&str; 2] = ["run", "quit"];
 
-/// The session a destructive Zellij command acts on, or `None` for a command the guard lets through.
+const ZELLIJ_READ_ACTIONS: [&str; 3] = ["list-", "dump-", "query-"];
+
+/// The session a Zellij command that changes a session acts on, or `None` for a command the guard lets through.
 ///
-/// Watched: `kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `attach`, `quit`,
-/// `action close-tab*`, `action close-pane` and `action quit`.
+/// Watched: `kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `attach`, `quit`, `run`, and
+/// every `action` but the reading ones (`list-*`, `dump-*`, `query-*`): closing a tab or a pane, and also typing into
+/// one (`write-chars`, `send-keys`), which is how the exit ladder ends a session.
 #[must_use]
 pub fn zellij_target(args: &[&str]) -> Option<ZellijTarget> {
     let mut session: Option<&str> = None;
@@ -197,29 +202,26 @@ pub fn zellij_target(args: &[&str]) -> Option<ZellijTarget> {
             break arg;
         }
     };
-    if ZELLIJ_ALL_VERBS.contains(&verb) {
-        return Some(ZellijTarget::Unnamed);
-    }
     let named = |name: Option<&str>| {
         name.map_or(ZellijTarget::Unnamed, |name| {
             ZellijTarget::Session(name.to_owned())
         })
     };
-    if ZELLIJ_SESSION_VERBS.contains(&verb) {
-        return Some(named(rest.find(|arg| !arg.starts_with('-'))));
-    }
-    if verb == "quit" {
-        return Some(named(session));
-    }
-    if verb == "action" {
+    if ZELLIJ_ALL_VERBS.contains(&verb) {
+        Some(ZellijTarget::Unnamed)
+    } else if ZELLIJ_SESSION_VERBS.contains(&verb) {
+        Some(named(rest.find(|arg| !arg.starts_with('-'))))
+    } else if verb == "action" {
         let action = rest.find(|arg| !arg.starts_with('-'))?;
-        if ZELLIJ_ACTIONS.iter().any(|watched| {
-            action == *watched || (*watched == "close-tab" && action.starts_with("close-tab"))
-        }) {
-            return Some(named(session));
-        }
+        (!ZELLIJ_READ_ACTIONS
+            .iter()
+            .any(|read| action.starts_with(read)))
+        .then(|| named(session))
+    } else if ZELLIJ_SESSION_COMMANDS.contains(&verb) {
+        Some(named(session))
+    } else {
+        None
     }
-    None
 }
 
 /// Whether a test may run a destructive Zellij command on `target`: only on a session named `hw-test-*`.
@@ -228,11 +230,25 @@ pub fn zellij_allowed(target: &ZellijTarget) -> bool {
     matches!(target, ZellijTarget::Session(name) if name.starts_with(TEST_SESSION_PREFIX))
 }
 
-const WMUX_CLOSE_VERBS: [&str; 3] = ["close-pane", "close-surface", "close-workspace"];
+const WMUX_CLOSE_VERBS: [&str; 6] = [
+    "close-pane",
+    "close-surface",
+    "close-workspace",
+    "send",
+    "send-key",
+    "send-keys",
+];
 
-const CMUX_CLOSE_METHODS: [&str; 3] = ["surface.close", "workspace.close", "pane.close"];
+const CMUX_CLOSE_METHODS: [&str; 5] = [
+    "surface.close",
+    "workspace.close",
+    "pane.close",
+    "surface.send_text",
+    "surface.send_key",
+];
 
-/// Whether a wmux command closes or kills something (`close-pane`, `close-surface`, `close-workspace`, `agent kill`).
+/// Whether a wmux command closes, kills or types into something (`close-pane`, `close-surface`, `close-workspace`,
+/// `agent kill`, `send`).
 /// wmux names nothing a test could own, so under test every one is refused.
 #[must_use]
 pub fn wmux_closes(args: &[&str]) -> bool {
@@ -243,8 +259,10 @@ pub fn wmux_closes(args: &[&str]) -> bool {
     }
 }
 
-/// Whether a cmux command closes something (`rpc surface.close`, `rpc workspace.close`, `rpc pane.close`, or the same
-/// verbs as plain commands). Under test every one is refused.
+/// Whether a cmux command closes or types into something (`rpc surface.close`, `rpc workspace.close`,
+/// `rpc pane.close`, `rpc surface.send_text`, `rpc surface.send_key`, or the close verbs as plain commands).
+///
+/// Under test every one is refused.
 #[must_use]
 pub fn cmux_closes(args: &[&str]) -> bool {
     args.iter().take(2).any(|arg| {
@@ -436,9 +454,48 @@ mod tests {
     }
 
     #[test]
+    fn a_descendant_of_a_detached_start_runs_under_test_even_as_an_orphan() {
+        let mut table = machine();
+        table.push(proc(
+            33,
+            Some(30),
+            "headwork.exe",
+            530,
+            &["headwork", "launch"],
+        ));
+        let spawned = [Spawned {
+            pid: 30,
+            started: 520,
+        }];
+        assert!(
+            !under_test(&table, 33, &[]),
+            "without the record its runner is out of sight"
+        );
+        assert!(
+            under_test(&table, 33, &spawned),
+            "the record of the detached start says so"
+        );
+        assert_eq!(
+            judge_kill(&table, 33, 12, &spawned),
+            KillVerdict::Refused(Refusal::Outside),
+            "an orphan of a test may not end a live worker"
+        );
+        assert_eq!(
+            judge_kill(&table, 33, 30, &spawned),
+            KillVerdict::Refused(Refusal::Ancestor),
+            "nor its own parent"
+        );
+        assert_eq!(
+            judge_kill(&table, 33, 25, &spawned),
+            KillVerdict::Allowed,
+            "a sleeper of the test run may go"
+        );
+    }
+
+    #[test]
     fn zellij_verbs_name_their_session() {
         let session = |name: &str| Some(ZellijTarget::Session(name.to_owned()));
-        let cases: [(&[&str], Option<ZellijTarget>); 14] = [
+        let cases: [(&[&str], Option<ZellijTarget>); 20] = [
             (&["kill-session", "headwork"], session("headwork")),
             (
                 &["delete-session", "--force", "headwork"],
@@ -471,8 +528,31 @@ mod tests {
             (&["-s", "headwork", "action", "list-panes", "--json"], None),
             (
                 &["-s", "headwork", "action", "rename-tab-by-id", "3", "x"],
-                None,
+                session("headwork"),
             ),
+            (
+                &["-s", "headwork", "action", "write-chars", "/exit"],
+                session("headwork"),
+            ),
+            (
+                &["--session", "headwork", "action", "send-keys", "Enter"],
+                session("headwork"),
+            ),
+            (
+                &[
+                    "-s",
+                    "hw",
+                    "run",
+                    "--in-place",
+                    "--close-replaced-pane",
+                    "--",
+                    "x",
+                ],
+                session("hw"),
+            ),
+            (&["-s", "hw-test-t", "action", "list-clients"], None),
+            (&["-s", "headwork", "action", "dump-screen"], None),
+            (&["--version"], None),
             (&["list-sessions", "-n"], None),
             (&[], None),
         ];

@@ -23,7 +23,10 @@ use headwork_adapters::host::HostError;
 use headwork_adapters::host::cmux::{Cli as CmuxCli, Runner as _};
 use headwork_adapters::host::wmux::{Cli as WmuxCli, Runner as _};
 use headwork_adapters::host::zellij::{Cli as ZellijCli, Runner as _};
-use headwork_adapters::proc::{OwnedChild, ProcError, is_alive, kill_tree, spawn_detached};
+use headwork_adapters::proc::{
+    OwnedChild, ProcError, RecordedPid, end_recorded_tree, identify, is_alive, kill_one, kill_tree,
+    spawn_detached,
+};
 use headwork_adapters::test_guard::REFUSED_LOG;
 
 const ROLE: &str = "HEADWORK_GUARD_ROLE";
@@ -102,6 +105,20 @@ fn helper_guarded() {
         matches!(kill_tree(parent), Err(ProcError::Refused(_))),
         "the test binary that started this helper is an ancestor"
     );
+    let identity = identify(parent).expect("the parent runs");
+    assert!(
+        matches!(kill_one(parent, &identity), Err(ProcError::Refused(_))),
+        "kill_one refuses the ancestor too"
+    );
+    let record = RecordedPid {
+        pid: parent,
+        identity: Some(identity),
+        recorded_at: None,
+    };
+    assert!(
+        matches!(end_recorded_tree(&record), Err(ProcError::Refused(_))),
+        "end_recorded_tree refuses the ancestor too"
+    );
     let mut sleeper = helper("helper_sleeper");
     sleeper.env(ROLE, "sleeper");
     let owned = OwnedChild::spawn(&mut sleeper).unwrap();
@@ -153,6 +170,8 @@ fn refusals_are_errors_and_each_is_logged() {
     let log = std::fs::read_to_string(dir.path().join(REFUSED_LOG)).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     let expected = [
+        format!("refused=process {}", std::process::id()),
+        format!("refused=process {}", std::process::id()),
         format!("refused=process {}", std::process::id()),
         "refused=zellij kill-session headwork".to_owned(),
         "refused=zellij -s headwork action close-tab-by-id 1".to_owned(),

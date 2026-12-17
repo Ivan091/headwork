@@ -1183,8 +1183,14 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
+    /// Whether a bare session holds more than one task's tabs: with project sessions, [`CONTROL_SESSION`], a configured
+    /// project's session, or any session that lists more than one tab (so a project missing from the config, or a host
+    /// built without [`Zellij::with_shared_sessions`], still keeps it).
     fn is_shared(&self, session: &str) -> bool {
-        self.per_project && (session == CONTROL_SESSION || self.shared.contains(session))
+        self.per_project
+            && (session == CONTROL_SESSION
+                || self.shared.contains(session)
+                || self.tabs(session).is_ok_and(|tabs| tabs.len() > 1))
     }
 
     /// The same host opening `shell` in the panes [`TerminalHost::split`] makes.

@@ -3,7 +3,10 @@
 //! It reads the process table, keeps the record of the programs tests started detached, and appends every refusal to
 //! `refused-kills.log` in the tests' temporary root (`target/tmp`).
 //!
-//! The table is read only when something is about to be ended or closed, or a program is started detached; outside a
+//! The table is read only when something is about to be ended or closed, or a program is started detached, and only
+//! while `HEADWORK_TEST_TMP` is set: cargo sets it for every test binary (`.cargo/config.toml`), nextest too
+//! (`.config/nextest.toml`), and every program they start inherits it, so an installed headwork never pays for a scan.
+//! The variable only gates the scan: whether this process runs under test is still read from its ancestors. Outside a
 //! test runner every call lets the operation through.
 
 use std::io::Write as _;
@@ -18,12 +21,12 @@ pub const REFUSED_LOG: &str = "refused-kills.log";
 /// The file the programs tests started detached are recorded in, one `<pid> <start>` per line.
 pub const SPAWNED_LOG: &str = "test-spawned.log";
 
-/// The tests' temporary root: `HEADWORK_TEST_TMP` at run time, else the one this build was made with.
+/// The tests' temporary root, `HEADWORK_TEST_TMP`; while it is unset nothing runs under a test runner of this
+/// repository and the guard reads nothing.
 fn tmp_root() -> Option<PathBuf> {
     std::env::var_os("HEADWORK_TEST_TMP")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| option_env!("HEADWORK_TEST_TMP").map(PathBuf::from))
 }
 
 /// Every process with its parent and start time; the command line only for this process and its ancestors.
@@ -83,17 +86,23 @@ fn read_spawned() -> Vec<Spawned> {
         .collect()
 }
 
+/// Appends `line` to `name` in the tests' temporary root; when that fails the line goes to stderr, so a refusal is
+/// never lost without a trace.
 fn append(name: &str, line: &str) {
-    let Some(root) = tmp_root() else {
-        return;
-    };
-    drop(std::fs::create_dir_all(&root));
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join(name))
-    {
-        drop(file.write_all(line.as_bytes()));
+    let written = tmp_root()
+        .ok_or_else(|| std::io::Error::other("HEADWORK_TEST_TMP is not set"))
+        .and_then(|root| {
+            std::fs::create_dir_all(&root)?;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(root.join(name))?
+                .write_all(line.as_bytes())
+        });
+    if let Err(error) = written {
+        drop(std::io::stderr().write_all(
+            format!("headwork test guard: could not write {name} ({error}): {line}").as_bytes(),
+        ));
     }
 }
 
@@ -143,6 +152,7 @@ fn log_refusal(table: &[Process], what: &str, why: &str, caller: &Location<'_>) 
 /// (see [`test_guard::judge_kill`]); the refusal is logged. `None` lets the kill through.
 #[must_use]
 pub fn kill_refusal(target: u32, caller: &Location<'_>) -> Option<String> {
+    tmp_root()?;
     let table = read_table();
     match test_guard::judge_kill(&table, std::process::id(), target, &read_spawned()) {
         KillVerdict::NotUnderTest | KillVerdict::Allowed => None,
@@ -165,8 +175,11 @@ pub fn kill_refusal(target: u32, caller: &Location<'_>) -> Option<String> {
 /// Call it only for a command the host's guard watches. `None` lets it through.
 #[must_use]
 pub fn host_refusal(host: &str, command: &str, why: &str, caller: &Location<'_>) -> Option<String> {
+    tmp_root()?;
     let table = read_table();
-    test_guard::runner(&table, std::process::id())?;
+    if !test_guard::under_test(&table, std::process::id(), &read_spawned()) {
+        return None;
+    }
     let what = format!("{host} {command}");
     log_refusal(&table, &what, why, caller);
     Some(format!("refused under test: `{what}`: {why}"))
@@ -175,8 +188,11 @@ pub fn host_refusal(host: &str, command: &str, why: &str, caller: &Location<'_>)
 /// Records a program a test started detached, so a later kill of it is allowed although its parent may have ended.
 /// Outside a test runner it records nothing.
 pub fn record_spawn(pid: u32) {
+    if tmp_root().is_none() {
+        return;
+    }
     let table = read_table();
-    if test_guard::runner(&table, std::process::id()).is_none() {
+    if !test_guard::under_test(&table, std::process::id(), &read_spawned()) {
         return;
     }
     if let Some(process) = table.iter().find(|process| process.pid == pid) {

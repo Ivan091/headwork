@@ -25,6 +25,7 @@ binary(close_reap) & test(close_types_exit_and_kills_only_a_claude_that_stays)
 retries = 2
 
 [profile.default.env]
+HEADWORK_TEST_TMP = { value = "tmp", relative-to = "target" }
 TMP = { value = "tmp", relative-to = "target" }
 TEMP = { value = "tmp", relative-to = "target" }
 TMPDIR = { value = "tmp", relative-to = "target" }
