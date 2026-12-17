@@ -2852,3 +2852,128 @@ fn refusing_to_migrate_still_reports_a_store_that_is_ahead() {
         "{error}"
     );
 }
+
+fn ask_for(store: &mut Store, task: &Task, session: Option<&str>) -> headwork_store::AskId {
+    store
+        .open_ask(
+            &NewAsk {
+                task_id: Some(task.id),
+                session_id: session.map(str::to_owned),
+                kind: AskKind::Question,
+                question: "Ship?".to_owned(),
+                options: vec!["Ship it".to_owned(), "Drop it".to_owned()],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_ask_is_open_for_the_session_or_the_task() {
+    let (mut store, task, id) = hook_world();
+    assert!(!store.ask_open(&id, Some(task.id)).unwrap(), "no ask");
+    let own = ask_for(&mut store, &task, Some(&id));
+    assert!(
+        store.ask_open(&id, Some(task.id)).unwrap(),
+        "an ask of the session"
+    );
+    assert!(
+        store.ask_open(&id, None).unwrap(),
+        "an ask of the session, no task given"
+    );
+    store.answer_ask(own, "Ship it", Actor::Hook).unwrap();
+    assert!(!store.ask_open(&id, Some(task.id)).unwrap(), "answered");
+    ask_for(&mut store, &task, None);
+    assert!(
+        store.ask_open(&id, Some(task.id)).unwrap(),
+        "an ask of the task raised with no session"
+    );
+    assert!(
+        !store.ask_open(&id, None).unwrap(),
+        "without the task only the session's asks count"
+    );
+}
+
+fn keyed_start(key: &str) -> serde_json::Value {
+    serde_json::json!({ "tool": "Bash", "background": true, "key": key })
+}
+
+fn notice(agent: &str, is_final: bool) -> serde_json::Value {
+    serde_json::json!({ "notification": true, "agent": agent, "final": is_final })
+}
+
+#[test]
+fn a_keyed_background_start_stays_live_until_its_own_final_notice_or_stop() {
+    let (store, task, id) = hook_world();
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    assert!(!store.background_live(&id).unwrap(), "nothing started");
+    event("prompt", serde_json::json!({ "notification": false }));
+    event("tool-used", keyed_start("b1"));
+    assert!(store.background_live(&id).unwrap(), "a keyed start is live");
+    event("prompt", serde_json::json!({ "notification": false }));
+    assert!(
+        store.background_live(&id).unwrap(),
+        "live across a user prompt"
+    );
+    event("prompt", notice("b2", true));
+    assert!(
+        store.background_live(&id).unwrap(),
+        "a notice for another id"
+    );
+    event("prompt", notice("b1", false));
+    assert!(
+        store.background_live(&id).unwrap(),
+        "a Monitor event is no end"
+    );
+    event("prompt", notice("b1", true));
+    assert!(
+        !store.background_live(&id).unwrap(),
+        "a final notice of the same id closes it"
+    );
+    event("tool-used", keyed_start("m1"));
+    assert!(store.background_live(&id).unwrap(), "another start");
+    event(
+        "tool-used",
+        serde_json::json!({ "tool": "TaskStop", "stopped": "m1" }),
+    );
+    assert!(!store.background_live(&id).unwrap(), "a stop closes it");
+}
+
+#[test]
+fn an_unkeyed_background_start_lasts_for_the_turn() {
+    let (store, task, id) = hook_world();
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    event("prompt", serde_json::json!({ "notification": false }));
+    event(
+        "tool-used",
+        serde_json::json!({ "tool": "Bash", "background": true }),
+    );
+    assert!(store.background_live(&id).unwrap(), "unkeyed start is live");
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "final": true }),
+    );
+    assert!(
+        !store.background_live(&id).unwrap(),
+        "a final notice closes it"
+    );
+    event(
+        "tool-used",
+        serde_json::json!({ "tool": "Bash", "background": true }),
+    );
+    assert!(store.background_live(&id).unwrap(), "a second start");
+    event("prompt", serde_json::json!({ "notification": false }));
+    assert!(
+        !store.background_live(&id).unwrap(),
+        "forgotten after a user prompt"
+    );
+}

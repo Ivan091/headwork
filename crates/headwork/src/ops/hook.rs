@@ -25,7 +25,6 @@ use headwork_core::guard::ask::is_review_header;
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop, closes_on_stop, stops_unfinished};
-use headwork_core::slots::{busy_shells, claude_of};
 use headwork_core::guard::{
     ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Rewrite,
     Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
@@ -34,6 +33,7 @@ use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
+use headwork_core::slots::{busy_shells, claude_of};
 use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
