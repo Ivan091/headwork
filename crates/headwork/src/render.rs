@@ -18,12 +18,13 @@ use headwork::ops::slashed;
 use headwork::ops::spawn::{Outcome, Pumped};
 use headwork::ops::status::StatusLine;
 use headwork::ops::tick::TickReport;
-use headwork::ops::usage::{UsageReport, UsageRow};
+use headwork::ops::usage::{StallReport, UsageReport, UsageRow};
 use headwork_core::graph::Graph;
 use headwork_core::kanban::{Kanban, stage_name, stage_of, task_stage};
 use headwork_core::leftover::Leftover;
 use headwork_core::names::is_unsafe_char;
 use headwork_core::reap::{Reason as ReapReason, Spare};
+use headwork_core::stalls::stamp;
 use headwork_core::usage::{UsageConfig, short_count};
 use headwork_core::{PlaceKind, TaskShape, UsageGroup};
 use headwork_store::{AskRow, Board, BoardTask, EventRecord};
@@ -883,6 +884,43 @@ fn usage_row(text: &mut String, row: &UsageRow, width: usize) {
         short_count(web),
         row.dollars,
     );
+}
+
+/// The quiet gaps of `headwork usage --stalls`: the gaps and hours per cause, then each gap.
+#[must_use]
+pub(crate) fn usage_stalls(report: &StallReport) -> String {
+    let mut text = format!(
+        "{} quiet gaps of 30 min or more since {}, {:.1} h\n\n",
+        report.gaps, report.since, report.hours
+    );
+    for cause in &report.causes {
+        let _ = writeln!(
+            text,
+            "  {:<22} {:>3}  {:>6.1} h",
+            cause.let_through.word(),
+            cause.gaps,
+            cause.hours
+        );
+    }
+    text.push('\n');
+    for stall in &report.stalls {
+        let _ = writeln!(
+            text,
+            "{} -> {}  {:>5.1} h  {:<10} {:<22} ended by {}  {}",
+            stamp(stall.from),
+            stamp(stall.to),
+            hours_of_stall(stall.seconds()),
+            stall.state.map_or("?", |state| state.as_str()),
+            stall.let_through.word(),
+            stall.ended_by.word(),
+            stall.task,
+        );
+    }
+    text
+}
+
+fn hours_of_stall(seconds: i64) -> f64 {
+    f64::from(u32::try_from(seconds.max(0)).unwrap_or(u32::MAX)) / 3600.0
 }
 
 /// The token totals of `headwork usage`, one line per group and the sum.

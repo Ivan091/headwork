@@ -422,6 +422,8 @@ pub enum TickStage {
     StuckLadder,
     /// The line typed into a stuck session's pane.
     Nudge,
+    /// The one line typed into a session that sat quiet at its prompt, and the one push when it stays quiet.
+    QuietNudge,
     /// The close of dropped tasks, with their sessions and worktrees.
     DroppedClose,
     /// The ending of a session that never started within the spawn timeout.
@@ -432,15 +434,19 @@ pub enum TickStage {
 
 impl TickStage {
     /// Whether the stage acts: the closing stages do, being the same checked close `done` makes and touching only the task's
-    /// own session and worktree; every other stage stays in shadow mode.
+    /// own session and worktree, and the two nudges, which type one line into an idle prompt; every other stage stays in
+    /// shadow mode.
     #[must_use]
     pub const fn acts(self) -> bool {
         match self {
-            Self::MergedGrace | Self::ReportedDone | Self::ClosingSession => true,
+            Self::MergedGrace
+            | Self::ReportedDone
+            | Self::ClosingSession
+            | Self::Nudge
+            | Self::QuietNudge => true,
             Self::ReapStray
             | Self::RunawayKill
             | Self::StuckLadder
-            | Self::Nudge
             | Self::DroppedClose
             | Self::SpawnTimeout
             | Self::ReviewWatch => false,
@@ -525,9 +531,16 @@ mod tests {
             TickStage::MergedGrace,
             TickStage::ReportedDone,
             TickStage::ClosingSession,
+            TickStage::Nudge,
+            TickStage::QuietNudge,
         ] {
             assert!(stage.acts(), "{stage:?} acts");
         }
+    }
+
+    #[test]
+    fn the_ladder_restarts_stay_in_shadow() {
+        assert!(!TickStage::StuckLadder.acts(), "restart and retry");
     }
 
     #[test]

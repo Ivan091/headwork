@@ -38,7 +38,7 @@ cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pi
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Three stages act, being the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). Reaping strays, runaway kills, the stuck ladder, nudges, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
+Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Five stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The other two type one line into an idle prompt and nothing more: the per-cause nudge and the quiet nudge (below). Reaping strays, runaway kills, the ladder's restart and Opus retry, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`, `docs/decisions/2026-12-17-tick-nudge-acts.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -317,6 +317,30 @@ merged or closed is no target, and neither is an open one the git host says merg
 that stops with a merged pull request and nothing else open is refused as `stop-merged-not-done` ("call `done`"). This
 was the `Log` rule `stop-wait-unwatched` until 2026-12-17 (`docs/decisions/2026-11-30-headwork-wait.md`,
 `docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
+## A quiet session: one line, then one push
+
+A worker whose turn ended with nothing running and no ask open sits at its prompt until the user types. The Stop gate
+(`docs/headwork-guard-rules.md`) refuses most such stops; the tick's `quiet_nudge` stage catches the rest (a turn that died
+with no `Stop` hook, the stop `MAX_BLOCKS` lets through, a task in review that waits for a word nobody gives). It is
+`TickStage::QuietNudge`, which acts (`docs/decisions/2026-12-17-tick-nudge-acts.md`).
+
+- After 20 minutes without a hook event the tick types one line and Enter into the pane and logs `quiet-nudge`: "headwork:
+  you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done." With an open pull
+  request: "...: merge it (merge auto) or ask Review." A conflicting or failing pull request gets that cause's own line.
+- It types only when the screen shows the empty idle prompt (no dialog, no draft, no busy phrase), no ask is open, the
+  session is not marked `session-waiting`, and the task is in `working` or `in_review`, not a part and not `keep`. The
+  cause must be `nothing-pending`, `pr-checks-failing`, `pr-conflicting` or `pr-open`; a running job, a live wait or shell, a
+  live part and a review under way are never nudged.
+- If the session is still quiet 20 minutes after the line, one push goes out through the `stuck` notifier naming the task and
+  the last line on the screen, and `quiet-push` is logged. One line and one push per stall; a session that worked after the
+  line and went quiet again starts a new stall.
+- The ladder's restart and Opus retry stay in shadow mode (`would-ladder`); `pr-open` never restarts.
+
+`headwork usage --stalls [--since 7d] [--json]` measures the same thing from the outside: each quiet gap of 30 minutes or
+more of a worker session with the task's state, what let the stop through (`user_present`, `in_review, log only`,
+`asked-answered`, `report blocked/done`, `merged, log only`, `other`) and what ended it, and the gaps and hours per cause.
+Gaps with an ask open, a live `headwork wait`, a running job or background work with no notification yet are left out.
+
 ## Migration on this machine (step 0)
 
 Milestone 7 installed headwork for real, with every rule and tick stage at its mode in code. `headwork doctor` checks all of it

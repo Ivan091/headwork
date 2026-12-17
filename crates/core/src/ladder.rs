@@ -1,22 +1,29 @@
 //! The failure retry ladder of a stalled session (grill decision 12 of #223).
 //!
-//! One nudge, a restart from its recap, one Opus retry for a task that is not on Opus, then the task is blocked `failed`
-//! and the user gets one push. The ladder is pure: the tick reads what was done from the event log and asks [`next_rung`] what is due.
+//! A restart from its recap, one Opus retry for a task that is not on Opus, then the task is blocked `failed` and the
+//! user gets one push. The nudge before them is no rung any more: [`quiet_step`] decides it from the session's own
+//! quiet time. The ladder is pure: the tick reads what was done from the event log and asks [`next_rung`] what is due.
 
 use serde::{Deserialize, Serialize};
 
 use crate::stuck::StuckCause;
 use crate::vocabulary::Model;
 
-/// Seconds a stall must have stood before the nudge. The `stuck` finding is raised only after the session was already
-/// quiet for the watch limit, so this is on top of that.
-pub const NUDGE_AFTER_S: u64 = 300;
+/// Seconds a session must sit quiet at its prompt before the tick types the one line.
+pub const QUIET_NUDGE_S: u64 = 1200;
+
+/// Seconds a session must stay quiet after the line before the user gets the one push.
+pub const QUIET_PUSH_S: u64 = 1200;
+
+/// Seconds by which the session's own clock may differ from the line's age and still belong to the same stall: the line
+/// is itself a prompt, so it moves the clock to the second it was typed.
+pub const SAME_STALL_SLACK_S: u64 = 120;
 
 /// Seconds a stall must have stood, nudge or not, before the session is restarted from its recap, and again before each
 /// later rung of a restarted session's fresh stall.
 pub const RUNG_AFTER_S: u64 = 1200;
 
-/// One step of the ladder.
+/// One step of the ladder. The nudge is kept for the words old events carry; the ladder no longer takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Rung {
@@ -73,25 +80,25 @@ impl LadderFacts<'_> {
         self.taken.iter().filter(|rung| rung.restarts()).count()
     }
 
-    fn nudged_since_restart(&self) -> bool {
-        self.taken
-            .iter()
-            .rev()
-            .take_while(|rung| !rung.restarts())
-            .any(|rung| *rung == Rung::Nudge)
-    }
-
     fn opus_tried(&self) -> bool {
         self.taken.contains(&Rung::OpusRetry)
     }
 }
 
-/// Whether a stall of the cause with this [`StuckCause::word`] climbs the ladder.
+/// Whether a stall of the cause with this [`StuckCause::word`] is one the tick nudges.
 ///
-/// The session stopped with nothing pending, or left its pull request failing or conflicting after the cause's own
-/// nudge. A session that waits on something is no stall.
+/// The session stopped with nothing pending, left its pull request failing or conflicting, or left it open with checks
+/// that pass or run, no ask and nothing running: the merge or the `Review` ask is the worker's to make. A session that
+/// waits on something is no stall.
 #[must_use]
 pub fn climbs(word: &str) -> bool {
+    restarts_on(word) || word == StuckCause::PrOpen(0).word()
+}
+
+/// Whether a stall of the cause with this [`StuckCause::word`] may end in a restart: a session that left an open pull
+/// request waiting is nudged, never restarted.
+#[must_use]
+pub fn restarts_on(word: &str) -> bool {
     [
         StuckCause::NothingPending.word(),
         StuckCause::PrChecksFailing(0).word(),
@@ -116,21 +123,79 @@ pub fn next_rung(facts: &LadderFacts<'_>) -> Option<Rung> {
         };
         return Some(rung);
     }
-    (facts.stalled_s >= NUDGE_AFTER_S && !facts.nudged_since_restart()).then_some(Rung::Nudge)
+    None
 }
 
-/// The line typed for the nudge.
+/// What the tick knows about a session that sits quiet at its prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuietFacts {
+    /// Seconds since the session's last hook event.
+    pub idle_s: u64,
+    /// Seconds since the tick typed the line to this task, when it ever did.
+    pub nudge_age_s: Option<u64>,
+    /// Seconds since the tick pushed about a quiet session of this task, when it ever did.
+    pub push_age_s: Option<u64>,
+}
+
+/// What is due for a quiet session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuietStep {
+    /// Type the one line.
+    Nudge,
+    /// Tell the user once.
+    Push,
+}
+
+/// The step due for a session that sits quiet, if any.
+///
+/// The line comes after [`QUIET_NUDGE_S`] of quiet, then one push when the session is still quiet [`QUIET_PUSH_S`] after
+/// the line. A line counts for the stall only while the session has done
+/// nothing since it, so a session that worked on and went quiet again gets a new line and a new push.
 #[must_use]
-pub fn nudge_line(task: &str) -> String {
-    format!(
-        "headwork: {task} has stood still with nothing pending. Carry on: finish the work, report it on the ticket with \
-         item_output_add kind report, and call done; or ask the user with AskUserQuestion if you are blocked."
-    )
+pub const fn quiet_step(facts: &QuietFacts) -> Option<QuietStep> {
+    let line = match facts.nudge_age_s {
+        Some(age) if facts.idle_s.saturating_add(SAME_STALL_SLACK_S) >= age => Some(age),
+        Some(_) | None => None,
+    };
+    match line {
+        None => {
+            if facts.idle_s >= QUIET_NUDGE_S {
+                Some(QuietStep::Nudge)
+            } else {
+                None
+            }
+        }
+        Some(age) => {
+            let pushed = match facts.push_age_s {
+                Some(push) => push <= age,
+                None => false,
+            };
+            if !pushed && age >= QUIET_PUSH_S {
+                Some(QuietStep::Push)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// The line typed to a quiet session whose stall has the cause with this [`StuckCause::word`].
+#[must_use]
+pub fn quiet_line(cause: &StuckCause) -> String {
+    if matches!(cause, StuckCause::PrOpen(_)) {
+        return "headwork: you stopped with nothing running and no ask open: merge it (merge auto) or ask Review.".to_owned();
+    }
+    cause.nudge().unwrap_or_else(|| {
+        "headwork: you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done."
+            .to_owned()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NUDGE_AFTER_TEST_S: u64 = 300;
 
     fn due(stalled_s: u64, taken: &[Rung], model: Model) -> Option<Rung> {
         next_rung(&LadderFacts {
@@ -142,33 +207,28 @@ mod tests {
 
     #[test]
     fn a_young_stall_waits() {
-        assert_eq!(due(NUDGE_AFTER_S - 1, &[], Model::Sonnet), None);
+        assert_eq!(due(RUNG_AFTER_S - 1, &[], Model::Sonnet), None);
     }
 
     #[test]
-    fn the_first_rung_is_one_nudge() {
-        assert_eq!(due(NUDGE_AFTER_S, &[], Model::Sonnet), Some(Rung::Nudge));
-        assert_eq!(due(NUDGE_AFTER_S + 1, &[Rung::Nudge], Model::Sonnet), None);
-    }
-
-    #[test]
-    fn a_nudged_stall_restarts_from_the_recap() {
+    fn the_nudge_is_no_rung() {
+        assert_eq!(due(NUDGE_AFTER_TEST_S, &[], Model::Sonnet), None);
+        assert_eq!(due(RUNG_AFTER_S, &[], Model::Sonnet), Some(Rung::Restart));
         assert_eq!(
             due(RUNG_AFTER_S, &[Rung::Nudge], Model::Sonnet),
             Some(Rung::Restart)
         );
-        assert_eq!(due(RUNG_AFTER_S, &[], Model::Sonnet), Some(Rung::Restart));
     }
 
     #[test]
     fn a_sonnet_task_gets_one_opus_retry_after_its_restart() {
-        let taken = [Rung::Nudge, Rung::Restart];
-        assert_eq!(due(NUDGE_AFTER_S, &taken, Model::Sonnet), Some(Rung::Nudge));
+        let taken = [Rung::Restart];
+        assert_eq!(due(RUNG_AFTER_S - 1, &taken, Model::Sonnet), None);
         assert_eq!(
             due(RUNG_AFTER_S, &taken, Model::Sonnet),
             Some(Rung::OpusRetry)
         );
-        let taken = [Rung::Nudge, Rung::Restart, Rung::OpusRetry];
+        let taken = [Rung::Restart, Rung::OpusRetry];
         assert_eq!(due(RUNG_AFTER_S, &taken, Model::Opus), Some(Rung::Failed));
     }
 
@@ -189,7 +249,9 @@ mod tests {
     fn only_a_stall_without_a_wait_climbs() {
         assert!(climbs(StuckCause::NothingPending.word()));
         assert!(climbs(StuckCause::PrChecksFailing(3).word()));
-        assert!(!climbs(StuckCause::PrOpen(3).word()));
+        assert!(climbs(StuckCause::PrOpen(3).word()));
+        assert!(!restarts_on(StuckCause::PrOpen(3).word()));
+        assert!(restarts_on(StuckCause::NothingPending.word()));
         assert!(!climbs(StuckCause::OwnJob.word()));
         assert!(!climbs(
             StuckCause::OpenAsk {
@@ -206,5 +268,61 @@ mod tests {
             assert_eq!(Rung::of_word(rung.word()), Some(rung));
         }
         assert_eq!(Rung::of_word("other"), None);
+    }
+
+    fn quiet(idle_s: u64, nudge_age_s: Option<u64>, push_age_s: Option<u64>) -> Option<QuietStep> {
+        quiet_step(&QuietFacts {
+            idle_s,
+            nudge_age_s,
+            push_age_s,
+        })
+    }
+
+    #[test]
+    fn a_session_quiet_for_twenty_minutes_gets_one_line() {
+        assert_eq!(quiet(QUIET_NUDGE_S - 1, None, None), None);
+        assert_eq!(quiet(QUIET_NUDGE_S, None, None), Some(QuietStep::Nudge));
+    }
+
+    #[test]
+    fn a_line_waits_twenty_minutes_before_the_push() {
+        assert_eq!(quiet(QUIET_PUSH_S - 1, Some(QUIET_PUSH_S - 1), None), None);
+        assert_eq!(
+            quiet(QUIET_PUSH_S, Some(QUIET_PUSH_S), None),
+            Some(QuietStep::Push)
+        );
+        assert_eq!(
+            quiet(QUIET_PUSH_S + 600, Some(QUIET_PUSH_S + 600), None),
+            Some(QuietStep::Push),
+            "the clock the line did not move"
+        );
+    }
+
+    #[test]
+    fn one_push_per_stall() {
+        assert_eq!(
+            quiet(QUIET_PUSH_S + 60, Some(QUIET_PUSH_S + 60), Some(30)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_session_that_worked_after_the_line_starts_a_new_stall() {
+        let worked = QUIET_PUSH_S + 3600;
+        assert_eq!(quiet(QUIET_NUDGE_S - 1, Some(worked), Some(worked)), None);
+        assert_eq!(
+            quiet(QUIET_NUDGE_S, Some(worked), Some(worked)),
+            Some(QuietStep::Nudge)
+        );
+    }
+
+    #[test]
+    fn the_lines_name_the_way_out() {
+        assert!(
+            quiet_line(&StuckCause::NothingPending)
+                .contains("carry on, ask with AskUserQuestion, or call done")
+        );
+        assert!(quiet_line(&StuckCause::PrOpen(4)).contains("merge it (merge auto) or ask Review"));
+        assert!(quiet_line(&StuckCause::PrChecksFailing(4)).contains("gh pr checks"));
     }
 }

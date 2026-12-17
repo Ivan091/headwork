@@ -47,6 +47,19 @@ impl Store {
         )?)
     }
 
+    /// Whether the session carries the waiting mark: the Notification hook saw it wait on a permission or an idle dialog.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn session_waiting_marked(&self, session: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT waiting_since IS NOT NULL FROM sessions WHERE id = ?1), 0)",
+            params![session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Whether an ask of the session waits on the user in a dialog.
     ///
     /// # Errors

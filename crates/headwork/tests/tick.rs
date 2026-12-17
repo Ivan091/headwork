@@ -6779,20 +6779,6 @@ mod nudges {
     }
 
     #[test]
-    fn shadow_mode_logs_would_nudge_and_sends_nothing() {
-        let mut w = quiet_world(false, LEADS);
-        lead_with_review(&mut w, "done");
-        four_ticks(&mut w);
-        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
-        assert_eq!(count(&w, "nudge"), 0, "no nudge");
-        let events = event_data(&w, "would-nudge");
-        assert_eq!(events.len(), 1, "once: {events:?}");
-        assert_eq!(events[0]["cause"], "review-finished", "{events:?}");
-        assert!(notified(&w, "(would nudge)"), "{:?}", w.host.calls());
-        assert!(!notified(&w, "(nudged)"), "{:?}", w.host.calls());
-    }
-
-    #[test]
     fn a_cause_is_not_nudged_twice_in_one_episode() {
         let mut w = quiet_world(true, LEADS);
         let (_, surface) = lead_with_review(&mut w, "done");
@@ -7988,17 +7974,13 @@ fn a_stalled_session_climbs_the_ladder_one_rung_at_a_time_and_failure_pushes_onc
     assert!(ladder_words(&w, &task).is_empty(), "a fresh stall waits");
     age_findings_minutes(&w, 6);
     run_tick(&mut w);
-    assert_eq!(ladder_words(&w, &task), ["nudge"], "one nudge");
-    run_tick(&mut w);
-    assert_eq!(ladder_words(&w, &task), ["nudge"], "only one");
     assert!(
-        w.host.calls().iter().any(|call| call.contains("report")),
-        "{:?}",
-        w.host.calls()
+        ladder_words(&w, &task).is_empty(),
+        "the ladder takes no nudge"
     );
     age_findings_minutes(&w, 21);
     run_tick(&mut w);
-    assert_eq!(ladder_words(&w, &task), ["nudge", "restart"]);
+    assert_eq!(ladder_words(&w, &task), ["restart"]);
 }
 
 #[test]
@@ -9991,4 +9973,261 @@ fn a_resume_that_failed_after_a_machine_loss_is_retried_once_at_any_age() {
     assert_eq!(count(&w, "launch-retry"), 1, "retried");
     run_tick(&mut w);
     assert_eq!(count(&w, "launch-retry"), 1, "once");
+}
+
+mod quiet_nudges {
+    use super::*;
+
+    const IDLE_SCREEN: &str = "────\n> \n────\n  ? for shortcuts";
+    const BUSY_SCREEN: &str = "✻ Thinking… (esc to interrupt)\n────\n> \n────";
+    const CARRY_ON: &str = "headwork: you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done.";
+    const MERGE_IT: &str = "headwork: you stopped with nothing running and no ask open: merge it (merge auto) or ask Review.";
+
+    fn quiet_for(w: &World, session: &str, minutes: u32) {
+        db(w)
+            .execute(
+                &format!(
+                    "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE id = ?1"
+                ),
+                [session],
+            )
+            .unwrap();
+    }
+
+    fn age_events(w: &World, kind: &str, minutes: u32) {
+        db(w)
+            .execute(
+                &format!(
+                    "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE type = ?1"
+                ),
+                [kind],
+            )
+            .unwrap();
+    }
+
+    fn quiet_session(w: &mut World, slug: &str, screen: &str) -> (Task, String, SurfaceId) {
+        let (task, session) = working(w, slug);
+        let surface = stuck_surface(w, &session);
+        w.host.set_screen(&surface, screen);
+        (task, session, surface)
+    }
+
+    fn lines(w: &World) -> Vec<String> {
+        w.host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("send ") && call.contains("headwork: you stopped"))
+            .collect()
+    }
+
+    fn quiet_events(w: &World, kind: &str) -> usize {
+        count(w, kind)
+    }
+
+    fn open_pr(w: &mut World, task: &Task) {
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 9,
+                    url: "https://github.com/acme/demo/pull/9",
+                    state: "open",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        db(w)
+            .execute(
+                "UPDATE tasks SET state = 'in_review' WHERE id = ?1",
+                [task.id.0],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_session_quiet_for_twenty_minutes_is_typed_the_line_once() {
+        let mut w = world();
+        let (task, session, surface) = quiet_session(&mut w, "sand", IDLE_SCREEN);
+        quiet_for(&w, &session, 19);
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "19 minutes is too young");
+        quiet_for(&w, &session, 21);
+        run_tick(&mut w);
+        assert_eq!(lines(&w), [format!("send {surface} {CARRY_ON}")]);
+        assert_eq!(quiet_events(&w, "quiet-nudge"), 1, "logged");
+        assert!(
+            w.host
+                .calls()
+                .contains(&format!("send-key {surface} Enter")),
+            "{:?}",
+            w.host.calls()
+        );
+        quiet_for(&w, &session, 22);
+        run_tick(&mut w);
+        assert_eq!(lines(&w).len(), 1, "once per stall");
+        assert_eq!(state(&w, &task), TaskState::Working);
+    }
+
+    #[test]
+    fn nothing_is_typed_into_a_busy_prompt_or_a_waiting_session() {
+        let mut w = world();
+        let (_, busy, _) = quiet_session(&mut w, "busy", BUSY_SCREEN);
+        quiet_for(&w, &busy, 40);
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "busy: {:?}", w.host.calls());
+        let (_, waiting, _) = quiet_session(&mut w, "waiting", IDLE_SCREEN);
+        quiet_for(&w, &waiting, 40);
+        w.store
+            .set_session_waiting(&waiting, true, Actor::Hook)
+            .unwrap();
+        run_tick(&mut w);
+        assert!(lines(&w).is_empty(), "waiting: {:?}", w.host.calls());
+    }
+
+    #[test]
+    fn an_open_pull_request_is_told_to_merge_or_ask_review() {
+        let mut w = world();
+        let (task, session, surface) = quiet_session(&mut w, "sand", IDLE_SCREEN);
+        open_pr(&mut w, &task);
+        quiet_for(&w, &session, 25);
+        run_tick(&mut w);
+        assert_eq!(lines(&w), [format!("send {surface} {MERGE_IT}")]);
+    }
+
+    #[test]
+    fn a_session_still_quiet_twenty_minutes_after_the_line_gets_one_push() {
+        let mut w = world();
+        let (task, session, surface) = quiet_session(&mut w, "sand", IDLE_SCREEN);
+        quiet_for(&w, &session, 21);
+        run_tick(&mut w);
+        assert_eq!(quiet_events(&w, "quiet-nudge"), 1);
+        assert!(!notified(&w, "stayed quiet"), "no push yet");
+        w.host
+            .set_screen(&surface, "I stopped here\n────\n> \n────");
+        age_events(&w, "quiet-nudge", 21);
+        quiet_for(&w, &session, 21);
+        run_tick(&mut w);
+        assert!(
+            notified(&w, &format!("{} stayed quiet", task.name)),
+            "{:?}",
+            w.host.calls()
+        );
+        assert!(
+            notified(&w, "last line: I stopped here"),
+            "{:?}",
+            w.host.calls()
+        );
+        run_tick(&mut w);
+        let pushes = w
+            .host
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("notify") && call.contains("stayed quiet"))
+            .count();
+        assert_eq!(pushes, 1, "one push per stall");
+        assert_eq!(quiet_events(&w, "quiet-push"), 1);
+    }
+
+    #[test]
+    fn a_session_that_worked_after_the_line_is_not_pushed_about() {
+        let mut w = world();
+        let (_, session, _) = quiet_session(&mut w, "sand", IDLE_SCREEN);
+        quiet_for(&w, &session, 21);
+        run_tick(&mut w);
+        age_events(&w, "quiet-nudge", 60);
+        quiet_for(&w, &session, 3);
+        run_tick(&mut w);
+        assert!(!notified(&w, "stayed quiet"), "{:?}", w.host.calls());
+        assert_eq!(quiet_events(&w, "quiet-push"), 0);
+    }
+}
+
+mod stall_report {
+    use super::*;
+    use headwork::ops::usage::stalls;
+    use headwork_core::stalls::{LetThrough, PromptKind};
+
+    fn event_seconds_ago(
+        w: &World,
+        task: &Task,
+        session: &str,
+        kind: &str,
+        data: &serde_json::Value,
+        seconds_ago: i64,
+    ) {
+        w.store
+            .append_event(Actor::Hook, Some(task.id), Some(session), kind, data)
+            .unwrap();
+        db(w)
+            .execute(
+                &format!(
+                    "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds_ago} seconds')
+                     WHERE id = (SELECT max(id) FROM events)"
+                ),
+                [],
+            )
+            .unwrap();
+    }
+
+    fn user_prompt() -> serde_json::Value {
+        serde_json::json!({ "notification": false, "pr_comment": false, "cross_session": false, "neutral": false })
+    }
+
+    fn gap(w: &mut World) -> (Task, String) {
+        let (task, session) = working(w, "sand");
+        event_seconds_ago(w, &task, &session, "prompt", &user_prompt(), 6 * 3600);
+        event_seconds_ago(
+            w,
+            &task,
+            &session,
+            "tool-used",
+            &serde_json::json!({ "tool": "Bash" }),
+            6 * 3600 - 60,
+        );
+        event_seconds_ago(w, &task, &session, "prompt", &user_prompt(), 4 * 3600);
+        (task, session)
+    }
+
+    #[test]
+    fn a_long_quiet_gap_after_the_user_spoke_is_listed_with_what_let_it_through() {
+        let mut w = world();
+        let (task, _) = gap(&mut w);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert_eq!(report.gaps, 1, "{report:?}");
+        let stall = &report.stalls[0];
+        assert_eq!(stall.task, task.name.to_string());
+        assert_eq!(stall.let_through, LetThrough::UserPresent);
+        assert_eq!(stall.ended_by, PromptKind::User);
+        assert!((report.hours - 2.0).abs() < 0.05, "{}", report.hours);
+        let user_present = report
+            .causes
+            .iter()
+            .find(|cause| cause.let_through == LetThrough::UserPresent)
+            .unwrap();
+        assert_eq!(user_present.gaps, 1);
+    }
+
+    #[test]
+    fn a_gap_with_an_ask_open_or_before_the_window_is_left_out() {
+        let mut w = world();
+        let (task, session) = gap(&mut w);
+        assert_eq!(
+            stalls(&w.store, Some("1h")).unwrap().gaps,
+            0,
+            "ended before the window"
+        );
+        db(&w)
+            .execute(
+                "INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at)
+                 VALUES (?1, ?2, 'question', 'q', '[]', 'open', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 hours'))",
+                rusqlite::params![task.id.0, session],
+            )
+            .unwrap();
+        assert_eq!(
+            stalls(&w.store, Some("7d")).unwrap().gaps,
+            0,
+            "an ask stood open"
+        );
+    }
 }

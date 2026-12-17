@@ -208,6 +208,8 @@ web_search_per_1000 = 0.0
   spent on Opus (models starting `claude-opus`), and the median main-session context (input plus cache writes and
   reads, in k tokens). The median reads per-response rows only, so days the tick already summed leave it out; with
   `--json` the lines are in `delegation`, shares as whole percents or null.
+- `headwork usage --stalls [--since 7d] [--json]` prints no tokens: it lists the quiet gaps of 30 minutes or more of worker
+  sessions (`docs/operations.md`, "A quiet session: one line, then one push").
 - `board` and `status`: one short column per task with total tokens (`1.2M`) and the estimate (`$4.10`), a lead showing
   its roll-up.
 - `headwork usage` (same arguments), so "what did today cost" is answered in one call; a worker's
