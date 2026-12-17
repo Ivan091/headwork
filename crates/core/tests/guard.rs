@@ -4611,12 +4611,12 @@ fn reset_soft_moving_table() {
             "git reset --soft refs/remotes/origin/master",
             Some(RuleId::ResetSoftMoving),
         ),
-        ("git reset --soft @{u}", Some(RuleId::ResetSoftMoving)),
+        ("git reset --soft '@{u}'", Some(RuleId::ResetSoftMoving)),
         (
-            "git reset --soft @{upstream}",
+            "git reset --soft \"@{upstream}\"",
             Some(RuleId::ResetSoftMoving),
         ),
-        ("git reset --soft sand@{u}", Some(RuleId::ResetSoftMoving)),
+        ("git reset --soft 'sand@{u}'", Some(RuleId::ResetSoftMoving)),
         (
             "git -C . reset --soft origin/master",
             Some(RuleId::ResetSoftMoving),

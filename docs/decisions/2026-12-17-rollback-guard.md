@@ -23,6 +23,7 @@ past #504, and the soft reset kept the old index. The gate stayed green because 
   (`origin/...`, `upstream/...`, `fork/...`, `refs/remotes/...`, `@{u}`, `@{upstream}`, `@{push}`) is refused, with the
   fork-point squash as the hint. Remote names other than those three are not guessed (`feature/x` stays allowed). It is
   in `Log` mode first; promoting it is a reviewed change once `headwork shadow-report` shows only real breaches.
+- **Unquoted `@{u}` is not seen**: the shell reader splits an unquoted `{` into a group, so only the quoted forms (`'@{u}'`, `"@{upstream}"`) match; `origin/...` is the form workers write. Reading it as one word is a change to the reader, left out.
 - **`migration-numbers.sh` no longer fetches**: it compares with the local `origin/master` and says how old that is. CI checks
   the base out itself, so nothing is lost there.
 - **Not in scope**: restoring #800 (#817, PR #521) and any guard on side fixes a finished task makes in its own worktree.
