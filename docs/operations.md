@@ -304,17 +304,19 @@ in the store, or a session id the store does not know (the session is then left 
 `headwork wait: not registered (<why>): the Stop guard will not see this wait` on stderr and runs on; a failed
 `wait-started` or `wait-ended` write warns the same way and the exit code stands.
 
-The rule `stop-wait-unwatched` denies a worker's stop while its task is working, in review or merged and it has a target
-nothing watches: an open recorded pull request, a running or rechecking review it leads, a running job, in that order,
-with no ask this turn and no user at the pane. A target is watched by a live `headwork wait` that names it: `--pr` or
+The enforced rule `stop-unfinished` denies a worker's stop while its task is working, in review or merged and nothing
+running will wake it, no ask is open and it is not done (`docs/headwork-guard-rules.md`). Its refusal names the first
+target nothing watches: an open recorded pull request, a running or rechecking review it leads, a running job, in that
+order. A target is watched by a live `headwork wait` that names it: `--pr` or
 `--checks` on that pull request by its URL (a bare number may resolve in another repository), `--review N` for the review, `--job N` for the job
 (`core::wait::first_unwatched`, `WaitedOn::matches`); a wait on something else, and `--task`, watch no target. The
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url>` while
-CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait still excuses
-`stop-unfinished`. Other background work does not excuse it; a lead's live part wakes it by message, so a part is no
-target. A pull request recorded merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker that stops with a merged pull request and nothing else open gets the `Log` rule `stop-merged-not-done` ("call `done`"), checked after the enforced `stop-unfinished`. It starts
-as a `Log` rule in `RuleId::mode`; promoting it is a reviewed change
-(`docs/decisions/2026-11-30-headwork-wait.md`).
+CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait, other background work and a
+lead's live part all let the stop through, since each wakes the session; a part is no target. A pull request recorded
+merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker
+that stops with a merged pull request and nothing else open is refused as `stop-merged-not-done` ("call `done`"). This
+was the `Log` rule `stop-wait-unwatched` until 2026-12-17 (`docs/decisions/2026-11-30-headwork-wait.md`,
+`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
 ## Migration on this machine (step 0)
 
 Milestone 7 installed headwork for real, with every rule and tick stage at its mode in code. `headwork doctor` checks all of it

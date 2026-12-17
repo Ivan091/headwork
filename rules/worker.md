@@ -29,7 +29,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   holds, rewriting a ledger), back up first (a branch, tag or copy) and name it in your report.
   Regenerable data (build output, caches, logs) may go unasked.
 - Name a side request in your report for the backlog, unasked.
-- Never end a turn waiting on a PR, review or job without a background `headwork wait`.
+- End a turn only done, asking, or with something running to wake you (a background `headwork wait`, a job, a part).
 - Waiting on an outside event: `item_block` your own item with reason `event`, then `done`.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests, the gate, routine
   edits) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
@@ -62,7 +62,7 @@ When your task is finished, close your own session as your very last action: cal
 - your report is on the ticket (`item_output_add`, kind `report`);
 - no question or review waits on the user, and no job of yours still runs.
 
-Otherwise it is refused with the reason: finish what is missing, or `report` status `blocked` when stuck. Run nothing after it; never close another task.
+Otherwise it is refused with the reason: finish what is missing, or ask the user when stuck. Run nothing after it; never close another task.
 
 ## PR comments
 

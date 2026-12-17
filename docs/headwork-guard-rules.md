@@ -15,6 +15,17 @@ stripped and warns once; every rule follows its mode in code (`docs/decisions/20
 `proposals-unstored` (an ask headed `Proposals` while no round the `proposals` tool stored waits for it), `worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question` (not for the console, whose turns are the user's chat; it applies to the desk), `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
+`stop-unfinished` lets a worker of an open task (working, in review or merged) end its turn by one of three ways out only:
+it is done (the `done` tool, or the close a `report done` runs at this stop), an ask of it or its task is open now, or
+something running will wake it (a live `headwork wait`, a running job, a live part, or background work: a start since
+the session began whose final notification has not come, or a shell `claude` runs for it). A turn-wide ask already
+answered, a `report blocked` and a user who typed lately are no ways out. Review parts, `keep` tasks, the desk and the
+console are exempt; explorers and analyzers are covered. Its refusal names the ways out and, when one exists, the first
+target nothing watches with its `headwork wait` command (what `stop-wait-unwatched` said before it was folded in). After
+`MAX_BLOCKS` (3) refusals in a row the stop goes through. `stop-merged-not-done` is its refusal for a task whose pull
+request merged and that has no unwatched target left, and is enforced with it
+(`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
+
 `console-edit`, `console-git`, `console-build`, `console-delivery` and `console-admin` are enforced from the start, for the console
 role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the read-only CLI list are in `docs/internals.md`,
 "Console tools"). They also cover the console's PowerShell and Read.
@@ -66,8 +77,7 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | removed on 2026-12-08 with the orchestrator (`docs/decisions/2026-12-08-remove-orchestrator.md`) |
 | `worker-edit-outside`, `worker-default-branch`, `worker-force-push`, `worker-fable`, `subagent-opus`, `worker-long-job` | |
 | `worker-backlog-cli` | `worker-backlog-cli` lets `headwork backlog list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the one item the worker's task is linked to (no linked item: refused); every other subcommand stays refused (`docs/decisions/2026-12-11-review-preview-pr.md`). It does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. |
-| `stop-merged-not-done` | `Log` mode, checked after the enforced `stop-unfinished`; tells a worker whose pull request merged and whose task has nothing left open (no job, part, review, wait or ask) to call `done`; `stop-wait-unwatched` no longer fires for a pull request the git host says merged (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`) |
-| `stop-wait-unwatched` | `Log` mode; does not fire once the turn reported `done` or `blocked`, while background work waits for its notification (background `Bash`, `Monitor`, `Agent`), or while a lead waits on a part, its review part included (`docs/decisions/2026-12-11-stop-gate-exemptions.md`) |
+| `stop-wait-unwatched` | retired 2026-12-17, folded into `stop-unfinished` as the hint naming the unwatched target (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`): the id still parses, nothing produces it |
 | `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `merge-ask-unanswered` | |
 | `stop-reported-done` | `Enforce`; a worker that reported `done` and stops: the hook runs the checked close of the `done` tool (`begin_own_close`) and, when it refuses, denies the stop with the refusal (`docs/decisions/2026-12-11-report-done-closes.md`) |
 | `merge-auto-deletes` | retired 2026-12-09 (one merge flow, `docs/decisions/2026-12-09-one-merge-flow.md`): the id still parses, nothing produces it |
