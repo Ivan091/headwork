@@ -145,7 +145,7 @@ pub fn facts(
 
 /// What a session runs, with `waiting_ask` unset.
 ///
-/// It reads the task's jobs and parts, the turn's background work and, when none shows, a shell of its `claude` (through
+/// It reads the task's jobs and parts, the session's background work and, when none shows, a shell of its `claude` (through
 /// `procs` only then). A `claude` that cannot be found counts as running a shell.
 ///
 /// # Errors
@@ -165,13 +165,21 @@ pub fn busy_facts(
         ..WaitFacts::default()
     };
     if facts.runs_nothing() {
-        let procs = procs();
-        let own = std::process::id();
-        facts.shell_running = claude_pid
-            .or_else(|| claude_of(&procs, own))
-            .is_none_or(|claude| !busy_shells(&procs, claude, own).is_empty());
+        facts.shell_running = claude_runs_shell(&procs(), claude_pid) != Some(false);
     }
     Ok(facts)
+}
+
+/// Whether `claude` runs a shell of its own besides the one that leads to this process; `None` when none is found.
+///
+/// The `claude` is `claude_pid`, else the nearest one above this process. The tick and the `Stop` gate share it: the tick
+/// counts an unknown `claude` as busy, the gate as idle.
+#[must_use]
+pub fn claude_runs_shell(procs: &[Proc], claude_pid: Option<u32>) -> Option<bool> {
+    let own = std::process::id();
+    claude_pid
+        .or_else(|| claude_of(procs, own))
+        .map(|claude| !busy_shells(procs, claude, own).is_empty())
 }
 
 /// Checks one session and sets or clears its mark. Returns whether it is marked now and the mark changed.

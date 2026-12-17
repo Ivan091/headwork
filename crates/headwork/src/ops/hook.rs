@@ -33,7 +33,6 @@ use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
-use headwork_core::slots::{busy_shells, claude_of};
 use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
@@ -627,9 +626,15 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
 
 /// A prompt Claude sends on its own: it starts no turn and is no word of the user.
 enum Notice {
-    /// A background task sent a notification (`<task-notification>`), naming its task id; `false` when it is a
-    /// `Monitor` event and the task runs on.
-    Task(Option<String>, bool),
+    /// Background tasks sent notifications (`<task-notification>` blocks, one or more in the prompt).
+    Task {
+        /// The task id of the first block.
+        id: Option<String>,
+        /// Whether the first block ends its task: a `Monitor`'s event (with an `<event>`) leaves it running.
+        ends: bool,
+        /// The task ids of every block that ends its task.
+        ended: Vec<String>,
+    },
     /// A subagent's final report relayed as a message (`<agent-message from="...">`), naming the subagent.
     Handback(Option<String>),
     /// A bare `<system-reminder>` block, such as the tools used before a summary.
@@ -637,14 +642,26 @@ enum Notice {
 }
 
 impl Notice {
-    fn task(notification: &str) -> Self {
-        let body = notification
-            .split_once("</task-notification>")
-            .map_or(notification, |(body, _)| body);
-        Self::Task(
-            tag_between(body, "<task-id>", "</task-id>"),
-            !body.contains("<event>"),
-        )
+    fn task(notifications: &str) -> Self {
+        let blocks: Vec<(Option<String>, bool)> = notifications
+            .split("<task-notification")
+            .filter(|block| block.contains("<task-id>"))
+            .map(|block| {
+                let body = block
+                    .split_once("</task-notification>")
+                    .map_or(block, |(body, _)| body);
+                (
+                    tag_between(body, "<task-id>", "</task-id>"),
+                    !body.contains("<event>"),
+                )
+            })
+            .collect();
+        let (id, ends) = blocks.first().cloned().unwrap_or((None, true));
+        let ended = blocks
+            .into_iter()
+            .filter_map(|(id, ends)| id.filter(|_| ends))
+            .collect();
+        Self::Task { id, ends, ended }
     }
 
     fn of(text: &str) -> Option<Self> {
@@ -670,12 +687,21 @@ impl Notice {
 
     /// Whether it ends the work it names: a `Monitor`'s event notifications (with an `<event>`) leave it running.
     const fn is_final(&self) -> bool {
-        !matches!(self, Self::Task(_, false))
+        !matches!(self, Self::Task { ends: false, .. })
+    }
+
+    /// The ids of the background work it ends: every final notification block, or the subagent a hand-back names.
+    fn ended(&self) -> Vec<&str> {
+        match self {
+            Self::Task { ended, .. } => ended.iter().map(String::as_str).collect(),
+            Self::Handback(id) => id.as_deref().into_iter().collect(),
+            Self::Reminder => Vec::new(),
+        }
     }
 
     fn agent(&self) -> Option<&str> {
         match self {
-            Self::Task(id, _) | Self::Handback(id) => id.as_deref(),
+            Self::Task { id, .. } | Self::Handback(id) => id.as_deref(),
             Self::Reminder => None,
         }
     }
@@ -708,6 +734,7 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             "notification": notification,
             "agent": kind.as_ref().and_then(Notice::agent),
             "final": kind.as_ref().is_none_or(Notice::is_final),
+            "ended": kind.as_ref().map(Notice::ended).unwrap_or_default(),
             "neutral": typed_comment || matches!(kind, Some(Notice::Reminder)),
             "pr_comment": typed_comment,
         }),
@@ -2142,9 +2169,7 @@ fn runs_shell_if_stopping(call: &Call<'_>, facts: &StopFacts<'_>) -> bool {
     if !stops_unfinished(facts) {
         return false;
     }
-    let procs = call.env.slots.processes();
-    let own = std::process::id();
-    claude_of(&procs, own).is_some_and(|claude| !busy_shells(&procs, claude, own).is_empty())
+    super::waiting::claude_runs_shell(&call.env.slots.processes(), None) == Some(true)
 }
 
 fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
@@ -2198,7 +2223,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             Some(task) => super::jobs::has_running_job(store, task.id)?,
             None => false,
         },
-        background_live: turn.background || store.background_live(&call.session.id)?,
+        background_live: turn.background,
         waiting_part: waits_for_part(store, call.task)?,
         review_requested: match call.task {
             Some(task) if super::review::reviewable(task) => {
@@ -2257,7 +2282,7 @@ fn session_end(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Actor::Hook,
         call.session.task_id,
         Some(&call.session.id),
-        "session-end",
+        headwork_store::EVENT_SESSION_END,
         &json!({ "reason": reason }),
     )?;
     if reason.is_some_and(|reason| CONVERSATION_SWITCH.contains(&reason)) {
