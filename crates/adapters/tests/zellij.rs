@@ -1961,7 +1961,9 @@ fn cursor_queries_are_counted_also_when_split_across_reads() {
         let found: Vec<usize> = chunks.iter().map(|chunk| queries.feed(chunk)).collect();
         assert_eq!(&found, expected, "{chunks:?}");
     }
+}
 
+#[test]
 fn a_run_that_printed_no_pane_id_is_found_by_its_title() {
     let labels = common::tempdir();
     let shell = json_pane(3, "bash", Some("bash"), (0, 0, 80, 24), "Idle");
