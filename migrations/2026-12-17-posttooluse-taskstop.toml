@@ -1,0 +1,13 @@
+id = "2026-12-17-posttooluse-taskstop"
+title = "The plugin hooks TaskStop at PostToolUse"
+since = "2026-12-17"
+requires = ["headwork"]
+why = """plugin/hooks/hooks.json adds TaskStop and KillShell to the PostToolUse matcher, so the Stop gate sees background \
+work a session ended by hand (docs/decisions/2026-12-17-stop-gate-three-ways-out.md). Plugin files load at session \
+start: sessions started after the pull get the new matcher. No restart is needed; a running session only misses the \
+TaskStop record, and its stop is then allowed while the stopped work counts as running."""
+check = "headwork doctor"
+
+[[step]]
+kind = "agent"
+run = "headwork doctor"

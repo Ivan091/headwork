@@ -297,8 +297,8 @@ Rules:
   builds (rule `reviewer-write`); its worktree is read-only to it. The implementing lead's `done` is refused while a
   review is open (`review-open`). The stop rule refuses a reviewer lead's stop while `review_next` would return nodes
   (a node is ready and a `parallel` slot is free) or a resolution waits on its verdict
-  (`review-unfinished`), unless the lead started background work this turn (its node or re-check subagents) and waits
-  for its notification.
+  (`review-unfinished`), unless the lead's background work (its node or re-check subagents) still runs and will
+  notify it (`Store::background_live`).
 
 ## 9. The review worktree and placement
 

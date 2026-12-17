@@ -13,6 +13,14 @@ use crate::{NOW, Store, StoreError};
 pub const EVENT_PROMPT: &str = "prompt";
 /// The event a `PostToolUse` hook records for a tool the checks count.
 pub const EVENT_TOOL: &str = "tool-used";
+
+/// The event the `SessionEnd` hook logs: background work the session started before it no longer runs.
+pub const EVENT_SESSION_END: &str = "session-end";
+
+/// The age in seconds after which a background start no notification ended counts as over.
+///
+/// Its notification may have been lost (a restart, a hook that did not run); the tick's nudge is the backstop past it.
+pub const BACKGROUND_MAX_AGE: u32 = 24 * 60 * 60;
 /// The event a `PreToolUse` hook records for a push before it runs; only the ask-push check reads it.
 pub const EVENT_TOOL_PRE: &str = "tool-pre";
 /// How long a push recorded only at `PreToolUse` counts for an ask, in seconds: the same batch of tool calls.
@@ -130,7 +138,8 @@ pub struct TurnSoFar {
     pub reported: bool,
     /// It reported `done` through the MCP `report` tool.
     pub reported_done: bool,
-    /// It started background work (a background `Bash`, `Monitor`, `Agent` or `Workflow`) and awaits its notification.
+    /// Background work it started still runs and will notify it ([`Store::background_live`]): the one reading the
+    /// `Stop` gate and the tick share.
     pub background: bool,
     /// Stops denied (or that would have been) since the prompt.
     pub stops_denied: u32,
@@ -522,8 +531,8 @@ impl Store {
         Ok(open.into_iter().map(|(_, _, q, o)| (q, o)).collect())
     }
 
-    /// What the session did since the user's last prompt (task notifications do not start a turn). Background work
-    /// counts as running while more of it started than notifications arrived since then.
+    /// What the session did since the user's last prompt (task notifications do not start a turn). Background work is
+    /// [`Store::background_live`], which reads the whole session.
     ///
     /// # Errors
     ///
@@ -569,21 +578,7 @@ impl Store {
             params![session, since, crate::EVENT_REPORT],
             |row| row.get(0),
         )?;
-        let started: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
-                 AND json_extract(data, '$.background') = 1",
-            params![session, since, EVENT_TOOL],
-            |row| row.get(0),
-        )?;
-        let finished: i64 = self.conn.query_row(
-            "SELECT COUNT(DISTINCT COALESCE(json_extract(data, '$.agent'), id)) FROM events
-                 WHERE session_id = ?1 AND id > ?2 AND type = ?3
-                 AND json_extract(data, '$.notification') = 1
-                 AND NOT COALESCE(json_extract(data, '$.neutral'), 0)",
-            params![session, since, EVENT_PROMPT],
-            |row| row.get(0),
-        )?;
-        let background = started > finished;
+        let background = self.background_live(session)?;
         Ok(TurnSoFar {
             background,
             reported,
@@ -591,6 +586,95 @@ impl Store {
             asked: used("AskUserQuestion")?,
             stops_denied: u32::try_from(stops).map_err(|_| StoreError::OutOfRange(stops))?,
         })
+    }
+
+    /// Whether background work the session started since it began still runs, by the ids the events carry.
+    ///
+    /// A start (a `tool-used` event with `background` and a `key`: the `backgroundTaskId`, `taskId` or `agentId` Claude
+    /// Code answered with) is open until a later notification prompt ends the same id (its `ended` list, or its `agent`
+    /// when `final`: a `Monitor`'s event notifications end nothing), a `TaskStop` names it in `stopped`, the session
+    /// logs a `session-end` (the `claude` that ran it is gone or switched conversations), or it is older than
+    /// [`BACKGROUND_MAX_AGE`]. Starts with no key count within the turn: live while more of them started than final
+    /// notifications that end no keyed start arrived since the user's last prompt.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn background_live(&self, session: &str) -> Result<bool, StoreError> {
+        let keyed: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events s WHERE s.session_id = ?1 AND s.type = ?2
+                 AND json_extract(s.data, '$.background') = 1 AND json_extract(s.data, '$.key') IS NOT NULL
+                 AND s.at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?4)
+                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ?1 AND e.id > s.id AND (
+                     (e.type = ?3 AND json_extract(e.data, '$.notification') = 1 AND (
+                         EXISTS (SELECT 1 FROM json_each(e.data, '$.ended') WHERE value = json_extract(s.data, '$.key'))
+                         OR (COALESCE(json_extract(e.data, '$.final'), 1)
+                             AND json_extract(e.data, '$.agent') = json_extract(s.data, '$.key'))))
+                     OR (e.type = ?2 AND json_extract(e.data, '$.stopped') = json_extract(s.data, '$.key'))
+                     OR e.type = ?5)))",
+            params![
+                session,
+                EVENT_TOOL,
+                EVENT_PROMPT,
+                format!("-{BACKGROUND_MAX_AGE} seconds"),
+                EVENT_SESSION_END
+            ],
+            |row| row.get(0),
+        )?;
+        if keyed {
+            return Ok(true);
+        }
+        let since: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM events WHERE session_id = ?1 AND type = ?2
+                 AND NOT COALESCE(json_extract(data, '$.notification'), 0)",
+            params![session, EVENT_PROMPT],
+            |row| row.get(0),
+        )?;
+        let started: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
+                 AND json_extract(data, '$.background') = 1 AND json_extract(data, '$.key') IS NULL",
+            params![session, since, EVENT_TOOL],
+            |row| row.get(0),
+        )?;
+        if started == 0 {
+            return Ok(false);
+        }
+        let finished: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT COALESCE(json_extract(e.data, '$.agent'), e.id)) FROM events e
+                 WHERE e.session_id = ?1 AND e.id > ?2 AND e.type = ?3
+                 AND json_extract(e.data, '$.notification') = 1
+                 AND COALESCE(json_extract(e.data, '$.final'), 1)
+                 AND NOT COALESCE(json_extract(e.data, '$.neutral'), 0)
+                 AND NOT EXISTS (SELECT 1 FROM events s WHERE s.session_id = ?1 AND s.type = ?4
+                     AND json_extract(s.data, '$.key') = json_extract(e.data, '$.agent'))",
+            params![session, since, EVENT_PROMPT, EVENT_TOOL],
+            |row| row.get(0),
+        )?;
+        Ok(started > finished)
+    }
+
+    /// Whether an ask waits on the user now for the session or its task: an open or pending ask of the session, or one
+    /// [`Store::open_ask_for_task`] finds for the task.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn ask_open(&self, session: &str, task: Option<TaskId>) -> Result<bool, StoreError> {
+        let own: bool = self.conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM asks a WHERE a.session_id = ?1 AND a.state IN ('pending', 'open') AND NOT {})",
+                crate::tick::DEAD_SESSION_ASK
+            ),
+            params![session],
+            |row| row.get(0),
+        )?;
+        if own {
+            return Ok(true);
+        }
+        match task {
+            Some(task) => Ok(self.open_ask_for_task(task)?.is_some()),
+            None => Ok(false),
+        }
     }
 
     /// The newest open ask of a session.

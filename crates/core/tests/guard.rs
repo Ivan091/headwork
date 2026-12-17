@@ -8,6 +8,7 @@ use headwork_core::guard::{
 };
 use headwork_core::wait::WaitTarget;
 use headwork_core::{Role, RuleId, TaskState};
+use proptest::prelude::*;
 
 const WORKTREE: &str = "S:/Code/me-sim/me-sim-sand";
 const TEMP: &str = "C:/Users/User/AppData/Local/Temp";
@@ -1884,22 +1885,21 @@ fn stop(facts: StopFacts<'_>) -> Option<RuleId> {
     rule(&check_stop(&facts))
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "one table of every stop case")]
-fn stop_table() {
-    let base = StopFacts {
+const fn worker_facts() -> StopFacts<'static> {
+    StopFacts {
         role: Role::Worker,
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
+        ask_open: false,
         reported: false,
         reported_done: false,
         close_refusal: None,
         keep: false,
+        review_part: false,
         running_job: false,
-        waiting_background: false,
+        background_live: false,
         waiting_part: false,
-        user_present: false,
         review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
@@ -1908,7 +1908,13 @@ fn stop_table() {
         new_comments: None,
         unanswered_comments: 0,
         last_message: Some("Done with step 3."),
-    };
+    }
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table of every stop case")]
+fn stop_table() {
+    let base = worker_facts();
     let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
         (
             base,
@@ -1929,25 +1935,16 @@ fn stop_table() {
                 asked: true,
                 ..base
             },
-            None,
-            "asked",
+            Some(RuleId::StopUnfinished),
+            "an ask of the turn that is no longer open does not excuse the stop",
         ),
         (
             StopFacts {
-                user_present: true,
+                ask_open: true,
                 ..base
             },
             None,
-            "a reply to the user who just typed in the pane",
-        ),
-        (
-            StopFacts {
-                user_present: true,
-                last_message: Some("Shall I go on?"),
-                ..base
-            },
-            Some(RuleId::StopPlainQuestion),
-            "a plain question to a present user",
+            "an ask waits on the user now",
         ),
         (
             StopFacts {
@@ -1956,16 +1953,33 @@ fn stop_table() {
                 close_refusal: None,
                 ..base
             },
+            Some(RuleId::StopUnfinished),
+            "a blocked report does not excuse the stop",
+        ),
+        (
+            StopFacts {
+                reported: true,
+                reported_done: true,
+                ..base
+            },
             None,
-            "reported done or blocked",
+            "reported done while working",
         ),
         (StopFacts { keep: true, ..base }, None, "a keep task"),
+        (
+            StopFacts {
+                review_part: true,
+                ..base
+            },
+            None,
+            "a review part is held by review-unfinished",
+        ),
         (
             StopFacts {
                 task: Some(TaskState::InReview),
                 ..base
             },
-            None,
+            Some(RuleId::StopUnfinished),
             "in review",
         ),
         (
@@ -1975,6 +1989,15 @@ fn stop_table() {
             },
             Some(RuleId::StopPlainQuestion),
             "a plain question",
+        ),
+        (
+            StopFacts {
+                ask_open: true,
+                last_message: Some("Shall I go on?"),
+                ..base
+            },
+            Some(RuleId::StopPlainQuestion),
+            "an open ask does not excuse a plain question",
         ),
         (
             StopFacts {
@@ -2012,26 +2035,9 @@ fn stop_table() {
 #[test]
 fn stop_while_waiting_on_background_work() {
     let waiting = StopFacts {
-        role: Role::Worker,
-        task: Some(TaskState::Working),
-        blocked_in_row: 0,
-        asked: false,
-        reported: false,
-        reported_done: false,
-        close_refusal: None,
-        keep: false,
-        running_job: false,
-        waiting_background: true,
-        waiting_part: false,
-        user_present: false,
-        review_requested: false,
-        reviewer_busy: false,
-        merged_pr: false,
-        waiting_on: None,
-        wait_running: false,
-        new_comments: None,
-        unanswered_comments: 0,
+        background_live: true,
         last_message: Some("The build runs in the background."),
+        ..worker_facts()
     };
     assert_eq!(stop(waiting), None, "waiting on background work");
     assert_eq!(
@@ -2044,7 +2050,7 @@ fn stop_while_waiting_on_background_work() {
     );
     assert_eq!(
         stop(StopFacts {
-            waiting_background: false,
+            background_live: false,
             waiting_part: false,
             ..waiting
         }),
@@ -2056,26 +2062,9 @@ fn stop_while_waiting_on_background_work() {
 #[test]
 fn stop_while_a_job_runs() {
     let waiting = StopFacts {
-        role: Role::Worker,
-        task: Some(TaskState::Working),
-        blocked_in_row: 0,
-        asked: false,
-        reported: false,
-        reported_done: false,
-        close_refusal: None,
-        keep: false,
         running_job: true,
-        waiting_background: false,
-        waiting_part: false,
-        user_present: false,
-        review_requested: false,
-        merged_pr: false,
-        reviewer_busy: false,
-        waiting_on: None,
-        wait_running: false,
-        new_comments: None,
-        unanswered_comments: 0,
         last_message: Some("Training runs; I will look at the next checkpoint."),
+        ..worker_facts()
     };
     assert_eq!(stop(waiting), None, "waiting on its own running job");
     assert_eq!(
@@ -2096,26 +2085,10 @@ const PR_157: WaitTarget<'static> = WaitTarget::Pr {
 #[test]
 fn stop_after_the_pull_request_merged() {
     let merged = StopFacts {
-        role: Role::Worker,
         task: Some(TaskState::Merged),
-        blocked_in_row: 0,
-        asked: false,
-        reported: false,
-        reported_done: false,
-        close_refusal: None,
-        keep: false,
-        running_job: false,
-        waiting_background: false,
-        waiting_part: false,
-        user_present: false,
         merged_pr: true,
-        review_requested: false,
-        reviewer_busy: false,
-        waiting_on: None,
-        wait_running: false,
-        new_comments: None,
-        unanswered_comments: 0,
         last_message: Some("Merged."),
+        ..worker_facts()
     };
     let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
         (
@@ -2138,16 +2111,34 @@ fn stop_after_the_pull_request_merged() {
                 close_refusal: None,
                 ..merged
             },
-            None,
-            "it reported",
+            Some(RuleId::StopMergedNotDone),
+            "a blocked report does not excuse it",
+        ),
+        (
+            StopFacts {
+                reported: true,
+                reported_done: true,
+                ..merged
+            },
+            Some(RuleId::StopMergedNotDone),
+            "the close of a done report runs only while working",
         ),
         (
             StopFacts {
                 merged_pr: false,
                 ..merged
             },
-            None,
-            "no pull request merged",
+            Some(RuleId::StopMergedNotDone),
+            "the merged state alone is enough",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::InReview),
+                merged_pr: false,
+                ..merged
+            },
+            Some(RuleId::StopUnfinished),
+            "in review with no pull request merged",
         ),
         (
             StopFacts {
@@ -2167,6 +2158,14 @@ fn stop_after_the_pull_request_merged() {
         ),
         (
             StopFacts {
+                ask_open: true,
+                ..merged
+            },
+            None,
+            "an ask waits on the user",
+        ),
+        (
+            StopFacts {
                 keep: true,
                 ..merged
             },
@@ -2175,18 +2174,10 @@ fn stop_after_the_pull_request_merged() {
         ),
         (
             StopFacts {
-                user_present: true,
-                ..merged
-            },
-            None,
-            "the user is at the pane",
-        ),
-        (
-            StopFacts {
                 waiting_on: Some(PR_157),
                 ..merged
             },
-            Some(RuleId::StopWaitUnwatched),
+            Some(RuleId::StopUnfinished),
             "another pull request still waits unwatched",
         ),
     ];
@@ -2202,31 +2193,15 @@ fn stop_after_the_pull_request_merged() {
 )]
 fn stop_while_waiting_unwatched() {
     let unwatched = StopFacts {
-        role: Role::Worker,
         task: Some(TaskState::InReview),
-        blocked_in_row: 0,
-        asked: false,
-        reported: false,
-        reported_done: false,
-        close_refusal: None,
-        keep: false,
-        running_job: false,
-        waiting_background: false,
-        waiting_part: false,
-        user_present: false,
-        merged_pr: false,
-        review_requested: false,
-        reviewer_busy: false,
         waiting_on: Some(PR_157),
-        wait_running: false,
-        new_comments: None,
-        unanswered_comments: 0,
         last_message: Some("The pull request waits for its checks."),
+        ..worker_facts()
     };
     let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
         (
             unwatched,
-            Some(RuleId::StopWaitUnwatched),
+            Some(RuleId::StopUnfinished),
             "in review with an open pull request",
         ),
         (
@@ -2234,7 +2209,7 @@ fn stop_while_waiting_unwatched() {
                 task: Some(TaskState::Working),
                 ..unwatched
             },
-            Some(RuleId::StopWaitUnwatched),
+            Some(RuleId::StopUnfinished),
             "working with an open pull request",
         ),
         (
@@ -2242,8 +2217,8 @@ fn stop_while_waiting_unwatched() {
                 task: Some(TaskState::Merged),
                 ..unwatched
             },
-            Some(RuleId::StopWaitUnwatched),
-            "merged state",
+            Some(RuleId::StopUnfinished),
+            "merged state with another pull request waiting",
         ),
         (
             StopFacts {
@@ -2252,15 +2227,15 @@ fn stop_while_waiting_unwatched() {
                 waiting_on: Some(WaitTarget::Job(4)),
                 ..unwatched
             },
-            Some(RuleId::StopWaitUnwatched),
-            "a running job no longer excuses a stop without a wait",
+            None,
+            "a running job is something running",
         ),
         (
             StopFacts {
                 waiting_on: Some(WaitTarget::Review(12)),
                 ..unwatched
             },
-            Some(RuleId::StopWaitUnwatched),
+            Some(RuleId::StopUnfinished),
             "a running review",
         ),
         (
@@ -2268,8 +2243,8 @@ fn stop_while_waiting_unwatched() {
                 wait_running: true,
                 ..unwatched
             },
-            Some(RuleId::StopWaitUnwatched),
-            "a live wait does not excuse a target it does not watch",
+            None,
+            "any live wait is something running, even one on another target",
         ),
         (
             StopFacts {
@@ -2295,16 +2270,16 @@ fn stop_while_waiting_unwatched() {
                 asked: true,
                 ..unwatched
             },
-            None,
-            "asked",
+            Some(RuleId::StopUnfinished),
+            "an ask of the turn that is not open does not excuse it",
         ),
         (
             StopFacts {
-                user_present: true,
+                ask_open: true,
                 ..unwatched
             },
             None,
-            "the user is present",
+            "an ask waits on the user",
         ),
         (
             StopFacts {
@@ -2344,8 +2319,8 @@ fn stop_while_waiting_unwatched() {
                 waiting_on: None,
                 ..unwatched
             },
-            None,
-            "nothing to wait on",
+            Some(RuleId::StopUnfinished),
+            "nothing to wait on, nothing running",
         ),
         (
             StopFacts {
@@ -2377,8 +2352,8 @@ fn stop_while_waiting_unwatched() {
                 asked: true,
                 ..unwatched
             },
-            None,
-            "an unstarted review yields to an ask",
+            Some(RuleId::StopUnfinished),
+            "an unstarted review yields to an ask, the stop is then unfinished",
         ),
         (
             StopFacts {
@@ -2387,20 +2362,20 @@ fn stop_while_waiting_unwatched() {
                 waiting_on: None,
                 ..unwatched
             },
-            None,
-            "an unstarted review yields to a blocked report",
+            Some(RuleId::StopUnfinished),
+            "an unstarted review yields to a blocked report, the stop is then unfinished",
         ),
         (
             StopFacts {
                 reported: true,
                 ..unwatched
             },
-            None,
-            "the turn already reported done or blocked",
+            Some(RuleId::StopUnfinished),
+            "a blocked report does not excuse it",
         ),
         (
             StopFacts {
-                waiting_background: true,
+                background_live: true,
                 ..unwatched
             },
             None,
@@ -2445,37 +2420,252 @@ fn stop_while_waiting_unwatched() {
 #[test]
 fn the_unwatched_stop_names_the_exact_command() {
     let facts = StopFacts {
-        role: Role::Worker,
         task: Some(TaskState::InReview),
-        blocked_in_row: 0,
-        asked: false,
-        reported: false,
-        reported_done: false,
-        close_refusal: None,
-        keep: false,
-        running_job: false,
-        waiting_background: false,
-        waiting_part: false,
-        merged_pr: false,
-        user_present: false,
-        review_requested: false,
-        reviewer_busy: false,
         waiting_on: Some(PR_157),
-        wait_running: false,
-        new_comments: None,
-        unanswered_comments: 0,
         last_message: None,
+        ..worker_facts()
     };
-    let reason = match check_stop(&facts) {
-        Decision::Deny(verdict) => verdict.reason,
-        Decision::Allow | Decision::Rewrite(_) => String::new(),
+    let (rule_id, reason) = match check_stop(&facts) {
+        Decision::Deny(verdict) => (Some(verdict.rule), verdict.reason),
+        Decision::Allow | Decision::Rewrite(_) => (None, String::new()),
     };
+    assert_eq!(rule_id, Some(RuleId::StopUnfinished), "the rule");
     assert!(
         reason.contains("`headwork wait --checks https://github.com/o/r/pull/157` (CI)")
             && reason.contains("`headwork wait --pr https://github.com/o/r/pull/157 --merged` (a merge by someone else)")
-            && reason.contains("pull request 157"),
+            && reason.contains("pull request 157")
+            && reason.contains("run_in_background"),
         "{reason}"
     );
+}
+
+const COVERED_STATES: [TaskState; 3] = [TaskState::Working, TaskState::InReview, TaskState::Merged];
+
+fn unfinished_rule(state: TaskState) -> RuleId {
+    if state == TaskState::Merged {
+        RuleId::StopMergedNotDone
+    } else {
+        RuleId::StopUnfinished
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of every way out and exemption"
+)]
+fn stop_unfinished_three_ways_out() {
+    let base = worker_facts();
+    let mut rows: Vec<(StopFacts<'_>, Option<RuleId>, String)> = Vec::new();
+    for state in COVERED_STATES {
+        let at = StopFacts {
+            task: Some(state),
+            ..base
+        };
+        rows.push((
+            at,
+            Some(unfinished_rule(state)),
+            format!("{state}: no way out"),
+        ));
+        let ways: [(&str, StopFacts<'_>, bool); 6] = [
+            (
+                "reported done",
+                StopFacts {
+                    reported: true,
+                    reported_done: true,
+                    ..at
+                },
+                state == TaskState::Working,
+            ),
+            (
+                "an open ask",
+                StopFacts {
+                    ask_open: true,
+                    ..at
+                },
+                true,
+            ),
+            (
+                "a live wait",
+                StopFacts {
+                    wait_running: true,
+                    ..at
+                },
+                true,
+            ),
+            (
+                "a running job",
+                StopFacts {
+                    running_job: true,
+                    ..at
+                },
+                true,
+            ),
+            (
+                "a live part",
+                StopFacts {
+                    waiting_part: true,
+                    ..at
+                },
+                true,
+            ),
+            (
+                "background work",
+                StopFacts {
+                    background_live: true,
+                    ..at
+                },
+                true,
+            ),
+        ];
+        for (way, facts, excuses) in ways {
+            let expected = if excuses {
+                None
+            } else {
+                Some(unfinished_rule(state))
+            };
+            rows.push((facts, expected, format!("{state}: {way}")));
+        }
+        rows.push((
+            StopFacts { asked: true, ..at },
+            Some(unfinished_rule(state)),
+            format!("{state}: an ask of the turn alone"),
+        ));
+        rows.push((
+            StopFacts {
+                reported: true,
+                ..at
+            },
+            Some(unfinished_rule(state)),
+            format!("{state}: a blocked report alone"),
+        ));
+        rows.push((
+            StopFacts {
+                blocked_in_row: MAX_BLOCKS,
+                ..at
+            },
+            None,
+            format!("{state}: the cap"),
+        ));
+        rows.push((
+            StopFacts {
+                blocked_in_row: MAX_BLOCKS - 1,
+                ..at
+            },
+            Some(unfinished_rule(state)),
+            format!("{state}: one block under the cap"),
+        ));
+        rows.push((
+            StopFacts { keep: true, ..at },
+            None,
+            format!("{state}: a keep task"),
+        ));
+        rows.push((
+            StopFacts {
+                review_part: true,
+                ..at
+            },
+            None,
+            format!("{state}: a review part"),
+        ));
+        for role in [Role::Console, Role::Desk] {
+            rows.push((
+                StopFacts { role, ..at },
+                None,
+                format!("{state}: role {role:?}"),
+            ));
+        }
+    }
+    rows.push((StopFacts { task: None, ..base }, None, "no task".to_owned()));
+    for state in TaskState::ALL {
+        if !COVERED_STATES.contains(state) {
+            rows.push((
+                StopFacts {
+                    task: Some(*state),
+                    ..base
+                },
+                None,
+                format!("{state}: not a covered state"),
+            ));
+        }
+    }
+    for (facts, expected, what) in &rows {
+        assert_eq!(stop(*facts), *expected, "{what}");
+    }
+}
+
+fn covered_state() -> impl Strategy<Value = TaskState> {
+    proptest::sample::select(COVERED_STATES.to_vec())
+}
+
+proptest! {
+    #[test]
+    fn a_worker_without_a_way_out_is_denied_until_the_cap(
+        state in covered_state(),
+        blocked_in_row in 0..(MAX_BLOCKS + 6),
+        asked: bool,
+        reported: bool,
+        merged_pr: bool,
+        waiting_on in proptest::option::of(Just(PR_157)),
+    ) {
+        let facts = StopFacts {
+            task: Some(state),
+            blocked_in_row,
+            asked,
+            reported,
+            merged_pr,
+            waiting_on,
+            ..worker_facts()
+        };
+        let decision = check_stop(&facts);
+        prop_assert_eq!(
+            matches!(decision, Decision::Deny(_)),
+            blocked_in_row < MAX_BLOCKS,
+            "{:?}",
+            decision
+        );
+    }
+
+    #[test]
+    fn at_the_cap_every_stop_is_allowed(
+        state in proptest::sample::select(TaskState::ALL.to_vec()),
+        blocked_in_row in MAX_BLOCKS..(MAX_BLOCKS + 50),
+        asked: bool,
+        ask_open: bool,
+        reported: bool,
+        reported_done: bool,
+        keep: bool,
+        review_part: bool,
+        running_job: bool,
+        background_live: bool,
+        waiting_part: bool,
+        wait_running: bool,
+        merged_pr: bool,
+        review_requested: bool,
+        reviewer_busy: bool,
+        question: bool,
+    ) {
+        let facts = StopFacts {
+            task: Some(state),
+            blocked_in_row,
+            asked,
+            ask_open,
+            reported,
+            reported_done,
+            keep,
+            review_part,
+            running_job,
+            background_live,
+            waiting_part,
+            wait_running,
+            merged_pr,
+            review_requested,
+            reviewer_busy,
+            last_message: Some(if question { "Shall I go on?" } else { "Done." }),
+            ..worker_facts()
+        };
+        prop_assert_eq!(check_stop(&facts), Decision::Allow, "{:?}", facts);
+    }
 }
 
 fn car_training() -> Scope {
@@ -2726,10 +2916,11 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         close_refusal: None,
         keep: false,
         running_job: false,
-        waiting_background: false,
+        background_live: false,
+        ask_open: false,
+        review_part: false,
         waiting_part: true,
         merged_pr: false,
-        user_present: false,
         review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
@@ -2824,10 +3015,11 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         close_refusal: None,
         keep: false,
         running_job: false,
-        waiting_background: false,
+        background_live: false,
+        ask_open: false,
+        review_part: false,
         merged_pr: false,
         waiting_part: true,
-        user_present: true,
         review_requested: true,
         reviewer_busy: false,
         waiting_on: None,
@@ -2873,9 +3065,10 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         keep: false,
         running_job: false,
         merged_pr: false,
-        waiting_background: false,
+        background_live: false,
+        ask_open: false,
+        review_part: false,
         waiting_part: false,
-        user_present: false,
         review_requested: false,
         reviewer_busy: true,
         waiting_on: None,
@@ -2892,22 +3085,23 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
     assert_eq!(
         stop(StopFacts {
             asked: true,
+            ask_open: true,
             ..facts
         }),
         None,
-        "a dispute ask lets it wait for the user"
+        "a dispute ask that waits on the user lets it wait"
     );
     assert_eq!(
         stop(StopFacts {
             reviewer_busy: false,
             ..facts
         }),
-        None,
-        "nothing left, it may wait"
+        Some(RuleId::StopUnfinished),
+        "no node left, but a blocked report is no way out of stop-unfinished"
     );
     assert_eq!(
         stop(StopFacts {
-            waiting_background: true,
+            background_live: true,
             ..facts
         }),
         None,
@@ -3982,9 +4176,10 @@ fn stop_with_comments_of_the_user() {
         close_refusal: None,
         keep: false,
         running_job: false,
-        waiting_background: false,
+        background_live: false,
+        ask_open: false,
+        review_part: false,
         waiting_part: false,
-        user_present: false,
         merged_pr: false,
         review_requested: false,
         reviewer_busy: false,
@@ -4269,26 +4464,10 @@ fn an_enforced_heavy_line_is_rewritten_into_one_gated_command() {
 #[expect(clippy::too_many_lines, reason = "one table of every stop case")]
 fn stop_after_reporting_done() {
     let reported = StopFacts {
-        role: Role::Worker,
-        task: Some(TaskState::Working),
-        blocked_in_row: 0,
-        asked: false,
         reported: true,
         reported_done: true,
-        close_refusal: None,
-        keep: false,
-        running_job: false,
-        waiting_background: false,
-        waiting_part: false,
-        user_present: false,
-        merged_pr: false,
-        review_requested: false,
-        reviewer_busy: false,
-        waiting_on: None,
-        wait_running: false,
-        new_comments: None,
-        unanswered_comments: 0,
         last_message: Some("Done."),
+        ..worker_facts()
     };
     let refused = Some("a job still runs");
     let table: &[(StopFacts<'_>, bool, Option<RuleId>, &str)] = &[
@@ -4318,8 +4497,8 @@ fn stop_after_reporting_done() {
                 ..reported
             },
             false,
-            None,
-            "a blocked report closes nothing",
+            Some(RuleId::StopUnfinished),
+            "a blocked report closes nothing and does not excuse the stop",
         ),
         (
             StopFacts {
@@ -4341,12 +4520,39 @@ fn stop_after_reporting_done() {
         ),
         (
             StopFacts {
-                asked: true,
+                ask_open: true,
                 ..reported
             },
             false,
             None,
-            "an ask holds the close",
+            "an open ask holds the close",
+        ),
+        (
+            StopFacts {
+                asked: true,
+                ..reported
+            },
+            true,
+            None,
+            "an ask of the turn that is no longer open does not",
+        ),
+        (
+            StopFacts {
+                wait_running: true,
+                ..reported
+            },
+            false,
+            None,
+            "a live wait holds the close",
+        ),
+        (
+            StopFacts {
+                background_live: true,
+                ..reported
+            },
+            false,
+            None,
+            "background work holds the close",
         ),
         (
             StopFacts {
@@ -4372,7 +4578,7 @@ fn stop_after_reporting_done() {
                 ..reported
             },
             false,
-            None,
+            Some(RuleId::StopUnfinished),
             "only a working task closes at the stop",
         ),
     ];

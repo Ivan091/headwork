@@ -1450,7 +1450,7 @@ fn tool_used_keeps_only_the_tool_for_other_tools_and_drops_empty_or_odd_message_
 }
 
 #[test]
-fn a_plain_reply_to_the_user_who_just_typed_is_no_silent_stop() {
+fn a_plain_reply_to_the_user_who_just_typed_is_denied_and_a_plain_question_is_refused() {
     let mut w = world("", false);
     w.start();
     w.hook(
@@ -1470,7 +1470,11 @@ fn a_plain_reply_to_the_user_who_just_typed_is_no_silent_stop() {
         &json!({ "last_assistant_message": "Shall I check it?" }),
     );
     let rules: Vec<String> = w.denies().into_iter().map(|(_, rule)| rule).collect();
-    assert_eq!(rules, ["stop-plain-question"], "only the plain question");
+    assert_eq!(
+        rules,
+        ["stop-unfinished", "stop-plain-question"],
+        "a prose answer to a fresh prompt is no way out, and the plain question is refused"
+    );
 }
 
 #[test]
@@ -1939,7 +1943,7 @@ fn mcp_calls_refuse_unknown_tools_and_unmanaged_callers() {
 }
 
 #[test]
-fn a_blocked_or_done_report_lets_the_stop_gate_through() {
+fn a_progress_or_blocked_report_does_not_let_the_stop_gate_through() {
     let mut w = world(
         "push_window_secs = 0
 stop_presence_secs = 0",
@@ -1967,14 +1971,14 @@ stop_presence_secs = 0",
     let rules: Vec<String> = w.denies().into_iter().map(|(_, rule)| rule).collect();
     assert_eq!(
         rules,
-        ["stop-unfinished", "stop-unfinished"],
-        "progress does not count; blocked does"
+        ["stop-unfinished", "stop-unfinished", "stop-unfinished"],
+        "neither progress nor blocked counts"
     );
     let last = w.store.task(w.task.id).unwrap().last_report;
     assert_eq!(last.as_deref(), Some("needs the API key"), "last report");
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
     w.hook(HookEvent::Stop, &stop);
-    assert_eq!(w.denies().len(), 3, "a new turn needs a new report");
+    assert_eq!(w.denies().len(), 4, "a new turn is gated again");
 }
 
 #[test]
@@ -2571,11 +2575,6 @@ stop_presence_secs = 0",
         ("Workflow", json!({}), json!({})),
         ("Agent", json!({ "run_in_background": true }), json!({})),
         ("Agent", json!({}), json!({ "status": "async_launched" })),
-        (
-            "Bash",
-            json!({ "command": "scripts/ship.sh -m x" }),
-            json!({ "stdout": "", "backgroundTaskId": "bje2sgi00", "timedOutAfterMs": 600_000 }),
-        ),
     ] {
         w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
         post(&mut w, tool, &input, &response);
@@ -2588,6 +2587,106 @@ stop_presence_secs = 0",
         w.denies().len(),
         2,
         "a turn without background work is denied again"
+    );
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "ship" }));
+    post(
+        &mut w,
+        "Bash",
+        &json!({ "command": "scripts/ship.sh -m x" }),
+        &json!({ "stdout": "", "backgroundTaskId": "bje2sgi00", "timedOutAfterMs": 600_000 }),
+    );
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(
+        w.denies().len(),
+        2,
+        "a keyed background start lets the stop through"
+    );
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "next" }));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(
+        w.denies().len(),
+        2,
+        "a keyed start stays live across a user prompt"
+    );
+}
+
+fn post_tool(w: &mut World, tool: &str, input: &Value, response: &Value) {
+    let input = json!({ "tool_name": tool, "tool_input": input, "tool_response": response });
+    w.hook(HookEvent::PostToolUse, &input);
+}
+
+fn notification(id: &str, body: &str) -> Value {
+    json!({ "prompt": format!("<task-notification>\n<task-id>{id}</task-id>\n{body}\n</task-notification>") })
+}
+
+const STOP_PROSE: &str = "Waiting for the build.";
+
+fn stop_in_new_turn(w: &mut World, prompt: &Value) -> usize {
+    w.hook(HookEvent::UserPromptSubmit, prompt);
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": STOP_PROSE }),
+    );
+    w.denies().len()
+}
+
+#[test]
+fn a_keyed_background_start_is_live_across_a_prompt_until_its_final_notification() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    post_tool(
+        &mut w,
+        "Bash",
+        &json!({ "command": "sleep 99", "run_in_background": true }),
+        &json!({ "backgroundTaskId": "b1" }),
+    );
+    assert_eq!(
+        stop_in_new_turn(&mut w, &json!({ "prompt": "status?" })),
+        0,
+        "live across a prompt"
+    );
+    let done = notification("b1", "<status>completed</status>");
+    assert_eq!(
+        stop_in_new_turn(&mut w, &done),
+        1,
+        "the final notification closes it"
+    );
+}
+
+#[test]
+fn a_monitor_event_does_not_end_the_monitor_and_a_task_stop_does() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    post_tool(
+        &mut w,
+        "Monitor",
+        &json!({ "command": "tail -f log" }),
+        &json!({ "taskId": "m1" }),
+    );
+    let event = notification("m1", "<event>line one</event>");
+    assert_eq!(
+        stop_in_new_turn(&mut w, &event),
+        0,
+        "an event leaves the monitor running"
+    );
+    assert_eq!(
+        stop_in_new_turn(&mut w, &json!({ "prompt": "again" })),
+        0,
+        "and across a prompt"
+    );
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "stop it" }));
+    post_tool(&mut w, "TaskStop", &json!({ "task_id": "m1" }), &json!({}));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": STOP_PROSE }),
+    );
+    assert_eq!(
+        w.denies().len(),
+        1,
+        "a TaskStop closes it: {:?}",
+        w.denies()
     );
 }
 
@@ -2752,26 +2851,14 @@ fn stop_after_prompt_aged(extra: &str, seconds: u32) -> u8 {
 }
 
 #[test]
-fn a_live_chat_presumes_the_user_for_the_stop_presence_window() {
-    assert_eq!(
-        stop_after_prompt_aged("", 250),
-        0,
-        "within the default 300 s"
-    );
-    assert_eq!(
-        stop_after_prompt_aged("", 400),
-        2,
-        "past the default window"
-    );
+fn a_user_who_typed_recently_does_not_excuse_the_stop() {
+    assert_eq!(stop_after_prompt_aged("", 10), 2, "just typed");
+    assert_eq!(stop_after_prompt_aged("", 250), 2, "within the old window");
+    assert_eq!(stop_after_prompt_aged("", 400), 2, "past the old window");
     assert_eq!(
         stop_after_prompt_aged("stop_presence_secs = 600", 400),
-        0,
-        "a longer configured window"
-    );
-    assert_eq!(
-        stop_after_prompt_aged("stop_presence_secs = 0", 250),
         2,
-        "0 leaves the push window alone"
+        "a configured window changes nothing"
     );
 }
 
@@ -7569,14 +7656,6 @@ fn register_own_wait(w: &World) {
     register_wait(w, &headwork_core::wait::WaitedOn::Pr(pr), "--checks url");
 }
 
-fn register_job_wait(w: &World, job: i64) {
-    register_wait(
-        w,
-        &headwork_core::wait::WaitedOn::Job(job),
-        &format!("--job {job}"),
-    );
-}
-
 fn stop_deny(w: &mut World, prompt: &str) -> Option<String> {
     let before = unwatched_stops(w);
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": prompt }));
@@ -7589,14 +7668,14 @@ fn stop_deny(w: &mut World, prompt: &str) -> Option<String> {
     }
     w.events()
         .into_iter()
-        .rfind(|event| event.data["rule"] == "stop-wait-unwatched")
+        .rfind(|event| event.data["rule"] == "stop-unfinished")
         .and_then(|event| event.data["reason"].as_str().map(str::to_owned))
 }
 
 fn unwatched_stops(w: &World) -> usize {
     w.denies()
         .iter()
-        .filter(|(_, rule)| rule == "stop-wait-unwatched")
+        .filter(|(_, rule)| rule == "stop-unfinished")
         .count()
 }
 
@@ -7621,7 +7700,7 @@ fn a_task_in_review_stops_only_with_a_live_wait_on_its_pull_request() {
     let denied = w
         .events()
         .into_iter()
-        .find(|event| event.data["rule"] == "stop-wait-unwatched")
+        .find(|event| event.data["rule"] == "stop-unfinished")
         .unwrap();
     assert!(
         denied.data["reason"]
@@ -7693,30 +7772,19 @@ fn a_wait_whose_process_is_gone_or_reused_does_not_excuse_the_stop() {
 }
 
 #[test]
-fn a_working_task_with_a_running_job_needs_a_wait_to_stop() {
+fn a_working_task_with_a_running_job_may_stop_until_the_job_ends() {
     let mut w = world(NO_PRESENCE, false);
     w.start();
     let job = running_job(&mut w);
-    let stop = json!({ "last_assistant_message": "Training runs." });
-    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
-    w.hook(HookEvent::Stop, &stop);
-    let denied = w
-        .events()
-        .into_iter()
-        .find(|event| event.data["rule"] == "stop-wait-unwatched")
-        .unwrap();
-    assert!(
-        denied.data["reason"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("`headwork wait --job {job}`")),
-        "{:?}",
-        denied.data
+    assert_eq!(
+        stop_deny(&mut w, "go"),
+        None,
+        "a running job is something running"
     );
-    register_job_wait(&w, job);
-    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
-    w.hook(HookEvent::Stop, &stop);
-    assert_eq!(unwatched_stops(&w), 1, "a live wait on the job excuses it");
+    w.store
+        .set_job_state(job, headwork_core::JobState::Done, None, Actor::Worker)
+        .unwrap();
+    assert!(stop_deny(&mut w, "again").is_some(), "the job is over");
 }
 
 fn merged_not_done_stops(w: &World) -> usize {
@@ -7850,62 +7918,47 @@ fn merged_world() -> World {
 }
 
 #[test]
-fn a_merged_task_with_a_running_job_and_no_wait_is_denied() {
+fn a_merged_task_with_a_running_job_may_stop_until_the_job_ends() {
     let mut w = merged_world();
     assert_eq!(w.state(), TaskState::Merged);
     let job = running_job(&mut w);
-    let reason = stop_deny(&mut w, "go").unwrap();
-    assert!(
-        reason.contains(&format!("`headwork wait --job {job}`")),
-        "{reason}"
-    );
-    register_job_wait(&w, job);
+    assert_eq!(stop_deny(&mut w, "go"), None, "{:?}", w.denies());
+    assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
+    w.store
+        .set_job_state(job, headwork_core::JobState::Done, None, Actor::Worker)
+        .unwrap();
     assert_eq!(stop_deny(&mut w, "again"), None, "{:?}", w.denies());
+    assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
 }
 
 #[test]
-fn a_live_wait_excuses_only_the_target_it_watches() {
+fn any_live_wait_excuses_the_stop_whatever_it_watches() {
     let mut w = world(NO_PRESENCE, false);
     w.start();
     open_pr(&mut w, 157);
-    let job = running_job(&mut w);
-    register_job_wait(&w, job);
     let reason = stop_deny(&mut w, "go").unwrap();
     assert!(
         reason.contains(&pr_url(157)),
-        "a job wait leaves the pull request: {reason}"
+        "the hint names the wait: {reason}"
     );
     register_wait(
         &w,
         &headwork_core::wait::WaitedOn::Task,
         "--task t --merged",
     );
-    assert!(
-        stop_deny(&mut w, "two").is_some(),
-        "a task wait matches no target"
-    );
-    register_wait(
-        &w,
-        &headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Url(pr_url(157))),
-        &format!("--checks {}", pr_url(157)),
-    );
-    assert_eq!(stop_deny(&mut w, "three"), None, "{:?}", w.denies());
+    assert_eq!(stop_deny(&mut w, "two"), None, "{:?}", w.denies());
 }
 
 #[test]
-fn a_wait_by_number_alone_never_excuses_a_pull_request() {
+fn a_wait_by_number_alone_is_a_live_wait_that_excuses_the_stop() {
     let mut w = world(NO_PRESENCE, false);
     w.start();
     open_pr(&mut w, 157);
+    assert!(stop_deny(&mut w, "zero").is_some(), "no wait yet");
     let wait =
         |number| headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Number(number));
     register_wait(&w, &wait(158), "--pr 158 --merged");
-    assert!(stop_deny(&mut w, "one").is_some());
-    register_wait(&w, &wait(157), "--pr 157 --merged");
-    assert!(
-        stop_deny(&mut w, "two").is_some(),
-        "the number may name another repository's pull request"
-    );
+    assert_eq!(stop_deny(&mut w, "one"), None, "{:?}", w.denies());
 }
 
 #[test]
@@ -7913,7 +7966,8 @@ fn a_merged_or_closed_recorded_pull_request_is_not_a_target() {
     let mut w = world(NO_PRESENCE, false);
     w.start();
     open_pr(&mut w, 157);
-    assert!(stop_deny(&mut w, "one").is_some(), "open");
+    let open = stop_deny(&mut w, "one").unwrap();
+    assert!(open.contains(&pr_url(157)), "open: {open}");
     for state in ["merged", "closed"] {
         w.store
             .record_pr(
@@ -7927,7 +7981,14 @@ fn a_merged_or_closed_recorded_pull_request_is_not_a_target() {
                 Actor::Tick,
             )
             .unwrap();
-        assert_eq!(stop_deny(&mut w, state), None, "{state}");
+        let reason = stop_deny(&mut w, state);
+        if state == "merged" {
+            assert_eq!(reason, None, "{state}");
+            assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
+        } else {
+            let reason = reason.unwrap();
+            assert!(!reason.contains(&pr_url(157)), "{state}: {reason}");
+        }
     }
 }
 
@@ -7969,7 +8030,8 @@ fn an_open_review_the_task_leads_is_a_target_only_while_running_or_rechecking() 
         );
     }
     set_review_state(&w, review.id, "delivered");
-    assert_eq!(stop_deny(&mut w, "delivered"), None);
+    let reason = stop_deny(&mut w, "delivered").unwrap();
+    assert!(!reason.contains("--review"), "{reason}");
     set_review_state(&w, review.id, "running");
     register_wait(
         &w,
@@ -8003,7 +8065,7 @@ fn a_review_of_another_task_is_not_a_target() {
 }
 
 #[test]
-fn the_deny_goes_to_the_pull_request_then_the_review_then_the_job() {
+fn the_hint_names_the_pull_request_then_the_review() {
     let mut w = review_world();
     w.start();
     open_pr(&mut w, 157);
@@ -8012,14 +8074,20 @@ fn the_deny_goes_to_the_pull_request_then_the_review_then_the_job() {
         .request_review(w.task.id, "code", Level::Light, "", Actor::User)
         .unwrap();
     set_review_state(&w, review.id, "running");
-    let job = running_job(&mut w);
     let reason = stop_deny(&mut w, "one").unwrap();
     assert!(reason.contains(&pr_url(157)), "{reason}");
-    register_wait(
-        &w,
-        &headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Url(pr_url(157))),
-        "--checks <url>",
-    );
+    w.store
+        .record_pr(
+            w.task.id,
+            &headwork_store::PrSeen {
+                repo: "Ivan091/demo",
+                number: 157,
+                url: &pr_url(157),
+                state: "closed",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
     let reason = stop_deny(&mut w, "two").unwrap();
     assert!(
         reason.contains(&format!("--review {}", review.id)),
@@ -8030,14 +8098,15 @@ fn the_deny_goes_to_the_pull_request_then_the_review_then_the_job() {
         &headwork_core::wait::WaitedOn::Review(review.id),
         "--review",
     );
-    let reason = stop_deny(&mut w, "three").unwrap();
-    assert!(reason.contains(&format!("--job {job}")), "{reason}");
-    register_job_wait(&w, job);
-    assert_eq!(stop_deny(&mut w, "four"), None);
+    assert_eq!(
+        stop_deny(&mut w, "three"),
+        None,
+        "a live wait excuses the stop"
+    );
 }
 
 #[test]
-fn a_keep_task_a_present_user_or_an_ask_excuse_the_unwatched_stop() {
+fn a_keep_task_excuses_the_unwatched_stop_and_a_present_user_does_not() {
     let mut keep = world(NO_PRESENCE, true);
     keep.start();
     keep.store
@@ -8062,7 +8131,11 @@ fn a_keep_task_a_present_user_or_an_ask_excuse_the_unwatched_stop() {
         HookEvent::Stop,
         &json!({ "last_assistant_message": "The pull request is open." }),
     );
-    assert_eq!(unwatched_stops(&present), 0, "the user is at the pane");
+    assert_eq!(
+        unwatched_stops(&present),
+        1,
+        "the user at the pane is no way out"
+    );
 }
 
 fn superseded_reasons(w: &World) -> Vec<String> {
@@ -9410,4 +9483,118 @@ fn a_hook_of_the_sessions_own_conversation_heals_a_false_interruption() {
         None,
         "nothing left to resume"
     );
+}
+
+fn started_bash(w: &mut World, id: &str) {
+    post_tool(
+        w,
+        "Bash",
+        &json!({ "command": "sleep 99", "run_in_background": true }),
+        &json!({ "backgroundTaskId": id }),
+    );
+}
+
+#[test]
+fn a_start_and_its_task_stop_in_one_turn_leave_nothing_running() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    post_tool(&mut w, "TaskStop", &json!({ "task_id": "b1" }), &json!({}));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": STOP_PROSE }),
+    );
+    assert!(
+        w.denies().iter().any(|(_, rule)| rule == "stop-unfinished"),
+        "denied: {:?}",
+        w.denies()
+    );
+}
+
+#[test]
+fn kill_shell_closes_a_start_like_task_stop() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    assert!(w.store.background_live(&w.session).unwrap(), "running");
+    post_tool(
+        &mut w,
+        "KillShell",
+        &json!({ "shell_id": "b1" }),
+        &json!({}),
+    );
+    assert!(!w.store.background_live(&w.session).unwrap(), "killed");
+}
+
+#[test]
+fn one_prompt_with_two_notifications_closes_both_starts() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    started_bash(&mut w, "b2");
+    let block = |id: &str| {
+        format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n</task-notification>"
+        )
+    };
+    let both = json!({ "prompt": format!("{}\n{}", block("b1"), block("b2")) });
+    w.hook(HookEvent::UserPromptSubmit, &both);
+    assert!(
+        !w.store.background_live(&w.session).unwrap(),
+        "both closed by one prompt"
+    );
+}
+
+#[test]
+fn a_session_end_closes_the_keyed_starts_of_the_session() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    assert!(w.store.background_live(&w.session).unwrap(), "running");
+    w.hook(HookEvent::SessionEnd, &json!({ "reason": "clear" }));
+    assert!(
+        !w.store.background_live(&w.session).unwrap(),
+        "a conversation switch ends its background work"
+    );
+}
+
+#[test]
+fn a_shell_of_claude_lets_the_stop_through_and_without_it_the_stop_is_denied() {
+    let stop = json!({ "last_assistant_message": STOP_PROSE });
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.slots.set_shell(true);
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(w.denies().len(), 0, "a shell runs: {:?}", w.denies());
+    w.slots.set_shell(false);
+    w.hook(HookEvent::Stop, &stop);
+    assert!(
+        w.denies().iter().any(|(_, rule)| rule == "stop-unfinished"),
+        "no shell: {:?}",
+        w.denies()
+    );
+}
+
+#[test]
+fn the_tick_counts_a_keyed_start_of_an_earlier_turn_as_background_work() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "later" }));
+    let facts =
+        headwork::ops::waiting::busy_facts(&w.store, w.task.id, &w.session, None, &Vec::new)
+            .unwrap();
+    assert!(facts.background_work, "still running after a prompt");
+    assert!(!facts.shell_running, "not read when work shows");
+    post_tool(&mut w, "TaskStop", &json!({ "task_id": "b1" }), &json!({}));
+    let facts =
+        headwork::ops::waiting::busy_facts(&w.store, w.task.id, &w.session, None, &Vec::new)
+            .unwrap();
+    assert!(!facts.background_work, "stopped");
 }

@@ -24,7 +24,7 @@ use headwork_core::config::{
 use headwork_core::guard::ask::is_review_header;
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
-use headwork_core::guard::stop::{StopFacts, check_stop, closes_on_stop};
+use headwork_core::guard::stop::{StopFacts, check_stop, closes_on_stop, stops_unfinished};
 use headwork_core::guard::{
     ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Rewrite,
     Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
@@ -626,8 +626,15 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
 
 /// A prompt Claude sends on its own: it starts no turn and is no word of the user.
 enum Notice {
-    /// A background task finished (`<task-notification>`), naming its task id.
-    Task(Option<String>),
+    /// Background tasks sent notifications (`<task-notification>` blocks, one or more in the prompt).
+    Task {
+        /// The task id of the first block.
+        id: Option<String>,
+        /// Whether the first block ends its task: a `Monitor`'s event (with an `<event>`) leaves it running.
+        ends: bool,
+        /// The task ids of every block that ends its task.
+        ended: Vec<String>,
+    },
     /// A subagent's final report relayed as a message (`<agent-message from="...">`), naming the subagent.
     Handback(Option<String>),
     /// A bare `<system-reminder>` block, such as the tools used before a summary.
@@ -635,15 +642,37 @@ enum Notice {
 }
 
 impl Notice {
+    fn task(notifications: &str) -> Self {
+        let blocks: Vec<(Option<String>, bool)> = notifications
+            .split("<task-notification")
+            .filter(|block| block.contains("<task-id>"))
+            .map(|block| {
+                let body = block
+                    .split_once("</task-notification>")
+                    .map_or(block, |(body, _)| body);
+                (
+                    tag_between(body, "<task-id>", "</task-id>"),
+                    !body.contains("<event>"),
+                )
+            })
+            .collect();
+        let (id, ends) = blocks.first().cloned().unwrap_or((None, true));
+        let ended = blocks
+            .into_iter()
+            .filter_map(|(id, ends)| id.filter(|_| ends))
+            .collect();
+        Self::Task { id, ends, ended }
+    }
+
     fn of(text: &str) -> Option<Self> {
         let trimmed = text.trim_start();
         if trimmed.starts_with("<task-notification") {
-            return Some(Self::Task(tag_between(trimmed, "<task-id>", "</task-id>")));
+            return Some(Self::task(trimmed));
         }
         if trimmed.starts_with("<system-reminder>")
             && let Some((_, rest)) = trimmed.split_once("<task-notification")
         {
-            return Some(Self::Task(tag_between(rest, "<task-id>", "</task-id>")));
+            return Some(Self::task(rest));
         }
         let relayed = trimmed
             .strip_prefix("Another Claude session sent a message:")
@@ -656,9 +685,23 @@ impl Notice {
         .then_some(Self::Reminder)
     }
 
+    /// Whether it ends the work it names: a `Monitor`'s event notifications (with an `<event>`) leave it running.
+    const fn is_final(&self) -> bool {
+        !matches!(self, Self::Task { ends: false, .. })
+    }
+
+    /// The ids of the background work it ends: every final notification block, or the subagent a hand-back names.
+    fn ended(&self) -> Vec<&str> {
+        match self {
+            Self::Task { ended, .. } => ended.iter().map(String::as_str).collect(),
+            Self::Handback(id) => id.as_deref().into_iter().collect(),
+            Self::Reminder => Vec::new(),
+        }
+    }
+
     fn agent(&self) -> Option<&str> {
         match self {
-            Self::Task(id) | Self::Handback(id) => id.as_deref(),
+            Self::Task { id, .. } | Self::Handback(id) => id.as_deref(),
             Self::Reminder => None,
         }
     }
@@ -690,6 +733,8 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             "from": from,
             "notification": notification,
             "agent": kind.as_ref().and_then(Notice::agent),
+            "final": kind.as_ref().is_none_or(Notice::is_final),
+            "ended": kind.as_ref().map(Notice::ended).unwrap_or_default(),
             "neutral": typed_comment || matches!(kind, Some(Notice::Reminder)),
             "pr_comment": typed_comment,
         }),
@@ -1776,6 +1821,37 @@ fn record_proposals(store: &mut Store, call: &Call<'_>, response: &Value) -> Res
     )
 }
 
+/// Records a call that starts background work, with the id it runs under, or one that stops background work by its id
+/// (`TaskStop`); whether it was one of them.
+fn record_background(store: &Store, call: &Call<'_>, tool: &str) -> Result<bool> {
+    if starts_background_work(tool, call) {
+        store.append_event(
+            Actor::Hook,
+            call.session.task_id,
+            Some(&call.session.id),
+            EVENT_TOOL,
+            &json!({ "tool": tool, "background": true, "key": background_key(call.input.get("tool_response")) }),
+        )?;
+        return Ok(true);
+    }
+    if STOP_TOOLS.contains(&tool) {
+        let stopped = call
+            .input
+            .get("tool_input")
+            .and_then(|input| input.get("task_id").or_else(|| input.get("shell_id")))
+            .and_then(Value::as_str);
+        store.append_event(
+            Actor::Hook,
+            call.session.task_id,
+            Some(&call.session.id),
+            EVENT_TOOL,
+            &json!({ "tool": tool, "stopped": stopped }),
+        )?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let tool = call.text("tool_name").unwrap_or_default();
     if let Err(error) = record_self_made_worktrees(store, call, tool) {
@@ -1785,14 +1861,7 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             &json!({ "self-made-worktree": error.to_string() }),
         )?;
     }
-    if starts_background_work(tool, call) {
-        store.append_event(
-            Actor::Hook,
-            call.session.task_id,
-            Some(&call.session.id),
-            EVENT_TOOL,
-            &json!({ "tool": tool, "background": true }),
-        )?;
+    if record_background(store, call, tool)? {
         return Ok(HookReply::default());
     }
     if !TRACKED_TOOLS.contains(&tool) {
@@ -1911,6 +1980,22 @@ fn moved_to_background(response: Option<&Value>) -> bool {
 
 /// The field of a `Bash` response that names the background task it became.
 const BACKGROUND_TASK_ID: &str = "backgroundTaskId";
+
+/// The fields of a tool response that name the background work it started, as its notification's `<task-id>` names it
+/// again: a `Bash`'s background task, a `Monitor`'s task, a background `Agent`.
+const BACKGROUND_KEYS: [&str; 3] = [BACKGROUND_TASK_ID, "taskId", "agentId"];
+
+/// The tools that end background work by its id: `TaskStop`, and `KillShell`, its older name.
+const STOP_TOOLS: [&str; 2] = ["TaskStop", "KillShell"];
+
+/// The id of the background work a tool response started, when it names one.
+fn background_key(response: Option<&Value>) -> Option<&str> {
+    let response = response?;
+    BACKGROUND_KEYS
+        .iter()
+        .filter_map(|key| response.get(*key).and_then(Value::as_str))
+        .find(|id| !id.is_empty())
+}
 
 /// The event a lead's answered `Close` ask records: the user's go to close the task (`[leads] ask_before_close`).
 pub const EVENT_CLOSE_GO: &str = "close-go";
@@ -2077,6 +2162,16 @@ fn waits_for_part(store: &Store, task: Option<&Task>) -> Result<bool> {
     })
 }
 
+/// Whether `claude` runs a shell for the session, read from the process tree only when the stop would otherwise be
+/// refused as unfinished: the probe the tick's `background_wait` makes. A `claude` that cannot be found runs none here,
+/// so a probe that fails costs at most [`headwork_core::guard::stop::MAX_BLOCKS`] refusals, never a silent stop.
+fn runs_shell_if_stopping(call: &Call<'_>, facts: &StopFacts<'_>) -> bool {
+    if !stops_unfinished(facts) {
+        return false;
+    }
+    super::waiting::claude_runs_shell(&call.env.slots.processes(), None) == Some(true)
+}
+
 fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let turn = store.turn_so_far(&call.session.id)?;
     let transcript_message = if call.text("last_assistant_message").is_none() {
@@ -2121,21 +2216,15 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         reported: turn.reported,
         reported_done: turn.reported_done,
         close_refusal: None,
+        ask_open: store.ask_open(&call.session.id, call.session.task_id)?,
         keep: call.task.is_some_and(|task| task.keep),
+        review_part: call.task.is_some_and(|task| task.kind == REVIEW_KIND),
         running_job: match call.task {
             Some(task) => super::jobs::has_running_job(store, task.id)?,
             None => false,
         },
-        waiting_background: turn.background,
+        background_live: turn.background,
         waiting_part: waits_for_part(store, call.task)?,
-        user_present: store.user_prompted_within(
-            &call.session.id,
-            call.env
-                .config
-                .hooks
-                .push_window_secs
-                .max(call.env.config.hooks.stop_presence_secs),
-        )?,
         review_requested: match call.task {
             Some(task) if super::review::reviewable(task) => {
                 store.open_review(task.id)?.is_some_and(|review| {
@@ -2157,6 +2246,10 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         new_comments: listed.as_deref(),
         unanswered_comments: u32::try_from(unanswered).unwrap_or(u32::MAX),
         last_message,
+    };
+    let facts = StopFacts {
+        background_live: facts.background_live || runs_shell_if_stopping(call, &facts),
+        ..facts
     };
     let refusal = close_after_done(store, call, &facts);
     let facts = StopFacts {
@@ -2189,7 +2282,7 @@ fn session_end(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Actor::Hook,
         call.session.task_id,
         Some(&call.session.id),
-        "session-end",
+        headwork_store::EVENT_SESSION_END,
         &json!({ "reason": reason }),
     )?;
     if reason.is_some_and(|reason| CONVERSATION_SWITCH.contains(&reason)) {

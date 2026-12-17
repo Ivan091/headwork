@@ -296,7 +296,7 @@ target as `kind`, `number` and `url` beside the readable arguments) and `wait-en
 `HEADWORK_TASK`; `Store::live_wait_records` lists the starts with no end, each with the target it recorded
 (`WaitedOn`). The `Stop` hook lists every target of the task (each open recorded pull request, the open review it leads
 that is running or rechecking, its running job) and `core::wait::first_unwatched` picks the first with no live wait
-matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live wait and only excuses `stop-unfinished`, and not while a delivered comment of the user's is unanswered ("PR comments").
+matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live wait and excuses `stop-unfinished` whatever it watches, and not while a delivered comment of the user's is unanswered ("PR comments").
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
 
@@ -532,7 +532,7 @@ A counting comment is delivered once; `delivered_at` is set by whichever channel
 
 Holds, while a counting comment has no `answered_at`:
 
-- the Stop gate does not let the worker stop: a new comment is delivered by the refusal (`stop-pr-comment`), a delivered one is refused as `stop-unfinished` ("n comment(s) ... not answered") whether or not a wait runs or the task reported; only an open `AskUserQuestion` since the last prompt excuses it. The three-block limit still lets a session out;
+- the Stop gate does not let the worker stop: a new comment is delivered by the refusal (`stop-pr-comment`), a delivered one is refused as `stop-unfinished` ("n comment(s) ... not answered", unless the turn asked with `AskUserQuestion`: this rule reads the turn-wide `asked`, not the `ask_open` of the three ways out) whether or not a wait runs or the task reported; only an open `AskUserQuestion` since the last prompt excuses it. The three-block limit still lets a session out;
 - `done` (the checked close) is refused with `pr-comment-unanswered` and the comments;
 - `gh pr merge` of a task on `merge: auto` is refused under `merge-auto-comment` (`MergeAsk::Comments`, or `CommentsUnread` when the count cannot be read; mode `Log`) until every comment has its `pr_reply`. Unlike `merge-auto-deletes` an earlier `Review` answer does not release it, since the comment may be newer than the answer.
 
