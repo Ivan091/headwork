@@ -126,6 +126,32 @@ fn a_new_session_is_touched_and_the_event_says_so() {
     assert_eq!(events[0].kind, "host-session-touched", "kind");
     assert_eq!(events[0].text, "my-project", "session");
     assert!(zellij.take_events().is_empty(), "drained");
+    assert!(
+        labels.path().join("my-project/.entered").is_file(),
+        "the touch is recorded"
+    );
+}
+
+#[test]
+fn a_session_created_again_forgets_the_old_marker() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("my-project")).unwrap();
+    let marker = labels.path().join("my-project/.entered");
+    std::fs::write(&marker, b"").unwrap();
+    let recorder = fresh_recorder();
+    let zellij = host(&recorder, labels.path());
+    fresh_session(&zellij);
+    assert!(marker.is_file(), "the new session's own touch wrote it");
+    let failing = Recorder {
+        touch_error: Some("no pty".to_owned()),
+        ..fresh_recorder()
+    };
+    std::fs::write(&marker, b"").unwrap();
+    fresh_session(&host(&failing, labels.path()));
+    assert!(
+        !marker.exists(),
+        "a stale marker does not survive a new session"
+    );
 }
 
 #[test]
@@ -193,6 +219,10 @@ fn a_spawn_touches_its_session_and_a_failed_touch_does_not_fail_it() {
     let events = zellij.take_events();
     assert_eq!(events[0].kind, "host-touch-failed", "kind");
     assert!(events[0].text.contains("no pty"), "the error: {events:?}");
+    assert!(
+        !labels.path().join("my-project/.entered").exists(),
+        "a failed touch leaves no marker"
+    );
 }
 
 #[test]
@@ -214,7 +244,7 @@ fn the_tick_touches_a_live_session_with_no_client_once() {
         "event"
     );
     assert!(
-        labels.path().join("old-task/.touched").is_file(),
+        labels.path().join("old-task/.entered").is_file(),
         "the touch is recorded"
     );
 }
@@ -223,7 +253,7 @@ fn the_tick_touches_a_live_session_with_no_client_once() {
 fn a_session_the_tick_already_touched_is_not_touched_again() {
     let labels = common::tempdir();
     std::fs::create_dir_all(labels.path().join("old-task")).unwrap();
-    std::fs::write(labels.path().join("old-task/.touched"), b"").unwrap();
+    std::fs::write(labels.path().join("old-task/.entered"), b"").unwrap();
     let recorder = Recorder::answering(&[&live(&["old-task"]).text()]);
     host(&recorder, labels.path()).touch_untouched().unwrap();
     assert!(touches(&recorder).is_empty(), "no second touch");

@@ -17,7 +17,13 @@ The choices:
   does not supersede asks as `user-typed-past`.
 - The tick's `session_touches` safety net touches a session once: a successful touch writes `.touched` in the session's
   label folder (removed with the folder when the session is reset). Spawn and open touches stay, as decided in
-  `2026-12-16-zellij-enter-touch.md`. This ends the touch every slow pass that sent focus events to every headless
+  `2026-12-16-zellij-enter-touch.md`; this supersedes that decision's "every slow pass, no markers" part. The marker is
+  named `.entered`, not `.touched`, which the retired Ctrl o and Esc touch wrote without setting the flag, so old markers
+  are ignored as before. Every successful touch writes it, spawn and open touches too (accepted: a touch that returned Ok
+  without setting the flag is not retried). A new session (`ensure_workspace` past the live branch) removes a stale marker,
+  also after a server death that left the folder. A failed marker write is a `host-touch-failed` event. This ends the touch every slow pass that sent focus events to every headless
   session's Claude every few minutes.
+
+- A bare `[c`, `[I` or `[O` typed by the user counts as a terminal reply; accepted, nobody types them as a prompt.
 
 Migration: none (code only).

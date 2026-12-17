@@ -395,6 +395,10 @@ mod tests {
             ("[", false),
             ("", false),
             ("[1;2x", false),
+            ("[O", true),
+            ("[R", false),
+            ("[n", false),
+            ("[?61;6c tail", false),
         ];
         for (text, expected) in table {
             assert_eq!(is_terminal_reply(text), *expected, "{text:?}");

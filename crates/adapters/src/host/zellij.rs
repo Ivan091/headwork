@@ -77,7 +77,7 @@ pub const TOUCH_WAIT: Duration = Duration::from_secs(8);
 /// The file in a session's label folder that records a successful touch; the tick's safety net skips a session that has
 /// it, because every touch sends the session's focused pane focus events a running Claude may answer with a terminal
 /// query, and the reply then lands in its prompt as typed text. A reset of the session removes the folder and the marker.
-const TOUCHED_MARKER: &str = ".touched";
+const TOUCHED_MARKER: &str = ".entered";
 
 /// The least time between two touches of one session by one process.
 const TOUCH_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -1322,7 +1322,11 @@ impl<R: Runner> Zellij<R> {
         }
         match self.runner.touch_client(session, self.touch_wait) {
             Ok(()) => {
-                drop(std::fs::write(self.touched_marker(session), b""));
+                let marked = std::fs::create_dir_all(self.labels.join(session))
+                    .and_then(|()| std::fs::write(self.touched_marker(session), b""));
+                if let Err(error) = marked {
+                    self.record_event(EVENT_TOUCH_FAILED, format!("{session}: marker: {error}"));
+                }
                 self.record_event(EVENT_TOUCHED, session.to_owned());
             }
             Err(error) => self.record_event(EVENT_TOUCH_FAILED, format!("{session}: {error}")),
@@ -1820,6 +1824,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                 "deleted the exited Zellij session `{name}` before creating it again, so its old panes are not resurrected"
             ));
         }
+        drop(std::fs::remove_file(self.touched_marker(&name)));
         self.runner.attach(&name, cwd)?;
         self.wait_for_session(&name)?;
         self.close_floating_plugins(&name, &self.list_panes(&name)?);
