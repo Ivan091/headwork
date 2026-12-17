@@ -13,7 +13,7 @@ A worker of an open task ends its turn only by one of three ways out:
    at this stop; a refused close is `stop-reported-done`.
 2. **An ask open now:** an open or pending ask of the session, or of the task as the tick counts it
    (`Store::ask_open`). The turn-wide `asked` (any `AskUserQuestion` since the prompt, answered or not) stays for
-   `stop-plain-question`'s neighbours, the review rules and the pull request comment rule, not for this one.
+   review rules and the pull request comment rule, not for this one.
 3. **Something running will wake it:** a live `headwork wait` (whatever it watches), a running, gated or queued job, a
    live part, or live background work.
 
@@ -40,6 +40,18 @@ it, and counted every `Monitor` event as a finish. `Store::background_live` now 
 the turn as before. When the stop would still be refused, the hook also reads the process tree: a shell `claude` runs
 (`slots::busy_shells`, the probe behind the tick's `background_wait`) counts as background work. A `claude` the hook
 cannot find counts as running none, so a failed probe costs at most three refusals, never a silent stop.
+
+The same reading is `TurnSoFar.background`, so the tick (`ops::waiting::busy_facts`, `background_wait`) and the gate
+agree, and both read the shell through `ops::waiting::claude_runs_shell` (the tick counts a `claude` it cannot find as
+busy, the gate as idle). A keyed start also ends at a `session-end` event of the session (the `claude` that ran it is
+gone, or switched conversations) and after `BACKGROUND_MAX_AGE` (24 h), so a lost notification cannot excuse the
+session for good. A prompt may carry several `<task-notification>` blocks: the event's `ended` list names every task id
+they end, and a subagent's hand-back ends the id it names (`from` is the `agentId`). Any shell `claude` runs counts,
+a stale one too (decision 6 of the plan): the tick's nudge is the backstop for a wait that never ends.
+
+`closes_on_stop` follows the same ways out: the close after `report done` runs unless an ask is open now (`ask_open`,
+no longer the turn-wide `asked`) or something runs. `ask_open` leaves out an ask of a dead session, as the tick's
+`open_ask_for_task` does.
 
 A new index `events_session` (`session_id`, `id`, migration 0067) keeps the session-wide reads cheap.
 

@@ -618,8 +618,8 @@ pub struct HooksConfig {
     /// [`PUSH_SETTLE_MS_MAX`].
     #[serde(skip_serializing)]
     pub push_settle_ms: u32,
-    /// Retired 2026-12-17: the stop gate no longer presumes the user in a live chat, so nothing reads it; the key still
-    /// loads (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
+    /// Retired from the config file on 2026-12-03 (it still loads); since 2026-12-17 nothing reads it, as the stop gate
+    /// no longer presumes the user in a live chat (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
     #[serde(skip_serializing)]
     pub stop_presence_secs: u32,
     /// A sent file counts for a review ask within this many seconds.

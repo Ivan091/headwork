@@ -412,8 +412,12 @@ mode (`Log` or `Enforce`) is a constant in code, `RuleId::mode`, listed in `docs
 `[hooks] enforce` still wins where set and the config warning lists it as droppable; `enforce_rules` is retired (2026-12-10) and ignored
 (the tick's closing of dropped tasks and removing still wait for `enforce`, while the merged-grace close and the ending of a closing task's own session do not; settling a review an older build left in `asking` does not,
 since it is policy, not a deny, `docs/review-flows.md` section 16);
-`doctor` and `shadow-report` show the rules that block. A worker that started background work (a background
-`Bash`, `Monitor`, `Agent` or `Workflow`) since its last prompt may stop: it waits for the notification.
+`doctor` and `shadow-report` show the rules that block. A worker with background work running (a background `Bash`,
+`Monitor`, `Agent` or `Workflow`) may stop: it waits for the notification. The work counts from its start, across the
+user's prompts, keyed by the task id Claude Code answered with, until a notification ends that id (a `Monitor`'s event
+notifications end nothing), a `TaskStop` or `KillShell` names it (the plugin hooks both at `PostToolUse` for this), the
+session logs a `session-end`, or it is 24 h old (`Store::background_live`, shared with the tick). A shell `claude` runs
+besides the hook's also counts (`ops::waiting::claude_runs_shell`).
 
 ## The MCP probe
 
