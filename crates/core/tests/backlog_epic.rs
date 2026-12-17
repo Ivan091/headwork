@@ -29,6 +29,7 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     go_default: false,
     live_children: 0,
     before_pause: None,
+    desk_plan: None,
 };
 
 const OWN_EPIC: MoveFacts<'static> = MoveFacts {

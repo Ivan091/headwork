@@ -473,6 +473,16 @@ impl Store {
         )?)
     }
 
+    /// Whether the session's newest `prompt` event is one the user typed: neither a message from another session nor a
+    /// notification. A session with no prompt event has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn newest_prompt_typed(&self, session: &str) -> Result<bool, StoreError> {
+        newest_prompt_typed(&self.conn, session)
+    }
+
     /// Supersedes the session's own asks that are still open, as when the user typed past a dialog instead of
     /// answering it, or the session asks again. Asks the store raised itself (a topic, such as `trust`) stay. Returns
     /// how many were superseded.
@@ -721,4 +731,21 @@ impl Store {
             |row| row.get(0),
         )?)
     }
+}
+
+/// Whether the newest `prompt` event of `session` is one the user typed ([`Store::newest_prompt_typed`]).
+pub(crate) fn newest_prompt_typed(
+    conn: &rusqlite::Connection,
+    session: &str,
+) -> Result<bool, StoreError> {
+    let typed: Option<bool> = conn
+        .query_row(
+            "SELECT NOT COALESCE(json_extract(data, '$.cross_session'), 0)
+                AND NOT COALESCE(json_extract(data, '$.notification'), 0)
+         FROM events WHERE session_id = ?1 AND type = ?2 ORDER BY id DESC LIMIT 1",
+            rusqlite::params![session, EVENT_PROMPT],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(typed.unwrap_or(false))
 }

@@ -387,6 +387,32 @@ pub struct MoveFacts<'a> {
     pub live_children: usize,
     /// The block it had when it was paused, read from the pause's `backlog-moved` event: an unpause puts it back.
     pub before_pause: Option<(BlockReason, Option<&'a str>)>,
+    /// What a planned go from the desk or a console adds ([`MoveVia::DeskPlan`]); `None` for every other move.
+    pub desk_plan: Option<DeskPlanFacts<'a>>,
+}
+
+/// The facts a planned go from the console tier adds to [`MoveFacts`] (`docs/decisions/2026-12-16-planned-items-start-at-once.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the guard reads, one per refusal of the planned go"
+)]
+pub struct DeskPlanFacts<'a> {
+    /// Whether the move comes from a console or desk session.
+    pub console_tier: bool,
+    /// Whether the session's newest `prompt` event is a typed one: neither a message from another session nor a
+    /// notification.
+    pub typed_turn: bool,
+    /// The task kind the plan names.
+    pub kind: &'a str,
+    /// Whether `[dispatch] start_now_kinds` lists the kind.
+    pub kind_listed: bool,
+    /// Whether the item's project has the kind in its `main_only`.
+    pub kind_main_only: bool,
+    /// Whether the item is a child of an epic.
+    pub is_child: bool,
+    /// Whether an agent owns the item (a `For you` item has no task).
+    pub agent_owned: bool,
 }
 
 /// Whether a Drop of its epic at the grill cancels a child in `status`, `live` when a live task is linked to it.
@@ -424,7 +450,13 @@ pub enum MoveVia {
     /// The analyzer carries out the user's recorded Go, Park or Drop of its grill right after its own analysis block
     /// (`analysis_finish`, `docs/backlog.md`, section 15, "The grill"): an unblock (the start), a later or a cancel.
     Grill,
+    /// The user planned the item in a conversation with the desk or a console: the plan stands in for the analysis and the go
+    /// is set with it (`docs/decisions/2026-12-16-planned-items-start-at-once.md`). The item stays in the backlog.
+    DeskPlan,
 }
+
+/// The reason of the `backlog-moved` event of a [`MoveVia::DeskPlan`] move.
+pub const DESK_PLAN_REASON: &str = "planned with the user at the desk";
 
 /// What kind of move the guard allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,6 +636,32 @@ pub enum MoveRefusal {
     /// The analyzer starting its item from its analysis block after the user picked Park or Drop, or asked to park it.
     #[error("the user asked to park the item or picked Park or Drop: it is not started")]
     ParkRequested,
+    /// A planned go while the session's newest prompt is not one the user typed.
+    #[error(
+        "the session's newest prompt is not one the user typed (a message from another session or a notification): a planned \
+         go needs the user's own words"
+    )]
+    NotTyped,
+    /// A planned go for an epic.
+    #[error("it is an epic: its explorer splits it, so it is analyzed, never planned with a go")]
+    PlannedEpic,
+    /// A planned go for an epic's child.
+    #[error("it belongs to an epic: the epic's runner starts it")]
+    PlannedChild,
+    /// A planned go for an item that is the user's own.
+    #[error("it is for the user, not for an agent: there is no task to start")]
+    PlannedForUser,
+    /// A planned go for a main-only kind.
+    #[error(
+        "kind `{0}` is main only: it is analyzed first, so the analyzer plans its allowed commands"
+    )]
+    PlannedMainOnly(String),
+    /// A planned go for a kind that is not started at once.
+    #[error("kind `{0}` is not in `[dispatch] start_now_kinds`: it is analyzed first")]
+    PlannedKindNotListed(String),
+    /// A planned go for an item that was analyzed already.
+    #[error("it was analyzed: its own plan stands")]
+    PlannedAnalyzed,
     /// A move the table has no row for, for this actor.
     #[error("the {actor} may not move an item from {from} to {to}")]
     NotAllowed {
@@ -745,6 +803,9 @@ fn decide(
     if actor == A::Worker && !facts.linked_to_actor && facts.via != MoveVia::Grill {
         return Err(MoveRefusal::NotLinked);
     }
+    if facts.via == MoveVia::DeskPlan {
+        return desk_plan(from, to, actor, facts);
+    }
     let Some(from) = from else {
         return match (to, actor) {
             (Target::Backlog, A::User | A::Explorer | A::Headwork) => {
@@ -811,6 +872,61 @@ fn decide(
         Target::Cancelled => cancel(from, actor, facts)
             .map(|()| moved(kind, BacklogStatus::Cancelled, MoveKind::Cancel)),
     }
+}
+
+/// The user's plan made with the desk or a console ([`MoveVia::DeskPlan`]): an item in the backlog stays there, logged as
+/// analyzed, and the go is set with it.
+///
+/// Only the user's own words count: the move comes from a console or desk session whose newest prompt is a typed one
+/// ([`DeskPlanFacts::typed_turn`]). It takes a plain top-level item of an agent, never analyzed, whose planned kind is in
+/// `[dispatch] start_now_kinds` and is not main only in its project.
+fn desk_plan(
+    from: Option<&BacklogStatus>,
+    to: &Target,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<ItemMove, MoveRefusal> {
+    let refuse = || not_allowed(actor, from.map(BacklogStatus::kind), to);
+    let (Some(plan), Some(BacklogStatus::Backlog), Target::Backlog, BacklogActor::User) =
+        (facts.desk_plan, from, to, actor)
+    else {
+        return Err(refuse());
+    };
+    if !plan.console_tier {
+        return Err(refuse());
+    }
+    if !plan.typed_turn {
+        return Err(MoveRefusal::NotTyped);
+    }
+    if facts.is_epic {
+        return Err(MoveRefusal::PlannedEpic);
+    }
+    if plan.is_child {
+        return Err(MoveRefusal::PlannedChild);
+    }
+    if !plan.agent_owned {
+        return Err(MoveRefusal::PlannedForUser);
+    }
+    if plan.kind_main_only {
+        return Err(MoveRefusal::PlannedMainOnly(plan.kind.to_owned()));
+    }
+    if !plan.kind_listed {
+        return Err(MoveRefusal::PlannedKindNotListed(plan.kind.to_owned()));
+    }
+    if facts.analyzed {
+        return Err(MoveRefusal::PlannedAnalyzed);
+    }
+    if let Some(task) = facts.live_task {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
+    if !facts.has_project {
+        return Err(MoveRefusal::NoProject);
+    }
+    Ok(moved(
+        Some(ItemStatus::Backlog),
+        BacklogStatus::Backlog,
+        MoveKind::Analysis,
+    ))
 }
 
 /// Back to the status before the block: a paused item only by the user ([`unpause`]), a dependency
