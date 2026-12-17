@@ -179,6 +179,10 @@ in `<home>/rules/console.md`).
 
 ## The desk
 
+`headwork start [--json]` opens a desk and a console together: it runs `headwork desk` and `headwork console` with their configured
+models and efforts, each as its own new, independent session in its own tab, and prints both titles (`opened the desk: desk-2`,
+`opened the console: console`). A console that runs already is focused, as for `headwork console`.
+
 `headwork desk [--model M] [--effort E] [--here] [--continue] [--focus] [--project P]` opens a general Claude session with no
 task and no worktree, for work across the projects and the machine that is not a ticketed task (`docs/decisions/2026-12-11-desk-session.md`).
 It is the console's launcher over another profile (`ops::console::Profile`): a pane in the workspace `headwork desk`, tabs
