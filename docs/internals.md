@@ -360,10 +360,14 @@ is not the sign: `.cargo/config.toml` sets it for `cargo run` too. The table is 
 detached start. Under test, `proc::kill_tree`, `kill_one` and `end_recorded_tree` (park, close, the exit ladder, restart,
 reap, jobs) refuse an ancestor of the asking process and any process that descends neither from the runner nor from a
 program a test started detached (`proc::spawn_detached` records it in `target/tmp/test-spawned.log`); the Zellij CLI
-refuses `kill-session`, `delete-session`, the kill-all and delete-all verbs, `attach`, `quit`, `action close-tab*` and
-`action close-pane` on a session not named `hw-test-*`; the wmux and cmux CLIs refuse every close verb. A refusal is an
-error and one line in `target/tmp/refused-kills.log` (test binary, thread, program, target, reason, caller), and
-`scripts/check.sh` fails when that file is not empty after the tests (`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
+refuses `kill-session`, `delete-session`, the kill-all and delete-all verbs, `attach`, `quit`, `run` and every `action`
+but the reading ones (`list-*`, `dump-*`, `query-*`; typing with `write-chars` or `send-keys` counts) on a session not
+named `hw-test-*`; the wmux and cmux CLIs refuse every close and send verb. A process that descends from a recorded
+detached start runs under test too, though its link to the runner is gone. The scan runs only while `HEADWORK_TEST_TMP`
+is set (cargo and nextest set it for tests; an installed headwork never scans). A refusal is an error and one line in
+`target/tmp/refused-kills.log` (test binary, thread, program, target, reason, caller; stderr when the file cannot be
+written), and `scripts/check.sh` clears it and the spawn record before the tests and fails when it is not empty after
+them (`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
 
 ## The tick loop
 
