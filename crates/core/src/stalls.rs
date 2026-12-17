@@ -23,8 +23,10 @@ pub const USER_PRESENT_S: i64 = 300;
 pub enum PromptKind {
     /// The user typed it.
     User,
-    /// A background task or agent finished, or a monitor spoke.
+    /// A background task or agent finished.
     Notification,
+    /// A monitor event or the end of work a keyed start already accounts for: it ends no background work of its own.
+    Monitor,
     /// A pull request comment headwork delivered.
     PrComment,
     /// Another session sent it.
@@ -40,6 +42,7 @@ impl PromptKind {
         match self {
             Self::User => "user prompt",
             Self::Notification => "notification",
+            Self::Monitor => "monitor event",
             Self::PrComment => "pr comment",
             Self::CrossSession => "other session",
             Self::Headwork => "headwork line",
@@ -88,7 +91,7 @@ pub struct Span {
 
 impl Span {
     const fn touches(self, from: i64, to: i64) -> bool {
-        self.start <= to && self.end >= from
+        self.start <= to && self.end > from
     }
 }
 
@@ -109,6 +112,10 @@ pub struct SessionTrace {
     pub waits: Vec<Span>,
     /// When jobs of the task ran.
     pub jobs: Vec<Span>,
+    /// When background work with an id ran: from its start to the notification, stop or session end that ended it.
+    pub background: Vec<Span>,
+    /// When a report was stored on the task's ticket.
+    pub reports: Vec<i64>,
 }
 
 /// What let the worker stop, as the Stop gate saw it.
@@ -195,6 +202,18 @@ fn state_at(states: &[(i64, TaskState)], at: i64) -> Option<TaskState> {
         .map(|(_, state)| *state)
 }
 
+fn turn_start(before: &[Activity]) -> usize {
+    before
+        .iter()
+        .rposition(|a| {
+            matches!(
+                a.kind,
+                ActivityKind::Prompt(PromptKind::User | PromptKind::CrossSession)
+            )
+        })
+        .map_or(0, |index| index + 1)
+}
+
 fn let_through(
     trace: &SessionTrace,
     before: &[Activity],
@@ -204,13 +223,25 @@ fn let_through(
     let last_user = before
         .iter()
         .rposition(|a| a.kind == ActivityKind::Prompt(PromptKind::User));
-    let turn = last_user.map_or(before, |index| &before[index + 1..]);
     let user_present =
         last_user.is_some_and(|index| gap_start - before[index].at <= USER_PRESENT_S);
-    let asked = turn.iter().any(|a| a.kind == ActivityKind::AskAnswered);
+    let first = turn_start(before);
+    let turn = &before[first..];
+    let turn_from = if first == 0 {
+        i64::MIN
+    } else {
+        before[first - 1].at
+    };
+    let asked = turn
+        .iter()
+        .any(|a| matches!(a.kind, ActivityKind::AskOpened | ActivityKind::AskAnswered));
     let reported = turn
         .iter()
-        .any(|a| a.kind == ActivityKind::Report { closing: true });
+        .any(|a| a.kind == ActivityKind::Report { closing: true })
+        || trace
+            .reports
+            .iter()
+            .any(|at| *at >= turn_from && *at <= gap_start);
     let why = if user_present {
         LetThrough::UserPresent
     } else if asked {
@@ -227,13 +258,16 @@ fn let_through(
     (why, state)
 }
 
-fn background_pending(before: &[Activity]) -> bool {
-    let from = before
+fn background_pending(trace: &SessionTrace, before: &[Activity], gap_start: i64) -> bool {
+    if trace
+        .background
         .iter()
-        .rposition(|a| a.kind == ActivityKind::Prompt(PromptKind::User))
-        .map_or(0, |index| index + 1);
+        .any(|span| span.start <= gap_start && span.end > gap_start)
+    {
+        return true;
+    }
     let mut pending: i64 = 0;
-    for activity in &before[from..] {
+    for activity in &before[turn_start(before)..] {
         match activity.kind {
             ActivityKind::Tool { background: true } => pending += 1,
             ActivityKind::Prompt(PromptKind::Notification) => pending = (pending - 1).max(0),
@@ -263,7 +297,7 @@ pub fn stalls_of(trace: &SessionTrace, from: i64, to: i64) -> Vec<Stall> {
             .iter()
             .any(|spans| spans.iter().any(|span| span.touches(last.at, next.at)));
         let before = &trace.activity[..index];
-        if held || background_pending(before) {
+        if held || background_pending(trace, before, last.at) {
             continue;
         }
         let (why, state) = let_through(trace, before, last.at);
@@ -333,6 +367,8 @@ mod tests {
             asks: Vec::new(),
             waits: Vec::new(),
             jobs: Vec::new(),
+            background: Vec::new(),
+            reports: Vec::new(),
         }
     }
 
@@ -430,5 +466,53 @@ mod tests {
     fn a_stamp_reads_the_utc_time() {
         assert_eq!(stamp(0), "1970-01-01 00:00");
         assert_eq!(stamp(1_797_475_786), "2026-12-17 02:49");
+    }
+
+    #[test]
+    fn an_unanswered_ask_and_a_stored_report_let_the_stop_through_as_the_gate_counts_them() {
+        let mut asked = trace(vec![
+            user(0),
+            at(1000, ActivityKind::AskOpened),
+            user(1000 + 4 * H),
+        ]);
+        asked.states = vec![(0, TaskState::Working)];
+        assert_eq!(only(&asked).let_through, LetThrough::AskedAnswered);
+        let mut reported = trace(vec![user(0), tool(1000, false), user(1000 + 4 * H)]);
+        reported.reports = vec![500];
+        assert_eq!(only(&reported).let_through, LetThrough::Reported);
+    }
+
+    #[test]
+    fn a_headwork_line_does_not_start_a_turn_and_keyed_background_work_holds_the_gap() {
+        let mut headwork = trace(vec![
+            user(0),
+            at(1000, ActivityKind::Report { closing: true }),
+            at(1020, ActivityKind::Prompt(PromptKind::Headwork)),
+            user(1020 + 4 * H),
+        ]);
+        headwork.states = vec![(0, TaskState::Working)];
+        assert_eq!(only(&headwork).let_through, LetThrough::Reported);
+        let mut keyed = trace(vec![user(0), tool(60, false), user(60 + 4 * H)]);
+        keyed.background = vec![Span {
+            start: 30,
+            end: 60 + 5 * H,
+        }];
+        assert_eq!(
+            stalls_of(&keyed, 0, i64::MAX).len(),
+            0,
+            "held by the keyed start"
+        );
+        let mut monitor = trace(vec![
+            user(0),
+            tool(10, true),
+            at(20, ActivityKind::Prompt(PromptKind::Monitor)),
+            user(20 + 4 * H),
+        ]);
+        monitor.states = vec![(0, TaskState::Working)];
+        assert_eq!(
+            stalls_of(&monitor, 0, i64::MAX).len(),
+            0,
+            "a monitor event ends no start"
+        );
     }
 }

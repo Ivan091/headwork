@@ -39,12 +39,15 @@ the backstop, and until now it only watched.
 
 ## What was not reproduced
 
-The plan's table (36 gaps, 63 h for 12-10 to 12-17) was made by a query that is not recorded. Run on the same store,
-`usage --stalls --since 2026-12-10` finds 29 gaps and 55.5 h: user_present 17 (28.3 h), in_review 8 (18.3 h),
-asked-answered 2 (4.3 h), report 2 (4.6 h). The ranking and the size of the user_present and in_review leaks match the plan.
-The plan counts 9 asked-answered gaps against 2 here; the gap definition differs there (it is not known how it excluded
-and attributed asks). #815 (the measurement a week later) compares like with like by re-running this command, so the
-baseline for it is this command's number, 29 gaps and 55.5 h, not the plan's.
+The plan's table (36 gaps, 63 h for 12-10 to 12-17) was made by a query that is not recorded, so it is not reproduced.
+After the review fixes, on the same store, `usage --stalls --since 2026-12-10` finds 39 gaps and 74.5 h (the window now
+runs to 12-17 evening): user_present 19 (37.2 h), in_review 11 (24.7 h), asked-answered 6 (7.1 h), report 2 (4.6 h),
+merged 1 (0.9 h). The ranking and the size of the user_present and in_review leaks match the plan; the plan's 9
+asked-answered gaps against 6 here come from a gap definition it does not record. The classification now follows the Stop
+gate's facts: a turn starts at the last user or cross-session prompt (lines headwork typed are no turn), an
+`AskUserQuestion` counts as asked, a report stored on the ticket counts as reported, background work with an id holds a gap
+from its start to the notification, stop or session end that ends it, and a monitor event ends nothing. #815 compares like
+with like by re-running this command.
 
 ## Left for the measurement (#815)
 

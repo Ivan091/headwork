@@ -197,6 +197,12 @@ pub fn is_quiet_line(prompt: &str) -> bool {
     prompt.trim_start().starts_with(QUIET_LINE_PREFIX)
 }
 
+/// Whether a prompt is a line headwork typed into the session, whichever stage typed it.
+#[must_use]
+pub fn is_headwork_line(prompt: &str) -> bool {
+    prompt.trim_start().starts_with("headwork: ")
+}
+
 /// The line typed to a quiet session whose stall has the cause with this [`StuckCause::word`].
 #[must_use]
 pub fn quiet_line(cause: &StuckCause) -> String {
@@ -342,6 +348,10 @@ mod tests {
         assert!(is_quiet_line(&quiet_line(&StuckCause::NothingPending)));
         assert!(is_quiet_line(&quiet_line(&StuckCause::PrOpen(4))));
         assert!(!is_quiet_line("fix the failing checks"));
+        assert!(is_headwork_line(
+            "headwork: review 4 finished: read its result."
+        ));
+        assert!(!is_headwork_line("fix the headwork: config"));
     }
 
     #[test]
