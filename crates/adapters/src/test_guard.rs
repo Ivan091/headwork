@@ -123,9 +123,19 @@ fn log_refusal(table: &[Process], what: &str, why: &str, caller: &Location<'_>) 
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let line = format!(
-        "at={at}\ttest_binary={binary}\tthread={thread}\tprogram={program}\tpid={me}\tHEADWORK_HOME={home}\trefused={what}\twhy={why}\tcaller={caller}\n"
-    );
+    let line = [
+        format!("at={at}"),
+        format!("test_binary={binary}"),
+        format!("thread={thread}"),
+        format!("program={program}"),
+        format!("pid={me}"),
+        format!("HEADWORK_HOME={home}"),
+        format!("refused={what}"),
+        format!("why={why}"),
+        format!("caller={caller}"),
+    ]
+    .join("\t")
+        + "\n";
     append(REFUSED_LOG, &line);
 }
 
