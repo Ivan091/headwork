@@ -29,16 +29,29 @@ fi
 attempt="${RUN_ATTEMPT:?}"
 jobs_api="repos/$repo/actions/runs/$run_id/jobs?filter=latest&per_page=100"
 jobs_json="$(gh api "$jobs_api" --paginate | jq -s '{jobs: map(.jobs) | add}')"
-failed_names="$(jq -c '[.jobs[] | select(.conclusion == "failure") | .name] | sort' <<<"$jobs_json")"
+failed_names="$(jq -c '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | sort' <<<"$jobs_json")"
 min_wait="${UNACQUIRED_MIN_SECONDS:-840}"
-unacquired="$(jq -c --argjson min "$min_wait" -f "$here/unacquired-jobs.jq" <<<"$jobs_json" | jq -c 'sort')"
+unacquired="$(jq -c --argjson min "$min_wait" "$(cat "$here/unacquired-jobs.jq")" <<<"$jobs_json" | jq -c 'sort')"
 if [ "$failed_names" != "[]" ] && [ "$failed_names" = "$unacquired" ]; then
     echo "every failed job got no runner; rerun-unacquired handles it"
     exit 0
 fi
 
+run_status="$(gh api "repos/$repo/actions/runs/$run_id" --jq '.status' 2>/dev/null || true)"
+if [ "$run_status" = "queued" ] || [ "$run_status" = "in_progress" ]; then
+    echo "run $run_id is already re-running ($run_status); nothing to raise"
+    exit 0
+fi
+
 if [ "$attempt" -lt 2 ]; then
-    gh run rerun "$run_id" --failed --repo "$repo"
+    if ! rerun_out="$(gh run rerun "$run_id" --failed --repo "$repo" 2>&1)"; then
+        if [[ "$rerun_out" == *"already running"* ]]; then
+            echo "run $run_id is already re-running; nothing to raise"
+            exit 0
+        fi
+        printf '%s\n' "$rerun_out" >&2
+        exit 1
+    fi
     echo "re-running the failed jobs of run $run_id once"
     exit 0
 fi
