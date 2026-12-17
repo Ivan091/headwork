@@ -1,7 +1,7 @@
 //! Sessions as the launcher sees them, and task worktrees.
 
 use headwork_core::process::ProcessIdentity;
-use headwork_core::{Actor, PermissionMode, PlaceKind, Role};
+use headwork_core::{Actor, PermissionMode, PlaceKind, Role, SessionState};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 /// Where the host put a session.
@@ -702,12 +702,27 @@ impl Store {
         Ok(())
     }
 
-    /// Records that `claude` exited.
+    /// Records that `claude` exited and the session ended.
     ///
     /// # Errors
     ///
     /// Returns the SQLite error.
     pub fn session_ended(&mut self, id: &str, exit_code: Option<i32>) -> Result<(), StoreError> {
+        self.session_exited(id, exit_code, SessionState::Ended)
+    }
+
+    /// Records that `claude` exited with `exit_code` and leaves the session in `state`: `ended` when the user ended it,
+    /// `gone` when it was killed under `claude`. A `gone` written here replaces an earlier `ended`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn session_exited(
+        &mut self,
+        id: &str,
+        exit_code: Option<i32>,
+        state: SessionState,
+    ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         let task: Option<i64> = tx.query_row(
             "SELECT task_id FROM sessions WHERE id = ?1",
@@ -716,10 +731,10 @@ impl Store {
         )?;
         tx.execute(
             &format!(
-                "UPDATE sessions SET state = 'ended', exit_code = ?1, ended_at = {NOW}, last_event_at = {NOW}
+                "UPDATE sessions SET state = ?3, exit_code = ?1, ended_at = {NOW}, last_event_at = {NOW}
                  WHERE id = ?2"
             ),
-            params![exit_code, id],
+            params![exit_code, id, state.as_str()],
         )?;
         let data = serde_json::json!({ "exit_code": exit_code });
         insert_event(

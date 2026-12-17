@@ -419,7 +419,11 @@ fn exited_ends_the_session_and_fails_a_session_that_never_got_going() {
     w.store.session_launched(&session.id, 1, 2, "job").unwrap();
     exited(&w.home, &session.id, Some(task.id), Some(3), 1).unwrap();
     let row = w.store.session_of(task.id).unwrap().unwrap();
-    assert_eq!(row.state, SessionState::Ended, "the session ended");
+    assert_eq!(
+        row.state,
+        SessionState::Gone,
+        "a failing exit with no user reason is lost"
+    );
     assert_eq!(row.exit_code, Some(3), "with claude's exit code");
     assert_eq!(
         w.store.task(task.id).unwrap().state,
@@ -460,8 +464,8 @@ fn the_exited_command_does_the_launchers_exit_work() {
     let row = w.store.session_of(task.id).unwrap().unwrap();
     assert_eq!(
         (row.state, row.exit_code),
-        (SessionState::Ended, Some(-1)),
-        "ended with a negative code"
+        (SessionState::Gone, Some(-1)),
+        "gone with a negative code"
     );
     assert_eq!(
         w.store.task(task.id).unwrap().state,

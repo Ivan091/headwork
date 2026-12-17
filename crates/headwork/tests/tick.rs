@@ -7892,6 +7892,104 @@ fn a_session_the_user_ended_is_not_resumed() {
     assert_eq!(count(&w, "auto-resume"), 0);
 }
 
+fn session_end(w: &World, task: &Task, session: &str, reason: &str) {
+    w.store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(session),
+            "session-end",
+            &serde_json::json!({ "reason": reason }),
+        )
+        .unwrap();
+}
+
+fn launcher_exited(w: &World, task: &Task, session: &str, code: i32) {
+    std::fs::write(w.home.config_path(), &w.config_text).unwrap();
+    headwork::ops::launch::exited(&w.home, session, Some(task.id), Some(code), 1).unwrap();
+}
+
+fn session_state(w: &World, session: &str) -> SessionState {
+    w.store.session(session).unwrap().unwrap().0.state
+}
+
+#[test]
+fn a_zellij_kill_with_no_session_end_is_lost_and_resumed() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let ask = session_ask(&mut w, &task, &session);
+    launcher_exited(&w, &task, &session, 1);
+    assert_eq!(session_state(&w, &session), SessionState::Gone, "gone");
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "interrupted");
+    let recap = w.store.latest_recap(task.id).unwrap().unwrap();
+    assert_eq!(recap.kind, headwork_core::RecapKind::Interrupted, "recap");
+    assert_eq!(
+        w.store.ask(ask).unwrap().unwrap().state,
+        headwork_core::AskState::Superseded,
+        "ask superseded"
+    );
+    assert_eq!(count(&w, "machine-loss"), 0, "one is no machine loss");
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "auto-resume"), 1, "resumed");
+    assert_eq!(state(&w, &task), TaskState::Spawning, "spawning");
+}
+
+#[test]
+fn a_user_exit_then_a_clean_launcher_exit_is_not_resumed() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    session_end(&w, &task, &session, "prompt_input_exit");
+    launcher_exited(&w, &task, &session, 0);
+    assert_eq!(session_state(&w, &session), SessionState::Ended, "ended");
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "left to the user");
+    assert_eq!(count(&w, "auto-resume"), 0);
+}
+
+#[test]
+fn an_other_session_end_then_a_failing_exit_is_lost_and_resumed() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    session_end(&w, &task, &session, "other");
+    w.store
+        .set_session_state(&session, SessionState::Ended, Actor::Hook)
+        .unwrap();
+    launcher_exited(&w, &task, &session, 1);
+    assert_eq!(session_state(&w, &session), SessionState::Gone, "gone");
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "resumed");
+}
+
+#[test]
+fn launchers_that_lose_several_tasks_at_once_are_a_machine_loss() {
+    let mut w = world();
+    let mut lost = Vec::new();
+    for slug in ["sand", "clay", "silt"] {
+        let (task, session) = working(&mut w, slug);
+        launcher_exited(&w, &task, &session, 1);
+        lost.push(task);
+    }
+    assert_eq!(count(&w, "machine-loss"), 1, "one covers all");
+    let event = w
+        .store
+        .last_global_event("machine-loss")
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(event["cause"], "launchers-lost");
+    for task in &lost {
+        recent_auto_resume(&w, task);
+        interrupted_for(&w, task, 100);
+    }
+    run_tick(&mut w);
+    for task in &lost {
+        assert_eq!(state(&w, task), TaskState::Spawning, "resumed after 60 s");
+    }
+}
+
 #[test]
 fn a_lead_is_resumed_before_its_part_and_a_part_waits_for_a_lead_that_is_not_back() {
     let mut w = world_extra(false, LEADS);

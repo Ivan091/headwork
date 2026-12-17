@@ -14,11 +14,14 @@ use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{
     ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_ROLE, ENV_SESSION, ENV_TASK,
 };
+use headwork_core::exit_verdict::ExitVerdict;
 use headwork_core::lifecycle::{SessionFacts, Trigger};
-use headwork_core::{Actor, Config, Role, TaskState};
+use headwork_core::{Actor, Config, MachineMode, Role, TaskState};
 use headwork_store::{Launched, PrCommentRow, SessionRow, Store, Task, TaskId};
 
+use super::lost::{self, LostCause};
 use super::reload::{EVENT_BUILD, build_event};
+use super::tick::EVENT_MACHINE_LOSS;
 use super::{Env, close};
 use crate::home::Home;
 
@@ -269,6 +272,9 @@ fn hand_exit(home: &Home, session: &str, task: Option<TaskId>, code: Option<i32>
     exited(home, session, task, code, std::process::id())
 }
 
+/// How close together launcher-reported losses must be to count as one machine loss.
+const LAUNCHER_LOSS_WINDOW_S: u64 = 10;
+
 /// The exit code `clap` gives a command line it does not know.
 const USAGE_ERROR: i32 = 2;
 
@@ -288,10 +294,33 @@ pub fn exited(
     launcher_pid: u32,
 ) -> Result<()> {
     let mut store = home.open_store()?;
-    store.session_ended(session, code)?;
+    let reason = store.last_session_end_reason(session)?;
+    let verdict = ExitVerdict::of(code, reason.as_deref());
+    store.session_exited(session, code, verdict.session_state())?;
     let Some(id) = task else {
         return Ok(());
     };
+    let state = store.task(id)?.state;
+    if lost::RUNNING.contains(&state) && store.machine_mode()? == MachineMode::Normal {
+        let config = home.load_config()?;
+        let host = super::host_for(home, &config)?;
+        let exe = std::env::current_exe().context("finding the headwork program")?;
+        let env = Env {
+            home,
+            config: &config,
+            host: host.as_ref(),
+            exe: &exe,
+            actor: Actor::Worker,
+        };
+        let row = store
+            .session(session)?
+            .map(|(row, _)| row)
+            .with_context(|| format!("session {session} is not in the store"))?;
+        if lost::mark(&mut store, &env, id, &row, LostCause::Launcher)? {
+            note_launcher_losses(&store)?;
+        }
+        return Ok(());
+    }
     after_exit(&mut store, id)?;
     if store.task(id)?.state != TaskState::Closing {
         return Ok(());
@@ -398,6 +427,32 @@ fn record_build(store: &Store, task: Option<TaskId>, session: &str, exe: &Path) 
         Some(session),
         EVENT_BUILD,
         &build_event(exe),
+    )?;
+    Ok(())
+}
+
+/// Logs a `machine-loss` when launchers reported at least two tasks lost within [`LAUNCHER_LOSS_WINDOW_S`] seconds,
+/// unless one logged since the earliest of them already covers them.
+fn note_launcher_losses(store: &Store) -> Result<()> {
+    let lost = store.recent_process_lost(LAUNCHER_LOSS_WINDOW_S)?;
+    let Some(&(_, earliest)) = lost.first() else {
+        return Ok(());
+    };
+    if lost.len() < 2 {
+        return Ok(());
+    }
+    if store
+        .last_global_event(EVENT_MACHINE_LOSS)?
+        .is_some_and(|(id, _)| id > earliest)
+    {
+        return Ok(());
+    }
+    store.append_event(
+        Actor::Worker,
+        None,
+        None,
+        EVENT_MACHINE_LOSS,
+        &serde_json::json!({ "cause": "launchers-lost", "lost": lost.len(), "since_event": earliest - 1 }),
     )?;
     Ok(())
 }
