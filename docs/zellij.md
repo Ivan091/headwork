@@ -248,7 +248,7 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
 
 ## Fixes since the adapter
 
-Every Zellij change merged after the adapter (`55903b98`, PR #324), by area: what broke, what fixed it, and the test that
+Every Zellij fix merged after the adapter (`55903b98`, PR #324), by area: what broke, what fixed it, and the test that
 covers it. Backlog items are `item N`, pull requests `#N`. Tests are in `crates/adapters/tests/zellij.rs` unless named
 otherwise.
 
@@ -259,8 +259,8 @@ otherwise.
 | item 778, #484 | A session's server ran inside its creator's kill-on-close Job Object and died with it; an `EXITED` session of the same name came back with its old panes | `Cli::attach` starts `attach -b` with `CREATE_BREAKAWAY_FROM_JOB` (`leave_the_job`); `ensure_workspace` deletes an `EXITED` session of that name first (`parse_exited_sessions`), event `host-session-reset` | `an_exited_session_of_the_same_name_is_deleted_before_a_new_one_is_made`; the job breakaway was checked live **[V]** (`docs/decisions/2026-12-16-zellij-session-lifetime.md`) |
 | item 102, #490 | Zellij 0.46 deletes a session that never had client input when the user switches away (upstream #5879); the worker was lost as `process-lost` | A pty client (`Runner::touch_client`, `portable-pty`) pressed `Ctrl o`, `Esc` once per session, with markers and three tries; the tick stage `session_touches`; `session_deleted` and the event `host-session-deleted` in `lost.rs` | Superseded by #500 below; kept: `a_lost_session_the_host_deleted_says_so_in_the_event_and_the_recap` and `a_lost_session_the_host_still_has_keeps_the_plain_recap` (`crates/headwork/tests/tick.rs`) |
 | item 794, #492 | On Windows the touch client never attached: ConPTY's cursor query (`ESC[6n`) went unanswered, so every touch timed out after 8 s | `CursorQueries` counts the queries in the client's output, also split across reads, and `touch_client` answers each with `ESC[1;1R` | `cursor_queries_are_counted_also_when_split_across_reads`; `crates/adapters/tests/zellij_touch.rs` (live, real session) |
-| item 802, #500 | `Ctrl o` and `Esc` do not count as input (`terminal_command_submitted` is set only by an Enter), so touched sessions were still deleted; markers left sessions untouched for good | `touch` writes `\r` through a real client on every open and spawn (`spawn`, `ensure_workspace`, `ensure_workspace_in`), at most once a second (`TOUCH_DEBOUNCE`); the tick touches every live session with no client every pass; markers, attempts, the locked-mode skip and the `zellij-locked` doctor check removed | `a_new_session_is_touched_and_the_event_says_so`, `a_burst_of_touches_in_one_second_costs_one_client`, `an_existing_session_is_touched_when_it_is_opened_again`, `a_spawn_touches_its_session_and_a_failed_touch_does_not_fail_it`, `the_tick_touches_a_live_session_with_no_client_every_pass`; `the_tick_gives_the_host_a_chance_to_touch_untouched_sessions` (`crates/headwork/tests/tick.rs`) |
-| item 795, #505 | The Enter touch was unverified on Windows; a session that ended while the tick listed its panes failed the pass with a parse error | Live check: a touched session survived `Ctrl o w`, an untouched one was deleted **[V]**; `Zellij::terminals` re-lists sessions on a parse error and reports a vanished session as not found, which `surfaces` treats as gone | The live check; no unit test in #505 (added in the #810 test cleanup) |
+| item 802, #500 | `Ctrl o` and `Esc` do not count as input (`terminal_command_submitted` is set only by an Enter), so touched sessions were still deleted; markers left sessions untouched for good | `touch` writes `\r` through a real client on every open and spawn (`spawn`, `ensure_workspace`, `ensure_workspace_in`), at most once a second (`TOUCH_DEBOUNCE`); the tick stage `session_touches` touches, every slow pass, every live session with a label folder and no client (see "Session lifetime on a switch away"); markers, attempts, the locked-mode skip and the `zellij-locked` doctor check removed | `a_new_session_is_touched_and_the_event_says_so`, `a_burst_of_touches_in_one_second_costs_one_client`, `an_existing_session_is_touched_when_it_is_opened_again`, `a_spawn_touches_its_session_and_a_failed_touch_does_not_fail_it`, `the_tick_touches_a_live_session_with_no_client_every_pass`; `the_tick_gives_the_host_a_chance_to_touch_untouched_sessions` (`crates/headwork/tests/tick.rs`) |
+| item 795, #505 | The Enter touch was unverified on Windows; a session that ended while the tick listed its panes failed the pass with a parse error | Live check: a touched session survived `Ctrl o w`, an untouched one was deleted **[V]**; `Zellij::listed` re-lists sessions when `list-panes` prints something it cannot parse and reports a vanished session as not found, which `surfaces` treats as gone | The live check; not yet covered by a unit test (planned in item 810) |
 
 ### Pane lookup
 
@@ -301,15 +301,17 @@ it whole (`af6b718a`).
 
 ### Before the cutover
 
-- Item 784, the user's: cut this machine over on a quiet evening (pause dispatch, merge the claude-config cutover pull
-  request of item 783, park, `install.sh --settings`, `headwork migrate apply`, open the Zellij app, resume, check).
-- Item 788, parked until 2026-12-31: Zellij's inbox shows no Claude state on Windows, because Zellij 0.46.1 there never
-  answers Claude's OSC 7501 probe. The plan lets the launcher write the states. headwork's own states come from hooks and
-  are unaffected; it matters for the phone view.
-- Item 780 is merged; its steps still to do are the user's, in the cutover note: the `zellij web` login token, the
-  logon task and `tailscale serve`.
-- Item 785, after the two-week rollback window (from about 2026-12-30): uninstall wmux, then item 786 removes its leftovers
-  from the Claude config. The wmux adapter stays in headwork.
+The backlog holds the state of each; this list only names them.
+
+- Item 784: the cutover of this machine from wmux to Zellij, the user's, on a quiet evening (pause dispatch, merge the
+  claude-config cutover pull request of item 783, park, `install.sh --settings`, `headwork migrate apply`, open the Zellij
+  app, resume, check).
+- Item 788: Zellij's inbox shows no Claude state on Windows, because Zellij 0.46.1 there never answers Claude's OSC 7501
+  probe; headwork's own states come from hooks, so it matters for the phone view only.
+- Item 780: the phone view through `zellij web` and `tailscale serve`; its remaining steps (the login token, the logon task,
+  `tailscale serve`) are the user's, listed in the cutover note.
+- Items 785 and 786: after the rollback window, uninstall wmux, then remove its leftovers from the Claude config. The wmux
+  adapter stays in headwork.
 
 ## Trial 2026-12
 
