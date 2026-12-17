@@ -1399,32 +1399,6 @@ fn a_project_session_is_ended_when_sessions_are_per_workspace() {
 }
 
 #[test]
-fn a_failed_rename_of_a_fresh_project_session_closes_only_its_tab() {
-    let labels = common::tempdir();
-    let first = tabs(&[(0, 0, "Tab #1")]);
-    let recorder = Recorder::answering(&["other\n", &ready(), &ready(), &first])
-        .then_failing("rename refused")
-        .then_answering("")
-        .then_answering("alpha\n");
-    let (id, _) = projects(&recorder, labels.path())
-        .with_shared_sessions(["proj"])
-        .ensure_workspace_in(Some("proj"), "alpha", Path::new("C:/Code"))
-        .unwrap();
-    assert_eq!(id.as_str(), "alpha", "fell back to the task's own session");
-    let calls = recorder.calls();
-    assert!(
-        calls.contains(&"-s proj action close-tab-by-id 0".to_owned()),
-        "the tab it made is closed: {calls:?}"
-    );
-    assert!(
-        !calls
-            .iter()
-            .any(|call| call.starts_with("kill-session") || call.starts_with("delete-session")),
-        "no session is ended: {calls:?}"
-    );
-}
-
-#[test]
 fn a_blocked_pane_marks_its_tab_only_with_project_sessions() {
     let labels = common::tempdir();
     let pane = |title: &str| {
@@ -1616,12 +1590,11 @@ fn a_tab_is_found_by_title_after_a_lying_id_without_a_second_new_tab() {
 }
 
 #[test]
-fn a_fresh_session_whose_first_tab_cannot_be_renamed_is_closed_before_the_fallback() {
+fn a_fresh_session_whose_first_tab_cannot_be_renamed_closes_only_that_tab_before_the_fallback() {
     let labels = common::tempdir();
     let first = tabs(&[(0, 0, "Tab #1")]);
     let recorder = Recorder::answering(&["other\n", &ready(), &ready(), &first])
         .then_failing("boom")
-        .then_answering("")
         .then_answering("")
         .then_answering("other\n")
         .then_answering(&ready())
@@ -1631,12 +1604,14 @@ fn a_fresh_session_whose_first_tab_cannot_be_renamed_is_closed_before_the_fallba
     falls_back(&recorder, &zellij);
     let calls = recorder.calls();
     assert!(
-        calls.contains(&"kill-session proj".to_owned()),
-        "killed: {calls:?}"
+        calls.contains(&"-s proj action close-tab-by-id 0".to_owned()),
+        "the tab it made is closed: {calls:?}"
     );
     assert!(
-        calls.contains(&"delete-session proj".to_owned()),
-        "deleted: {calls:?}"
+        !calls
+            .iter()
+            .any(|call| call.starts_with("kill-session") || call.starts_with("delete-session")),
+        "no session is ended, a listing may have missed a live one: {calls:?}"
     );
 }
 
