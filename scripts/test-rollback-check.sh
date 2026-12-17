@@ -38,8 +38,9 @@ git update-ref refs/remotes/origin/master HEAD
 expect() {
   local want=$1 label=$2 got=0
   shift 2
-  (cd "$repo" && env -u HEADWORK_ROLLBACK_OK "$@" bash "$root/scripts/rollback-check.sh" origin/master "${BODY:-}" 2> /dev/null) || got=$?
+  (cd "$repo" && env -u HEADWORK_ROLLBACK_OK "$@" bash "$root/scripts/rollback-check.sh" origin/master "${BODY:-}" 2> "$dir/err") || got=$?
   if [[ "$got" != "$want" ]]; then
+    cat "$dir/err" >&2
     echo "rollback check test failed: $label (want exit $want, got $got)" >&2
     exit 1
   fi

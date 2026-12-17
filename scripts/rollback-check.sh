@@ -14,22 +14,24 @@ fi
 
 git_q() { git -c core.quotepath=off "$@"; }
 
-mapfile -t commits < <(git_q rev-list --first-parent -n "$window" "$base")
+commits=()
+while IFS= read -r line; do commits+=("$line"); done < <(git_q rev-list --first-parent -n "$window" "$base")
 fork_point=$(git merge-base "$base" HEAD 2> /dev/null || echo "$base")
-mapfile -t files < <(git_q diff --name-only --no-renames "$base"...HEAD)
+files=()
+while IFS= read -r line; do files+=("$line"); done < <(git_q diff --name-only --no-renames "$base"...HEAD)
 
 blob_of() {
   git rev-parse --verify -q "$1:$2" 2> /dev/null || echo absent
 }
 
 found=()
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
   [[ -z "$f" ]] && continue
   head_blob=$(blob_of HEAD "$f")
   base_blob=$(blob_of "$base" "$f")
   [[ "$head_blob" == "$base_blob" ]] && continue
   matched=
-  results=$(for c in "${commits[@]}"; do printf '%s:%s\n' "$c" "$f"; done | git cat-file --batch-check 2> /dev/null || true)
+  results=$(for c in ${commits[@]+"${commits[@]}"}; do printf '%s:%s\n' "$c" "$f"; done | git cat-file --batch-check 2> /dev/null || true)
   i=0
   while IFS= read -r line; do
     c=${commits[$i]}
