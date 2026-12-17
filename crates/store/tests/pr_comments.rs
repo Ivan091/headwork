@@ -410,3 +410,169 @@ fn answering_a_comment_answers_it_for_every_task_on_the_same_pull_request() {
     };
     assert_eq!((answered(first.id), answered(second.id)), (1, 1));
 }
+
+const fn thread_comment(gh_id: &str, resolved: bool) -> SeenComment<'_> {
+    SeenComment {
+        kind: CommentKind::Thread,
+        thread_id: Some("PRRT_1"),
+        resolved,
+        ..comment(gh_id, "me", Counting::Counts)
+    }
+}
+
+fn count_events(store: &Store, task: headwork_store::TaskId, kind: &str) -> usize {
+    store
+        .events(EventFilter {
+            task: Some(task),
+            limit: 200,
+        })
+        .unwrap()
+        .iter()
+        .filter(|event| event.kind == kind)
+        .count()
+}
+
+#[test]
+fn a_comment_missing_from_a_complete_read_is_gone_and_comes_back() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    for id in ["IC_1", "IC_2"] {
+        store
+            .record_pr_comment(pr, &comment(id, "me", Counting::Counts), Actor::Tick)
+            .unwrap();
+    }
+    store.mark_comment_own(pr, "IC_own").unwrap();
+    let gone = store
+        .reconcile_pr_comments(pr, &["IC_2"], Actor::Tick)
+        .unwrap();
+    assert_eq!(gone.len(), 1, "only the missing counting comment");
+    let rows = store.unanswered_pr_comments(task.id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].gh_id, "IC_2");
+    assert_eq!(
+        store
+            .pr_comment_counts()
+            .unwrap()
+            .get(&task.id)
+            .unwrap()
+            .total(),
+        1
+    );
+    assert!(
+        store.comment_is_own(pr, "IC_own").unwrap(),
+        "a placeholder is untouched"
+    );
+    assert_eq!(count_events(&store, task.id, "pr-comment-gone"), 1);
+    store
+        .record_pr_comment(pr, &comment("IC_1", "me", Counting::Counts), Actor::Tick)
+        .unwrap();
+    assert_eq!(store.unanswered_pr_comments(task.id).unwrap().len(), 2);
+    assert_eq!(count_events(&store, task.id, "pr-comment-back"), 1);
+    let again = store
+        .reconcile_pr_comments(pr, &["IC_1", "IC_2"], Actor::Tick)
+        .unwrap();
+    assert_eq!(again.len(), 0, "nothing more is gone");
+}
+
+#[test]
+fn a_resolved_thread_releases_its_comment_and_an_unresolved_one_takes_it_back() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    store
+        .record_pr_comment(pr, &thread_comment("RC_1", false), Actor::Tick)
+        .unwrap();
+    assert_eq!(store.unanswered_pr_comments(task.id).unwrap().len(), 1);
+    store
+        .record_pr_comment(pr, &thread_comment("RC_1", true), Actor::Tick)
+        .unwrap();
+    assert_eq!(
+        store.unanswered_pr_comments(task.id).unwrap().len(),
+        0,
+        "nothing holds"
+    );
+    assert_eq!(
+        store.tasks_with_new_pr_comments().unwrap().len(),
+        0,
+        "nothing holds"
+    );
+    assert_eq!(
+        store.orphaned_pr_comments().unwrap().len(),
+        0,
+        "nothing holds"
+    );
+    assert_eq!(
+        store.digest_pr_comments(0).unwrap().len(),
+        0,
+        "nothing holds"
+    );
+    assert_eq!(count_events(&store, task.id, "pr-comment-dismissed"), 1);
+    let listed = store.listed_pr_comments(Some(task.id), false).unwrap();
+    assert_eq!(listed.len(), 1, "a dismissed comment is still listed");
+    assert_eq!(listed[0].dismissed.unwrap().as_str(), "resolved");
+    store
+        .record_pr_comment(pr, &thread_comment("RC_1", false), Actor::Tick)
+        .unwrap();
+    assert_eq!(store.unanswered_pr_comments(task.id).unwrap().len(), 1);
+    assert_eq!(count_events(&store, task.id, "pr-comment-back"), 1);
+}
+
+#[test]
+fn a_new_comment_in_a_resolved_thread_is_released_at_once() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    store
+        .record_pr_comment(pr, &thread_comment("RC_1", true), Actor::Tick)
+        .unwrap();
+    assert_eq!(
+        store.unanswered_pr_comments(task.id).unwrap().len(),
+        0,
+        "nothing holds"
+    );
+}
+
+#[test]
+fn a_user_dismissal_survives_reads_and_leaves_every_hold() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    store
+        .record_pr_comment(pr, &thread_comment("RC_1", false), Actor::Tick)
+        .unwrap();
+    let row = store.new_pr_comments(task.id).unwrap().remove(0);
+    let done = store
+        .dismiss_pr_comments(&[row.id, 9999], "stale", Actor::User)
+        .unwrap();
+    assert_eq!(done, vec![row.id]);
+    assert_eq!(
+        store
+            .dismiss_pr_comments(&[row.id], "again", Actor::User)
+            .unwrap()
+            .len(),
+        0,
+        "nothing holds"
+    );
+    for resolved in [true, false] {
+        store
+            .record_pr_comment(pr, &thread_comment("RC_1", resolved), Actor::Tick)
+            .unwrap();
+        assert_eq!(
+            store.unanswered_pr_comments(task.id).unwrap().len(),
+            0,
+            "nothing holds"
+        );
+    }
+    assert_eq!(
+        store
+            .new_pr_comments_on("https://github.com/o/r/pull/1", None)
+            .unwrap()
+            .len(),
+        0,
+        "nothing holds"
+    );
+    assert!(!store.pr_comment_counts().unwrap().contains_key(&task.id));
+    assert_eq!(count_events(&store, task.id, "pr-comment-back"), 0);
+    assert_eq!(count_events(&store, task.id, "pr-comment-dismissed"), 1);
+}

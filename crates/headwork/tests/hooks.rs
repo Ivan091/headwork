@@ -8943,6 +8943,69 @@ fn pr_reply_answers_a_conversation_comment_in_the_conversation_and_refuses_what_
 }
 
 #[test]
+fn a_failed_post_on_a_comment_deleted_on_the_host_answers_gone_and_releases_the_stop() {
+    let mut w = world("", false);
+    w.start();
+    let id = user_comment(&mut w, "IC_1", None);
+    w.prs.set_posts_down(true);
+    w.prs.set_comments(COMMENT_PR, Vec::new());
+    let identity = worker_identity(&w);
+    let (error, text) = w.tool(
+        identity.clone(),
+        "pr_reply",
+        &json!({ "comment_id": id, "body": "Answer." }),
+    );
+    assert!(!error, "{text}");
+    assert!(
+        text.contains("\"gone\"") && text.contains("deleted on GitHub, nothing to answer"),
+        "{text}"
+    );
+    assert_eq!(
+        w.store.unanswered_pr_comments(w.task.id).unwrap().len(),
+        0,
+        "the gone comment holds nothing"
+    );
+    assert_eq!(tool_events(&w, "pr-comment-gone").len(), 1);
+    let (error, text) = w.tool(
+        identity,
+        "pr_reply",
+        &json!({ "comment_id": id, "body": "Again." }),
+    );
+    assert!(error && text.contains("dismissed (gone)"), "{text}");
+}
+
+#[test]
+fn a_failed_post_on_a_comment_still_on_the_host_keeps_the_original_error() {
+    let mut w = world("", false);
+    w.start();
+    let id = user_comment(&mut w, "IC_1", None);
+    w.prs.set_posts_down(true);
+    w.prs.set_comments(
+        COMMENT_PR,
+        vec![headwork_adapters::git::PrComment {
+            id: "IC_1".to_owned(),
+            database_id: Some(1),
+            kind: headwork_core::pr_comments::CommentKind::Issue,
+            thread_id: None,
+            resolved: false,
+            author: "Ivan091".to_owned(),
+            body: "please rename this".to_owned(),
+            path: None,
+            line: None,
+            created_at: "2026-12-01T10:00:00Z".to_owned(),
+        }],
+    );
+    let identity = worker_identity(&w);
+    let (error, text) = w.tool(
+        identity,
+        "pr_reply",
+        &json!({ "comment_id": id, "body": "Answer." }),
+    );
+    assert!(error && text.contains("post refused"), "{text}");
+    assert_eq!(w.store.unanswered_pr_comments(w.task.id).unwrap().len(), 1);
+}
+
+#[test]
 fn a_failed_post_leaves_the_comment_unanswered() {
     let mut w = world("", false);
     w.start();

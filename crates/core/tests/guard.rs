@@ -1234,6 +1234,11 @@ fn worker_admin_table() {
             Some(RuleId::WorkerAdmin),
         ),
         ("headwork queue", Some(RuleId::WorkerAdmin)),
+        (
+            "headwork comment dismiss 1 --note x",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("headwork comment list", Some(RuleId::WorkerAdmin)),
         ("headwork dispatch resume", Some(RuleId::WorkerAdmin)),
         ("headwork dispatch", Some(RuleId::WorkerAdmin)),
         (
@@ -4360,8 +4365,8 @@ fn raw_pull_request_comments_are_refused_for_pr_reply() {
     );
     assert_eq!(
         RuleId::PrCommentRaw.mode(),
-        headwork_core::vocabulary::RuleMode::Log,
-        "shadow like every new rule"
+        headwork_core::vocabulary::RuleMode::Enforce,
+        "a raw reply is refused, not read as a new comment of the user's"
     );
 }
 

@@ -36,6 +36,15 @@ pub const EVENT_PR_COMMENT_FOLLOWUP: &str = "pr-comment-followup";
 /// The event that records comments were handed to another task than their pull request's.
 pub const EVENT_PR_COMMENT_ROUTED: &str = "pr-comment-routed";
 
+/// The event that records a counting comment stopped holding the task: its reason is in the data.
+pub const EVENT_PR_COMMENT_DISMISSED: &str = "pr-comment-dismissed";
+
+/// The event that records a gone or resolved comment came back and counts again.
+pub const EVENT_PR_COMMENT_BACK: &str = "pr-comment-back";
+
+/// The event that records a comment was missing from a complete read of its pull request.
+pub const EVENT_PR_COMMENT_GONE: &str = "pr-comment-gone";
+
 /// The start of the line the tick types into an idle pane to deliver a comment; `hook::prompt` knows it.
 pub const TYPED_LINE_PREFIX: &str = "headwork: PR #";
 
@@ -181,6 +190,54 @@ pub fn counting(author: &str, body: &str, users: &[String], own: bool) -> Counti
         Counting::Counts
     } else {
         Counting::Stranger
+    }
+}
+
+/// Why a counting comment stopped holding its task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dismissal {
+    /// It was deleted on the host: a complete read of its pull request lacks it.
+    Gone,
+    /// Its review thread is resolved.
+    Resolved,
+    /// The user dismissed it by hand.
+    User,
+}
+
+impl Dismissal {
+    /// The stored spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gone => "gone",
+            Self::Resolved => "resolved",
+            Self::User => "user",
+        }
+    }
+}
+
+impl fmt::Display for Dismissal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+/// A dismissal reason that is none of the known ones.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown dismissal `{0}`")]
+pub struct UnknownDismissal(String);
+
+impl FromStr for Dismissal {
+    type Err = UnknownDismissal;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "gone" => Ok(Self::Gone),
+            "resolved" => Ok(Self::Resolved),
+            "user" => Ok(Self::User),
+            other => Err(UnknownDismissal(other.to_owned())),
+        }
     }
 }
 

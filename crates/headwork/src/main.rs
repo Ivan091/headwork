@@ -170,6 +170,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The comments the user left on tasks' pull requests: list them, or dismiss ones that should stop holding a worker.
+    Comment {
+        #[command(subcommand)]
+        action: CommentAction,
+    },
     /// Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, runaway files, stuck
     /// sessions and asks. Meant to run every few minutes from a scheduler.
     Tick {
@@ -1381,6 +1386,34 @@ enum ConfigAction {
     Reference,
 }
 
+/// What `comment` does.
+#[derive(Debug, Subcommand)]
+enum CommentAction {
+    /// List the comments of one task, or of every task, with their state.
+    List {
+        /// The task, as `<project>-<slug>`; every task when absent.
+        task: Option<String>,
+        /// Also the comments that do not count (headwork's own, bots, strangers).
+        #[arg(long)]
+        all: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dismiss counting, unanswered comments: they stop holding their task's worker. The user's alone.
+    Dismiss {
+        /// The comment rows, as `comment list` and `pr_reply` show them.
+        #[arg(required = true)]
+        ids: Vec<i64>,
+        /// Why they are dismissed.
+        #[arg(long)]
+        note: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// What `rule` does.
 #[derive(Debug, Subcommand)]
 enum RuleAction {
@@ -1866,6 +1899,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Dispatch { .. }
         | Command::Close { .. }
         | Command::Answer { .. }
+        | Command::Comment { .. }
         | Command::Tick { .. }
         | Command::Jobs { .. }
         | Command::Job { .. }
@@ -1930,6 +1964,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Answer { ask, choice, json } => {
             answer_command(&mut store, &ctx, AskId(ask), &choice, json, out)
         }
+        Command::Comment { action } => comment_command(&mut store, &ctx, action, out),
         Command::Tick { json, .. } => tick_command(
             &mut store,
             &ctx,
@@ -3455,6 +3490,95 @@ fn answer_command(
         },
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn comment_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    action: CommentAction,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    match action {
+        CommentAction::List { task, all, json } => {
+            let task = task
+                .map(|name| {
+                    store
+                        .find_task(&name)?
+                        .map(|task| task.id)
+                        .with_context(|| format!("no task named `{name}`"))
+                })
+                .transpose()?;
+            let rows = store.listed_pr_comments(task, all)?;
+            if json {
+                let listed: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "id": row.id, "task": row.task.0, "pr": row.pr_url, "number": row.pr_number,
+                            "kind": row.kind.as_str(), "author": row.author, "state": comment_state_word(row),
+                            "body": row.body,
+                        })
+                    })
+                    .collect();
+                json_out(out, &listed)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            for row in &rows {
+                let body: String = row.body.chars().take(80).collect();
+                writeln!(
+                    out,
+                    "{} PR #{} {} {} [{}] {}",
+                    row.id,
+                    row.pr_number,
+                    row.kind,
+                    row.author,
+                    comment_state_word(row),
+                    body.replace('\n', " ")
+                )?;
+            }
+        }
+        CommentAction::Dismiss { ids, note, json } => {
+            let actor = Identity::resolve(ctx.home, store)?.actor();
+            if actor == Actor::Worker {
+                return Err(headwork::ops::refusal::Refusal::guard(
+                    "a worker does not dismiss comments: they are the user's",
+                )
+                .into());
+            }
+            let done = store.dismiss_pr_comments(&ids, &note, actor)?;
+            if json {
+                json_out(
+                    out,
+                    &serde_json::json!({ "dismissed": done, "requested": ids }),
+                )?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            for id in &ids {
+                if done.contains(id) {
+                    writeln!(out, "comment {id} dismissed")?;
+                } else {
+                    writeln!(
+                        out,
+                        "comment {id} left as it is: not a counting, unanswered comment that holds"
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn comment_state_word(row: &headwork_store::PrCommentRow) -> String {
+    row.dismissed.map_or_else(
+        || {
+            if row.counts() {
+                row.state().to_string()
+            } else {
+                format!("not counting ({})", row.skipped.as_deref().unwrap_or("?"))
+            }
+        },
+        |reason| format!("dismissed ({reason})"),
+    )
 }
 
 fn reopen_command(

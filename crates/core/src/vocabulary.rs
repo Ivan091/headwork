@@ -824,7 +824,8 @@ impl RuleId {
             | Self::DeskBuild
             | Self::DeskDelivery
             | Self::DeskAdmin
-            | Self::StopPrComment => RuleMode::Enforce,
+            | Self::StopPrComment
+            | Self::PrCommentRaw => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
@@ -843,8 +844,7 @@ impl RuleId {
             | Self::ReviewUnfinished
             | Self::MergeAskUnanswered
             | Self::MergeAutoDeletes
-            | Self::MergeAutoComment
-            | Self::PrCommentRaw => RuleMode::Log,
+            | Self::MergeAutoComment => RuleMode::Log,
         }
     }
 }

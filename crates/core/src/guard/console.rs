@@ -139,6 +139,7 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
         "review" => next == Some("show"),
         "config" => matches!(next, Some("check" | "show" | "reference")),
         "flow" => next == Some("check"),
+        "comment" => next == Some("list"),
         "migrate" => matches!(next, Some("list" | "show" | "check")),
         "usage" => !flag("--backfill"),
         "leftovers" => next != Some("clear"),

@@ -80,6 +80,9 @@ fn go_item(store: &mut Store, text: &str) -> i64 {
     id
 }
 
+const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
+     ALTER TABLE pr_comments DROP COLUMN dismissed;";
+
 #[test]
 fn the_migrations_seed_the_in_progress_and_needs_you_limits_at_five() {
     let store = Store::open_in_memory().unwrap();
@@ -249,8 +252,11 @@ fn an_analysis_claim_counts_the_cards_in_progress_and_not_the_claims_not_started
 
 fn before_the_needs_you_seed(path: &std::path::Path, needs_you: Option<i64>) {
     let conn = rusqlite::Connection::open(path).unwrap();
-    conn.execute_batch("DROP TABLE wip_full; PRAGMA user_version = 65;")
-        .unwrap();
+    conn.execute_batch(&format!(
+        "{DROP_DISMISSED} {}",
+        "DROP TABLE wip_full; PRAGMA user_version = 65;"
+    ))
+    .unwrap();
     conn.execute(
         "DELETE FROM column_limits WHERE column_key = 'needs_you'",
         [],
