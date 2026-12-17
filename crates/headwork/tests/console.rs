@@ -18,7 +18,7 @@ use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::runtime::ClaudeLaunch;
 use headwork_core::{Actor, Role};
-use headwork_core::{ConsoleConfig, Effort, Model, PermissionMode};
+use headwork_core::{ConsoleConfig, DeskConfig, Effort, Model, PermissionMode};
 use headwork_store::{Launched, NewSession, Place, ProjectRow, Store};
 
 mod common;
@@ -902,4 +902,30 @@ fn the_settings_files_are_whole_after_two_writes_and_leave_no_temporary_file() {
             .collect();
         assert!(left.is_empty(), "{folder}: {left:?}");
     }
+}
+
+#[test]
+fn start_pair_opens_the_desk_then_the_console_each_new_with_their_own_models() {
+    let desk = DeskConfig {
+        model: Model::Sonnet,
+        effort: Effort::Low,
+    };
+    let console = ConsoleConfig {
+        model: Model::Opus,
+        effort: Effort::High,
+    };
+    let [first, second] = ConsoleStart::pair(&desk, &console);
+    assert_eq!(first.role, Role::Desk, "the desk starts first");
+    assert_eq!(
+        (first.model, first.effort),
+        (Model::Sonnet, Effort::Low),
+        "desk config"
+    );
+    assert_eq!(second.role, Role::Console, "the console starts second");
+    assert_eq!(
+        (second.model, second.effort),
+        (Model::Opus, Effort::High),
+        "console config"
+    );
+    assert!(first.new && second.new, "both start new sessions");
 }

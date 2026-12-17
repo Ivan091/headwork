@@ -167,6 +167,21 @@ impl ConsoleStart {
         }
     }
 
+    /// The two starts of `headwork start`: the desk, then the console, each new and with the model and effort its section names.
+    #[must_use]
+    pub fn pair(desk: &DeskConfig, console: &ConsoleConfig) -> [Self; 2] {
+        [
+            Self {
+                new: true,
+                ..Self::desk_from_config(desk)
+            },
+            Self {
+                new: true,
+                ..Self::from_config(console)
+            },
+        ]
+    }
+
     /// The profile of the session this start opens.
     #[must_use]
     pub const fn profile(&self) -> Profile {

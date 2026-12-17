@@ -4362,43 +4362,42 @@ fn start_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCo
         .as_ref()
         .map_or_else(ConsoleConfig::default, |config| config.console);
     let desk_defaults = config.map_or_else(DeskConfig::default, |config| config.desk);
-    let starts = [
-        ConsoleStart {
-            model: desk_defaults.model,
-            effort: desk_defaults.effort,
-            new: true,
-            role: Role::Desk,
-            ..ConsoleStart::default()
-        },
-        ConsoleStart {
-            model: console_defaults.model,
-            effort: console_defaults.effort,
-            new: true,
-            ..ConsoleStart::default()
-        },
-    ];
+    let starts = ConsoleStart::pair(&desk_defaults, &console_defaults);
     let mut opened = Vec::new();
     for start in &starts {
         let result = standalone(home, Actor::User, |store, env| {
             headwork::ops::console::open(home, store, env.host, env.exe, start)
-        })?;
-        opened.push(result);
+        });
+        match result {
+            Ok(result) => opened.push(result),
+            Err(error) => {
+                if !json {
+                    for (done, result) in starts.iter().zip(&opened) {
+                        writeln!(out, "{}", start_line(done, result))?;
+                    }
+                }
+                return Err(error);
+            }
+        }
     }
     if json {
         json_out(out, &opened)?;
         return Ok(ExitCode::SUCCESS);
     }
     for (start, result) in starts.iter().zip(&opened) {
-        let name = start.profile().name;
-        let line = match result {
-            ConsoleOpened::Opened { title, .. } => format!("opened the {name}: {title}"),
-            ConsoleOpened::Focused { session } | ConsoleOpened::Running { session } => {
-                format!("the {name} runs already (session {session})")
-            }
-        };
-        writeln!(out, "{line}")?;
+        writeln!(out, "{}", start_line(start, result))?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn start_line(start: &ConsoleStart, result: &ConsoleOpened) -> String {
+    let name = start.profile().name;
+    match result {
+        ConsoleOpened::Opened { title, .. } => format!("opened the {name}: {title}"),
+        ConsoleOpened::Focused { session } | ConsoleOpened::Running { session } => {
+            format!("the {name} runs already (session {session})")
+        }
+    }
 }
 
 fn doctor_command(
