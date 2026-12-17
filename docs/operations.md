@@ -53,6 +53,40 @@ with reason `tick-hung`. A plain `headworkw tick` forwards once. A task installe
 `headwork tick --install` (after the user's `Allow` tap, migration note `2026-12-10-tick-loop-task`) replaces it. `headwork
 restart` ends the launcher first, then the loop, and starts the task again.
 
+## macOS privacy grants
+
+macOS keys a privacy grant (TCC) on the binary's designated requirement. An ad hoc signature, which the arm64 linker gives
+every build, has the requirement `cdhash H"..."`, so each update looks like a new app and asks again. The tick, and the
+Claude sessions it starts, touch Documents, Desktop, Photos, MediaLibrary and NetworkVolumes (found on 2026-12-17), so
+those prompts came back on every update.
+
+Release builds are signed by `scripts/sign-macos.sh` (the `sign the macOS binary` step of `release.yml`) with the fixed
+identifier `headwork` and the certificate in the secret `MACOS_SIGNING_P12`. The requirement becomes
+`identifier headwork and certificate leaf = H"<certificate hash>"`, the same for every build, so a grant given once
+stays. A Developer ID is not needed: a self-signed code-signing certificate gives the same stable requirement. A Developer ID
+Application certificate in the same secret works unchanged (notarization is not required for a binary `curl` fetched, as
+it carries no quarantine attribute). Without the secret the script signs ad hoc with the identifier `headwork`, which still
+changes the requirement per build. Local `cargo build` output stays linker-signed ad hoc and runs as before.
+
+Secrets to add to the repository: `MACOS_SIGNING_P12` (base64 of a `.p12` holding the certificate and its private key) and
+`MACOS_SIGNING_P12_PASSWORD`. Make a self-signed one once and keep the `.p12`; a new certificate means one new prompt round:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 3650 -subj "/CN=headwork-release" \
+  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -inkey k.pem -in c.pem -out headwork.p12 -passout pass:<password>
+base64 < headwork.p12 | gh secret set MACOS_SIGNING_P12 --repo Ivan091/headwork
+gh secret set MACOS_SIGNING_P12_PASSWORD --repo Ivan091/headwork
+```
+
+Check an installed build with `codesign -d -r- ~/.local/bin/headwork`: the requirement must name `identifier headwork` and a
+certificate, not a `cdhash`.
+
+What the tick needs on macOS, granted once to `~/.local/bin/headwork` (the launch agent's program): Full Disk Access covers
+Documents, Desktop, Photos, MediaLibrary and NetworkVolumes in one grant. System Settings, Privacy & Security, Full Disk
+Access, `+`, press Cmd+Shift+G, enter `~/.local/bin`, pick `headwork`, switch it on, then restart the tick
+(`headwork restart`). Only a signed release build keeps the grant; the first release after this change asks one last time.
+
 ## Panes
 
 `[layout]` in `config.toml` decides where a worker opens in its project's workspace. The default, `mode = "panes"` with
