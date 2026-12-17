@@ -15,7 +15,7 @@ The choices:
 - `is_terminal_reply` (core `ladder`) marks a prompt that is only a terminal reply (DA1, cursor report, focus event) as a
   neutral notification, like a line headwork typed: it is no user prompt for stall statistics, does not end a turn gap, and
   does not supersede asks as `user-typed-past`.
-- The tick's `session_touches` safety net touches a session once: a successful touch writes `.touched` in the session's
+- The tick's `session_touches` safety net touches a session once: a successful touch writes `.entered` in the session's
   label folder (removed with the folder when the session is reset). Spawn and open touches stay, as decided in
   `2026-12-16-zellij-enter-touch.md`; this supersedes that decision's "every slow pass, no markers" part. The marker is
   named `.entered`, not `.touched`, which the retired Ctrl o and Esc touch wrote without setting the flag, so old markers
