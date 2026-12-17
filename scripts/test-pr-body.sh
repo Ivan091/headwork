@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 

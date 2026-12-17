@@ -20,15 +20,15 @@ use headwork_core::{
     Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState, user_go,
 };
 use headwork_store::{
-    ALLOW_ASK_USER_ONLY, BacklogEdit, BacklogFilter, BacklogMove, DeskPlan, DeskPlanRequest,
-    ImportCounts, ItemPlan, ItemShape, Store, Task, TaskId,
+    ALLOW_ASK_USER_ONLY, BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan,
+    ItemShape, Store, Task, TaskId,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::epic::{
-    BriefOf, DEFAULT_CHILD_KIND, PlanFields, PlannedDefaults, analysis_file, free_slug, go_checked,
-    planned_request, spawn_with_brief,
+    DEFAULT_CHILD_KIND, PlannedDefaults, analysis_file, free_slug, planned_request,
+    spawn_with_brief,
 };
 use super::limits::Overshoot;
 use super::refusal::Refusal;
@@ -1030,53 +1030,6 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
         .map(|over| over.record(store, env, "start-now", Some(id)))
         .transpose()?;
     Ok(change)
-}
-
-/// The plan the user made with the desk or a console, stored with the go in one transaction (`Store::plan_at_desk`,
-/// `docs/decisions/2026-12-16-planned-items-start-at-once.md`).
-///
-/// `session` is the acting console or desk session: the guard goes only on a typed turn of it. The brief and the flags in
-/// `fields` are checked as an analyzer's `analysis_brief` is (a standalone brief with no `Writes:` line, a known kind and
-/// model, no user-only command the item's kind may not name), and the kind must be listed in `[dispatch] start_now_kinds`
-/// and not be main only in the item's project. The item stays in the backlog with its go; the item runner starts it.
-///
-/// # Errors
-///
-/// A refusal when the fields are invalid, the project is not one headwork runs, the brief names a user-only command, or the
-/// guard refuses the plan; else the store's error.
-pub fn plan_at_desk(
-    store: &mut Store,
-    env: &Env<'_>,
-    id: i64,
-    session: &str,
-    fields: &PlanFields,
-) -> Result<Change> {
-    let item = store.backlog_item(id)?;
-    let mut plan = fields.checked_as(BriefOf::Item)?;
-    let kind = plan
-        .task_kind
-        .get_or_insert_with(|| DEFAULT_CHILD_KIND.to_owned())
-        .clone();
-    let project = planned_item_project(env.config, &item.draft.project)?;
-    let Some(brief) = plan.brief.clone() else {
-        return Err(Refusal::guard("a planned go needs the plan's brief".to_owned()).into());
-    };
-    go_checked(env, &item.draft.project, &kind, &brief, BriefOf::Item)?;
-    let planned = store.plan_at_desk(
-        id,
-        &DeskPlan {
-            by: env.actor,
-            has_project: true,
-            request: DeskPlanRequest {
-                session,
-                kind: &kind,
-                kind_listed: env.config.dispatch.allows_start_now(&kind),
-                kind_main_only: project.is_main_only(&kind),
-            },
-            plan: &plan,
-        },
-    )?;
-    Ok(changed(&[planned]))
 }
 
 /// Spawns the task of analyzed top-level item `item` from its stored plan, with the epic runner's request builder.
