@@ -175,6 +175,7 @@ fi
 
 step "rollback check"
 bash scripts/test-rollback-check.sh
+bash scripts/test-sign-macos.sh
 rollback_base=$(git rev-parse --verify -q origin/master || git rev-parse --verify -q master || true)
 if [[ -z "$rollback_base" ]]; then
   printf 'no master ref to compare against\n'
