@@ -76,3 +76,9 @@ if FAKE_STATUS=completed FAKE_RERUN_ERR="boom" run_master_red; then
     echo "rerun failure other than already running must exit non-zero" >&2
     exit 1
 fi
+
+FAKE_STATUS=completed expect_quiet_exit "first failure reruns"
+if ! grep -q 'run rerun 7 --failed' "$tmp/log"; then
+    echo "first failure: master-red did not rerun the failed jobs" >&2
+    exit 1
+fi
