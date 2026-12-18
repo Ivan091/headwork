@@ -138,7 +138,7 @@ fn world_flagged(
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\nplugin_dir = \"S:/plugin\"\npush_settle_ms = 0\n{hooks}\n\n\
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\npush_settle_ms = 0\n{hooks}\n\n\
          [project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"Ivan091/demo\"]\n\
@@ -4368,6 +4368,10 @@ fn a_helper_claude_gets_a_session_id_and_counts_under_the_task() {
     assert!(
         spawn.contains("--session-id"),
         "the helper is named: {spawn}"
+    );
+    assert!(
+        spawn.contains("--plugin-dir") && spawn.contains("/plugin"),
+        "the helper loads the plugin: {spawn}"
     );
     let events = w
         .store

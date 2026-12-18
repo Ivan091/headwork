@@ -58,7 +58,7 @@ fn world() -> World {
     std::fs::create_dir(&main).unwrap();
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\nplugin_dir = \"S:/plugin\"\npush_settle_ms = 0\nmcp_probe = false\n\
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\npush_settle_ms = 0\nmcp_probe = false\n\
          \n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"Ivan091/demo\"]\n"

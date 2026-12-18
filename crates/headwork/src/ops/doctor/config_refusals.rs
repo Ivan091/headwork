@@ -50,7 +50,6 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config) -> Vec<Check> {
     checks.push(allowed_repos(d, config));
     checks.push(writable_paths(d, config));
     checks.push(review_flows_named(d, config));
-    checks.push(plugin_dir(d, config));
     checks.push(gates_dir(d, config));
     checks
 }
@@ -380,28 +379,6 @@ fn review_flows_named(d: &Doctor<'_>, config: &Config) -> Check {
         "every flow `reviews.flows` names exists",
         "name a flow `headwork flow check` lists, or add its file under <home>/flows",
     )
-}
-
-fn plugin_dir(d: &Doctor<'_>, config: &Config) -> Check {
-    let Some(dir) = config.hooks.plugin_dir.as_deref() else {
-        return Check::ok("plugin-dir", "`hooks.plugin_dir` is not set");
-    };
-    let path = d.home.expand(dir);
-    if path.join("hooks/hooks.json").is_file() {
-        Check::ok(
-            "plugin-dir",
-            format!("{} holds hooks/hooks.json", slashed(&path)),
-        )
-    } else {
-        Check::fail(
-            "plugin-dir",
-            format!(
-                "`hooks.plugin_dir` {} is not a folder holding hooks/hooks.json",
-                slashed(&path)
-            ),
-            "point `plugin_dir` under `[hooks]` at the repository's `plugin` folder, or remove it",
-        )
-    }
 }
 
 fn gates_dir(d: &Doctor<'_>, config: &Config) -> Check {

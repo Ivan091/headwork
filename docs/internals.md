@@ -450,7 +450,7 @@ Outputs on a ticket (`item_outputs` and `output_exports`, both in migration 0040
 `ops/outputs.rs`, `core::backlog::OutputKind`): immutable rows, a new version supersedes the current one of the same item,
 kind and path (or title); a `decision` never supersedes unless its request says `Replaces::SameTitle`, as the analyzer's
 grill answers do (`ops::analysis::ANSWERS_OUTPUT_TITLE`, rebuilt by the `AskUserQuestion` hook). The guard rule
-`worker-hook-cli` (`core/src/guard/hook_cli.rs`) refuses a parsed `headwork hook ...` in a worker's or explorer's shell; its mode in code is `Enforce` since backlog #458, though the guards stop mistakes, not an adversary running as the same OS user (one could write `state.db` directly). `analysis_finish` stores the plan as a `plan` output with the fixed fields in its `meta` (the file under `<home>/ideas` when no `brief_writable` root is set, never exported), an exploration's `done` stores its
+`claude-plugin-dir` (`core/src/guard/claude_plugin.rs`, enforced) refuses a `claude` session started from a managed session without `--plugin-dir` (the fix names `--plugin-dir "$HEADWORK_PLUGIN_DIR"`); `claude --version`, `claude mcp ...` and the other subcommands pass. `worker-hook-cli` (`core/src/guard/hook_cli.rs`) refuses a parsed `headwork hook ...` in a worker's or explorer's shell; its mode in code is `Enforce` since backlog #458, though the guards stop mistakes, not an adversary running as the same OS user (one could write `state.db` directly). `analysis_finish` stores the plan as a `plan` output with the fixed fields in its `meta` (the file under `<home>/ideas` when no `brief_writable` root is set, never exported), an exploration's `done` stores its
 `Writes:` file as a `report` output and exports it back, and `item_output_add`, `item_output_show`, `item_output_list` and
 `headwork backlog output add|list` reach them. The MCP `item_show` trims outputs (`ops::outputs::OutputsDigest`): current ones carry facts, `body_chars` and a 400-character `excerpt`, replaced ones facts and `body_chars`, children's ones id, kind, title and item id; `item_output_add` answers with the stored output's facts, `body_chars` and the `replaced` id. The CLI keeps the full bodies. A `preview` or `render` records the size, SHA-256 and media type of its file
 in `meta` when it is added and is marked `missing` by the readers when the file is gone (`ops::outputs::file_facts`,
@@ -589,7 +589,6 @@ A counting comment whose task has no session to receive it waits in the store, a
 | `worker-edit-outside`, `worker-git-outside`, `reviewer-write`, `explore-write`, `explore-no-report`: a path that does not exist | `writable-paths` | Warn |
 | `worker-read-only` covering the whole main checkout | `writable-paths` | Fail |
 | a review that cannot start: `reviews.flows` names no flow | `review-flows-named` | Fail |
-| launch of a session with no hooks: `hooks.plugin_dir` | `plugin-dir` | Fail |
 | `gate run` without a slot: `gates.dir` | `gates-dir` | Warn |
 
 Policy values are not mistakes and get no check: `enabled = false`, `merge = "human"`, `fable_needs_user`, `leads.ask_before_close`, `dispatch.max_analyzers = 0`; `epics.max_parallel = 0` means no limit.

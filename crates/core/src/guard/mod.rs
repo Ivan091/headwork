@@ -6,6 +6,7 @@
 
 pub mod ask;
 mod backlog_cli;
+mod claude_plugin;
 pub mod console;
 pub mod desk;
 pub mod grants;
@@ -491,6 +492,9 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 continue;
             }
             _ => {}
+        }
+        if let Some(decision) = claude_plugin::claude_command(command) {
+            denies.push(decision);
         }
         let decision = match role {
             Role::Worker => check_worker_command(
@@ -1106,6 +1110,7 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
         denies.extend(check_admin(scope, command));
         denies.extend(backlog_cli::backlog_command(command, scope.item_id));
         denies.extend(hook_cli::hook_command(command));
+        denies.extend(claude_plugin::claude_command(command));
     }
     blocking_first(scope, denies)
 }

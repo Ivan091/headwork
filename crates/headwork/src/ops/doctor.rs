@@ -227,7 +227,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     }
     checks.push(gh_check(d));
     checks.push(claude_check(d));
-    checks.extend(plugin_checks(d, config.as_ref().ok()));
+    checks.extend(plugin_checks(d));
     if let Ok(config) = &config {
         checks.push(enforce_check());
         checks.push(plan_folder_check(config));
@@ -828,12 +828,6 @@ fn installed_plugin(settings: &Value) -> Option<Installed> {
     })
 }
 
-const INSTALL_FIX: &str = concat!(
-    "add `\"extraKnownMarketplaces\": {\"headwork\": {\"source\": {\"source\": \"directory\", \"path\": \"<repo>\"}}}` ",
-    "and `\"enabledPlugins\": {\"headwork@headwork\": true}` to ~/.claude/settings.json, ",
-    "or set `hooks.plugin_dir` in config.toml"
-);
-
 fn user_settings(claude_dir: &Path) -> Option<Value> {
     std::fs::read_to_string(claude_dir.join("settings.json"))
         .ok()
@@ -850,89 +844,30 @@ pub fn plugin_enabled_in(claude_dir: &Path) -> bool {
         .is_some_and(|installed| installed.enabled)
 }
 
-fn plugin_checks(d: &Doctor<'_>, config: Option<&Config>) -> Vec<Check> {
-    let settings = user_settings(d.claude_dir);
-    let installed = settings.as_ref().and_then(installed_plugin);
-    let launcher_dir = config
-        .and_then(|config| config.hooks.plugin_dir.as_deref())
-        .map(|dir| d.home.expand(dir));
+fn plugin_checks(d: &Doctor<'_>) -> Vec<Check> {
     let mut checks = Vec::new();
-    let plugin_dir = match (&installed, &launcher_dir) {
-        (Some(installed), launcher) if installed.enabled => {
-            let Some(root) = &installed.root else {
-                checks.push(Check::fail(
-                    "plugin",
-                    format!(
-                        "enabled as {PLUGIN_NAME}@{} but the marketplace has no directory source in settings.json",
-                        installed.marketplace
-                    ),
-                    INSTALL_FIX,
-                ));
-                return checks;
-            };
-            let plugin = root.join("plugin");
-            let manifest = plugin.join(".claude-plugin/plugin.json").is_file();
-            let market = root.join(".claude-plugin/marketplace.json").is_file();
-            if manifest && market {
-                checks.push(Check::ok(
-                    "plugin",
-                    format!(
-                        "enabled as {PLUGIN_NAME}@{} from {}",
-                        installed.marketplace,
-                        slashed(root)
-                    ),
-                ));
-            } else {
-                checks.push(Check::fail(
-                    "plugin",
-                    format!(
-                        "{} lacks plugin/.claude-plugin/plugin.json or .claude-plugin/marketplace.json",
-                        slashed(root)
-                    ),
-                    "check out a headwork revision that has them (milestone 7 or later)",
-                ));
-            }
-            if launcher.is_some() {
-                checks.push(Check::warn(
-                    "plugin-twice",
-                    "the plugin is installed in settings.json and also named by hooks.plugin_dir: hooks would run twice",
-                    "remove `plugin_dir` from [hooks] in config.toml",
-                ));
-            }
-            Some(plugin)
-        }
-        (_, Some(dir)) => {
-            checks.push(Check::ok(
-                "plugin",
-                format!(
-                    "loaded by the launcher from {} (managed sessions only)",
-                    slashed(dir)
-                ),
-            ));
-            Some(dir.clone())
-        }
-        (Some(_), None) => {
-            checks.push(Check::fail(
-                "plugin",
-                "settings.json lists the plugin but disabled",
-                "set `\"headwork@headwork\": true` in enabledPlugins",
-            ));
-            None
-        }
-        (None, None) => {
-            checks.push(Check::fail(
-                "plugin",
-                "no session loads the plugin: it is not in settings.json and hooks.plugin_dir is unset",
-                INSTALL_FIX,
-            ));
-            None
-        }
-    };
-    if let Some(plugin) = plugin_dir {
-        checks.push(hooks_check(&plugin));
+    let root = super::plugin_files::dir(d.home);
+    if root.join("hooks/hooks.json").is_file() {
+        checks.push(hooks_check(&root));
+    } else {
+        checks.push(Check::warn(
+            "hooks",
+            format!(
+                "{} is not written yet",
+                slashed(&root.join("hooks/hooks.json"))
+            ),
+            "it is written when headwork starts a `claude` session; start one",
+        ));
     }
-    if installed.is_some_and(|installed| installed.enabled) {
-        checks.push(loaded_check(d));
+    if plugin_enabled_in(d.claude_dir) {
+        checks.push(Check::warn(
+            "plugin-machine-wide",
+            concat!(
+                "settings.json still enables headwork@headwork: sessions started by headwork then skip `--plugin-dir` ",
+                "and load the checkout's plugin"
+            ),
+            "apply the migration note `2026-12-18-plugin-per-session` (`headwork migrate show 2026-12-18-plugin-per-session`)",
+        ));
     }
     checks
 }
@@ -943,14 +878,14 @@ fn hooks_check(plugin: &Path) -> Check {
         return Check::fail(
             "hooks",
             format!("{} is missing", slashed(&path)),
-            "check out a headwork revision that has plugin/hooks/hooks.json",
+            "start a session through headwork, which writes the plugin folder, or run `headwork doctor` after the next start",
         );
     };
     let Ok(json) = serde_json::from_str::<Value>(&text) else {
         return Check::fail(
             "hooks",
             format!("{} is not valid JSON", slashed(&path)),
-            "restore it from git",
+            "remove the folder; the next session start writes it again",
         );
     };
     let missing: Vec<&str> = HOOK_EVENTS
@@ -971,26 +906,8 @@ fn hooks_check(plugin: &Path) -> Check {
         Check::fail(
             "hooks",
             format!("no `headwork hook` command for {}", missing.join(", ")),
-            "restore plugin/hooks/hooks.json from git",
+            "remove the folder; the next session start writes it again",
         )
-    }
-}
-
-fn loaded_check(d: &Doctor<'_>) -> Check {
-    match d.probe.run("claude", &["plugin", "list"]) {
-        Some(text) if text.contains(PLUGIN_NAME) => {
-            Check::ok("plugin-loaded", "`claude plugin list` shows headwork")
-        }
-        Some(_) => Check::warn(
-            "plugin-loaded",
-            "`claude plugin list` does not show headwork",
-            "start a new session; if it still does not show, check the marketplace path in settings.json",
-        ),
-        None => Check::warn(
-            "plugin-loaded",
-            "`claude plugin list` did not run",
-            "update Claude Code",
-        ),
     }
 }
 

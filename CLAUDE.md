@@ -25,7 +25,8 @@ crates/
                         runtime, worktrees, releases (curl, fake), timed runs
   headwork/             the binary: CLI (board, log, spawn, queue, close, launch, hook, mcp, tick, install) over a small
                         lib (home, ops)
-plugin/                 the Claude Code plugin: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`)
+plugin/                 the Claude Code plugin sources: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`);
+                        embedded in the binary, rendered with its path and written to `<home>/plugin/` before every `claude` start
 rules/                  built-in worker, lead and explorer rules, injected at SessionStart
 flows/                  built-in review flows (TOML graphs) and their node prompts, embedded in the binary
 tests/fixtures/         config fixtures: me-sim, me-studio and a generic work repository

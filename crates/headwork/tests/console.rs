@@ -929,3 +929,54 @@ fn start_pair_opens_the_desk_then_the_console_each_new_with_their_own_models() {
     );
     assert!(first.new && second.new, "both start new sessions");
 }
+
+#[test]
+fn a_console_and_a_desk_start_load_the_plugin_written_to_the_home() {
+    let w = world();
+    let plugin = format!("{}/plugin", w.home.root().display()).replace('\\', "/");
+    for start in [
+        ConsoleStart::default(),
+        ConsoleStart::desk_from_config(&DeskConfig::default()),
+    ] {
+        let command = headwork::ops::console::session_command(
+            &w.home,
+            Path::new(EXE),
+            ("s-1", "name", Path::new(".")),
+            &start,
+        )
+        .unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(after(&args, "--plugin-dir"), plugin, "{args:?}");
+        let env = command
+            .get_envs()
+            .find(|(name, _)| name.to_string_lossy() == "HEADWORK_PLUGIN_DIR")
+            .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()));
+        assert_eq!(env, Some(plugin.clone()));
+    }
+    let hooks = std::fs::read_to_string(w.home.root().join("plugin/hooks/hooks.json")).unwrap();
+    assert!(
+        hooks.contains("S:/bin/headwork.exe\\\" hook stop"),
+        "{hooks}"
+    );
+    std::fs::create_dir_all(w.home.claude_dir()).unwrap();
+    std::fs::write(
+        w.home.claude_dir().join("settings.json"),
+        r#"{"enabledPlugins": {"headwork@headwork": true}}"#,
+    )
+    .unwrap();
+    let command = headwork::ops::console::session_command(
+        &w.home,
+        Path::new(EXE),
+        ("s-1", "name", Path::new(".")),
+        &ConsoleStart::default(),
+    )
+    .unwrap();
+    assert!(
+        command
+            .get_args()
+            .all(|arg| arg.to_string_lossy() != "--plugin-dir")
+    );
+}

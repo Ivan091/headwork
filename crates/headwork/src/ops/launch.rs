@@ -2,8 +2,8 @@
 //!
 //! It gives the session its identity through the environment, starts `claude` with the task's fixed session id,
 //! name, model and permission mode inside a tree it owns, records both process ids, waits, and records the exit.
-//! With the plugin configured (`hooks.plugin_dir`), its `SessionStart` hook reports the session as started; without
-//! it, the launcher does so itself once `claude` runs.
+//! The plugin written to `<home>/plugin/` is loaded with `--plugin-dir`, and its `SessionStart` hook reports the session
+//! as started.
 
 use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
@@ -12,10 +12,10 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{
-    ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_ROLE, ENV_SESSION, ENV_TASK,
+    ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_ROLE, ENV_SESSION, ENV_TASK,
 };
 use headwork_core::exit_verdict::ExitVerdict;
-use headwork_core::lifecycle::{SessionFacts, Trigger};
+use headwork_core::lifecycle::Trigger;
 use headwork_core::{Actor, Config, MachineMode, Role, TaskState};
 use headwork_store::{Launched, PrCommentRow, SessionRow, Store, Task, TaskId};
 
@@ -93,7 +93,7 @@ fn base_prompt(home: &Home, task: &Task, mode: StartMode) -> String {
 /// The `claude` command for a task's session, with its identity in the environment.
 ///
 /// It starts in the session's recorded permission mode (the one a resume brings back), else the task's. `exe` is the
-/// `headwork` program the plugin's hooks call; with `hooks.plugin_dir` set, the session loads that plugin.
+/// `headwork` program the plugin's hooks call; the session loads the plugin written to `<home>/plugin/`.
 ///
 /// # Errors
 ///
@@ -128,9 +128,9 @@ pub fn claude_command_with(
         .with_context(|| format!("project `{}` is not configured", task.project()))?;
     let name = task.name.to_string();
     let prompt = first_prompt_with(home, task, mode, comments);
-    let plugin_dir = plugin_dir(home, config);
+    let plugin = super::plugin_files::load(home, exe)?;
     let argv = ClaudeLaunch {
-        plugin_dir: plugin_dir.as_deref(),
+        plugin_dir: plugin.flag(),
         session_id: &session.id,
         resume: matches!(mode, StartMode::Resumed { .. }),
         name: &name,
@@ -150,7 +150,8 @@ pub fn claude_command_with(
         .env(ENV_ROLE, Role::Worker.as_str())
         .env(ENV_TASK, task.id.to_string())
         .env(ENV_HOME, home.root())
-        .env(ENV_EXE, exe);
+        .env(ENV_EXE, exe)
+        .env(ENV_PLUGIN_DIR, &plugin.dir);
     Ok(command)
 }
 
@@ -171,23 +172,6 @@ pub fn command_for(
 ) -> Result<Command> {
     let comments = store.new_pr_comments(task.id)?;
     claude_command_with(home, config, task, session, placed, (mode, &comments))
-}
-
-/// The plugin folder sessions load, expanded, when the config names one.
-#[must_use]
-pub fn plugin_dir(home: &Home, config: &Config) -> Option<String> {
-    config
-        .hooks
-        .plugin_dir
-        .as_deref()
-        .map(|dir| super::slashed(&home.expand(dir)))
-}
-
-/// Whether a task's session loads the plugin, whose `SessionStart` hook then injects the rules: named by
-/// `hooks.plugin_dir`, or enabled in the user's `settings.json`.
-#[must_use]
-pub fn plugin_loaded(home: &Home, config: &Config) -> bool {
-    plugin_dir(home, config).is_some() || super::doctor::plugin_enabled_in(home.claude_dir())
 }
 
 /// Runs a task's session to its end and returns the exit code of `claude`.
@@ -431,22 +415,6 @@ fn start(
             "task {} had already failed at launch; its claude was ended",
             task.name
         );
-    }
-    if plugin_dir(home, config).is_some() {
-        return Ok(child);
-    }
-    let facts = SessionFacts {
-        session_matches: true,
-        launcher_alive: true,
-    };
-    if let Err(error) = store.transition(task.id, &Trigger::SessionStarted(facts), Actor::Worker) {
-        store.append_event(
-            Actor::Worker,
-            Some(task.id),
-            Some(&session.id),
-            "note",
-            &serde_json::json!({ "start": error.to_string() }),
-        )?;
     }
     Ok(child)
 }

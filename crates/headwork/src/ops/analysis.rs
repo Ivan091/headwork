@@ -784,15 +784,13 @@ fn write_plan(path: &str, report: &AnalysisReport, line: &str) -> Result<String>
 
 /// The fact the lifecycle guard `analysis-unfinished` reads for task `id`.
 ///
-/// It holds when the task is the analyzer of an item still under analysis ([`Store::analysis_unfinished`]) and its
-/// session has the analysis tools, which come with the plugin ([`super::launch::plugin_loaded`]). Without the plugin it
-/// has no `analysis_finish`, so its close is not held: its end puts the item in Review as an analyzer's end does.
+/// It holds when the task is the analyzer of an item still under analysis ([`Store::analysis_unfinished`]).
 ///
 /// # Errors
 ///
 /// Fails when the store does.
-pub fn unfinished(store: &Store, env: &Env<'_>, id: TaskId) -> Result<bool> {
-    Ok(super::launch::plugin_loaded(env.home, env.config) && store.analysis_unfinished(id)?)
+pub fn unfinished(store: &Store, id: TaskId) -> Result<bool> {
+    Ok(store.analysis_unfinished(id)?)
 }
 
 #[cfg(test)]

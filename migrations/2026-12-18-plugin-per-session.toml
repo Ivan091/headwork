@@ -1,0 +1,15 @@
+id = "2026-12-18-plugin-per-session"
+title = "Sessions load the plugin from ~/.headwork/plugin; remove the machine-wide install"
+since = "2026-12-18"
+requires = ["headwork"]
+why = """headwork writes its plugin to <home>/plugin/ and passes --plugin-dir to every session it starts \
+(docs/decisions/2026-12-18-plugin-per-session.md). While settings.json still enables headwork@headwork the flag is \
+left out, so nothing loads twice. Once this release is installed, remove enabledPlugins."headwork@headwork" and \
+extraKnownMarketplaces.headwork from machines/<machine>/settings.json in the claude-config repository (a pull request), \
+so unmanaged sessions stop starting `headwork mcp`."""
+check = "headwork doctor"
+
+[[step]]
+kind = "user"
+say = """After this release is installed and the claude-config pull request has removed the two keys, run \
+`bash ~/.claude/install.sh machines/windows --settings`."""

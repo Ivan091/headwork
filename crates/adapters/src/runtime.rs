@@ -15,6 +15,9 @@ pub const ENV_HOME: &str = "HEADWORK_HOME";
 /// The `headwork` program, so the plugin's hooks can call it without `PATH`.
 pub const ENV_EXE: &str = "HEADWORK_EXE";
 
+/// The folder of the plugin headwork wrote for the sessions it starts, so a `claude` started from one can load it.
+pub const ENV_PLUGIN_DIR: &str = "HEADWORK_PLUGIN_DIR";
+
 /// The program a pane starts.
 pub const CLAUDE: &str = "claude";
 

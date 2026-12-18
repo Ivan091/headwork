@@ -4649,3 +4649,62 @@ fn reset_soft_moving_table() {
         headwork_core::vocabulary::RuleMode::Log
     );
 }
+
+#[test]
+fn a_claude_session_started_from_a_managed_session_loads_the_plugin() {
+    let denied = Some(RuleId::ClaudePluginDir);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("claude -p 'summarize'", denied),
+        ("claude", denied),
+        ("claude --model sonnet -p x", denied),
+        ("echo x | claude -p y", denied),
+        ("bash -c \"claude -p x\"", denied),
+        ("claude -p --plugin-dir \"$HEADWORK_PLUGIN_DIR\" x", None),
+        ("claude --plugin-dir=S:/h/plugin -p x", None),
+        ("claude --version", None),
+        ("claude -v", None),
+        ("claude --help", None),
+        ("claude mcp list", None),
+        ("claude plugin list", None),
+        ("claude update", None),
+        ("echo claude -p x", None),
+        ("grep claude docs/design.md", None),
+    ];
+    for (command, expected) in table {
+        let rule = match check_tool(&worker("sand"), &bash(command)) {
+            Decision::Allow | Decision::Rewrite(_) => None,
+            Decision::Deny(verdict) => {
+                if verdict.rule == RuleId::ClaudePluginDir {
+                    assert!(
+                        verdict
+                            .reason
+                            .contains("--plugin-dir \"$HEADWORK_PLUGIN_DIR\""),
+                        "{command}: {}",
+                        verdict.reason
+                    );
+                }
+                Some(verdict.rule)
+            }
+        };
+        assert_eq!(rule, *expected, "{command}");
+    }
+    for (command, expected) in [
+        ("claude -p x", denied),
+        ("claude -p x --plugin-dir $env:HEADWORK_PLUGIN_DIR", None),
+        ("claude --version", None),
+    ] {
+        let rule = match check_tool(&worker("sand"), &ToolCall::PowerShell { command }) {
+            Decision::Allow | Decision::Rewrite(_) => None,
+            Decision::Deny(verdict) => Some(verdict.rule),
+        };
+        assert_eq!(rule, expected, "PowerShell: {command}");
+    }
+    assert_eq!(
+        "claude-plugin-dir".parse::<RuleId>(),
+        Ok(RuleId::ClaudePluginDir)
+    );
+    assert_eq!(
+        RuleId::ClaudePluginDir.mode(),
+        headwork_core::vocabulary::RuleMode::Enforce
+    );
+}

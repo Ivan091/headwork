@@ -163,13 +163,14 @@ changes nothing else. Without a park, in a dry run, the report says so.
 
 ### Plugin files
 
-The plugin is a local marketplace pointing at the main checkout, so its files change only when the main checkout
-moves. After an install, the update fast-forwards the main checkout to the release's commit (`git fetch` then
+The plugin files are embedded in the binary: before every `claude` start headwork writes them to `<home>/plugin/`,
+with its own program path in place of `$HEADWORK_EXE`, and passes `--plugin-dir` (`docs/decisions/2026-12-18-plugin-per-session.md`),
+so a new session gets the new hooks as soon as the new binary runs and a session started before keeps the old ones
+until park and resume. After an install, the update fast-forwards the main checkout to the release's commit (`git fetch` then
 `git merge --ff-only <sha>`, with `GIT_TERMINAL_PROMPT=0`, `ssh -o BatchMode=yes -o ConnectTimeout=10` and a timeout).
 When the checkout is not on `master`, is dirty, has local commits, or `index.lock` is taken, that step is skipped
 quietly with the event `checkout-not-forwarded` and retried at the next update. When the release changed files under
-`plugin/`, the user is told (below). Shipping the plugin inside the release, and pointing the marketplace at
-`~/.headwork/plugin`, would take the checkout out of the path; it changes `settings.json` and can come later.
+`plugin/`, the user is told (below).
 
 ### The store backup belongs in the store
 
@@ -245,7 +246,7 @@ So:
 - **Transient failures** say nothing until the third attempt fails.
 - **A failed release run on GitHub** is GitHub's to report (its e-mail on a failed workflow); the machines just see
   no new release.
-- **Success:** `update-installed`, and, when plugin files changed ("sessions started before <tag> keep the old hooks until park and resume") or a migration ran, a host notification.
+- **Success:** `update-installed`, and, when plugin files changed ("new sessions get the new hooks at once, sessions started before keep the old ones until park and resume") or a migration ran, a host notification.
 - `headwork doctor`, new check `update`: enabled or not, the installed version, the newest release, the last result.
 
 ### Windows and macOS

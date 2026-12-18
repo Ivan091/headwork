@@ -413,10 +413,11 @@ What changed in the live setup:
 |---|---|
 | The binary, copied from `target/release/headwork.exe` | `~/.local/bin/headwork.exe` (on PATH) |
 | Config and store | `~/.headwork/config.toml`, `state.db` |
-| The plugin, as a local marketplace pointing at `S:/Code/headwork/headwork` | `extraKnownMarketplaces.headwork` and `enabledPlugins."headwork@headwork"` in `~/.claude/settings.json` |
+| The plugin, written by the binary before every `claude` start and loaded with `--plugin-dir` (the machine-wide marketplace install of 2026-11-14 is retired) | `~/.headwork/plugin/` |
 
-The plugin does nothing in a session headwork did not start: its hooks run `${HEADWORK_EXE:-true}`, and only the
-launcher sets `HEADWORK_EXE`. Its MCP server connects with no tools in such a session. A hook that fails (missing
+The plugin is loaded only by sessions headwork starts (`--plugin-dir`, with `HEADWORK_PLUGIN_DIR` set; the guard rule
+`claude-plugin-dir` requires the flag of a nested `claude`), and its hooks and MCP command name the program that wrote
+it, so an unmanaged session runs none of it. Its MCP server connects with no tools in such a session. A hook that fails (missing
 binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes about 30 ms.
 
 A release is made by hand (`gh workflow run release.yml --ref master`, then `gh run watch`; no merge starts it,
@@ -476,9 +477,10 @@ replaced (the spawn, close, list and root scripts, with their `*.legacy.sh` twin
 the undo path back to them. Spawning, closing and listing go through `headwork spawn`, `close` and `board` only.
 `projects.conf` is gone. See `docs/decisions.md` (2026-11-16, legacy scripts retired).
 
-**Undo, step 0 (plugin and hooks):** delete the keys `extraKnownMarketplaces.headwork` and
-`enabledPlugins."headwork@headwork"` from `~/.claude/settings.json` (then `sync-config`). New sessions load no plugin.
-The binary, `~/.headwork` and the PATH copy can stay; remove them with `rm -r ~/.headwork ~/.local/bin/headwork.exe`.
+**Plugin and hooks (2026-12-18).** headwork loads its plugin itself, from `<home>/plugin/` (`docs/decisions/2026-12-18-plugin-per-session.md`).
+While `~/.claude/settings.json` still has `extraKnownMarketplaces.headwork` and `enabledPlugins."headwork@headwork"`, sessions
+skip `--plugin-dir` and doctor warns `plugin-machine-wide`; delete both keys (then `sync-config`) once this release is installed.
+To stop hooks for good, run an older release. The binary, `~/.headwork` and the PATH copy can stay; remove them with `rm -r ~/.headwork ~/.local/bin/headwork.exe`.
 
 **The orchestrator is gone (2026-12-08).** It started with `headwork orchestrator` and was a store session; the command, the
 role and the agent file are removed (`docs/decisions/2026-12-08-remove-orchestrator.md`). In older stores the words

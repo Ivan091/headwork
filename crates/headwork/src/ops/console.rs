@@ -16,7 +16,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
-use headwork_adapters::runtime::{ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_ROLE, ENV_SESSION};
+use headwork_adapters::runtime::{
+    ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_ROLE, ENV_SESSION,
+};
 use headwork_core::process::Liveness;
 use headwork_core::{
     Actor, Config, ConsoleConfig, DeskConfig, Effort, Model, PermissionMode, ProjectName, Role,
@@ -601,6 +603,61 @@ struct Running<'a> {
     workspace: Option<&'a str>,
 }
 
+/// The `claude` command of a console or desk session `id` named `name` in `dir`, running `exe`, with the plugin written
+/// to `<home>/plugin/` loaded.
+///
+/// # Errors
+///
+/// Fails when the plugin files cannot be written or the start's argv cannot be built.
+pub fn session_command(
+    home: &Home,
+    exe: &Path,
+    (id, name, dir): (&str, &str, &Path),
+    start: &ConsoleStart,
+) -> Result<Command> {
+    let plugin = super::plugin_files::load(home, exe)?;
+    let profile = start.profile();
+    let argv = launch_argv(
+        home,
+        exe,
+        start,
+        &ClaudeLaunch {
+            plugin_dir: plugin.flag(),
+            session_id: id,
+            resume: start.resume,
+            name,
+            remote_control: true,
+            model: Some(start.model),
+            effort: Some(start.effort),
+            permission_mode: PermissionMode::Auto,
+            prompt: if start.resume {
+                profile.resume_prompt
+            } else {
+                profile.prompt
+            },
+        },
+    )?;
+    let (program, rest) = argv.split_first().context("an empty argv")?;
+    let mut command = Command::new(program);
+    command
+        .args(rest)
+        .current_dir(dir)
+        .env(ENV_SESSION, id)
+        .env(ENV_ROLE, profile.role.as_str())
+        .env(ENV_HOME, home.root())
+        .env(ENV_EXE, exe)
+        .env(ENV_PLUGIN_DIR, &plugin.dir)
+        .env(
+            ENV_TOOL_SEARCH,
+            if profile.role == Role::Desk {
+                "true"
+            } else {
+                "false"
+            },
+        );
+    Ok(command)
+}
+
 fn start_claude(
     home: &Home,
     config: &Config,
@@ -635,45 +692,7 @@ fn start_claude(
         (_, None) => {}
     }
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let plugin_dir = super::launch::plugin_dir(home, config);
-    let profile = start.profile();
-    let argv = launch_argv(
-        home,
-        &exe,
-        start,
-        &ClaudeLaunch {
-            plugin_dir: plugin_dir.as_deref(),
-            session_id: id,
-            resume: start.resume,
-            name,
-            remote_control: true,
-            model: Some(start.model),
-            effort: Some(start.effort),
-            permission_mode: PermissionMode::Auto,
-            prompt: if start.resume {
-                profile.resume_prompt
-            } else {
-                profile.prompt
-            },
-        },
-    )?;
-    let (program, rest) = argv.split_first().context("an empty argv")?;
-    let mut command = Command::new(program);
-    command
-        .args(rest)
-        .current_dir(dir)
-        .env(ENV_SESSION, id)
-        .env(ENV_ROLE, profile.role.as_str())
-        .env(ENV_HOME, home.root())
-        .env(ENV_EXE, &exe)
-        .env(
-            ENV_TOOL_SEARCH,
-            if profile.role == Role::Desk {
-                "true"
-            } else {
-                "false"
-            },
-        );
+    let mut command = session_command(home, &exe, (id, name, dir), start)?;
     proc::ignore_interrupts()?;
     let child = OwnedChild::spawn(&mut command)?;
     let tree = match child.ownership() {

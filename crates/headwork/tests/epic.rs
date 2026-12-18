@@ -47,7 +47,7 @@ fn world_with(writable: bool) -> World {
     let main_text = main.display().to_string().replace('\\', "/");
     let hooks = if writable {
         format!(
-            "[hooks]\nplugin_dir = \"S:/plugin\"\nmcp_probe = false\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n"
+            "[hooks]\nmcp_probe = false\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n"
         )
     } else {
         "[hooks]\nmcp_probe = false\n\n".to_owned()
@@ -2262,20 +2262,6 @@ fn the_session_start_hook_gives_an_analyzer_its_section_before_and_after_the_spl
     assert!(rules.contains(EPIC_EXPLORER_HEADING), "{rules}");
     assert!(!rules.contains(ANALYZER_HEADING), "{rules}");
     assert!(!rules.contains(EXPLORER_REPORT_HEADING), "{rules}");
-}
-
-#[test]
-fn without_the_plugin_an_analyzer_s_done_is_not_held() {
-    let mut w = world();
-    w.config.hooks.plugin_dir = None;
-    let (id, analyzer) = w.analyze_plain("Unplugged idea");
-    assert_eq!(w.status(id), BacklogStatus::InProgress);
-    w.reported(&analyzer);
-    let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
-    assert!(
-        !is_error,
-        "no plugin, no analysis_finish: the close is not held: {text}"
-    );
 }
 
 #[test]
