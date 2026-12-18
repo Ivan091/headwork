@@ -171,6 +171,15 @@ impl ConsoleStart {
         }
     }
 
+    /// A start of `role` with the model and effort its config section names.
+    #[must_use]
+    pub fn for_role(config: &Config, role: Role) -> Self {
+        match role {
+            Role::Desk => Self::desk_from_config(&config.desk),
+            Role::Console | Role::Worker => Self::from_config(&config.console),
+        }
+    }
+
     /// The two starts of `headwork start`: the desk, then the console, each new and with the model and effort its section names.
     #[must_use]
     pub fn pair(desk: &DeskConfig, console: &ConsoleConfig) -> [Self; 2] {

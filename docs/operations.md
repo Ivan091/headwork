@@ -237,13 +237,17 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
   `headwork desk --close [NAME]` ends it and opens nothing. `NAME` is the tab title (`desk-2`) or the session id, so one of
   many is picked; with none it is the desk the command runs in (`HEADWORK_SESSION`), else the newest live one. The same two
   flags exist on `headwork console`, and the tools are `desk_restart`, `console_restart`, `desk_close`, `console_close`
-  (`name`, `fresh`). The work (`ops::control`) types `/exit`, waits up to 45 s for the launcher, kills it when it stays,
-  closes the pane and opens it again; it runs detached with no surface variables (`start_detached`, output in
+  (`name`, `fresh`). The work (`ops::control`) climbs the exit ladder (`ops::exit`, mode outside; a plain `/exit` for a row with no `claude`
+  recorded), waits up to 45 s for the launcher, kills the launcher of one that stays (never one this process runs under, nor
+  one whose pid is reused), and only then marks it ended, closes the pane and opens it again; a session that could not be
+  ended keeps running and no second one is opened on its conversation. The model and effort are the configured ones, not
+  those the old session was started with; it runs detached with no surface variables (`start_detached`, output in
   `<home>/control.log`, event `detached`), so a session that restarts itself survives its own end. With the host down nothing is
   ended. `headwork control restart` (tool `control_restart`) does it for every live desk and console at once: all are ended,
-  the host's control sessions are ended (`TerminalHost::end_control_sessions`: `headwork-control` and the old
-  `headwork-desk` and `headwork-console`), and each comes back oldest first, so desks and consoles left in the old sessions
-  move into `headwork-control`; task sessions are never touched. For a broken session or server (stray text, dead panes).
+  the host's control sessions are ended (`TerminalHost::end_control_sessions`: `headwork-control`, and the sessions of the
+  workspaces `headwork desk` and `headwork console`, which are the old sessions with project sessions on and the desks' and
+  consoles' own sessions with them off), and each comes back oldest first, so desks and consoles left in the old sessions
+  move into `headwork-control`; a step that fails is named and the rest still runs; task sessions are never touched. For a broken session or server (stray text, dead panes).
   The web dashboard is retired, so there is no button; the tools and the commands are the front end
   (`docs/decisions/2026-12-18-restart-control-sessions.md`).
 - **Model.** Opus at effort high unless named: the flag, else `[desk] model` and `effort` in `config.toml`, else opus and high

@@ -23,6 +23,7 @@ mod common;
 
 struct FakeProcesses {
     alive: bool,
+    kill_fails: bool,
     killed: RefCell<Vec<u32>>,
 }
 
@@ -33,6 +34,9 @@ impl Processes for FakeProcesses {
 
     fn kill(&self, pid: u32) -> Result<bool, String> {
         self.killed.borrow_mut().push(pid);
+        if self.kill_fails {
+            return Err("access denied".to_owned());
+        }
         Ok(true)
     }
 
@@ -129,6 +133,7 @@ impl World {
 const fn gone() -> FakeProcesses {
     FakeProcesses {
         alive: false,
+        kill_fails: false,
         killed: RefCell::new(Vec::new()),
     }
 }
@@ -219,6 +224,7 @@ fn an_exit_that_does_not_end_the_launcher_ends_in_a_kill() {
     let row = control::select(&mut w.store, Role::Desk, None, None).unwrap();
     let processes = FakeProcesses {
         alive: true,
+        kill_fails: false,
         killed: RefCell::new(Vec::new()),
     };
     let done = w
@@ -281,13 +287,13 @@ fn a_control_restart_brings_every_desk_and_console_back_and_ends_the_host_sessio
     assert_eq!(
         calls
             .iter()
-            .filter(|call| *call == "end-control-sessions")
+            .filter(|call| call.starts_with("end-control-sessions"))
             .count(),
         1
     );
     let ended_at = calls
         .iter()
-        .position(|call| call == "end-control-sessions")
+        .position(|call| call.starts_with("end-control-sessions"))
         .unwrap();
     let first_spawn = calls
         .iter()
@@ -333,6 +339,98 @@ fn the_detached_command_has_no_surface_variables() {
                 .get_envs()
                 .any(|(key, value)| key == var && value.is_none()),
             "{var}"
+        );
+    }
+}
+
+#[test]
+fn a_kill_that_fails_leaves_the_session_running_and_opens_no_second_one() {
+    let mut w = world();
+    w.live("d1", Role::Desk, "desk");
+    let row = control::select(&mut w.store, Role::Desk, None, None).unwrap();
+    let processes = FakeProcesses {
+        alive: true,
+        kill_fails: true,
+        killed: RefCell::new(Vec::new()),
+    };
+    let error = w
+        .run(|store, env| control::restart(store, env, ending(&processes), Role::Desk, &row, false))
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("access denied"), "{error:#}");
+    assert_eq!(w.spawns(), Vec::<String>::new(), "nothing was opened");
+    let live = headwork::ops::console::live_sessions(&mut w.store, Role::Desk).unwrap();
+    assert_eq!(live.len(), 1, "the row stays live: {live:?}");
+}
+
+#[test]
+fn a_session_that_will_not_start_again_is_named_in_the_error() {
+    let mut w = world();
+    w.live("d1", Role::Desk, "desk");
+    let row = control::select(&mut w.store, Role::Desk, None, None).unwrap();
+    w.host.fail_spawn();
+    let processes = gone();
+    let error = w
+        .run(|store, env| control::restart(store, env, ending(&processes), Role::Desk, &row, false))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("ended but did not start again"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_control_restart_that_cannot_open_a_session_reports_it_and_carries_on() {
+    let mut w = world();
+    w.live("d1", Role::Desk, "desk");
+    w.live("c1", Role::Console, "console");
+    w.host.fail_spawn();
+    let processes = gone();
+    let done = w
+        .run(|store, env| control::restart_control(store, env, ending(&processes)))
+        .unwrap();
+    assert_eq!(done.ended.len(), 2, "{done:?}");
+    assert_eq!(done.problems.len(), 2, "one per session: {done:?}");
+    assert!(
+        w.host
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("end-control-sessions headwork desk,headwork console"))
+    );
+}
+
+#[test]
+fn the_detached_arguments_name_the_session_and_the_verb() {
+    assert_eq!(
+        control::detached_args(Role::Desk, "d1", control::Verb::Restart { fresh: true }),
+        ["desk", "--restart", "d1", "--fresh", "--now"]
+    );
+    assert_eq!(
+        control::detached_args(Role::Console, "c1", control::Verb::Close),
+        ["console", "--close", "c1", "--now"]
+    );
+    assert_eq!(
+        control::control_restart_args(),
+        ["control", "restart", "--now"]
+    );
+}
+
+#[test]
+fn continuing_an_unknown_or_live_session_is_refused() {
+    let mut w = world();
+    std::fs::write(w.home.config_path(), "[machine]\nhost = \"wmux\"\n").unwrap();
+    w.live("d1", Role::Desk, "desk");
+    for id in ["nope", "d1"] {
+        let start = headwork::ops::console::ConsoleStart {
+            role: Role::Desk,
+            resume: true,
+            new: true,
+            continue_session: Some(id.to_owned()),
+            ..headwork::ops::console::ConsoleStart::default()
+        };
+        let error = headwork::ops::console::run_here(&w.home, &start, None, None).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("no ended desk has session id"),
+            "{id}: {error:#}"
         );
     }
 }

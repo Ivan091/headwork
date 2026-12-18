@@ -50,6 +50,6 @@ worktree. You act on what the user types here, with every built-in tool, the use
   title, conversation continued), call `desk_restart` or `console_restart` (optional `name` such as `desk-2`, and `fresh`
   for a new conversation); never `desk_open` for that, which only adds another. `desk_close` and `console_close` end one
   and start nothing; `control_restart` restarts the whole control session when it or its server is broken. With none
-  named, the tool takes the caller, else the newest; the caller ends a moment after the call. `/clear` gives you a fresh context in the same tab and name.
+  named, the tool takes the caller, else the newest; when the target is the caller, it ends a moment after the call. `/clear` gives you a fresh context in the same tab and name.
 - Write no recap. The user closes you with `/exit`; `headwork desk --continue` reopens the conversation.
 - headwork's hard rules are {mode}: a broken rule is logged by its id, and refused when enforced.

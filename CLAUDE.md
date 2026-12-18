@@ -42,61 +42,8 @@ those areas.
 ## Commands
 
 ```bash
-headwork gate run cpu -- bash scripts/check.sh --quick   # fmt, clippy, line length, attribution, comment ban; before every push
-headwork gate run cpu -- bash scripts/check.sh           # the full gate, as CI runs it (adds tests and docs)
-headwork gate run cpu -- cargo test -p headwork-core     # one crate
-cargo run -p headwork -- board             # projects, tasks (parts indented under their lead), sessions (pane or tab), states, asks
-cargo run -p headwork -- status [--all] [--json]   # one line per top-level task, rolled up from its parts
-cargo run -p headwork -- log [<name>]      # the event log, all or one task
-cargo run -p headwork -- graph [--json] [--at T] [--all | --task <name>]   # the agents working together as nodes and edges
-cargo run -p headwork -- spawn <project> <slug> <brief> [--main] [--model M] [--close confirm|silent] [--review N --decided-by user|judged --reason "..."] [--allow-ask "<cmd>"]... [--backlog ID] [--migration] [--scene ID]   # a task in its own pane, or queued
-cargo run -p headwork -- queue [--order a,b]   # order the queue, start every queued task that fits
-cargo run -p headwork -- dispatch [status] [--json] | pause [--note N] | resume   # the dispatch pause: nothing new starts and nothing stopped comes back; `--despite-pause` on a start by hand overrides it for that one task (docs/internals.md)
-cargo run -p headwork -- close <name> [--force]   # close a task, verified; --force: stuck in closing, PRs merged (or dropped, none), no job
-cargo run -p headwork -- answer <ask-id> <choice>  # answer an ask the tick raised (e.g. keep or delete a worktree) by option number or text
-cargo run -p headwork -- retitle [<name>]   # set the pane titles (name, model, effort) of live sessions
-cargo run -p headwork -- rule test "<cmd>" [--task N] [--branch B] [--background]   # would the guard deny it?
-cargo run -p headwork -- comment list [<task>] [--all] [--json] | dismiss <id>... --note N [--json]   # the user's comments on pull requests with their state; dismiss ones that should stop holding a worker (docs/internals.md, "PR comments")
-cargo run -p headwork -- tick [--json]                 # reconcile the store with panes, processes, PRs, disks; each stage acts or shadows by its `TickStage` mode
-cargo run -p headwork -- tick --install | --uninstall  # create or remove the Windows task "headwork tick" or the macOS launch agent (after the user's Allow tap)
-cargo run -p headwork -- reap [--dry-run] [--json]     # end what ended sessions left running and orphaned idle tail/bash
-cargo run -p headwork -- leftovers [--all] [--json] | clear (<rc name or session id>... | --all)   # ended sessions that left no `/exit`, still listed in the Claude app; clear after archiving them there
-cargo run -p headwork -- backlog show <id> [--json]   # one item's ticket page: fields, links, tasks, pull requests, reviews, asks, recaps, outputs (docs/backlog.md, section 19)
-cargo run -p headwork -- backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON] | list <id> [--json]   # outputs stored on the ticket (reports, plans, notes)
-cargo run -p headwork -- backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--go] [--json]   # the backlog kept in the store (docs/backlog.md)
-cargo run -p headwork -- backlog add <project> <text> [--section S] [--owner O] [--not-before D] [--due D] [--note N]... [--after ID]... [--epic | --parent ID] | depend <id> --on <id>... | undepend <id> --on <id> | analyze <id>... [--note N] | start | unblock | later | reopen <id> | block <id> --reason decision|event --note N | cancel <id> [--reason R] | done <id> [--note N] | edit <id> [...] [--go on|off] [--parent EPIC | --no-parent]
-cargo run -p headwork -- backlog refine [--apply] [--json]   # open items that need cleanup by kind; --apply makes the safe kinds (docs/backlog.md, section 20)
-cargo run -p headwork -- backlog import [--file P] [--dry-run] | export [--file P]   # backlog.md into the store (never deletes) and back out (backs up a hand-edited file)
-cargo run -p headwork -- digest [--json]   # "Needs you": asks, backlog items due, migration notes, waiting pull requests, old findings (docs/backlog.md, section 8)
-cargo run -p headwork -- snapshot [--out P | --stdout] [--all] [--json]   # the board and the backlog as one Markdown file to share; read only, default <home>/snapshots/<stamp>.md (docs/internals.md, "The snapshot")
-cargo run -p headwork -- park [--deadline S]   # recaps, jobs stopped at checkpoints, panes closed: safe to restart
-cargo run -p headwork -- restart [--deadline S] [--wait S]   # park, end the tick processes, name what holds a task folder, start the tick, resume (docs/operations.md)
-cargo run -p headwork -- resume [--logon] [--wait S]   # after the restart: panes back with their recaps, jobs restarted
-cargo run -p headwork -- gate run cpu|gpu -- <cmd...>   # wait for a machine-wide slot, run the command holding it, exit with its code
-cargo run -p headwork -- gate status [--json]   # each gate class: count, holders (task, command, age, stale), waiters
-cargo run -p headwork -- wait (--pr N|URL --merged | --checks N|URL | --review N | --job N | --task <name> --merged) [--timeout 6h]   # block until the event, exit 0; 1 timeout, 2 cannot tell (docs/operations.md)
-cargo run -p headwork -- jobs              # the registered long-running jobs
-cargo run -p headwork -- job forget <id> --reason "..."   # mark a job over without touching any process
-cargo run -p headwork -- review show <review> [--json]   # a review's findings and the history of each resolution (docs/review-flows.md, section 18)
-cargo run -p headwork -- review reopen <finding>... [--note N] [--json]   # reverse findings decided without you: kept -> dropped, accepted -> kept; reopens a done review while its PR is unmerged (docs/review-flows.md, section 19)
-cargo run -p headwork -- review drop <finding>... --note N [--json] | end <review> --note N [--json]   # the user settles a stuck review: drop findings that still need an answer, or end the review (docs/review-flows.md, section 20)
-cargo run -p headwork -- recap <name>      # a task's newest recap
-cargo run -p headwork -- recap --write <text|->   # CLI fallback of the `recap` tool: store your own session's recap (`-` reads stdin)
-cargo run -p headwork -- report --status progress|review|blocked|done --summary T [--link U]... [--pr U]   # CLI fallback of the `report` tool, own task only
-cargo run -p headwork -- restore [<copy>] [--json]   # list the daily store copies, or put one back as state.db (docs/store-backup.md)
-cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
-cargo run -p headwork -- console [--model M] [--effort E] [--here] [--continue]   # a Claude session that steers headwork with its tools, in a host pane; a live one is focused (docs/operations.md)
-cargo run -p headwork -- desk [--model M] [--effort E] [--here] [--continue] [--new] [--project P]   # a general Claude session for the projects and the machine (no task, no worktree; Opus high, no project edits); a live one is focused (docs/operations.md, "The desk")
-cargo run -p headwork -- dev init <name> [--empty] [--force] [--json]   # a sandbox home <checkout>/target/headwork-dev/<name> with demo data; over it only store commands run, on fake hosts (docs/operations.md)
-cargo run -p headwork -- config check | show [--origin | --defaults] | reference   # the hand-written ~/.headwork/config.toml: validate, show with origins (file, detected, default), reference (docs/decisions/2026-12-07-retire-config-sync.md)
-cargo run -p headwork -- flow check [<name>] [--json]   # validate the review flows (built-in and <home>/flows); exit 1 on a problem
-cargo run -p headwork -- migrate list [--json] [--no-fetch] | show <note> | apply <note> [--from N --confirmed] [--machine M] | mark <note> applied|skipped --reason "..." | check [<path>]   # migration notes (docs/migrations.md)
-cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG [--restore-store [COPY]]] [--json]   # install the newest GitHub release, smoke-tested; --restore-store rolls back across a migration, parked machine only (docs/autoupdate.md)
-target/release/headwork.exe install       # install this build into ~/.local/bin while the old one runs
-cargo run -p headwork -- clean [--dry-run] [--gc]   # remove worktrees of merged/closed tasks, finished agent worktrees and closed tasks' close locks; gc quiet main checkouts
-cargo run -p headwork -- limit [show] [--json] | set <column> <n> | clear <column>   # the WIP limits of the board columns, kept in the store (In progress: 5 at first); `board` and `status` print `In progress 4/5` (docs/decisions/2026-12-10-column-wip-limits.md)
-cargo run -p headwork -- shadow-report [--since 24h|7d|2026-11-19|<RFC 3339>]   # would-deny events by rule id, optionally from a time on
-cargo run -p headwork -- usage [--by task|model|role|agent|day|delegation|...] [--since 7d] [--task N] [--unmanaged] [--backfill] [--gaps]   # tokens by type (docs/usage.md)
+headwork --help                 # every command
+headwork <command> --help       # its flags, and the subcommands under it
 ```
 
 On macOS the terminal host is cmux: `[machine] host = "cmux"`; `docs/cmux.md` maps every host operation to its cmux call.

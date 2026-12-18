@@ -2000,3 +2000,44 @@ host_bin = \"S:/no-such-host/wmux.js\"",
         "the dismissed comment holds nothing"
     );
 }
+
+#[test]
+fn restart_conflicts_with_close_and_fresh_needs_restart() {
+    let home = home_with_fixture();
+    let both = headwork(home.path(), &["desk", "--restart", "--close"]);
+    assert!(!both.status.success(), "{}", stdout(&both));
+    assert!(
+        stderr(&both).contains("cannot be used with"),
+        "{}",
+        stderr(&both)
+    );
+    let fresh = headwork(home.path(), &["console", "--fresh"]);
+    assert!(!fresh.status.success());
+    assert!(stderr(&fresh).contains("--restart"), "{}", stderr(&fresh));
+}
+
+#[test]
+fn restarting_or_closing_with_none_running_says_so() {
+    let home = home_with_fixture();
+    for args in [["desk", "--restart"], ["console", "--close"]] {
+        let output = headwork(home.path(), &args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr(&output).contains("runs"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn control_restart_is_a_command() {
+    let home = home_with_fixture();
+    let output = headwork(home.path(), &["control", "restart", "--help"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("headwork-control"),
+        "{}",
+        stdout(&output)
+    );
+}

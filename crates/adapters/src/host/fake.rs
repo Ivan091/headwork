@@ -631,9 +631,11 @@ impl TerminalHost for FakeHost {
         Ok(())
     }
 
-    fn end_control_sessions(&self) -> Result<Vec<String>, HostError> {
+    fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
         let mut state = self.state.borrow_mut();
-        state.calls.push("end-control-sessions".to_owned());
+        state
+            .calls
+            .push(format!("end-control-sessions {}", workspaces.join(",")));
         Ok(vec!["headwork-control".to_owned()])
     }
 
