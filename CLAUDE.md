@@ -5,6 +5,8 @@ pull requests, asks, rules, jobs and events in one SQLite store, and enforces th
 transitions, Claude Code hooks, an MCP server and a watchdog tick. It replaces the prose-only `orchestrate` skill step
 by step (`docs/design.md`, section 7.3).
 
+- `docs/charter.md` is the standing charter: what headwork is for, the version 1 scope line and the feature test. Read it
+  before building anything; it overrides the goals of `design.md` section 1.
 - `docs/design.md` is the approved design. It still says `agentctl`; read it as `headwork`. Section 8 lists the
   milestones.
 - `docs/research.md` and `docs/trials/` hold the research and trial results the design builds on.
