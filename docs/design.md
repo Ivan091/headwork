@@ -8,6 +8,8 @@ Design of 2026-11-13, built on `research.md` and the four trials in `trials/`. *
 
 ## 1. Goals, non-goals, glossary
 
+> **Superseded.** Since 2026-12-18 the standing goals, scope and feature test are in `docs/charter.md`. The goals below are history.
+
 ### Goals
 
 1. **Hard rules in code.** Every rule that today lives in prose (root owns no code, numbered asks, children close, no default-branch commits, caps, model choice) is enforced by a hook, a guard on a state transition, or the watchdog. Prose is left only for judgement calls.
