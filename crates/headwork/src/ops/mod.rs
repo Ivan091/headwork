@@ -12,6 +12,7 @@ pub mod clean;
 pub mod close;
 pub mod config_file;
 pub mod console;
+pub mod control;
 pub mod dep_view;
 pub mod dev;
 pub mod dev_seed;

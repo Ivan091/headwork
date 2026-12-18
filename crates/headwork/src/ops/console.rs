@@ -143,6 +143,10 @@ pub struct ConsoleStart {
     pub new: bool,
     /// The project whose main checkout the console runs in; none runs it in `<home>/console/`.
     pub project: Option<String>,
+    /// Continue this ended session's conversation instead of the newest one (a restart); implies `resume`.
+    pub continue_session: Option<String>,
+    /// The tab title to keep, when no live session holds it.
+    pub title: Option<String>,
 }
 
 impl ConsoleStart {
@@ -198,6 +202,8 @@ impl Default for ConsoleStart {
             resume: false,
             new: false,
             project: None,
+            continue_session: None,
+            title: None,
         }
     }
 }
@@ -386,7 +392,7 @@ pub fn open(
     }
     let dir = run_dir_of(home, &profile, start.project.as_deref())?;
     host.ping().context("the terminal host is not running")?;
-    let title = next_title_of(&profile, &live);
+    let title = free_title(&profile, &live, start.title.as_deref());
     let (workspace, fresh) = host
         .ensure_control_tab(profile.workspace, &title, &profile_dir(home, &profile)?)
         .with_context(|| format!("opening the {}'s workspace", profile.name))?;
@@ -411,7 +417,10 @@ pub fn open(
         argv.push("--project".to_owned());
         argv.push(project.clone());
     }
-    if start.resume {
+    if let Some(session) = &start.continue_session {
+        argv.push("--continue-session".to_owned());
+        argv.push(session.clone());
+    } else if start.resume {
         argv.push("--continue".to_owned());
     }
     let target = super::place::tab(host, &workspace, fresh).unwrap_or(Target::Tab);
@@ -505,14 +514,21 @@ pub fn run_here(
         return Ok(ConsoleHere::Running(Box::new(row)));
     }
     let (id, title, dir) = if start.resume {
-        let row = store
-            .last_ended_session_of(profile.role)?
-            .with_context(|| {
-                format!(
-                    "no earlier {} to continue: run `headwork {}` without --continue",
-                    profile.name, profile.command
-                )
-            })?;
+        let row = match &start.continue_session {
+            Some(session) => store
+                .session(session)?
+                .map(|(row, _)| row)
+                .filter(|row| !live.iter().any(|l| l.id == row.id))
+                .with_context(|| format!("no ended {} has session id {session}", profile.name))?,
+            None => store
+                .last_ended_session_of(profile.role)?
+                .with_context(|| {
+                    format!(
+                        "no earlier {} to continue: run `headwork {}` without --continue",
+                        profile.name, profile.command
+                    )
+                })?,
+        };
         let dir = resume_dir(home, &profile, &store, &row, start.project.as_deref())?;
         store.session_resumed(&row.id, Actor::User)?;
         let title = free_title(&profile, &live, name.or(Some(&row.rc_name)));
@@ -838,7 +854,7 @@ fn existing(
     Ok(None)
 }
 
-fn free_title(profile: &Profile, live: &[SessionRow], wanted: Option<&str>) -> String {
+pub(super) fn free_title(profile: &Profile, live: &[SessionRow], wanted: Option<&str>) -> String {
     wanted
         .filter(|title| !live.iter().any(|row| row.rc_name == *title))
         .map_or_else(|| next_title_of(profile, live), ToOwned::to_owned)

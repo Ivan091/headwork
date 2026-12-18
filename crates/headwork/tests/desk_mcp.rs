@@ -343,3 +343,28 @@ fn desk_open_and_console_open_start_new_sessions_and_refuse_when_the_host_is_dow
         .count();
     assert_eq!(opened, 2, "one event per start");
 }
+
+#[test]
+fn restart_and_close_tools_are_listed_and_refuse_an_unknown_name_listing_the_live_ones() {
+    let mut w = world();
+    let names = w.names(DESK, Role::Desk);
+    for tool in [
+        "desk_restart",
+        "console_restart",
+        "desk_close",
+        "console_close",
+        "control_restart",
+    ] {
+        assert!(names.contains(&tool.to_owned()), "{tool} is listed");
+    }
+    for tool in ["desk_restart", "desk_close"] {
+        let (error, text) = w.desk(tool, &json!({ "name": "desk-9" }));
+        assert!(error, "{text}");
+        assert!(
+            text.contains("no desk runs") || text.contains("live:"),
+            "{text}"
+        );
+    }
+    let (error, text) = w.desk("console_close", &json!({}));
+    assert!(error && text.contains("no console runs"), "{text}");
+}

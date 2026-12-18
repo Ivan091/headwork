@@ -38,5 +38,8 @@ no shell, no files and no web. You act only on what the user types here.
 - headwork's hard rules are {mode}: a broken rule is logged by its id, and refused when enforced.
 - General or machine work is the desk's: open a fresh desk with `desk_open` when the user asks for one (optional
   `project`), or tell them to type `! "{exe}" desk`. `console_open` likewise opens another console. Each call starts a
-  new, independent session; report its title.
+  new, independent session; report its title. To "respawn" or restart one in place (same tab and title, conversation
+  continued), call `desk_restart` or `console_restart` (optional `name`, `fresh`); `desk_close` and `console_close` end
+  one and start nothing; `control_restart` restarts the whole control session. `name` is the tab title (`desk-2`), so
+  it works with many open; with none it is the caller, else the newest. The caller itself ends a moment later.
 - `/clear` gives you a fresh context in the same tab and name; it is the user's way to refresh you.

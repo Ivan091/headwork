@@ -58,6 +58,11 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "config_edit",
     "desk_open",
     "console_open",
+    "desk_restart",
+    "console_restart",
+    "desk_close",
+    "console_close",
+    "control_restart",
 ];
 
 fn id_schema(what: &str) -> Value {
@@ -75,6 +80,23 @@ fn item_only() -> Value {
 fn open_schema() -> Value {
     object(
         json!({ "project": { "type": "string", "description": "A configured project; none runs it in its own folder." } }),
+        &[],
+    )
+}
+
+fn restart_schema() -> Value {
+    object(
+        json!({
+            "name": { "type": "string", "description": "A tab title (`desk-2`) or session id; none: the caller, else the newest." },
+            "fresh": { "type": "boolean", "description": "Start a new conversation in the same tab instead of continuing the old one." },
+        }),
+        &[],
+    )
+}
+
+fn close_schema() -> Value {
+    object(
+        json!({ "name": { "type": "string", "description": "A tab title (`desk-2`) or session id; none: the caller, else the newest." } }),
         &[],
     )
 }
@@ -416,6 +438,42 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
             "`project` runs it in that project's main checkout."
         ),
         schema: open_schema,
+    },
+    ToolDef {
+        name: "desk_restart",
+        description: concat!(
+            "Restart a desk in place: it is ended and started again in a tab with the same title, its conversation ",
+            "continued (`fresh` starts a new one). Use it for \"respawn desk\"; `desk_open` only adds another desk. ",
+            "The desk that calls it ends itself a moment after this returns."
+        ),
+        schema: restart_schema,
+    },
+    ToolDef {
+        name: "console_restart",
+        description: concat!(
+            "Restart a console in place, as `desk_restart` does a desk: same title, conversation continued ",
+            "(`fresh` starts a new one)."
+        ),
+        schema: restart_schema,
+    },
+    ToolDef {
+        name: "desk_close",
+        description: "Close a desk and start nothing. `name` picks one of several; none: the caller, else the newest.",
+        schema: close_schema,
+    },
+    ToolDef {
+        name: "console_close",
+        description: "Close a console and start nothing. `name` picks one of several; none: the caller, else the newest.",
+        schema: close_schema,
+    },
+    ToolDef {
+        name: "control_restart",
+        description: concat!(
+            "Restart the whole control session (`headwork-control` in Zellij) for when it or its server is broken: ",
+            "every desk and console comes back with its title and conversation, and ones in the old `headwork-desk` ",
+            "and `headwork-console` sessions move into it. Task sessions are not touched. The caller ends too."
+        ),
+        schema: || object(json!({}), &[]),
     },
     ToolDef {
         name: "config_show",
@@ -774,6 +832,11 @@ impl Server<'_> {
             "config_edit" => self.console_config_edit(session, args),
             "desk_open" => self.console_open_session(session, Role::Desk, args),
             "console_open" => self.console_open_session(session, Role::Console, args),
+            "desk_restart" => self.console_control(session, Role::Desk, "restart", args),
+            "console_restart" => self.console_control(session, Role::Console, "restart", args),
+            "desk_close" => self.console_control(session, Role::Desk, "close", args),
+            "console_close" => self.console_control(session, Role::Console, "close", args),
+            "control_restart" => self.console_control_restart(session),
             other => bail!("unknown tool `{other}`"),
         }
     }
@@ -839,6 +902,53 @@ impl Server<'_> {
             &json!({ "role": role.as_str(), "title": title, "project": start.project }),
         )?;
         Ok(format!("opened {title}"))
+    }
+
+    fn console_control(
+        &mut self,
+        session: &str,
+        role: Role,
+        verb: &str,
+        args: &Value,
+    ) -> Result<String> {
+        let kind = Profile::of(role).name;
+        let row = super::control::select(self.store, role, word(args, "name"), Some(session))?;
+        let mut command = vec![kind.to_owned(), format!("--{verb}"), row.id.clone()];
+        if verb == "restart" && flag(args, "fresh") {
+            command.push("--fresh".to_owned());
+        }
+        command.push("--now".to_owned());
+        super::control::start_detached(self.store, &self.env, &command)
+            .map_err(|error| anyhow!("the {verb} of {} did not start: {error:#}", row.rc_name))?;
+        self.store.append_event(
+            self.identity.actor(),
+            None,
+            Some(session),
+            "session-control",
+            &json!({ "role": role.as_str(), "verb": verb, "title": row.rc_name }),
+        )?;
+        Ok(format!(
+            "{verb} of {} started; it takes a moment",
+            row.rc_name
+        ))
+    }
+
+    fn console_control_restart(&self, session: &str) -> Result<String> {
+        let argv = [
+            "control".to_owned(),
+            "restart".to_owned(),
+            "--now".to_owned(),
+        ];
+        super::control::start_detached(self.store, &self.env, &argv)
+            .map_err(|error| anyhow!("the control restart did not start: {error:#}"))?;
+        self.store.append_event(
+            self.identity.actor(),
+            None,
+            Some(session),
+            "session-control",
+            &json!({ "verb": "control-restart" }),
+        )?;
+        Ok("control restart started; every desk and console comes back in a moment".to_owned())
     }
 
     fn console_config_show(&self) -> Result<String> {

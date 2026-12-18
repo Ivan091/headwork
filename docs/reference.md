@@ -795,6 +795,22 @@ Open the console, a Claude session for steering headwork through its tools, in a
 - `--new`: Start another console in its own tab even while one runs, instead of focusing the newest
 - `--project`: Run the console in this project's main checkout instead of `<home>/console/`
 - `--json`: Print JSON instead of text (not with --here)
+- `--restart`: Restart a live one in place: end its Claude, then start it again in a tab with the same title and its conversation continued. With no name: the one this runs in, else the newest. Runs detached
+- `--close`: Close a live one and start nothing. With no name: the one this runs in, else the newest. Runs detached
+- `--fresh`: With `--restart`: start a new conversation in the same tab instead of continuing the old one
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork control`
+
+Restart the control place (the desks and the consoles), `headwork-control` in Zellij
+
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork control restart`
+
+Restart the whole `headwork-control` session: every desk and console comes back with its title and conversation, and ones in the old `headwork-desk` and `headwork-console` sessions move into it. Task sessions are left alone. Runs detached
+
+- `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork start`
@@ -816,6 +832,9 @@ Open the desk, a general Claude session for work across the projects and the mac
 - `--focus`: Focus the newest live desk (the one in `--project`'s checkout with a project) and start none; starts one when none runs
 - `--project`: Run the desk in this project's main checkout instead of `<home>/desk/`
 - `--json`: Print JSON instead of text (not with --here)
+- `--restart`: Restart a live one in place: end its Claude, then start it again in a tab with the same title and its conversation continued. With no name: the one this runs in, else the newest. Runs detached
+- `--close`: Close a live one and start nothing. With no name: the one this runs in, else the newest. Runs detached
+- `--fresh`: With `--restart`: start a new conversation in the same tab instead of continuing the old one
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork doctor`

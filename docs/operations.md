@@ -196,6 +196,8 @@ in `<home>/rules/console.md`).
   resume from the Claude app or Remote Control in that folder stays on that model instead of the user's own; a `--project`
   console gets the same through `--settings <home>/console/settings.json`, never a file in the checkout. The guard's five
   console rules stay as a second layer.
+- `headwork console --restart [NAME] [--fresh]` and `--close [NAME]` restart a console in place or end it, as the desk's do
+  (see "The desk", "Restart and close"); with several open, `NAME` (`console-2`) picks one.
 - Several consoles run at once, each in its own tab titled `console`, `console-2`, ... (the lowest free number). Asked again,
   headwork focuses the newest live one (with `--here`, names its session) and starts none; `--new` starts another
   (`docs/decisions/2026-12-10-several-consoles.md`). `--project P` runs it in P's main checkout instead of `<home>/console/`, so
@@ -230,6 +232,20 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
   name, with the rules injected again. For another, independent desk, run `headwork desk` or call `desk_open` (from a
   console or a desk, so from the phone too); it shows in the Claude app as `desk-2`, ...
 
+- **Restart and close.** `headwork desk --restart [NAME] [--fresh]` ends one live desk and opens it again in a tab with the
+  same title, its conversation continued (`--continue-session <id>` on the new pane; `--fresh` starts a new conversation);
+  `headwork desk --close [NAME]` ends it and opens nothing. `NAME` is the tab title (`desk-2`) or the session id, so one of
+  many is picked; with none it is the desk the command runs in (`HEADWORK_SESSION`), else the newest live one. The same two
+  flags exist on `headwork console`, and the tools are `desk_restart`, `console_restart`, `desk_close`, `console_close`
+  (`name`, `fresh`). The work (`ops::control`) types `/exit`, waits up to 45 s for the launcher, kills it when it stays,
+  closes the pane and opens it again; it runs detached with no surface variables (`start_detached`, output in
+  `<home>/control.log`, event `detached`), so a session that restarts itself survives its own end. With the host down nothing is
+  ended. `headwork control restart` (tool `control_restart`) does it for every live desk and console at once: all are ended,
+  the host's control sessions are ended (`TerminalHost::end_control_sessions`: `headwork-control` and the old
+  `headwork-desk` and `headwork-console`), and each comes back oldest first, so desks and consoles left in the old sessions
+  move into `headwork-control`; task sessions are never touched. For a broken session or server (stray text, dead panes).
+  The web dashboard is retired, so there is no button; the tools and the commands are the front end
+  (`docs/decisions/2026-12-18-restart-control-sessions.md`).
 - **Model.** Opus at effort high unless named: the flag, else `[desk] model` and `effort` in `config.toml`, else opus and high
   Auto mode. Each launch writes `<home>/desk/.claude/settings.json` with
   `model`, `effortLevel` and `permissions.defaultMode: "auto"`, so a resume from the Claude app in that folder stays put; a
