@@ -319,12 +319,20 @@ pub fn ingest(store: &Store, root: &Path) -> Result<Ingested> {
     }
     if ingesting.exists() {
         let text = std::fs::read_to_string(&ingesting)?;
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        for (index, line) in lines.iter().enumerate() {
             if done.events >= INGEST_CAP {
                 done.capped += 1;
                 continue;
             }
-            write_event(store, line)?;
+            if let Err(error) = write_event(store, line) {
+                let rest = lines[index..].join("\n") + "\n";
+                drop(std::fs::write(&ingesting, rest));
+                return Err(error);
+            }
             done.events += 1;
         }
         if done.capped > 0 {
