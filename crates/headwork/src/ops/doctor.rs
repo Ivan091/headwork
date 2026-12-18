@@ -1060,6 +1060,7 @@ fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
         orphans(d, store),
         builds(store),
         shadow_count(store),
+        verdict_dates(store),
         hook_failures_check(d, store),
     ]
 }
@@ -1356,6 +1357,39 @@ fn shadow_count(store: &Store) -> Check {
             )
         }
         Err(error) => Check::warn("shadow", format!("{error}"), "check the store"),
+    }
+}
+
+fn verdict_dates(store: &Store) -> Check {
+    let today = match store.instant_ago(0) {
+        Ok(now) => now.get(..10).unwrap_or_default().to_owned(),
+        Err(error) => return Check::warn("verdicts", format!("{error}"), "check the store"),
+    };
+    let all = headwork_core::verdict::deadlines(&today);
+    let overdue: Vec<String> = all
+        .iter()
+        .filter(|deadline| deadline.overdue)
+        .map(|deadline| format!("{} {} (due {})", deadline.kind, deadline.name, deadline.by))
+        .collect();
+    let first = all
+        .iter()
+        .map(|deadline| deadline.by)
+        .min()
+        .unwrap_or("none");
+    if overdue.is_empty() {
+        Check::ok(
+            "verdicts",
+            format!(
+                "{} log-only rules and shadow stages, the first verdict due {first} (`headwork shadow-report` lists each)",
+                all.len()
+            ),
+        )
+    } else {
+        Check::warn(
+            "verdicts",
+            format!("past their verdict date: {}", overdue.join(", ")),
+            "raise each to enforce or remove it, then move on (#856)",
+        )
     }
 }
 

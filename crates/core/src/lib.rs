@@ -42,6 +42,7 @@ pub mod tick_loop;
 pub mod update;
 pub mod usage;
 pub mod user_go;
+pub mod verdict;
 pub mod video_flow;
 pub mod vocabulary;
 pub mod wait;

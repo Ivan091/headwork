@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use headwork_core::RuleId;
 use headwork_core::config::HooksConfig;
+use headwork_core::verdict::{Deadline, deadlines};
 use headwork_store::{EVENT_WOULD_DENY, EventFilter, Store};
 use serde::Serialize;
 use serde_json::Value;
@@ -66,6 +67,8 @@ pub struct ShadowReport {
     pub would_deny: usize,
     /// By rule, most frequent first, the retired rules last.
     pub rules: Vec<RuleHits>,
+    /// The day each log-only rule and shadow stage gets its verdict, and whether that day has passed.
+    pub deadlines: Vec<Deadline>,
 }
 
 /// Reads the log and groups the would-deny events by rule, from `since` on when given.
@@ -150,6 +153,7 @@ pub fn shadow_report(
             .then_with(|| b.count.cmp(&a.count))
             .then_with(|| a.rule.cmp(&b.rule))
     });
+    let today = store.instant_ago(0)?;
     Ok(ShadowReport {
         enforce_rules: RuleId::ALL
             .iter()
@@ -162,5 +166,6 @@ pub fn shadow_report(
         sessions: sessions.len(),
         would_deny,
         rules,
+        deadlines: deadlines(today.get(..10).unwrap_or_default()),
     })
 }

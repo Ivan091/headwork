@@ -1,0 +1,76 @@
+//! Every log-only rule and every shadow stage carries a verdict date no more than 14 days after its introduction.
+
+use headwork_core::verdict::{Verdict, deadlines};
+use headwork_core::vocabulary::RuleId;
+use headwork_core::watch::TickStage;
+
+#[test]
+fn every_log_rule_has_a_date_within_the_limit() {
+    for rule in RuleId::ALL {
+        let verdict = rule.verdict();
+        assert_eq!(
+            rule.logs_only(),
+            verdict.is_some(),
+            "{} needs a date exactly when it only logs",
+            rule.as_str()
+        );
+        assert!(
+            verdict.is_none_or(|v| v.within_limit()),
+            "{} has a date too far ahead",
+            rule.as_str()
+        );
+    }
+}
+
+#[test]
+fn every_shadow_stage_has_a_date_within_the_limit() {
+    for stage in TickStage::ALL {
+        let verdict = stage.verdict();
+        assert_eq!(
+            !stage.acts(),
+            verdict.is_some(),
+            "{} needs a date exactly when it only shadows",
+            stage.name()
+        );
+        assert!(
+            verdict.is_none_or(|v| v.within_limit()),
+            "{} has a date too far ahead",
+            stage.name()
+        );
+    }
+}
+
+#[test]
+fn a_new_date_may_be_at_most_14_days_out() {
+    let ok = Verdict {
+        introduced: "2027-02-01",
+        by: "2027-02-15",
+    };
+    let late = Verdict {
+        introduced: "2027-02-01",
+        by: "2027-02-16",
+    };
+    let before = Verdict {
+        introduced: "2027-02-01",
+        by: "2027-01-31",
+    };
+    assert!(ok.within_limit(), "14 days");
+    assert!(!late.within_limit(), "15 days");
+    assert!(!before.within_limit(), "before the introduction");
+}
+
+#[test]
+fn deadlines_name_the_overdue_ones() {
+    let all = deadlines("2027-01-09");
+    assert_eq!(all.len(), 25, "19 rules and 6 stages");
+    assert!(
+        all.iter().all(|deadline| deadline.overdue),
+        "all past 2027-01-08"
+    );
+    assert!(
+        deadlines("2027-01-08")
+            .iter()
+            .all(|deadline| !deadline.overdue),
+        "on the day it is not yet overdue"
+    );
+}
