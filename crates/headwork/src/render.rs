@@ -26,6 +26,7 @@ use headwork_core::names::is_unsafe_char;
 use headwork_core::reap::{Reason as ReapReason, Spare};
 use headwork_core::stalls::stamp;
 use headwork_core::usage::{UsageConfig, short_count};
+use headwork_core::verdict::Deadline;
 use headwork_core::{PlaceKind, TaskShape, UsageGroup};
 use headwork_store::{AskRow, Board, BoardTask, EventRecord};
 
@@ -863,6 +864,43 @@ pub(crate) fn shadowed(report: &ShadowReport) -> String {
     if report.rules.is_empty() {
         text.push_str("no rule would have denied anything\n");
     }
+    text.push_str(&verdict_dates(&report.deadlines));
+    text
+}
+
+/// The verdict date of each log-only rule and shadow stage, the overdue ones named first.
+#[must_use]
+pub(crate) fn verdict_dates(deadlines: &[Deadline]) -> String {
+    let mut text = String::new();
+    let overdue: Vec<&Deadline> = deadlines
+        .iter()
+        .filter(|deadline| deadline.overdue)
+        .collect();
+    if !overdue.is_empty() {
+        let _ = writeln!(text, "\nPAST THEIR VERDICT DATE: {}", overdue.len());
+        for deadline in &overdue {
+            let _ = writeln!(
+                text,
+                "  {} {} was due {}",
+                deadline.kind, deadline.name, deadline.by
+            );
+        }
+    }
+    let _ = writeln!(
+        text,
+        "\nverdict dates ({} log-only rules and shadow stages):",
+        deadlines.len()
+    );
+    for deadline in deadlines {
+        let _ = writeln!(
+            text,
+            "  {:<5} {:<28} {}{}",
+            deadline.kind,
+            deadline.name,
+            deadline.by,
+            if deadline.overdue { "  OVERDUE" } else { "" }
+        );
+    }
     text
 }
 
@@ -1302,6 +1340,7 @@ mod tests {
             days: Vec::new(),
             sessions: 1,
             would_deny: 1,
+            deadlines: Vec::new(),
             rules: vec![headwork::ops::shadow::RuleHits {
                 rule: "stop-wait-unwatched".to_owned(),
                 enforced: false,

@@ -1,6 +1,7 @@
 crates/core/tests/backlog.rs 10
 crates/core/tests/backlog_runner.rs 4
 crates/core/tests/guard.rs 3
+crates/core/tests/verdict.rs 9
 crates/headwork/tests/actions.rs 5
 crates/headwork/tests/backlog.rs 6
 crates/headwork/tests/cli.rs 5
