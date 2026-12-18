@@ -18,7 +18,7 @@ use headwork_store::{AskId, FindingBy, FindingRow, ReviewRow, Store, StoreError,
 use serde_json::Value;
 
 use super::flows::load_flow;
-use super::mcp_probe;
+use super::mcp_missing;
 use super::review::{part_slug, spawn_reviewer};
 use super::review_loop::{Decided, move_past_asking, record_decided, respawn_target};
 use super::{Env, close, park, slashed};
@@ -365,12 +365,12 @@ fn cause_of(
 
 fn probe_failed_unanswered(store: &Store, session: &str) -> Result<bool> {
     let failed = store
-        .session_event(session, mcp_probe::EVENT)?
+        .session_event(session, mcp_missing::EVENT)?
         .is_some_and(|data| data.get("ok").and_then(Value::as_bool) == Some(false));
     if !failed {
         return Ok(false);
     }
-    let probe = store.session_event_id(session, mcp_probe::EVENT)?;
+    let probe = store.session_event_id(session, mcp_missing::EVENT)?;
     let connected = store.session_event_id(session, EVENT_CONNECTED)?;
     Ok(connected.is_none_or(|connected| Some(connected) < probe))
 }

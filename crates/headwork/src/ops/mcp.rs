@@ -1011,50 +1011,15 @@ impl<'a> Server<'a> {
         })
     }
 
-    fn listed(&self) -> Vec<Value> {
-        let Some((_, role)) = self.identity.managed() else {
-            return Vec::new();
-        };
-        if matches!(role, Role::Console | Role::Desk) {
-            let mut tools = super::mcp_console::listed();
-            if role == Role::Desk {
-                tools.extend(
-                    TOOLS
-                        .iter()
-                        .filter(|tool| tool.name == PROPOSALS_TOOL)
-                        .map(|tool| {
-                            json!({
-                                "name": tool.name,
-                                "description": tool.description,
-                                "inputSchema": (tool.schema)(),
-                            })
-                        }),
-                );
-            }
-            return tools;
+    const fn view(&self) -> ToolView<'_> {
+        ToolView {
+            store: &*self.store,
+            identity: &self.identity,
         }
-        let lead = self.is_lead();
-        let under_review = self.is_reviewed();
-        let reviewer = self.is_reviewer();
-        let sees_backlog = self.is_explorer() || lead;
-        let plans = self.epic_explorer().ok().flatten().is_some();
-        let analyzes = self.analyzer_task().ok().flatten().is_some();
-        TOOLS
-            .iter()
-            .filter(|tool| lead || !LEAD_TOOLS.contains(&tool.name))
-            .filter(|tool| under_review || !REVIEWED_TOOLS.contains(&tool.name))
-            .filter(|tool| reviewer || !REVIEWER_TOOLS.contains(&tool.name))
-            .filter(|tool| sees_backlog || !EXPLORER_TOOLS.contains(&tool.name))
-            .filter(|tool| plans || !EPIC_TOOLS.contains(&tool.name))
-            .filter(|tool| analyzes || !ANALYSIS_TOOLS.contains(&tool.name))
-            .map(|tool| {
-                json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "inputSchema": (tool.schema)(),
-                })
-            })
-            .collect()
+    }
+
+    fn listed(&self) -> Vec<Value> {
+        self.view().listed()
     }
 
     fn call(&mut self, params: &Value) -> Value {
@@ -1287,35 +1252,12 @@ impl<'a> Server<'a> {
         Ok(())
     }
 
-    /// The calling session's task and the epic it explores, when it is an epic explorer: an analyzer of a plain item is
-    /// none, so the `plan_*` tools never reach it and `plan_finish` never finishes a plain item.
     fn epic_explorer(&self) -> Result<Option<(Task, i64)>> {
-        let Some((session, Role::Worker)) = self.identity.managed() else {
-            return Ok(None);
-        };
-        let Some(id) = self
-            .store
-            .hook_session(session)?
-            .filter(|row| row.role == Role::Worker)
-            .and_then(|row| row.task_id)
-        else {
-            return Ok(None);
-        };
-        let task = self.store.task(id)?;
-        Ok(super::epic::explored_epic(self.store, &task)?.map(|epic| (task, epic)))
+        self.view().epic_explorer()
     }
 
-    /// The calling session's task when it is an item's analyzer ([`super::analysis::Analyzer::of`]), whatever its item's
-    /// status: the tools check that at each call.
     fn analyzer_task(&self) -> Result<Option<Task>> {
-        let Some((session, Role::Worker)) = self.identity.managed() else {
-            return Ok(None);
-        };
-        let Ok(task) = self.own_task(session) else {
-            return Ok(None);
-        };
-        let analyzes = super::analysis::Analyzer::of(self.store, &task)?.is_some();
-        Ok(analyzes.then_some(task))
+        self.view().analyzer_task()
     }
 
     fn proposals_tool(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
@@ -1492,31 +1434,15 @@ impl<'a> Server<'a> {
     }
 
     fn is_explorer(&self) -> bool {
-        match self.identity.managed() {
-            Some((session, _)) => self
-                .own_task(session)
-                .is_ok_and(|task| super::explore::is_explorer(&task)),
-            None => false,
-        }
+        self.view().is_explorer()
     }
 
-    /// Whether the calling session is a worker whose task can be reviewed: a lead, or a part that is no reviewer.
     fn is_reviewed(&self) -> bool {
-        match self.identity.managed() {
-            Some((session, _)) => self
-                .own_task(session)
-                .is_ok_and(|task| super::review::reviewable(&task)),
-            None => false,
-        }
+        self.view().is_reviewed()
     }
 
     fn is_reviewer(&self) -> bool {
-        match self.identity.managed() {
-            Some((session, _)) => self
-                .own_task(session)
-                .is_ok_and(|task| task.kind == headwork_core::config::REVIEW_KIND),
-            None => false,
-        }
+        self.view().is_reviewer()
     }
 
     fn recap(&mut self, session: &str, task: Option<&Task>, args: &Value) -> Result<String> {
@@ -1892,23 +1818,11 @@ impl<'a> Server<'a> {
     }
 
     fn own_task(&self, session: &str) -> Result<Task> {
-        let row = self
-            .store
-            .hook_session(session)?
-            .filter(|row| row.role == Role::Worker)
-            .and_then(|row| row.task_id)
-            .ok_or_else(|| anyhow!("this session has no task in headwork"))?;
-        Ok(self.store.task(row)?)
+        self.view().own_task(session)
     }
 
-    /// Whether the calling session is a worker whose task is a lead.
     fn is_lead(&self) -> bool {
-        match self.identity.managed() {
-            Some((session, _)) => self
-                .own_task(session)
-                .is_ok_and(|task| task.shape.is_lead()),
-            None => false,
-        }
+        self.view().is_lead()
     }
 
     /// The tasks a session's `board` and `inbox` show: for a lead or a part, the lead and its parts; `None` for a plain
@@ -2933,6 +2847,157 @@ mod tests {
             "https://ghe.example.com/o/r/pull/x",
         ] {
             assert!(parse_pr(url).is_err(), "{url}");
+        }
+    }
+}
+
+/// What a session's identity and the store decide about its tools: the one filter `tools/list` and the SessionStart hint share.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolView<'a> {
+    store: &'a Store,
+    identity: &'a Identity,
+}
+
+impl<'a> ToolView<'a> {
+    /// The view of `identity` over `store`.
+    #[must_use]
+    pub const fn new(store: &'a Store, identity: &'a Identity) -> Self {
+        Self { store, identity }
+    }
+
+    /// The names of the tools [`Self::listed`] returns, in order.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.listed()
+            .iter()
+            .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_owned))
+            .collect()
+    }
+
+    /// The tools `tools/list` returns for the identity.
+    #[must_use]
+    pub fn listed(&self) -> Vec<Value> {
+        let Some((_, role)) = self.identity.managed() else {
+            return Vec::new();
+        };
+        if matches!(role, Role::Console | Role::Desk) {
+            let mut tools = super::mcp_console::listed();
+            if role == Role::Desk {
+                tools.extend(
+                    TOOLS
+                        .iter()
+                        .filter(|tool| tool.name == PROPOSALS_TOOL)
+                        .map(|tool| {
+                            json!({
+                                "name": tool.name,
+                                "description": tool.description,
+                                "inputSchema": (tool.schema)(),
+                            })
+                        }),
+                );
+            }
+            return tools;
+        }
+        let lead = self.is_lead();
+        let under_review = self.is_reviewed();
+        let reviewer = self.is_reviewer();
+        let sees_backlog = self.is_explorer() || lead;
+        let plans = self.epic_explorer().ok().flatten().is_some();
+        let analyzes = self.analyzer_task().ok().flatten().is_some();
+        TOOLS
+            .iter()
+            .filter(|tool| lead || !LEAD_TOOLS.contains(&tool.name))
+            .filter(|tool| under_review || !REVIEWED_TOOLS.contains(&tool.name))
+            .filter(|tool| reviewer || !REVIEWER_TOOLS.contains(&tool.name))
+            .filter(|tool| sees_backlog || !EXPLORER_TOOLS.contains(&tool.name))
+            .filter(|tool| plans || !EPIC_TOOLS.contains(&tool.name))
+            .filter(|tool| analyzes || !ANALYSIS_TOOLS.contains(&tool.name))
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": (tool.schema)(),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn own_task(&self, session: &str) -> Result<Task> {
+        let row = self
+            .store
+            .hook_session(session)?
+            .filter(|row| row.role == Role::Worker)
+            .and_then(|row| row.task_id)
+            .ok_or_else(|| anyhow!("this session has no task in headwork"))?;
+        Ok(self.store.task(row)?)
+    }
+
+    /// Whether the calling session is a worker whose task is a lead.
+    pub(super) fn is_lead(&self) -> bool {
+        match self.identity.managed() {
+            Some((session, _)) => self
+                .own_task(session)
+                .is_ok_and(|task| task.shape.is_lead()),
+            None => false,
+        }
+    }
+
+    /// The calling session's task and the epic it explores, when it is an epic explorer: an analyzer of a plain item is
+    /// none, so the `plan_*` tools never reach it and `plan_finish` never finishes a plain item.
+    pub(super) fn epic_explorer(&self) -> Result<Option<(Task, i64)>> {
+        let Some((session, Role::Worker)) = self.identity.managed() else {
+            return Ok(None);
+        };
+        let Some(id) = self
+            .store
+            .hook_session(session)?
+            .filter(|row| row.role == Role::Worker)
+            .and_then(|row| row.task_id)
+        else {
+            return Ok(None);
+        };
+        let task = self.store.task(id)?;
+        Ok(super::epic::explored_epic(self.store, &task)?.map(|epic| (task, epic)))
+    }
+
+    /// The calling session's task when it is an item's analyzer ([`super::analysis::Analyzer::of`]), whatever its item's
+    /// status: the tools check that at each call.
+    pub(super) fn analyzer_task(&self) -> Result<Option<Task>> {
+        let Some((session, Role::Worker)) = self.identity.managed() else {
+            return Ok(None);
+        };
+        let Ok(task) = self.own_task(session) else {
+            return Ok(None);
+        };
+        let analyzes = super::analysis::Analyzer::of(self.store, &task)?.is_some();
+        Ok(analyzes.then_some(task))
+    }
+
+    pub(super) fn is_explorer(&self) -> bool {
+        match self.identity.managed() {
+            Some((session, _)) => self
+                .own_task(session)
+                .is_ok_and(|task| super::explore::is_explorer(&task)),
+            None => false,
+        }
+    }
+
+    /// Whether the calling session is a worker whose task can be reviewed: a lead, or a part that is no reviewer.
+    pub(super) fn is_reviewed(&self) -> bool {
+        match self.identity.managed() {
+            Some((session, _)) => self
+                .own_task(session)
+                .is_ok_and(|task| super::review::reviewable(&task)),
+            None => false,
+        }
+    }
+
+    pub(super) fn is_reviewer(&self) -> bool {
+        match self.identity.managed() {
+            Some((session, _)) => self
+                .own_task(session)
+                .is_ok_and(|task| task.kind == headwork_core::config::REVIEW_KIND),
+            None => false,
         }
     }
 }

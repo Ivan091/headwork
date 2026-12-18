@@ -44,7 +44,9 @@ use headwork_store::{
 };
 use serde_json::{Value, json};
 
+use super::identity::Identity;
 use super::lost::{self, LostCause};
+use super::mcp::ToolView;
 use super::proposals::{has_waiting_round, is_proposals_ask};
 use super::rules::{self, Card};
 use super::{Env, slashed};
@@ -575,53 +577,23 @@ fn item_line(store: &Store, call: &Call<'_>) -> String {
     }
 }
 
-/// The MCP probe's section of a task session's start context: empty for a session without a task,
-/// while `[hooks] mcp_probe` is off and for a start that kept the process (`compact`, `clear`). A store failure is noted
-/// and never fails the hook.
+/// The MCP tool hint of a task session's start context, built in-process from the tools its server lists: empty for a
+/// session without a task, for one with no tools and for a start that kept the process (`compact`, `clear`).
 fn mcp_section(store: &Store, call: &Call<'_>) -> String {
-    let hooks = &call.env.config.hooks;
-    let Some(task) = call.task.filter(|_| hooks.mcp_probe) else {
-        return String::new();
-    };
-    if !matches!(call.text("source"), None | Some("startup" | "resume")) {
+    if call.task.is_none() || !matches!(call.text("source"), None | Some("startup" | "resume")) {
         return String::new();
     }
-    let mut command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
-    let outcome = super::mcp_probe::probe(&mut command, super::mcp_probe::BUDGET);
-    let counted = outcome.as_ref().map(Vec::len).map_err(Clone::clone);
-    if let Err(error) = super::mcp_probe::record(store, Actor::Hook, call.session, &counted) {
-        drop(note(
-            store,
-            call,
-            &json!({ "mcp-probe": error.to_string() }),
-        ));
+    let identity = Identity::recorded(call.session.id.clone(), call.session.role);
+    let tools = ToolView::new(store, &identity).names();
+    if tools.is_empty() {
+        return String::new();
     }
-    match outcome {
-        Ok(tools) => format!(
-            "
+    format!(
+        "
 {}
 ",
-            super::mcp_probe::reachable_line(&tools)
-        ),
-        Err(error) => {
-            let lead = task
-                .shape
-                .parent()
-                .and_then(|lead| store.task(lead).ok())
-                .map(|lead| lead.name.to_string());
-            format!(
-                "
-{}
-",
-                super::mcp_probe::unreachable_section(
-                    &task.name.to_string(),
-                    lead.as_deref(),
-                    &error,
-                    &slashed(call.env.exe)
-                )
-            )
-        }
-    }
+        super::mcp_missing::hint_line(&tools, &slashed(call.env.exe))
+    )
 }
 
 /// A prompt Claude sends on its own: it starts no turn and is no word of the user.

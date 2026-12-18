@@ -505,35 +505,28 @@ notifications end nothing), a `TaskStop` or `KillShell` names it (the plugin hoo
 session logs a `session-end`, or it is 24 h old (`Store::background_live`, shared with the tick). A shell `claude` runs
 besides the hook's also counts (`ops::waiting::claude_runs_shell`).
 
-## The MCP probe
+## The MCP tool hint
 
 A worker, lead, part or reviewer session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles
-(reviews 103 and 104). The `SessionStart` hook of a task's session therefore starts the command
-the plugin's `.mcp.json` runs, `$HEADWORK_EXE` else `headwork`, with `mcp`, on the hook's own environment, sends
-`initialize`, `notifications/initialized` and `tools/list`, waits for the answer and ends the child
-(`ops/mcp_probe.rs`): its stdin is closed first so the relay closes its inner server, it gets about a second to exit, then it
-is killed. The whole probe has 8 seconds (`BUDGET`), its retry and the ending of its children included, well inside the
-15 seconds the plugin gives the hook: the first try gets the budget less a second, and only a try that failed fast (within
-half the budget: a start failure, an early exit, no tools) is tried once more with what is left. A timeout is not retried.
-Reachable means at least one tool came back. Only a `SessionStart` whose `source` is `startup`, `resume` or absent is
-probed: `compact` and `clear` keep the process and its MCP connection. A store failure while recording is noted (`note`
-event) and never fails the hook.
+(reviews 103 and 104). The `SessionStart` hook of a task's session names the tools in its start context, built in-process
+and starting no child: `ToolView` (`ops/mcp.rs`) is the one filter over the store and the session's identity that both the
+MCP server's `tools/list` and the hook use, so the hint names exactly what the server lists. Only a `SessionStart` whose
+`source` is `startup`, `resume` or absent gets it: `compact` and `clear` keep the process and its MCP connection.
 
-- The result is an `mcp-probe` event on the task and session, `{ "ok": bool, "tools": n, "error": "..." }`, and one section
-  of the injected context: "headwork MCP server: reachable (N tools)." or, when not, the error, a warning that the headwork
-  tools will be missing, the order to `SendMessage` the lead (for a part) one line, "<task>: the headwork
-  MCP server is unreachable at start (<error>)", and then end its turn.
-- The switch is `mcp_probe` (default true); `mcp_probe_command` names the program instead of `$HEADWORK_EXE`.
-  The test harnesses of the hook and epic tests set `mcp_probe = false` so no test starts a real `headwork`.
+- The hint line (`ops/mcp_missing.rs` `hint_line`) gives the tool count, the one `ToolSearch` query
+  `select:mcp__plugin_headwork_headwork__...` that loads them, and a clause: if the select finds no headwork tools, run
+  `<exe> mcp-missing` (full path, `missing_instruction`) and use the CLI fallbacks below.
+- The hook records no event. The retired keys `[hooks] mcp_probe` and `mcp_probe_command` still load and are ignored.
+  `docs/decisions/2026-12-18-drop-mcp-probe.md` gives the reasons and the accepted risk.
 - The hidden CLI fallback `headwork mcp-missing` is for a session whose headwork tools are missing at any time: it reads
-  `HEADWORK_SESSION`, as the hooks and the MCP server do, and logs the same `mcp-probe` event with `ok` false and the error
-  "reported missing by the session". The injected text and the reviewer part's brief name it, both with the program's
-  full path (`ops/mcp_probe.rs` `missing_instruction`).
+  `HEADWORK_SESSION`, as the hooks and the MCP server do, and logs an `mcp-probe` event with `ok` false and the error
+  "reported missing by the session". The hint line and the reviewer part's brief name it, both with the program's
+  full path (`ops/mcp_missing.rs` `missing_instruction`).
 - `headwork report --status S --summary T [--link U]... [--pr U]` and `headwork recap --write <text|->` are the CLI
   fallback of the `report` and `recap` tools: they run the same code as the MCP server for the session `HEADWORK_SESSION`
-  names (role from the store, own task only), and the unreachable-server section lists them (`done` has no CLI form, `docs/decisions/2026-12-07-cli-fallback-report-recap.md`).
+  names (role from the store, own task only), and the hint line lists them (`done` has no CLI form, `docs/decisions/2026-12-07-cli-fallback-report-recap.md`).
   The Bash guard needs no row for them: neither word is an admin command.
-- For a reviewer part a failed `mcp-probe` makes the tick respawn the part once and fail the review the second time
+- For a reviewer part a failed `mcp-probe` (now only from `headwork mcp-missing`) makes the tick respawn the part once and fail the review the second time
   (`docs/review-flows.md`, section 15.1).
 
 ## Retired config keys

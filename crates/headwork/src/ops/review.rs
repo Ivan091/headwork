@@ -382,7 +382,7 @@ pub fn brief(
     let _ = writeln!(
         text,
         "\n\nStart with `review_next`. When the headwork tools are missing from your session, {} and stop.",
-        super::mcp_probe::missing_instruction(exe, Some(lead))
+        super::mcp_missing::missing_instruction(exe, Some(lead))
     );
     Ok(text)
 }

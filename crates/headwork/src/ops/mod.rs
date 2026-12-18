@@ -44,7 +44,7 @@ pub mod limits;
 pub mod lost;
 pub mod mcp;
 pub mod mcp_console;
-pub mod mcp_probe;
+pub mod mcp_missing;
 pub mod migrate;
 pub mod outputs;
 pub mod park;
