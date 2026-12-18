@@ -1294,6 +1294,32 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn shadowed_labels_a_retired_rule() {
+        let report = headwork::ops::shadow::ShadowReport {
+            enforce_rules: Vec::new(),
+            since: None,
+            events: 1,
+            days: Vec::new(),
+            sessions: 1,
+            would_deny: 1,
+            rules: vec![headwork::ops::shadow::RuleHits {
+                rule: "stop-wait-unwatched".to_owned(),
+                enforced: false,
+                retired: true,
+                count: 1,
+                reason: "r".to_owned(),
+                tools: Vec::new(),
+                tasks: Vec::new(),
+                samples: Vec::new(),
+            }],
+        };
+        assert!(
+            super::shadowed(&report).contains("stop-wait-unwatched [retired] x1"),
+            "labelled"
+        );
+    }
+
+    #[test]
     fn cleaned_names_the_close_lock_sweep() {
         let report = super::CleanReport {
             dry_run: true,

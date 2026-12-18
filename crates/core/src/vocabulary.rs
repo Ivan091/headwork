@@ -795,6 +795,15 @@ pub enum RuleMode {
 }
 
 impl RuleId {
+    /// Whether the rule was retired: it still parses so old events read, and nothing produces it.
+    #[must_use]
+    pub const fn is_retired(self) -> bool {
+        matches!(
+            self,
+            Self::StopWaitUnwatched | Self::MergeAutoDeletes | Self::AskRecommendedFirst
+        )
+    }
+
     /// The rule's mode, set here and promoted by a reviewed change once `headwork shadow-report` shows it fires only on real
     /// breaches. `ask-push` and `review-unfinished` became `Enforce` on 2026-12-18
     /// (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`); `worker-git-outside` stays `Log` until the user decides (backlog #354).

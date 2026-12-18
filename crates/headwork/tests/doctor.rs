@@ -507,6 +507,36 @@ fn the_shadow_report_groups_would_denies_by_rule() {
 }
 
 #[test]
+fn the_shadow_report_marks_retired_rules_and_lists_them_last() {
+    let install = install();
+    let store = install.home.open_store().unwrap();
+    for rule in [
+        "stop-wait-unwatched",
+        "stop-wait-unwatched",
+        "stop-wait-unwatched",
+        "worker-git-outside",
+    ] {
+        store
+            .append_event(
+                Actor::Hook,
+                None,
+                Some("s1"),
+                EVENT_WOULD_DENY,
+                &json!({ "hook": "PreToolUse", "tool": "Bash", "rule": rule, "reason": "r", "input": "x" }),
+            )
+            .unwrap();
+    }
+    let report = shadow_report(&store, &HooksConfig::default(), None).unwrap();
+    assert_eq!(
+        report.rules[0].rule, "worker-git-outside",
+        "live rule first"
+    );
+    assert!(!report.rules[0].retired, "live");
+    assert_eq!(report.rules[1].rule, "stop-wait-unwatched", "retired last");
+    assert!(report.rules[1].retired, "retired");
+}
+
+#[test]
 fn retired_keys_are_flagged_under_config_keys() {
     let install = install();
     let clean = run(&install, &FakeProbe::default());

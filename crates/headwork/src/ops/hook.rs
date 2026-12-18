@@ -653,12 +653,15 @@ impl Notice {
         Self::Task { id, ends, ended }
     }
 
-    fn handback(text: &str) -> Self {
-        let mut ended: Vec<String> = text
-            .split("<agent-message")
+    fn agents(text: &str) -> Vec<String> {
+        text.split("<agent-message")
             .skip(1)
             .filter_map(|block| tag_between(block, "from=\"", "\""))
-            .collect();
+            .collect()
+    }
+
+    fn handback(text: &str) -> Self {
+        let mut ended = Self::agents(text);
         let id = ended.first().cloned();
         if let Some((_, rest)) = text.split_once("<task-notification")
             && let Self::Task { ended: tasks, .. } = Self::task(rest)
@@ -683,7 +686,11 @@ impl Notice {
             return Some(Self::handback(body));
         }
         if body.starts_with("<task-notification") {
-            return Some(Self::task(body));
+            let mut notice = Self::task(body);
+            if let Self::Task { ended, .. } = &mut notice {
+                ended.extend(Self::agents(body));
+            }
+            return Some(notice);
         }
         if trimmed.starts_with("<system-reminder>")
             && let Some((_, rest)) = trimmed.split_once("<task-notification")
