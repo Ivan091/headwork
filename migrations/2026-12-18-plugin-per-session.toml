@@ -11,4 +11,5 @@ check = "headwork doctor"
 
 [[step]]
 kind = "user"
-say = "After this release is installed and the claude-config pull request has removed the two keys, run `bash ~/.claude/install.sh machines/windows --settings`."
+say = """After this release is installed and the claude-config pull request has removed the two keys, run \
+`bash ~/.claude/install.sh machines/windows --settings`."""
