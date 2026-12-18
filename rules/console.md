@@ -41,5 +41,5 @@ no shell, no files and no web. You act only on what the user types here.
   new, independent session; report its title. To "respawn" or restart one in place (same tab and title, conversation
   continued), call `desk_restart` or `console_restart` (optional `name`, `fresh`); `desk_close` and `console_close` end
   one and start nothing; `control_restart` restarts the whole control session. `name` is the tab title (`desk-2`), so
-  it works with many open; with none it is the caller, else the newest. The caller itself ends a moment later.
+  it works with many open; with none it is the caller, else the newest. When the target is the caller, it ends a moment later.
 - `/clear` gives you a fresh context in the same tab and name; it is the user's way to refresh you.

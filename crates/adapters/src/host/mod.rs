@@ -331,14 +331,15 @@ pub trait TerminalHost: fmt::Debug {
         self.ensure_workspace(workspace, cwd)
     }
 
-    /// Ends the shared control place and the older per-role sessions that held desks and consoles, so the next
-    /// [`TerminalHost::ensure_control_tab`] makes them again. Returns the names of the sessions ended. A host with no
-    /// shared control place ends nothing. Task sessions are never touched.
+    /// Ends the shared control place and the sessions of the per-role workspaces `workspaces` (the desk's and the
+    /// consoles'), so the next [`TerminalHost::ensure_control_tab`] makes them again. Returns the names of the
+    /// sessions ended. A host with no such sessions ends nothing. Task sessions are never touched.
     ///
     /// # Errors
     ///
-    /// Returns the host's failure.
-    fn end_control_sessions(&self) -> Result<Vec<String>, HostError> {
+    /// Returns the first failure, after trying every session.
+    fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
+        let _ = workspaces;
         Ok(Vec::new())
     }
 

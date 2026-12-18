@@ -4562,16 +4562,16 @@ fn control_session_command(
     let name = Some(named.as_str()).filter(|named| !named.is_empty());
     let own = control::own_session();
     let verb = if restart { "restart" } else { "close" };
-    let kind = headwork::ops::console::Profile::of(role).name;
     if !args.now {
         let row = standalone(home, Actor::User, |store, _| {
             control::select(store, role, name, own.as_deref())
         })?;
-        let mut words = vec![kind.to_owned(), format!("--{verb}"), row.id.clone()];
-        if args.fresh {
-            words.push("--fresh".to_owned());
-        }
-        words.push("--now".to_owned());
+        let action = if restart {
+            control::Verb::Restart { fresh: args.fresh }
+        } else {
+            control::Verb::Close
+        };
+        let words = control::detached_args(role, &row.id, action);
         let pid = standalone(home, Actor::User, |store, env| {
             control::start_detached(store, env, &words)
         })?;
@@ -4591,24 +4591,24 @@ fn control_session_command(
             control::close(store, env, ending, &row)
         }
     })?;
-    finish_control(&done, json, out)
+    finish_control(&done, json, out).map(Some)
 }
 
 fn finish_control(
     done: &headwork::ops::control::Restarted,
     json: bool,
     out: &mut impl Write,
-) -> Result<Option<ExitCode>> {
+) -> Result<ExitCode> {
     if json {
         json_out(out, done)?;
     } else {
         writeln!(out, "{}", headwork::ops::control::render(done))?;
     }
-    Ok(Some(if done.problems.is_empty() {
+    Ok(if done.problems.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    }))
+    })
 }
 
 fn control_restart_command(
@@ -4637,7 +4637,7 @@ fn control_restart_command(
     let done = standalone(home, Actor::User, |store, env| {
         control::restart_control(store, env, Ending::new(&SystemProcesses))
     })?;
-    Ok(finish_control(&done, json, out)?.unwrap_or(ExitCode::SUCCESS))
+    finish_control(&done, json, out)
 }
 
 fn start_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {

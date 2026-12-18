@@ -619,13 +619,13 @@ fn a_workspace_exists_when_its_session_and_tab_do() {
 }
 
 #[test]
-fn the_control_sessions_and_the_older_desk_and_console_sessions_are_ended_and_nothing_else() {
+fn the_control_session_and_the_role_workspace_sessions_are_ended_and_nothing_else() {
     let labels = common::tempdir();
     let listed = "headwork-control [Created 1h ago]\nheadwork-desk [Created 1h ago] (EXITED - attach to resurrect)\n\
                   headwork-item-1-fix [Created 1h ago]\nheadwork [Created 1h ago]\n";
     let recorder = Recorder::answering(&[listed]);
     let ended = projects(&recorder, labels.path())
-        .end_control_sessions()
+        .end_control_sessions(&["headwork desk", "headwork console"])
         .unwrap();
     assert_eq!(
         ended,
@@ -646,11 +646,41 @@ fn the_control_sessions_and_the_older_desk_and_console_sessions_are_ended_and_no
 }
 
 #[test]
+fn without_project_sessions_only_the_role_workspace_sessions_are_ended() {
+    let labels = common::tempdir();
+    let listed = "headwork-control [Created 1h ago]\nheadwork-console [Created 1h ago]\n";
+    let recorder = Recorder::answering(&[listed]);
+    let ended = host(&recorder, labels.path())
+        .end_control_sessions(&["headwork desk", "headwork console"])
+        .unwrap();
+    assert_eq!(ended, ["headwork-console"]);
+}
+
+#[test]
+fn a_session_that_will_not_end_does_not_stop_the_others_and_the_ended_ones_are_named() {
+    let labels = common::tempdir();
+    let listed = "headwork-control [Created 1h ago]\nheadwork-desk [Created 1h ago]\n";
+    let recorder = Recorder::answering(&[listed]).then_failing("boom");
+    let error = projects(&recorder, labels.path())
+        .end_control_sessions(&["headwork desk"])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("ended headwork-desk"), "{error}");
+    assert!(
+        recorder
+            .calls()
+            .contains(&"delete-session headwork-desk".to_owned()),
+        "{:?}",
+        recorder.calls()
+    );
+}
+
+#[test]
 fn no_control_session_means_nothing_to_end() {
     let labels = common::tempdir();
     let recorder = Recorder::answering(&["headwork-item-1-fix [Created 1h ago]\n"]);
     let ended = projects(&recorder, labels.path())
-        .end_control_sessions()
+        .end_control_sessions(&["headwork desk"])
         .unwrap();
     assert_eq!(ended, Vec::<String>::new());
     assert_eq!(recorder.calls(), ["list-sessions -n"]);

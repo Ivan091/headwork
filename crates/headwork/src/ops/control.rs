@@ -12,15 +12,21 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use headwork_adapters::host::{Key, SurfaceId, TerminalHost};
+use headwork_adapters::host::{Key, SurfaceId};
 use headwork_adapters::proc;
 use headwork_adapters::runtime::ENV_SESSION;
+use headwork_core::exit::ExitMode;
+use headwork_core::process::Liveness;
 use headwork_core::{Actor, Role};
 use headwork_store::{SessionRow, Store};
 use serde::Serialize;
 
 use super::Env;
-use super::console::{ConsoleOpened, ConsoleStart, Profile, live_sessions, open, project_of};
+use super::console::{
+    CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, DESK_WORKSPACE, Profile, live_sessions, open,
+    project_of,
+};
+use super::exit::{self, ExitTarget};
 use super::restart::Processes;
 use super::resume::SURFACE_VARS;
 
@@ -113,11 +119,10 @@ pub fn select(
             .cloned()
             .with_context(|| format!("no {kind} `{name}` runs; live: {}", titles()));
     }
-    Ok(own
-        .and_then(|own| live.iter().find(|row| row.id == own))
+    own.and_then(|own| live.iter().find(|row| row.id == own))
         .or_else(|| live.first())
         .cloned()
-        .unwrap_or_else(|| live[0].clone()))
+        .with_context(|| format!("no {kind} runs"))
 }
 
 /// The session id of the process this runs in, when it is a desk or a console.
@@ -126,21 +131,74 @@ pub fn own_session() -> Option<String> {
     std::env::var(ENV_SESSION).ok().filter(|id| !id.is_empty())
 }
 
-/// Ends `rows`: `/exit` into each pane, a wait for the launchers, a kill for those left, then the pane closed and the
-/// row marked ended.
+enum Launcher {
+    Gone,
+    Alive,
+    Unknown(String),
+}
+
+fn launcher_state(row: &SessionRow, processes: &dyn Processes) -> Launcher {
+    let Some(pid) = row.launcher_pid else {
+        return Launcher::Gone;
+    };
+    if let Some(recorded) = row.launcher()
+        && proc::recorded_liveness(&recorded) != Liveness::Alive
+    {
+        return Launcher::Gone;
+    }
+    match processes.alive(pid) {
+        Ok(true) => Launcher::Alive,
+        Ok(false) => Launcher::Gone,
+        Err(error) => Launcher::Unknown(error),
+    }
+}
+
+/// Whether this process descends from `pid` (so ending `pid` would end this process too).
+fn runs_under(processes: &dyn Processes, pid: u32) -> bool {
+    let seen = processes.seen();
+    let own = std::process::id();
+    let mut current = seen
+        .iter()
+        .find(|item| item.pid == own)
+        .and_then(|item| item.parent);
+    for _ in 0..=seen.len() {
+        let Some(at) = current else {
+            return false;
+        };
+        if at == pid {
+            return true;
+        }
+        current = seen
+            .iter()
+            .find(|item| item.pid == at)
+            .and_then(|item| item.parent);
+    }
+    false
+}
+
+/// Ends `rows`: headwork's exit ladder into each pane whose `claude` runs (a plain `/exit` for a row with none
+/// recorded), a wait for the launchers, then a kill of the launcher of each that stayed.
+///
+/// A row is marked ended and its pane closed only when its launcher is gone or was killed; one that could not be
+/// ended (a failed kill, an unreadable liveness, a launcher this very process runs under) is left running and
+/// named in `problems`. Returns the rows that ended.
 ///
 /// # Errors
 ///
 /// Returns a store failure.
 pub fn end(
     store: &mut Store,
-    host: &dyn TerminalHost,
+    env: &Env<'_>,
     ending: Ending<'_>,
     rows: &[SessionRow],
     problems: &mut Vec<String>,
 ) -> Result<Vec<Ended>> {
+    let host = env.host;
+    let mut targets: Vec<ExitTarget<'static>> = Vec::new();
     for row in rows {
-        if let Some(surface) = row.host_surface.as_deref().map(|s| SurfaceId(s.to_owned())) {
+        if let Some(target) = ExitTarget::of_session(env.home, None, row) {
+            targets.push(target);
+        } else if let Some(surface) = row.host_surface.as_deref().map(|s| SurfaceId(s.to_owned())) {
             let typed = host
                 .send_text(&surface, "/exit")
                 .and_then(|()| host.send_key(&surface, Key::Enter));
@@ -152,28 +210,55 @@ pub fn end(
             }
         }
     }
+    if !targets.is_empty() {
+        exit::ask(store, env, ExitMode::Outside, &targets)?;
+    }
     let deadline = Instant::now() + ending.wait;
-    let alive = |row: &SessionRow| {
-        row.launcher_pid
-            .is_some_and(|pid| ending.processes.alive(pid).unwrap_or(false))
-    };
-    while rows.iter().any(alive) && Instant::now() < deadline {
+    while rows
+        .iter()
+        .any(|row| matches!(launcher_state(row, ending.processes), Launcher::Alive))
+        && Instant::now() < deadline
+    {
         std::thread::sleep(ending.poll);
     }
     let mut ended = Vec::new();
     for row in rows {
         let mut killed = false;
-        if alive(row)
-            && let Some(pid) = row.launcher_pid
-        {
-            killed = true;
-            if let Err(error) = ending.processes.kill(pid) {
-                problems.push(format!("could not end {}: {error}", row.rc_name));
+        match launcher_state(row, ending.processes) {
+            Launcher::Gone => {}
+            Launcher::Unknown(error) => {
+                problems.push(format!(
+                    "could not tell whether {} ended: {error}; left as it is",
+                    row.rc_name
+                ));
+                continue;
+            }
+            Launcher::Alive => {
+                let Some(pid) = row.launcher_pid else {
+                    continue;
+                };
+                if runs_under(ending.processes, pid) {
+                    problems.push(format!(
+                        "{} did not end on /exit and this process runs under it, so it was not killed",
+                        row.rc_name
+                    ));
+                    continue;
+                }
+                if let Err(error) = ending.processes.kill(pid) {
+                    problems.push(format!("could not end {}: {error}", row.rc_name));
+                    continue;
+                }
+                killed = true;
             }
         }
         store.session_ended(&row.id, None)?;
-        if let Some(surface) = row.host_surface.as_deref() {
-            host.close_surface(&SurfaceId(surface.to_owned())).ok();
+        if let Some(surface) = row.host_surface.as_deref()
+            && let Err(error) = host.close_surface(&SurfaceId(surface.to_owned()))
+        {
+            problems.push(format!(
+                "could not close the pane of {}: {error}",
+                row.rc_name
+            ));
         }
         ended.push(Ended {
             session: row.id.clone(),
@@ -191,10 +276,7 @@ fn start_again(
     role: Role,
     fresh: bool,
 ) -> Result<ConsoleOpened> {
-    let mut start = match role {
-        Role::Desk => ConsoleStart::desk_from_config(&env.config.desk),
-        Role::Console | Role::Worker => ConsoleStart::from_config(&env.config.console),
-    };
+    let mut start = ConsoleStart::for_role(env.config, role);
     start.new = true;
     start.title = Some(row.rc_name.clone());
     if !fresh {
@@ -211,7 +293,7 @@ fn start_again(
 ///
 /// # Errors
 ///
-/// Fails when the host is down or the store fails.
+/// Fails when the store fails; a session that could not be ended is named in the problems.
 pub fn close(
     store: &mut Store,
     env: &Env<'_>,
@@ -219,13 +301,7 @@ pub fn close(
     row: &SessionRow,
 ) -> Result<Restarted> {
     let mut problems = Vec::new();
-    let ended = end(
-        store,
-        env.host,
-        ending,
-        std::slice::from_ref(row),
-        &mut problems,
-    )?;
+    let ended = end(store, env, ending, std::slice::from_ref(row), &mut problems)?;
     Ok(Restarted {
         ended,
         opened: Vec::new(),
@@ -236,9 +312,12 @@ pub fn close(
 
 /// Restarts `row` of `role` in a pane with the same title, continuing its conversation unless `fresh`.
 ///
+/// The model and effort are the configured ones (`[desk]`, `[console]`), not what the old session was started with.
+///
 /// # Errors
 ///
-/// Fails when the host is down (nothing is ended then) or the session cannot be opened again.
+/// Fails when the host is down (nothing is ended then), the session could not be ended (it keeps running, so no second
+/// one is opened on its conversation), or it ended and could not be opened again.
 pub fn restart(
     store: &mut Store,
     env: &Env<'_>,
@@ -251,13 +330,14 @@ pub fn restart(
         .ping()
         .context("the terminal host is not running; nothing was restarted")?;
     let mut problems = Vec::new();
-    let ended = end(
-        store,
-        env.host,
-        ending,
-        std::slice::from_ref(row),
-        &mut problems,
-    )?;
+    let ended = end(store, env, ending, std::slice::from_ref(row), &mut problems)?;
+    if ended.is_empty() {
+        bail!(
+            "{} was not ended, so nothing was started: {}",
+            row.rc_name,
+            problems.join("; ")
+        );
+    }
     let ConsoleOpened::Opened { title, .. } = start_again(env, store, row, role, fresh)
         .with_context(|| format!("{} was ended but did not start again", row.rc_name))?
     else {
@@ -271,8 +351,11 @@ pub fn restart(
     })
 }
 
-/// Restarts the whole control place: every live desk and console is ended, the host's control sessions are ended, and
-/// each desk and console is opened again, oldest first, with its title and conversation.
+/// Restarts the whole control place.
+///
+/// Every live desk and console is ended, the host's control sessions are ended, and
+/// each one that ended is opened again, oldest first, with its title and conversation. A step that fails is named in
+/// the problems and the rest still runs.
 ///
 /// # Errors
 ///
@@ -292,14 +375,29 @@ pub fn restart_control(store: &mut Store, env: &Env<'_>, ending: Ending<'_>) -> 
     }
     let mut problems = Vec::new();
     let only: Vec<SessionRow> = rows.iter().map(|(_, row)| row.clone()).collect();
-    let ended = end(store, env.host, ending, &only, &mut problems)?;
-    let host_sessions = env
+    let ended = end(store, env, ending, &only, &mut problems)?;
+    let host_sessions = match env
         .host
-        .end_control_sessions()
-        .context("ending the control sessions")?;
-    super::place::record_host_events(store, env.host, Actor::User, None)?;
+        .end_control_sessions(&[DESK_WORKSPACE, CONSOLE_WORKSPACE])
+    {
+        Ok(names) => names,
+        Err(error) => {
+            problems.push(format!("could not end the control sessions: {error}"));
+            Vec::new()
+        }
+    };
+    if let Err(error) = super::place::record_host_events(store, env.host, Actor::User, None) {
+        problems.push(format!("could not record the host's events: {error:#}"));
+    }
     let mut opened = Vec::new();
     for (role, row) in &rows {
+        if !ended.iter().any(|done| done.session == row.id) {
+            problems.push(format!(
+                "{} was not ended, so it was not opened again",
+                row.rc_name
+            ));
+            continue;
+        }
         match start_again(env, store, row, *role, false) {
             Ok(ConsoleOpened::Opened { title, .. }) => opened.push(title),
             Ok(_) => problems.push(format!("{} was not opened again", row.rc_name)),
@@ -312,6 +410,47 @@ pub fn restart_control(store: &mut Store, env: &Env<'_>, ending: Ending<'_>) -> 
         host_sessions,
         problems,
     })
+}
+
+/// What a detached run does to a desk or a console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    /// End it and open it again; `fresh` starts a new conversation.
+    Restart {
+        /// Start a new conversation instead of continuing the old one.
+        fresh: bool,
+    },
+    /// End it and open nothing.
+    Close,
+}
+
+/// The arguments of the detached `headwork` that runs `verb` on the session `id` of `role`.
+#[must_use]
+pub fn detached_args(role: Role, id: &str, verb: Verb) -> Vec<String> {
+    let mut words = vec![Profile::of(role).command.to_owned()];
+    match verb {
+        Verb::Restart { fresh } => {
+            words.push("--restart".to_owned());
+            words.push(id.to_owned());
+            if fresh {
+                words.push("--fresh".to_owned());
+            }
+        }
+        Verb::Close => {
+            words.push("--close".to_owned());
+            words.push(id.to_owned());
+        }
+    }
+    words.push("--now".to_owned());
+    words
+}
+
+/// The arguments of the detached `headwork control restart`.
+#[must_use]
+pub fn control_restart_args() -> Vec<String> {
+    ["control", "restart", "--now"]
+        .map(ToOwned::to_owned)
+        .to_vec()
 }
 
 /// The command that runs `args` of `headwork` detached: no surface variables, so it outlives the pane it ends.

@@ -444,7 +444,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         description: concat!(
             "Restart a desk in place: it is ended and started again in a tab with the same title, its conversation ",
             "continued (`fresh` starts a new one). Use it for \"respawn desk\"; `desk_open` only adds another desk. ",
-            "The desk that calls it ends itself a moment after this returns."
+            "When the target is the calling desk, it ends itself a moment after this returns."
         ),
         schema: restart_schema,
     },
@@ -471,7 +471,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         description: concat!(
             "Restart the whole control session (`headwork-control` in Zellij) for when it or its server is broken: ",
             "every desk and console comes back with its title and conversation, and ones in the old `headwork-desk` ",
-            "and `headwork-console` sessions move into it. Task sessions are not touched. The caller ends too."
+            "and `headwork-console` sessions move into it. Task sessions are not touched. The caller ends too, being one of them."
         ),
         schema: || object(json!({}), &[]),
     },
@@ -911,22 +911,26 @@ impl Server<'_> {
         verb: &str,
         args: &Value,
     ) -> Result<String> {
-        let kind = Profile::of(role).name;
         let row = super::control::select(self.store, role, word(args, "name"), Some(session))?;
-        let mut command = vec![kind.to_owned(), format!("--{verb}"), row.id.clone()];
-        if verb == "restart" && flag(args, "fresh") {
-            command.push("--fresh".to_owned());
-        }
-        command.push("--now".to_owned());
+        let action = if verb == "restart" {
+            super::control::Verb::Restart {
+                fresh: flag(args, "fresh"),
+            }
+        } else {
+            super::control::Verb::Close
+        };
+        let command = super::control::detached_args(role, &row.id, action);
         super::control::start_detached(self.store, &self.env, &command)
             .map_err(|error| anyhow!("the {verb} of {} did not start: {error:#}", row.rc_name))?;
-        self.store.append_event(
-            self.identity.actor(),
-            None,
-            Some(session),
-            "session-control",
-            &json!({ "role": role.as_str(), "verb": verb, "title": row.rc_name }),
-        )?;
+        self.store
+            .append_event(
+                self.identity.actor(),
+                None,
+                Some(session),
+                "session-control",
+                &json!({ "role": role.as_str(), "verb": verb, "title": row.rc_name }),
+            )
+            .ok();
         Ok(format!(
             "{verb} of {} started; it takes a moment",
             row.rc_name
@@ -934,20 +938,21 @@ impl Server<'_> {
     }
 
     fn console_control_restart(&self, session: &str) -> Result<String> {
-        let argv = [
-            "control".to_owned(),
-            "restart".to_owned(),
-            "--now".to_owned(),
-        ];
-        super::control::start_detached(self.store, &self.env, &argv)
-            .map_err(|error| anyhow!("the control restart did not start: {error:#}"))?;
-        self.store.append_event(
-            self.identity.actor(),
-            None,
-            Some(session),
-            "session-control",
-            &json!({ "verb": "control-restart" }),
-        )?;
+        super::control::start_detached(
+            self.store,
+            &self.env,
+            &super::control::control_restart_args(),
+        )
+        .map_err(|error| anyhow!("the control restart did not start: {error:#}"))?;
+        self.store
+            .append_event(
+                self.identity.actor(),
+                None,
+                Some(session),
+                "session-control",
+                &json!({ "verb": "control-restart" }),
+            )
+            .ok();
         Ok("control restart started; every desk and console comes back in a moment".to_owned())
     }
 

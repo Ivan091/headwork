@@ -224,9 +224,6 @@ fn inherited_variables_to_drop() -> Vec<String> {
 /// The one session that holds the desk and every console as tabs when `zellij_sessions = "project"`.
 const CONTROL_SESSION: &str = "headwork-control";
 
-/// The sessions the desk and the consoles lived in before they shared [`CONTROL_SESSION`].
-const LEGACY_CONTROL_SESSIONS: [&str; 2] = ["headwork-desk", "headwork-console"];
-
 /// A Zellij session name made of what Zellij and a file name both take: letters, digits, `-` and `_`; anything else
 /// becomes `-`.
 #[must_use]
@@ -1813,20 +1810,35 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             .map(|(found, _)| found)
     }
 
-    fn end_control_sessions(&self) -> Result<Vec<String>, HostError> {
+    fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
         let sessions = self.session_list()?;
+        let names = std::iter::once(CONTROL_SESSION.to_owned())
+            .filter(|_| self.per_project)
+            .chain(workspaces.iter().map(|workspace| session_name(workspace)));
         let mut ended = Vec::new();
-        for name in std::iter::once(CONTROL_SESSION).chain(LEGACY_CONTROL_SESSIONS) {
-            if !sessions.is_live(name) && !sessions.is_exited(name) {
+        let mut failure = None;
+        for name in names {
+            if !sessions.is_live(&name) && !sessions.is_exited(&name) {
                 continue;
             }
-            tolerate_gone(self.runner.run(None, &["kill-session", name]).map(drop))?;
-            tolerate_gone(self.runner.run(None, &["delete-session", name]).map(drop))?;
-            drop(std::fs::remove_dir_all(self.labels.join(name)));
-            drop(std::fs::remove_file(self.touched_marker(name)));
-            ended.push(name.to_owned());
+            let killed = tolerate_gone(self.runner.run(None, &["kill-session", &name]).map(drop))
+                .and_then(|()| {
+                    tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop))
+                });
+            drop(std::fs::remove_dir_all(self.labels.join(&name)));
+            drop(std::fs::remove_file(self.touched_marker(&name)));
+            match killed {
+                Ok(()) => ended.push(name),
+                Err(error) => failure = failure.or(Some(error)),
+            }
         }
-        Ok(ended)
+        match failure {
+            None => Ok(ended),
+            Some(error) => Err(HostError::Failed {
+                command: "end-control-sessions".to_owned(),
+                message: format!("ended {}; then: {error}", ended.join(", ")),
+            }),
+        }
     }
 
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
