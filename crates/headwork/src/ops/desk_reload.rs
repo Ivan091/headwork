@@ -22,6 +22,10 @@ pub const EVENT_DESK_RESTART: &str = "desk-restart";
 /// Seconds a session must have had no hook before it counts as quiet.
 pub const QUIET_S: u64 = 300;
 
+/// Seconds without a hook after which a turn with no stop counts as over: an interrupted turn fires no `Stop`, and a session
+/// that was mid-conversation at the install has no stop event yet.
+pub const TURN_STALE_S: u64 = 3600;
+
 /// Milliseconds a started restart gets to take effect before it counts as failed.
 pub const RESTART_GRACE_MS: u64 = 180_000;
 
@@ -98,11 +102,17 @@ pub fn restart_stale(
                 }
                 continue;
             }
-            if store.turn_open(&row.id)? || store.ask_open(&row.id, None)? {
+            if store.ask_open(&row.id, None)? {
                 continue;
             }
             let clock = store.session_clock(&row.id)?;
-            if clock.idle_age_s.unwrap_or(clock.started_age_s) < QUIET_S {
+            let silent_s = clock.idle_age_s.unwrap_or(clock.started_age_s);
+            let silence_needed = if store.turn_open(&row.id)? {
+                TURN_STALE_S
+            } else {
+                QUIET_S
+            };
+            if silent_s < silence_needed {
                 continue;
             }
             let args = detached_args(role, &row.id, Verb::Restart { fresh: false });

@@ -394,7 +394,7 @@ through `timed` and the process tools; the loop prints `<hh:mm:ss> tick-pass: fu
 a `build` event in `console::start_claude`, like a task launcher. For each live desk and console (`console::live_sessions`) whose newest
 `build` event does not classify as `Current` (`reload::classify`; no event counts as old), the stage restarts it when it is quiet:
 `Store::turn_open` is false (the `Stop` hook records a `turn-stopped` event when it lets a turn end; a refused stop does not),
-`session_clock` shows no hook for 300 s (a session with no hook yet counts from its start), and `ask_open` is false. The restart is
+`session_clock` shows no hook for 300 s (3600 s when the turn has no stop: an Esc-interrupted turn fires none; a session with no hook yet counts from its start), and `ask_open` is false. The restart is
 `UpdateStarter::start(control::detached_args(role, id, Verb::Restart { fresh: false }))`, so `control::restart` runs in its own process;
 the whole control session is never restarted here. It appends `desk-restart` (`session`, `title`, `role`, `from`, `to` = the installed
 stamp, `at_ms`, `pid` or `error`). A session whose newest `desk-restart` names the installed stamp is not restarted again; once 180 s

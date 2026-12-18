@@ -2688,6 +2688,27 @@ fn a_stop_that_ends_the_turn_closes_it_for_the_desk_reload() {
 }
 
 #[test]
+fn an_allowed_stop_ends_the_turn_for_the_desk_reload() {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0",
+        false,
+    );
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(
+        HookEvent::PostToolUse,
+        &json!({ "tool_name": "Monitor", "tool_input": {}, "tool_response": {} }),
+    );
+    let reply = w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": STOP_PROSE }),
+    );
+    assert_eq!(reply.exit, 0, "background work lets the stop through");
+    assert!(!w.store.turn_open(&w.session).unwrap(), "the turn is over");
+}
+
+#[test]
 fn a_keyed_background_start_is_live_across_a_prompt_until_its_final_notification() {
     let mut w = world(NO_PRESENCE, false);
     w.start();
