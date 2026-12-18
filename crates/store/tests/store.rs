@@ -71,7 +71,8 @@ const LIVE: SessionFacts = SessionFacts {
 };
 
 const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
-     ALTER TABLE pr_comments DROP COLUMN dismissed;";
+     ALTER TABLE pr_comments DROP COLUMN dismissed;
+     DROP TABLE review_yield;";
 
 #[test]
 fn migrations_bring_a_new_database_to_the_latest_version() {
