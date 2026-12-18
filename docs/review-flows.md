@@ -458,7 +458,7 @@ Reviews 103 and 104: reviewer parts started with the headwork MCP server unreach
 hours. Two more causes feed the same respawn-once, fail-the-second-time path:
 
 - `NoMcp` ("could not reach the headwork MCP server"): the part's current session logged an `mcp-probe` event with `ok`
-  false (the SessionStart probe, or the session's own `headwork mcp-missing`; `docs/operations.md`, "The MCP probe"), the
+  false (the session's own `headwork mcp-missing`; the SessionStart probe was dropped on 2026-12-18, `docs/operations.md`, "The MCP tool hint"), the
   review is `running` or `rechecking`, the part is `working`, `needs_user` or `interrupted`, and the session logged no
   `reviewer-connected` after that probe (a later connection shows the tools came back). A hard fact, so it is handled
   whatever `[hooks] enforce` says, like a dead part.
@@ -474,7 +474,7 @@ hours. Two more causes feed the same respawn-once, fail-the-second-time path:
 The failed notice words the cause: "its reviewer part PART could not reach the headwork MCP server after headwork had
 already replaced it once", or "never called `review_next` within the connect window". The reviewer's brief also names the
 fallback: when its headwork tools are missing it runs `<program path> mcp-missing` (the same full path the hook names), which records the same `mcp-probe` event.
-`docs/decisions/2026-11-30-mcp-probe.md` gives the reasons.
+`docs/decisions/2026-11-30-mcp-probe.md` gives the reasons; `docs/decisions/2026-12-18-drop-mcp-probe.md` dropped the probe, so a reviewer part with no server is found by `NeverConnected` within 10 minutes or by its own `mcp-missing`.
 
 ## 16. Disputes never ask the user (2026-11-29, #290, #291)
 

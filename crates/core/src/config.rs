@@ -642,13 +642,6 @@ pub struct HooksConfig {
     /// A sent file counts for a review ask within this many seconds.
     #[serde(skip_serializing)]
     pub file_window_secs: u32,
-    /// The `SessionStart` hook of a task's session starts the plugin's MCP server once, asks it for its tools and tells the
-    /// session when it cannot be reached (`docs/operations.md`). Off skips the probe.
-    #[serde(skip_serializing)]
-    pub mcp_probe: bool,
-    /// The program the probe runs instead of `$HEADWORK_EXE`, else `headwork`.
-    #[serde(skip_serializing)]
-    pub mcp_probe_command: Option<String>,
 }
 
 /// The longest `[hooks] push_settle_ms`: a third of the plugin's 15 s `PreToolUse` hook timeout, which kills the hook and
@@ -676,8 +669,6 @@ impl Default for HooksConfig {
             push_settle_ms: 2000,
             stop_presence_secs: 300,
             file_window_secs: 300,
-            mcp_probe: true,
-            mcp_probe_command: None,
         }
     }
 }
@@ -1015,12 +1006,12 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "hooks.mcp_probe",
-        since: "2026-12-03",
+        since: "2026-12-18",
         replacement: None,
     },
     RetiredKey {
         path: "hooks.mcp_probe_command",
-        since: "2026-12-03",
+        since: "2026-12-18",
         replacement: None,
     },
     RetiredKey {

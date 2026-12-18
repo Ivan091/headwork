@@ -3826,8 +3826,8 @@ fn mcp_missing_command(out: &mut impl Write) -> Result<ExitCode> {
     let Some(row) = store.hook_session(&session)? else {
         bail!("session {session} is not known to headwork");
     };
-    let outcome = Err(headwork::ops::mcp_probe::REPORTED_MISSING.to_owned());
-    headwork::ops::mcp_probe::record(&store, Actor::Worker, &row, &outcome)?;
+    let outcome = Err(headwork::ops::mcp_missing::REPORTED_MISSING.to_owned());
+    headwork::ops::mcp_missing::record(&store, Actor::Worker, &row, &outcome)?;
     writeln!(
         out,
         "headwork noted that the MCP server is missing for this session. Say it in one line in your reply, or to \

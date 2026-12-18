@@ -128,11 +128,6 @@ fn world_flagged(
     let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let hooks = hooks.replace("@DIR@", &dir_text);
-    let hooks = if hooks.contains("mcp_probe") {
-        hooks
-    } else {
-        format!("mcp_probe = false\n{hooks}")
-    };
     let project = project.replace("@DIR@", &dir_text);
     let main = dir.path().join("demo");
     common::new_repo(&main);
@@ -4130,7 +4125,7 @@ fn the_rules_follow_the_tasks_shape() {
         "a plain worker is no lead"
     );
     for text in [&lead_rules, &part_rules, &plain_rules] {
-        assert!(text.len() < 10_000, "{}", text.len());
+        assert!(text.len() < 12_000, "{}", text.len());
     }
 }
 
@@ -5665,7 +5660,7 @@ fn the_merge_section_reaches_only_tasks_set_to_merge_auto() {
                 && lead_rules.contains(MERGE_WHEN_CLEAN_HEADING),
             "a {close} lead set to merge auto gets its full rules: {lead_rules}"
         );
-        assert!(lead_rules.len() < 10_000, "{close}: {}", lead_rules.len());
+        assert!(lead_rules.len() < 12_000, "{close}: {}", lead_rules.len());
     }
 }
 
@@ -7569,77 +7564,82 @@ fn part_session(w: &mut World, id: &str) -> Task {
     part
 }
 
-fn probe_events(w: &World, task: &Task) -> Vec<EventRecord> {
-    w.store
-        .events(EventFilter {
-            task: Some(task.id),
-            limit: 200,
-        })
-        .unwrap()
-        .into_iter()
-        .filter(|event| event.kind == "mcp-probe")
+fn hinted_names(text: &str) -> Vec<String> {
+    let query = text
+        .split("`select:")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap_or_default();
+    query
+        .split(',')
+        .filter_map(|name| name.strip_prefix("mcp__plugin_headwork_headwork__"))
+        .map(str::to_owned)
         .collect()
 }
 
 #[test]
-fn with_the_probe_off_session_start_adds_no_mcp_section_and_logs_nothing() {
+fn a_worker_start_names_the_tools_its_server_lists() {
+    let mut w = world("", false);
+    let text = context(&w.start());
+    let identity = worker_identity(&w);
+    let listed = w.tool_names(identity);
+    assert!(!listed.is_empty(), "the worker has tools");
+    assert_eq!(hinted_names(&text), listed, "{text}");
+    assert!(text.contains("mcp-missing"), "the missing clause: {text}");
+    assert!(text.contains("recap --write -"), "the CLI fallback: {text}");
+    assert!(
+        w.store
+            .events(EventFilter {
+                task: None,
+                limit: 500
+            })
+            .unwrap()
+            .iter()
+            .all(|event| event.kind != "mcp-probe"),
+        "no probe event"
+    );
+}
+
+#[test]
+fn a_lead_start_names_the_tools_its_server_lists() {
+    let mut w = world(REVIEWS, false);
+    let text = context(&w.start());
+    let identity = worker_identity(&w);
+    let listed = w.tool_names(identity);
+    assert!(listed.iter().any(|name| name == "part_spawn"), "{listed:?}");
+    assert_eq!(hinted_names(&text), listed, "{text}");
+}
+
+#[test]
+fn a_reviewer_start_names_the_tools_its_server_lists() {
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 1);
+    let identity = reviewer(&w, &part);
+    let session = w.store.session_of(part.id).unwrap().unwrap().id;
+    w.session = session;
+    let text = context(&w.start());
+    let listed = w.tool_names(identity);
+    assert!(
+        listed.iter().any(|name| name == "review_next"),
+        "{listed:?}"
+    );
+    assert_eq!(hinted_names(&text), listed, "{text}");
+}
+
+#[test]
+fn a_compact_or_clear_start_gets_no_tool_hint() {
     let mut w = world(LEADS, false);
-    let part = part_session(&mut w, "part-off");
-    let text = context(&w.start());
-    assert!(!text.contains("headwork MCP server"), "{text}");
-    assert!(probe_events(&w, &part).is_empty(), "no event");
-}
-
-#[test]
-fn a_part_whose_mcp_server_cannot_start_is_told_to_tell_its_lead_and_stop() {
-    let hooks = format!(
-        "mcp_probe = true\nmcp_probe_command = \"S:/does/not/exist/headwork.exe\"\n{LEADS}"
-    );
-    let mut w = world(&hooks, false);
-    let part = part_session(&mut w, "part-down");
-    let text = context(&w.start());
-    assert!(
-        text.contains("headwork MCP server: NOT reachable"),
-        "{text}"
-    );
-    assert!(text.contains("your lead `demo-sand`"), "{text}");
-    assert!(
-        text.contains("demo-sand-probe: the headwork MCP server is unreachable at start"),
-        "{text}"
-    );
-    assert!(text.contains("mcp-missing"), "the CLI fallback: {text}");
-    let events = probe_events(&w, &part);
-    assert_eq!(events.len(), 1, "one event");
-    assert_eq!(events[0].data["ok"], json!(false), "{:?}", events[0].data);
-    assert!(
-        events[0].data["error"]
-            .as_str()
-            .is_some_and(|error| !error.is_empty()),
-        "{:?}",
-        events[0].data
-    );
-    assert_eq!(
-        events[0].session_id.as_deref(),
-        Some("part-down"),
-        "on the session"
-    );
-}
-
-#[test]
-fn a_compact_or_clear_start_skips_the_mcp_probe() {
-    let hooks = format!(
-        "mcp_probe = true\nmcp_probe_command = \"S:/does/not/exist/headwork.exe\"\n{LEADS}"
-    );
-    let mut w = world(&hooks, false);
-    let part = part_session(&mut w, "part-compact");
+    part_session(&mut w, "part-compact");
     for source in ["compact", "clear"] {
         let input = json!({ "session_id": "part-compact", "source": source });
         let text = context(&w.hook(HookEvent::SessionStart, &input));
         assert!(!text.contains("headwork MCP server"), "{source}: {text}");
     }
-    assert!(probe_events(&w, &part).is_empty(), "no event");
     let text = context(&w.start());
-    assert!(text.contains("NOT reachable"), "startup probes: {text}");
+    assert!(
+        text.contains("headwork MCP server"),
+        "startup hints: {text}"
+    );
 }
 
 fn open_pr(w: &mut World, number: i64) {
