@@ -11,7 +11,7 @@ use headwork_core::UsageGroup;
 use headwork_core::numbers::{Day, ItemFact, ItemFigures, mondays};
 use headwork_core::stalls::stalls_of;
 use headwork_core::usage::{Estimate, OPUS_PREFIX, UsageConfig, percent};
-use headwork_store::{ByModel, Loss, Store, TaskId, UsageQuery};
+use headwork_store::{ByModel, Loss, RoleDelegation, Store, TaskId, UsageQuery};
 use serde::Serialize;
 
 /// Where the baseline starts: the first day the numbers are read from when `--since` is not given.
@@ -126,9 +126,15 @@ fn spend_of(
         },
         until,
     )?;
+    Ok(spend_from(&roles, prices))
+}
+
+/// Sums the roles' estimates into a [`Spend`].
+#[must_use]
+pub fn spend_from(roles: &[RoleDelegation], prices: &UsageConfig) -> Spend {
     let mut spend = Spend::default();
     let (mut worker_opus, mut task_opus) = (0_u64, 0_u64);
-    for role in &roles {
+    for role in roles {
         let sub = micros_of(prices, &role.sub.models, |_| true);
         let opus = micros_of(prices, &role.sub.models, |model| {
             model.starts_with(OPUS_PREFIX)
@@ -155,7 +161,7 @@ fn spend_of(
     spend.unmanaged_pct = percent(spend.unmanaged_micros, spend.total_micros);
     spend.worker_subagent_opus_pct = percent(worker_opus, spend.worker_subagent_micros);
     spend.task_subagent_opus_pct = percent(task_opus, spend.task_subagent_micros);
-    Ok(spend)
+    spend
 }
 
 fn item_estimates(
@@ -280,7 +286,7 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
             .collect();
         weeks.push(Week {
             week: day.iso_week(),
-            partial: (day == start && first != start) || day.plus(6) >= today,
+            partial: is_partial(day, start, first, today),
             monday,
             spend,
             projects,
@@ -293,6 +299,13 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
         last_7_days: spend_of(store, prices, Some(&week_ago), None)?,
         unpriced: unpriced.into_iter().collect(),
     })
+}
+
+/// Whether the week starting `monday` is cut short: the window starts inside it (`first` is not the `start` Monday), or
+/// its Sunday is not over before `today`.
+#[must_use]
+pub fn is_partial(monday: Day, start: Day, first: Day, today: Day) -> bool {
+    (monday == start && first != start) || monday.plus(6) >= today
 }
 
 fn hours(seconds: i64) -> f64 {
@@ -400,7 +413,14 @@ pub fn last_finished(report: &NumbersReport) -> Result<&Week> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
 mod tests {
+    use headwork_core::usage::Tokens;
+    use headwork_store::UsageTotal;
+
     use super::*;
 
     #[test]
@@ -421,6 +441,150 @@ mod tests {
             None,
             "no dash after the name"
         );
+    }
+
+    fn role(name: &str, main: &[(&str, u64)], sub: &[(&str, u64)]) -> RoleDelegation {
+        let total = |key: &str, models: &[(&str, u64)]| {
+            let mut total = UsageTotal::named(key);
+            for (model, output) in models {
+                let tokens = Tokens {
+                    output: *output,
+                    ..Tokens::default()
+                };
+                total.tokens += tokens;
+                *total.models.entry((*model).to_owned()).or_default() += tokens;
+            }
+            total
+        };
+        RoleDelegation {
+            role: name.to_owned(),
+            main: total(name, main),
+            sub: total(name, sub),
+            contexts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn spend_splits_unmanaged_and_reads_opus_from_the_subagents_only() {
+        let prices = UsageConfig::default();
+        let opus = "claude-opus-5-5";
+        let sonnet = "claude-sonnet-5-5";
+        let one = prices
+            .estimate([(
+                opus,
+                &Tokens {
+                    output: 1_000_000,
+                    ..Tokens::default()
+                },
+            )])
+            .micros;
+        assert!(one > 0, "the built-in price table knows the Opus model");
+        let roles = [
+            role("unmanaged", &[(opus, 1_000_000)], &[]),
+            role(
+                "worker",
+                &[(opus, 1_000_000)],
+                &[(opus, 1_000_000), (sonnet, 1_000_000)],
+            ),
+            role("part", &[], &[(opus, 1_000_000)]),
+            role("lead", &[], &[(sonnet, 1_000_000)]),
+            role("orchestrator", &[], &[(opus, 1_000_000)]),
+        ];
+        let spend = spend_from(&roles, &prices);
+        let sonnet_one = prices
+            .estimate([(
+                sonnet,
+                &Tokens {
+                    output: 1_000_000,
+                    ..Tokens::default()
+                },
+            )])
+            .micros;
+        assert_eq!(spend.unmanaged_micros, one, "only the unmanaged role");
+        assert_eq!(
+            spend.total_micros,
+            one * 5 + sonnet_one * 2,
+            "every role, main and subagents"
+        );
+        assert_eq!(
+            spend.worker_subagent_micros,
+            one + sonnet_one,
+            "the worker's subagents only"
+        );
+        assert_eq!(
+            spend.worker_subagent_opus_pct,
+            percent(one, one + sonnet_one),
+            "Opus of the worker's subagents, not of its main session"
+        );
+        assert_eq!(
+            spend.task_subagent_micros,
+            one * 2 + sonnet_one * 2,
+            "worker, lead and part; not the orchestrator"
+        );
+        assert_eq!(
+            spend.task_subagent_opus_pct,
+            percent(one * 2, one * 2 + sonnet_one * 2),
+            "part counts"
+        );
+        assert_eq!(spend_from(&[], &prices), Spend::default(), "nothing spent");
+    }
+
+    #[test]
+    fn a_week_is_partial_until_its_sunday_is_over() {
+        let day = |text: &str| Day::parse(text).expect("a date");
+        let (start, first) = (day("2026-11-09"), day("2026-11-14"));
+        assert!(
+            is_partial(start, start, first, day("2026-12-18")),
+            "the window starts inside it"
+        );
+        assert!(
+            !is_partial(day("2026-11-16"), start, first, day("2026-12-18")),
+            "a past week"
+        );
+        assert!(
+            is_partial(day("2026-12-14"), start, first, day("2026-12-18")),
+            "this week"
+        );
+        assert!(
+            is_partial(day("2026-12-07"), start, first, day("2026-12-13")),
+            "its Sunday is today"
+        );
+        assert!(
+            !is_partial(day("2026-12-07"), start, first, day("2026-12-14")),
+            "over on Monday"
+        );
+        assert!(
+            !is_partial(start, start, start, day("2026-12-18")),
+            "the window starts on its Monday"
+        );
+    }
+
+    #[test]
+    fn the_ticket_week_is_the_last_one_that_ended() {
+        let week = |name: &str, partial| Week {
+            week: name.to_owned(),
+            monday: String::new(),
+            partial,
+            spend: Spend::default(),
+            projects: Vec::new(),
+        };
+        let mut report = NumbersReport {
+            since: String::new(),
+            weeks: vec![
+                week("2026-W49", false),
+                week("2026-W50", false),
+                week("2026-W51", true),
+            ],
+            last_7_days: Spend::default(),
+            unpriced: Vec::new(),
+        };
+        assert_eq!(
+            last_finished(&report).expect("a week").week,
+            "2026-W50",
+            "the newest finished"
+        );
+        report.weeks = vec![week("2026-W51", true)];
+        assert!(last_finished(&report).is_err(), "no week ended");
     }
 
     #[test]

@@ -380,4 +380,216 @@ mod tests {
         assert_eq!(sessions.len(), 1, "only the gone session");
         assert_eq!(sessions[0].subject, "s9", "which one");
     }
+
+    fn seed_other_tasks(store: &Store) {
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+                     VALUES (3, 'demo', 'c', 'code', 'merged', 'sonnet', 'b.md', 'now', 'now'),
+                            (4, 'demo', 'd', 'explore', 'working', 'sonnet', 'b.md', 'now', 'now'),
+                            (5, 'demo', 'e', 'code', 'merged', 'sonnet', 'b.md', 'now', 'now');
+                 INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at, task_id)
+                     VALUES (3, 'demo', 'respawned', 'done', 'agent', 3, 'now', 'now', 3),
+                            (4, 'demo', 'explored', 'done', 'agent', 4, 'now', 'now', 4),
+                            (5, 'demo', 'analyzed', 'done', 'agent', 5, 'now', 'now', 5);
+                 INSERT INTO item_tasks (item_id, task_id, role, linked_at)
+                     VALUES (3, 3, 'respawn', 'now'), (4, 4, 'worker', 'now'), (5, 5, 'analyzer', 'now');",
+            )
+            .expect("the rows");
+    }
+
+    fn manual_moves() -> Vec<(
+        &'static str,
+        &'static str,
+        i64,
+        &'static str,
+        &'static str,
+        String,
+    )> {
+        [
+            ("user", "drop"),
+            ("desk", "begin-closing"),
+            ("console", "retry-launch"),
+            ("user", "start"),
+            ("tick", "resume"),
+            ("hook", "force-close"),
+        ]
+        .into_iter()
+        .map(|(actor, trigger)| {
+            let data = format!(r#"{{"trigger":"{trigger}","to":"x"}}"#);
+            ("2026-12-07T10:00:00.000Z", actor, 3, "", "transition", data)
+        })
+        .collect()
+    }
+
+    fn seed_events(store: &Store) {
+        let merged = r#"{"trigger":"merged","to":"merged"}"#;
+        let plain =
+            r#"{"cross_session":false,"notification":false,"neutral":false,"pr_comment":false}"#;
+        let flagged = [
+            r#"{"cross_session":true,"notification":false,"neutral":false,"pr_comment":false}"#,
+            r#"{"cross_session":false,"notification":true,"neutral":false,"pr_comment":false}"#,
+            r#"{"cross_session":false,"notification":false,"neutral":true,"pr_comment":false}"#,
+            r#"{"cross_session":false,"notification":false,"neutral":false,"pr_comment":true}"#,
+        ];
+        let mut rows: Vec<(&str, &str, i64, &str, &str, String)> = vec![
+            (
+                "2026-12-07T09:00:00.000Z",
+                "hook",
+                3,
+                "a",
+                "prompt",
+                plain.to_owned(),
+            ),
+            (
+                "2026-12-07T09:01:00.000Z",
+                "hook",
+                3,
+                "a",
+                "prompt",
+                plain.to_owned(),
+            ),
+            (
+                "2026-12-07T09:03:00.000Z",
+                "hook",
+                3,
+                "b",
+                "prompt",
+                plain.to_owned(),
+            ),
+            (
+                "2026-12-07T09:04:00.000Z",
+                "hook",
+                3,
+                "b",
+                "prompt",
+                plain.to_owned(),
+            ),
+            (
+                "2026-12-07T11:00:00.000Z",
+                "tick",
+                3,
+                "",
+                "transition",
+                merged.to_owned(),
+            ),
+            (
+                "2026-12-09T11:00:00.000Z",
+                "tick",
+                3,
+                "",
+                "transition",
+                merged.to_owned(),
+            ),
+            (
+                "2026-12-09T12:00:00.000Z",
+                "hook",
+                3,
+                "b",
+                "prompt",
+                plain.to_owned(),
+            ),
+            (
+                "2026-12-07T11:00:00.000Z",
+                "tick",
+                4,
+                "",
+                "transition",
+                merged.to_owned(),
+            ),
+            (
+                "2026-12-07T11:00:00.000Z",
+                "tick",
+                5,
+                "",
+                "transition",
+                merged.to_owned(),
+            ),
+        ];
+        for data in flagged {
+            rows.push((
+                "2026-12-07T09:02:00.000Z",
+                "hook",
+                3,
+                "a",
+                "prompt",
+                data.to_owned(),
+            ));
+        }
+        rows.extend(manual_moves());
+        for (at, actor, task, session, kind, data) in rows {
+            event(store, at, actor, task, session, kind, &data);
+        }
+    }
+
+    #[test]
+    fn merged_items_count_only_what_the_user_did_on_code_tasks_of_the_item() {
+        let store = store();
+        seed_other_tasks(&store);
+        seed_events(&store);
+        let found = store
+            .merged_items("2026-12-07T00:00:00.000Z")
+            .expect("the items");
+        let found: Vec<_> = found
+            .iter()
+            .filter(|item| item.item >= 3)
+            .map(|item| {
+                (
+                    item.item,
+                    item.merged_at.as_str(),
+                    item.typed_prompts,
+                    item.manual,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(3, "2026-12-09T11:00:00.000Z", 2, 3)],
+            "a respawned item counts once, at its last merge; flagged, first and later prompts, other actors and \
+             triggers, explore tasks and analyzer links are left out"
+        );
+    }
+
+    #[test]
+    fn the_week_of_an_item_follows_the_monday_the_core_names() {
+        let store = store();
+        let merged = r#"{"trigger":"merged","to":"merged"}"#;
+        event(
+            &store,
+            "2026-12-13T23:59:59.000Z",
+            "tick",
+            1,
+            "",
+            "transition",
+            merged,
+        );
+        event(
+            &store,
+            "2026-12-14T00:00:00.000Z",
+            "tick",
+            2,
+            "",
+            "transition",
+            merged,
+        );
+        let found = store
+            .merged_items("2026-12-01T00:00:00.000Z")
+            .expect("the items");
+        for item in &found {
+            let monday = headwork_core::numbers::Day::parse(&item.merged_at)
+                .expect("a date")
+                .monday()
+                .text();
+            assert_eq!(item.week, monday, "item {}", item.item);
+        }
+        assert_eq!(
+            found
+                .iter()
+                .map(|item| item.week.as_str())
+                .collect::<Vec<_>>(),
+            ["2026-12-07", "2026-12-14"],
+            "Sunday night and Monday midnight fall in different weeks"
+        );
+    }
 }
