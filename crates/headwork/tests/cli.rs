@@ -531,6 +531,48 @@ fn numbers_prints_every_week_from_the_start_of_the_window() {
     );
     let wrong = headwork(home.path(), &["numbers", "--since", "someday", "--no-read"]);
     assert!(!wrong.status.success(), "a bad time is refused");
+    let added = headwork(
+        home.path(),
+        &["backlog", "add", "me-sim", "Carry the figures"],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+    let record = [
+        "numbers",
+        "--since",
+        "2026-11-14",
+        "--no-read",
+        "--record",
+        "1",
+    ];
+    for _ in 0..2 {
+        let stored = headwork(home.path(), &record);
+        assert!(stored.status.success(), "{}", stderr(&stored));
+        assert!(
+            stdout(&stored).contains("Weekly numbers 20"),
+            "{}",
+            stdout(&stored)
+        );
+    }
+    let listed = headwork(home.path(), &["backlog", "output", "list", "1", "--json"]);
+    let outputs: serde_json::Value = serde_json::from_str(&stdout(&listed)).unwrap();
+    let current = outputs["current"].as_array().unwrap();
+    assert_eq!(
+        current.len(),
+        1,
+        "the second run replaced the first: {outputs}"
+    );
+    assert_eq!(current[0]["kind"], "note", "a note");
+    assert!(
+        current[0]["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("Weekly numbers 20"),
+        "titled by week"
+    );
+    assert!(
+        current[0]["meta"]["week"]["week"].is_string(),
+        "the week's figures are its meta"
+    );
     let nowhere = headwork(home.path(), &["numbers", "--no-read", "--record", "99"]);
     assert!(
         !nowhere.status.success(),

@@ -493,3 +493,36 @@ fn delegation_splits_the_main_session_from_subagents_per_role() {
     let roles = store.usage_delegation(&later).unwrap();
     assert_eq!((roles[0].main.responses, roles[0].sub.responses), (1, 0));
 }
+
+#[test]
+fn delegation_until_leaves_out_the_instant_it_names_and_what_follows() {
+    let (mut store, config) = store();
+    let sand = task(&mut store, &config, "sand", TaskShape::Plain);
+    session(&mut store, "s1", Some(sand.id), Role::Worker);
+    let main = [
+        line("m1", "2026-12-13T23:59:59.000Z", "claude-opus-5-5", 1, 1),
+        line("m2", "2026-12-14T00:00:00.000Z", "claude-opus-5-5", 1, 1),
+        line("m3", "2026-12-14T00:00:01.000Z", "claude-opus-5-5", 1, 1),
+    ];
+    record(&mut store, "s1", None, &main);
+    let week = UsageQuery {
+        since: Some("2026-12-07T00:00:00.000Z".to_owned()),
+        ..query(UsageGroup::Delegation)
+    };
+    let until = |at: Option<&str>| {
+        store.usage_delegation_until(&week, at).unwrap()[0]
+            .main
+            .responses
+    };
+    assert_eq!(
+        until(Some("2026-12-14T00:00:00.000Z")),
+        1,
+        "Monday 00:00 belongs to the next week"
+    );
+    assert_eq!(
+        until(Some("2026-12-14T00:00:01.000Z")),
+        2,
+        "one second later it is in"
+    );
+    assert_eq!(until(None), 3, "no upper bound");
+}
