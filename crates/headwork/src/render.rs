@@ -1340,6 +1340,7 @@ mod tests {
             days: Vec::new(),
             sessions: 1,
             would_deny: 1,
+            deadlines: Vec::new(),
             rules: vec![headwork::ops::shadow::RuleHits {
                 rule: "stop-wait-unwatched".to_owned(),
                 enforced: false,
