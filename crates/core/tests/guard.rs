@@ -50,6 +50,7 @@ fn worker(branch: &str) -> Scope {
         may_install: false,
         reviewer: false,
         explorer: false,
+        plugin_machine_wide: false,
         merge_ask: MergeAsk::Clear,
         deliver_command: None,
         enforced: Vec::new(),
@@ -97,6 +98,7 @@ fn console() -> Scope {
         may_install: false,
         reviewer: false,
         explorer: false,
+        plugin_machine_wide: false,
         merge_ask: MergeAsk::Clear,
         enforced: RuleId::ALL.to_vec(),
     }
@@ -2875,6 +2877,7 @@ fn an_explorer_reads_builds_and_writes_only_the_scratchpad_and_its_report() {
     }
     let plain = Scope {
         explorer: false,
+        plugin_machine_wide: false,
         ..scope
     };
     assert_eq!(
@@ -4706,5 +4709,57 @@ fn a_claude_session_started_from_a_managed_session_loads_the_plugin() {
     assert_eq!(
         RuleId::ClaudePluginDir.mode(),
         headwork_core::vocabulary::RuleMode::Enforce
+    );
+}
+
+#[test]
+fn the_claude_plugin_rule_covers_every_role_shell_and_spelling() {
+    let denied = Some(RuleId::ClaudePluginDir);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("/usr/bin/claude -p x", denied),
+        ("claude.exe -p x", denied),
+        ("env FOO=1 claude -p x", denied),
+        ("nohup claude -p x", denied),
+        ("time claude -p x", denied),
+        ("cd sub && claude -p x", denied),
+        ("claude -p x -- --plugin-dir y", None),
+        ("claude -p x --plugin-dir y", None),
+        ("claude mcp add x", None),
+    ];
+    let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
+        Decision::Allow | Decision::Rewrite(_) => None,
+        Decision::Deny(verdict) => Some(verdict.rule),
+    };
+    for (command, expected) in table {
+        let rule = rule_of(&worker("sand"), command);
+        if *command == "claude -p x -- --plugin-dir y" {
+            assert_eq!(rule, denied, "{command}: after `--` it is prompt text");
+        } else {
+            assert_eq!(rule, *expected, "{command}");
+        }
+    }
+    for role in [Role::Console, Role::Desk] {
+        let scope = Scope {
+            role: Some(role),
+            ..worker("sand")
+        };
+        assert_eq!(rule_of(&scope, "claude -p x"), denied, "{role:?} bash");
+        let call = ToolCall::PowerShell {
+            command: "claude -p x",
+        };
+        let rule = match check_tool(&scope, &call) {
+            Decision::Deny(verdict) => Some(verdict.rule),
+            Decision::Allow | Decision::Rewrite(_) => None,
+        };
+        assert_eq!(rule, denied, "{role:?} powershell");
+    }
+    let wide = Scope {
+        plugin_machine_wide: true,
+        ..worker("sand")
+    };
+    assert_eq!(
+        rule_of(&wide, "claude -p x"),
+        None,
+        "the machine-wide plugin loads without the flag"
     );
 }

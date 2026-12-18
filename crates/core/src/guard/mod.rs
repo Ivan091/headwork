@@ -299,6 +299,9 @@ pub struct Scope {
     /// The session is an explorer (a task of kind `explore`): it changes no tracked file of its folder, and writes only
     /// the scratchpad and its `Writes:` paths.
     pub explorer: bool,
+    /// The user's `settings.json` still enables the plugin machine-wide, so a `claude` loads it without `--plugin-dir`
+    /// and the rule `claude-plugin-dir` asks for no flag.
+    pub plugin_machine_wide: bool,
     /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`).
     pub merge_ask: MergeAsk,
     /// The rules whose denies block (their `RuleId::mode`). Where two
@@ -493,7 +496,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             }
             _ => {}
         }
-        if let Some(decision) = claude_plugin::claude_command(command) {
+        if let Some(decision) = claude_plugin::claude_command(scope, command) {
             denies.push(decision);
         }
         let decision = match role {
@@ -1072,7 +1075,10 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
 fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
     let denies: Vec<Decision> = powershell_commands(line)
         .iter()
-        .map(|command| console::check_command(scope, command))
+        .map(|command| {
+            claude_plugin::claude_command(scope, command)
+                .unwrap_or_else(|| console::check_command(scope, command))
+        })
         .filter(|decision| *decision != Decision::Allow)
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
@@ -1081,7 +1087,10 @@ fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
 fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
     let denies: Vec<Decision> = powershell_commands(line)
         .iter()
-        .map(|command| desk::check_command(scope, command, Some(scope.cwd.as_str())))
+        .map(|command| {
+            claude_plugin::claude_command(scope, command)
+                .unwrap_or_else(|| desk::check_command(scope, command, Some(scope.cwd.as_str())))
+        })
         .filter(|decision| *decision != Decision::Allow)
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
@@ -1110,7 +1119,7 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
         denies.extend(check_admin(scope, command));
         denies.extend(backlog_cli::backlog_command(command, scope.item_id));
         denies.extend(hook_cli::hook_command(command));
-        denies.extend(claude_plugin::claude_command(command));
+        denies.extend(claude_plugin::claude_command(scope, command));
     }
     blocking_first(scope, denies)
 }

@@ -29,7 +29,7 @@ use super::reload::{self, Freshness};
 use super::slashed;
 use crate::home::Home;
 
-/// The plugin's name in a marketplace entry `headwork@<marketplace>`.
+/// The plugin's name in the `enabledPlugins` entry `headwork@<marketplace>`.
 pub const PLUGIN_NAME: &str = "headwork";
 
 /// The events the plugin must hook, as `headwork hook <event>` spells them.
@@ -801,31 +801,16 @@ fn claude_check(d: &Doctor<'_>) -> Check {
     )
 }
 
-/// What `settings.json` says about the plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Installed {
-    marketplace: String,
-    enabled: bool,
-    root: Option<PathBuf>,
-}
-
-fn installed_plugin(settings: &Value) -> Option<Installed> {
-    let enabled = settings.get("enabledPlugins")?.as_object()?;
+fn plugin_enabled(settings: &Value) -> bool {
     let prefix = format!("{PLUGIN_NAME}@");
-    let (key, value) = enabled.iter().find(|(key, _)| key.starts_with(&prefix))?;
-    let marketplace = key.strip_prefix(&prefix)?.to_owned();
-    let root = settings
-        .get("extraKnownMarketplaces")
-        .and_then(|known| known.get(&marketplace))
-        .and_then(|entry| entry.get("source"))
-        .and_then(|source| source.get("path"))
-        .and_then(Value::as_str)
-        .map(PathBuf::from);
-    Some(Installed {
-        marketplace,
-        enabled: value.as_bool().unwrap_or(false),
-        root,
-    })
+    settings
+        .get("enabledPlugins")
+        .and_then(Value::as_object)
+        .is_some_and(|enabled| {
+            enabled
+                .iter()
+                .any(|(key, value)| key.starts_with(&prefix) && value.as_bool().unwrap_or(false))
+        })
 }
 
 fn user_settings(claude_dir: &Path) -> Option<Value> {
@@ -840,8 +825,7 @@ fn user_settings(claude_dir: &Path) -> Option<Value> {
 pub fn plugin_enabled_in(claude_dir: &Path) -> bool {
     user_settings(claude_dir)
         .as_ref()
-        .and_then(installed_plugin)
-        .is_some_and(|installed| installed.enabled)
+        .is_some_and(plugin_enabled)
 }
 
 fn plugin_checks(d: &Doctor<'_>) -> Vec<Check> {
@@ -878,7 +862,7 @@ fn hooks_check(plugin: &Path) -> Check {
         return Check::fail(
             "hooks",
             format!("{} is missing", slashed(&path)),
-            "start a session through headwork, which writes the plugin folder, or run `headwork doctor` after the next start",
+            "remove <home>/plugin; the next session start writes it again",
         );
     };
     let Ok(json) = serde_json::from_str::<Value>(&text) else {
