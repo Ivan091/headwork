@@ -631,7 +631,7 @@ pub struct HooksConfig {
     pub push_window_secs: u32,
     /// How long an ask with no push yet waits for one, in milliseconds, before `ask-push` refuses it. Claude Code runs the
     /// `PreToolUse` hooks of one tool batch at once, so the record of a push sent in the same batch can land just after the
-    /// ask's hook first looks. `0` does not wait, nor does a machine that keeps `ask-push` in shadow mode; at most
+    /// ask's hook first looks. `0` does not wait; at most
     /// [`PUSH_SETTLE_MS_MAX`].
     #[serde(skip_serializing)]
     pub push_settle_ms: u32,

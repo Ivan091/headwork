@@ -2881,6 +2881,16 @@ fn an_agent_message_with_a_task_notification_ends_both() {
 }
 
 #[test]
+fn a_task_notification_followed_by_an_agent_message_ends_both() {
+    let data = prompt_event(
+        "<task-notification>\n<task-id>t9</task-id>\n<status>completed</status>\n</task-notification>\n\
+         <agent-message from=\"a1\">\nreport\n</agent-message>",
+    );
+    assert_eq!(data["notification"], true, "a notice");
+    assert_eq!(data["ended"], json!(["t9", "a1"]), "ended");
+}
+
+#[test]
 fn a_reminder_before_a_hand_back_is_a_notice_that_ends_its_subagent() {
     let data = prompt_event(
         "<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\n\

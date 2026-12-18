@@ -15,13 +15,6 @@ use serde_json::Value;
 /// How many sample inputs each rule shows.
 const SAMPLES: usize = 3;
 
-/// The rule ids that were retired: they still parse and nothing produces them, so their old would-denies are history.
-const RETIRED: [&str; 3] = [
-    "stop-wait-unwatched",
-    "merge-auto-deletes",
-    "ask-recommended-first",
-];
-
 /// One logged would-deny.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Sample {
@@ -125,7 +118,7 @@ pub fn shadow_report(
         let hits = by_rule.entry(rule).or_insert_with_key(|rule| RuleHits {
             rule: rule.clone(),
             enforced,
-            retired: RETIRED.contains(&rule.as_str()),
+            retired: rule.parse::<RuleId>().is_ok_and(RuleId::is_retired),
             count: 0,
             reason: text("reason"),
             tools: Vec::new(),

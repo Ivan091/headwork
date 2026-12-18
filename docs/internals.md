@@ -81,7 +81,7 @@ its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
 (`PRE_ONLY_GRACE_SECS`, 5 s: the same batch of tool calls), a completed one (`tool-used`) when it came since the turn's
 prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again. An ask that
-finds no push looks again every 50 ms for up to `push_settle_ms` (2000, at most 5000; only while `ask-push` is enforced) before it is refused, since the
+finds no push looks again every 50 ms for up to `push_settle_ms` (2000, at most 5000) before it is refused, since the
 `PreToolUse` hooks of one tool batch run at once (`docs/decisions/2026-12-01-ask-push-settle.md`).
 An ask whose first question is headed `Review` (`core/src/guard/ask.rs::is_review_header`, the one test for the stored kind and the
 `ask-review-file` rule, on the first question only; the rule is also met by an open recorded pull request of the task, which the hook stores as a `link` output titled `Pull request #N` on the task's item and quotes in the ask as `(preview: PR #N)`, `docs/decisions/2026-12-11-review-preview-pr.md`) is raised and reminded like any ask: since 2026-12-08 Review asks are no longer
