@@ -701,6 +701,8 @@ text_enum!(
         WorkerBacklogCli => "worker-backlog-cli",
         /// A worker or an explorer runs `headwork hook ...` from its shell instead of leaving hooks to Claude Code.
         WorkerHookCli => "worker-hook-cli",
+        /// A managed session starts a `claude` session without `--plugin-dir`, so it would run with no headwork hooks.
+        ClaudePluginDir => "claude-plugin-dir",
         /// A worker runs an admin command of the headwork CLI (spawn, queue, park, close of another task...) or the
         /// MCP server (`headwork mcp`), directly or behind a launcher (`cmd /c`, `powershell -Command`, `Start-Process`,
         /// `iex`, `bash -c`) or a wrapper (`nice`, `timeout`, ...); changes `HEADWORK_HOME` for headwork (open to sandbox homes;
@@ -814,6 +816,7 @@ impl RuleId {
             | Self::WorkerAdmin
             | Self::HeavyUngated
             | Self::WorkerHookCli
+            | Self::ClaudePluginDir
             | Self::ConsoleEdit
             | Self::ConsoleGit
             | Self::ConsoleBuild

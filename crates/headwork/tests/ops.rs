@@ -156,27 +156,11 @@ fn a_spawn_stores_its_holds_before_the_queue_pump_and_a_second_one_waits() {
 }
 
 #[test]
-fn brief_carries_the_rules_only_when_no_session_loads_the_plugin() {
+fn the_brief_holds_the_task_only_because_the_plugin_brings_the_rules() {
     let mut w = world("builtin");
     let (bare, _) = w.spawn("bare", false);
     let brief = std::fs::read_to_string(w.home.brief_path(&bare.name)).unwrap();
-    assert!(
-        brief.contains("# headwork: rules for worker sessions"),
-        "no plugin: the rules follow the task: {brief}"
-    );
-    let claude = w.home.claude_dir().to_path_buf();
-    std::fs::create_dir_all(&claude).unwrap();
-    std::fs::write(
-        claude.join("settings.json"),
-        r#"{"enabledPlugins": {"headwork@headwork": true}}"#,
-    )
-    .unwrap();
-    let (plugged, _) = w.spawn("plugged", false);
-    let brief = std::fs::read_to_string(w.home.brief_path(&plugged.name)).unwrap();
-    assert_eq!(
-        brief, "# Task\n\nSay ready.\n",
-        "the plugin is enabled in settings.json: its hook brings the rules"
-    );
+    assert_eq!(brief, "# Task\n\nSay ready.\n", "{brief}");
 }
 
 #[test]
@@ -369,6 +353,7 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    let plugin = format!("{}/plugin", w.home.root().display()).replace('\\', "/");
     let expected_start = [
         "--session-id",
         session.id.as_str(),
@@ -382,9 +367,11 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
         "auto",
         "--effort",
         "high",
+        "--plugin-dir",
+        plugin.as_str(),
         "--",
     ];
-    assert_eq!(args.get(..13).unwrap(), expected_start, "{args:?}");
+    assert_eq!(args.get(..15).unwrap(), expected_start, "{args:?}");
     assert!(
         args.last()
             .unwrap()
@@ -1440,4 +1427,73 @@ fn a_parts_release_closes_only_its_tab_and_the_leads_closes_the_workspace_with_i
         "the lead's close takes the workspace and its helper: {:?}",
         w.host.calls()
     );
+}
+
+fn argv_text(command: &Command) -> Vec<String> {
+    command
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn env_of(command: &Command, key: &str) -> Option<String> {
+    command
+        .get_envs()
+        .find(|(name, _)| name.to_string_lossy() == key)
+        .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+}
+
+#[test]
+fn a_task_start_loads_the_plugin_written_to_the_home_and_skips_it_while_settings_enable_it() {
+    let mut w = world("builtin");
+    let (task, _) = w.spawn("sand", false);
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    let dir = w.dir.path().join("demo-sand");
+    let start = |w: &World| {
+        claude_command(
+            &w.home,
+            &w.config,
+            &task,
+            &session,
+            &dir,
+            Path::new(EXE),
+            StartMode::New,
+        )
+        .unwrap()
+    };
+    let plugin = format!("{}/plugin", w.home.root().display()).replace('\\', "/");
+    let command = start(&w);
+    let args = argv_text(&command);
+    let at = args.iter().position(|arg| arg == "--plugin-dir").unwrap();
+    assert_eq!(args[at + 1], plugin, "{args:?}");
+    assert_eq!(
+        env_of(&command, "HEADWORK_PLUGIN_DIR"),
+        Some(plugin.clone())
+    );
+    let hooks = std::fs::read_to_string(w.home.root().join("plugin/hooks/hooks.json")).unwrap();
+    assert!(
+        hooks.contains("S:/bin/headwork.exe\\\" hook stop"),
+        "{hooks}"
+    );
+    let mcp = std::fs::read_to_string(w.home.root().join("plugin/.mcp.json")).unwrap();
+    assert!(
+        mcp.contains("\"command\": \"S:/bin/headwork.exe\""),
+        "{mcp}"
+    );
+    assert!(
+        w.home
+            .root()
+            .join("plugin/.claude-plugin/plugin.json")
+            .is_file()
+    );
+
+    std::fs::create_dir_all(w.home.claude_dir()).unwrap();
+    std::fs::write(
+        w.home.claude_dir().join("settings.json"),
+        r#"{"enabledPlugins": {"headwork@headwork": true}}"#,
+    )
+    .unwrap();
+    let command = start(&w);
+    assert!(!argv_text(&command).contains(&"--plugin-dir".to_owned()));
+    assert_eq!(env_of(&command, "HEADWORK_PLUGIN_DIR"), Some(plugin));
 }

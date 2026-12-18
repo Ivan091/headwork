@@ -144,17 +144,13 @@ fn event_kinds(store: &Store, task: &Task) -> Vec<String> {
 }
 
 #[test]
-fn briefs_end_with_how_to_close_except_for_keep_tasks() {
+fn briefs_hold_the_task_only_and_the_close_rules_come_with_the_plugin_hook() {
     let mut w = world();
-    let (task, _) = spawn_task(&mut w, "sand", false, false);
-    let brief = std::fs::read_to_string(w.home.brief_path(&task.name)).unwrap();
-    assert!(
-        brief.contains(&format!("`\"{EXE}\" close demo-sand`")),
-        "{brief}"
-    );
-    let (keeper, _) = spawn_task(&mut w, "probe", true, true);
-    let brief = std::fs::read_to_string(w.home.brief_path(&keeper.name)).unwrap();
-    assert!(!brief.contains("## Closing yourself"), "{brief}");
+    for (slug, keep) in [("sand", false), ("probe", true)] {
+        let (task, _) = spawn_task(&mut w, slug, keep, keep);
+        let brief = std::fs::read_to_string(w.home.brief_path(&task.name)).unwrap();
+        assert!(!brief.contains("## Closing yourself"), "{brief}");
+    }
 }
 
 #[test]

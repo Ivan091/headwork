@@ -130,10 +130,6 @@ const ABSENT_DEFAULTS: &[(&str, &str)] = &[
     ("machine.backup_dir", "none (detected: `<home>/backups`)"),
     ("machine.name", "none (`migrate apply --machine` gives it)"),
     (
-        "hooks.plugin_dir",
-        "none (sessions start without the plugin)",
-    ),
-    (
         "gates.dir",
         "none (detected: `%LOCALAPPDATA%/heavy-slots` on Windows, `~/.heavy-slots` elsewhere)",
     ),
@@ -313,7 +309,6 @@ mod tests {
             "machine.host_bin",
             "machine.push_outbox",
             "machine.backup_dir",
-            "hooks.plugin_dir",
             "gates.dir",
             "project.<name>.done_check.command",
             "project.<name>.push",

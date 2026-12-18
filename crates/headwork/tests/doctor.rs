@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use headwork::home::Home;
 use headwork::ops::doctor::{Doctor, DoctorReport, Probe, Status, doctor};
+use headwork::ops::plugin_files;
 use headwork::ops::schedule::task_xml;
 use headwork::ops::shadow::shadow_report;
 use headwork_adapters::disk::FakeDisks;
@@ -64,7 +65,6 @@ impl Probe for FakeProbe {
                 .web_status
                 .unwrap_or("Web server is offline, checked: http://127.0.0.1:8082")
                 .to_owned(),
-            ("claude", Some("plugin")) => "headwork@headwork enabled".to_owned(),
             _ => "2.1.325 (Claude Code)".to_owned(),
         })
     }
@@ -85,7 +85,6 @@ fn fake_host(_config: &Config) -> anyhow::Result<Box<dyn TerminalHost>> {
 struct Install {
     home: Home,
     claude: PathBuf,
-    repo: PathBuf,
     disks: FakeDisks,
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
     dir: common::TestDir,
@@ -131,27 +130,14 @@ fn install() -> Install {
             .replace("\nmain = ", "\nenabled = false\nmain = "),
     );
     drop(home.open_store().unwrap());
-    let repo = dir.path().join("repo");
-    write(&repo.join(".claude-plugin/marketplace.json"), "{}");
-    write(&repo.join("plugin/.claude-plugin/plugin.json"), "{}");
-    write(
-        &repo.join("plugin/hooks/hooks.json"),
-        &hooks_json(ALL_EVENTS),
-    );
     let claude = dir.path().join("claude");
-    let settings = json!({
-        "enabledPlugins": { "headwork@headwork": true },
-        "extraKnownMarketplaces": {
-            "headwork": { "source": { "source": "directory", "path": repo.display().to_string() } }
-        }
-    });
-    write(&claude.join("settings.json"), &settings.to_string());
+    std::fs::create_dir_all(&claude).unwrap();
+    plugin_files::write(&home, &std::env::current_exe().unwrap()).unwrap();
     let disks = FakeDisks::new();
     disks.set(dir.path(), 100 * GIB);
     Install {
         home,
         claude,
-        repo,
         disks,
         dir,
     }
@@ -199,30 +185,46 @@ fn a_complete_install_is_healthy() {
         smoke: false,
     });
     assert!(report.healthy(), "{:?}", report.checks);
-    assert_eq!(status(&report, "plugin"), Status::Ok, "plugin");
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|check| check.id != "plugin-machine-wide"),
+        "{:?}",
+        report.checks
+    );
     assert_eq!(status(&report, "hooks"), Status::Ok, "hooks");
     assert_eq!(status(&report, "enforce"), Status::Ok, "enforce");
 }
 
 #[test]
-fn a_missing_plugin_is_a_problem_with_a_fix() {
+fn a_machine_wide_plugin_warns_and_names_the_migration_note() {
     let install = install();
-    std::fs::remove_file(install.claude.join("settings.json")).unwrap();
+    let settings = json!({ "enabledPlugins": { "headwork@headwork": true } });
+    write(&install.claude.join("settings.json"), &settings.to_string());
     let report = run(&install, &FakeProbe::default());
-    assert!(!report.healthy(), "no plugin must fail");
-    let check = report.checks.iter().find(|c| c.id == "plugin").unwrap();
-    assert_eq!(check.status, Status::Fail, "plugin");
+    assert!(report.healthy(), "a warning only: {:?}", report.checks);
+    assert_eq!(status(&report, "plugin-machine-wide"), Status::Warn);
     assert!(
-        check.fix.as_deref().unwrap().contains("enabledPlugins"),
-        "{check:?}"
+        fix(&report, "plugin-machine-wide").contains("plugin-per-session"),
+        "{:?}",
+        report.checks
     );
+}
+
+#[test]
+fn an_unwritten_plugin_folder_warns_until_a_session_starts() {
+    let install = install();
+    std::fs::remove_dir_all(install.home.root().join("plugin")).unwrap();
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "hooks"), Status::Warn);
 }
 
 #[test]
 fn a_hooks_file_that_lacks_an_event_fails() {
     let install = install();
     write(
-        &install.repo.join("plugin/hooks/hooks.json"),
+        &install.home.root().join("plugin/hooks/hooks.json"),
         &hooks_json(&ALL_EVENTS[..5]),
     );
     let report = run(&install, &FakeProbe::default());
@@ -1300,7 +1302,6 @@ fn a_clean_config_reports_every_config_refusal_check_ok() {
         "allowed-repos",
         "writable-paths",
         "review-flows-named",
-        "plugin-dir",
         "gates-dir",
     ] {
         let check = report.checks.iter().find(|c| c.id == id).unwrap();
@@ -1498,29 +1499,6 @@ fn writable_paths_warn_when_missing_and_a_read_only_main_fails() {
 }
 
 #[test]
-fn a_plugin_dir_must_hold_hooks_json() {
-    let install = install();
-    let plugin = install
-        .repo
-        .join("plugin")
-        .display()
-        .to_string()
-        .replace('\\', "/");
-    set_config(&install, &format!("[hooks]\nplugin_dir = \"{plugin}\"\n"));
-    assert_eq!(
-        status(&run(&install, &FakeProbe::default()), "plugin-dir"),
-        Status::Ok
-    );
-    set_config(
-        &install,
-        &format!("[hooks]\nplugin_dir = \"{plugin}-gone\"\n"),
-    );
-    let report = run(&install, &FakeProbe::default());
-    assert_eq!(status(&report, "plugin-dir"), Status::Fail);
-    assert!(fix(&report, "plugin-dir").contains("plugin_dir"));
-}
-
-#[test]
 fn the_config_lint_checks_report_what_the_core_finds() {
     let install = install();
     let main = checkout(&install, "main");
@@ -1692,10 +1670,6 @@ fn wmux_hooks_in_settings_warn_while_the_host_is_not_wmux() {
     let report = run(&install, &zellij_probe());
     assert_eq!(status(&report, "wmux-hooks"), Status::Ok, "clean");
     let settings = json!({
-        "enabledPlugins": { "headwork@headwork": true },
-        "extraKnownMarketplaces": {
-            "headwork": { "source": { "source": "directory", "path": install.repo.display().to_string() } }
-        },
         "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "node C:/x/wmux-hook.js stop" }] }] }
     });
     write(&install.claude.join("settings.json"), &settings.to_string());

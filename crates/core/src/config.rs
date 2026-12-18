@@ -615,9 +615,6 @@ impl Default for ModelsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HooksConfig {
-    /// The plugin folder the launcher passes to `claude --plugin-dir`; none starts sessions without the plugin, and
-    /// the launcher then reports the session as started itself.
-    pub plugin_dir: Option<String>,
     /// Folders every managed session may write besides its own (Claude's memory and plans).
     pub writable: Vec<String>,
     /// Folders where a worker may write the files its brief lists on a `Writes:` line, and commit them in the
@@ -669,7 +666,6 @@ impl HooksConfig {
 impl Default for HooksConfig {
     fn default() -> Self {
         Self {
-            plugin_dir: None,
             writable: vec![
                 "~/.claude/projects".to_owned(),
                 "~/.claude/plans".to_owned(),
@@ -767,6 +763,11 @@ pub struct RetiredKey {
 
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
+    RetiredKey {
+        path: "hooks.plugin_dir",
+        since: "2026-12-18",
+        replacement: None,
+    },
     RetiredKey {
         path: "dash",
         since: "2026-12-12",

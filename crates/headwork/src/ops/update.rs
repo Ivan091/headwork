@@ -1386,9 +1386,10 @@ impl fmt::Display for AfterReport {
             } => {
                 write!(f, "; the main checkout is at {to}")?;
                 if *plugin_changed {
-                    f.write_str(
-                        "; plugin files changed: sessions started before keep the old hooks until park and resume",
-                    )?;
+                    f.write_str(concat!(
+                        "; plugin files changed: new sessions get the new hooks at once, ",
+                        "sessions started before keep the old ones until park and resume",
+                    ))?;
                 }
             }
             Forward::AlreadyThere => {

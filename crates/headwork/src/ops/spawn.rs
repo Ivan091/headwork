@@ -1,8 +1,6 @@
 //! `spawn`: create a task in `queued`, then start queued tasks, oldest first, while the start guard lets them.
 //!
-//! The brief holds the task only; the worker rules reach the session through the plugin's hooks. Only when no session
-//! loads the plugin (neither `hooks.plugin_dir` nor the user's `settings.json` names it) are the rendered worker rules
-//! appended to the brief instead.
+//! The brief holds the task only; the worker rules reach the session through the plugin's hooks.
 //!
 //! A spawn with `--allow-ask` commands appends the worker's first action, the `Allow` ask for them, to the brief. A
 //! brief or allow-ask that names a user-only command under a kind that is not main-only is refused before the task
@@ -23,7 +21,6 @@ use serde::Serialize;
 use super::backlog::item_defaults;
 use super::explore;
 use super::place::{self, Opening};
-use super::rules::{self, Card};
 use super::{Env, launch, slashed};
 
 /// A task to create.
@@ -272,29 +269,6 @@ fn spawn_checked(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let brief = if launch::plugin_loaded(env.home, env.config) {
-        brief
-    } else {
-        let dir = env.task_dir(&task)?;
-        let parent = shape
-            .parent()
-            .map(|lead| store.task(lead).map(|lead| lead.name.to_string()))
-            .transpose()?;
-        let epic = super::epic::explored_epic(store, &task)?.is_some();
-        let rules = rules::current(env.home, env.config)?.render(
-            Role::Worker,
-            env.config,
-            env.exe,
-            Some(&Card {
-                task: &task,
-                dir: &dir,
-                parent: parent.as_deref(),
-                epic,
-                analyzer: matches!(new.epic, Some(Explored::Analysis(_))),
-            }),
-        );
-        format!("{}\n\n{rules}", brief.trim_end())
-    };
     std::fs::write(&brief_path, brief)
         .with_context(|| format!("writing {}", brief_path.display()))?;
     let pumped = pump_queue(store, env)?;
