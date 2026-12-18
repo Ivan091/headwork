@@ -231,3 +231,27 @@ fn the_ingest_caps_one_tick_and_counts_the_rest() {
     assert_eq!(capped.len(), 1);
     assert_eq!(capped[0]["count"], 7);
 }
+
+#[test]
+fn a_failed_event_write_keeps_only_the_lines_not_yet_written() {
+    let dir = common::tempdir();
+    let home = Home::at(Some(dir.path().join("home"))).unwrap();
+    let store = home.open_store().unwrap();
+    let db = rusqlite::Connection::open(home.store_path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_third BEFORE INSERT ON events WHEN NEW.session_id = 'bad' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    let text = format!(
+        "{}\n{}\n{}\n",
+        line("error", "s1"),
+        line("error", "bad"),
+        line("error", "s2")
+    );
+    std::fs::write(home.root().join(JOURNAL_FILE), text).unwrap();
+    assert!(hook_journal::ingest(&store, home.root()).is_err());
+    assert_eq!(events(&store, EVENT_HOOK_FAILED).len(), 1);
+    db.execute_batch("DROP TRIGGER refuse_third").unwrap();
+    hook_journal::ingest(&store, home.root()).unwrap();
+    assert_eq!(events(&store, EVENT_HOOK_FAILED).len(), 3, "no line twice");
+}
