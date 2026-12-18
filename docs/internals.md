@@ -381,12 +381,25 @@ installed-program stamp check. Test knobs `--runs N` and `--every-s S` let `test
 over a sandbox home. Events: `tick-loop-run`, `tick-woke`, `tick-loop-restart`. `[tick] every_s` is the interval
 (`docs/reference.md`).
 
-Two cadences (`core/src/tick_cadence.rs`, `docs/decisions/2026-12-10-tick-cadence-groups.md`): `Pass::Full` runs all 40 stages every
+Two cadences (`core/src/tick_cadence.rs`, `docs/decisions/2026-12-10-tick-cadence-groups.md`): `Pass::Full` runs all 42 stages every
 `every_s` and is the only pass that sweeps `tick-error`/`tick-hung` and stamps `last_tick_at`; `Pass::Fast` runs the 10 stages in
 `fast_stages()` every `[tick] fast_s` (60) or on a nudge. `ops/tick.rs` `tick_pass` takes the pass and a `TickCache` (the host
 answer, re-asked in a fast pass while it is down, and `queue_paused` of the last full pass) that the loop keeps between passes; `waiting::CachedSlots` reads the process table
 once per pass. `ops/tick_wake.rs` is the nudge file `<home>/tick.wake`. `adapters/src/spawns.rs` counts child processes started
 through `timed` and the process tools; the loop prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` per pass (the three slowest stages, from `TickReport::stages`), and the `tick` header line of the pass carries the time the pass began. `host_loss` is the first stage and fast.
+
+## Desks and consoles after an install
+
+`ops/desk_reload.rs`, tick stage `desk_reload` (slow, skipped while the host is down and on a sandbox home). A desk or console records
+a `build` event in `console::start_claude`, like a task launcher. For each live desk and console (`console::live_sessions`) whose newest
+`build` event does not classify as `Current` (`reload::classify`; no event counts as old), the stage restarts it when it is quiet:
+`Store::turn_open` is false (the `Stop` hook records a `turn-stopped` event when it lets a turn end; a refused stop does not),
+`session_clock` shows no hook for 300 s (a session with no hook yet counts from its start), and `ask_open` is false. The restart is
+`UpdateStarter::start(control::detached_args(role, id, Verb::Restart { fresh: false }))`, so `control::restart` runs in its own process;
+the whole control session is never restarted here. It appends `desk-restart` (`session`, `title`, `role`, `from`, `to` = the installed
+stamp, `at_ms`, `pid` or `error`). A session whose newest `desk-restart` names the installed stamp is not restarted again; once 180 s
+passed and it still runs an older build (or the start failed) the stage raises `tick-error:desk-restart:<session>`, which clears when
+the session is restarted by hand. No config key.
 
 ## MCP and CLI parity
 

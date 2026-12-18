@@ -14,6 +14,7 @@ pub mod config_file;
 pub mod console;
 pub mod control;
 pub mod dep_view;
+pub mod desk_reload;
 pub mod dev;
 pub mod dev_seed;
 pub mod digest;

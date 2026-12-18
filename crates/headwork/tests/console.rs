@@ -562,6 +562,54 @@ mod run_here {
     }
 
     #[test]
+    fn run_here_records_the_build_the_session_runs() {
+        let here = Here::new(Some(EXIT_THREE));
+        here.run(&[]);
+        let store = here.store();
+        let row = store.last_console_session().unwrap().unwrap();
+        let build = store
+            .session_event(&row.id, headwork::ops::reload::EVENT_BUILD)
+            .unwrap()
+            .unwrap();
+        assert!(
+            build["exe"]
+                .as_str()
+                .is_some_and(|exe| exe.contains("headwork")),
+            "{build}"
+        );
+        assert!(build["stamp"].is_string(), "{build}");
+    }
+
+    #[test]
+    fn run_here_of_a_desk_records_the_build_too() {
+        let here = Here::new(Some(EXIT_THREE));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
+        let output = command
+            .args(["desk", "--here", "--home"])
+            .arg(here.home_dir())
+            .env("PATH", here.dir.path().join("bin"))
+            .env_remove("CMUX_SURFACE_ID")
+            .env_remove("WMUX_SURFACE_ID")
+            .env_remove("HEADWORK_SESSION")
+            .env_remove("HEADWORK_ROLE")
+            .env_remove("HEADWORK_HOME")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let store = here.store();
+        let row = store
+            .last_ended_session_of(headwork_core::Role::Desk)
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .session_event(&row.id, headwork::ops::reload::EVENT_BUILD)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn run_here_with_continue_reuses_the_row() {
         let here = Here::new(Some(EXIT_THREE));
         here.run(&[]);

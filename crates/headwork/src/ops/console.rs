@@ -701,6 +701,7 @@ fn start_claude(
         Ownership::Unowned(reason) => format!("unowned: {reason}"),
     };
     super::launch::record_launch(store, id, &child, &tree)?;
+    super::launch::record_build(store, None, id, &exe)?;
     Ok(child)
 }
 

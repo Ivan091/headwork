@@ -10626,3 +10626,250 @@ fn hook_failures_in_the_journal_raise_a_finding_that_clears_after_thirty_quiet_m
         0
     );
 }
+
+mod desk_reload {
+    use super::*;
+    use headwork::ops::desk_reload::EVENT_DESK_RESTART;
+    use headwork::ops::reload::{EVENT_BUILD, build_event};
+    use headwork_core::Role;
+    use headwork_store::{Launched, NewSession};
+
+    fn live(w: &mut World, id: &str, role: Role, build: Option<&Path>) {
+        w.store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role,
+                    rc_name: id.to_owned(),
+                    host: "wmux".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+        let pid = std::process::id();
+        w.store
+            .session_launcher_recorded(
+                id,
+                Launched {
+                    pid,
+                    identity: headwork_adapters::proc::identify(pid).as_ref(),
+                },
+            )
+            .unwrap();
+        if let Some(exe) = build {
+            w.store
+                .append_event(Actor::User, None, Some(id), EVENT_BUILD, &build_event(exe))
+                .unwrap();
+        }
+    }
+
+    fn program(w: &World, content: &str) -> PathBuf {
+        let exe = w.dir.path().join("headwork-installed.exe");
+        std::fs::write(&exe, content).unwrap();
+        exe
+    }
+
+    fn age_hooks(w: &World, id: &str, seconds: u32) {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        db.execute(
+            &format!(
+                "UPDATE sessions SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds} seconds'), \
+                 last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds} seconds') WHERE id = ?1"
+            ),
+            [id],
+        )
+        .unwrap();
+    }
+
+    fn run(w: &mut World, exe: &Path) -> TickReport {
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe,
+            actor: Actor::Tick,
+        };
+        tick(
+            &mut w.store,
+            &TickEnv {
+                env: &env,
+                git: &w.git,
+                disks: &w.disks,
+                temp: w.dir.path(),
+                limits: w.limits,
+                updates: &w.updates,
+                slots: &w.slots,
+                also_acting: w.acting,
+            },
+        )
+        .unwrap()
+    }
+
+    fn restarts(w: &World) -> Vec<Vec<String>> {
+        w.updates
+            .started
+            .borrow()
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "--restart"))
+            .cloned()
+            .collect()
+    }
+
+    fn old_desk(w: &mut World) -> PathBuf {
+        let exe = program(w, "v1");
+        live(w, "d1", Role::Desk, Some(&exe));
+        std::fs::write(&exe, "v2 is longer").unwrap();
+        age_hooks(w, "d1", 3600);
+        exe
+    }
+
+    #[test]
+    fn a_quiet_desk_on_an_old_build_is_restarted_once() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        run(&mut w, &exe);
+        assert_eq!(
+            restarts(&w),
+            vec![
+                ["desk", "--restart", "d1", "--now"]
+                    .map(str::to_owned)
+                    .to_vec()
+            ]
+        );
+        assert_eq!(count(&w, EVENT_DESK_RESTART), 1);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 1, "not again for the same build");
+    }
+
+    #[test]
+    fn a_desk_with_no_build_event_counts_as_old() {
+        let mut w = world();
+        let exe = program(&w, "v1");
+        live(&mut w, "d1", Role::Desk, None);
+        age_hooks(&w, "d1", 3600);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 1);
+    }
+
+    #[test]
+    fn a_console_is_restarted_with_the_console_verb() {
+        let mut w = world();
+        let exe = program(&w, "v1");
+        live(&mut w, "c1", Role::Console, None);
+        age_hooks(&w, "c1", 3600);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w)[0][0], "console");
+    }
+
+    #[test]
+    fn a_desk_that_hooked_within_five_minutes_waits() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        age_hooks(&w, "d1", 60);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 0, "nothing restarted");
+    }
+
+    #[test]
+    fn a_desk_in_the_middle_of_a_turn_waits() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        w.store
+            .append_event(
+                Actor::Hook,
+                None,
+                Some("d1"),
+                "prompt",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        age_hooks(&w, "d1", 3600);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 0, "nothing restarted");
+        w.store
+            .append_event(
+                Actor::Hook,
+                None,
+                Some("d1"),
+                "turn-stopped",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 1, "a stop ends the turn");
+    }
+
+    #[test]
+    fn a_desk_with_an_open_ask_waits() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        w.store
+            .open_ask(
+                &headwork_store::NewAsk {
+                    task_id: None,
+                    session_id: Some("d1".to_owned()),
+                    kind: headwork_core::AskKind::Question,
+                    question: "which?".to_owned(),
+                    options: vec!["a".to_owned(), "b".to_owned()],
+                    header: None,
+                },
+                Actor::Hook,
+            )
+            .unwrap();
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 0, "nothing restarted");
+    }
+
+    #[test]
+    fn a_desk_on_the_installed_build_is_left_alone() {
+        let mut w = world();
+        let exe = program(&w, "v1");
+        live(&mut w, "d1", Role::Desk, Some(&exe));
+        age_hooks(&w, "d1", 3600);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 0, "nothing restarted");
+    }
+
+    #[test]
+    fn a_restart_that_did_not_take_effect_is_a_finding_and_is_not_repeated() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        run(&mut w, &exe);
+        w.store
+            .append_event(
+                Actor::Tick,
+                None,
+                Some("d1"),
+                EVENT_DESK_RESTART,
+                &serde_json::json!({ "to": newest_stamp(&exe), "at_ms": 1 }),
+            )
+            .unwrap();
+        let report = run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 1, "no second restart");
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::TickError && line.detail.contains("d1")),
+            "{:?}",
+            report.lines
+        );
+    }
+
+    fn newest_stamp(exe: &Path) -> String {
+        build_event(exe)["stamp"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_task_session_is_never_touched() {
+        let mut w = world();
+        let exe = program(&w, "v1");
+        let (_, session) = working(&mut w, "t1");
+        age_hooks(&w, &session, 3600);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 0, "nothing restarted");
+    }
+}

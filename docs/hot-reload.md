@@ -55,6 +55,14 @@ session's end is never recorded (the tick only cleans it up later).
   `headwork doctor` (check `builds`) and `headwork install` sort the live sessions into: on the installed build;
   switching at their next tool call (launched by a hot-reload build, so their MCP relay and exit hand-off follow the new
   build); pinned (launched before hot reload, without the event). Pinned sessions are a warning with the fix.
+- **Desks and consoles restart after an install.** A desk or console records the `build` event too, when it starts. The
+  tick stage `desk_reload` compares the newest event of each live desk and console with the program it names now; one
+  that differs (or a desk with no event) is restarted in place, detached, with its conversation continued and its title
+  kept, as `headwork desk --restart <id> --now` does, once it is quiet: its newest turn ended in a stop (or none began),
+  no hook came for 5 minutes and no ask of it is open. Otherwise a later tick tries again. Each restart is a
+  `desk-restart` event (`from`, `to`); one that did not take effect within 3 minutes is a `tick-error` finding naming the
+  session and is not tried again for the same installed build. There is no config switch, and the whole control session is
+  never restarted by this stage.
 
 ## What cannot be reloaded, and the least-effort refresh
 

@@ -365,6 +365,7 @@ pub fn tick_pass(
     run.stage("queue", Run::queue)?;
     run.stage("dead_dependencies", Run::dead_dependencies)?;
     run.stage("update", Run::update)?;
+    run.stage("desk_reload", Run::desk_reload)?;
     run.stage("config", Run::retired_config_findings)?;
     run.stage("migrations", Run::migrations)?;
     run.stage("epics", Run::epics)?;
@@ -3497,6 +3498,22 @@ impl<'b> Run<'_, 'b> {
             TriggeredBy::Tick,
             vec!["update".to_owned()],
         )?);
+        Ok(())
+    }
+
+    /// Restarts each quiet desk and console that runs an older build than the installed one (`docs/hot-reload.md`).
+    fn desk_reload(&mut self) -> Result<()> {
+        if !self.report.host_up || self.over_sandbox() {
+            return Ok(());
+        }
+        let env = self.env();
+        for outcome in
+            super::desk_reload::restart_stale(self.store, env, self.t.updates, updates::now_ms())?
+        {
+            if let super::desk_reload::Outcome::Failed { session, message } = outcome {
+                self.error(&format!("desk-restart:{session}"), None, &message)?;
+            }
+        }
         Ok(())
     }
 

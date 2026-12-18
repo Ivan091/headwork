@@ -1778,3 +1778,37 @@ fn the_hook_failures_check_fails_in_the_hour_warns_in_the_day_and_tabulates_buil
     .unwrap();
     assert_eq!(status(&run(&install, &probe), "hook-failures"), Status::Ok);
 }
+
+#[test]
+fn a_desk_pins_the_build_check_until_it_records_its_build() {
+    let install = install();
+    let mut store = install.home.open_store().unwrap();
+    let probe = FakeProbe::default();
+    store
+        .record_session(
+            &NewSession {
+                id: "d1".to_owned(),
+                task_id: None,
+                role: Role::Desk,
+                rc_name: "desk".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    assert_eq!(status(&run(&install, &probe), "builds"), Status::Warn);
+    let exe = install.home.root().join("headwork-installed.exe");
+    std::fs::write(&exe, "v1").unwrap();
+    store
+        .append_event(
+            Actor::User,
+            None,
+            Some("d1"),
+            headwork::ops::reload::EVENT_BUILD,
+            &headwork::ops::reload::build_event(&exe),
+        )
+        .unwrap();
+    assert_eq!(status(&run(&install, &probe), "builds"), Status::Ok);
+}
