@@ -331,6 +331,17 @@ pub trait TerminalHost: fmt::Debug {
         self.ensure_workspace(workspace, cwd)
     }
 
+    /// Ends the shared control place and the older per-role sessions that held desks and consoles, so the next
+    /// [`TerminalHost::ensure_control_tab`] makes them again. Returns the names of the sessions ended. A host with no
+    /// shared control place ends nothing. Task sessions are never touched.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn end_control_sessions(&self) -> Result<Vec<String>, HostError> {
+        Ok(Vec::new())
+    }
+
     /// Whether `workspace` is open. Zellij answers for a tab id (`<session>#<tab_id>`) whatever `zellij_sessions` says,
     /// so workspaces recorded under one setting are still found under the other.
     ///

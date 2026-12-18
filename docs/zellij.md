@@ -27,6 +27,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 | `ensure_workspace` | live session of that name, else (after `delete-session <name>` when an `EXITED` one of that name exists **[V]**) `attach -b <name>` in `cwd` with a cleaned environment, the server outside the caller's Job Object **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
 | `workspace_exists` | `list-sessions -n`, and `action list-tabs -j` for a tab id, whatever `zellij_sessions` says | so tabs recorded under `"project"` are found after a switch back to `"task"` |
 | `ensure_control_tab` | with project sessions: the tab of that title in `headwork-control`, as `ensure_workspace_in`; else `ensure_workspace` of the role's workspace | desk and consoles |
+| `end_control_sessions` | `list-sessions -n`, then `kill-session` and `delete-session` for each of `headwork-control`, `headwork-desk` and `headwork-console` that is live or `EXITED`; returns the names ended | `headwork control restart` only; task and project sessions are never named; "not found" is ignored; tests `the_control_sessions_and_the_older_desk_and_console_sessions_are_ended_and_nothing_else`, `no_control_session_means_nothing_to_end`. Other hosts end nothing |
 | `ensure_workspace_in` | with project sessions and a group: the tab of that title in the group's session, else a new one (see "Tabs") **[V]** | without either, `ensure_workspace` |
 | `spawn` | `-s S run --close-on-exit --no-focus --cwd D --name LABEL [...] -- argv` prints `terminal_<n>` **[V]** | the program runs directly, no shell |
 | `spawn` `Target::Tab` | plain `run` **[V]**; `run --tab-id T` into a tab workspace **[V]** | Zellij picks the biggest free area of the session's active tab, or of tab `T` |
@@ -89,7 +90,7 @@ project's tasks share the one tab named after the project). `place::workspace_fo
 one closes only its tab, and a blocked mark or notify reaches its tab by the tab id kept as the session's workspace. Without
 `"project"` (and on other hosts) they keep the workspaces `headwork desk` and `headwork console`. Sessions `headwork-desk`
 and `headwork-console` left by an older version stay as they are and end when their last pane does; new opens go to
-`headwork-control`, so no migration note is needed. A lead's parts and helpers open as panes in the lead's tab, and a lead's release closes its tab. Checked on Zellij 0.46.1,
+`headwork-control`, so no migration note is needed. `headwork control restart` ends all three sessions and opens every desk and console again in `headwork-control`, so the old ones move over; `desk --restart`, `desk --close` and the console's give one tab a new life or end it (`docs/operations.md`, "The desk"). A lead's parts and helpers open as panes in the lead's tab, and a lead's release closes its tab. Checked on Zellij 0.46.1,
 Windows:
 
 | Fact | Checked |

@@ -631,6 +631,12 @@ impl TerminalHost for FakeHost {
         Ok(())
     }
 
+    fn end_control_sessions(&self) -> Result<Vec<String>, HostError> {
+        let mut state = self.state.borrow_mut();
+        state.calls.push("end-control-sessions".to_owned());
+        Ok(vec!["headwork-control".to_owned()])
+    }
+
     fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), HostError> {
         let mut state = self.state.borrow_mut();
         state.workspaces.retain(|w| &w.id != workspace);

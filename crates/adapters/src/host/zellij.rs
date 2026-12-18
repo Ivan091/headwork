@@ -224,6 +224,9 @@ fn inherited_variables_to_drop() -> Vec<String> {
 /// The one session that holds the desk and every console as tabs when `zellij_sessions = "project"`.
 const CONTROL_SESSION: &str = "headwork-control";
 
+/// The sessions the desk and the consoles lived in before they shared [`CONTROL_SESSION`].
+const LEGACY_CONTROL_SESSIONS: [&str; 2] = ["headwork-desk", "headwork-console"];
+
 /// A Zellij session name made of what Zellij and a file name both take: letters, digits, `-` and `_`; anything else
 /// becomes `-`.
 #[must_use]
@@ -1808,6 +1811,22 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         }
         self.project_tab_or_session(CONTROL_SESSION, title, workspace, cwd)
             .map(|(found, _)| found)
+    }
+
+    fn end_control_sessions(&self) -> Result<Vec<String>, HostError> {
+        let sessions = self.session_list()?;
+        let mut ended = Vec::new();
+        for name in std::iter::once(CONTROL_SESSION).chain(LEGACY_CONTROL_SESSIONS) {
+            if !sessions.is_live(name) && !sessions.is_exited(name) {
+                continue;
+            }
+            tolerate_gone(self.runner.run(None, &["kill-session", name]).map(drop))?;
+            tolerate_gone(self.runner.run(None, &["delete-session", name]).map(drop))?;
+            drop(std::fs::remove_dir_all(self.labels.join(name)));
+            drop(std::fs::remove_file(self.touched_marker(name)));
+            ended.push(name.to_owned());
+        }
+        Ok(ended)
     }
 
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {

@@ -510,6 +510,8 @@ enum Command {
         /// Print JSON instead of text (not with --here).
         #[arg(long, conflicts_with = "here")]
         json: bool,
+        #[command(flatten)]
+        control: ControlArgs,
         /// The headwork home; panes do not inherit the caller's environment.
         #[arg(long, hide = true)]
         home: Option<PathBuf>,
@@ -519,6 +521,11 @@ enum Command {
         /// The tab title the pane was opened with, for the console to record.
         #[arg(long, hide = true, requires = "here")]
         name: Option<String>,
+    },
+    /// Restart the control place (the desks and the consoles), `headwork-control` in Zellij.
+    Control {
+        #[command(subcommand)]
+        action: ControlAction,
     },
     /// Open a desk and a console together, each its own independent session in its own tab, and print both titles
     /// (`headwork desk` and `headwork console` with their configured defaults; docs/operations.md, "The desk").
@@ -558,6 +565,8 @@ enum Command {
         /// Print JSON instead of text (not with --here).
         #[arg(long, conflicts_with = "here")]
         json: bool,
+        #[command(flatten)]
+        control: ControlArgs,
         /// The headwork home; panes do not inherit the caller's environment.
         #[arg(long, hide = true)]
         home: Option<PathBuf>,
@@ -1442,6 +1451,46 @@ enum RuleAction {
     },
 }
 
+/// The flags that restart or close a desk or a console in place.
+#[derive(Debug, clap::Args)]
+struct ControlArgs {
+    /// Restart a live one in place: end its Claude, then start it again in a tab with the same title and its
+    /// conversation continued. With no name: the one this runs in, else the newest. Runs detached.
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "NAME", conflicts_with = "close")]
+    restart: Option<String>,
+    /// Close a live one and start nothing. With no name: the one this runs in, else the newest. Runs detached.
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "NAME")]
+    close: Option<String>,
+    /// With `--restart`: start a new conversation in the same tab instead of continuing the old one.
+    #[arg(long, requires = "restart")]
+    fresh: bool,
+    /// With `--restart` or `--close`: run here and now instead of detached.
+    #[arg(long, hide = true)]
+    now: bool,
+    /// Continue this ended session's conversation (set on the pane a restart opens).
+    #[arg(long = "continue-session", hide = true, requires = "here")]
+    continue_session: Option<String>,
+}
+
+/// What `headwork control` does.
+#[derive(Debug, Subcommand)]
+enum ControlAction {
+    /// Restart the whole `headwork-control` session: every desk and console comes back with its title and
+    /// conversation, and ones in the old `headwork-desk` and `headwork-console` sessions move into it. Task sessions are
+    /// left alone. Runs detached.
+    Restart {
+        /// Run here and now instead of detached.
+        #[arg(long, hide = true)]
+        now: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// The headwork home; panes do not inherit the caller's environment.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
+    },
+}
+
 /// The arguments of `wait`.
 #[derive(Debug, clap::Args)]
 #[command(group(
@@ -1776,20 +1825,26 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             new,
             project,
             json,
+            control,
             home,
             workspace,
             name,
         } => {
             let home = Home::at(home)?;
+            if let Some(code) = control_session_command(&home, Role::Console, &control, json, out)?
+            {
+                return Ok(code);
+            }
             let defaults = home
                 .load_config()
                 .map_or_else(|_| ConsoleConfig::default(), |config| config.console);
             let start = ConsoleStart {
                 model: model.unwrap_or(defaults.model),
                 effort: effort.unwrap_or(defaults.effort),
-                resume,
+                resume: resume || control.continue_session.is_some(),
                 new,
                 project,
+                continue_session: control.continue_session,
                 ..ConsoleStart::default()
             };
             return console_command(
@@ -1810,21 +1865,27 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             focus,
             project,
             json,
+            control,
             home,
             workspace,
             name,
         } => {
             let home = Home::at(home)?;
+            if let Some(code) = control_session_command(&home, Role::Desk, &control, json, out)? {
+                return Ok(code);
+            }
             let defaults = home
                 .load_config()
                 .map_or_else(|_| DeskConfig::default(), |config| config.desk);
             let start = ConsoleStart {
                 model: model.unwrap_or(defaults.model),
                 effort: effort.unwrap_or(defaults.effort),
-                resume,
+                resume: resume || control.continue_session.is_some(),
                 new: !focus,
                 project,
                 role: Role::Desk,
+                continue_session: control.continue_session,
+                title: None,
             };
             return console_command(
                 &home,
@@ -1835,6 +1896,9 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 out,
             );
         }
+        Command::Control {
+            action: ControlAction::Restart { now, json, home },
+        } => return control_restart_command(&Home::at(home)?, now, json, out),
         Command::Start { json, home } => return start_command(&Home::at(home)?, json, out),
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
@@ -2124,6 +2188,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Doctor { .. }
         | Command::Console { .. }
         | Command::Desk { .. }
+        | Command::Control { .. }
         | Command::Start { .. }
         | Command::Restore { .. }
         | Command::Gate { .. }
@@ -4478,6 +4543,101 @@ fn console_command(
     };
     writeln!(out, "{line}")?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn control_session_command(
+    home: &Home,
+    role: Role,
+    args: &ControlArgs,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<Option<ExitCode>> {
+    use headwork::ops::control::{self, Ending};
+    use headwork::ops::restart::SystemProcesses;
+    let (restart, named) = match (&args.restart, &args.close) {
+        (Some(named), _) => (true, named),
+        (None, Some(named)) => (false, named),
+        (None, None) => return Ok(None),
+    };
+    let name = Some(named.as_str()).filter(|named| !named.is_empty());
+    let own = control::own_session();
+    let verb = if restart { "restart" } else { "close" };
+    let kind = headwork::ops::console::Profile::of(role).name;
+    if !args.now {
+        let row = standalone(home, Actor::User, |store, _| {
+            control::select(store, role, name, own.as_deref())
+        })?;
+        let mut words = vec![kind.to_owned(), format!("--{verb}"), row.id.clone()];
+        if args.fresh {
+            words.push("--fresh".to_owned());
+        }
+        words.push("--now".to_owned());
+        let pid = standalone(home, Actor::User, |store, env| {
+            control::start_detached(store, env, &words)
+        })?;
+        writeln!(
+            out,
+            "{verb} of {} started (process {pid}); its output is in control.log",
+            row.rc_name
+        )?;
+        return Ok(Some(ExitCode::SUCCESS));
+    }
+    let done = standalone(home, Actor::User, |store, env| {
+        let row = control::select(store, role, name, own.as_deref())?;
+        let ending = Ending::new(&SystemProcesses);
+        if restart {
+            control::restart(store, env, ending, role, &row, args.fresh)
+        } else {
+            control::close(store, env, ending, &row)
+        }
+    })?;
+    finish_control(&done, json, out)
+}
+
+fn finish_control(
+    done: &headwork::ops::control::Restarted,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<Option<ExitCode>> {
+    if json {
+        json_out(out, done)?;
+    } else {
+        writeln!(out, "{}", headwork::ops::control::render(done))?;
+    }
+    Ok(Some(if done.problems.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }))
+}
+
+fn control_restart_command(
+    home: &Home,
+    now: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    use headwork::ops::control::{self, Ending};
+    use headwork::ops::restart::SystemProcesses;
+    if !now {
+        let argv = [
+            "control".to_owned(),
+            "restart".to_owned(),
+            "--now".to_owned(),
+        ];
+        let pid = standalone(home, Actor::User, |store, env| {
+            control::start_detached(store, env, &argv)
+        })?;
+        writeln!(
+            out,
+            "control restart started (process {pid}); its output is in control.log"
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let done = standalone(home, Actor::User, |store, env| {
+        control::restart_control(store, env, Ending::new(&SystemProcesses))
+    })?;
+    Ok(finish_control(&done, json, out)?.unwrap_or(ExitCode::SUCCESS))
 }
 
 fn start_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {

@@ -617,3 +617,41 @@ fn a_workspace_exists_when_its_session_and_tab_do() {
         "no list-tabs for a missing session"
     );
 }
+
+#[test]
+fn the_control_sessions_and_the_older_desk_and_console_sessions_are_ended_and_nothing_else() {
+    let labels = common::tempdir();
+    let listed = "headwork-control [Created 1h ago]\nheadwork-desk [Created 1h ago] (EXITED - attach to resurrect)\n\
+                  headwork-item-1-fix [Created 1h ago]\nheadwork [Created 1h ago]\n";
+    let recorder = Recorder::answering(&[listed]);
+    let ended = projects(&recorder, labels.path())
+        .end_control_sessions()
+        .unwrap();
+    assert_eq!(
+        ended,
+        ["headwork-control", "headwork-desk"],
+        "only those that exist"
+    );
+    assert_eq!(
+        recorder.calls(),
+        [
+            "list-sessions -n",
+            "kill-session headwork-control",
+            "delete-session headwork-control",
+            "kill-session headwork-desk",
+            "delete-session headwork-desk",
+        ],
+        "task and project sessions are left alone"
+    );
+}
+
+#[test]
+fn no_control_session_means_nothing_to_end() {
+    let labels = common::tempdir();
+    let recorder = Recorder::answering(&["headwork-item-1-fix [Created 1h ago]\n"]);
+    let ended = projects(&recorder, labels.path())
+        .end_control_sessions()
+        .unwrap();
+    assert_eq!(ended, Vec::<String>::new());
+    assert_eq!(recorder.calls(), ["list-sessions -n"]);
+}

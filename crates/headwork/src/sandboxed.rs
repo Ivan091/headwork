@@ -50,6 +50,9 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Console { home, .. }
         | Command::Desk { home, .. }
         | Command::Start { home, .. }
+        | Command::Control {
+            action: super::ControlAction::Restart { home, .. },
+        }
         | Command::Launch { home, .. } => home.as_ref(),
         Command::Board { .. }
         | Command::Status { .. }
@@ -187,6 +190,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Doctor { .. } => Some("doctor"),
         Command::Console { .. } => Some("console"),
         Command::Desk { .. } => Some("desk"),
+        Command::Control { .. } => Some("control"),
         Command::Start { .. } => Some("start"),
         Command::Clean { .. } => Some("clean"),
         Command::Reap { .. } => Some("reap"),
