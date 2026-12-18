@@ -10786,7 +10786,7 @@ mod desk_reload {
                 &serde_json::json!({}),
             )
             .unwrap();
-        age_hooks(&w, "d1", 3600);
+        age_hooks(&w, "d1", 1800);
         run(&mut w, &exe);
         assert_eq!(restarts(&w).len(), 0, "nothing restarted");
         w.store
@@ -10800,6 +10800,27 @@ mod desk_reload {
             .unwrap();
         run(&mut w, &exe);
         assert_eq!(restarts(&w).len(), 1, "a stop ends the turn");
+    }
+
+    #[test]
+    fn a_turn_with_no_stop_counts_as_over_after_an_hour_without_hooks() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        w.store
+            .append_event(
+                Actor::Hook,
+                None,
+                Some("d1"),
+                "prompt",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        age_hooks(&w, "d1", 1800);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 0, "half an hour");
+        age_hooks(&w, "d1", 7200);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 1, "two hours");
     }
 
     #[test]
