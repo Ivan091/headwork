@@ -33,13 +33,9 @@ impl Verdict {
         today > self.by
     }
 
-    /// Whether the date is a day [`MAX_DAYS_AHEAD`] or fewer after the introduction, or is the one date given to everything
-    /// that existed when the rule of dates began.
+    /// Whether the date is a day [`MAX_DAYS_AHEAD`] or fewer after the introduction.
     #[must_use]
     pub fn within_limit(&self) -> bool {
-        if *self == Self::EXISTING {
-            return true;
-        }
         match (days(self.introduced), days(self.by)) {
             (Some(from), Some(to)) => to >= from && to - from <= i64::from(MAX_DAYS_AHEAD),
             _ => false,

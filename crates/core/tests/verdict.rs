@@ -4,6 +4,45 @@ use headwork_core::verdict::{Verdict, deadlines};
 use headwork_core::vocabulary::RuleId;
 use headwork_core::watch::TickStage;
 
+const EXISTING_RULES: &[&str] = &[
+    "worker-edit-outside",
+    "worker-default-branch",
+    "worker-force-push",
+    "worker-fable",
+    "subagent-opus",
+    "worker-long-job",
+    "reset-soft-moving",
+    "worker-backlog-cli",
+    "worker-git-outside",
+    "stop-wait-unwatched",
+    "reviewer-write",
+    "explore-write",
+    "explore-questions-unasked",
+    "review-unstarted",
+    "merge-ask-unanswered",
+    "merge-auto-deletes",
+    "merge-auto-comment",
+];
+
+const EXISTING_STAGES: &[&str] = &[
+    "reap-stray",
+    "runaway-kill",
+    "stuck-ladder",
+    "dropped-close",
+    "spawn-timeout",
+    "review-watch",
+];
+
+fn allowed(verdict: Option<Verdict>, name: &str, grandfathered: &[&str]) -> bool {
+    verdict.is_none_or(|v| {
+        if v == Verdict::EXISTING {
+            grandfathered.contains(&name)
+        } else {
+            v.within_limit()
+        }
+    })
+}
+
 #[test]
 fn every_log_rule_has_a_date_within_the_limit() {
     for rule in RuleId::ALL {
@@ -15,8 +54,8 @@ fn every_log_rule_has_a_date_within_the_limit() {
             rule.as_str()
         );
         assert!(
-            verdict.is_none_or(|v| v.within_limit()),
-            "{} has a date too far ahead",
+            allowed(verdict, rule.as_str(), EXISTING_RULES),
+            "{} has a date more than 14 days after its introduction",
             rule.as_str()
         );
     }
@@ -33,11 +72,33 @@ fn every_shadow_stage_has_a_date_within_the_limit() {
             stage.name()
         );
         assert!(
-            verdict.is_none_or(|v| v.within_limit()),
-            "{} has a date too far ahead",
+            allowed(verdict, stage.name(), EXISTING_STAGES),
+            "{} has a date more than 14 days after its introduction",
             stage.name()
         );
     }
+}
+
+#[test]
+fn the_shared_existing_date_is_refused_for_anything_new() {
+    assert!(
+        !allowed(Some(Verdict::EXISTING), "a-new-rule", EXISTING_RULES),
+        "no bypass for a new rule"
+    );
+    assert!(
+        allowed(Some(Verdict::EXISTING), "worker-fable", EXISTING_RULES),
+        "an existing rule keeps it"
+    );
+}
+
+#[test]
+fn the_overdue_report_names_what_is_past_its_date() {
+    let late = deadlines("2027-01-09");
+    assert!(late.iter().all(|d| d.overdue), "all overdue after the date");
+    assert!(
+        deadlines("2027-01-08").iter().all(|d| !d.overdue),
+        "none on the day"
+    );
 }
 
 #[test]
