@@ -34,7 +34,7 @@ No cost ceiling: nothing stops or asks because of cost. The model ladder is enfo
 | A reliable core: quiet workers, lost sessions, rules that enforce | Surfaces |
 | One host: Zellij | Release machinery |
 
-Rules that only log, and tick stages that only shadow, get a verdict date at most 14 days out, then are enforced or deleted.
+Rules that only log, and tick stages that only shadow, added from now on get a verdict date at most 14 days after they are added, then are enforced or deleted. Those that exist on 2026-12-18 are all due 2027-01-08.
 
 ## May I build X?
 
