@@ -246,7 +246,7 @@ fn the_tokens_of_the_reviewer_part_are_summed_fresh_only() {
         .unwrap();
     let lines = [UsageLine {
         message_id: "m1".to_owned(),
-        at: "2026-12-19T10:00:00.000Z".to_owned(),
+        at: store.instant_ago(0).unwrap(),
         model: "claude-sonnet-5-5".to_owned(),
         effort: None,
         speed: None,
