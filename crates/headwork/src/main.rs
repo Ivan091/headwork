@@ -10,6 +10,7 @@ use headwork_adapters::spawn::Logged;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
@@ -24,6 +25,7 @@ use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::graph::{GraphQuery, Which};
 use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_for};
+use headwork::ops::hook_journal;
 use headwork::ops::identity::Identity;
 use headwork::ops::install::{Stamp, install};
 use headwork::ops::launch::{StartMode, exited};
@@ -3962,7 +3964,12 @@ fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
     let Ok(session) = std::env::var(headwork_adapters::runtime::ENV_SESSION) else {
         return ExitCode::SUCCESS;
     };
-    match answer_hook(event, &session) {
+    let root = hook_journal::journal_root().unwrap_or_default();
+    let call = Arc::new(hook_journal::Call::new(root, event, &session));
+    let answered = hook_journal::guard(&call, hook_journal::Limits::of(event), move |call| {
+        answer_hook(event, &session, call)
+    });
+    match answered {
         Ok(reply) => {
             let stdout_ok = reply
                 .stdout
@@ -3987,11 +3994,16 @@ fn hook_command(event: HookEvent, out: &mut impl Write) -> ExitCode {
     }
 }
 
-fn answer_hook(event: HookEvent, session: &str) -> Result<headwork::ops::hook::HookReply> {
+fn answer_hook(
+    event: HookEvent,
+    session: &str,
+    call: &hook_journal::Call,
+) -> Result<headwork::ops::hook::HookReply> {
     let mut text = String::new();
     io::Read::read_to_string(&mut io::stdin().lock(), &mut text)
         .context("reading the hook's input")?;
     let input = parse_input(&text)?;
+    call.note_input(&input);
     let home = Home::locate()?;
     let config = home.load_config()?;
     let mut store = home.open_store()?;

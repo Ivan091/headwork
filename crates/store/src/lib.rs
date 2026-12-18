@@ -119,8 +119,8 @@ pub use reviews::{
 pub use sessions::{EndedSession, Launched, LivePids, Place};
 pub use stalled::{EVENT_CHILD_SKIPPED, StalledItem};
 pub use tick::{
-    EVENT_FINDING_TOLD, KindEvent, LaunchFailure, OpenFinding, PrSeen, SessionClock, StoredAsk,
-    TopicAsk, WaitingAsk,
+    EVENT_FINDING_TOLD, KindEvent, LaunchFailure, OpenFinding, PrSeen, RecentEvent, SessionClock,
+    StoredAsk, TopicAsk, WaitingAsk,
 };
 pub use ticket::{
     DecidedFinding, ItemAsk, ItemComment, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview,

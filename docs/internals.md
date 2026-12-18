@@ -511,6 +511,31 @@ refused with `dispatch is paused (since, by: note); headwork dispatch resume` un
 Shown in `board`, `status` and `digest` (with the counts of queued tasks and go-marked items waiting), and `snapshot`. The tick raises
 the finding `dispatch-paused-long` after 7 days.
 
+## Hook failures
+
+`headwork hook` fails open: an error, a timeout or a panic lets the call through, so the hook side records each one itself.
+It appends one JSON line to `$HEADWORK_HOME/hook-failures.jsonl` (the default home when the variable is unset), with no
+SQLite: `at`, `kind` (`error`, `timeout`, `panic` or `slow`), `event`, `session`, `tool` (tool hooks, when the input parsed),
+`error` (cut to 500 characters), `elapsed_ms`, `version` and `commit`. A failed journal write changes nothing else: the stderr
+line and exit code are as before (`ops/hook_journal.rs`).
+
+The hook runs its answer on a worker thread and waits until the plugin timeout minus a margin (13 s, SessionEnd 4 s;
+`hook_journal::deadline_s`, checked against `plugin/hooks/hooks.json` by a test). On a miss it journals `timeout`, prints the
+stderr line and exits 1 without waiting for the thread. A panic (message and location) and a worker that vanished are
+journaled `panic`. A success slower than half the plugin timeout is journaled `slow`.
+
+The tick's `hooks` stage renames the journal to `hook-failures.ingesting.jsonl` (a failed rename waits for the next tick),
+turns each line into an event and deletes the file; a leftover `.ingesting` file goes first. `hook-slow` is a `slow` line,
+`hook-failed` any other, with actor `hook`, the session's task, the line as data (its `at` included); a malformed line
+becomes `hook-failed` with kind `unreadable`. At most 200 events per tick; the rest is one `hook-journal-capped` event with
+a `count`.
+
+The finding `hook-failing` stands while a `hook-failed` event falls in the last 30 minutes (detail: counts by kind and hook
+event, newest error and its build) and clears after 30 quiet minutes; it is a failure, so it pushes under
+`[notify] push = "failures"`. Doctor's `hook-failures` check fails on a `hook-failed` event in the last hour, warns on one in
+the last 24 hours, and lists the 7 days by build version and kind with the `hook-slow` count and the journal lines still
+waiting (`docs/decisions/2026-12-18-hook-failures-journal.md`).
+
 ## Opening the store
 
 `Store::open` migrates a store behind its schema (after a copy to `backups/`); `Store::open_with(path, Migrate::Refuse)`

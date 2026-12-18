@@ -1749,3 +1749,58 @@ fn the_notifier_says_zellij_notices_reach_only_an_attached_client() {
         detail(&report, "notifier")
     );
 }
+
+#[test]
+fn the_hook_failures_check_fails_in_the_hour_warns_in_the_day_and_tabulates_builds() {
+    let install = install();
+    let store = install.home.open_store().unwrap();
+    let probe = FakeProbe::default();
+    let report = run(&install, &probe);
+    assert_eq!(status(&report, "hook-failures"), Status::Ok);
+    store
+        .append_event(
+            Actor::Hook,
+            None,
+            None,
+            "hook-failed",
+            &json!({ "kind": "timeout", "version": "2026.12.1" }),
+        )
+        .unwrap();
+    store
+        .append_event(
+            Actor::Hook,
+            None,
+            None,
+            "hook-slow",
+            &json!({ "kind": "slow", "version": "2026.12.1" }),
+        )
+        .unwrap();
+    std::fs::write(install.home.root().join("hook-failures.jsonl"), "{}\n{}\n").unwrap();
+    let report = run(&install, &probe);
+    assert_eq!(status(&report, "hook-failures"), Status::Fail);
+    let text = report
+        .checks
+        .iter()
+        .find(|check| check.id == "hook-failures")
+        .unwrap()
+        .detail
+        .clone();
+    assert!(text.contains("2026.12.1: slow 1, timeout 1"), "{text}");
+    assert!(text.contains("2 journal lines"), "{text}");
+    let db = rusqlite::Connection::open(install.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 hours')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        status(&run(&install, &probe), "hook-failures"),
+        Status::Warn
+    );
+    db.execute(
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 days')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(status(&run(&install, &probe), "hook-failures"), Status::Ok);
+}
