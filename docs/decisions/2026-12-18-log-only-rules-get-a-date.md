@@ -1,5 +1,5 @@
 # 2026-12-18: every log-only rule and shadow stage gets a date, then a verdict
 
-A verdict date at most 14 days out, then the rule is enforced or deleted. Those that exist on 2026-12-18 are due 2027-01-08.
+A rule or stage added from now on gets a verdict date at most 14 days after it is added, then it is enforced or deleted. The ones that already exist on 2026-12-18 are a one-time exception: all are due 2027-01-08.
 
 Source: strategy grill, item #841, answer 10. Charter: `docs/charter.md`.
