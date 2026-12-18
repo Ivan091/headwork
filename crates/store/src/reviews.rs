@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::outputs::{NewOutput, add_output_in, task_items_in};
 use crate::queries::insert_event;
 use crate::records::TaskId;
+use crate::review_yield::{note_yield_end_in, note_yield_reopened_in, note_yield_start_in};
 use crate::{NOW, Store, StoreError};
 
 /// The event a new review logs.
@@ -1036,7 +1037,11 @@ impl Store {
             ),
             params![id, to.as_str(), i64::from(next_round)],
         )?;
+        if review.state == ReviewState::Requested && to == ReviewState::Running {
+            note_yield_start_in(&tx, &review)?;
+        }
         if trigger == ReviewTrigger::Reopen {
+            note_yield_reopened_in(&tx, id)?;
             tx.execute(
                 "UPDATE reviews SET finished_at = NULL, outcome = NULL, summary = '' WHERE id = ?1",
                 params![id],
@@ -1443,6 +1448,7 @@ fn record_review_end(
     to: ReviewState,
     actor: Actor,
 ) -> Result<(), StoreError> {
+    note_yield_end_in(tx, review)?;
     let findings = findings_in(tx, review.id)?;
     let resolutions: Vec<Option<Resolution>> = findings.iter().map(|row| row.resolution).collect();
     let outcome = ReviewOutcome::of(to, &resolutions);

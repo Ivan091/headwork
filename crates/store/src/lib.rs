@@ -29,6 +29,7 @@ mod queue;
 mod records;
 mod release;
 mod reports;
+mod review_yield;
 mod reviews;
 mod sessions;
 mod stalled;
@@ -111,6 +112,7 @@ pub use records::{
 };
 pub use release::DeliveredItem;
 pub use reports::{EVENT_REPORT, NewPr, RecordedPr};
+pub use review_yield::{CiAtStart, YieldRow};
 pub use reviews::{
     EVENT_REVIEW_FINDING, EVENT_REVIEW_QUEUED, EVENT_REVIEW_REQUESTED, EVENT_REVIEW_RESPAWNED,
     FindingBy, FindingCounts, FindingEvent, FindingRow, NewFinding, ReviewError, ReviewRow,
