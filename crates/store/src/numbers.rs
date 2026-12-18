@@ -546,7 +546,8 @@ mod tests {
         assert_eq!(
             found,
             [(3, "2026-12-09T11:00:00.000Z", 2, 3)],
-            "a respawned item counts once, at its last merge; flagged prompts, the first prompt of each of its two sessions, a prompt after the last merge,              other actors and triggers are left out; explore tasks and analyzer links are no code items"
+            "a respawned item counts once, at its last merge; flagged, first and later prompts, other actors and \
+             triggers, explore tasks and analyzer links are left out"
         );
     }
 
