@@ -79,10 +79,11 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `reset-soft-moving` | refuses `git reset --soft` onto a remote-tracking ref (`origin/...`, `upstream/...`, `refs/remotes/...`, `@{u}`, `@{upstream}`); the squash target is the fork point, `git reset --soft "$(git merge-base HEAD origin/master)"` (`docs/decisions/2026-12-17-rollback-guard.md`) |
 | `worker-backlog-cli` | `worker-backlog-cli` lets `headwork backlog list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the one item the worker's task is linked to (no linked item: refused); every other subcommand stays refused (`docs/decisions/2026-12-11-review-preview-pr.md`). It does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. |
 | `stop-wait-unwatched` | retired 2026-12-17, folded into `stop-unfinished` as the hint naming the unwatched target (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`): the id still parses, nothing produces it |
-| `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `merge-ask-unanswered` | |
+| `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `merge-ask-unanswered` | |
 | `stop-reported-done` | `Enforce`; a worker that reported `done` and stops: the hook runs the checked close of the `done` tool (`begin_own_close`) and, when it refuses, denies the stop with the refusal (`docs/decisions/2026-12-11-report-done-closes.md`) |
 | `merge-auto-deletes` | retired 2026-12-09 (one merge flow, `docs/decisions/2026-12-09-one-merge-flow.md`): the id still parses, nothing produces it |
 | `merge-auto-comment` | `gh pr merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Review` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
 | `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
-| `ask-push` | open decision: backlog #178 |
+| `ask-push` | `Enforce` since 2026-12-18, the desk included; the refusal says how to load the deferred `PushNotification` (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
+| `review-unfinished` | `Enforce` since 2026-12-18, once the notice parser recognised subagent hand-backs (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
 | `worker-git-outside` | open decision: backlog #354 |

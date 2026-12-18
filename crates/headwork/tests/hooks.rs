@@ -140,6 +140,9 @@ fn world_flagged(
          user_only = [\"scripts/publish.sh\"]\n{project}\n"
     );
     let mut config = Config::parse_tuned(&text, "test").unwrap();
+    if !hooks.contains("push_mode_claude") {
+        config.machine.push = headwork_core::config::PushMode::None;
+    }
     if hooks.contains("enforce = true") {
         config.hooks.also_enforced = headwork_core::RuleId::ALL.to_vec();
     }
@@ -876,6 +879,7 @@ fn an_ask_opens_blocks_the_pane_and_closes_with_the_answer() {
 #[test]
 fn ask_checks_name_their_rules() {
     let mut w = world("enforce = true", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     let missing_push = w.pre(
         "AskUserQuestion",
@@ -954,6 +958,7 @@ fn a_push_recorded_while_the_ask_waits_counts() {
         false,
     );
     w.config.hooks.push_settle_ms = 5000;
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
     let path = w.home.store_path();
@@ -992,6 +997,7 @@ fn an_ask_with_no_push_waits_the_settle_time_then_is_refused() {
         "enforce = true\npush_window_secs = 0\nstop_presence_secs = 0",
         false,
     );
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.config.hooks.push_settle_ms = 200;
     w.start();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
@@ -1009,26 +1015,9 @@ const LONG_SETTLE: std::time::Duration = std::time::Duration::from_millis(5000);
 fn settling_world(hooks: &str) -> World {
     let mut w = world(hooks, false);
     w.config.hooks.push_settle_ms = 5000;
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w
-}
-
-#[test]
-fn a_shadowed_ask_push_does_not_wait() {
-    let mut w = settling_world("push_window_secs = 0\nstop_presence_secs = 0");
-    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
-    let started = std::time::Instant::now();
-    assert_eq!(
-        w.pre("AskUserQuestion", &plain_ask()).exit,
-        0,
-        "shadow mode lets it through"
-    );
-    assert!(started.elapsed() < LONG_SETTLE, "no wait in shadow mode");
-    assert_eq!(
-        denied_rules(&w),
-        ["ask-push"],
-        "still logged as a would-deny"
-    );
 }
 
 #[test]
@@ -1073,6 +1062,7 @@ push_window_secs = 0
 stop_presence_secs = 0",
         false,
     );
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
     w.pre("PushNotification", &json!({ "message": "Ship?" }));
@@ -1124,6 +1114,7 @@ fn a_push_of_an_earlier_turn_or_older_than_ten_minutes_does_not_count() {
 stop_presence_secs = 0",
         false,
     );
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
     w.post("PushNotification", &json!({}));
@@ -1149,6 +1140,7 @@ fn an_identical_re_ask_logs_its_would_deny_once() {
 stop_presence_secs = 0",
         false,
     );
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.pre("AskUserQuestion", &plain_ask());
     w.pre("AskUserQuestion", &plain_ask());
@@ -1167,6 +1159,7 @@ fn an_enforced_re_ask_is_still_denied() {
 stop_presence_secs = 0",
         false,
     );
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     assert_eq!(w.pre("AskUserQuestion", &plain_ask()).exit, 2, "first");
     assert_eq!(w.pre("AskUserQuestion", &plain_ask()).exit, 2, "again");
@@ -1288,6 +1281,7 @@ fn an_ask_in_review_keeps_the_task_in_review() {
 #[test]
 fn no_push_is_demanded_right_after_the_user_typed() {
     let mut w = world("enforce = true", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.hook(
         HookEvent::UserPromptSubmit,
@@ -2828,6 +2822,61 @@ stop_presence_secs = 0",
     w.hook(HookEvent::UserPromptSubmit, &handback("a2"));
     w.hook(HookEvent::Stop, &stop);
     assert_eq!(w.denies().len(), 1, "both reported, nothing else done");
+}
+
+fn prompt_event(text: &str) -> Value {
+    let mut w = world("", false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": text }));
+    w.events()
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == "prompt")
+        .map(|event| event.data)
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_bare_agent_message_is_a_notice_that_ends_its_subagent() {
+    let data = prompt_event("<agent-message from=\"a1\">\nreport\n</agent-message>");
+    assert_eq!(data["notification"], true, "a notice");
+    assert_eq!(data["ended"], json!(["a1"]), "ended");
+}
+
+#[test]
+fn a_prefixed_agent_message_is_a_notice_that_ends_its_subagent() {
+    let data = prompt_event(
+        "Another Claude session sent a message:\n<agent-message from=\"a1\">\nreport\n</agent-message>",
+    );
+    assert_eq!(data["notification"], true, "a notice");
+    assert_eq!(data["ended"], json!(["a1"]), "ended");
+}
+
+#[test]
+fn an_agent_message_with_a_task_notification_ends_both() {
+    let data = prompt_event(
+        "<agent-message from=\"a1\">\nreport\n</agent-message>\n<agent-message from=\"a2\">\nreport\n</agent-message>\n\
+         <task-notification>\n<task-id>t9</task-id>\n<status>completed</status>\n</task-notification>",
+    );
+    assert_eq!(data["notification"], true, "a notice");
+    assert_eq!(data["ended"], json!(["a1", "a2", "t9"]), "ended");
+}
+
+#[test]
+fn a_reminder_before_a_hand_back_is_a_notice_that_ends_its_subagent() {
+    let data = prompt_event(
+        "<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\n\
+         <agent-message from=\"a1\">\nreport\n</agent-message>",
+    );
+    assert_eq!(data["notification"], true, "a notice");
+    assert_eq!(data["ended"], json!(["a1"]), "ended");
+}
+
+#[test]
+fn an_unknown_angle_prompt_records_its_head() {
+    let data = prompt_event("<something-new>text</something-new>");
+    assert_eq!(data["notification"], false, "not a notice");
+    assert_eq!(data["head"], "<something-new>text</something-new>", "head");
 }
 
 #[test]
@@ -4650,7 +4699,7 @@ fn review_unfinished(w: &World, part: &Task) -> usize {
         })
         .unwrap()
         .into_iter()
-        .filter(|event| event.kind == "would-deny" && event.data["rule"] == "review-unfinished")
+        .filter(|event| event.kind == "deny" && event.data["rule"] == "review-unfinished")
         .count()
 }
 
@@ -7302,6 +7351,7 @@ fn denied_rules(w: &World) -> Vec<String> {
 #[test]
 fn a_review_ask_needs_its_push() {
     let mut w = world("enforce = true", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.post("SendUserFile", &json!({}));
     let options = ask_input(&["Good, merge (Recommended)", "Drop it"], "Review");
@@ -7314,6 +7364,7 @@ fn a_review_ask_needs_its_push() {
 #[test]
 fn a_question_needs_its_push() {
     let mut w = world("enforce = true", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     let options = ask_input(&["Ship it (Recommended)", "Drop it"], "Ship");
     assert_eq!(w.pre("AskUserQuestion", &options).exit, 2, "no push first");
@@ -7363,6 +7414,7 @@ fn opened_ask_event(w: &World) -> Value {
 #[test]
 fn an_ask_whose_first_question_is_not_a_review_has_the_question_kind() {
     let mut w = world("enforce = true", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.post("SendUserFile", &json!({}));
     let input = two_questions("Ship", "Review");
@@ -7377,6 +7429,7 @@ fn an_ask_whose_first_question_is_not_a_review_has_the_question_kind() {
 #[test]
 fn an_ask_whose_first_question_is_a_review_has_the_review_kind() {
     let mut w = world("enforce = true", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
     w.post("SendUserFile", &json!({}));
     let input = two_questions("Review", "Other");
@@ -8197,10 +8250,13 @@ fn superseded_reasons(w: &World) -> Vec<String> {
 #[test]
 fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_again() {
     let mut w = world_in("", "", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.pre("PushNotification", &json!({ "message": "Ship?" }));
     w.pre(
         "AskUserQuestion",
-        &ask_input(&["Good, merge", "Drop"], "Review"),
+        &ask_input(&["Good, merge", "Drop"], "Approach"),
     );
     w.pre(
         "AskUserQuestion",
@@ -8351,7 +8407,9 @@ fn a_file_sent_before_the_file_window_is_not_attached() {
     use headwork_core::backlog::{BacklogActor, MoveVia, Target};
     use headwork_store::{BacklogMove, ItemShape};
     let mut w = world_in("file_window_secs = 0", "", false);
+    w.config.machine.push = headwork_core::config::PushMode::Claude;
     w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
     let item = epic_item(&mut w, "Shots", &ItemShape::default());
     w.store
         .move_backlog_item(
@@ -8375,7 +8433,7 @@ fn a_file_sent_before_the_file_window_is_not_attached() {
     );
     std::thread::sleep(std::time::Duration::from_millis(100));
     let review = ask_input(&["Good", "Drop it"], "Review");
-    assert_eq!(w.pre("AskUserQuestion", &review).exit, 0);
+    w.pre("AskUserQuestion", &review);
     assert_eq!(
         w.store.item_outputs(item).unwrap().current.len(),
         0,

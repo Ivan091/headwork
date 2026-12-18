@@ -796,7 +796,8 @@ pub enum RuleMode {
 
 impl RuleId {
     /// The rule's mode, set here and promoted by a reviewed change once `headwork shadow-report` shows it fires only on real
-    /// breaches. `ask-push` and `worker-git-outside` stay `Log` until the user decides (backlog #354).
+    /// breaches. `ask-push` and `review-unfinished` became `Enforce` on 2026-12-18
+    /// (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`); `worker-git-outside` stays `Log` until the user decides (backlog #354).
     #[must_use]
     pub const fn mode(self) -> RuleMode {
         match self {
@@ -828,6 +829,8 @@ impl RuleId {
             | Self::DeskDelivery
             | Self::DeskAdmin
             | Self::StopPrComment
+            | Self::AskPush
+            | Self::ReviewUnfinished
             | Self::PrCommentRaw => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
@@ -838,13 +841,11 @@ impl RuleId {
             | Self::ResetSoftMoving
             | Self::WorkerBacklogCli
             | Self::WorkerGitOutside
-            | Self::AskPush
             | Self::StopWaitUnwatched
             | Self::ReviewerWrite
             | Self::ExploreWrite
             | Self::ExploreQuestionsUnasked
             | Self::ReviewUnstarted
-            | Self::ReviewUnfinished
             | Self::MergeAskUnanswered
             | Self::MergeAutoDeletes
             | Self::MergeAutoComment => RuleMode::Log,

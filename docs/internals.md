@@ -168,7 +168,7 @@ worktree there). Disputes never ask the user (`docs/review-flows.md`, section 16
 (`review-open`), a reviewer's while its review is not finished (`review-unfinished`), and the stop rule
 `review-unfinished` holds a reviewer lead with ready nodes (and a free `parallel` slot) or answers to re-check, unless it
 waits on its own background subagents (their hand-back messages and task notices are notices, not new turns:
-`docs/decisions/2026-12-03-subagent-hand-backs-are-notices.md`); closing either task cancels the
+`docs/decisions/2026-12-03-subagent-hand-backs-are-notices.md`). A prompt is a notice when, after any leading `<system-reminder>` blocks, it begins with `<agent-message` or `<task-notification`, with or without the `Another Claude session sent a message:` prefix; every `<agent-message from="...">` and every final task id in it ends its background work, and a prompt that starts with `<` and is no notice stores its first 120 characters as `head` on the `prompt` event (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`); closing either task cancels the
 review.
 R4 surfaces them: `board` prints a lead's open review under it (`Store::review_summary`), `status` ends its line with
 `in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a broken one fails while reviews are on, warns while

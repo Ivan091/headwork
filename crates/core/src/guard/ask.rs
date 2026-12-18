@@ -94,7 +94,8 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
     if facts.push == Precondition::Missing {
         return Decision::deny(
             RuleId::AskPush,
-            "send a PushNotification with the question first, so the user's phone hears it, then ask again",
+            "send a PushNotification with the question first, so the user's phone hears it, then ask again; PushNotification may be \
+             deferred: load it with ToolSearch `select:PushNotification`",
         );
     }
     let review = questions
