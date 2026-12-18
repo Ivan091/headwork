@@ -6,7 +6,7 @@
 //! hooks keep working as in `docs/decisions/2026-12-11-nested-claude-hooks.md`.
 
 use super::shell::SimpleCommand;
-use super::{Decision, RuleId};
+use super::{Decision, RuleId, Scope};
 
 const SUBCOMMANDS: &[&str] = &[
     "mcp",
@@ -37,7 +37,8 @@ pub(super) fn check_claude_args(args: &[String]) -> Option<Decision> {
     {
         return None;
     }
-    if args
+    let options = args.split(|arg| arg == "--").next().unwrap_or_default();
+    if options
         .iter()
         .any(|arg| arg == "--plugin-dir" || arg.starts_with("--plugin-dir="))
     {
@@ -51,8 +52,8 @@ pub(super) fn check_claude_args(args: &[String]) -> Option<Decision> {
 }
 
 /// The decision for the command when it starts a `claude` session.
-pub(super) fn claude_command(command: &SimpleCommand) -> Option<Decision> {
-    (command.program_name() == "claude")
+pub(super) fn claude_command(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
+    (!scope.plugin_machine_wide && command.program_name() == "claude")
         .then(|| check_claude_args(command.args()))
         .flatten()
 }

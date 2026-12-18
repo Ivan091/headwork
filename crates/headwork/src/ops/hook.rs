@@ -997,6 +997,7 @@ pub fn scope_for(
             home: Some(slashed(&env.home.expand("~"))),
             temp: Some(slashed(env.temp)),
         },
+        plugin_machine_wide: super::doctor::plugin_enabled_in(env.home.claude_dir()),
         ..Scope::default()
     };
     match role {
