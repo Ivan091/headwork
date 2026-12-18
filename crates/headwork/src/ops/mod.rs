@@ -387,3 +387,44 @@ pub(crate) fn instant(store: &Store, text: &str) -> Result<String> {
         ),
     }
 }
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod build_host_tests {
+    use super::*;
+
+    #[test]
+    fn the_retired_cmux_host_fails_naming_zellij() {
+        let config = Config::parse(
+            "[machine]
+host = \"cmux\"
+",
+            "test",
+        )
+        .unwrap();
+        let error = build_host(&config, || Ok(PathBuf::new()))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("retired") && error.contains("zellij"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn macos_detects_zellij() {
+        assert_eq!(
+            HostKind::detected(),
+            if cfg!(target_os = "macos") {
+                HostKind::Zellij
+            } else {
+                HostKind::Wmux
+            },
+            "detected host"
+        );
+    }
+}

@@ -1,7 +1,7 @@
 # Leads: one workspace per task, the user talks to the lead
 
 Status: plan of 2026-11-21; L1 (store and core), L2 (placement), L3 (MCP tools and rules) and L4 (close, tick, board) built, see `docs/decisions.md` (2026-11-21, leads, milestones L1 to L4); L5 tried on cmux, wmux still to do, see `docs/trials/e-leads/results.md`. It turns the "lead variant" that `docs/sub-roots.md` recommended (a brief
-convention) into a role headwork knows, and changes who the user talks to. Research behind it: `docs/cmux.md`
+convention) into a role headwork knows, and changes who the user talks to. Research behind it: the retired `docs/cmux.md` (in history)
 ("Workspace groups", "Tabs in one workspace"), and the wmux notes below.
 
 Note of 2026-12-08: this plan is design history. The orchestrator session it names was removed (`docs/decisions/2026-12-08-remove-orchestrator.md`). Read "the orchestrator" below as the user working in the console or the CLI (tasks, the queue, status, forced close, drop, park and resume), the tick (`clean`, `reap`, stalls, notices) and the notifier (what reaches the user unprompted). A lead's state reports go through `report` and the ticket; a lead proposes other work with `backlog_add`. `rules/orchestrator.md` and `{orchestrator}` no longer exist; `{parent}` names a part's lead.
@@ -71,7 +71,7 @@ This placement holds for lead tasks whatever `[layout] mode` says, because a tas
 | tab title | `tab.action rename` **[V]** | `rename-surface` **[V]** |
 | close one tab | `surface.close {force:true}`; the other tabs stay **[V]** | `close-surface`; the other tabs stay, the next one is selected **[V]** |
 | workspace closes | with its last surface, or `workspace.close` **[V]** | `close-workspace` **[V in use]** |
-| groups of workspaces | yes: `workspace.group.*` (section in `docs/cmux.md`) **[V]** | none: no group type or method in the source **[source]** |
+| groups of workspaces | yes: `workspace.group.*` (section in the retired `docs/cmux.md`) **[V]** | none: no group type or method in the source **[source]** |
 
 So the tab plan works the same on both hosts with the trait as it is. wmux has windows (`window.create`, `list`,
 `focus`) but no way to put a workspace into one over the socket, and `set_indicator` gives a workspace a coloured pill;
@@ -237,5 +237,5 @@ behaviour changes for every new task; the answers in section 7 settle what it do
 ## Deferred
 
 cmux workspace groups (a group per task, the lead's workspace as anchor and one workspace per part) remain possible on
-the Mac: the socket API supports them fully (`docs/cmux.md`). They were set aside for tabs, which work the same on both
+the Mac: the socket API supports them fully (the retired `docs/cmux.md`). They were set aside for tabs, which work the same on both
 hosts. Nested parts, cross-project parts by a lead, and per-lead GPU budgets are out of scope.
