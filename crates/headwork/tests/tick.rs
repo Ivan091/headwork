@@ -5461,6 +5461,13 @@ unsettled_timeout_min = 0
         );
         assert_eq!(count(&w, "review-respawned"), 1, "logged");
         assert!(
+            matches!(
+                w.store.task(part.id).unwrap().state,
+                TaskState::Closing | TaskState::Closed
+            ),
+            "the replaced failed part is closed, not left to block the lead's done"
+        );
+        assert!(
             w.store.open_review(lead.id).unwrap().is_some(),
             "the lead still waits on the review"
         );

@@ -401,15 +401,20 @@ fn settle(
     Ok(Outcome::Failed { error })
 }
 
-/// Drops and closes a reviewer part that still holds a session, best effort: a part already ended or failed needs
-/// nothing, and a close that does not finish is left to the tick's closing stage.
+/// Drops and closes a reviewer part that still holds a session or counts as a live part of the lead (`failed` included:
+/// its launch can fail while the session it started stays live), best effort: a part already ended needs nothing, and a
+/// close that does not finish is left to the tick's closing stage.
 fn end_part(store: &mut Store, env: &Env<'_>, lead: &Task, part: &Task) {
     let Ok(now) = store.task(part.id) else {
         return;
     };
     if matches!(
         now.state,
-        TaskState::Working | TaskState::NeedsUser | TaskState::Interrupted | TaskState::InReview
+        TaskState::Working
+            | TaskState::NeedsUser
+            | TaskState::Interrupted
+            | TaskState::InReview
+            | TaskState::Failed
     ) && store.drop_task(part.id, env.actor).is_ok()
         && let Ok(parent) = super::review::reviewer_parent(lead)
     {
