@@ -62,8 +62,7 @@
   Split so each task is safe on master alone and the user-visible switch is wired last.
 - Plan `migration` (true when the task adds a numbered store migration) and `scene` (the me-sim scene id it works on) for
   each task that does; headwork holds a second such task of the project until the first closes.
-- Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for
-  `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
+- Plan `review` for each task. Name `model` only when it differs from the flag table's (`default_model`). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
 - Send the draft plan file with `SendUserFile`, then research until you have an opinion and answer your own questions, then put every open choice
   to the user as proposals rounds until none is open: `proposals` (4 to 10 statements, 2 is the floor for a late round, ordered by how
   much of the plan a pushback would change, each with a background: reasoning, then alternatives A, B, C), the returned file with

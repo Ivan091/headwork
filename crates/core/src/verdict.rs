@@ -69,7 +69,6 @@ impl RuleId {
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
             | Self::WorkerFable
-            | Self::SubagentOpus
             | Self::WorkerLongJob
             | Self::ResetSoftMoving
             | Self::WorkerBacklogCli
@@ -112,6 +111,7 @@ impl RuleId {
             | Self::StopPrComment
             | Self::AskPush
             | Self::ReviewUnfinished
+            | Self::SubagentOpus
             | Self::PrCommentRaw => None,
         }
     }
