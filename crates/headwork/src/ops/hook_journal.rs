@@ -304,7 +304,8 @@ pub struct Ingested {
 
 /// Turns the journal under `root` into events.
 ///
-/// A leftover `.ingesting` file goes first, then the journal itself, renamed so the hook side never meets a file being read. At most [`INGEST_CAP`] events; the rest is counted in one summarising event.
+/// A leftover `.ingesting` file goes first, then the journal itself, renamed so the hook side never meets a file
+/// being read. At most [`INGEST_CAP`] events; the rest is counted in one summarising event.
 ///
 /// # Errors
 ///
