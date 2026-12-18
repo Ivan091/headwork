@@ -138,6 +138,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Review {
             action:
                 ReviewAction::Show { .. }
+                | ReviewAction::Yield { .. }
                 | ReviewAction::Reopen { .. }
                 | ReviewAction::Drop { .. }
                 | ReviewAction::End { .. },

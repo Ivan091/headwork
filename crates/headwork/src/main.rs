@@ -763,6 +763,16 @@ enum JobAction {
 /// What `review` does.
 #[derive(Debug, Subcommand)]
 enum ReviewAction {
+    /// Per level: the reviews, their tokens, the important findings fixed and how many of those were on pull requests whose
+    /// checks were already green. Every review in the window is listed under the totals.
+    Yield {
+        /// Only reviews asked for since then: a span back from now (`7d`, `24h`), a date or an RFC 3339 time.
+        #[arg(long)]
+        since: Option<String>,
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List a review's findings with the history of each resolution.
     Show {
         /// The review's id.
@@ -2068,6 +2078,12 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         } => {
             let job = headwork::ops::jobs::forget(&mut store, id, &reason, Actor::User)?;
             writeln!(out, "job {} (`{}`) is over: {reason}", job.id, job.label)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Review {
+            action: ReviewAction::Yield { since, json },
+        } => {
+            headwork::ops::review_yield::show(&store, since.as_deref(), json, out)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Review {

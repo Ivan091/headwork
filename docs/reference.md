@@ -300,6 +300,14 @@ Inspect a review
 
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork review yield`
+
+Per level: the reviews, their tokens, the important findings fixed and how many of those were on pull requests whose checks were already green. Every review in the window is listed under the totals
+
+- `--since`: Only reviews asked for since then: a span back from now (`7d`, `24h`), a date or an RFC 3339 time
+- `--json`: Print as JSON
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork review show`
 
 List a review's findings with the history of each resolution

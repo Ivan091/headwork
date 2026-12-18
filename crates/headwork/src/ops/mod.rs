@@ -77,6 +77,7 @@ pub mod review_reopen;
 pub mod review_settle;
 pub mod review_show;
 pub mod review_watch;
+pub mod review_yield;
 pub mod rules;
 pub mod sandbox;
 pub mod schedule;
