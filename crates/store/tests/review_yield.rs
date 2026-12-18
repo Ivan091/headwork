@@ -9,12 +9,15 @@ mod common;
 
 use std::path::Path;
 
-use headwork_core::PrFacts;
 use headwork_core::review::{Level, ReviewTrigger};
+use headwork_core::usage::{AgentMeta, Tokens, UsageLine};
 use headwork_core::{
     Actor, Config, PermissionMode, ProjectName, Resolution, Severity, Slug, TaskRequest,
 };
-use headwork_store::{CiAtStart, NewFinding, NewTask, PrSeen, Store, TaskId};
+use headwork_core::{PrFacts, UsageRole};
+use headwork_store::{
+    CiAtStart, FileMark, NewFinding, NewTask, PrSeen, Store, TaskId, UsageBatch, UsageTag,
+};
 
 fn fixture(mut store: Store) -> (Store, TaskId) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
@@ -227,4 +230,169 @@ fn reviews_from_before_the_record_are_backfilled_and_marked() {
         "{row:?}"
     );
     assert!(row.ended_at.is_some(), "{row:?}");
+}
+
+#[test]
+fn the_tokens_of_the_reviewer_part_are_summed_fresh_only() {
+    let (mut store, task) = store_with_task();
+    let review = store
+        .request_review(task, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    store
+        .set_review_target(review.id, Some(task), "base", "head", Actor::Tick)
+        .unwrap();
+    store
+        .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+        .unwrap();
+    let lines = [UsageLine {
+        message_id: "m1".to_owned(),
+        at: store.instant_ago(0).unwrap(),
+        model: "claude-sonnet-5-5".to_owned(),
+        effort: None,
+        speed: None,
+        service_tier: None,
+        cwd: None,
+        tokens: Tokens {
+            input: 5,
+            cache_write_5m: 7,
+            cache_write_1h: 11,
+            cache_read: 100,
+            output: 3,
+            ..Tokens::default()
+        },
+    }];
+    let meta = AgentMeta::default();
+    store
+        .record_usage(&UsageBatch {
+            path: "part.jsonl",
+            session_id: "s1",
+            agent_id: None,
+            agent_meta: Some(&meta),
+            tag: UsageTag {
+                task: Some(task),
+                role: UsageRole::Part,
+            },
+            dir: "S:/Code/x",
+            lines: &lines,
+            mark: FileMark {
+                read_to: 1,
+                size: 1,
+                mtime_ms: 1,
+            },
+        })
+        .unwrap();
+    store
+        .move_review(review.id, ReviewTrigger::Cancel, false, false, Actor::User)
+        .unwrap();
+    let rows = store.review_yield("").unwrap();
+    assert_eq!(
+        rows[0].tokens, 26,
+        "input, both cache writes and output, cache reads left out: {rows:?}"
+    );
+}
+
+#[test]
+fn a_reopened_review_loses_its_end_and_a_second_end_refreshes_the_counts() {
+    let (mut store, task) = store_with_task();
+    let id = run_review(&mut store, task, Level::Standard);
+    let review = store.review(id).unwrap().unwrap();
+    let ids = store
+        .finish_review_node(
+            &review,
+            &headwork_core::review::Instance {
+                node: headwork_core::review::NodeId::new("scan").unwrap(),
+                item: 0,
+            },
+            headwork_core::NodeState::Done,
+            &[sev(Severity::Important, "a")],
+            &[],
+            Actor::Worker,
+        )
+        .unwrap();
+    let by = headwork_store::FindingBy::User;
+    store
+        .move_review(id, ReviewTrigger::Deliver, true, false, Actor::Worker)
+        .unwrap();
+    store
+        .resolve_finding(
+            ids[0],
+            Resolution::UserDropped,
+            None,
+            false,
+            by,
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .move_review(id, ReviewTrigger::Finish, true, false, Actor::Worker)
+        .unwrap();
+    let first = store.review_yield("").unwrap().remove(0);
+    assert_eq!(
+        (first.fixed_important, first.ended_at.is_some()),
+        (0, true),
+        "{first:?}"
+    );
+    store
+        .resolve_finding(ids[0], Resolution::UserKept, None, false, by, Actor::User)
+        .unwrap();
+    store
+        .move_review(id, ReviewTrigger::Reopen, true, false, Actor::User)
+        .unwrap();
+    let reopened = store.review_yield("").unwrap().remove(0);
+    assert!(reopened.ended_at.is_none(), "running again: {reopened:?}");
+    store
+        .resolve_finding(
+            ids[0],
+            Resolution::FixAccepted,
+            None,
+            false,
+            by,
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .move_review(id, ReviewTrigger::Finish, true, false, Actor::Worker)
+        .unwrap();
+    let second = store.review_yield("").unwrap().remove(0);
+    assert_eq!(
+        (second.fixed_important, second.ended_at.is_some()),
+        (1, true),
+        "{second:?}"
+    );
+}
+
+#[test]
+fn red_and_pending_checks_are_told_apart_and_an_open_pull_request_wins() {
+    for (checks, expected) in [
+        (headwork_core::ChecksState::Failing, CiAtStart::Red),
+        (headwork_core::ChecksState::Pending, CiAtStart::Pending),
+    ] {
+        let (mut store, task) = store_with_task();
+        store
+            .record_pr(
+                task,
+                &PrSeen {
+                    repo: "o/r",
+                    number: 2,
+                    url: "https://github.com/o/r/pull/2",
+                    state: "merged",
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        store
+            .record_pr_facts(
+                task,
+                "https://github.com/o/r/pull/2",
+                &PrFacts {
+                    checks: headwork_core::ChecksState::Passing,
+                    ..PrFacts::default()
+                },
+            )
+            .unwrap();
+        pr_with_checks(&mut store, task, checks);
+        run_review(&mut store, task, Level::Light);
+        let rows = store.review_yield("").unwrap();
+        assert_eq!(rows[0].ci, Some(expected), "{rows:?}");
+    }
 }
