@@ -2670,6 +2670,24 @@ fn stop_in_new_turn(w: &mut World, prompt: &Value) -> usize {
 }
 
 #[test]
+fn a_stop_that_ends_the_turn_closes_it_for_the_desk_reload() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    assert!(!w.store.turn_open(&w.session).unwrap(), "no prompt yet");
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    assert!(w.store.turn_open(&w.session).unwrap(), "inside a turn");
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": STOP_PROSE }),
+    );
+    assert_eq!(w.denies().len(), 1, "the stop gate refused the prose");
+    assert!(
+        w.store.turn_open(&w.session).unwrap(),
+        "a refused stop does not end the turn"
+    );
+}
+
+#[test]
 fn a_keyed_background_start_is_live_across_a_prompt_until_its_final_notification() {
     let mut w = world(NO_PRESENCE, false);
     w.start();

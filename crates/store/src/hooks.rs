@@ -11,6 +11,8 @@ use crate::{NOW, Store, StoreError};
 
 /// The event a `UserPromptSubmit` hook records; a turn starts there.
 pub const EVENT_PROMPT: &str = "prompt";
+/// The event a `Stop` hook records when it lets the turn end: the session sits at its prompt.
+pub const EVENT_STOP: &str = "turn-stopped";
 /// The event a `PostToolUse` hook records for a tool the checks count.
 pub const EVENT_TOOL: &str = "tool-used";
 
@@ -539,6 +541,21 @@ impl Store {
         }
         tx.commit()?;
         Ok(open.into_iter().map(|(_, _, q, o)| (q, o)).collect())
+    }
+
+    /// Whether the session is inside a turn: it has had a prompt and its newest `Stop` that let the turn end is older.
+    /// A session with no prompt yet, or whose newest prompt ended in a stop, is not.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn turn_open(&self, session: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(id) FILTER (WHERE type = ?2), 0) > COALESCE(MAX(id) FILTER (WHERE type = ?3), 0)
+             FROM events WHERE session_id = ?1",
+            params![session, EVENT_PROMPT, EVENT_STOP],
+            |row| row.get(0),
+        )?)
     }
 
     /// What the session did since the user's last prompt (task notifications do not start a turn). Background work is

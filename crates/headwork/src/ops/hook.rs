@@ -39,8 +39,8 @@ use headwork_core::{
     TaskState,
 };
 use headwork_store::{
-    EVENT_DENY, EVENT_PROMPT, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY, HookSession, NewAsk,
-    ReviewError, Store, StoreError, Task,
+    EVENT_DENY, EVENT_PROMPT, EVENT_STOP, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY,
+    HookSession, NewAsk, ReviewError, Store, StoreError, Task,
 };
 use serde_json::{Value, json};
 
@@ -286,7 +286,19 @@ pub fn run_hook(
         HookEvent::UserPromptSubmit => prompt(store, &call),
         HookEvent::PreToolUse => pre_tool(store, &call),
         HookEvent::PostToolUse => post_tool(store, &call),
-        HookEvent::Stop => stop(store, &call),
+        HookEvent::Stop => {
+            let reply = stop(store, &call)?;
+            if reply.exit != 2 {
+                store.append_event(
+                    Actor::Hook,
+                    session.task_id,
+                    Some(&session.id),
+                    EVENT_STOP,
+                    &json!({}),
+                )?;
+            }
+            Ok(reply)
+        }
         HookEvent::SessionEnd => session_end(store, &call),
     }
 }

@@ -217,6 +217,9 @@ in `<home>/rules/console.md`).
 
 ## The desk
 
+After an install, a desk or console on an older build restarts itself in place once it is quiet (`docs/hot-reload.md`, "Desks and
+consoles restart after an install"; `docs/internals.md`, "Desks and consoles after an install"); the same holds for the console.
+
 `headwork start [--json]` opens a desk and a console together: it runs `headwork desk` and `headwork console` with their configured
 models and efforts, each as its own new, independent session in its own tab, and prints both titles (`opened the desk: desk-2`,
 `opened the console: console`). Both are always new sessions (`--new`), so a console that runs already stays and a second one opens; a failure opening the console still reports the desk that opened.

@@ -456,7 +456,12 @@ pub(super) fn record_launch(
 }
 
 /// Records which build this launcher runs and which program its hooks and MCP server call ([`super::reload`]).
-fn record_build(store: &Store, task: Option<TaskId>, session: &str, exe: &Path) -> Result<()> {
+pub(super) fn record_build(
+    store: &Store,
+    task: Option<TaskId>,
+    session: &str,
+    exe: &Path,
+) -> Result<()> {
     store.append_event(
         Actor::Worker,
         task,
