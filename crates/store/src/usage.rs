@@ -349,12 +349,16 @@ const fn group_key(by: UsageGroup) -> (&'static str, bool) {
     }
 }
 
-fn filter_of(query: &UsageQuery) -> (String, Vec<rusqlite::types::Value>) {
+fn filter_of(query: &UsageQuery, until: Option<&str>) -> (String, Vec<rusqlite::types::Value>) {
     let mut filters = Vec::new();
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
     if let Some(since) = &query.since {
         values.push(since.clone().into());
         filters.push(format!("r.at >= ?{}", values.len()));
+    }
+    if let Some(until) = until {
+        values.push(until.to_owned().into());
+        filters.push(format!("r.at < ?{}", values.len()));
     }
     if let Some(tasks) = &query.tasks {
         let mut marks = Vec::new();
@@ -722,7 +726,7 @@ impl Store {
             "'unmanaged'"
         };
         let no_task_key = if by_task { "r.role" } else { key };
-        let (filter, values) = filter_of(query);
+        let (filter, values) = filter_of(query, None);
         let sql = format!(
             "{ROWS}
              SELECT CASE WHEN r.role = 'unmanaged' THEN {unmanaged_key}
@@ -776,7 +780,21 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn usage_delegation(&self, query: &UsageQuery) -> Result<Vec<RoleDelegation>, StoreError> {
-        let (filter, values) = filter_of(query);
+        self.usage_delegation_until(query, None)
+    }
+
+    /// [`Store::usage_delegation`] limited to responses before `until`, a UTC instant; a summed day counts when it starts
+    /// before it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn usage_delegation_until(
+        &self,
+        query: &UsageQuery,
+        until: Option<&str>,
+    ) -> Result<Vec<RoleDelegation>, StoreError> {
+        let (filter, values) = filter_of(query, until);
         let sql = format!(
             "{DELEGATION_ROWS}
              SELECT r.role, r.sub, r.model, {TOKEN_SUMS}

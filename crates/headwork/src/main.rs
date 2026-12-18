@@ -676,6 +676,25 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Headwork's leverage per project and ISO week: items merged and the share with no touch, touches and asks per item,
+    /// quiet hours, lost tasks and sessions, the share of spend in sessions headwork did not start, the estimate per item
+    /// and the Opus share of worker subagent cost (`docs/numbers.md`).
+    Numbers {
+        /// The start of the window, snapped back to the Monday of its week: an RFC 3339 date and time, a date
+        /// `YYYY-MM-DD`, or a span back from now such as `30d`. Defaults to 2026-11-14, the baseline.
+        #[arg(long)]
+        since: Option<String>,
+        /// Report what is stored without reading the transcripts first.
+        #[arg(long)]
+        no_read: bool,
+        /// Store the last finished week as a note output on this backlog item, titled with this machine's name, so each
+        /// machine reports on the same ticket.
+        #[arg(long, value_name = "ITEM")]
+        record: Option<i64>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check the hard rules by hand.
     Rule {
         #[command(subcommand)]
@@ -1979,6 +1998,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Snapshot { .. }
         | Command::ShadowReport { .. }
         | Command::Usage { .. }
+        | Command::Numbers { .. }
         | Command::Clean { .. }
         | Command::Reap { .. }
         | Command::Limit { .. }
@@ -2172,6 +2192,19 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             let read = (!no_read && !ctx.home.is_sandbox()).then_some(backfill);
             usage_command(&mut store, &ctx, &options, read, gaps, json, out)
         }
+        Command::Numbers {
+            since,
+            no_read,
+            record,
+            json,
+        } => numbers_command(
+            &mut store,
+            &ctx,
+            (since.as_deref(), !no_read && !ctx.home.is_sandbox()),
+            record,
+            json,
+            out,
+        ),
         Command::Clean { dry_run, gc, json } => {
             clean_command(&mut store, &ctx, CleanOptions { dry_run, gc }, json, out)
         }
@@ -4839,6 +4872,59 @@ fn usage_command(
         if gaps {
             out.write_all(render::usage_gaps(usage::GAPS).as_bytes())?;
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn numbers_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    (since, read): (Option<&str>, bool),
+    record: Option<i64>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    use headwork::ops::numbers;
+    if read {
+        usage::ingest(store, &usage::transcripts(ctx.home.claude_dir()), false)?;
+    }
+    let report = numbers::report(store, &ctx.config.usage, since)?;
+    if let Some(item) = record {
+        let week = numbers::last_finished(&report)?;
+        let machine = ctx.config.machine.name.as_deref().unwrap_or("this machine");
+        let title = format!("Weekly numbers {} on {machine}", week.week);
+        let body = numbers::week_markdown(week);
+        let meta = serde_json::json!({ "machine": machine, "week": week });
+        let actor = Identity::resolve(ctx.home, store)?.actor();
+        let added = ctx.with_actor(actor, |env| {
+            headwork::ops::outputs::add(
+                store,
+                env,
+                &headwork::ops::outputs::OutputRequest {
+                    item_id: item,
+                    task_id: None,
+                    kind: headwork_core::backlog::OutputKind::Note,
+                    title: &title,
+                    body: Some(&body),
+                    path: None,
+                    url: None,
+                    meta: Some(&meta),
+                    created_by: actor.as_str(),
+                    replaces: headwork_store::Replaces::SameTitle,
+                },
+            )
+        })?;
+        writeln!(
+            out,
+            "stored output {} `{title}` on #{item}",
+            added.output.id
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if json {
+        json_out(out, &report)?;
+    } else {
+        out.write_all(numbers::markdown(&report).as_bytes())?;
     }
     Ok(ExitCode::SUCCESS)
 }

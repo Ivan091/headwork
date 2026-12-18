@@ -303,6 +303,12 @@ matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
 
+## Numbers
+
+`headwork numbers` (`ops/numbers.rs`, counting in `store/src/numbers.rs`, weeks and shares in `core/src/numbers.rs`) prints
+headwork's leverage per project and ISO week from the events and the usage rows; `--record <ITEM>` stores the last finished
+week as a ticket output. `docs/numbers.md` names each figure's source event.
+
 ## Proposals
 
 The proposals flow (epic #729, `docs/decisions/2026-12-13-proposals-tool.md`) puts several open choices to the user as one

@@ -931,6 +931,16 @@ Tokens spent by every Claude session, read from Claude Code's transcripts: one l
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork numbers`
+
+Headwork's leverage per project and ISO week: items merged and the share with no touch, touches and asks per item, quiet hours, lost tasks and sessions, the share of spend in sessions headwork did not start, the estimate per item and the Opus share of worker subagent cost (`docs/numbers.md`)
+
+- `--since`: The start of the window, snapped back to the Monday of its week: an RFC 3339 date and time, a date `YYYY-MM-DD`, or a span back from now such as `30d`. Defaults to 2026-11-14, the baseline
+- `--no-read`: Report what is stored without reading the transcripts first
+- `--record`: Store the last finished week as a note output on this backlog item, titled with this machine's name, so each machine reports on the same ticket
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork rule`
 
 Check the hard rules by hand

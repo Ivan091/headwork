@@ -22,6 +22,7 @@ pub mod leftover;
 pub mod lifecycle;
 pub mod migrate;
 pub mod names;
+pub mod numbers;
 pub mod platform;
 pub mod pr_comments;
 pub mod process;
