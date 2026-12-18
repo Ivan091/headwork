@@ -38,7 +38,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | subagent | An `Agent` call inside a session, with no tab. |
 | console | Haiku. headwork's tools only: no shell, no files. It reports state and passes your steering on. |
 | desk | Opus. Every tool, but no edits, git writes, builds or delivery inside a project. Project changes become tickets. |
-| host / launcher | The multiplexer (`cmux` on this Mac) / the process a pane runs. |
+| host / launcher | The multiplexer (`zellij` on the Mac) / the process a pane runs. |
 | job | A long process registered with headwork. States: `running`, `stopping`, `parked`, `done`, `failed`. At park it does one of `checkpoint`, `rerun`, `finish`. |
 | worktree / main checkout | A task's own checkout / the project's `main` folder. |
 

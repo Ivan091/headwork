@@ -371,7 +371,7 @@ reap, jobs) refuse an ancestor of the asking process and any process that descen
 program a test started detached (`proc::spawn_detached` records it in `target/tmp/test-spawned.log`); the Zellij CLI
 refuses `kill-session`, `delete-session`, the kill-all and delete-all verbs, `attach`, `quit`, `run` and every `action`
 but the reading ones (`list-*`, `dump-*`, `query-*`; typing with `write-chars` or `send-keys` counts) on a session not
-named `hw-test-*`; the wmux and cmux CLIs refuse every close and send verb. A process that descends from a recorded
+named `hw-test-*`; the wmux CLI refuses every close and send verb. A process that descends from a recorded
 detached start runs under test too, though its link to the runner is gone. The scan runs only while `HEADWORK_TEST_TMP`
 is set (cargo and nextest set it for tests; an installed headwork never scans). A refusal is an error and one line in
 `target/tmp/refused-kills.log` (test binary, thread, program, target, reason, caller; stderr when the file cannot be

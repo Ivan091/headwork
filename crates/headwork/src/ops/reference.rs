@@ -57,7 +57,7 @@ pub fn defaults() -> Result<BTreeMap<String, String>> {
     }
     keys.insert(
         "machine.host".to_owned(),
-        "\"wmux\" on Windows, \"cmux\" on macOS".to_owned(),
+        "\"wmux\" on Windows, \"zellij\" on macOS".to_owned(),
     );
     keys.insert("project.<name>.main".to_owned(), "required".to_owned());
     Ok(keys)

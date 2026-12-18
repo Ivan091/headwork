@@ -60,7 +60,7 @@ impl Platform {
             }
             Self::MacOs => {
                 "loads the launchd agent `com.headwork.tick` (`~/Library/LaunchAgents/com.headwork.tick.plist`, every 5 \
-                 minutes, current user; cmux's socket must be in `automation` mode)"
+                 minutes, current user)"
             }
             Self::Unix => {
                 "would schedule `headwork tick` every 5 minutes for the current user (this system has no scheduler for \

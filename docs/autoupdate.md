@@ -7,7 +7,7 @@ Since 2026-12-03 a release is made by hand (`docs/decisions/2026-12-03-release-b
 nothing, and the user releases with `gh workflow run release.yml --ref master`, then `gh run watch`. Read "every merge"
 below as the plan as first written.
 
-Goal: every merge to master becomes a release on GitHub, and each machine (Windows here, the Mac through cmux) installs
+Goal: every merge to master becomes a release on GitHub, and each machine (Windows here, the Mac through Zellij) installs
 it by itself, with no Rust toolchain, no login and no hand steps, while a broken build never replaces a working one.
 
 The user chose (2026-11-22): the repository goes public, and every merge publishes a release. On a private repository

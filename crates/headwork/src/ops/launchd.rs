@@ -6,9 +6,8 @@
 //! and keeps it running (`KeepAlive`, at most one start per [`THROTTLE_S`] seconds), so a crash or the loop's restart
 //! code starts the program again. It runs the
 //! installed `headwork` (`~/.local/bin`), which hot reload replaces in place, and writes its output to `tick.log` in
-//! headwork's home. launchd starts it with an almost empty environment, so the plist carries `PATH` (git, gh, the cmux
-//! CLI), `HOME` and `HEADWORK_HOME`. A launchd job does not descend from cmux: cmux's socket must be in `automation`
-//! mode (`docs/cmux.md`, "Outside a cmux terminal"). Sessions run these only after the user's `Allow` tap.
+//! headwork's home. launchd starts it with an almost empty environment, so the plist carries `PATH` (git, gh, zellij,
+//! claude), `HOME` and `HEADWORK_HOME`. Sessions run these only after the user's `Allow` tap.
 
 use headwork_adapters::spawn::Logged;
 use std::fmt::Write as _;
@@ -40,7 +39,7 @@ pub const SYSTEM_PATH: &[&str] = &[
 ];
 
 /// The programs the tick runs, whose folders go first on the agent's `PATH`.
-pub const TICK_PROGRAMS: &[&str] = &["git", "gh", "cmux", "zellij", "claude"];
+pub const TICK_PROGRAMS: &[&str] = &["git", "gh", "zellij", "claude"];
 
 /// How often `bootstrap` is tried after a `bootout`, which launchd finishes a moment later.
 const BOOTSTRAP_TRIES: u32 = 5;
@@ -421,12 +420,11 @@ mod tests {
     fn the_path_puts_the_programs_first_once() {
         let path = agent_path(&[
             PathBuf::from("/opt/homebrew/bin/git"),
-            PathBuf::from("/Applications/cmux.app/Contents/Resources/bin/cmux"),
+            PathBuf::from("/usr/local/bin/zellij"),
             PathBuf::from("/opt/homebrew/bin/gh"),
         ]);
         assert_eq!(
-            path,
-            "/opt/homebrew/bin:/Applications/cmux.app/Contents/Resources/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            path, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "deduplicated, programs first"
         );
     }

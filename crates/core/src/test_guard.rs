@@ -239,14 +239,6 @@ const WMUX_CLOSE_VERBS: [&str; 6] = [
     "send-keys",
 ];
 
-const CMUX_CLOSE_METHODS: [&str; 5] = [
-    "surface.close",
-    "workspace.close",
-    "pane.close",
-    "surface.send_text",
-    "surface.send_key",
-];
-
 /// Whether a wmux command closes, kills or types into something (`close-pane`, `close-surface`, `close-workspace`,
 /// `agent kill`, `send`).
 /// wmux names nothing a test could own, so under test every one is refused.
@@ -257,18 +249,6 @@ pub fn wmux_closes(args: &[&str]) -> bool {
         [verb, ..] => WMUX_CLOSE_VERBS.contains(verb),
         [] => false,
     }
-}
-
-/// Whether a cmux command closes or types into something (`rpc surface.close`, `rpc workspace.close`,
-/// `rpc pane.close`, `rpc surface.send_text`, `rpc surface.send_key`, or the close verbs as plain commands).
-///
-/// Under test every one is refused.
-#[must_use]
-pub fn cmux_closes(args: &[&str]) -> bool {
-    args.iter().take(2).any(|arg| {
-        CMUX_CLOSE_METHODS.contains(arg)
-            || matches!(*arg, "close-surface" | "close-workspace" | "close-pane")
-    })
 }
 
 #[cfg(test)]
@@ -576,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn wmux_and_cmux_close_verbs_are_watched() {
+    fn wmux_close_verbs_are_watched() {
         let wmux: [(&[&str], bool); 6] = [
             (&["close-pane", "p"], true),
             (&["close-surface", "s"], true),
@@ -587,15 +567,6 @@ mod tests {
         ];
         for (args, expected) in wmux {
             assert_eq!(wmux_closes(args), expected, "wmux {args:?}");
-        }
-        let cmux: [(&[&str], bool); 4] = [
-            (&["rpc", "workspace.close", "{}"], true),
-            (&["rpc", "surface.close", "{}"], true),
-            (&["rpc", "surface.list", "{}"], false),
-            (&["close-workspace", "w"], true),
-        ];
-        for (args, expected) in cmux {
-            assert_eq!(cmux_closes(args), expected, "cmux {args:?}");
         }
     }
 }
