@@ -46,9 +46,7 @@ fn world_with(writable: bool) -> World {
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let hooks = if writable {
-        format!(
-            "[hooks]\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n"
-        )
+        format!("[hooks]\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n")
     } else {
         "[hooks]\n\n".to_owned()
     };

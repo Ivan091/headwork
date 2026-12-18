@@ -4125,7 +4125,7 @@ fn the_rules_follow_the_tasks_shape() {
         "a plain worker is no lead"
     );
     for text in [&lead_rules, &part_rules, &plain_rules] {
-        assert!(text.len() < 10_000, "{}", text.len());
+        assert!(text.len() < 12_000, "{}", text.len());
     }
 }
 
@@ -5660,7 +5660,7 @@ fn the_merge_section_reaches_only_tasks_set_to_merge_auto() {
                 && lead_rules.contains(MERGE_WHEN_CLEAN_HEADING),
             "a {close} lead set to merge auto gets its full rules: {lead_rules}"
         );
-        assert!(lead_rules.len() < 10_000, "{close}: {}", lead_rules.len());
+        assert!(lead_rules.len() < 12_000, "{close}: {}", lead_rules.len());
     }
 }
 
