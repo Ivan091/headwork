@@ -62,7 +62,7 @@ fn a_new_date_may_be_at_most_14_days_out() {
 #[test]
 fn deadlines_name_the_overdue_ones() {
     let all = deadlines("2027-01-09");
-    assert_eq!(all.len(), 25, "19 rules and 6 stages");
+    assert_eq!(all.len(), 23, "17 rules and 6 stages");
     assert!(
         all.iter().all(|deadline| deadline.overdue),
         "all past 2027-01-08"

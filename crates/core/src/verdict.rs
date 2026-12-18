@@ -78,13 +78,11 @@ impl RuleId {
             | Self::ResetSoftMoving
             | Self::WorkerBacklogCli
             | Self::WorkerGitOutside
-            | Self::AskPush
             | Self::StopWaitUnwatched
             | Self::ReviewerWrite
             | Self::ExploreWrite
             | Self::ExploreQuestionsUnasked
             | Self::ReviewUnstarted
-            | Self::ReviewUnfinished
             | Self::MergeAskUnanswered
             | Self::MergeAutoDeletes
             | Self::MergeAutoComment => Some(Verdict::EXISTING),
@@ -116,6 +114,8 @@ impl RuleId {
             | Self::DeskDelivery
             | Self::DeskAdmin
             | Self::StopPrComment
+            | Self::AskPush
+            | Self::ReviewUnfinished
             | Self::PrCommentRaw => None,
         }
     }
