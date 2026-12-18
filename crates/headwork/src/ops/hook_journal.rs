@@ -329,10 +329,7 @@ pub fn ingest(store: &Store, root: &Path) -> Result<Ingested> {
                 continue;
             }
             if let Err(error) = write_event(store, line) {
-                let rest: String = lines[index..]
-                    .iter()
-                    .map(|line| format!("{line}\n"))
-                    .collect();
+                let rest = lines[index..].join("\n") + "\n";
                 drop(std::fs::write(&ingesting, rest));
                 return Err(error);
             }
