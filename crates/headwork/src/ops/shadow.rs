@@ -15,6 +15,13 @@ use serde_json::Value;
 /// How many sample inputs each rule shows.
 const SAMPLES: usize = 3;
 
+/// The rule ids that were retired: they still parse and nothing produces them, so their old would-denies are history.
+const RETIRED: [&str; 3] = [
+    "stop-wait-unwatched",
+    "merge-auto-deletes",
+    "ask-recommended-first",
+];
+
 /// One logged would-deny.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Sample {
@@ -35,6 +42,8 @@ pub struct RuleHits {
     pub rule: String,
     /// Whether a deny by this rule blocks now: its mode in code.
     pub enforced: bool,
+    /// Whether the rule was retired: nothing produces it now, so its count is the old log.
+    pub retired: bool,
     /// How many times.
     pub count: usize,
     /// The reason the rule gives.
@@ -62,7 +71,7 @@ pub struct ShadowReport {
     pub sessions: usize,
     /// Would-deny events in all.
     pub would_deny: usize,
-    /// By rule, most frequent first.
+    /// By rule, most frequent first, the retired rules last.
     pub rules: Vec<RuleHits>,
 }
 
@@ -116,6 +125,7 @@ pub fn shadow_report(
         let hits = by_rule.entry(rule).or_insert_with_key(|rule| RuleHits {
             rule: rule.clone(),
             enforced,
+            retired: RETIRED.contains(&rule.as_str()),
             count: 0,
             reason: text("reason"),
             tools: Vec::new(),
@@ -141,7 +151,12 @@ pub fn shadow_report(
         }
     }
     let mut rules: Vec<RuleHits> = by_rule.into_values().collect();
-    rules.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.rule.cmp(&b.rule)));
+    rules.sort_by(|a, b| {
+        a.retired
+            .cmp(&b.retired)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.rule.cmp(&b.rule))
+    });
     Ok(ShadowReport {
         enforce_rules: RuleId::ALL
             .iter()

@@ -530,7 +530,7 @@ fn retired_enforce_rules_and_enforce_are_ignored_and_reported() {
         "a listed rule keeps its mode in code"
     );
     assert!(
-        !config.hooks.enforces(RuleId::AskPush),
+        !config.hooks.enforces(RuleId::WorkerGitOutside),
         "an unlisted rule keeps its mode in code"
     );
     assert!(
@@ -545,7 +545,7 @@ fn retired_enforce_rules_and_enforce_are_ignored_and_reported() {
     );
     let all = Config::parse(all, "t").unwrap();
     assert!(
-        !all.hooks.enforces(RuleId::AskPush),
+        !all.hooks.enforces(RuleId::WorkerGitOutside),
         "the retired switch forces no rule"
     );
 }
@@ -933,11 +933,7 @@ fn a_remote_url_names_its_repository() {
 fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
     use headwork_core::RuleId;
     use headwork_core::vocabulary::RuleMode;
-    for rule in [
-        RuleId::MergeAutoDeletes,
-        RuleId::AskPush,
-        RuleId::WorkerGitOutside,
-    ] {
+    for rule in [RuleId::MergeAutoDeletes, RuleId::WorkerGitOutside] {
         assert_eq!(rule.mode(), RuleMode::Log, "{rule}");
     }
     let enforced = RuleId::ALL
@@ -945,7 +941,7 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
     assert_eq!(
-        enforced, 29,
+        enforced, 31,
         "the rules the machine already enforced, the console and desk rules, the PR comment delivery, the close after done, \
          the proposals ask, the merged-not-done stop, the raw PR reply, the claude without its plugin"
     );

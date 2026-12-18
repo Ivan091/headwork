@@ -846,7 +846,11 @@ pub(crate) fn shadowed(report: &ShadowReport) -> String {
             text,
             "\n{}{} x{}  {}\n  tools: {}\n  tasks: {}",
             rule.rule,
-            if rule.enforced { " [enforced]" } else { "" },
+            match (rule.enforced, rule.retired) {
+                (_, true) => " [retired]",
+                (true, false) => " [enforced]",
+                (false, false) => "",
+            },
             rule.count,
             rule.reason,
             rule.tools.join(", "),

@@ -3715,6 +3715,13 @@ impl World {
     fn put_round(&mut self, task: &str, args: &Value) -> Value {
         let round = self.worker_ok(task, "proposals", args);
         let question = round["ask_question"].as_str().unwrap().to_owned();
+        self.proposals_hook(
+            task,
+            headwork::ops::hook::HookEvent::PostToolUse,
+            "PushNotification",
+            &question,
+            None,
+        );
         let asked = self.proposals_hook(
             task,
             headwork::ops::hook::HookEvent::PreToolUse,

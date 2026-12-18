@@ -620,7 +620,12 @@ enum Notice {
         ended: Vec<String>,
     },
     /// A subagent's final report relayed as a message (`<agent-message from="...">`), naming the subagent.
-    Handback(Option<String>),
+    Handback {
+        /// The subagent named by the first message.
+        id: Option<String>,
+        /// Every subagent a message names, then every final task id of the notifications that follow.
+        ended: Vec<String>,
+    },
     /// A bare `<system-reminder>` block, such as the tools used before a summary.
     Reminder,
 }
@@ -648,21 +653,42 @@ impl Notice {
         Self::Task { id, ends, ended }
     }
 
+    fn handback(text: &str) -> Self {
+        let mut ended: Vec<String> = text
+            .split("<agent-message")
+            .skip(1)
+            .filter_map(|block| tag_between(block, "from=\"", "\""))
+            .collect();
+        let id = ended.first().cloned();
+        if let Some((_, rest)) = text.split_once("<task-notification")
+            && let Self::Task { ended: tasks, .. } = Self::task(rest)
+        {
+            ended.extend(tasks);
+        }
+        Self::Handback { id, ended }
+    }
+
     fn of(text: &str) -> Option<Self> {
         let trimmed = text.trim_start();
-        if trimmed.starts_with("<task-notification") {
-            return Some(Self::task(trimmed));
+        let mut body = trimmed;
+        while body.starts_with("<system-reminder>")
+            && let Some((_, rest)) = body.split_once("</system-reminder>")
+        {
+            body = rest.trim_start();
+        }
+        let body = body
+            .strip_prefix("Another Claude session sent a message:")
+            .map_or(body, str::trim_start);
+        if body.starts_with("<agent-message") {
+            return Some(Self::handback(body));
+        }
+        if body.starts_with("<task-notification") {
+            return Some(Self::task(body));
         }
         if trimmed.starts_with("<system-reminder>")
             && let Some((_, rest)) = trimmed.split_once("<task-notification")
         {
             return Some(Self::task(rest));
-        }
-        let relayed = trimmed
-            .strip_prefix("Another Claude session sent a message:")
-            .map(str::trim_start);
-        if let Some(rest) = relayed.filter(|rest| rest.starts_with("<agent-message")) {
-            return Some(Self::Handback(tag_between(rest, "from=\"", "\"")));
         }
         (trimmed.starts_with("<system-reminder>")
             && trimmed.trim_end().ends_with("</system-reminder>"))
@@ -677,15 +703,16 @@ impl Notice {
     /// The ids of the background work it ends: every final notification block, or the subagent a hand-back names.
     fn ended(&self) -> Vec<&str> {
         match self {
-            Self::Task { ended, .. } => ended.iter().map(String::as_str).collect(),
-            Self::Handback(id) => id.as_deref().into_iter().collect(),
+            Self::Task { ended, .. } | Self::Handback { ended, .. } => {
+                ended.iter().map(String::as_str).collect()
+            }
             Self::Reminder => Vec::new(),
         }
     }
 
     fn agent(&self) -> Option<&str> {
         match self {
-            Self::Task { id, .. } | Self::Handback(id) => id.as_deref(),
+            Self::Task { id, .. } | Self::Handback { id, .. } => id.as_deref(),
             Self::Reminder => None,
         }
     }
@@ -704,6 +731,8 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let quiet_line = headwork_core::ladder::is_headwork_line(text)
         || headwork_core::ladder::is_terminal_reply(text);
     let notification = kind.is_some() || typed_comment || quiet_line;
+    let head = (kind.is_none() && text.trim_start().starts_with('<'))
+        .then(|| text.trim_start().chars().take(120).collect::<String>());
     let from = text
         .strip_prefix("<cross-session-message")
         .and_then(|rest| rest.split_once("from-name=\""))
@@ -723,6 +752,7 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             "ended": kind.as_ref().map(Notice::ended).unwrap_or_default(),
             "neutral": typed_comment || quiet_line || matches!(kind, Some(Notice::Reminder)),
             "pr_comment": typed_comment,
+            "head": head,
         }),
     )?;
     if !text.starts_with("<cross-session-message")
