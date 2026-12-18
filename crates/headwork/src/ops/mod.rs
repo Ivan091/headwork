@@ -32,6 +32,7 @@ pub mod groom;
 pub mod helpers;
 pub mod holds;
 pub mod hook;
+pub mod hook_journal;
 pub mod identity;
 pub mod install;
 pub mod items;

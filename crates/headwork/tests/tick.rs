@@ -10576,3 +10576,53 @@ mod stall_report {
         );
     }
 }
+
+#[test]
+fn hook_failures_in_the_journal_raise_a_finding_that_clears_after_thirty_quiet_minutes() {
+    let mut w = world();
+    let journal = w.home.root().join("hook-failures.jsonl");
+    std::fs::write(
+        &journal,
+        "{\"at\":\"t0\",\"kind\":\"timeout\",\"event\":\"Stop\",\"session\":\"s1\",\"error\":\"no answer\",\
+         \"elapsed_ms\":13000,\"version\":\"2026.12.1\",\"commit\":\"abc\"}\n",
+    )
+    .unwrap();
+    let report = run_tick(&mut w);
+    assert!(!journal.exists(), "ingested and deleted");
+    assert!(
+        rules(&report).contains(&(FindingId::HookFailing, Status::Standing)),
+        "{:?}",
+        report.lines
+    );
+    let line = report
+        .lines
+        .iter()
+        .find(|line| line.rule == FindingId::HookFailing)
+        .unwrap();
+    assert!(
+        line.detail.contains("Stop") && line.detail.contains("2026.12.1"),
+        "{}",
+        line.detail
+    );
+    sql_for(
+        &w,
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-29 minutes') WHERE type = 'hook-failed'",
+    );
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::HookFailing).unwrap(),
+        ["hook-failing"]
+    );
+    sql_for(
+        &w,
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-31 minutes') WHERE type = 'hook-failed'",
+    );
+    run_tick(&mut w);
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::HookFailing)
+            .unwrap()
+            .len(),
+        0
+    );
+}

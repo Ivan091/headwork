@@ -122,6 +122,9 @@ const EVENT_QUIET_NUDGE: &str = "quiet-nudge";
 /// The event of the one push about a session that stayed quiet after the line.
 const EVENT_QUIET_PUSH: &str = "quiet-push";
 
+/// The seconds a `hook-failed` event keeps the `hook-failing` finding standing.
+const HOOK_FAILING_WINDOW_S: u64 = 30 * 60;
+
 fn stuck_key(session: &str) -> String {
     format!("stuck:{session}")
 }
@@ -373,6 +376,7 @@ pub fn tick_pass(
     run.stage("push_outbox", Run::push_outbox)?;
     run.stage("held_notices", Run::held_notices)?;
     run.stage("usage", Run::usage)?;
+    run.stage("hooks", Run::hooks)?;
     cache.host_up = Some(run.report.host_up);
     cache.queue_paused = run.report.queue_paused;
     if pass == Pass::Full {
@@ -571,6 +575,45 @@ impl<'b> Run<'_, 'b> {
             self.store.resolve_retired_findings(rule, actor)?;
         }
         Ok(())
+    }
+
+    /// Turns the hook journal into events, then keeps the standing finding `hook-failing` while a `hook-failed` event falls in
+    /// the last [`HOOK_FAILING_WINDOW_S`] seconds (`docs/internals.md`, "Hook failures").
+    fn hooks(&mut self) -> Result<()> {
+        super::hook_journal::ingest(self.store, self.env().home.root())?;
+        let recent = self.store.events_of_kind_within(
+            super::hook_journal::EVENT_HOOK_FAILED,
+            HOOK_FAILING_WINDOW_S,
+        )?;
+        if !recent.is_empty() {
+            let summary = super::hook_journal::FailureSummary::of(&recent);
+            let notice = format!(
+                "hook failures: {} in 30 min (newest: {} {} on {}: {})",
+                summary.total,
+                summary.newest_event,
+                summary.newest_kind,
+                summary.newest_version,
+                summary.newest_error
+            );
+            self.standing(
+                "hook-failing",
+                FindingId::HookFailing,
+                None,
+                Status::Standing,
+                &serde_json::json!({
+                    "count": summary.total,
+                    "by_kind": summary.by_kind,
+                    "newest": {
+                        "event": summary.newest_event,
+                        "kind": summary.newest_kind,
+                        "version": summary.newest_version,
+                        "error": summary.newest_error,
+                    },
+                }),
+                Some(&notice),
+            )?;
+        }
+        self.sweep(FindingId::HookFailing)
     }
 
     /// Keeps the standing finding `dispatch-paused-long` while dispatch has stood paused for more than

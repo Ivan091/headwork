@@ -1443,7 +1443,47 @@ pub struct KindEvent {
     pub data: serde_json::Value,
 }
 
+/// An event of one kind with how long ago it was logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentEvent {
+    /// Seconds since the event was logged.
+    pub age_s: u64,
+    /// The session the event names, if any.
+    pub session: Option<String>,
+    /// Its JSON data.
+    pub data: serde_json::Value,
+}
+
 impl Store {
+    /// The events of `kind` logged within the last `within_s` seconds, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn events_of_kind_within(
+        &self,
+        kind: &str,
+        within_s: u64,
+    ) -> Result<Vec<RecentEvent>, StoreError> {
+        let sql = format!(
+            "SELECT {}, session_id, data FROM events WHERE type = ?1 AND {} <= ?2 ORDER BY id",
+            age_of("at"),
+            age_of("at")
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let limit = i64::try_from(within_s).unwrap_or(i64::MAX);
+        let rows = statement.query_map(params![kind, limit], |row| {
+            let age: i64 = row.get(0)?;
+            let data: String = row.get(2)?;
+            Ok(RecentEvent {
+                age_s: seconds(age),
+                session: row.get(1)?,
+                data: serde_json::from_str(&data).unwrap_or(serde_json::Value::Null),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// The events of `kind` whose id is above `after`, oldest first, at most `limit`.
     ///
     /// # Errors

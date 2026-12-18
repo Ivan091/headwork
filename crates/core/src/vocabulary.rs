@@ -961,6 +961,9 @@ text_enum!(
         /// Dispatch has been paused for longer than `ops::dispatch::PAUSE_FINDING_DAYS` days, key `dispatch-paused-long`; it stands
         /// until dispatch resumes.
         DispatchPausedLong => "dispatch-paused-long",
+        /// A `hook-failed` event fell in the last 30 minutes (a hook call failed, timed out or panicked), key `hook-failing`; it
+        /// clears after 30 quiet minutes.
+        HookFailing => "hook-failing",
     }
 );
 
@@ -988,6 +991,7 @@ impl FindingId {
                 | Self::EpicRunnerError
                 | Self::EpicChildStalled
                 | Self::ItemRunnerError
+                | Self::HookFailing
         )
     }
 }

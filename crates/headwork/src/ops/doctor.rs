@@ -24,6 +24,7 @@ use serde_json::Value;
 mod config_refusals;
 mod zellij_checks;
 
+use super::hook_journal;
 use super::install::Stamp;
 use super::reload::{self, Freshness};
 use super::slashed;
@@ -1055,7 +1056,12 @@ fn notifier_check(config: &Config, host_up: bool) -> Check {
 }
 
 fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
-    vec![orphans(d, store), builds(store), shadow_count(store)]
+    vec![
+        orphans(d, store),
+        builds(store),
+        shadow_count(store),
+        hook_failures_check(d, store),
+    ]
 }
 
 /// The tick interval assumed when the config cannot be read.
@@ -1350,6 +1356,77 @@ fn shadow_count(store: &Store) -> Check {
             )
         }
         Err(error) => Check::warn("shadow", format!("{error}"), "check the store"),
+    }
+}
+
+const HOUR_S: u64 = 3600;
+const DAY_S: u64 = 24 * HOUR_S;
+
+/// Fails on a `hook-failed` event in the last hour, warns on one in the last 24 hours; the detail is the 7-day table of
+/// failures and slow calls by build version, and the journal lines still waiting for the tick.
+fn hook_failures_check(d: &Doctor<'_>, store: &Store) -> Check {
+    let week = 7 * DAY_S;
+    let read = |kind| store.events_of_kind_within(kind, week);
+    let (failed, slow) = match (
+        read(hook_journal::EVENT_HOOK_FAILED),
+        read(hook_journal::EVENT_HOOK_SLOW),
+    ) {
+        (Ok(failed), Ok(slow)) => (failed, slow),
+        (Err(error), _) | (_, Err(error)) => {
+            return Check::warn("hook-failures", format!("{error}"), "check the store");
+        }
+    };
+    let mut table: std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>> =
+        std::collections::BTreeMap::new();
+    let version_of = |data: &Value| {
+        data.get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_owned()
+    };
+    for event in &failed {
+        let kind = event
+            .data
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        *table
+            .entry(version_of(&event.data))
+            .or_default()
+            .entry(kind.to_owned())
+            .or_default() += 1;
+    }
+    for event in &slow {
+        *table
+            .entry(version_of(&event.data))
+            .or_default()
+            .entry("slow".to_owned())
+            .or_default() += 1;
+    }
+    let rows: Vec<String> = table
+        .iter()
+        .map(|(version, kinds)| {
+            let counts: Vec<String> = kinds
+                .iter()
+                .map(|(kind, count)| format!("{kind} {count}"))
+                .collect();
+            format!("{version}: {}", counts.join(", "))
+        })
+        .collect();
+    let waiting = hook_journal::waiting_lines(d.home.root());
+    let detail = format!(
+        "in 7 days {} failed and {} slow hook calls{}{}; {waiting} journal lines wait for the tick",
+        failed.len(),
+        slow.len(),
+        if rows.is_empty() { "" } else { " by build: " },
+        rows.join("; ")
+    );
+    let newest = failed.iter().map(|event| event.age_s).min();
+    let fix = "read `hook-failures.jsonl` in the home and the `hook-failed` events; docs/internals.md, \"Hook failures\"";
+    match newest {
+        Some(age) if age <= HOUR_S => Check::fail("hook-failures", detail, fix),
+        Some(age) if age <= DAY_S => Check::warn("hook-failures", detail, fix),
+        _ => Check::ok("hook-failures", detail),
     }
 }
 
