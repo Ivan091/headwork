@@ -509,6 +509,36 @@ fn assistant_line(id: &str, block: u32, input: u64, output: u64) -> String {
 }
 
 #[test]
+fn numbers_prints_every_week_from_the_start_of_the_window() {
+    let home = home_with_fixture();
+    let output = headwork(
+        home.path(),
+        &["numbers", "--since", "2026-11-14", "--no-read", "--json"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(
+        report["since"], "2026-11-09T00:00:00.000Z",
+        "snapped to the Monday"
+    );
+    let weeks = report["weeks"].as_array().unwrap();
+    assert_eq!(weeks[0]["week"], "2026-W46", "the first week");
+    assert_eq!(weeks[0]["partial"], true, "the window starts inside it");
+    assert!(weeks.len() >= 6, "one entry per week up to now");
+    assert!(
+        report["last_7_days"]["unmanaged_pct"].is_null(),
+        "no spend, no share"
+    );
+    let wrong = headwork(home.path(), &["numbers", "--since", "someday", "--no-read"]);
+    assert!(!wrong.status.success(), "a bad time is refused");
+    let nowhere = headwork(home.path(), &["numbers", "--no-read", "--record", "99"]);
+    assert!(
+        !nowhere.status.success(),
+        "an item that does not exist is refused"
+    );
+}
+
+#[test]
 fn usage_reads_transcripts_once_and_groups_them() {
     let home = home_with_fixture();
     let folder = home.path().join(".claude/projects/S--w");

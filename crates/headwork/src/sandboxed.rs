@@ -95,6 +95,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Leftovers { .. }
         | Command::ShadowReport { .. }
         | Command::Usage { .. }
+        | Command::Numbers { .. }
         | Command::Rule { .. }
         | Command::Dev { .. } => None,
     }
@@ -145,6 +146,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Usage {
             backfill: false, ..
         }
+        | Command::Numbers { .. }
         | Command::Mcp { serve: true }
         | Command::Tick {
             install: false,

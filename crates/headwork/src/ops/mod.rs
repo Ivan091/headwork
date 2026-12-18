@@ -48,6 +48,7 @@ pub mod mcp;
 pub mod mcp_console;
 pub mod mcp_missing;
 pub mod migrate;
+pub mod numbers;
 pub mod outputs;
 pub mod park;
 pub mod park_lock;

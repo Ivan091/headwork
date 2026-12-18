@@ -1,0 +1,383 @@
+//! The events `headwork numbers` counts (`docs/numbers.md`): merged code items with their touches and asks, lost
+//! tasks and lost sessions. Weeks are ISO weeks in UTC, named by their Monday.
+
+use rusqlite::params;
+
+use crate::{Store, StoreError};
+
+/// The SQL expression for the Monday of the ISO week a stored instant `column` falls in, as `YYYY-MM-DD`.
+fn week_of(column: &str) -> String {
+    format!("date(substr({column}, 1, 10), '-6 days', 'weekday 1')")
+}
+
+/// The tasks that work an item: its `worker` and `respawn` links.
+const WORKING_LINKS: &str = "it.role IN ('worker', 'respawn')";
+
+/// The transitions a user drives by hand: a forced close, a drop, a begun close, a resume or a launch retry.
+const MANUAL_TRIGGERS: &str = "'force-close', 'drop', 'begin-closing', 'resume', 'retry-launch'";
+
+/// The actors that are the user: the CLI and the two surfaces.
+const USER_ACTORS: &str = "'user', 'desk', 'console'";
+
+/// One merged code item with what the user did on it before it merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedItem {
+    /// The backlog item.
+    pub item: i64,
+    /// Its project.
+    pub project: String,
+    /// When its last pull request merged.
+    pub merged_at: String,
+    /// The Monday of that ISO week.
+    pub week: String,
+    /// Prompts the user typed into its worker panes, the launch prompt of each session left out.
+    pub typed_prompts: u64,
+    /// Manual retries, restarts, drops and closes.
+    pub manual: u64,
+    /// Asks its workers opened.
+    pub asks: u64,
+}
+
+impl MergedItem {
+    /// Everything the user did by hand on the item.
+    #[must_use]
+    pub const fn touches(&self) -> u64 {
+        self.typed_prompts.saturating_add(self.manual)
+    }
+}
+
+/// A lost task or a lost session: when, where, and which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loss {
+    /// The task's project.
+    pub project: String,
+    /// The Monday of the ISO week it was lost in.
+    pub week: String,
+    /// The task, or the session id.
+    pub subject: String,
+}
+
+fn count(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+impl Store {
+    /// The code items whose last pull request merged at or after `since`, oldest first.
+    ///
+    /// An item counts once, in the week of its last `merged` transition on a code task linked to it as worker or
+    /// respawn. Its touches and asks are those on those tasks up to that moment.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn merged_items(&self, since: &str) -> Result<Vec<MergedItem>, StoreError> {
+        let week = week_of("m.merged_at");
+        let sql = format!(
+            "WITH links AS (
+                 SELECT DISTINCT it.item_id, it.task_id
+                 FROM item_tasks it JOIN tasks t ON t.id = it.task_id
+                 WHERE {WORKING_LINKS} AND t.kind = 'code'
+             ),
+             m AS (
+                 SELECT l.item_id, MAX(e.at) AS merged_at
+                 FROM links l JOIN events e ON e.task_id = l.task_id AND e.type = 'transition'
+                 WHERE json_extract(e.data, '$.trigger') = 'merged' AND json_extract(e.data, '$.to') = 'merged'
+                 GROUP BY l.item_id
+             )
+             SELECT i.id, i.project, m.merged_at, {week},
+                 (SELECT COUNT(*) FROM events e JOIN links l ON l.task_id = e.task_id
+                  WHERE l.item_id = i.id AND e.type = 'prompt' AND e.at <= m.merged_at
+                    AND COALESCE(json_extract(e.data, '$.cross_session'), 0) = 0
+                    AND COALESCE(json_extract(e.data, '$.notification'), 0) = 0
+                    AND COALESCE(json_extract(e.data, '$.neutral'), 0) = 0
+                    AND COALESCE(json_extract(e.data, '$.pr_comment'), 0) = 0
+                    AND e.id > (SELECT MIN(f.id) FROM events f WHERE f.type = 'prompt' AND f.session_id = e.session_id)),
+                 (SELECT COUNT(*) FROM events e JOIN links l ON l.task_id = e.task_id
+                  WHERE l.item_id = i.id AND e.type = 'transition' AND e.at <= m.merged_at
+                    AND e.actor IN ({USER_ACTORS})
+                    AND json_extract(e.data, '$.trigger') IN ({MANUAL_TRIGGERS})),
+                 (SELECT COUNT(*) FROM events e JOIN links l ON l.task_id = e.task_id
+                  WHERE l.item_id = i.id AND e.type = 'ask-opened' AND e.at <= m.merged_at)
+             FROM m JOIN backlog_items i ON i.id = m.item_id
+             WHERE m.merged_at >= ?1
+             ORDER BY m.merged_at, i.id"
+        );
+        Ok(self
+            .conn
+            .prepare(&sql)?
+            .query_map(params![since], |row| {
+                Ok(MergedItem {
+                    item: row.get(0)?,
+                    project: row.get(1)?,
+                    merged_at: row.get(2)?,
+                    week: row.get(3)?,
+                    typed_prompts: count(row.get(4)?),
+                    manual: count(row.get(5)?),
+                    asks: count(row.get(6)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// The tasks that lost their process at or after `since`, once per task and week: a `process-lost` transition.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn lost_tasks(&self, since: &str) -> Result<Vec<Loss>, StoreError> {
+        let week = week_of("e.at");
+        self.losses(
+            &format!(
+                "SELECT DISTINCT t.project, {week}, t.project || '-' || t.slug
+                 FROM events e JOIN tasks t ON t.id = e.task_id
+                 WHERE e.type = 'transition' AND json_extract(e.data, '$.trigger') = 'process-lost' AND e.at >= ?1
+                 ORDER BY 2, 3"
+            ),
+            since,
+        )
+    }
+
+    /// The sessions that were lost at or after `since`: a `session-state` event that says `gone`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn lost_sessions(&self, since: &str) -> Result<Vec<Loss>, StoreError> {
+        let week = week_of("e.at");
+        self.losses(
+            &format!(
+                "SELECT DISTINCT t.project, {week}, e.session_id
+                 FROM events e JOIN tasks t ON t.id = e.task_id
+                 WHERE e.type = 'session-state' AND json_extract(e.data, '$.state') = 'gone' AND e.at >= ?1
+                   AND e.session_id IS NOT NULL
+                 ORDER BY 2, 3"
+            ),
+            since,
+        )
+    }
+
+    fn losses(&self, sql: &str, since: &str) -> Result<Vec<Loss>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(sql)?
+            .query_map(params![since], |row| {
+                Ok(Loss {
+                    project: row.get(0)?,
+                    week: row.get(1)?,
+                    subject: row.get(2)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        let store = Store::open_in_memory().expect("an in-memory store");
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');
+                 INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+                     VALUES (1, 'demo', 'a', 'code', 'merged', 'sonnet', 'b.md', 'now', 'now'),
+                            (2, 'demo', 'b', 'code', 'merged', 'sonnet', 'b.md', 'now', 'now');
+                 INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at, task_id)
+                     VALUES (1, 'demo', 'touched', 'done', 'agent', 1, 'now', 'now', 1),
+                            (2, 'demo', 'clean', 'done', 'agent', 2, 'now', 'now', 2);
+                 INSERT INTO item_tasks (item_id, task_id, role, linked_at)
+                     VALUES (1, 1, 'worker', 'now'), (2, 2, 'worker', 'now');",
+            )
+            .expect("the rows");
+        store
+    }
+
+    fn event(
+        store: &Store,
+        at: &str,
+        actor: &str,
+        task: i64,
+        session: &str,
+        kind: &str,
+        data: &str,
+    ) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO events (at, actor, task_id, session_id, type, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![at, actor, task, session, kind, data],
+            )
+            .expect("an event");
+    }
+
+    #[test]
+    fn merged_items_count_typed_prompts_manual_moves_and_asks() {
+        let store = store();
+        let typed =
+            r#"{"cross_session":false,"notification":false,"neutral":false,"pr_comment":false}"#;
+        let note =
+            r#"{"cross_session":false,"notification":true,"neutral":false,"pr_comment":false}"#;
+        for (at, data) in [
+            ("2026-12-07T10:00:00.000Z", typed),
+            ("2026-12-07T10:05:00.000Z", note),
+            ("2026-12-07T10:10:00.000Z", typed),
+        ] {
+            event(&store, at, "hook", 1, "s1", "prompt", data);
+        }
+        event(
+            &store,
+            "2026-12-07T11:00:00.000Z",
+            "user",
+            1,
+            "",
+            "transition",
+            r#"{"trigger":"resume","to":"spawning"}"#,
+        );
+        event(
+            &store,
+            "2026-12-07T11:01:00.000Z",
+            "hook",
+            1,
+            "s1",
+            "ask-opened",
+            r#"{"ask":1}"#,
+        );
+        event(
+            &store,
+            "2026-12-07T12:00:00.000Z",
+            "tick",
+            1,
+            "",
+            "transition",
+            r#"{"trigger":"merged","to":"merged"}"#,
+        );
+        event(
+            &store,
+            "2026-12-08T09:00:00.000Z",
+            "user",
+            1,
+            "",
+            "transition",
+            r#"{"trigger":"force-close","to":"closing"}"#,
+        );
+        event(
+            &store,
+            "2026-12-14T09:00:00.000Z",
+            "hook",
+            2,
+            "s2",
+            "prompt",
+            typed,
+        );
+        event(
+            &store,
+            "2026-12-14T10:00:00.000Z",
+            "worker",
+            2,
+            "",
+            "transition",
+            r#"{"trigger":"merged","to":"merged"}"#,
+        );
+
+        let merged = store
+            .merged_items("2026-12-07T00:00:00.000Z")
+            .expect("the items");
+        let figures: Vec<_> = merged
+            .iter()
+            .map(|item| {
+                (
+                    item.item,
+                    item.week.as_str(),
+                    item.typed_prompts,
+                    item.manual,
+                    item.asks,
+                )
+            })
+            .collect();
+        assert_eq!(
+            figures,
+            [(1, "2026-12-07", 1, 1, 1), (2, "2026-12-14", 0, 0, 0)],
+            "the first prompt of a session, notices and moves after the merge are left out"
+        );
+        assert!(
+            store
+                .merged_items("2026-12-08T00:00:00.000Z")
+                .expect("the items")
+                .iter()
+                .all(|item| item.item == 2),
+            "an item merged before the window is left out"
+        );
+    }
+
+    #[test]
+    fn losses_count_each_task_and_session_once_in_its_week() {
+        let store = store();
+        let lost = r#"{"trigger":"process-lost","to":"interrupted"}"#;
+        event(
+            &store,
+            "2026-12-09T10:00:00.000Z",
+            "tick",
+            1,
+            "",
+            "transition",
+            lost,
+        );
+        event(
+            &store,
+            "2026-12-09T11:00:00.000Z",
+            "tick",
+            1,
+            "",
+            "transition",
+            lost,
+        );
+        event(
+            &store,
+            "2026-12-16T11:00:00.000Z",
+            "tick",
+            1,
+            "",
+            "transition",
+            lost,
+        );
+        event(
+            &store,
+            "2026-12-09T10:00:00.000Z",
+            "hook",
+            2,
+            "s9",
+            "session-state",
+            r#"{"state":"gone"}"#,
+        );
+        event(
+            &store,
+            "2026-12-09T10:00:00.000Z",
+            "hook",
+            2,
+            "s8",
+            "session-state",
+            r#"{"state":"ended"}"#,
+        );
+        let tasks = store.lost_tasks("2026-12-07T00:00:00.000Z").expect("tasks");
+        let tasks: Vec<_> = tasks
+            .iter()
+            .map(|loss| (loss.week.as_str(), loss.subject.as_str()))
+            .collect();
+        assert_eq!(
+            tasks,
+            [("2026-12-07", "demo-a"), ("2026-12-14", "demo-a")],
+            "once per task and week"
+        );
+        let sessions = store
+            .lost_sessions("2026-12-07T00:00:00.000Z")
+            .expect("sessions");
+        assert_eq!(sessions.len(), 1, "only the gone session");
+        assert_eq!(sessions[0].subject, "s9", "which one");
+    }
+}
