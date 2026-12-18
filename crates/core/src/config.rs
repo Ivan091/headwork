@@ -112,18 +112,18 @@ pub const SURFACE_VARS: [&str; 5] = [
 pub enum HostKind {
     /// wmux on Windows.
     Wmux,
-    /// cmux on macOS.
+    /// Retired: cmux no longer has an adapter; a config that names it fails to start a host and points at Zellij.
     Cmux,
     /// Zellij on Windows or macOS.
     Zellij,
 }
 
 impl HostKind {
-    /// The host of the OS this build runs on: cmux on macOS, wmux elsewhere.
+    /// The host of the OS this build runs on: Zellij on macOS, wmux elsewhere.
     #[must_use]
     pub const fn detected() -> Self {
         if cfg!(target_os = "macos") {
-            Self::Cmux
+            Self::Zellij
         } else {
             Self::Wmux
         }
@@ -146,7 +146,7 @@ impl HostKind {
         let read = |name: &str| lookup(name).filter(|value| !value.is_empty());
         match self {
             Self::Wmux => read(WMUX_SURFACE_VAR),
-            Self::Cmux => read(CMUX_SURFACE_VAR),
+            Self::Cmux => None,
             Self::Zellij => {
                 let session = read(ZELLIJ_SESSION_VAR)?;
                 let pane = read(ZELLIJ_PANE_VAR)?;
@@ -155,10 +155,10 @@ impl HostKind {
         }
     }
 
-    /// The surface this process runs in, whichever host tells it: the first host of the three that does.
+    /// The surface this process runs in, whichever host tells it: the first host of the live ones that does.
     #[must_use]
     pub fn own_surface(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
-        [Self::Wmux, Self::Cmux, Self::Zellij]
+        [Self::Wmux, Self::Zellij]
             .into_iter()
             .find_map(|host| host.surface_from_env(&lookup))
     }
@@ -432,7 +432,7 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineConfig {
-    /// The terminal host. Detected: cmux on macOS, wmux elsewhere.
+    /// The terminal host. Detected: Zellij on macOS, wmux elsewhere.
     #[serde(default = "HostKind::detected")]
     pub host: HostKind,
     /// Who pushes notifications.

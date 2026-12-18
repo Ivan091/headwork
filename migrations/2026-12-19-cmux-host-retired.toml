@@ -1,0 +1,14 @@
+id = "2026-12-19-cmux-host-retired"
+title = "A Mac whose config names the cmux host moves to Zellij"
+since = "2026-12-19"
+requires = ["headwork"]
+why = """The cmux host adapter is deleted: Zellij is the only real host on macOS (#841 decision 9). A config with \
+[machine] host = "cmux" now fails to start a host with an error naming Zellij. Set host = "zellij" in the machine \
+part of the config (the versioned copy is machines/<machine>/headwork.toml in claude-config) and install Zellij \
+(docs/zellij.md). A Mac already on Zellij needs nothing."""
+check = "headwork doctor"
+
+[[step]]
+kind = "user"
+say = """If `grep -rn 'host = "cmux"' ~/.headwork/config.toml` finds a line, change it to host = "zellij" in the machine's \
+headwork.toml in claude-config, run `bash ~/.claude/install.sh machines/<machine>`, then `headwork doctor`."""

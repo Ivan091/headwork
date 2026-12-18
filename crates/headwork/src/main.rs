@@ -4368,7 +4368,6 @@ fn schedule_command(install: bool, json: bool, out: &mut impl Write) -> Result<E
                     .iter()
                     .filter_map(|program| SystemProbe.which(program)),
             );
-            programs.push(PathBuf::from(headwork_adapters::host::cmux::BUNDLED_CLI));
             let agent = Agent::new(
                 &exe,
                 &user_home,

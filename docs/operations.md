@@ -13,8 +13,7 @@ trigger, a time trigger every 5 minutes as a watchdog (`IgnoreNew`, so it does n
 stop on battery, the current user, no admin, running `headworkw.exe tick --loop` beside the installed `~/.local/bin/headwork.exe`;
 `headwork tick --uninstall` removes it. On macOS the same commands write and load, or unload and delete, the user launch agent
 `~/Library/LaunchAgents/com.headwork.tick.plist` (`launchctl bootstrap`/`bootout gui/<uid>`, `tick --loop` with `RunAtLoad`,
-`KeepAlive` and `ThrottleInterval` 30, output in `<home>/tick.log`, `ops/launchd.rs`); cmux's socket must be in `automation` mode for it (`docs/cmux.md`, "Outside a cmux
-terminal"), and `headwork doctor` (check `tick-agent`) says whether it is loaded. Sessions run either only after the
+`KeepAlive` and `ThrottleInterval` 30, output in `<home>/tick.log`, `ops/launchd.rs`), and `headwork doctor` (check `tick-agent`) says whether it is loaded. Sessions run either only after the
 user's `Allow` tap naming that command; nothing installs it silently.
 
 `headwork tick --loop` runs the same tick over and over in one long-lived process (`ops/tick_loop.rs`,
@@ -33,8 +32,8 @@ child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `dig
 A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log`, and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state. `runaway` keeps dividing by the time since the last full pass, its own last run.
 
-A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh`, wmux and
-cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
+A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh` and wmux
+calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 

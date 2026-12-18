@@ -60,7 +60,7 @@ impl Machine {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
         let host = if cfg!(target_os = "macos") {
-            "cmux"
+            "zellij"
         } else {
             "wmux"
         };

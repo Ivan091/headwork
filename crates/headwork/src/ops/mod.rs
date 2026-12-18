@@ -106,7 +106,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::git::{FakeGit, Gh, GitHost};
 use headwork_adapters::host::TerminalHost;
-use headwork_adapters::host::cmux::{Cli as CmuxCli, Cmux};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::wmux::{Cli as WmuxCli, Wmux};
 use headwork_adapters::host::zellij::{Cli as ZellijCli, Zellij};
@@ -252,9 +251,9 @@ fn build_host(
         HostKind::Wmux => Ok(Box::new(Wmux::new(WmuxCli::locate(
             config.machine.host_bin.as_deref().map(Path::new),
         )))),
-        HostKind::Cmux => Ok(Box::new(Cmux::new(CmuxCli::locate(
-            config.machine.host_bin.as_deref().map(Path::new),
-        )))),
+        HostKind::Cmux => bail!(
+            "[machine] host = \"cmux\" is retired: cmux has no adapter any more; set host = \"zellij\" (docs/zellij.md)"
+        ),
     }
 }
 

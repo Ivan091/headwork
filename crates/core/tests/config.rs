@@ -46,9 +46,9 @@ fn each_host_reads_the_surface_a_program_runs_in_from_its_own_variables() {
         "wmux"
     );
     assert_eq!(
-        HostKind::Cmux.surface_from_env(cmux).as_deref(),
-        Some("UUID-1"),
-        "cmux"
+        HostKind::Cmux.surface_from_env(cmux),
+        None,
+        "cmux is retired and tells no surface"
     );
     assert_eq!(
         HostKind::Zellij.surface_from_env(zellij).as_deref(),

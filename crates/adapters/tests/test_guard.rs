@@ -20,7 +20,6 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use headwork_adapters::host::HostError;
-use headwork_adapters::host::cmux::{Cli as CmuxCli, Runner as _};
 use headwork_adapters::host::wmux::{Cli as WmuxCli, Runner as _};
 use headwork_adapters::host::zellij::{Cli as ZellijCli, Runner as _};
 use headwork_adapters::proc::{
@@ -151,10 +150,6 @@ fn helper_guarded() {
         WmuxCli::locate(Some(&missing)).run(&["close-workspace", "w"]),
         "wmux close-workspace",
     );
-    refused(
-        CmuxCli::locate(Some(&missing)).run(&["rpc", "workspace.close", "{}"]),
-        "cmux workspace.close",
-    );
 }
 
 #[test]
@@ -177,7 +172,6 @@ fn refusals_are_errors_and_each_is_logged() {
         "refused=zellij -s headwork action close-tab-by-id 1".to_owned(),
         "refused=zellij attach -b headwork".to_owned(),
         "refused=wmux close-workspace w".to_owned(),
-        "refused=cmux rpc workspace.close {}".to_owned(),
     ];
     assert_eq!(lines.len(), expected.len(), "one line per refusal: {log}");
     for (line, wanted) in lines.iter().zip(&expected) {
