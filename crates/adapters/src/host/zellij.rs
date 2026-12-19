@@ -1322,6 +1322,25 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
+    /// Sends `kill-session` or `delete-session` for `session`; a session that is gone is not an error. The event
+    /// [`EVENT_SESSION_CLOSED`] is recorded only when the command itself succeeded, so a session that was already gone
+    /// is not logged as closed by headwork.
+    #[track_caller]
+    fn send_session_verb(&self, verb: &str, session: &str) -> Result<(), HostError> {
+        let ran = self.runner.run(None, &[verb, session]).map(drop);
+        if ran.is_ok() {
+            self.record_event(EVENT_SESSION_CLOSED, format!("{session}: {verb}"));
+        }
+        tolerate_gone(ran)
+    }
+
+    /// Kills, then deletes, `session`.
+    #[track_caller]
+    fn end_session(&self, session: &str) -> Result<(), HostError> {
+        self.send_session_verb("kill-session", session)?;
+        self.send_session_verb("delete-session", session)
+    }
+
     fn record_event(&self, kind: &'static str, text: String) {
         if let Ok(mut events) = self.events.lock() {
             events.push(HostEvent { kind, text });
@@ -1853,15 +1872,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             if !sessions.is_live(&name) && !sessions.is_exited(&name) {
                 continue;
             }
-            let mut killed =
-                tolerate_gone(self.runner.run(None, &["kill-session", &name]).map(drop));
-            if killed.is_ok() {
-                self.record_event(EVENT_SESSION_CLOSED, format!("{name}: kill-session"));
-                killed = tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop));
-                if killed.is_ok() {
-                    self.record_event(EVENT_SESSION_CLOSED, format!("{name}: delete-session"));
-                }
-            }
+            let killed = self.end_session(&name);
             drop(std::fs::remove_dir_all(self.labels.join(&name)));
             drop(std::fs::remove_file(self.touched_marker(&name)));
             match killed {
@@ -1886,7 +1897,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             return Ok((WorkspaceId(name), false));
         }
         if sessions.is_exited(&name) {
-            tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop))?;
+            self.send_session_verb("delete-session", &name)?;
             drop(std::fs::remove_dir_all(self.labels.join(&name)));
             if let Ok(mut resets) = self.resets.lock() {
                 resets.push(name.clone());
@@ -2135,14 +2146,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             self.record_event(EVENT_SHARED_SESSION_KEPT, text);
             return Ok(());
         }
-        tolerate_gone(self.runner.run(None, &["kill-session", session]).map(drop))?;
-        self.record_event(EVENT_SESSION_CLOSED, format!("{session}: kill-session"));
-        tolerate_gone(
-            self.runner
-                .run(None, &["delete-session", session])
-                .map(drop),
-        )?;
-        self.record_event(EVENT_SESSION_CLOSED, format!("{session}: delete-session"));
+        self.end_session(session)?;
         drop(std::fs::remove_dir_all(self.labels.join(session)));
         Ok(())
     }

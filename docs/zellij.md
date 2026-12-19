@@ -305,8 +305,8 @@ it whole (`af6b718a`).
 
 ### Host-close log (#876)
 
-Every closing command (`kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `quit`, `action
-close-tab*`, `close-pane`, `quit`; wmux `close-*` and `agent kill`) appends a line to
+Every closing command (`kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `quit`, and `action`
+`close-tab*`, `close-pane`, `quit`; wmux `close-*` and `agent kill`) appends a line to
 `%LOCALAPPDATA%/headwork/host-closes.log` (macOS `~/Library/Application Support/headwork/`, else `$XDG_DATA_HOME` or
 `~/.local/share`) before it runs and an `outcome` line after: time, host, command, Rust caller, pid, argv, ancestry (pid and
 image), `HEADWORK_HOME`, whether `HEADWORK_TEST_TMP` is set, the guard's under-test verdict and any refusal. It rotates at

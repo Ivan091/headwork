@@ -89,7 +89,7 @@ impl Runner for Cli {
     fn run_as(&self, caller: Option<&str>, args: &[&str]) -> Result<String, HostError> {
         let caller_location = std::panic::Location::caller();
         let mut refusal = None;
-        if headwork_core::test_guard::wmux_closes(args) {
+        if headwork_core::test_guard::wmux_guarded(args) {
             let command = args.join(" ");
             if let Some(message) = crate::test_guard::host_refusal(
                 "wmux",

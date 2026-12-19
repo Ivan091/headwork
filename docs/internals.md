@@ -384,8 +384,7 @@ under test when that pid is in the spawn record with a start time no later than 
 for the target of `judge_kill`). The refusal's caller is the real one: `#[track_caller]` runs through `Runner::run`,
 `attach`, `run_as` and the host operations that close. Every closing command sent to a host (not only under test) is also
 one line in the machine-wide `host-closes.log` (`host_close_log.rs`, `docs/decisions/2026-12-19-host-close-log.md`,
-`docs/zellij.md`)
-(`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
+`docs/zellij.md`). Decisions: `docs/decisions/2026-12-17-tests-never-end-real-processes.md`.
 
 ## The tick loop
 

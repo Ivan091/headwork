@@ -159,9 +159,62 @@ fn refusals_are_errors_and_each_is_logged() {
         .env(ROLE, "guarded")
         .env(PARENT, std::process::id().to_string())
         .env("HEADWORK_TEST_TMP", dir.path())
+        .env("HEADWORK_HOST_CLOSE_LOG", dir.path().join("closes.log"))
         .status()
         .unwrap();
     assert!(status.success(), "the guarded helper passed");
+    let closes = std::fs::read_to_string(dir.path().join("closes.log")).unwrap();
+    let starts: Vec<Vec<&str>> = closes
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|fields| fields.get(1) == Some(&"close"))
+        .collect();
+    let field = |fields: &[&str], name: &str| {
+        fields
+            .iter()
+            .find_map(|field| field.strip_prefix(name))
+            .map(str::to_owned)
+    };
+    let commands: Vec<&str> = starts.iter().map(|fields| fields[3]).collect();
+    assert_eq!(
+        commands,
+        [
+            "kill-session headwork",
+            "-s headwork action close-tab-by-id 1",
+            "kill-session hw-test-guard",
+            "close-workspace w"
+        ],
+        "every closing command is logged, attach is not: {closes}"
+    );
+    for fields in &starts {
+        assert_eq!(
+            field(fields, "under_test=").as_deref(),
+            Some("yes"),
+            "{fields:?}"
+        );
+        assert!(
+            field(fields, "caller=").is_some_and(|caller| caller.contains("test_guard.rs")),
+            "{fields:?}"
+        );
+    }
+    let refused: Vec<bool> = starts
+        .iter()
+        .map(|fields| field(fields, "refused=").is_some_and(|why| why != "no"))
+        .collect();
+    assert_eq!(
+        refused,
+        [true, true, false, true],
+        "the let-through session is not refused"
+    );
+    let outcomes = closes
+        .lines()
+        .filter(|line| line.contains("\toutcome\t"))
+        .count();
+    assert_eq!(outcomes, starts.len(), "each start has its outcome line");
+    assert!(
+        !dir.path().join("host-closes.log").exists(),
+        "the override wins over the test redirect"
+    );
     let log = std::fs::read_to_string(dir.path().join(REFUSED_LOG)).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     let expected = [

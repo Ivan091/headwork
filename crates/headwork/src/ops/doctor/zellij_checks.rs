@@ -179,49 +179,85 @@ fn config_text() -> Option<String> {
 
 /// What a Zellij config does with `Ctrl q`, read from its text.
 ///
-/// Zellij's built-in default binds it to `Quit`, which ends the whole session for every client. Each `bind` or `unbind`
-/// that names `"Ctrl q"` decides it, the last one winning; `keybinds clear-defaults=true` drops the built-in binding.
+/// Zellij's built-in default binds it to `Quit` in `shared_except "locked"`, which ends the whole session for every client.
+/// Only a `bind` or `unbind` that names `"Ctrl q"` directly in `keybinds` or in a `shared` or `shared_except` block
+/// decides it (the last one winning); a bind inside one mode block (`normal`, `pane`) leaves the others on `Quit`, and a
+/// `clear-defaults=true` counts only on the `keybinds` node itself. This is a text scan, not a KDL parser: what it cannot
+/// place, it reads as still quitting.
 fn ctrl_q_quits(config: Option<&str>) -> bool {
     let Some(text) = config else {
         return true;
     };
     let tokens = tokens(text);
-    let mut quits = !tokens.iter().any(|token| token == "clear-defaults=true");
+    let mut quits = true;
+    let mut stack: Vec<String> = Vec::new();
+    let mut node: Option<String> = None;
+    let mut fresh = true;
     let mut at = 0;
     while let Some(token) = tokens.get(at) {
         at += 1;
-        let unbind = token == "unbind";
-        if !unbind && token != "bind" {
-            continue;
-        }
-        let mut names_ctrl_q = false;
-        while let Some(key) = tokens.get(at).filter(|key| key.starts_with('"')) {
-            names_ctrl_q |= key == "\"Ctrl q\"";
-            at += 1;
-        }
-        let mut body_quits = false;
-        if tokens.get(at).is_some_and(|token| token == "{") {
-            let mut depth = 0_u32;
-            while let Some(inner) = tokens.get(at) {
-                at += 1;
-                match inner.as_str() {
-                    "{" => depth += 1,
-                    "}" => depth = depth.saturating_sub(1),
-                    word => body_quits |= word == "Quit",
+        match token.as_str() {
+            "\n" => fresh = true,
+            "}" => {
+                stack.pop();
+                fresh = true;
+            }
+            "{" => {
+                stack.push(node.take().unwrap_or_default());
+                fresh = true;
+            }
+            word if fresh => {
+                fresh = false;
+                node = Some(word.to_owned());
+                if word != "bind" && word != "unbind" {
+                    continue;
                 }
-                if depth == 0 {
-                    break;
+                let unbind = word == "unbind";
+                let mut names_ctrl_q = false;
+                while let Some(key) = tokens.get(at).filter(|key| key.starts_with('"')) {
+                    names_ctrl_q |= key == "\"Ctrl q\"";
+                    at += 1;
+                }
+                let mut body_quits = false;
+                if tokens.get(at).is_some_and(|token| token == "{") {
+                    let mut depth = 0_u32;
+                    while let Some(inner) = tokens.get(at) {
+                        at += 1;
+                        match inner.as_str() {
+                            "{" => depth += 1,
+                            "}" => depth = depth.saturating_sub(1),
+                            "\n" => {}
+                            action => body_quits |= action == "Quit",
+                        }
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+                let decides = stack
+                    .last()
+                    .is_some_and(|parent| parent == "keybinds" || parent.starts_with("shared"));
+                if names_ctrl_q && decides {
+                    quits = !unbind && body_quits;
+                }
+                node = None;
+                fresh = true;
+            }
+            word => {
+                if node.as_deref() == Some("keybinds")
+                    && stack.is_empty()
+                    && matches!(word, "clear-defaults=true" | "clear-defaults=#true")
+                {
+                    quits = false;
                 }
             }
-        }
-        if names_ctrl_q {
-            quits = !unbind && body_quits;
         }
     }
     quits
 }
 
-/// The tokens of KDL text without its `//` comments: quoted strings (quotes kept), braces, and bare words.
+/// The tokens of KDL text without its `//` comments: quoted strings (quotes kept), braces, bare words, and `"\n"` where a
+/// line or a `;` ends.
 fn tokens(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for line in text.lines() {
@@ -252,6 +288,9 @@ fn tokens(text: &str) -> Vec<String> {
                 if !word.is_empty() {
                     found.push(std::mem::take(&mut word));
                 }
+                if c == ';' {
+                    found.push("\n".to_owned());
+                }
             } else {
                 word.push(c);
             }
@@ -259,6 +298,7 @@ fn tokens(text: &str) -> Vec<String> {
         if !word.is_empty() {
             found.push(word);
         }
+        found.push("\n".to_owned());
     }
     found
 }
@@ -376,6 +416,30 @@ mod tests {
                 Some("keybinds {\n unbind \"Ctrl q\"\n bind \"Ctrl q\" { Quit; }\n}\n"),
                 true,
                 "the last binding wins",
+            ),
+            (
+                Some("keybinds {\n normal {\n bind \"Ctrl q\" { Detach; }\n }\n}\n"),
+                true,
+                "a bind in one mode leaves the other modes on Quit",
+            ),
+            (
+                Some(
+                    "keybinds {\n normal clear-defaults=true {\n bind \"Ctrl g\" { Detach; }\n }\n}\n",
+                ),
+                true,
+                "clear-defaults on a mode block is not the global one",
+            ),
+            (
+                Some(
+                    "keybinds clear-defaults=#true {\n normal { bind \"Ctrl g\" { Detach; } }\n}\n",
+                ),
+                false,
+                "the KDL v2 boolean",
+            ),
+            (
+                Some("keybinds { shared_except \"locked\" { bind \"Ctrl q\" { Detach; }; }; }"),
+                false,
+                "braces and semicolons on one line",
             ),
         ];
         for (text, expected, why) in cases {
