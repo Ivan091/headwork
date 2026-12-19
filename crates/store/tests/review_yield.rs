@@ -215,8 +215,10 @@ fn reviews_from_before_the_record_are_backfilled_and_marked() {
     finish_with_findings(&mut store, id);
     drop(store);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("DROP TABLE review_yield; PRAGMA user_version = 68;")
-        .unwrap();
+    conn.execute_batch(
+        "DROP TABLE review_yield; DROP TABLE pr_listing_marks; PRAGMA user_version = 68;",
+    )
+    .unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
     let rows = store.review_yield("").unwrap();

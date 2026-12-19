@@ -82,7 +82,8 @@ fn go_item(store: &mut Store, text: &str) -> i64 {
 
 const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
      ALTER TABLE pr_comments DROP COLUMN dismissed;
-     DROP TABLE review_yield;";
+     DROP TABLE review_yield;
+     DROP TABLE pr_listing_marks;";
 
 #[test]
 fn the_migrations_seed_the_in_progress_and_needs_you_limits_at_five() {
