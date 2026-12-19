@@ -1730,8 +1730,36 @@ impl<'b> Run<'_, 'b> {
             self.applied(rule, Some(task.id), detail)?;
         }
         if end == PrEnd::Merged {
+            if moved == Some(FindingId::PrMerged) && task.keep {
+                self.rearm_review_plan(task)?;
+            }
             self.name_items(task)?;
         }
+        Ok(())
+    }
+
+    /// Plans the next pull request's review of a keep task again, at the level of its latest review, once a pull request
+    /// merged and no plan stands.
+    fn rearm_review_plan(&mut self, task: &Task) -> Result<()> {
+        let fresh = self.store.task(task.id)?;
+        if fresh.review_plan.is_some() {
+            return Ok(());
+        }
+        let Some(level) = self
+            .store
+            .reviews_of(task.id)?
+            .last()
+            .map(|review| review.level)
+        else {
+            return Ok(());
+        };
+        let actor = self.actor();
+        self.store.set_review_plan(
+            task.id,
+            Some(level),
+            headwork_core::DecidedBy::Judged,
+            actor,
+        )?;
         Ok(())
     }
 
@@ -3308,7 +3336,8 @@ impl<'b> Run<'_, 'b> {
         screen: &watch::Screen,
     ) -> Result<bool> {
         let (cause, verdict) = self.stuck_verdict(id, session, busy)?;
-        Ok(verdict.nudge_due(&cause, state, screen).is_some())
+        let keep = self.store.task(id)?.keep;
+        Ok(verdict.nudge_due(&cause, state, screen, keep).is_some())
     }
 
     /// Types the nudge due for the cause into the session's pane (see `StuckVerdict::nudge_due`) and returns whether it
@@ -3327,7 +3356,8 @@ impl<'b> Run<'_, 'b> {
         if !self.acts(TickStage::Nudge) {
             return Ok(false);
         }
-        let Some(line) = verdict.nudge_due(cause, state, screen) else {
+        let keep = self.store.task(id)?.keep;
+        let Some(line) = verdict.nudge_due(cause, state, screen, keep) else {
             return Ok(false);
         };
         let word = cause.word();
