@@ -109,6 +109,32 @@ pub struct RetryFacts {
     pub plan: RetryPlan,
     /// Whether the task its block names was its analyzer.
     pub lost_analyzer: bool,
+    /// Whether the task linked to it, when interrupted by a lost session, can be resumed now.
+    pub revival: Revival,
+}
+
+/// Whether the task linked to an item is interrupted by a lost session (`process-lost`, its session gone) and, when it
+/// is, whether it can be resumed at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revival {
+    /// No such task: the item is retried only as a lost or partial one.
+    None,
+    /// Interrupted by a lost session and resumable now.
+    Ready,
+    /// Interrupted by a lost session, but dispatch is paused or the machine is not in normal mode.
+    Paused,
+    /// Interrupted by a lost session, but the project has no room for a session now.
+    NoRoom,
+}
+
+/// What a retry that is admitted does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RetryRoute {
+    /// Starts a new task for the item from its plan, as a resume's respawn does.
+    Respawn,
+    /// Resumes the interrupted task of the item in a fresh session at once.
+    Resume,
 }
 
 /// What a retry respawns an item from.
@@ -126,7 +152,9 @@ pub enum RetryPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RetryRefusal {
     /// It is not blocked `task_lost` or `partial`.
-    #[error("is not blocked by a lost or partial task: only such an item is retried")]
+    #[error(
+        "is not blocked by a lost or partial task and its task is not interrupted by a lost session: only such an item is retried"
+    )]
     NotLost,
     /// It belongs to an epic, whose runner respawns it.
     #[error("belongs to an epic: its runner respawns it")]
@@ -142,6 +170,17 @@ pub enum RetryRefusal {
     /// The task it lost was its analyzer.
     #[error("lost its analyzer: re-analyze it; a retry would start work no one reviewed")]
     LostAnalyzer,
+    /// Its task is interrupted by a lost session, but dispatch is paused.
+    #[error(
+        "its task is interrupted by a lost session, but dispatch is paused: the tick resumes it once dispatch runs again, \
+         or resume it by hand with `headwork resume --despite-pause`"
+    )]
+    Paused,
+    /// Its task is interrupted by a lost session, but there is no room to resume it now.
+    #[error(
+        "its task is interrupted by a lost session, but its project has no room for a session now: the tick resumes it once there is"
+    )]
+    NoRoom,
 }
 
 /// Why the user may not retry an item, or `None` when the retry is admitted.
@@ -170,6 +209,36 @@ pub const fn retry_refusal(facts: &RetryFacts) -> Option<RetryRefusal> {
         Some(RetryRefusal::LostAnalyzer)
     } else {
         None
+    }
+}
+
+/// What the user's retry of an item does, or why it is refused.
+///
+/// An item whose linked task is interrupted by a lost session (`process-lost`, session gone) has its task resumed at
+/// once when it can be ([`Revival::Ready`]), and is refused with the reason when dispatch is paused or there is no room;
+/// a top-level plain item only (an epic's child is its runner's, an epic is no task's). Any other item is retried as
+/// [`retry_refusal`] says, and respawns.
+///
+/// # Errors
+///
+/// The refusal, as above.
+pub const fn retry_route(facts: &RetryFacts) -> Result<RetryRoute, RetryRefusal> {
+    if matches!(facts.revival, Revival::None) {
+        return match retry_refusal(facts) {
+            Some(refusal) => Err(refusal),
+            None => Ok(RetryRoute::Respawn),
+        };
+    }
+    if facts.has_parent {
+        return Err(RetryRefusal::EpicChild);
+    }
+    if matches!(facts.kind, ItemKind::Epic) {
+        return Err(RetryRefusal::Epic);
+    }
+    match facts.revival {
+        Revival::Paused => Err(RetryRefusal::Paused),
+        Revival::NoRoom => Err(RetryRefusal::NoRoom),
+        Revival::Ready | Revival::None => Ok(RetryRoute::Resume),
     }
 }
 
@@ -485,6 +554,7 @@ mod tests {
                     RetryPlan::Missing
                 },
                 lost_analyzer,
+                revival: Revival::None,
             };
             assert_eq!(retry_refusal(&facts), want, "{facts:?}");
         }
@@ -494,6 +564,7 @@ mod tests {
             kind: Item,
             plan: RetryPlan::TaskBrief,
             lost_analyzer: false,
+            revival: Revival::None,
         };
         assert_eq!(
             retry_refusal(&from_brief),
@@ -518,6 +589,75 @@ mod tests {
             !RetryRefusal::NotLost.to_string().contains('#'),
             "no item id in core"
         );
+    }
+
+    fn route_of(
+        revival: Revival,
+        block: Option<BlockReason>,
+        has_parent: bool,
+        kind: ItemKind,
+    ) -> Result<RetryRoute, RetryRefusal> {
+        retry_route(&RetryFacts {
+            block,
+            has_parent,
+            kind,
+            plan: RetryPlan::Analyzed,
+            lost_analyzer: false,
+            revival,
+        })
+    }
+
+    #[test]
+    fn a_retry_resumes_an_interrupted_task_at_once_or_says_why_not() {
+        use ItemKind::{Epic, Item};
+        let lost = Some(BlockReason::TaskLost);
+        assert_eq!(
+            route_of(Revival::Ready, None, false, Item),
+            Ok(RetryRoute::Resume)
+        );
+        assert_eq!(
+            route_of(Revival::Ready, lost, false, Item),
+            Ok(RetryRoute::Resume)
+        );
+        assert_eq!(
+            route_of(Revival::Paused, None, false, Item),
+            Err(RetryRefusal::Paused)
+        );
+        assert_eq!(
+            route_of(Revival::NoRoom, None, false, Item),
+            Err(RetryRefusal::NoRoom)
+        );
+        assert_eq!(
+            route_of(Revival::Ready, None, true, Item),
+            Err(RetryRefusal::EpicChild)
+        );
+        assert_eq!(
+            route_of(Revival::Ready, None, false, Epic),
+            Err(RetryRefusal::Epic)
+        );
+    }
+
+    #[test]
+    fn a_retry_without_an_interrupted_task_is_the_lost_item_rule() {
+        use ItemKind::Item;
+        let lost = Some(BlockReason::TaskLost);
+        assert_eq!(
+            route_of(Revival::None, None, false, Item),
+            Err(RetryRefusal::NotLost)
+        );
+        assert_eq!(
+            route_of(Revival::None, lost, false, Item),
+            Ok(RetryRoute::Respawn)
+        );
+        let never_analyzed = RetryFacts {
+            block: Some(BlockReason::Partial),
+            has_parent: false,
+            kind: Item,
+            plan: RetryPlan::Missing,
+            lost_analyzer: false,
+            revival: Revival::None,
+        };
+        assert_eq!(retry_route(&never_analyzed), Err(RetryRefusal::NotAnalyzed));
     }
 
     #[test]

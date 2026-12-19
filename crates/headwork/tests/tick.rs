@@ -7872,6 +7872,64 @@ fn a_session_the_user_ended_is_not_resumed() {
     assert_eq!(count(&w, "auto-resume"), 0);
 }
 
+#[test]
+fn a_retry_resumes_the_interrupted_task_of_an_item_at_once_and_starts_the_cap() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand"]);
+    let task = lost_task(&mut w, "sand");
+    link_item(&mut w, ids[0], &task);
+    assert_eq!(count(&w, "auto-resume"), 0, "the tick has not resumed it");
+    let env = env_as!(w, Actor::User);
+    let retried = headwork::ops::resume_backlog::retry(&mut w.store, &env, ids[0]).unwrap();
+    assert!(retried.resumed, "{retried:?}");
+    assert_eq!(retried.respawned.task, "demo-sand", "{retried:?}");
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Spawning,
+        "a fresh session starts"
+    );
+    assert_eq!(count(&w, "auto-resume"), 1, "the tick's cap counts it");
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(
+        count(&w, "auto-resume"),
+        1,
+        "no second resume from the tick"
+    );
+}
+
+#[test]
+fn a_retry_of_a_working_task_is_refused_and_a_paused_one_says_why() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand", "Dust"]);
+    let (working_task, _) = working(&mut w, "sand");
+    link_item(&mut w, ids[0], &working_task);
+    let env = env_as!(w, Actor::User);
+    let refused = headwork::ops::resume_backlog::retry(&mut w.store, &env, ids[0]).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("not blocked by a lost or partial task"),
+        "{refused:#}"
+    );
+    assert_eq!(state(&w, &working_task), TaskState::Working, "left alone");
+    let lost = lost_task(&mut w, "dust");
+    link_item(&mut w, ids[1], &lost);
+    w.store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
+    let env = env_as!(w, Actor::User);
+    let paused = headwork::ops::resume_backlog::retry(&mut w.store, &env, ids[1]).unwrap_err();
+    assert!(
+        format!("{paused:#}").contains("dispatch is paused"),
+        "{paused:#}"
+    );
+    assert_eq!(state(&w, &lost), TaskState::Interrupted, "not resumed");
+    let started = headwork::ops::backlog::start(&mut w.store, &env, ids[1]).unwrap_err();
+    let text = format!("{started:#}");
+    assert!(
+        text.contains("already works on it") && text.contains("interrupted"),
+        "{text}"
+    );
+    assert!(text.contains("dispatch runs again"), "{text}");
+}
+
 fn session_end(w: &World, task: &Task, session: &str, reason: &str) {
     w.store
         .append_event(

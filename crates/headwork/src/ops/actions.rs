@@ -1515,6 +1515,7 @@ mod tests {
             queue,
             unlinked: None,
             uncounted: None,
+            resumed: false,
         }
     }
 

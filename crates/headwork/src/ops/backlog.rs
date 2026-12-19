@@ -505,7 +505,10 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     } else {
         Overshoot::check(store)?
     };
-    let mut change = start_item(store, env, id)?;
+    let mut change = match start_item(store, env, id) {
+        Ok(change) => change,
+        Err(error) => return Err(explain_interrupted(store, id, error)),
+    };
     if runs_epic {
         change.queue = super::spawn::pump(store, env)?;
     }
@@ -513,6 +516,28 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
         .map(|over| over.record(store, env, "start", Some(id)))
         .transpose()?;
     Ok(change)
+}
+
+/// A refused start of an item whose task "already works on it" while that task is interrupted by a lost session: the
+/// refusal says why it does not run and when the tick resumes it; any other error is returned as it was.
+fn explain_interrupted(store: &Store, id: i64, error: anyhow::Error) -> anyhow::Error {
+    if !format!("{error:#}").contains("already works on it") {
+        return error;
+    }
+    let note = store
+        .backlog_item(id)
+        .ok()
+        .and_then(|item| item.task)
+        .and_then(|linked| store.task(TaskId(linked.id)).ok())
+        .and_then(|task| {
+            super::resume_backlog::interrupted_note(store, &task)
+                .ok()
+                .flatten()
+        });
+    match note {
+        Some(note) => Refusal::wrong_state(format!("{error:#}: {note}")).into(),
+        None => error,
+    }
 }
 
 /// A start without the queue pump: what [`start`] and [`approve_item`] do to the item, and what the item runner does

@@ -81,10 +81,10 @@ const LAUNCH_RETRY_AFTER_S: u64 = 60;
 const LAUNCH_RETRY_UNTIL_S: u64 = 3600;
 
 /// Seconds a task must have been interrupted before the tick resumes it by itself.
-const AUTO_RESUME_SETTLE_S: u64 = 600;
+pub(super) const AUTO_RESUME_SETTLE_S: u64 = 600;
 
 /// Seconds after one automatic resume of a task during which the tick resumes it no more.
-const AUTO_RESUME_CAP_S: u64 = 12 * 3600;
+pub(super) const AUTO_RESUME_CAP_S: u64 = 12 * 3600;
 
 /// The event of a notice for the user held while the host did not answer, with its `rule`
 /// and `text`.
@@ -107,8 +107,25 @@ const EVENT_HOST_DOWN: &str = "host-down";
 /// The event of the host answering again after a `host-down`.
 const EVENT_HOST_UP: &str = "host-up";
 
+/// Whether the task became interrupted because its session was lost (`process-lost`) and that session was not ended by
+/// the user: a `SessionEnd` leaves the session `ended`, a lost one `gone`.
+pub(super) fn lost_not_ended(store: &Store, id: TaskId) -> Result<bool> {
+    Ok(store
+        .trigger_of_transition_to(id, TaskState::Interrupted)?
+        .as_deref()
+        == Some(
+            Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            }
+            .name(),
+        )
+        && store
+            .session_of(id)?
+            .is_some_and(|session| session.state == SessionState::Gone))
+}
+
 /// The event of an automatic resume of an interrupted task, with its `outcome`.
-const EVENT_AUTO_RESUME: &str = "auto-resume";
+pub(super) const EVENT_AUTO_RESUME: &str = "auto-resume";
 
 /// The topic of the ask about a worktree that cannot be removed.
 pub(super) const WORKTREE_TOPIC: &str = "worktree";
@@ -1155,11 +1172,10 @@ impl<'b> Run<'_, 'b> {
                 .as_deref()
                 .filter(|_| !task.shape.is_part())
                 .map(|w| WorkspaceId(w.to_owned()));
-            if surface_present(
-                self.env().host,
-                workspace.as_ref(),
-                &SurfaceId(surface.to_owned()),
-            )? {
+            let surface = SurfaceId(surface.to_owned());
+            if super::close::foreign_label(self.env().host, task, &surface)?.is_none()
+                && surface_present(self.env().host, workspace.as_ref(), &surface)?
+            {
                 return Ok(true);
             }
         }
@@ -1296,20 +1312,7 @@ impl<'b> Run<'_, 'b> {
     /// Whether the task became interrupted because its session was lost (`process-lost`) and that session was not ended by
     /// the user: a `SessionEnd` leaves the session `ended`, a lost one `gone`.
     fn lost_not_ended(&self, id: TaskId) -> Result<bool> {
-        Ok(self
-            .store
-            .trigger_of_transition_to(id, TaskState::Interrupted)?
-            .as_deref()
-            == Some(
-                Trigger::ProcessLost {
-                    machine: MachineMode::Normal,
-                }
-                .name(),
-            )
-            && self
-                .store
-                .session_of(id)?
-                .is_some_and(|session| session.state == SessionState::Gone))
+        lost_not_ended(self.store, id)
     }
 
     fn waiting_on_trust(&self, id: TaskId) -> Result<bool> {
@@ -1454,7 +1457,9 @@ impl<'b> Run<'_, 'b> {
                 .as_deref()
                 .map(|w| WorkspaceId(w.to_owned()));
             let surface = SurfaceId(surface.to_owned());
+            let task = self.store.task(id)?;
             if self.report.host_up
+                && !super::close::skip_foreign(self.store, self.env(), &task, &surface)?
                 && surface_present(self.env().host, workspace.as_ref(), &surface)?
             {
                 super::close::close_surface_or_workspace(

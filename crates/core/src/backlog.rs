@@ -66,8 +66,9 @@ pub use refine::{
 pub use relation::{Relation, with_relation_note};
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,
-    ResumeAction, ResumeFacts, ResumeStanding, RetryFacts, RetryPlan, RetryRefusal, StillBlocked,
-    one_line_text, render_backlog_section, resume_action, retry_refusal,
+    ResumeAction, ResumeFacts, ResumeStanding, RetryFacts, RetryPlan, RetryRefusal, RetryRoute,
+    Revival, StillBlocked, one_line_text, render_backlog_section, resume_action, retry_refusal,
+    retry_route,
 };
 pub use status::{
     BacklogActor, BacklogStatus, Block, BlockReason, DESK_PLAN_REASON, DateEffect, DeskPlanFacts,
