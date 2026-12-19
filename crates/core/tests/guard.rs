@@ -4231,7 +4231,19 @@ fn stop_with_comments_of_the_user() {
             None,
             "a worker that asked the user may stop",
         ),
-        (StopFacts { keep: true, ..new }, None, "a keep task"),
+        (
+            StopFacts { keep: true, ..new },
+            Some(RuleId::StopPrComment),
+            "a keep task still gets its comments",
+        ),
+        (
+            StopFacts {
+                keep: true,
+                ..delivered
+            },
+            Some(RuleId::StopUnfinished),
+            "a keep task answers a delivered comment before it stops",
+        ),
         (
             StopFacts {
                 role: Role::Worker,

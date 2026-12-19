@@ -78,7 +78,6 @@ pub struct StopFacts<'a> {
 /// The refusals that deliver a comment of the user's on the task's pull request or hold the stop until it is answered.
 fn check_pr_comments(facts: &StopFacts<'_>) -> Option<Decision> {
     let working = facts.role == Role::Worker
-        && !facts.keep
         && facts
             .task
             .is_some_and(crate::pr_comments::state_takes_comments);
