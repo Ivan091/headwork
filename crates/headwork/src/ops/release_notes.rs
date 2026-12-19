@@ -4,7 +4,7 @@
 //! delivered.
 //!
 //! The pull requests come from the first-parent history of the range (merge commits and squash commits); a pull request is
-//! tied to an item through the store, and without the store through an `item-<id>-` or `e<epic>-<id>-` branch name. The
+//! tied to an item through the store, and without the store through an `i<id>-`, `item-<id>-` or `e<epic>-<id>-` branch name. The
 //! store only adds the item's title and its epic (a branch-found epic child is
 //! grouped under `Epic #<epic>`), so the same range gives the same lines on a machine without one, such as the release
 //! runner.
@@ -81,11 +81,14 @@ fn ends_name(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with('-')
 }
 
-/// The item (and epic) in a branch named `item-<id>[-<slug>]` or `e<epic>-<id>[-<slug>]`, after the last `/`.
+/// The item (and epic) in a branch named `i<id>[-<slug>]` (or the older `item-<id>[-<slug>]`) or `e<epic>-<id>[-<slug>]`, after the last `/`.
 #[must_use]
 pub fn branch_item(branch: &str) -> Option<BranchItem> {
     let name = branch.rsplit('/').next().unwrap_or(branch);
-    if let Some(tail) = name.strip_prefix("item-") {
+    if let Some(tail) = name
+        .strip_prefix("item-")
+        .or_else(|| name.strip_prefix('i'))
+    {
         let (item, rest) = leading_number(tail)?;
         return ends_name(rest).then_some(BranchItem { item, epic: None });
     }

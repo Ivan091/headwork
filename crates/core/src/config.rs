@@ -695,7 +695,8 @@ pub struct LayoutConfig {
     /// The most panes headwork splits a workspace into before workers stack as tabs; above 4 it acts as 4, since no pane
     /// is cut smaller than a quarter.
     pub panes: NonZeroU32,
-    /// The title of a worker's pane or tab. `{name}` is `<project>-<slug>`, `{role}` the kind of session (`lead`, `part`,
+    /// The title of a worker's pane or tab. `{shown}` is the name shown in the Claude app (the slug, or `<project>-<slug>`
+    /// on a clash), `{slug}` the slug, `{name}` is `<project>-<slug>`, `{role}` the kind of session (`lead`, `part`,
     /// `reviewer` or `worker`), `{model}` the model, `{effort}` the effort word, or `?` when it is unknown, `{title}` the title of the
     /// item the task works on, empty when it has none.
     #[serde(skip_serializing)]
@@ -703,7 +704,39 @@ pub struct LayoutConfig {
 }
 
 /// The default `[layout] title`.
-pub const DEFAULT_TITLE: &str = "{name}";
+pub const DEFAULT_TITLE: &str = "{shown}";
+
+/// The facts a pane or tab title template is filled from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TitleFacts<'a> {
+    /// `<project>-<slug>`.
+    pub name: &'a str,
+    /// The task's slug.
+    pub slug: &'a str,
+    /// The shown name: the slug, or the full name when another project's live task has the slug.
+    pub shown: &'a str,
+    /// The kind of session.
+    pub role: &'a str,
+    /// The model.
+    pub model: &'a str,
+    /// The effort word, when known.
+    pub effort: Option<&'a str>,
+    /// The title of the item the task works on, empty when it has none.
+    pub title: &'a str,
+}
+
+impl TitleFacts<'_> {
+    fn fill(&self, template: &str) -> String {
+        template
+            .replace("{title}", self.title)
+            .replace("{name}", self.name)
+            .replace("{slug}", self.slug)
+            .replace("{shown}", self.shown)
+            .replace("{role}", self.role)
+            .replace("{model}", self.model)
+            .replace("{effort}", self.effort.unwrap_or("?"))
+    }
+}
 
 impl Default for LayoutConfig {
     fn default() -> Self {
@@ -716,26 +749,10 @@ impl Default for LayoutConfig {
 }
 
 impl LayoutConfig {
-    /// The title of a worker's pane or tab: the template with `{name}`, `{role}`, `{model}`, `{effort}` and `{title}` filled in.
+    /// The title of a worker's pane or tab: the template with its placeholders filled in.
     #[must_use]
-    #[expect(
-        clippy::literal_string_with_formatting_args,
-        reason = "the placeholders are the config template's own, not format arguments"
-    )]
-    pub fn title_for(
-        &self,
-        name: &str,
-        role: &str,
-        model: &str,
-        effort: Option<&str>,
-        title: &str,
-    ) -> String {
-        self.title
-            .replace("{title}", title)
-            .replace("{name}", name)
-            .replace("{role}", role)
-            .replace("{model}", model)
-            .replace("{effort}", effort.unwrap_or("?"))
+    pub fn title_for(&self, facts: &TitleFacts<'_>) -> String {
+        facts.fill(&self.title)
     }
 }
 
@@ -1458,8 +1475,8 @@ pub const DEFAULT_PART_TITLE: &str = "{part}";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LeadsConfig {
-    /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name,
-    /// `{role}`, `{model}`, `{effort}` and `{title}` as in `[layout] title`.
+    /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name, `{slug}`
+    /// and `{shown}` as in `[layout] title`, `{role}`, `{model}`, `{effort}` and `{title}` as in `[layout] title`.
     #[serde(skip_serializing)]
     pub part_title: String,
     /// A lead asks the user before its task closes: its own close and the tick's merged-grace close wait for the
@@ -1572,28 +1589,14 @@ impl LeadsConfig {
         self.ask_before_close && close == CloseMode::AutoWhenClean
     }
 
-    /// A part's tab title: `part_title` with its placeholders filled in.
+    /// A part's tab title: `part_title` with its placeholders filled in, `{part}` being `part`.
     #[must_use]
     #[expect(
         clippy::literal_string_with_formatting_args,
         reason = "the placeholders are the config template's own, not format arguments"
     )]
-    pub fn title_for(
-        &self,
-        part: &str,
-        name: &str,
-        role: &str,
-        model: &str,
-        effort: Option<&str>,
-        title: &str,
-    ) -> String {
-        self.part_title
-            .replace("{title}", title)
-            .replace("{part}", part)
-            .replace("{name}", name)
-            .replace("{role}", role)
-            .replace("{model}", model)
-            .replace("{effort}", effort.unwrap_or("?"))
+    pub fn title_for(&self, part: &str, facts: &TitleFacts<'_>) -> String {
+        facts.fill(&self.part_title.replace("{part}", part))
     }
 }
 

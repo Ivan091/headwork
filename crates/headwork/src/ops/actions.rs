@@ -745,6 +745,7 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::ParkRefused(_)
         | StoreError::NotQueued(_)
         | StoreError::NameTaken(_)
+        | StoreError::AmbiguousSlug { .. }
         | StoreError::UnknownRule(_)
         | StoreError::NotALead { .. }
         | StoreError::UnknownOutput(_)

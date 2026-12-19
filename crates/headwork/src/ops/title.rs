@@ -1,4 +1,4 @@
-//! The title of a worker's pane or tab: the task name by default, from `[layout] title`.
+//! The title of a worker's pane or tab: the shown name (the slug, `names::shown_name`) by default, from `[layout] title`.
 //!
 //! wmux keeps a title set with `rename-surface` apart from the one a program sets by escape sequence, so Claude's own
 //! title never replaces it. It is set when a pane opens (spawn and resume), re-asserted on every tick when it changed (the
@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use headwork_adapters::host::SurfaceId;
+use headwork_core::config::TitleFacts;
 use headwork_core::lead::part_label;
+use headwork_core::names::shown_name;
 use headwork_core::{REVIEW_KIND, TaskShape};
 use headwork_store::{Store, Task};
 use serde::Serialize;
@@ -36,29 +38,57 @@ pub struct Retitled {
 /// Fails when the store cannot read a part's lead.
 pub fn title_of(store: &Store, env: &Env<'_>, task: &Task) -> Result<String> {
     let name = task.name.to_string();
+    let shown = shown_of(store, task)?;
     let effort = effort::of_task(env.home, env.config, task);
     let role = role_of(task);
     let title = item_title_of(store, task.id.0)?;
+    let facts = TitleFacts {
+        name: &name,
+        slug: task.slug().as_str(),
+        shown: &shown,
+        role,
+        model: task.model.as_str(),
+        effort: Some(effort.as_str()),
+        title: &title,
+    };
     Ok(match task.shape {
         TaskShape::Part { parent } => {
             let lead = store.task(parent)?;
             env.config.leads.title_for(
                 part_label(task.slug().as_str(), lead.slug().as_str()),
-                &name,
-                role,
-                task.model.as_str(),
-                Some(effort.as_str()),
-                &title,
+                &facts,
             )
         }
-        TaskShape::Lead | TaskShape::Plain => env.config.layout.title_for(
-            &name,
-            role,
-            task.model.as_str(),
-            Some(effort.as_str()),
-            &title,
-        ),
+        TaskShape::Lead | TaskShape::Plain => env.config.layout.title_for(&facts),
     })
+}
+
+/// The name a task shows: the Remote Control name its newest session started with, or, for a task with no session yet,
+/// the one a spawn would give it ([`shown_name`]).
+///
+/// # Errors
+///
+/// Fails when the store cannot read the sessions or the live tasks.
+pub fn shown_of(store: &Store, task: &Task) -> Result<String> {
+    if let Some(session) = store.sessions_of_task(task.id)?.into_iter().next() {
+        return Ok(session.rc_name);
+    }
+    shown_for_new(store, task)
+}
+
+/// The name a new session of `task` shows in the Claude app and its tab ([`shown_name`]).
+///
+/// # Errors
+///
+/// Fails when the store cannot read the live tasks.
+pub fn shown_for_new(store: &Store, task: &Task) -> Result<String> {
+    let slug = task.slug().as_str();
+    let live = store.live_projects_with_slug(slug)?;
+    Ok(shown_name(
+        task.project().as_str(),
+        slug,
+        live.iter().map(|project| (project.as_str(), slug)),
+    ))
 }
 
 fn item_title_of(store: &Store, task: i64) -> Result<String> {

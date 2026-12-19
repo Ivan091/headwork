@@ -552,7 +552,7 @@ fn a_start_that_fails_frees_the_slot_for_the_next_idea_and_waits_an_hour() {
     let first = w.idea("Failing idea");
     let second = w.idea("Good idea");
     w.sql(&format!(
-        "CREATE TRIGGER refuse_first BEFORE INSERT ON tasks WHEN NEW.slug GLOB 'idea-{first}-*'
+        "CREATE TRIGGER refuse_first BEFORE INSERT ON tasks WHEN NEW.slug GLOB 'a{first}-*'
          BEGIN SELECT RAISE(ABORT, 'no task for the first idea'); END;"
     ));
     w.pump();

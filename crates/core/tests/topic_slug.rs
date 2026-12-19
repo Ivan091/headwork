@@ -82,11 +82,11 @@ fn a_topic_slug_falls_back_to_the_text_and_then_to_nothing() {
 fn the_builders_keep_their_prefixes() {
     assert_eq!(
         analysis_slug(767, "Better session names", "", "headwork"),
-        "idea-767-better-session-names"
+        "a767-better-session-names"
     );
     assert_eq!(
         item_slug(767, "Better session names", "", "headwork"),
-        "item-767-better-session-names"
+        "i767-better-session-names"
     );
     assert_eq!(
         child_slug(753, 765, "Voyager library 8: volcanoes", "", "me-sim"),
@@ -96,7 +96,7 @@ fn the_builders_keep_their_prefixes() {
         plan_file_name(767, "Better session names", "", "headwork"),
         "767-better-session-names.md"
     );
-    assert_eq!(item_id_prefix(767), "item-767");
+    assert_eq!(item_id_prefix(767), "i767");
     assert_eq!(child_id_prefix(753, 765), "e753-765");
     assert!(
         item_slug(767, "Better session names", "", "headwork").starts_with(&item_id_prefix(767))

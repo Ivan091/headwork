@@ -104,6 +104,14 @@ pub enum StoreError {
     /// A live task already has the name.
     #[error("a live task `{0}` already exists")]
     NameTaken(String),
+    /// A bare slug names tasks of several projects.
+    #[error("the slug `{slug}` is ambiguous: {candidates}; name one as <project>-<slug>")]
+    AmbiguousSlug {
+        /// The slug.
+        slug: String,
+        /// The full names it could mean, comma separated.
+        candidates: String,
+    },
     /// No active rule has this id.
     #[error("no active rule with id {0}")]
     UnknownRule(i64),

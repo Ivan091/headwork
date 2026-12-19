@@ -409,7 +409,7 @@ fn open_pane(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<String> {
             id: session_id.clone(),
             task_id: Some(task.id),
             role: Role::Worker,
-            rc_name: task.name.to_string(),
+            rc_name: super::title::shown_for_new(store, task)?,
             host: env.config.machine.host.as_str().to_owned(),
             host_workspace: Some(workspace.to_string()),
             host_surface: None,

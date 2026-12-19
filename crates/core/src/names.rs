@@ -172,6 +172,26 @@ impl TaskName {
     }
 }
 
+/// The name a task shows in the Claude app and, by default, in its tab.
+///
+/// It is the task's slug, or `<project>-<slug>` when a live task of another project (`live`, as `(project, slug)` pairs) has the same slug. Only free slugs can clash, since item ids
+/// are global.
+#[must_use]
+pub fn shown_name<'a>(
+    project: &str,
+    slug: &str,
+    live: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let clash = live
+        .into_iter()
+        .any(|(other, other_slug)| other_slug == slug && other != project);
+    if clash {
+        format!("{project}-{slug}")
+    } else {
+        slug.to_owned()
+    }
+}
+
 impl fmt::Display for TaskName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}-{}", self.project, self.slug)
@@ -302,5 +322,18 @@ mod tests {
             TaskName::resolve("other-x", &projects).is_none(),
             "unknown project"
         );
+    }
+
+    #[test]
+    fn shown_name_is_the_slug_unless_another_project_has_it_live() {
+        let cases = [
+            ("alone", vec![], "i7-x"),
+            ("own task only", vec![("headwork", "i7-x")], "i7-x"),
+            ("other slug", vec![("me-sim", "i8-y")], "i7-x"),
+            ("clash", vec![("me-sim", "i7-x")], "headwork-i7-x"),
+        ];
+        for (label, live, want) in cases {
+            assert_eq!(shown_name("headwork", "i7-x", live), want, "{label}");
+        }
     }
 }

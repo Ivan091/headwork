@@ -42,8 +42,9 @@ pub use epic::{
     EpicLimits, EpicStep, ItemBrief, ReplanBrief, ReplanCause, ReplanTrigger, analysis_brief,
     analysis_slug, block_note_from_error, child_brief, child_id_prefix, child_kind_refusal,
     child_refusal, child_slug, counts_against_parallel, epic_step, holds_epic, holds_triggers,
-    holds_writes_line, item_brief, item_id_prefix, item_slug, lost_explore_child, plan_file_name,
-    replan_brief, replan_lost_note, replan_stuck_note, runner_brief, short_slug, topic_slug,
+    holds_writes_line, item_brief, item_id_prefix, item_slug, legacy_item_id_prefix,
+    lost_explore_child, plan_file_name, replan_brief, replan_lost_note, replan_stuck_note,
+    runner_brief, short_slug, topic_slug,
 };
 pub use hold::{
     HoldCandidate, HoldFacts, HoldKind, SCENE_MAX_CHARS, SceneError, StartHold, TaskHolds,

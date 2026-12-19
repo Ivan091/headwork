@@ -126,7 +126,7 @@ pub fn claude_command_with(
     config
         .project(task.project())
         .with_context(|| format!("project `{}` is not configured", task.project()))?;
-    let name = task.name.to_string();
+    let name = session.rc_name.clone();
     let prompt = first_prompt_with(home, task, mode, comments);
     let plugin = super::plugin_files::load(home, exe)?;
     let argv = ClaudeLaunch {

@@ -16,7 +16,7 @@ use anyhow::{Result, anyhow};
 use headwork_core::Actor;
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BlockReason, ItemKind, ItemStatus, Target, block_note_from_error,
-    item_id_prefix,
+    item_id_prefix, legacy_item_id_prefix,
 };
 use headwork_store::{BacklogMove, ItemClaim, Store, TaskId};
 
@@ -332,8 +332,12 @@ fn reconcile(store: &mut Store, env: &Env<'_>, failed: &mut bool) -> Result<()> 
 
 fn relink_or_lose(store: &mut Store, env: &Env<'_>, id: i64) -> Result<()> {
     let item = store.backlog_item(id)?;
-    let base = item_id_prefix(id);
-    match store.live_task_runner_named(&item.draft.project, &base)? {
+    let project = &item.draft.project;
+    let found = match store.live_task_runner_named(project, &item_id_prefix(id))? {
+        Some(task) => Some(task),
+        None => store.live_task_runner_named(project, &legacy_item_id_prefix(id))?,
+    };
+    match found {
         Some(task) => link(store, env, id, task),
         None => lost(store, env, id, NEVER_LINKED),
     }

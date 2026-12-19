@@ -267,7 +267,7 @@ fn spawn_makes_the_worktree_the_workspace_and_the_launcher_pane() {
         SessionState::Starting,
         "starting until the launcher runs"
     );
-    assert_eq!(session.rc_name, "demo-sand", "name");
+    assert_eq!(session.rc_name, "sand", "the shown name is the slug");
     assert_eq!(
         session.host_surface.as_deref(),
         Some(pane.surface.as_str()),
@@ -333,6 +333,35 @@ fn a_failing_worktree_command_fails_the_task_and_logs_why() {
 }
 
 #[test]
+fn the_launcher_names_claude_after_the_stored_rc_name_not_the_task_name() {
+    let mut w = world("builtin");
+    let (task, _) = w.spawn("sand", false);
+    let mut session = w.store.session_of(task.id).unwrap().unwrap();
+    session.rc_name = "kept-name".to_owned();
+    let dir = w.dir.path().join("demo-sand");
+    let command = claude_command(
+        &w.home,
+        &w.config,
+        &task,
+        &session,
+        &dir,
+        Path::new(EXE),
+        StartMode::New,
+    )
+    .unwrap();
+    let args: Vec<String> = command
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let at = |flag: &str| {
+        let index = args.iter().position(|arg| arg == flag).unwrap();
+        args[index + 1].clone()
+    };
+    assert_eq!(at("-n"), "kept-name", "{args:?}");
+    assert_eq!(at("--remote-control"), "kept-name", "{args:?}");
+}
+
+#[test]
 fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
     let mut w = world("builtin");
     let (task, _) = w.spawn("sand", false);
@@ -358,9 +387,9 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
         "--session-id",
         session.id.as_str(),
         "--remote-control",
-        "demo-sand",
+        "sand",
         "-n",
-        "demo-sand",
+        "sand",
         "--model",
         "haiku",
         "--permission-mode",
@@ -808,14 +837,14 @@ mode = \"workspaces\"
 }
 
 #[test]
-fn a_pane_is_titled_with_the_task_name_model_and_effort_when_it_opens() {
+fn a_pane_is_titled_with_the_shown_name_when_it_opens() {
     let mut w = world("builtin");
     let (task, _) = w.spawn("sand", false);
     let surface = surface_of(&w, &task);
     assert!(
         w.host
             .calls()
-            .contains(&format!("rename-surface {surface} demo-sand")),
+            .contains(&format!("rename-surface {surface} sand")),
         "{:?}",
         w.host.calls()
     );
@@ -878,7 +907,7 @@ fn a_spawn_without_an_effort_stores_the_level_the_settings_give_its_model() {
     assert!(
         w.host
             .calls()
-            .contains(&format!("rename-surface {surface} demo-sand")),
+            .contains(&format!("rename-surface {surface} sand")),
         "{:?}",
         w.host.calls()
     );
@@ -1247,10 +1276,7 @@ fn a_part_opens_as_a_tab_of_its_leads_workspace_titled_with_the_part_only() {
     );
     let row = w.store.session_of(review.id).unwrap().unwrap();
     assert_eq!(row.host_place, Some(PlaceKind::Tab), "a tab");
-    assert_eq!(
-        row.rc_name, "demo-plan-review",
-        "the address stays the full name"
-    );
+    assert_eq!(row.rc_name, "plan-review", "the shown name is the slug");
     let surface = surface_of(&w, &review);
     assert!(
         calls.contains(&format!("rename-surface {surface} review")),
@@ -1322,7 +1348,7 @@ part_title = \"{part}|{name}|{model}\"
     assert_eq!(
         titles,
         [
-            ("demo-plan", "demo-plan"),
+            ("demo-plan", "plan"),
             ("demo-plan-review", "review|demo-plan-review|haiku")
         ],
         "the lead keeps [layout] title, the part [leads] part_title"

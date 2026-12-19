@@ -772,29 +772,83 @@ impl Store {
         load_task(&self.conn, id)
     }
 
-    /// Finds a task by `<project>-<slug>` or `<project>/<slug>`: the live one, else the newest closed one.
+    /// Finds a task by `<project>-<slug>` or `<project>/<slug>`: the live one, else the newest closed one. A bare slug
+    /// (the shown name, `names::shown_name`) names the one live task with it, else the newest closed one when exactly
+    /// one project has it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::AmbiguousSlug`] for a bare slug of several projects, or a read error.
+    pub fn find_task(&self, name: &str) -> Result<Option<Task>, StoreError> {
+        let projects = self.projects()?;
+        if let Some(name) = TaskName::resolve(name, projects.iter().map(|project| &project.name))
+            && let Some(task) = self
+                .conn
+                .query_row(
+                    &format!(
+                        "SELECT {TASK_COLUMNS} FROM tasks WHERE project = ?1 AND slug = ?2
+                         ORDER BY state <> 'closed' DESC, id DESC LIMIT 1"
+                    ),
+                    params![name.project().as_str(), name.slug().as_str()],
+                    RawTask::read,
+                )
+                .optional()?
+        {
+            return task.into_task().map(Some);
+        }
+        let Ok(slug) = Slug::new(name) else {
+            return Ok(None);
+        };
+        self.find_task_by_slug(slug.as_str())
+    }
+
+    fn find_task_by_slug(&self, slug: &str) -> Result<Option<Task>, StoreError> {
+        for live in [true, false] {
+            let filter = if live {
+                "state NOT IN ('closed', 'dropped', 'failed')"
+            } else {
+                "state = 'closed'"
+            };
+            let mut statement = self.conn.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM tasks WHERE slug = ?1 AND {filter} ORDER BY id DESC"
+            ))?;
+            let mut tasks = Vec::new();
+            for raw in statement.query_map(params![slug], RawTask::read)? {
+                tasks.push(raw?.into_task()?);
+            }
+            let distinct = tasks
+                .iter()
+                .map(|task| task.project().as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            if distinct.len() > 1 {
+                let mut names: Vec<String> =
+                    tasks.iter().map(|task| task.name.to_string()).collect();
+                names.sort();
+                names.dedup();
+                return Err(StoreError::AmbiguousSlug {
+                    slug: slug.to_owned(),
+                    candidates: names.join(", "),
+                });
+            }
+            if let Some(task) = tasks.into_iter().next() {
+                return Ok(Some(task));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The projects of the live tasks whose slug is `slug`, one entry per task.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn find_task(&self, name: &str) -> Result<Option<Task>, StoreError> {
-        let projects = self.projects()?;
-        let Some(name) = TaskName::resolve(name, projects.iter().map(|project| &project.name))
-        else {
-            return Ok(None);
-        };
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {TASK_COLUMNS} FROM tasks WHERE project = ?1 AND slug = ?2
-                     ORDER BY state <> 'closed' DESC, id DESC LIMIT 1"
-                ),
-                params![name.project().as_str(), name.slug().as_str()],
-                RawTask::read,
-            )
-            .optional()?
-            .map(RawTask::into_task)
-            .transpose()
+    pub fn live_projects_with_slug(&self, slug: &str) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT project FROM tasks WHERE slug = ?1 AND state NOT IN ('closed', 'dropped', 'failed') ORDER BY id",
+        )?;
+        Ok(statement
+            .query_map(params![slug], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Moves a queued task to `spawning` when the start guard passes, with the facts read from the store: the project cap,
