@@ -349,6 +349,18 @@ impl RuleFiles {
         section(&self.worker, heading)
     }
 
+    /// [`Self::worker_section`] with its placeholders filled for `card`'s task, as [`Self::render`] fills them.
+    #[must_use]
+    pub fn filled_worker_section(
+        &self,
+        heading: &str,
+        config: &Config,
+        exe: &Path,
+        card: Option<&Card<'_>>,
+    ) -> String {
+        fill(&self.worker_section(heading), config, exe, card)
+    }
+
     /// The hash of every rules file; a change bumps the rules version.
     #[must_use]
     pub fn hash(&self) -> &str {

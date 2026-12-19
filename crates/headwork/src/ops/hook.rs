@@ -889,10 +889,10 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
     }
 }
 
-/// The user's `silent`, `confirm`, `no review`, `merge auto` or `merge ask` in a task's tab: sets the task's close mode,
-/// clears its planned review or sets its merge mode, logs `flags-set` and tells the session. The close and review words
-/// apply to leads only; the merge words to any task, and `merge auto` runs the same `check_merge` a spawn does.
-/// Empty for every other prompt and session.
+/// The user's `silent`, `confirm`, `no review`, `merge auto`, `merge ask` or `release` in a task's tab: sets the task's
+/// close mode, clears its planned review, sets its merge mode or releases a standing session, logs it and tells the
+/// session. The close and review words apply to leads only; the merge words and `release` to any task, and `merge auto`
+/// runs the same `check_merge` a spawn does. Empty for every other prompt and session.
 fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<String> {
     let Some(task) = call.task else {
         return Ok(String::new());
@@ -900,6 +900,9 @@ fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<Strin
     let Some(parsed) = headwork_core::flags::parse_flag_prompt(prompt) else {
         return Ok(String::new());
     };
+    if parsed == headwork_core::flags::FlagPrompt::Release {
+        return release_prompt(store, call, task);
+    }
     if let Some(mode) = parsed.merge() {
         return merge_prompt(store, call, task, parsed.words(), mode);
     }
@@ -918,6 +921,46 @@ headwork: the user set this task to {}.
         store.set_review_plan(task.id, None, headwork_core::DecidedBy::User, Actor::User)?;
     }
     Ok(reply)
+}
+
+/// The user's `release`: clears the task's `keep` (`keep-cleared`, via `tab`), and the reply carries the worker rules'
+/// `## Closing yourself` section; the session's next rules injection renders the plain worker rules. A task that is no
+/// standing session is left alone.
+fn release_prompt(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
+    if !super::standing::release(
+        store,
+        Actor::User,
+        task.id,
+        super::standing::ReleaseVia::Tab,
+    )? {
+        return Ok("
+headwork: the user typed `release`, but this task is no standing session; nothing changed.
+"
+        .to_owned());
+    }
+    let task = store.task(task.id)?;
+    let files = rules::current(call.env.home, call.env.config)?;
+    let dir = task_dir(store, call.env, &task)?;
+    let card = dir.as_deref().map(|dir| Card {
+        task: &task,
+        dir,
+        parent: None,
+        epic: false,
+        analyzer: false,
+    });
+    let section = files.filled_worker_section(
+        rules::CLOSING_HEADING,
+        call.env.config,
+        call.env.exe,
+        card.as_ref(),
+    );
+    Ok(format!(
+        "
+headwork: the user released this standing session: keep is cleared and the `Standing session` rules no longer apply. \
+Finish what is open, then close yourself:
+
+{section}"
+    ))
 }
 
 /// The user's `merge auto` or `merge ask`: a refused `auto` keeps the mode and logs `flags-refused`; an accepted one

@@ -408,11 +408,44 @@ pub fn begin_own_close(
     git: &dyn GitHost,
     id: TaskId,
 ) -> Result<()> {
+    begin_checked_close(store, env, git, id, CloseGoBy::Task)
+}
+
+/// Where the go to close a lead comes from in a checked close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseGoBy {
+    /// The task's own `Close` ask and close mode decide, as for a worker closing itself.
+    Task,
+    /// The user's close is the go itself, as when the user releases a standing session.
+    User,
+}
+
+/// The checked close: moves the task to `closing` through the lifecycle's checks, or refuses and leaves it as it was.
+///
+/// A task already closing or closed is left alone; a `keep` task is refused, since only the user's release clears it.
+///
+/// # Errors
+///
+/// Fails with the refusal when the task may not close yet, or when the store or the git host fails.
+pub fn begin_checked_close(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: TaskId,
+    go: CloseGoBy,
+) -> Result<()> {
     let before = store.task(id)?;
     if matches!(before.state, TaskState::Closing | TaskState::Closed) {
         return Ok(());
     }
-    let steps = match own_steps(store, env, git, &before) {
+    let checked = if before.keep {
+        Err(anyhow::Error::new(Refusal::guard(
+            headwork_core::Refusal::KeepTask.to_string(),
+        )))
+    } else {
+        own_steps(store, env, git, &before, go)
+    };
+    let steps = match checked {
         Ok(steps) => steps,
         Err(error) => {
             store.append_event(
@@ -549,6 +582,7 @@ fn own_steps(
     env: &Env<'_>,
     git: &dyn GitHost,
     task: &Task,
+    go: CloseGoBy,
 ) -> Result<Vec<Trigger>> {
     let id = task.id;
     if task.state == TaskState::Dropped {
@@ -587,7 +621,10 @@ fn own_steps(
         report_sent: store.report_sent(id)?,
         live_parts: store.live_parts(id)?,
         analysis_unfinished: super::analysis::unfinished(store, id)?,
-        go: close_go(store, env.config, task, merged_pr)?,
+        go: match go {
+            CloseGoBy::Task => close_go(store, env.config, task, merged_pr)?,
+            CloseGoBy::User => CloseGo::Clear,
+        },
         pr,
     };
     let close = Trigger::Close(CloseFacts {

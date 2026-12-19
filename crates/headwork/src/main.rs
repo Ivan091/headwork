@@ -41,6 +41,7 @@ use headwork::ops::sandbox::OfflineGit;
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
+use headwork::ops::standing::{ReleaseVia, release_and_close};
 use headwork::ops::tick::{StageTime, TickCache, TickEnv, tick_pass};
 use headwork::ops::tick_lock::{self, Acquired};
 use headwork::ops::tick_loop::{self, LoopOptions};
@@ -3555,6 +3556,15 @@ fn close_command(
                 env,
                 &*git_host(env.home),
                 task.id,
+                identity.session(),
+            )?
+        } else if task.keep && actor != Actor::Worker {
+            release_and_close(
+                store,
+                env,
+                &*git_host(env.home),
+                task.id,
+                ReleaseVia::Cli,
                 identity.session(),
             )?
         } else {

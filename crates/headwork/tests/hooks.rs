@@ -27,6 +27,7 @@ use headwork::ops::rules::{
     WORKER_RULES, platform_words,
 };
 use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
+use headwork::ops::standing::ReleaseVia;
 use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::FakeHost;
@@ -9842,4 +9843,182 @@ fn the_tick_counts_a_keyed_start_of_an_earlier_turn_as_background_work() {
         headwork::ops::waiting::busy_facts(&w.store, w.task.id, &w.session, None, &Vec::new)
             .unwrap();
     assert!(!facts.background_work, "stopped");
+}
+
+fn keep_cleared(w: &World) -> Vec<EventRecord> {
+    w.events()
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_KEEP_CLEARED)
+        .collect()
+}
+
+#[test]
+fn the_users_close_of_a_clean_standing_session_releases_and_closes_it() {
+    let mut w = world("", true);
+    w.start();
+    w.reported();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let report = headwork::ops::standing::release_and_close(
+        &mut w.store,
+        &env,
+        &w.prs,
+        w.task.id,
+        ReleaseVia::Cli,
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(report.state, TaskState::Closing | TaskState::Closed),
+        "closed through the checked path: {report:?}"
+    );
+    assert!(!w.store.task(w.task.id).unwrap().keep, "keep is cleared");
+    let cleared = keep_cleared(&w);
+    assert_eq!(cleared.len(), 1, "one keep-cleared event");
+    assert_eq!(cleared.first().unwrap().actor, Actor::User, "the user");
+    assert_eq!(cleared.first().unwrap().data["via"], "cli", "from the CLI");
+    assert!(
+        w.transitions()
+            .iter()
+            .any(|(trigger, _)| trigger == "finish"),
+        "the checked finish, not a force-close: {:?}",
+        w.transitions()
+    );
+    assert!(
+        !w.transitions()
+            .iter()
+            .any(|(trigger, _)| trigger == "force-close"),
+        "no force-close: {:?}",
+        w.transitions()
+    );
+}
+
+#[test]
+fn an_open_pull_request_refuses_the_users_close_but_keep_stays_cleared() {
+    let mut w = world("", true);
+    w.start();
+    w.reported();
+    w.prs.set("sand", pr(PrState::Open));
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let refused = headwork::ops::standing::release_and_close(
+        &mut w.store,
+        &env,
+        &w.prs,
+        w.task.id,
+        ReleaseVia::Cli,
+        None,
+    )
+    .unwrap_err();
+    let text = format!("{refused:#}");
+    assert!(
+        text.contains("is released") && text.contains("`done`") && text.contains("still open"),
+        "the reply names the release, `done` and the usual reason: {text}"
+    );
+    assert_eq!(w.state(), TaskState::Working, "the task keeps working");
+    assert!(!w.store.task(w.task.id).unwrap().keep, "keep stays cleared");
+    assert!(
+        w.events().iter().any(|event| event.kind == "close-refused"),
+        "the refusal is logged"
+    );
+}
+
+#[test]
+fn a_worker_never_releases_or_closes_its_own_standing_session() {
+    let mut w = world("", true);
+    w.start();
+    w.reported();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let refused = headwork::ops::close::begin_own_close(&mut w.store, &env, &w.prs, w.task.id);
+    assert!(
+        refused.is_err_and(|error| error.to_string().contains("released by the user")),
+        "a worker's own close is refused"
+    );
+    assert_eq!(w.state(), TaskState::Working, "untouched");
+    for actor in [Actor::Worker, Actor::Hook, Actor::Tick] {
+        let refused =
+            headwork::ops::standing::release(&mut w.store, actor, w.task.id, ReleaseVia::Cli);
+        assert!(
+            refused.is_err_and(|error| error.to_string().contains("released by the user")),
+            "{actor} cannot release"
+        );
+    }
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let refused = headwork::ops::standing::release_and_close(
+        &mut w.store,
+        &env,
+        &w.prs,
+        w.task.id,
+        ReleaseVia::Cli,
+        None,
+    );
+    assert!(refused.is_err(), "a worker's release-and-close is refused");
+    assert!(w.store.task(w.task.id).unwrap().keep, "still standing");
+    assert!(keep_cleared(&w).is_empty(), "nothing cleared");
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity, "done", &json!({ "summary": "built" }));
+    assert!(
+        is_error && text.contains("released by the user"),
+        "done is refused too: {text}"
+    );
+}
+
+#[test]
+fn the_users_typed_release_clears_keep_and_hands_back_closing_yourself() {
+    let mut w = world("", true);
+    w.start();
+    let text = context(&w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "Release." }),
+    ));
+    assert!(
+        text.contains("the user released this standing session") && text.contains(CLOSING_HEADING),
+        "the reply carries the section: {text}"
+    );
+    assert!(
+        text.contains("close demo-sand"),
+        "the section's command is filled: {text}"
+    );
+    assert!(!w.store.task(w.task.id).unwrap().keep, "keep is cleared");
+    let cleared = keep_cleared(&w);
+    assert_eq!(cleared.len(), 1, "one keep-cleared event");
+    assert_eq!(cleared.first().unwrap().data["via"], "tab", "from the tab");
+    assert_eq!(
+        cleared.first().unwrap().actor,
+        Actor::User,
+        "the user's words"
+    );
+    let next = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+    assert!(
+        next.contains(CLOSING_HEADING) && !next.contains("## Standing session"),
+        "the next prompt renders the plain worker rules: {next}"
+    );
+    let again = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(
+        again.contains("no standing session"),
+        "a second release changes nothing: {again}"
+    );
+    assert_eq!(keep_cleared(&w).len(), 1, "still one event");
 }

@@ -309,6 +309,56 @@ fn review_and_merge_guards() {
 }
 
 #[test]
+fn a_released_keep_task_takes_the_ordinary_checked_close() {
+    let merged = task(S::Merged);
+    let keep = TaskSnapshot {
+        keep: true,
+        ..merged
+    };
+    let refused = apply(&keep, &Trigger::Close(READY)).unwrap_err();
+    assert_eq!(refused, Refusal::KeepTask, "a standing session refuses");
+    assert!(
+        refused.to_string().contains("released by the user"),
+        "the refusal names the user's release: {refused}"
+    );
+    let released = TaskSnapshot {
+        keep: false,
+        ..keep
+    };
+    assert_eq!(
+        apply(&released, &Trigger::Close(READY)).map(|step| step.to),
+        Ok(S::Closing),
+        "released and clean: it closes"
+    );
+    assert_eq!(
+        apply(
+            &released,
+            &Trigger::Close(CloseFacts {
+                open_ask: true,
+                ..READY
+            })
+        ),
+        Err(Refusal::OpenAsk),
+        "released with an ask open: the usual refusal"
+    );
+    let working = TaskSnapshot {
+        keep: false,
+        ..task(S::Working)
+    };
+    assert_eq!(
+        apply(
+            &working,
+            &Trigger::Finish(FinishFacts {
+                pr: PrEnd::Open,
+                ..FINISHED
+            })
+        ),
+        Err(Refusal::PrOpen),
+        "released with an open pull request: the usual refusal"
+    );
+}
+
+#[test]
 fn close_guards() {
     let merged = task(S::Merged);
     let keep = TaskSnapshot {
