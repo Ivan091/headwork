@@ -8415,11 +8415,8 @@ fn a_review_ask_of_a_task_without_an_item_or_a_question_attaches_nothing() {
         }),
     );
     assert_eq!(
-        w.pre(
-            "AskUserQuestion",
-            &ask_input(&["Good", "Drop it"], "Merge")
-        )
-        .exit,
+        w.pre("AskUserQuestion", &ask_input(&["Good", "Drop it"], "Merge"))
+            .exit,
         0
     );
     let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
