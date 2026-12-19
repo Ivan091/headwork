@@ -354,6 +354,7 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let plugin = format!("{}/plugin", w.home.root().display()).replace('\\', "/");
+    let settings = format!("{plugin}/settings.json");
     let expected_start = [
         "--session-id",
         session.id.as_str(),
@@ -369,9 +370,11 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
         "high",
         "--plugin-dir",
         plugin.as_str(),
+        "--settings",
+        settings.as_str(),
         "--",
     ];
-    assert_eq!(args.get(..15).unwrap(), expected_start, "{args:?}");
+    assert_eq!(args.get(..17).unwrap(), expected_start, "{args:?}");
     assert!(
         args.last()
             .unwrap()
