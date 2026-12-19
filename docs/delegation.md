@@ -92,9 +92,8 @@ Risks:
    `opus` without a reason), keeps design, integration and the final diff read, and does not use `fork` for work
    (forks inherit the whole context and model). A short "when to delegate" list from the section above. Same model
    ladder as parts.
-2. **Subagent model guard** (code): the `PreToolUse` hook already sees `Agent` calls. Log `subagent-model` (shadow,
-   like the other rules) when a worker, lead or part (not a review part) starts an `Agent` subagent on Opus without a
-   line `Opus because: <why>` in its prompt, mirroring `part-opus-reason`. Enforceable later by changing its mode in code.
+2. **Subagent model guard** (code): the `PreToolUse` hook already sees `Agent` calls. Refuse (`subagent-opus`, enforced since 2026-12-19) when a worker, lead or part (not a review part) starts an `Agent` subagent on Opus without a
+   line `Opus because: <why>` in its prompt, mirroring `part-opus-reason`.
 3. **Context nudge** (code): the usage reader already knows each main session's context size. When a lead's or
    worker's last response passed `nudge_context_k` (say 200k), the `UserPromptSubmit` or `PostToolUse` hook adds
    one line: hand the next read-heavy step to a subagent, or `/compact`. Once per threshold crossed, not every turn.
