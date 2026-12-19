@@ -297,6 +297,48 @@ fn a_host_session_reset_forgets_the_places_of_gone_sessions_in_it_only() {
     );
 }
 
+#[test]
+fn spawning_after_a_host_session_reset_forgets_the_gone_places_in_it_and_logs_it() {
+    let mut w = world();
+    let (alpha, _) = spawn_task(&mut w, "alpha", false, false);
+    let old = w.store.session_of(alpha.id).unwrap().unwrap();
+    w.store
+        .set_session_place(
+            &old.id,
+            &Place {
+                workspace: "demo#0",
+                surface: "demo:7",
+                pane: None,
+                kind: None,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    w.store
+        .set_session_state(&old.id, SessionState::Gone, Actor::Tick)
+        .unwrap();
+    w.host.reset_numbering("demo");
+    let (beta, _) = spawn_task(&mut w, "beta", false, false);
+    let forgotten = w.store.session_of(alpha.id).unwrap().unwrap();
+    assert_eq!(
+        forgotten.host_surface, None,
+        "alpha's place went with the reset"
+    );
+    let events: Vec<_> = w
+        .store
+        .events(EventFilter {
+            task: Some(beta.id),
+            limit: 200,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "host-places-forgotten")
+        .collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].data["host_session"], "demo", "{events:?}");
+    assert_eq!(events[0].data["sessions"], 1, "{events:?}");
+}
+
 fn update_triggers(store: &Store) -> Vec<serde_json::Value> {
     store
         .events(EventFilter {

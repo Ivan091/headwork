@@ -7930,6 +7930,62 @@ fn a_retry_of_a_working_task_is_refused_and_a_paused_one_says_why() {
     assert!(text.contains("dispatch runs again"), "{text}");
 }
 
+fn stale_events(w: &World, task: &Task) -> usize {
+    w.store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 300,
+        })
+        .unwrap()
+        .iter()
+        .filter(|event| event.kind == "stale-place-skipped")
+        .count()
+}
+
+#[test]
+fn a_launch_retry_does_not_take_another_tasks_pane_on_a_renumbered_surface_for_its_own() {
+    let mut w = world();
+    let sand = spawn_task(&mut w, "sand");
+    w.host.reset_numbering("elsewhere");
+    let rock = spawn_task(&mut w, "rock");
+    let sand_surface = w.store.session_of(sand.id).unwrap().unwrap().host_surface;
+    let rock_surface = w.store.session_of(rock.id).unwrap().unwrap().host_surface;
+    assert_eq!(sand_surface, rock_surface, "the host numbered them alike");
+    time_out_spawn(&mut w, &sand, 90);
+    run_tick(&mut w);
+    let retries = events_named(&w, "launch-retry");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_ne!(retries[0].data["skipped"], "pane exists", "{retries:?}");
+}
+
+#[test]
+fn the_spawn_timeout_cleanup_leaves_a_pane_alone_that_another_task_holds_now() {
+    let mut w = world_with(true);
+    let sand = spawn_task(&mut w, "sand");
+    w.host.reset_numbering("elsewhere");
+    let rock = spawn_task(&mut w, "rock");
+    sql_for(
+        &w,
+        &format!(
+            "UPDATE sessions SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1000 seconds') WHERE task_id = {}",
+            sand.id.0
+        ),
+    );
+    run_tick(&mut w);
+    assert_eq!(state(&w, &sand), TaskState::Failed, "sand timed out");
+    assert_eq!(state(&w, &rock), TaskState::Spawning, "rock did not");
+    assert_eq!(stale_events(&w, &sand), 1, "{:?}", w.host.calls());
+    assert!(
+        w.host
+            .panes()
+            .unwrap()
+            .iter()
+            .any(|pane| pane.label == "demo/rock" && pane.running),
+        "rock's pane still runs: {:?}",
+        w.host.calls()
+    );
+}
+
 fn session_end(w: &World, task: &Task, session: &str, reason: &str) {
     w.store
         .append_event(

@@ -1143,7 +1143,10 @@ pub(super) fn foreign_label(
         .panes()?
         .into_iter()
         .find(|pane| {
-            pane.running && &pane.surface == surface && !pane.label.is_empty() && pane.label != own
+            pane.running
+                && &pane.surface == surface
+                && pane.label.contains('/')
+                && pane.label != own
         })
         .map(|pane| pane.label))
 }
