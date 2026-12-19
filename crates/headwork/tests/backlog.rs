@@ -1513,3 +1513,22 @@ fn the_cli_refuses_a_long_text_by_the_shared_rule_and_files_a_long_brief_in_one_
         "{message}"
     );
 }
+
+#[test]
+fn the_cli_edit_refuses_a_field_written_over_its_cap_by_the_shared_rule() {
+    let m = Machine::new();
+    let id = id_of(&m.ok(&["backlog", "add", "me-sim", "Fine"]));
+    for (flag, length, cap) in [
+        ("--text", 8001, 8000),
+        ("--append", 2001, 2000),
+        ("--section", 2001, 2000),
+    ] {
+        let refused = m.run(&["backlog", "edit", &id, flag, &"x".repeat(length)]);
+        assert!(!refused.status.success(), "{flag}");
+        let message = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            message.contains(&format!("is {length} characters, at most {cap}")),
+            "{flag}: {message}"
+        );
+    }
+}
