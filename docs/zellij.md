@@ -83,7 +83,7 @@ both, an idle pane reads `Idle` (also with a dim suggestion after `❯`), a type
 
 `[machine] zellij_sessions = "project"` (opt-in; `"task"`, one session per workspace, is the default) puts each project's
 leads and tasks in one session named after the project, one tab each, titled with what `place::workspace_title` names:
-the task's name for a lead and in `[layout] mode = "workspaces"`, else the project's (so in `panes` and `tabs` mode the
+the task's shown name (`title::shown_of`, the slug, `docs/decisions/2026-12-19-short-tab-titles.md`) for a lead and in `[layout] mode = "workspaces"`, else the project's (so in `panes` and `tabs` mode the
 project's tasks share the one tab named after the project). `place::workspace_for` passes the project as the group of
 `TerminalHost::ensure_workspace_in`; the desk and every console call `TerminalHost::ensure_control_tab`, which puts each in one shared session
 `headwork-control` as a tab titled with its name (`desk`, `console`, `console-2`, ...), touched like any new session; closing

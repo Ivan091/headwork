@@ -109,7 +109,7 @@ with a vertical divider, later workers stack as tabs, and a closed worker's pane
 A larger limit stays rows first because only rows first reaches the grid (`docs/history/decisions.md`, 2026-11-19, two panes
 side by side).
 
-`mode = "workspaces"` gives every worker a workspace of its own, titled with the task name (`<project>-<slug>`) and
+`mode = "workspaces"` gives every worker a workspace of its own, titled with the task's shown name (the slug; `<project>-<slug>` when a live task of another project has the same slug) and
 holding one full-screen pane: no splits, no stacked tabs, and the workspace closes with its worker. Workers opened
 earlier in a project workspace stay where they are. A worker opens a short-lived helper session of its own (a separate
 program in the terminal host, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled

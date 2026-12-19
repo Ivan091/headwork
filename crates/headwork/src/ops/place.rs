@@ -9,12 +9,12 @@
 //! nothing in it holds a session. The choice is [`headwork_core::layout::place`]; this module reads the workspace from
 //! the host as it is now, so panes the user closed or rearranged by hand count as they stand. Workers already open
 //! are never moved, and a pane that still holds a session (another worker's tab) never closes.
-//! `tabs` mode adds tabs. `workspaces` mode gives each worker a workspace of its own, titled with the task's name and
+//! `tabs` mode adds tabs. `workspaces` mode gives each worker a workspace of its own, titled with the task's shown name and
 //! holding one full-screen pane: the fresh workspace's shell is replaced, nothing splits or stacks, and the workspace
 //! closes with its worker.
 //!
 //! A lead task (`docs/leads.md`, section 2) opens like `workspaces` mode whatever `[layout] mode` says: a workspace of
-//! its own titled with its name, the lead full-screen in it. Its parts open as new tabs of the lead's recorded
+//! its own titled with its shown name, the lead full-screen in it. Its parts open as new tabs of the lead's recorded
 //! workspace (found by id, then by the lead's name) and never in a workspace of their own: a part whose lead's
 //! workspace is gone is refused. A part's release closes only its tab; the lead's release closes the workspace with the
 //! helpers still in it.
@@ -147,21 +147,52 @@ pub fn release(
     Ok(())
 }
 
-/// The title of the workspace a task opens in: its own name for a lead and in `workspaces` mode, else its project's.
-/// A part opens in its lead's workspace, found by [`workspace_for`].
-#[must_use]
-pub(super) fn workspace_title(env: &Env<'_>, task: &Task) -> String {
-    match (task.shape, env.config.layout.mode) {
-        (TaskShape::Lead, _) | (TaskShape::Plain, LayoutMode::Workspaces) => task.name.to_string(),
+/// The title of the workspace a task opens in: its shown name ([`title::shown_of`], the newest session's `rc_name`) for
+/// a lead and in `workspaces` mode, else its project's. The `[layout] title` template is not used: the title is a
+/// lookup key and stays stable. A part opens in its lead's workspace, found by [`workspace_for`].
+///
+/// # Errors
+///
+/// Fails when the store cannot read the task's sessions or the live tasks.
+pub(super) fn workspace_title(store: &Store, env: &Env<'_>, task: &Task) -> Result<String> {
+    Ok(match (task.shape, env.config.layout.mode) {
+        (TaskShape::Lead, _) | (TaskShape::Plain, LayoutMode::Workspaces) => {
+            title::shown_of(store, task)?
+        }
         (TaskShape::Part { .. } | TaskShape::Plain, LayoutMode::Panes | LayoutMode::Tabs)
         | (TaskShape::Part { .. }, LayoutMode::Workspaces) => task.project().as_str().to_owned(),
+    })
+}
+
+fn recorded_workspace_titled(
+    store: &Store,
+    env: &Env<'_>,
+    task: &Task,
+    accepted: &[&str],
+) -> Result<Option<WorkspaceId>> {
+    let Some(id) = store
+        .sessions_of_task(task.id)?
+        .into_iter()
+        .find_map(|session| session.host_workspace)
+        .map(WorkspaceId)
+    else {
+        return Ok(None);
+    };
+    if !env.host.workspace_exists(&id)? {
+        return Ok(None);
     }
+    let open = env.host.workspaces()?;
+    Ok(open
+        .iter()
+        .find(|w| w.id == id && accepted.contains(&w.title.as_str()))
+        .map(|w| w.id.clone()))
 }
 
 /// The workspace a task's session opens in, and whether it was just created.
 ///
-/// A lead or a plain task gets the workspace [`workspace_title`] names, created in `main` when missing. A part gets
-/// its lead's recorded workspace, by id, else the one titled with the lead's name; it never creates one.
+/// A lead or a plain task gets its newest recorded workspace of its sessions when it is still open and titled with the shown
+/// or the full name, else the workspace [`workspace_title`] names, created in `main` when missing. A part gets its
+/// lead's recorded workspace, by id, else the one titled with the lead's shown or full name; it never creates one.
 ///
 /// # Errors
 ///
@@ -173,11 +204,16 @@ pub(super) fn workspace_for(
     main: &Path,
 ) -> Result<(WorkspaceId, bool)> {
     let TaskShape::Part { parent } = task.shape else {
-        let ensured = env.host.ensure_workspace_in(
-            Some(task.project().as_str()),
-            &workspace_title(env, task),
-            main,
-        )?;
+        let title = workspace_title(store, env, task)?;
+        let full = task.name.to_string();
+        if let Some(id) =
+            recorded_workspace_titled(store, env, task, &[title.as_str(), full.as_str()])?
+        {
+            return Ok((id, false));
+        }
+        let ensured = env
+            .host
+            .ensure_workspace_in(Some(task.project().as_str()), &title, main)?;
         for note in env.host.take_notes() {
             store.append_event(
                 env.actor,
@@ -233,7 +269,9 @@ pub(super) fn record_host_events(
 ///
 /// Fails when the host or the store fails, or when neither is open.
 pub(super) fn lead_workspace(store: &Store, env: &Env<'_>, lead: TaskId) -> Result<WorkspaceId> {
-    let title = store.task(lead)?.name.to_string();
+    let lead_task = store.task(lead)?;
+    let title = lead_task.name.to_string();
+    let shown = title::shown_of(store, &lead_task)?;
     let recorded = store
         .session_of(lead)?
         .and_then(|session| session.host_workspace)
@@ -244,7 +282,7 @@ pub(super) fn lead_workspace(store: &Store, env: &Env<'_>, lead: TaskId) -> Resu
         return Ok(id.clone());
     }
     let open = env.host.workspaces()?;
-    match open.iter().find(|w| w.title == title) {
+    match open.iter().find(|w| w.title == title || w.title == shown) {
         Some(workspace) => Ok(workspace.id.clone()),
         None => bail!(
             "the workspace of the lead {title} is gone (recorded: {}); a part or helper opens only in its lead's workspace",
