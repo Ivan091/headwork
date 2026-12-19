@@ -15,6 +15,7 @@ use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::feature_check::open_due;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::BacklogOwner;
+use headwork_core::numbers::Day;
 use headwork_core::{Actor, Config};
 use headwork_store::{BacklogFilter, ItemShape, Store};
 
@@ -127,8 +128,7 @@ impl World {
     }
 }
 
-const MERGED_AT: &str = "2026-12-19T12:00:00.000Z";
-const MERGED_S: i64 = 1_797_681_600;
+const MERGED_S: i64 = 1_797_638_400;
 const DAY: i64 = 86_400;
 
 #[test]
@@ -138,7 +138,7 @@ fn a_merged_numbered_item_gets_its_for_you_check_at_30_days_and_only_once() {
     let exempt = w.add("Fix a typo", &["Number: none (fix)"]);
     let bare = w.add("Old feature", &[]);
     for item in [numbered, exempt, bare] {
-        w.merged(item, MERGED_AT);
+        w.merged(item, &Day::of_epoch(MERGED_S).instant());
     }
     assert!(
         w.open(MERGED_S + 30 * DAY - 1).is_empty(),
