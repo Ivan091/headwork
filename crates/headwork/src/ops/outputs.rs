@@ -164,7 +164,7 @@ pub fn content_hash(text: &str) -> String {
     hex
 }
 
-/// The title of the preview a `Review` ask's file becomes on the ticket.
+/// The title of the preview a `Merge` ask's file becomes on the ticket.
 pub const REVIEW_PREVIEW_TITLE: &str = "Review preview";
 
 /// The facts recorded for a preview or render that points at a file: its size, SHA-256 and media type.
@@ -872,7 +872,7 @@ pub fn store_done_outputs(store: &mut Store, env: &Env<'_>, task: &Task) -> Resu
     Ok(stored)
 }
 
-/// Attaches the file a `Review` ask shows to the item the task works on, as a `preview` output, and returns it.
+/// Attaches the file a `Merge` ask shows to the item the task works on, as a `preview` output, and returns it.
 ///
 /// A file whose hash the item already holds as a current preview is not stored again; that output is returned.
 /// Nothing for a task with no single item, or a file that is gone or is not a file.

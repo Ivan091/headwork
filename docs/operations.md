@@ -122,7 +122,7 @@ project session or `headwork-control` is never killed by a close: only a task's 
 
 ## Notification policy
 
-`[notify] push` says which tick findings reach the phone as a host notification:
+`[notify] push` says which tick conditions reach the phone as a host notification:
 
 ```toml
 [notify]

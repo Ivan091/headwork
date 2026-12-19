@@ -250,6 +250,6 @@ tables, CLI tests on a temporary `HEADWORK_HOME` with fixture transcripts.
 
 ## Deferred
 
-- Budgets per task, with an `over-budget` tick finding and an ask.
+- Budgets per task, with an `over-budget` tick condition and an ask.
 - An HTML report page.
 - Claude Code's OpenTelemetry export, should the classifier's or compaction's tokens ever appear there.

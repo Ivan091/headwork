@@ -721,7 +721,7 @@ impl Store {
             .map(AskId))
     }
 
-    /// Whether the user answered a `Review` ask of `task` (an answer headwork itself wrote does not count).
+    /// Whether the user answered a `Merge` ask of `task` (an answer headwork itself wrote does not count).
     ///
     /// # Errors
     ///

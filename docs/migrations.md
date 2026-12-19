@@ -106,7 +106,7 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   `git cat-file --batch` as the notes). The repository it applies to is the one whose clone resolves that commit, so
   headwork's own checkout; every other project's notes are unchanged. An unsettled note the build does not carry is
   `unreleased` (not `pending`): `migrate list` says "comes with the next release: `headwork update`", and it stays out of
-  the tick finding, digest and `doctor`. A dev build (no commit) and a commit no clone resolves hold nothing back.
+  the tick condition, digest and `doctor`. A dev build (no commit) and a commit no clone resolves hold nothing back.
   The read cache is keyed on the installed commit too, so the first read after `headwork update` sees the change. The
   note's `check` decides, and only `apply` runs it.
 - A note whose commit is not in the local `HEAD` yet gets an implicit first agent step: `git pull --ff-only` in that
@@ -119,7 +119,7 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
 - Pending ignores `check` on purpose: `doctor` and the tick never run a note's command, because a check may be slow,
   need the network or have side effects, and the tick only reads. A note whose `check` would pass stays pending until
   `apply` runs it, which records it applied without running a step; `mark` does the same by hand.
-- Surfacing: `doctor` check `migrations-pending` (warn); tick finding `migration-pending` (reports only, never runs
+- Surfacing: `doctor` check `migrations-pending` (warn); tick condition `migration-pending` (reports only, never runs
   steps, like the standing findings; a repository that cannot be fetched or read is a `tick-error` finding with the reason,
   and one whose notes cannot be read keeps its standing findings); the finding reaches the user through the notifier, and the digest lists the pending notes under "Needs you"
   (the `update.json` notices and the orchestrator's next prompt were removed on 2026-12-08).

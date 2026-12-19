@@ -13,7 +13,7 @@ use headwork_store::{BacklogFilter, EVENT_DIGEST_PUSHED, Store};
 /// How long a decision the tick made for the user stays in the digest.
 const DECIDED_HOURS: u32 = 48;
 
-/// How long a `Review` ask that ended unanswered stays in the digest.
+/// How long a `Merge` ask that ended unanswered stays in the digest.
 const LOST_HOURS: u32 = 72;
 
 /// How long, in minutes, a pull request comment may go undelivered before the digest lists it: a little over one tick.

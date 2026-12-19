@@ -113,7 +113,7 @@ Paused and `dep_paused` items never show here, whatever their owner or date (sec
 3. `migration note <source>/<id>: <title>`: the notes the tick last found pending (its standing `migration-pending`
    findings; nothing is fetched, so a machine whose tick never ran lists none).
 4. `pr <task>: <urls>`: open pull requests waiting for the user (definition below).
-5. `finding <kind> <task> (open 5h)`: standing tick findings older than `finding_hours` (default 3), except
+5. `finding <kind> <task> (open 5h)`: standing tick conditions older than `finding_hours` (default 3), except
    pending notes. Gate findings and `merged-idle` show at once. A `merged-idle` line ends with the cause and the action:
    `: PR merged 2h ago, not closed (<the close's refusal>); to clear: answer the ask` (or stop the job or wait for it,
    give the close go, close the lead's parts, finish the analysis, clear `keep`). Nothing is force-closed; the same text
@@ -1272,7 +1272,7 @@ outputs that reference the file by path; nothing is copied into a folder headwor
   and records, byte for byte, `size`, `sha256` and `media_type` (from the extension; absent for an extension the recorder
   does not serve) in `meta`, next to any `meta` the caller gave. A missing path is refused. Re-adding the same path replaces
   the current row as for any output.
-- A `Review` ask opened by a task that works on exactly one item attaches the file the session last sent with
+- A `Merge` ask opened by a task that works on exactly one item attaches the file the session last sent with
   `SendUserFile` (within `file_window_secs`) as a `preview` output titled `Review preview`, made by the hook, and the
   stored question ends with `(preview: output #<id> on item #<item>)`. An item that already holds a current preview with the
   same `sha256` gets no second row, so asking again about an unchanged file adds nothing. A task with no or several items, a

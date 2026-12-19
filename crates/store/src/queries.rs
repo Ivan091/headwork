@@ -42,7 +42,7 @@ pub const EVENT_FLAGS_SET: &str = "flags-set";
 /// The event a refused flag change (`merge auto` that `check_merge` turned down) logs.
 pub const EVENT_FLAGS_REFUSED: &str = "flags-refused";
 
-/// The event a spawn with `--allow-ask` commands logs; a task that has one keeps the `Review` ask.
+/// The event a spawn with `--allow-ask` commands logs; a task that has one keeps the `Merge` ask.
 pub const EVENT_ALLOW_ASK: &str = "allow-ask";
 
 /// The answer to a Fable approval ask that lets the task start.

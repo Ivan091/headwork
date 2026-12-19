@@ -12,8 +12,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | epic | An item of kind `epic` that groups child items. Only one level deep. |
 | child item | An item whose parent is an epic. The epic runner starts each one when its dependencies are done. Each merges to master on its own; there are no integration branches. |
 | task | A queued or running unit of work, named `<project>-<slug>`. Every task starts from a ticket. It runs one session in its own worktree. |
-| lead | The shape of every top-level task: the session you talk to for that task. |
-| part | A session a lead starts as a tab (`part_spawn`), slug `<lead>-<part>`. A part has no parts of its own. It is not a child item. |
+| part | A session a task starts as a tab (`part_spawn`), slug `<task>-<part>`. A part has no parts of its own. It is not a child item. |
 | kind | A free-text word on a task. `code` is the default for an item and a planned epic child; `spawn` without `--kind` uses `task`, a kind with no special treatment. `explore` is read-only and writes a report. `silent` closes without asking. `review` is a reviewer part. Main-only kinds run in the main checkout with no PR. |
 | `start_now_kinds` | The kinds `backlog start --now` starts without analysis: `code` and `explore`. |
 | owner | `user` or `agent`. An item whose text starts `For you:` is the user's: it is never analyzed, and starting it only records that you are on it. |
@@ -30,9 +29,9 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 |---|---|
 | session | One Claude process. States: `starting`, `live`, `ended`, `gone`. |
 | stored role | Only three values: `worker`, `console`, `desk`. |
-| worker | Any task session, whether lead or part. |
+| worker | Any task session, whether the task's own or a part. |
 | analyzer | An `explore` task linked to one item. It writes the plan; its verdict is `single`, `epic` or `reject`. |
-| reviewer lead | A part of kind `review` that runs a review. It never edits. |
+| reviewer part | A part of kind `review` that runs a review. It never edits. |
 | reviewer / node | A subagent that runs one node of a review flow. |
 | helper | A short-lived program in its own tab (`helper_tab`). |
 | subagent | An `Agent` call inside a session, with no tab. |
@@ -60,7 +59,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | WIP limit | A per-column cap (`headwork limit`); In progress is seeded to 5. It limits only the runners. There are no session caps any more. |
 | dispatch pause | Nothing new starts and nothing stopped comes back; live work keeps running. |
 | runners | Item runner, epic runner, analysis runner. |
-| tick | The reconcile loop: a full pass every 300 s, a fast pass every 60 s. A tick finding is a standing condition it reports. |
+| tick | The reconcile loop: a full pass every 300 s, a fast pass every 60 s. A tick condition is a standing condition it reports. |
 | close | The checked end of a task: session, pane, process tree and worktree removed and verified. |
 | drop / cancel (task) | `task_drop` and `task_cancel` (console tools) both drop the task and close it; they differ only in the reason recorded (`task_drop` takes one, default "dropped from the console"). |
 | backlog cancel | The item becomes `cancelled`. |
@@ -75,12 +74,12 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 |---|---|
 | review level | 0 none; 1 light (the default); 2 standard, with a verify stage; 3 strict, with challengers, a second round and Opus. |
 | review flow | A TOML graph of nodes; the flows are `code` and `plan`. |
-| finding | Severity `important`, `nit` or `doubt`. States run from `open` to `fixed`, `disputed`, `asked`, `user-kept`, and so on. |
+| review finding | Severity `important`, `nit` or `doubt`. States run from `open` to `fixed`, `disputed`, `asked`, `user-kept`, and so on. |
 | merge flag (task) | `ask` or `auto`. The flag table gives `auto` unless the kind is a `done_check` kind or the project's merge policy is `human`; `MergeMode::default()` (`ask`) is only the type's fallback and no task takes it from there. Rules, `spawn --help` and `docs/decisions/2026-12-09-one-merge-flow.md` agree. |
 | merge policy (project) | `deliver` (the default) or `human`. A `human` project refuses `auto`, so its tasks are `ask`. |
-| gate (CPU/GPU) | `headwork gate run cpu|gpu -- <cmd>`. |
-| gate (project) | The project's checks or CI. |
-| gate (`done_check`) | You judge a render before it merges. |
+| gate | `headwork gate run cpu|gpu -- <cmd>`. |
+| checks | The project's CI and its required `gate` job (the name is GitHub's; the word "gate" in headwork means only the CPU/GPU gate). |
+| your check (`done_check`) | You judge a render before it merges. |
 | merged grace | The tick closes a merged, clean, idle task after 10 minutes. |
 
 ## Asks and reporting
@@ -88,7 +87,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | Term | Meaning |
 |---|---|
 | ask | Something waiting on you. Kinds: `question`, `review`, `permission`, `tool`. |
-| named asks | `Review`, `Close`, `Allow`, `Backlog`, `Proposals`. |
+| named asks | `Merge`, `Close`, `Allow`, `Backlog`, `Proposals`. |
 | tick ask | An ask no session owns (keep or delete a worktree, for example). Only `answer` settles it. |
 | inbox | Open asks, PRs waiting on you, stuck sessions. |
 | digest | The "Needs you" list, at most 10 lines. |
@@ -126,16 +125,13 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | `max_workers`, worker slots | WIP limits (2026-12-10) |
 | epic integration branch | each child merges on its own (2026-12-10) |
 | `heavy.sh` | `gate run` |
+| `Review` ask (header) | `Merge` ask; the old header is still accepted (2026-12-19) |
+| the item stage "review" after an analysis | `decision` |
+| lead | task (its extra sessions are parts); `rules/lead.md` and stored values keep the name |
+| keep task | standing session |
+| gate (CI), gate (`done_check`) | checks, your check |
+| park (an item), tick finding | `backlog later`, tick condition |
 
 ## Words with several meanings
 
-| Word | Meanings |
-|---|---|
-| park | 1. machine park; 2. `backlog later`; 3. the `parked` task state |
-| pause / hold / On hold | 1. dispatch pause; 2. `paused` item block (Paused column); 3. start hold; 4. On hold column |
-| blocked | 1. item status; 2. `report` status; 3. a wmux pane's asking state |
-| review | 1. the item stage after an analysis (blocked `decision`); 2. the `Review` ask; 3. a code review |
-| finding | 1. tick finding; 2. review finding |
-| plan / decision | 1. output kinds; 2. a review flow / block reason; 3. tools and docs files |
-| gate | 1. CPU/GPU; 2. CI; 3. `done_check` |
-| slot | 1. a CPU/GPU gate slot; 2. the retired worker slot (see Flow and states) |
+None. Each word below means one thing; the renames of 2026-12-19 are in "Retired words" (`docs/decisions/2026-12-19-one-meaning-per-word.md`).

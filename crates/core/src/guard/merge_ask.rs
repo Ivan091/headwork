@@ -1,5 +1,5 @@
 //! The rules `merge-ask-unanswered` and `merge-auto-comment`: a task whose merge mode is `ask` does not merge before the
-//! user answered its `Review` ask, and a task on `merge: auto` does not merge while a comment of the user's on its pull
+//! user answered its `Merge` ask, and a task on `merge: auto` does not merge while a comment of the user's on its pull
 //! requests has no `pr_reply`, so the asks that remain once every task merges by itself stay real. A merge is a
 //! `gh pr merge` or a run of the project's own delivery command (`scripts/ship.sh`) without
 //! `--no-merge`. A fact that cannot be read refuses the merge.
@@ -12,10 +12,10 @@ const NO_MERGE_FLAG: &str = "--no-merge";
 
 const SCRIPT_LAUNCHERS: [&str; 3] = ["bash", "sh", "zsh"];
 
-/// Whether a task's merge waits on the user's `Review` answer.
+/// Whether a task's merge waits on the user's `Merge` answer.
 ///
-/// `answered` is whether a `Review` ask of the task has the user's answer; `unanswered_comments` is how many comments
-/// of the user's on the task's pull requests have no `pr_reply` yet; they hold an `auto` task whatever a `Review` answer
+/// `answered` is whether a `Merge` ask of the task has the user's answer; `unanswered_comments` is how many comments
+/// of the user's on the task's pull requests have no `pr_reply` yet; they hold an `auto` task whatever a `Merge` answer
 /// said before, and a failed read of them holds it too. An answered ask releases every other merge.
 #[must_use]
 pub fn merge_ask(
@@ -74,7 +74,7 @@ fn is_pr_merge(args: &[&str]) -> bool {
     matches!(rest, ["pr", "merge", ..])
 }
 
-/// The refusal of a merge that the user's `Review` answer has not released.
+/// The refusal of a merge that the user's `Merge` answer has not released.
 pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     let merges_with_gh = command.program_name() == "gh" && {
         let args: Vec<&str> = command.args().iter().map(String::as_str).collect();
@@ -91,7 +91,7 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
         MergeAsk::Clear => None,
         MergeAsk::Unanswered => Some(Decision::deny(
             RuleId::MergeAskUnanswered,
-            "this task's merge mode is `ask`: ask the user with a `Review` question and merge only after they answer",
+            "this task's merge mode is `ask`: ask the user with a `Merge` question and merge only after they answer",
         )),
         MergeAsk::Comments(count) => Some(Decision::deny(
             RuleId::MergeAutoComment,
@@ -109,7 +109,7 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
         MergeAsk::Unread(error) => Some(Decision::deny(
             RuleId::MergeAskUnanswered,
             format!(
-                "could not read whether the `Review` ask is answered: {error}; ask the user with a `Review` question"
+                "could not read whether the `Merge` ask is answered: {error}; ask the user with a `Merge` question"
             ),
         )),
     }

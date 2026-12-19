@@ -79,7 +79,7 @@
   naming the topic when the item's own title is long or vague: the task spawned for it carries those words): it starts the item (its
   task, or an epic's runner once you close). Pass `park` only when the user explicitly said to park the item (in the item
   text, a note, the `analyze` note, or what they typed in your pane), quoting their words; the item then goes back to the
-  backlog. A `reject` verdict stays in Review for the user. Drop is the user's (`backlog cancel`); never cancel it.
+  backlog. A `reject` verdict waits for the user as a `decision`. Drop is the user's (`backlog cancel`); never cancel it.
 - Commit and push the plan file only when it lies under a notes root; a plan file in headwork's home (`<home>/ideas/`) is stored
   on the ticket and never committed. Send the finished file again with `SendUserFile`, `report` one line
   "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule

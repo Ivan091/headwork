@@ -954,7 +954,7 @@ headwork: the user set this task to {words}.
             reply.push_str(&files.worker_section(rules::MERGE_WHEN_CLEAN_HEADING));
         }
         MergeMode::Ask => reply.push_str(
-            "The `Merge when clean` rules no longer apply: raise the `Review` ask and let the user merge.
+            "The `Merge when clean` rules no longer apply: raise the `Merge` ask and let the user merge.
 ",
         ),
     }
@@ -1206,7 +1206,7 @@ fn names_delivery(command: &str, deliver: &str) -> bool {
 }
 
 /// The facts of the rules `merge-ask-unanswered` and `merge-auto-comment`, decided by `guard::merge_ask`: whether a
-/// `Review` ask of the task is answered and how many comments of the user's wait for a `pr_reply`.
+/// `Merge` ask of the task is answered and how many comments of the user's wait for a `pr_reply`.
 fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
     let answered = store
         .review_answered(task.id)
@@ -1651,7 +1651,7 @@ fn open_pr(
         .rfind(|pr| pr.state == "open"))
 }
 
-/// For a `Review` ask of a task linked to a backlog item, attaches the file the session sent last as a preview output of the
+/// For a `Merge` ask of a task linked to a backlog item, attaches the file the session sent last as a preview output of the
 /// item and returns the words that quote its id in the ask; with no file sent, an open recorded pull request becomes a
 /// `link` output of the item and the words quote its number. `None` when the ask is not a review, the task has no single
 /// item, or there is neither a file sent within the file window nor an open pull request.
