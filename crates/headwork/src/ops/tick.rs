@@ -373,6 +373,7 @@ pub fn tick_pass(
     run.stage("items", Run::items)?;
     run.stage("store_backup", Run::store_backup)?;
     run.stage("refine", Run::refine)?;
+    run.stage("feature_checks", Run::feature_checks)?;
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
     run.stage("held_notices", Run::held_notices)?;
@@ -784,6 +785,16 @@ impl<'b> Run<'_, 'b> {
     fn refine(&mut self) -> Result<()> {
         let env = self.env();
         super::refine::daily(self.store, env).map(drop)
+    }
+
+    /// Opens the `For you` feature check of each numbered headwork item that merged 30 days ago (`docs/feature-test.md`).
+    fn feature_checks(&mut self) -> Result<()> {
+        let env = self.env();
+        let now = self.store.instant_ago(0)?;
+        let Some(now_s) = self.store.epoch_of(&now)? else {
+            return Ok(());
+        };
+        super::feature_check::open_due(self.store, env, now_s).map(drop)
     }
 
     /// Pushes the "Needs you" digest once a day (`docs/backlog.md`) through the host notification the findings use. A host

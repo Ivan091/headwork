@@ -195,6 +195,9 @@ pub struct Change {
     /// The warning of a manual start that went past the In progress limit ([`super::limits::Overshoot`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wip_over: Option<String>,
+    /// The warning of a start now of a headwork item that carries no `Number:` line (`docs/feature-test.md`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number_missing: Option<String>,
 }
 
 impl Change {
@@ -221,6 +224,10 @@ impl Change {
             out.push('\n');
         }
         if let Some(text) = &self.wip_over {
+            out.push_str(text);
+            out.push('\n');
+        }
+        if let Some(text) = &self.number_missing {
             out.push_str(text);
             out.push('\n');
         }
@@ -540,6 +547,7 @@ pub(super) fn changed(items: &[BacklogItem]) -> Change {
         spawn_failed: None,
         queue: Vec::new(),
         wip_over: None,
+        number_missing: None,
     }
 }
 
@@ -1068,6 +1076,9 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     }
     let over = Overshoot::check(store)?;
     planned_item_project(env.config, &item.draft.project)?;
+    let number_missing = super::analysis::require_number(store, &item)
+        .err()
+        .map(|refusal| format!("warning: {refusal}; started anyway (`docs/feature-test.md`)"));
     let request = planned_item_request_by(store, env, &item, &plan, DecidedBy::User)?;
     let brief = plan
         .brief
@@ -1086,6 +1097,7 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let spawned = spawn_with_brief(store, env, request, &brief, (id, None, MoveVia::StartNow))?;
     let mut change = changed(&[store.backlog_item(id)?]);
     change.spawned = Some(Started::of(id, None, spawned));
+    change.number_missing = number_missing;
     change.wip_over = over
         .map(|over| over.record(store, env, "start-now", Some(id)))
         .transpose()?;

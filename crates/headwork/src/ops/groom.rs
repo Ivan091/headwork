@@ -86,6 +86,7 @@ pub fn start(store: &mut Store, env: &Env<'_>, project: &str) -> Result<Change> 
         spawn_failed: None,
         queue: Vec::new(),
         wip_over: None,
+        number_missing: None,
     })
 }
 

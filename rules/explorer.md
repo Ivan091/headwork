@@ -60,6 +60,8 @@
 - One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,
   check with `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
   Split so each task is safe on master alone and the user-visible switch is wired last.
+- In project `headwork` each task's brief carries one line `Number: <figure of headwork numbers> from <baseline> to <target>`, or
+  `Number: none (fix)`, `none (deletion)` or `none (docs)`; `analysis_finish` refuses a plan without it (`docs/feature-test.md`).
 - Plan `migration` (true when the task adds a numbered store migration) and `scene` (the me-sim scene id it works on) for
   each task that does; headwork holds a second such task of the project until the first closes.
 - Plan `review` for each task. Name `model` only when it differs from the flag table's (`default_model`). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.

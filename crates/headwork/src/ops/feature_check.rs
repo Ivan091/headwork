@@ -1,0 +1,138 @@
+//! The feature check of a numbered headwork item (`docs/feature-test.md`).
+//!
+//! 30 days after the last pull request of the item merged, a `For you` item "Feature check #N" opens with the figure then
+//! and now (#841 decision 11). Its text says the default is deletion.
+//!
+//! No stored state: an item whose text is the check's title is the record that the check was opened.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Context, Result};
+use headwork_core::backlog::{
+    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, CHECK_AFTER_SECONDS, NUMBERED_PROJECT,
+    NumberLine, check_notes, feature_check_title, number_of,
+};
+use headwork_core::numbers::Day;
+use headwork_store::{BacklogFilter, Store};
+use serde_json::Value;
+
+use super::Env;
+use super::numbers::{Week, report};
+
+/// How far back the merges are read: long enough that a tick that was down for weeks still finds the check due.
+const WINDOW_DAYS: i64 = 60;
+
+/// A figure of `week` for `project`, by its JSON key (`untouched_pct`, `spend.unmanaged_pct`), as text.
+fn figure_in(week: &Week, project: &str, key: &str) -> Option<String> {
+    let whole = serde_json::to_value(week).ok()?;
+    let mine = whole
+        .get("projects")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("project").and_then(Value::as_str) == Some(project));
+    let found = if key.contains('.') {
+        whole.pointer(&format!("/{}", key.replace('.', "/")))
+    } else {
+        mine.and_then(|row| row.get(key))
+            .or_else(|| whole.get("spend").and_then(|spend| spend.get(key)))
+    }?;
+    match found {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => {
+            Some(other.to_string())
+        }
+    }
+}
+
+/// Opens the check of every numbered headwork item whose last pull request merged 30 days or more before `now_s`
+/// (seconds since the epoch) and has none yet; returns the checked items.
+///
+/// # Errors
+///
+/// Fails when the store cannot be read or an item cannot be added.
+pub fn open_due(store: &mut Store, env: &Env<'_>, now_s: i64) -> Result<Vec<i64>> {
+    let since = Day::of_epoch(now_s - WINDOW_DAYS * 86_400).instant();
+    let mut due = Vec::new();
+    for merged in store.merged_items(&since)? {
+        if merged.project != NUMBERED_PROJECT {
+            continue;
+        }
+        let at = store
+            .epoch_of(&merged.merged_at)?
+            .context("cannot read the time of a merge")?;
+        if at + CHECK_AFTER_SECONDS <= now_s {
+            due.push(merged);
+        }
+    }
+    if due.is_empty() {
+        return Ok(Vec::new());
+    }
+    let opened: BTreeSet<String> = store
+        .backlog_items(&BacklogFilter::default())?
+        .into_iter()
+        .map(|item| item.draft.text)
+        .collect();
+    let mut figures = None;
+    let mut checked = Vec::new();
+    for merged in due {
+        let title = feature_check_title(merged.item);
+        if opened.contains(&title) {
+            continue;
+        }
+        let item = store.backlog_item(merged.item)?;
+        let notes = item.draft.notes.join("\n");
+        let brief = store.backlog_plan(merged.item)?.brief.unwrap_or_default();
+        let Ok(line) = number_of([item.draft.text.as_str(), notes.as_str(), brief.as_str()]) else {
+            continue;
+        };
+        let (then, now) = match &line {
+            NumberLine::Figure { figure, .. } => {
+                if figures.is_none() {
+                    figures = Some(report(store, &env.config.usage, Some(&since))?);
+                }
+                let weeks = figures
+                    .as_ref()
+                    .map(|all| all.weeks.as_slice())
+                    .unwrap_or_default();
+                let then = weeks
+                    .iter()
+                    .find(|week| week.monday == merged.week)
+                    .and_then(|week| figure_in(week, &merged.project, figure));
+                let now = weeks
+                    .iter()
+                    .rev()
+                    .find(|week| !week.partial)
+                    .and_then(|week| figure_in(week, &merged.project, figure));
+                (then, now)
+            }
+            NumberLine::Exempt(_) => continue,
+        };
+        let draft = BacklogDraft {
+            project: merged.project.clone(),
+            section: None,
+            text: title,
+            notes: check_notes(
+                merged.item,
+                &item.draft.text,
+                &line,
+                (then.as_deref(), now.as_deref()),
+            ),
+            status: BacklogStatus::Backlog,
+            owner: BacklogOwner::User,
+            added: Some(store.backlog_today()?),
+            not_before: None,
+            due: None,
+            done_on: None,
+            done_note: None,
+        };
+        store.add_backlog_item_for(
+            &draft,
+            env.actor,
+            BacklogActor::from_actor(env.actor, false),
+            None,
+        )?;
+        checked.push(merged.item);
+    }
+    Ok(checked)
+}
