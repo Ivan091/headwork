@@ -27,6 +27,7 @@ const USAGE: &str = "usage: zellij_probe <command> ...
   rename <surface> <title> | focus <surface> | close <surface> | kill <agent>
   blocked <surface> <question> [<key>=<label>...] | unblocked <surface> | notify <text>
   touch <session>     one real-client Enter (the touch); then leave the session with `Ctrl o w` to see it survive
+  stray <session> <surface> <touches>   touches the session that many times, then fails when the DA1 reply is on the surface
   hold -- <argv...>   runs argv in a kill-on-close Job Object and waits, as `headwork launch` runs claude";
 
 const PREFIX: &str = "hw-";
@@ -48,7 +49,32 @@ fn main() -> Outcome {
         writeln!(out, "touched {session}")?;
         return Ok(());
     }
+    if command == "stray" {
+        return stray(&host, &mut out, rest);
+    }
     run(&host, &mut out, command, rest)
+}
+
+const STRAY_REPLY: &str = "61;6;7;21;22;23;24;28;32;42c";
+
+const STRAY_PAUSE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+fn stray(host: &impl TerminalHost, out: &mut impl Write, rest: &[String]) -> Outcome {
+    let session = guarded(&arg(rest, 0, "session")?)?.to_owned();
+    let target = SurfaceId(guarded(&arg(rest, 1, "surface")?)?.to_owned());
+    let touches: u32 = arg(rest, 2, "touches")?.parse()?;
+    let cli = Cli::locate(None);
+    for done in 1..=touches {
+        cli.touch_client(&session, TOUCH_WAIT)?;
+        writeln!(out, "touch {done} of {touches}")?;
+        std::thread::sleep(STRAY_PAUSE);
+    }
+    let screen = host.read_screen(&target, 200)?;
+    if screen.text.contains(STRAY_REPLY) {
+        return Err(format!("the DA1 reply `{STRAY_REPLY}` is on the screen of {target:?}").into());
+    }
+    writeln!(out, "no stray DA1 reply on {target:?}")?;
+    Ok(())
 }
 
 fn guarded(id: &str) -> Result<&str, Box<dyn Error>> {

@@ -74,8 +74,9 @@ const TOUCH_ROWS: u16 = 200;
 /// How long a touch may take in all before it is reported as failed.
 pub const TOUCH_WAIT: Duration = Duration::from_secs(8);
 
-/// The file in a session's label folder that records a successful touch; the tick's safety net skips a session that has
-/// it, because every touch sends the session's focused pane focus events a running Claude may answer with a terminal
+/// The file in a session's label folder that records a successful touch; `Zellij::touch` skips a session that has it, so
+/// a session is touched once in its life, because every touch sends the session's focused pane focus events a running
+/// Claude may answer with a terminal
 /// query, and the reply then lands in its prompt as typed text. A reset of the session removes the folder and the marker.
 const TOUCHED_MARKER: &str = ".entered";
 
@@ -1314,10 +1315,11 @@ impl<R: Runner> Zellij<R> {
         false
     }
 
-    /// Gives `session` one Enter of client input (see [`TerminalHost::touch_untouched`]), at most once a second per
-    /// session in this process. Never fails: the outcome is an event.
+    /// Gives `session` one Enter of client input (see [`TerminalHost::touch_untouched`]) once in its life: a session
+    /// with the [`TOUCHED_MARKER`] is not touched again, and no session more than once a second in this process. Never
+    /// fails: the outcome is an event.
     fn touch(&self, session: &str) {
-        if self.touched_recently(session) {
+        if self.touched_marker(session).is_file() || self.touched_recently(session) {
             return;
         }
         match self.runner.touch_client(session, self.touch_wait) {
