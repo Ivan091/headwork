@@ -1172,7 +1172,7 @@ stop_presence_secs = 0",
     assert_eq!(w.denies().len(), 1, "one would-deny");
     w.pre(
         "AskUserQuestion",
-        &ask_input(&["Merge (Recommended)", "Wait"], "Merge"),
+        &ask_input(&["Merge (Recommended)", "Wait"], "Plan"),
     );
     assert_eq!(w.denies().len(), 2, "a different ask logs its own");
 }
@@ -1236,7 +1236,7 @@ fn a_new_ask_or_a_typed_prompt_supersedes_an_abandoned_one() {
     );
     w.pre(
         "AskUserQuestion",
-        &ask_input(&["Merge (Recommended)", "Wait"], "Merge"),
+        &ask_input(&["Merge (Recommended)", "Wait"], "Plan"),
     );
     assert_eq!(
         open_asks(&w),
@@ -8376,7 +8376,7 @@ fn a_review_ask_attaches_the_file_it_sent_as_a_preview_once_and_quotes_its_id() 
         "tool_input": { "file_path": path },
         "tool_response": {}
     });
-    let asked = ask_input(&["Good, merge (Recommended)", "Drop it"], "Review");
+    let asked = ask_input(&["Good, merge (Recommended)", "Drop it"], "Merge");
     for round in 0..2 {
         w.hook(HookEvent::PostToolUse, &sent);
         assert_eq!(w.pre("AskUserQuestion", &asked).exit, 0, "round {round}");
@@ -8417,7 +8417,7 @@ fn a_review_ask_of_a_task_without_an_item_or_a_question_attaches_nothing() {
     assert_eq!(
         w.pre(
             "AskUserQuestion",
-            &ask_input(&["Good", "Drop it"], "Review")
+            &ask_input(&["Good", "Drop it"], "Merge")
         )
         .exit,
         0
@@ -8460,7 +8460,7 @@ fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
         "a non-review ask attaches nothing"
     );
     std::fs::remove_file(&shot).unwrap();
-    let review = ask_input(&["Good", "Drop it"], "Review");
+    let review = ask_input(&["Good", "Drop it"], "Merge");
     assert_eq!(
         w.pre("AskUserQuestion", &review).exit,
         0,
@@ -8505,7 +8505,7 @@ fn a_file_sent_before_the_file_window_is_not_attached() {
         }),
     );
     std::thread::sleep(std::time::Duration::from_millis(100));
-    let review = ask_input(&["Good", "Drop it"], "Review");
+    let review = ask_input(&["Good", "Drop it"], "Merge");
     w.pre("AskUserQuestion", &review);
     assert_eq!(
         w.store.item_outputs(item).unwrap().current.len(),
