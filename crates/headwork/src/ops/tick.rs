@@ -142,6 +142,12 @@ const EVENT_QUIET_PUSH: &str = "quiet-push";
 /// The seconds a `hook-failed` event keeps the `hook-failing` finding standing.
 const HOOK_FAILING_WINDOW_S: u64 = 30 * 60;
 
+/// Whether a standing (`keep`) session's stall of the cause with this word is left alone: nothing pending and an open
+/// pull request are how it waits, not a stall.
+fn keep_ignores(word: &str) -> bool {
+    word == StuckCause::NothingPending.word() || word == StuckCause::PrOpen(0).word()
+}
+
 fn stuck_key(session: &str) -> String {
     format!("stuck:{session}")
 }
@@ -1939,17 +1945,16 @@ impl<'b> Run<'_, 'b> {
                 continue;
             }
             let task = self.store.task(id)?;
+            if task.keep {
+                continue;
+            }
             let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
-            let reasons = if task.keep {
-                "keep".to_owned()
-            } else {
-                merged_idle_reason(
-                    self.acts(TickStage::MergedGrace),
-                    headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
-                        .err()
-                        .map(|refusal| refusal.to_string()),
-                )
-            };
+            let reasons = merged_idle_reason(
+                self.acts(TickStage::MergedGrace),
+                headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
+                    .err()
+                    .map(|refusal| refusal.to_string()),
+            );
             let text = format!(
                 "{} merged {} min ago and is still open ({reasons})",
                 task.name,
@@ -2782,7 +2787,11 @@ impl<'b> Run<'_, 'b> {
                     )?;
                     continue;
                 }
-                if busy.runs_nothing() && !self.nudge_pending(state, id, &session, busy, &screen)? {
+                let keep = self.store.task(id)?.keep;
+                if !keep
+                    && busy.runs_nothing()
+                    && !self.nudge_pending(state, id, &session, busy, &screen)?
+                {
                     self.keep_nudge_memory(&session.id)?;
                     self.free_idle_slot(state, id, &session.id, clock.idle_age_s.unwrap_or(after))?;
                 } else {
@@ -2823,6 +2832,9 @@ impl<'b> Run<'_, 'b> {
                     continue;
                 };
                 let task = self.store.task(id)?;
+                if task.keep && keep_ignores(&verdict.word) {
+                    continue;
+                }
                 let taken: Vec<Rung> = self
                     .store
                     .ladder_words(id)?
@@ -3172,9 +3184,11 @@ impl<'b> Run<'_, 'b> {
         idle_age_s: Option<u64>,
     ) -> Result<()> {
         let park_after = watch::idle_park_after(state, &self.limits);
-        let parks = park_after
-            .zip(idle_age_s)
-            .is_some_and(|(limit, age)| age >= limit)
+        let keep = self.store.task(id)?.keep;
+        let parks = !keep
+            && park_after
+                .zip(idle_age_s)
+                .is_some_and(|(limit, age)| age >= limit)
             && busy.runs_nothing()
             && self.stuck_verdict(id, session, busy)?.0 == StuckCause::NothingPending;
         if parks {
@@ -3330,6 +3344,9 @@ impl<'b> Run<'_, 'b> {
         let name = self.name(id)?;
         let key = stuck_key(&session.id);
         let (cause, mut verdict) = self.stuck_verdict(id, session, busy)?;
+        if self.store.task(id)?.keep && keep_ignores(cause.word()) {
+            return Ok(());
+        }
         let quiet = self.store.finding_quiet_s(&key)?;
         let nudged = match look {
             Some(look) => self.nudge(state, id, session, &cause, &mut verdict, look)?,

@@ -2914,6 +2914,101 @@ fn a_working_task_quiet_past_the_stuck_limit_but_not_the_park_limit_is_only_stuc
     assert!(!idle_marked(&w, &session), "not marked yet");
 }
 
+fn make_keep(w: &World, task: &Task) {
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute("UPDATE tasks SET keep = 1 WHERE id = ?1", [task.id.0])
+        .unwrap();
+}
+
+#[test]
+fn a_keep_task_quiet_with_nothing_pending_is_neither_parked_nor_reported_stuck() {
+    let mut w = park_world(Some(0));
+    let (task, session) = working(&mut w, "sand");
+    make_keep(&w, &task);
+    for _ in 0..4 {
+        let report = run_tick(&mut w);
+        assert!(!idle_slot_standing(&report), "{:?}", report.lines);
+        assert!(!stuck_standing(&report), "{:?}", report.lines);
+    }
+    assert!(!idle_marked(&w, &session), "its slot is kept");
+    assert!(!notified(&w, "park it as backlog"), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_keep_task_with_an_open_pull_request_is_not_reported_stuck_but_failing_checks_are() {
+    use headwork_core::{ChecksState, Mergeable, PrFacts};
+    let mut w = park_world(None);
+    let (task, _) = working(&mut w, "sand");
+    make_keep(&w, &task);
+    let url = "https://github.com/acme/demo/pull/7";
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: "acme/demo",
+                number: 7,
+                url,
+                state: "open",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    for _ in 0..4 {
+        let report = run_tick(&mut w);
+        assert!(!stuck_standing(&report), "{:?}", report.lines);
+    }
+    let facts = PrFacts {
+        checks: ChecksState::Failing,
+        mergeable: Mergeable::Mergeable,
+        ..PrFacts::default()
+    };
+    w.store.record_pr_facts(task.id, url, &facts).unwrap();
+    run_tick(&mut w);
+    let last = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&last, "demo-sand"),
+        "pr-checks-failing",
+        "{:?}",
+        last.lines
+    );
+}
+
+#[test]
+fn a_keep_task_that_stalls_with_nothing_pending_does_not_climb_the_ladder() {
+    let mut w = world_with(true);
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    make_keep(&w, &task);
+    let surface = stuck_surface(&w, &session);
+    w.host.set_screen(&surface, "done for now\n> ");
+    run_tick(&mut w);
+    run_tick(&mut w);
+    age_findings_minutes(&w, 30);
+    run_tick(&mut w);
+    assert!(ladder_words(&w, &task).is_empty(), "no rung");
+    assert_eq!(state(&w, &task), TaskState::Working);
+}
+
+#[test]
+fn a_keep_task_stays_merged_without_a_merged_idle_finding() {
+    let mut w = world_extra(true, "\n[leads]\nenabled = true\n");
+    let task = merged(&mut w, "sand");
+    make_keep(&w, &task);
+    w.limits.merged_grace = 0;
+    w.limits.merged_idle = 0;
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MergedIdle)
+            .unwrap()
+            .is_empty(),
+        "no merged-idle finding"
+    );
+}
+
 #[test]
 fn a_working_task_is_not_parked_while_a_limit_is_off_or_a_pull_request_is_open() {
     let mut w = park_world(None);

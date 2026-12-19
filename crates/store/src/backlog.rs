@@ -1530,6 +1530,9 @@ pub(crate) fn task_ended(
     let name = task.name.to_string();
     let ended = ended_by(tx, task.id, to)?;
     for id in in_progress {
+        if task.keep && to == TaskState::Merged {
+            continue;
+        }
         let kind = load(tx, id)?.kind;
         let effect = if is_analyzer(tx, id, task.id)? {
             on_analyzer_end(to, &name)

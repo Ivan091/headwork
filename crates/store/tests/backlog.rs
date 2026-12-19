@@ -84,6 +84,10 @@ fn lost(note: &str) -> BacklogStatus {
 }
 
 fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
+    task_keeping(store, config, slug, false)
+}
+
+fn task_keeping(store: &mut Store, config: &Config, slug: &str, keep: bool) -> Task {
     store
         .create_task(
             config,
@@ -95,7 +99,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                     model: None,
                     effort: None,
                     in_main: false,
-                    keep: false,
+                    keep,
                     close: headwork_core::CloseMode::Confirm,
                     review: None,
                     decision: None,
@@ -564,6 +568,27 @@ fn a_merged_task_finishes_its_item_and_keeps_the_link_until_it_closes() {
         (closed.draft.status, closed.task),
         (BacklogStatus::Done, None),
         "the close ends the link"
+    );
+}
+
+#[test]
+fn a_merged_keep_task_leaves_its_item_in_progress() {
+    let (mut store, config) = store();
+    let item = store
+        .add_backlog_item(&draft("Stay open"), Actor::User)
+        .unwrap();
+    let worker = task_keeping(&mut store, &config, "standing", true);
+    link(&mut store, item.id, worker.id).unwrap();
+    merged_pr(&mut store, &worker, 3, "merged");
+    to_merged(&mut store, &worker);
+    let open = store.backlog_item(item.id).unwrap();
+    assert_eq!(
+        (open.draft.status, open.task.map(|task| task.name)),
+        (
+            BacklogStatus::InProgress,
+            Some("me-sim-standing".to_owned())
+        ),
+        "a merge never finishes a standing session's item"
     );
 }
 
