@@ -25,6 +25,8 @@ pub struct WaitFacts {
     pub waiting_ask: bool,
     /// A registered job of the task runs.
     pub running_job: bool,
+    /// A running job of the task holds no gate class: it keeps the session's place.
+    pub ungated_job: bool,
     /// A part of the lead is not closed.
     pub live_part: bool,
     /// Background work of this turn (a background `Bash`, `Monitor`, `Agent` or `Workflow`) has not sent its
@@ -39,6 +41,17 @@ impl WaitFacts {
     #[must_use]
     pub const fn runs_nothing(self) -> bool {
         !self.running_job && !self.live_part && !self.background_work && !self.shell_running
+    }
+
+    /// Whether the session runs registered jobs that all hold a gate class and nothing else: the gate bounds that work, so the
+    /// session may give up its In progress place.
+    #[must_use]
+    pub const fn runs_only_gated_jobs(self) -> bool {
+        self.running_job
+            && !self.ungated_job
+            && !self.live_part
+            && !self.background_work
+            && !self.shell_running
     }
 
     /// Whether the session stops counting toward the In progress limit.
@@ -140,6 +153,41 @@ mod tests {
             assert!(!busy.runs_nothing(), "{busy:?} runs something");
         }
         assert!(WaitFacts::default().runs_nothing(), "nothing runs");
+    }
+
+    #[test]
+    fn only_gated_jobs_run_when_every_job_has_a_gate_and_nothing_else_runs() {
+        let gated = WaitFacts {
+            running_job: true,
+            ..WaitFacts::default()
+        };
+        assert!(gated.runs_only_gated_jobs(), "a gated job alone");
+        assert!(!gated.runs_nothing(), "a job still runs");
+        assert!(!gated.frees_slot(), "no waiting ask");
+        assert!(
+            !WaitFacts::default().runs_only_gated_jobs(),
+            "no job at all"
+        );
+        for kept in [
+            WaitFacts {
+                ungated_job: true,
+                ..gated
+            },
+            WaitFacts {
+                live_part: true,
+                ..gated
+            },
+            WaitFacts {
+                background_work: true,
+                ..gated
+            },
+            WaitFacts {
+                shell_running: true,
+                ..gated
+            },
+        ] {
+            assert!(!kept.runs_only_gated_jobs(), "{kept:?} keeps its place");
+        }
     }
 
     #[test]

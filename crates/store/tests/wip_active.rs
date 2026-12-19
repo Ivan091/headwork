@@ -388,3 +388,38 @@ fn the_sql_bound_and_the_rust_predicate_agree_on_edge_cases() {
     agree(&store, 1);
     assert_eq!(queued.state, TaskState::Queued);
 }
+
+#[test]
+fn a_working_task_whose_session_is_marked_idle_waits_in_the_bound_and_in_the_predicate() {
+    let (mut store, config) = store();
+    let (_, working) = item_with_task(&mut store, &config, "working", &[started()]);
+    let (_, other) = item_with_task(&mut store, &config, "other", &[started()]);
+    assert_eq!(working.state, TaskState::Working);
+    assert_eq!(other.state, TaskState::Working);
+    assert_eq!(store.in_progress_held().unwrap(), 2);
+    assert!(store.waiting_task_ids().unwrap().is_empty());
+
+    store
+        .set_session_idle("s-working", true, Actor::Tick)
+        .unwrap();
+    assert_eq!(
+        store.in_progress_held().unwrap(),
+        1,
+        "the marked task waits"
+    );
+    assert_eq!(
+        store.waiting_task_ids().unwrap(),
+        std::iter::once(working.id.0).collect(),
+        "the predicate agrees with the bound"
+    );
+
+    store
+        .set_session_idle("s-working", false, Actor::Hook)
+        .unwrap();
+    assert_eq!(
+        store.in_progress_held().unwrap(),
+        2,
+        "a hook event takes the place back"
+    );
+    assert!(store.waiting_task_ids().unwrap().is_empty());
+}

@@ -2711,7 +2711,7 @@ impl<'b> Run<'_, 'b> {
         ] {
             let idle_free = watch::idle_free_after(state, &self.limits);
             let parks_idle = watch::idle_park_after(state, &self.limits).is_some();
-            let frees_slot = idle_free.is_some() || parks_idle;
+            let frees_slot = idle_free.is_some() || parks_idle || state != TaskState::Closing;
             let after = idle_free.unwrap_or(self.limits.stuck_after);
             for id in self.store.tasks_in(state)? {
                 let Some(session) = self.store.session_of(id)? else {
@@ -2771,6 +2771,10 @@ impl<'b> Run<'_, 'b> {
                     session.claude_pid,
                     &procs,
                 )?;
+                if state != TaskState::Closing && busy.runs_only_gated_jobs() {
+                    self.free_gated_slot(&session.id)?;
+                    continue;
+                }
                 if idle_free.is_none() {
                     self.report_or_park(
                         state,
@@ -3181,9 +3185,7 @@ impl<'b> Run<'_, 'b> {
             self.keep_nudge_memory(&session.id)?;
             return self.free_idle_slot(state, id, &session.id, idle_age_s.unwrap_or_default());
         }
-        if park_after.is_some() {
-            self.unmark_idle(&session.id)?;
-        }
+        self.unmark_idle(&session.id)?;
         self.report_stuck(state, id, session, busy, Some((surface, screen)))
     }
 
@@ -3408,6 +3410,15 @@ impl<'b> Run<'_, 'b> {
         if nudged {
             self.seen.entry(FindingId::Stuck).or_default().push(key);
         }
+        Ok(())
+    }
+
+    /// Frees the place of a session whose only work is registered jobs that hold a gate class: the gate bounds that work
+    /// (`docs/decisions/2026-12-19-gated-jobs-free-their-place.md`). It raises no finding; the next hook event or the end
+    /// of the last gated job takes the place back.
+    fn free_gated_slot(&mut self, session: &str) -> Result<()> {
+        let actor = self.actor();
+        self.store.set_session_idle(session, true, actor)?;
         Ok(())
     }
 

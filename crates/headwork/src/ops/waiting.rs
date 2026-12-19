@@ -158,13 +158,15 @@ pub fn busy_facts(
     claude_pid: Option<u32>,
     procs: &dyn Fn() -> Vec<Proc>,
 ) -> Result<WaitFacts> {
+    let (running_job, ungated_job) = super::jobs::running_job_gates(store, task)?;
     let mut facts = WaitFacts {
-        running_job: super::jobs::has_running_job(store, task)?,
+        running_job,
+        ungated_job,
         live_part: store.live_parts(task)? > 0,
         background_work: store.turn_so_far(session)?.background,
         ..WaitFacts::default()
     };
-    if facts.runs_nothing() {
+    if facts.runs_nothing() || facts.runs_only_gated_jobs() {
         facts.shell_running = claude_runs_shell(&procs(), claude_pid) != Some(false);
     }
     Ok(facts)
