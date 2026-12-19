@@ -303,21 +303,80 @@ fn tokens(text: &str) -> Vec<String> {
     found
 }
 
+/// The top-level `on_quit` option of a Zellij config: what the quit prompt or the quit action does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnQuit {
+    AskQuit,
+    AskDetach,
+    Quit,
+    Detach,
+}
+
+/// The top-level `on_quit` of the config text; `AskQuit` (Zellij's default) when it is missing, commented out, nested or
+/// not one of the four known values.
+fn on_quit(config: Option<&str>) -> OnQuit {
+    let Some(text) = config else {
+        return OnQuit::AskQuit;
+    };
+    let tokens = tokens(text);
+    let mut depth = 0_usize;
+    let mut fresh = true;
+    let mut found = OnQuit::AskQuit;
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        at += 1;
+        match token.as_str() {
+            "\n" => fresh = true,
+            "{" => {
+                depth += 1;
+                fresh = true;
+            }
+            "}" => {
+                depth = depth.saturating_sub(1);
+                fresh = true;
+            }
+            "on_quit" if fresh && depth == 0 => {
+                fresh = false;
+                let value = tokens.get(at).map(|value| value.trim_matches('"'));
+                found = match value {
+                    Some("detach") => OnQuit::Detach,
+                    Some("quit") => OnQuit::Quit,
+                    Some("ask_detach") => OnQuit::AskDetach,
+                    _ => OnQuit::AskQuit,
+                };
+            }
+            _ => fresh = false,
+        }
+    }
+    found
+}
+
 /// Warns when `Ctrl q` still quits Zellij: one key press on the attached client ends the session, and with
-/// `zellij_sessions = "project"` that is `headwork-control` with every desk and the console in it.
+/// `zellij_sessions = "project"` that is `headwork-control` with every desk and the console in it. `on_quit "detach"`
+/// turns that key into a detach; `on_quit "ask_detach"` leaves a prompt whose preselected answer detaches.
 fn quit_key_check(config: Option<&str>) -> Check {
-    if ctrl_q_quits(config) {
-        Check::warn(
+    const FIX: &str = "in config.kdl set `on_quit \"detach\"`, or bind the key to Detach: \
+                       `keybinds { shared_except \"locked\" { bind \"Ctrl q\" { Detach; } } }`";
+    if !ctrl_q_quits(config) {
+        return Check::ok(
+            "zellij-quit-key",
+            "`Ctrl q` does not quit the Zellij session",
+        );
+    }
+    match on_quit(config) {
+        OnQuit::Detach => Check::ok("zellij-quit-key", "Ctrl q detaches (on_quit \"detach\")"),
+        OnQuit::AskDetach => Check::warn(
+            "zellij-quit-key",
+            "`Ctrl q` asks (on_quit \"ask_detach\"): Enter detaches, but picking quit on the prompt still ends the whole \
+             session, including `headwork-control`, and Zellij logs nothing",
+            FIX,
+        ),
+        OnQuit::AskQuit | OnQuit::Quit => Check::warn(
             "zellij-quit-key",
             "`Ctrl q` is bound to `Quit` in the Zellij config (the built-in default): pressing it on the attached client ends \
              the whole session, including `headwork-control`, and Zellij logs nothing",
-            "in config.kdl bind it to Detach: `keybinds { shared_except \"locked\" { bind \"Ctrl q\" { Detach; } } }`",
-        )
-    } else {
-        Check::ok(
-            "zellij-quit-key",
-            "`Ctrl q` does not quit the Zellij session",
-        )
+            FIX,
+        ),
     }
 }
 
@@ -462,6 +521,60 @@ mod tests {
                 .fix
                 .is_none()
         );
+    }
+
+    #[test]
+    fn on_quit_decides_what_ctrl_q_does() {
+        let detach_bind = "keybinds {\n bind \"Ctrl q\" { Detach; }\n}\n";
+        let cases = [
+            (None, OnQuit::AskQuit, true, "no file"),
+            (Some("theme \"x\"\n"), OnQuit::AskQuit, true, "no on_quit"),
+            (
+                Some("on_quit \"ask_quit\"\n"),
+                OnQuit::AskQuit,
+                true,
+                "ask_quit",
+            ),
+            (
+                Some("on_quit \"ask_detach\"\n"),
+                OnQuit::AskDetach,
+                true,
+                "ask_detach",
+            ),
+            (Some("on_quit \"quit\"\n"), OnQuit::Quit, true, "quit"),
+            (Some("on_quit \"detach\"\n"), OnQuit::Detach, true, "detach"),
+            (
+                Some("// on_quit \"detach\"\n"),
+                OnQuit::AskQuit,
+                true,
+                "commented out",
+            ),
+            (
+                Some("keybinds {\n on_quit \"detach\"\n}\n"),
+                OnQuit::AskQuit,
+                true,
+                "nested is not the option",
+            ),
+        ];
+        for (text, expected, quits, why) in cases {
+            assert_eq!(on_quit(text), expected, "{why}");
+            assert_eq!(ctrl_q_quits(text), quits, "{why}");
+        }
+        let has_fix = |text: &str| quit_key_check(Some(text)).fix.is_some();
+        assert!(!has_fix("on_quit \"detach\"\n"), "detach is ok");
+        assert!(has_fix("on_quit \"ask_detach\"\n"), "ask_detach warns");
+        assert!(has_fix("on_quit \"quit\"\n"), "quit warns");
+        assert!(has_fix("// on_quit \"detach\"\n"), "commented out warns");
+        assert!(
+            !has_fix(&format!("on_quit \"quit\"\n{detach_bind}")),
+            "a Detach binding passes whatever on_quit says"
+        );
+        let ok = quit_key_check(Some("on_quit \"detach\"\n"));
+        assert!(ok.detail.contains("on_quit \"detach\""), "{ok:?}");
+        let warn = quit_key_check(Some("on_quit \"ask_detach\"\n"));
+        assert!(warn.detail.contains("Enter detaches"), "{warn:?}");
+        let fix = warn.fix.unwrap_or_default();
+        assert!(fix.contains("on_quit") && fix.contains("Detach"), "{fix}");
     }
 
     fn parsed(text: &str) -> Result<Config, headwork_core::ConfigError> {

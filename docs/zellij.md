@@ -314,7 +314,10 @@ image), `HEADWORK_HOME`, whether `HEADWORK_TEST_TMP` is set, the guard's under-t
 `target/tmp/host-closes.log`. A session that ended with no line there was not closed by headwork (the likeliest other cause
 is `Ctrl+q` on an attached client). `kill-session` and `delete-session` from `close_workspace` and `end_control_sessions`
 also record the store event `host-session-closed` (`<session>: <operation>`). The doctor check `zellij-quit-key` warns
-while `Ctrl q` is still bound to `Quit` in the Zellij config (bind it to `Detach`). See
+while `Ctrl q` is still bound to `Quit` in the Zellij config. The top-level `on_quit` option decides the verdict: `"detach"`
+passes (`Ctrl q` detaches), `"ask_detach"` warns more softly (Enter detaches, a deliberate quit still ends the session),
+`"ask_quit"` (the default, also when the option is missing or commented out) and `"quit"` warn. The fix is
+`on_quit "detach"` or binding `Ctrl q` to `Detach`. See
 `docs/decisions/2026-12-19-host-close-log.md`.
 
 ### Before the cutover
