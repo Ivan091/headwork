@@ -186,8 +186,8 @@ sessions get no keypress, so without a fix the worker is ended and recorded `pro
 
 The flag behind the deletion (`terminal_command_submitted`) is set only by an Enter (`\r`) a real client writes into a
 focused terminal pane; `Ctrl o` and `Esc` do not set it (item 795), and it lives in the server, so the client may leave
-at once. headwork therefore gives a session one Enter on every open and spawn, whatever its panes or earlier touches:
-`Zellij::spawn`, `ensure_workspace` (new or reused session) and `ensure_workspace_in` call `touch`, which runs
+at once. headwork therefore gives a session one Enter, once in its life (`docs/decisions/2026-12-19-touch-a-session-once.md`):
+`Zellij::spawn`, `ensure_workspace` (new or reused session) and `ensure_workspace_in` call `touch`, which returns at once for a session with the marker `.entered`; otherwise it runs
 `Runner::touch_client`: `zellij attach <session>` under a pty of 500x200 (`portable-pty`; no `ZELLIJ*` variables) that
 answers the cursor query, waits until `list-clients` shows one client more than before, writes `\r`, ends the client and
 waits for it to exit (at most `TOUCH_WAIT`, 8 s). A process touches a session at most once a second (`TOUCH_DEBOUNCE`),
@@ -196,6 +196,8 @@ every live session that has a label folder, no marker and no client attached, on
 removes a stale marker (`docs/decisions/2026-12-17-terminal-replies-are-no-prompts.md`). Outcomes are events: `host-session-touched`,
 `host-touch-failed`; a touch never fails a spawn. An Enter needs no mode switch, so `default_mode "locked"` is no
 obstacle and there is no doctor check for it. The example `zellij_probe touch <session>` runs one touch by hand.
+
+Stray DA1 probe: `zellij_probe stray <session> <surface> <touches>` (a disposable `hw-` session with a Claude in `<surface>`) touches the session that many times, 1.5 s apart, then reads the surface and exits non-zero when `61;6;7;21;22;23;24;28;32;42c` is on its screen. CI does not run it.
 `docs/decisions/2026-12-16-zellij-enter-touch.md` holds the choice; the earlier probes are in
 `docs/decisions/2026-12-16-zellij-untouched-sessions.md`. A lost worker whose session Zellij deleted says so in its recap
 and in the event `host-session-deleted`.

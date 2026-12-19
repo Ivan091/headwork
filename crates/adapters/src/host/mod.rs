@@ -365,7 +365,8 @@ pub trait TerminalHost: fmt::Debug {
     }
 
     /// Gives every live session the host made one Enter of client input (Zellij deletes a session that never had
-    /// one when the user switches away from it). Sessions with a client attached are left for a later call.
+    /// one when the user switches away from it). Sessions with a client attached are left for a later call, and a session already
+    /// touched is never touched again.
     /// A host with no such rule does nothing.
     ///
     /// # Errors

@@ -45,6 +45,27 @@ fn a_tab_with_the_title_in_the_project_session_is_found_even_when_marked() {
 }
 
 #[test]
+fn a_project_tab_of_an_entered_session_is_not_touched() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("proj")).unwrap();
+    std::fs::write(labels.path().join("proj/.entered"), b"").unwrap();
+    let listed = tabs(&[(0, 0, "other"), (6, 1, "alpha")]);
+    let recorder = Recorder::answering(&["proj\n", &listed]);
+    projects(&recorder, labels.path())
+        .ensure_workspace_in(Some("proj"), "alpha", Path::new("C:/Code"))
+        .unwrap();
+    assert!(
+        !recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.starts_with("[touch]")),
+        "no touch: {:?}",
+        recorder.calls.borrow()
+    );
+}
+
+#[test]
 fn the_control_tab_is_a_session_of_its_own_while_project_sessions_are_off() {
     let labels = common::tempdir();
     let recorder = Recorder::answering(&["other\n", &ready(), &ready()]);

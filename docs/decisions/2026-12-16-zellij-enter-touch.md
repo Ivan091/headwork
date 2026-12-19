@@ -22,6 +22,8 @@ did). Not chosen: a client held for the session's life (a process to babysit, an
 fallback if the Enter touch fails a later probe. Whether an empty Enter into a running Claude prompt does nothing, and
 whether a touched fresh worker survives `Ctrl o w`, is the user's check after the release (`zellij_probe touch`).
 
+Superseded in part by `2026-12-19-touch-a-session-once.md`: a session is touched once in its life, not on every spawn and open.
+
 Superseded in part by `2026-12-17-terminal-replies-are-no-prompts.md`: the tick net touches a session once, with the
 marker `.entered`.
 

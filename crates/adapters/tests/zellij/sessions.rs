@@ -155,7 +155,7 @@ fn a_session_created_again_forgets_the_old_marker() {
 }
 
 #[test]
-fn a_burst_of_touches_in_one_second_costs_one_client() {
+fn a_burst_of_opens_costs_the_one_touch_of_the_new_session() {
     let labels = common::tempdir();
     let recorder = fresh_recorder();
     let zellij = host(&recorder, labels.path());
@@ -169,7 +169,6 @@ fn a_burst_of_touches_in_one_second_costs_one_client() {
             .ensure_workspace("my-project", Path::new("C:/Code"))
             .unwrap();
     }
-    assert_eq!(touches(&recorder).len(), 1, "debounced");
     std::thread::sleep(Duration::from_millis(1100));
     recorder
         .answers
@@ -178,11 +177,15 @@ fn a_burst_of_touches_in_one_second_costs_one_client() {
     zellij
         .ensure_workspace("my-project", Path::new("C:/Code"))
         .unwrap();
-    assert_eq!(touches(&recorder).len(), 2, "touched again after a second");
+    assert_eq!(
+        touches(&recorder).len(),
+        1,
+        "only the new session's own touch"
+    );
 }
 
 #[test]
-fn an_existing_session_is_touched_when_it_is_opened_again() {
+fn an_existing_session_with_no_marker_is_touched_once_when_it_is_opened() {
     let labels = common::tempdir();
     let recorder = Recorder::answering(&[&live(&["my-project"]).text()]);
     let zellij = host(&recorder, labels.path());
@@ -191,6 +194,50 @@ fn an_existing_session_is_touched_when_it_is_opened_again() {
         .unwrap();
     assert!(!created, "reused");
     assert_eq!(touches(&recorder).len(), 1, "touched though it existed");
+    assert!(
+        labels.path().join("my-project/.entered").is_file(),
+        "the touch is recorded"
+    );
+}
+
+#[test]
+fn an_entered_session_opened_again_is_not_touched() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("my-project")).unwrap();
+    std::fs::write(labels.path().join("my-project/.entered"), b"").unwrap();
+    let recorder = Recorder::answering(&[&live(&["my-project"]).text()]);
+    let zellij = host(&recorder, labels.path());
+    let (_, created) = zellij
+        .ensure_workspace("my-project", Path::new("C:/Code"))
+        .unwrap();
+    assert!(!created, "reused");
+    assert!(
+        touches(&recorder).is_empty(),
+        "no touch of an entered session"
+    );
+}
+
+#[test]
+fn a_spawn_into_an_entered_session_does_not_touch() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("my-project")).unwrap();
+    std::fs::write(labels.path().join("my-project/.entered"), b"").unwrap();
+    let recorder = Recorder::answering(&["terminal_3\n"]);
+    let zellij = host(&recorder, labels.path());
+    zellij
+        .spawn(
+            &WorkspaceId("my-project".to_owned()),
+            Path::new("C:/Code"),
+            "task",
+            &["claude".to_owned()],
+            &Target::Tab,
+        )
+        .unwrap();
+    assert!(
+        touches(&recorder).is_empty(),
+        "no touch of an entered session"
+    );
+    assert!(zellij.take_events().is_empty(), "no event");
 }
 
 #[test]
