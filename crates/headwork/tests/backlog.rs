@@ -335,7 +335,6 @@ fn a_task_spawned_for_an_item_blocks_it_when_the_user_closes_it_without_a_pull_r
     );
 }
 
-#[cfg(windows)]
 fn add_item(store: &mut Store, env: &Env<'_>, text: &str) -> i64 {
     let item = AddRequest {
         project: "demo".to_owned(),
