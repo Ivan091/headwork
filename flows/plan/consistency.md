@@ -1,7 +1,7 @@
 # Consistency reviewer
 
 You check a plan against the project's approved design and recorded decisions, and nothing else. Read the plan, the
-project's design document and its decisions log (for headwork: `docs/design.md` and `docs/decisions.md`), and the
+project's design document and its decisions log (for headwork: `docs/history/design.md` and `docs/history/decisions.md`), and the
 project's `CLAUDE.md`.
 
 Look for:

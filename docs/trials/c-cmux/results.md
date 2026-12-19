@@ -63,13 +63,13 @@ Use `--model haiku` and labels `trial-5-*`; close afterwards.
 1. `cmux --version; cmux ping; cmux socket-status --json`: version, pong, socket mode.
 2. `cmux new-workspace --cwd ~ --command 'echo shell=$0 pid=$$; sleep 600'`, then `cmux read-screen --surface <ref>`: confirms a login shell runs it. In another terminal `ps -o pid,ppid,command`: shell with a `sleep` child?
 3. `cmux close-surface --surface <ref>`, then `pgrep -f 'sleep 600'`: child gone? **Key point: closing ends the process.**
-4. Spawn Claude the wmux way: `cmux new-workspace --cwd ~/somerepo --command 'claude --remote-control trial-5-a -n trial-5-a --model haiku --permission-mode auto -- "Reply ok and wait"'`. Does Claude start, does the phone show `trial-5-a`, does `~/.cmuxterm/claude-hook-sessions.json` list the session? **Key point: wrapper plus `--remote-control`/`-n` work.** *Does not apply: this Mac does not use Remote Control (`docs/decisions.md`, 2026-11-21).*
+4. Spawn Claude the wmux way: `cmux new-workspace --cwd ~/somerepo --command 'claude --remote-control trial-5-a -n trial-5-a --model haiku --permission-mode auto -- "Reply ok and wait"'`. Does Claude start, does the phone show `trial-5-a`, does `~/.cmuxterm/claude-hook-sessions.json` list the session? **Key point: wrapper plus `--remote-control`/`-n` work.** *Does not apply: this Mac does not use Remote Control (`docs/history/decisions.md`, 2026-11-21).*
 5. `cmux rename-tab --surface <ref> "trial-5/a"`, then `cmux list-panes --json` and `cmux tree --json`: title present? pid or lifecycle field present?
 6. `cmux capabilities`: look for `surface.input_state`, `feed.*`, `agent.*`. Try the socket call: `printf '{"id":1,"method":"surface.input_state","params":{"surface_id":"<uuid>"}}\n' | nc -U "$CMUX_SOCKET_PATH"` while Claude works and while idle (auth may be needed).
 7. `cmux send --surface <ref> "hi"; cmux send-key enter --surface <ref>`; then leave a half-typed draft and repeat: does the guard refuse, does `--force` override?
 8. In that Claude: "use AskUserQuestion with options 1 yes 2 no". Does Feed show the options with buttons, does the ring and badge appear, does `cmux events --category feed` print it? **Key point: blocked with choices.**
 9. `cmux agent message trial-5/a "ping"`: does the idle child wake with it?
-10. Restart: with `autoResumeAgentSessions` true (default) quit cmux (Cmd+Q) and reopen. Does the pane return with `claude --resume <id>`, and does the phone still show `trial-5-a` (are `--remote-control`/`-n` kept)? Repeat with `false`: the pane should stay idle. **Key point: restart.** *Does not apply: this Mac does not use Remote Control (`docs/decisions.md`, 2026-11-21).*
+10. Restart: with `autoResumeAgentSessions` true (default) quit cmux (Cmd+Q) and reopen. Does the pane return with `claude --resume <id>`, and does the phone still show `trial-5-a` (are `--remote-control`/`-n` kept)? Repeat with `false`: the pane should stay idle. **Key point: restart.** *Does not apply: this Mac does not use Remote Control (`docs/history/decisions.md`, 2026-11-21).*
 11. Cleanup: `cmux close-workspace`; `pgrep -fl claude`.
 
 If short on time: 2, 3, 8.

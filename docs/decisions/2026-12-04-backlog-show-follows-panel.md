@@ -1,6 +1,6 @@
 # 2026-12-04: `backlog show` follows the ticket panel
 
-Backlog #408 (ticket view, P6). The text of `headwork backlog show` takes the panel's rules (`docs/dashboard.md`, section 7e).
+Backlog #408 (ticket view, P6). The text of `headwork backlog show` takes the panel's rules (`docs/history/dashboard.md`, section 7e).
 
 - **No `none` lines.** An empty section leaves out its heading too; Fields always prints. `backlog output list` prints `no outputs`
   when the item has none. Scripts that grep the text for `Asks` or `Reports` lose those headings; `--json` and `item_show` are

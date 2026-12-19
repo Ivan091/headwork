@@ -1,6 +1,6 @@
 # 2026-12-03: the ticket panel takes the Review panel and the findings, and the Markdown renderer is our own
 
-Backlog #406 (ticket view, P4). A card click opens the ticket panel (`docs/dashboard.md`, section 7e); the board card keeps its
+Backlog #406 (ticket view, P4). A card click opens the ticket panel (`docs/history/dashboard.md`, section 7e); the board card keeps its
 chips until P5 trims them, but no longer expands or carries a Review panel or a findings list of its own.
 
 - **The analysis block and the findings moved, not copied.** The Review panel's block is the Description tab while an item waits

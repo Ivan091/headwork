@@ -214,7 +214,7 @@ later round of a flow with an `every_round` node reviews only the fix commits (`
 `every_round` nodes, the nodes that had an important finding fixed and verify. Migration 0030: commits that land in the
 lead's folder while a round runs are flagged at delivery (`reviews.late_commits`) and earn exactly one more fix-scoped
 round (`round_due`'s `late` case).
-The agent graph (`docs/dashboard.md`, retired) started with D1: `headwork graph` (`ops/graph.rs`) draws the tasks,
+The agent graph (`docs/history/dashboard.md`, retired) started with D1: `headwork graph` (`ops/graph.rs`) draws the tasks,
 leads and parts, subagents, helpers, jobs, pull requests, reviews and asks, with who spawned, called, messaged,
 reported to and asked whom, now or at a past instant (`--at`). The pure build is `core/src/graph/` (`Facts` in,
 `Graph` out, `change_at` for replay); `Store::graph_facts` (`store/src/graph.rs`) reads them in one transaction. The

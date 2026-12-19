@@ -1,10 +1,12 @@
+> **History.** Describes the web dashboard, removed on 2026-12-12. Current docs: `docs/overview.md`.
+
 > **Retired.** The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`). This document is kept as history; `headwork graph`, the console tools and the `headwork backlog` commands replace what it describes.
 
 # Dashboard: a live graph of the agents working together
 
 Status: plan of 2026-11-22; D1 built 2026-11-23 (`headwork graph`), D2 built 2026-11-23 (`headwork dash`), D3 built
 2026-11-23 (live stream and replay slider), D4 built 2026-11-23 (cost and health; trial in
-`docs/trials/f-dashboard/results.md`); see `docs/decisions.md`. The user's request: "a
+`docs/trials/f-dashboard/results.md`); see `docs/history/decisions.md`. The user's request: "a
 dashboard for headwork, web-based, which should illustrate a map of agents working together, something like an
 Obsidian map or rather a graph of agents, like in Neo4j, so I can see and check how agents are working together." The
 user's answers are in section 11 and are worked into the sections above.

@@ -1,6 +1,6 @@
 # 2026-12-18: no hookless fallback; the degraded-mode promise is deleted
 
-Item #837, option B. `docs/design.md` (Risks, "Work policies") and `docs/research.md` promised a degraded mode for a
+Item #837, option B. `docs/history/design.md` (Risks, "Work policies") and `docs/research.md` promised a degraded mode for a
 machine whose managed settings set `allowManagedHooksOnly`: spawn-time `--settings` with `permissions.deny`, per-role
 `--disallowedTools`, and `doctor` naming the rules that are only soft. It was never built, and it is not going to be:
 headwork needs plugin hooks, and a machine that turns them off is not supported.

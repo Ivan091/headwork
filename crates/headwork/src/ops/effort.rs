@@ -4,7 +4,7 @@
 //! local `.claude/settings.local.json`, then the shared `.claude/settings.json`, then the user's `settings.json`. In
 //! a layer, `modelSettings.<model id>.effortLevel` beats the top-level `effortLevel`, and the user layer's top-level
 //! `effortLevel` does not reach the 5.5 models. With no setting a 5.5 model runs at [`BUILT_IN`]. The choice is
-//! recorded in `docs/decisions.md`.
+//! recorded in `docs/history/decisions.md`.
 
 use std::path::Path;
 

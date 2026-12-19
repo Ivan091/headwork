@@ -50,7 +50,7 @@ One review goes through these steps:
    never ask the user.
 4. The level sets breadth, depth and pushback together (section 4).
 
-Decided here without asking (recorded in `docs/decisions.md`): the trigger syntax, a read-only detached worktree for
+Decided here without asking (recorded in `docs/history/decisions.md`): the trigger syntax, a read-only detached worktree for
 the review, reviews only on the user's word, the tool names, the reviewer lead's default model, and the first two flows.
 
 ## 3. The trigger
@@ -193,7 +193,7 @@ The first two flows:
 | Flow | For | Nodes |
 |---|---|---|
 | `code` | a branch's diff | correctness, tests, project rules (`CLAUDE.md`, `AGENTS.md`: no comments, lints, errors), error handling, design and cohesion, docs and decisions, state machine and concurrency, security, approach challenger, scope challenger, verify |
-| `plan` | a plan document such as this one | feasibility against the code, consistency with `docs/design.md` and `docs/decisions.md`, open points left unasked, scope challenger, effort sanity, verify |
+| `plan` | a plan document such as this one | feasibility against the code, consistency with `docs/history/design.md` and `docs/history/decisions.md`, open points left unasked, scope challenger, effort sanity, verify |
 
 Later flows (the user's "many review flows for different tasks") are new TOML files: a me-sim scene flow (physics
 plausibility, video pacing, render settings), a docs flow, a security flow. Node kinds beyond subagents are deferred:
@@ -627,5 +627,5 @@ There is no console tool for these yet: the writes need the console tool parity 
 ## Deferred
 
 `command` and `gate` nodes; reviews that a project requires before merge; reviews of another project's task; the Claude Code Workflow tool as the engine, set aside
-because headwork would see only a run's end result and a park would lose a run in flight (`docs/decisions.md`,
+because headwork would see only a run's end result and a park would lose a run in flight (`docs/history/decisions.md`,
 2026-11-22).

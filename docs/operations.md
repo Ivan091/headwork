@@ -100,20 +100,20 @@ columns; then the next worker splits the left column, and the right one is never
 workers stack until the workspace empties. The workspace closes with its last worker. A pane that still holds a session
 (a stacked worker) stays. `mode = "tabs"` keeps every worker a tab. Workers already open are never
 moved (wmux cannot move a surface). The pure choice is `core/src/layout.rs`. `headwork board` prints each session's
-pane, or that it is a tab. Why it works this way is in `docs/decisions.md` (2026-11-14, split panes; 2026-11-16, panes
+pane, or that it is a tab. Why it works this way is in `docs/history/decisions.md` (2026-11-14, split panes; 2026-11-16, panes
 close with their worker; 2026-11-19, a grid of quarters). Run the real check with
 `headwork gate run cpu -- cargo test -p headwork --test live -- --ignored`; it opens and closes `headwork-test` workspaces.
 
 With `panes = 2` (or 1) the one split is side by side instead: the second worker takes the right half, left and right
 with a vertical divider, later workers stack as tabs, and a closed worker's pane gives the whole workspace to the other.
-A larger limit stays rows first because only rows first reaches the grid (`docs/decisions.md`, 2026-11-19, two panes
+A larger limit stays rows first because only rows first reaches the grid (`docs/history/decisions.md`, 2026-11-19, two panes
 side by side).
 
 `mode = "workspaces"` gives every worker a workspace of its own, titled with the task name (`<project>-<slug>`) and
 holding one full-screen pane: no splits, no stacked tabs, and the workspace closes with its worker. Workers opened
 earlier in a project workspace stay where they are. A worker opens a short-lived helper session of its own (a separate
 program in the terminal host, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled
-`headwork:helper`, which does not keep the workspace open when the worker closes. See `docs/decisions.md` (2026-11-19, one workspace per worker).
+`headwork:helper`, which does not keep the workspace open when the worker closes. See `docs/history/decisions.md` (2026-11-19, one workspace per worker).
 On the Zellij host a workspace is a session of its own unless `[machine] zellij_sessions = "project"`: then a project's
 leads and tasks are tabs of one session named after the project, and the console and the desk keep sessions of their own
 (`docs/zellij.md`, "Tabs"). There a closing workspace closes only its tab; the session ends with its last tab. A bare
@@ -145,7 +145,7 @@ The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
 Each worker's pane or tab is titled `<task name>`, from `title` (default `{name}`; `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
 when the pane opens, re-asserted by every tick, and by `headwork retitle [<name>]` on demand. The effort is the stored
 one, else the level Claude's settings give the model (`ops/effort.rs`), else `medium`; spawn stores it. `?` shows only when
-it cannot be told. See `docs/decisions.md` (2026-11-14, pane titles).
+it cannot be told. See `docs/history/decisions.md` (2026-11-14, pane titles).
 
 ## Folder trust
 
@@ -159,7 +159,7 @@ and nothing prints the file's contents. The file is `$HEADWORK_CLAUDE_JSON`, els
 `~/.claude.json`; tests point `HEADWORK_CLAUDE_JSON` (or `Home::with_claude_json`) at a temporary file. If a starting
 worker still shows the trust dialog, the tick raises a `trust` ask, a blocked state on the pane whose buttons answer the
 dialog (`1` yes, `2` no), a notification and a `trust-prompt` finding, and holds the spawn timeout until the dialog is gone.
-See `docs/decisions.md` (2026-11-18, folder trust).
+See `docs/history/decisions.md` (2026-11-18, folder trust).
 
 ## No orchestrator
 
@@ -304,7 +304,7 @@ later tick. Launch retry: a task that failed at its first start on a host timeou
 
 Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when the host was found down (event `host-down`, once) and answers again, or when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
 
-The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/decisions.md` (2026-11-14, the root
+The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/history/decisions.md` (2026-11-14, the root
 parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`
 for how it once worked. A `headwork resume` started inside a pane it is about to close goes on as a detached process.
 
@@ -477,7 +477,7 @@ record its exit once a newer migration ran; `headwork close <name>` finishes suc
 **Legacy orchestrate scripts retired (2026-11-16).** The scripts in `~/.claude/skills/orchestrate/scripts` that headwork
 replaced (the spawn, close, list and root scripts, with their `*.legacy.sh` twins and the `engine` switch) are gone, and so is
 the undo path back to them. Spawning, closing and listing go through `headwork spawn`, `close` and `board` only.
-`projects.conf` is gone. See `docs/decisions.md` (2026-11-16, legacy scripts retired).
+`projects.conf` is gone. See `docs/history/decisions.md` (2026-11-16, legacy scripts retired).
 
 **Plugin and hooks (2026-12-18).** headwork loads its plugin itself, from `<home>/plugin/` (`docs/decisions/2026-12-18-plugin-per-session.md`).
 While `~/.claude/settings.json` still has `extraKnownMarketplaces.headwork` and `enabledPlugins."headwork@headwork"`, sessions
@@ -487,7 +487,7 @@ To stop hooks for good, run an older release. The binary, `~/.headwork` and the 
 **The orchestrator is gone (2026-12-08).** It started with `headwork orchestrator` and was a store session; the command, the
 role and the agent file are removed (`docs/decisions/2026-12-08-remove-orchestrator.md`). In older stores the words
 `orchestrator` and `root` still parse (as the user for actors, `worker` for roles). The rename from root and children (2026-11-14) is in
-`docs/decisions.md`.
+`docs/history/decisions.md`.
 
 **The shadow week** runs from 2026-11-14 to 2026-11-21. Managed sessions (workers spawned through the wrappers, and
 the old orchestrator session) log every would-deny in the store. On 2026-11-21 read

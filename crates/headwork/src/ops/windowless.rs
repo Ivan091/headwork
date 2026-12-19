@@ -11,7 +11,7 @@
 //!
 //! `tick --install` writes the launcher ([`write_launcher`]) beside the program the task runs. It forwards to whatever
 //! `headwork` sits beside it, so hot reload and `headwork update` need no new launcher. Why not `conhost --headless`:
-//! `docs/decisions.md`, 2026-11-20 and 2026-11-22.
+//! `docs/history/decisions.md`, 2026-11-20 and 2026-11-22.
 
 use headwork_adapters::spawn::Logged;
 use std::ffi::OsString;

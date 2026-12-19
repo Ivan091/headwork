@@ -1,7 +1,7 @@
 # Glossary
 
 The words headwork uses, as the code and the live docs use them today; `docs/decisions/` wins where it is newer. The glossary in
-`docs/design.md` is history (root and child era). `reference.md` lists the commands and config keys.
+`docs/history/design.md` is history (root and child era); `docs/overview.md` is the current overview. `reference.md` lists the commands and config keys.
 
 ## Work items
 

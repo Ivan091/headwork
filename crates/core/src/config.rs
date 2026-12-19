@@ -1463,7 +1463,7 @@ pub struct LeadsConfig {
     #[serde(skip_serializing)]
     pub part_title: String,
     /// A lead asks the user before its task closes: its own close and the tick's merged-grace close wait for the
-    /// user's go on an ask headed `Close` (`docs/decisions.md`, 2026-11-21, leads ask before closing).
+    /// user's go on an ask headed `Close` (`docs/history/decisions.md`, 2026-11-21, leads ask before closing).
     pub ask_before_close: bool,
 }
 
@@ -1553,7 +1553,7 @@ impl Default for ReviewsConfig {
     }
 }
 
-/// The task kind that still means `close = silent` when a spawn names no close mode (`docs/decisions.md`, 2026-11-22, the
+/// The task kind that still means `close = silent` when a spawn names no close mode (`docs/history/decisions.md`, 2026-11-22, the
 /// silent kind; 2026-11-23, silent became a flag).
 pub const SILENT_KIND: &str = "silent";
 

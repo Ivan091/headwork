@@ -4,7 +4,7 @@ Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
 
 Backlog #374 (epic #223, child C4; plan `S:/Code/notes/ideas/223-vision-user-2026-11.md`, rows 6 to 8). The operations
 only the orchestrator ran (answer a tick ask, close, force-close, drop, `clean`, `reap`, `park`, `resume`, the night
-switch) are dashboard routes now (`docs/dashboard.md`, section 8c). Choices the brief left open:
+switch) are dashboard routes now (`docs/history/dashboard.md`, section 8c). Choices the brief left open:
 
 - **One module beside the backlog writes.** The routes live in `ops/dash_actions.rs` and reach `dash_write` as one
   `WritePath::Action` and `WriteAction::Action` variant each, so admission, the write lock, the `dash-write` event and the

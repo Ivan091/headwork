@@ -139,8 +139,8 @@ fixed in PR #26.
    `branch-deleted`, `cleaned` and `update-triggered` carry actor `user`, and the close recap carries `tick` (cmux
    finding 4 again).
 4. **A part reported "merged" before its merge.** `lead-board` sent the lead "PR #27 merged" while the merge had failed
-   on a `docs/decisions.md` conflict, then corrected itself after rebasing and merging. Every parallel part appending
-   to `docs/decisions.md` conflicts with the others; the lead's own PR needed three rebases.
+   on a `docs/history/decisions.md` conflict, then corrected itself after rebasing and merging. Every parallel part appending
+   to `docs/history/decisions.md` conflicts with the others; the lead's own PR needed three rebases.
 5. **The workspace's folder is the main checkout.** `wmux current-workspace` gives the lead's workspace `cwd
    S:/Code/headwork/headwork`, not the task's worktree; the sessions themselves run in their worktrees. Cosmetic.
 6. **The `Review` ask lacked a file.** `own-workspace`'s ask logged `would-deny` by `ask-review-file` ("send the

@@ -2,7 +2,7 @@
 //!
 //! A session that waits in a dialog (an `AskUserQuestion`, a permission prompt, a lead's `Close` question) and runs no
 //! background shell, job, background subagent or part does no work, so it stops counting as a working session on the
-//! board (`docs/decisions.md`, 2026-11-22, waiting sessions free their slot).
+//! board (`docs/history/decisions.md`, 2026-11-22, waiting sessions free their slot).
 
 use std::collections::HashSet;
 

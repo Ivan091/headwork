@@ -2,7 +2,7 @@
 
 Superseded by `2026-12-12-dashboard-removed.md`: the web dashboard was removed.
 
-Phase F3 of the idea flow (`S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`, section 5; `docs/dashboard.md`,
+Phase F3 of the idea flow (`S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`, section 5; `docs/history/dashboard.md`,
 section 8a) opens the first writes on the dashboard: backlog acts only, as the user, through the CLI's ops. Choices the
 proposal left open:
 

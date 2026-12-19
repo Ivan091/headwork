@@ -36,7 +36,7 @@ What goes wrong with that:
   (`~/.headwork/state.db.pre-0013`).
 - There was no CI: the local gate in the worker's worktree was the only check, and nothing checked master after two
   merges met. Since step 4 `gate.yml` gates every pull request on Windows and macOS, and since 2026-11-22 that gate is
-  required before a merge (`docs/decisions.md`).
+  required before a merge (`docs/history/decisions.md`).
 
 ## What stays as it is
 
@@ -213,7 +213,7 @@ build before it merges.
 ### The guard
 
 `update` joins `ADMIN_COMMANDS` (`core/src/guard/mod.rs`), lifted like `install` for workers of an `install = true`
-project for plain `update` only; `--to` stays the user's. (The orchestrator's MCP tool `update` was removed on 2026-12-08.) This goes into `docs/decisions.md` with the change.
+project for plain `update` only; `--to` stays the user's. (The orchestrator's MCP tool `update` was removed on 2026-12-08.) This goes into `docs/history/decisions.md` with the change.
 
 ### Decisions in `core`
 
