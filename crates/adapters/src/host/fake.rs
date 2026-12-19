@@ -282,6 +282,16 @@ impl FakeHost {
             .for_each(|pane| pane.running = false);
     }
 
+    /// Gives the workspace `workspace` another title, as a tab left open under the name an older headwork gave it.
+    pub fn retitle_workspace(&self, workspace: &WorkspaceId, title: &str) {
+        self.state
+            .borrow_mut()
+            .workspaces
+            .iter_mut()
+            .filter(|w| &w.id == workspace)
+            .for_each(|w| title.clone_into(&mut w.title));
+    }
+
     /// Moves a surface into the first pane of the workspace titled `workspace` (created when missing), as a user who
     /// drags a tab elsewhere; its program keeps running and the pane list follows it.
     pub fn move_surface(&self, surface: &SurfaceId, workspace: &str) {

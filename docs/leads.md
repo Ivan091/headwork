@@ -52,7 +52,7 @@ extra. A task the orchestrator spawns gets `lead = 1`; a part gets `lead = 0` an
 ## 2. Placement: one workspace per task, sessions as tabs
 
 The user chose tabs in one workspace over workspace groups (2026-11-21, `docs/history/decisions.md`). Each lead task gets a
-workspace of its own titled with the task name (`<project>-<slug>`). The lead opens in it full-screen, replacing the
+workspace of its own titled with the task's shown name (the slug, `docs/decisions/2026-12-19-short-tab-titles.md`). The lead opens in it full-screen, replacing the
 fresh workspace's shell, as `mode = "workspaces"` does today. Every part and every helper opens as a new tab of that
 workspace (`Target::Tab`), with no splits. The workspace and the lead's tab carry the task name; a part's tab shows only
 the part (`review`), since the workspace title already names the task: `part_title`, default `{part}`, with
@@ -139,9 +139,9 @@ its close needs no go and its rules leave the section out; every other kind foll
 **TerminalHost.** No new methods. The cmux adapter checks the workspace a new surface landed in (section 2). Optional
 and cmux-only, not planned: `move_surface` to put a stray tab back.
 
-**spawn** (`ops/spawn.rs`, `ops/place.rs`). `place::workspace_title` returns the lead's name for a part, the task's own
-name for a lead. A lead opens like `workspaces` mode (replace the fresh shell); a part opens with `Target::Tab` in the
-lead's recorded workspace, found by id first, then by title, and refused when the lead's workspace is gone (a part
+**spawn** (`ops/spawn.rs`, `ops/place.rs`). `place::workspace_title` returns the project's name for a part, the task's own
+shown name for a lead. A lead opens like `workspaces` mode (replace the fresh shell); a part opens with `Target::Tab` in the
+lead's recorded workspace, found by id first, then by title (the shown or the full name), and refused when the lead's workspace is gone (a part
 never opens a workspace of its own). The part's worktree is made by the project's `worktree_new` like any task's.
 
 **close** (`ops/close.rs`). A lead's `done` or close is refused while any part is live (`lead-parts-live`); a part

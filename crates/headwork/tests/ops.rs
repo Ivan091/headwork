@@ -866,8 +866,8 @@ mode = \"workspaces\"
         .collect();
     assert_eq!(created.len(), 2, "a workspace per task: {calls:?}");
     assert!(
-        created.iter().all(|c| c.contains("-task-")),
-        "named after the task: {created:?}"
+        created.iter().all(|c| c.starts_with("new-workspace task-")),
+        "named after the shown name: {created:?}"
     );
 }
 
@@ -1256,14 +1256,14 @@ fn a_lead_opens_full_screen_in_a_workspace_of_its_own_whatever_the_layout_mode()
     let calls = w.host.calls();
     assert!(calls.iter().all(|c| !c.starts_with("split ")), "{calls:?}");
     assert!(
-        calls.contains(&"new-workspace demo-plan".to_owned())
-            && calls.contains(&"new-workspace demo-dune".to_owned()),
-        "a workspace per lead, titled with its name, though the mode is panes: {calls:?}"
+        calls.contains(&"new-workspace plan".to_owned())
+            && calls.contains(&"new-workspace dune".to_owned()),
+        "a workspace per lead, titled with its shown name, though the mode is panes: {calls:?}"
     );
     assert!(
         w.host
             .groups()
-            .contains(&(Some("demo".to_owned()), "demo-plan".to_owned())),
+            .contains(&(Some("demo".to_owned()), "plan".to_owned())),
         "a lead's workspace belongs to its project: {:?}",
         w.host.groups()
     );
@@ -1417,7 +1417,212 @@ fn a_part_finds_its_leads_workspace_by_title_when_the_recorded_id_is_gone() {
     assert_eq!(
         workspace_of(&w, &review),
         "ws-1",
-        "the workspace titled demo-plan"
+        "the workspace titled plan"
+    );
+}
+
+#[test]
+fn a_part_finds_its_leads_workspace_titled_with_the_old_long_name_when_the_recorded_id_is_gone() {
+    let mut w = world_with("builtin", LEADS);
+    let (lead, _) = w.spawn("plan", false);
+    let row = w.store.session_of(lead.id).unwrap().unwrap();
+    w.host
+        .retitle_workspace(&WorkspaceId(workspace_of(&w, &lead)), "demo-plan");
+    w.store
+        .set_session_place(
+            &row.id,
+            &headwork_store::Place {
+                workspace: "ws-gone",
+                surface: row.host_surface.as_deref().unwrap(),
+                pane: row.host_pane.as_deref(),
+                kind: row.host_place,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let review = w.part(&lead, "review");
+    assert_eq!(review.state, TaskState::Spawning, "started");
+    assert_eq!(
+        workspace_of(&w, &review),
+        "ws-1",
+        "the long-titled workspace"
+    );
+}
+
+const WORKSPACES: &str = "
+[layout]
+mode = \"workspaces\"
+";
+
+fn workspace_titles(w: &World) -> Vec<String> {
+    w.host
+        .groups()
+        .into_iter()
+        .map(|(_, title)| title)
+        .collect()
+}
+
+#[test]
+fn a_new_lead_and_a_new_plain_task_in_workspaces_mode_ask_for_the_shown_name() {
+    let mut lead = world_with("builtin", LEADS);
+    lead.spawn("plan", false);
+    assert_eq!(
+        workspace_titles(&lead),
+        ["plan"],
+        "{:?}",
+        lead.host.groups()
+    );
+    let mut plain = world_with("builtin", WORKSPACES);
+    plain.spawn("sand", false);
+    assert_eq!(
+        workspace_titles(&plain),
+        ["sand"],
+        "{:?}",
+        plain.host.groups()
+    );
+}
+
+fn interrupt_and_resume(w: &mut World, task: &headwork_store::Task) {
+    w.store
+        .transition(
+            task.id,
+            &headwork_core::Trigger::SessionStarted(headwork_core::lifecycle::SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &headwork_core::Trigger::ProcessLost {
+                machine: headwork_core::MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    let task = w.store.task(task.id).unwrap();
+    let e = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    headwork::ops::resume::resume_interrupted(
+        &mut w.store,
+        &e,
+        &task,
+        headwork_core::MachineMode::Normal,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_task_whose_session_shows_the_full_name_asks_for_the_full_name() {
+    let mut w = world_with("builtin", WORKSPACES);
+    let (task, _) = w.spawn("sand", false);
+    let row = w.store.session_of(task.id).unwrap().unwrap();
+    w.host
+        .close_workspace(&WorkspaceId(row.host_workspace.unwrap()))
+        .unwrap();
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: "older-headwork".to_owned(),
+                task_id: Some(task.id),
+                role: headwork_core::Role::Worker,
+                rc_name: task.name.to_string(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    interrupt_and_resume(&mut w, &task);
+    assert_eq!(
+        workspace_titles(&w),
+        ["sand", "demo-sand"],
+        "{:?}",
+        w.host.groups()
+    );
+}
+
+#[test]
+fn a_resume_reuses_the_recorded_workspace_that_still_has_the_old_long_title() {
+    let mut w = world_with("builtin", WORKSPACES);
+    let (task, _) = w.spawn("sand", false);
+    let workspace = workspace_of(&w, &task);
+    w.host
+        .retitle_workspace(&WorkspaceId(workspace.clone()), "demo-sand");
+    interrupt_and_resume(&mut w, &task);
+    let calls = w.host.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("new-workspace "))
+            .count(),
+        1,
+        "no second workspace: {calls:?}"
+    );
+    assert_eq!(
+        workspace_of(&w, &task),
+        workspace,
+        "the same workspace: {calls:?}"
+    );
+}
+
+#[test]
+fn a_recorded_workspace_with_another_title_is_not_reused() {
+    let mut w = world_with("builtin", WORKSPACES);
+    let (task, _) = w.spawn("sand", false);
+    w.host
+        .retitle_workspace(&WorkspaceId(workspace_of(&w, &task)), "demo");
+    interrupt_and_resume(&mut w, &task);
+    assert_eq!(
+        workspace_titles(&w),
+        ["sand", "sand"],
+        "{:?}",
+        w.host.groups()
+    );
+}
+
+#[test]
+fn a_slug_clash_with_another_projects_live_task_titles_the_workspace_with_its_project() {
+    let mut w = world_with(
+        "builtin",
+        r#"
+[layout]
+mode = "workspaces"
+
+[project.other]
+main = "{MAIN}"
+worktree_new = "builtin"
+worktree_remove = "builtin"
+worktree_path = "{main}-other-{slug}"
+deliver = "pr"
+merge = "deliver"
+main_only = ["probe"]
+"#,
+    );
+    let mut first = request(&w.brief, "cars", true);
+    first.request.project = ProjectName::new("other").unwrap();
+    let e = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    spawn_shaped(&mut w.store, &e, &first, w.shape).unwrap();
+    w.spawn("cars", false);
+    assert_eq!(
+        workspace_titles(&w),
+        ["cars", "demo-cars"],
+        "{:?}",
+        w.host.groups()
     );
 }
 
