@@ -1298,6 +1298,18 @@ fn the_title_placeholder_is_the_items_title_and_empty_without_one() {
 }
 
 #[test]
+fn an_items_title_is_inserted_as_is_even_when_it_names_a_placeholder() {
+    let layout = headwork_core::config::LayoutConfig {
+        title: "{title}".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(
+        layout.title_for(&facts("fix {name} and {slug}")),
+        "fix {name} and {slug}"
+    );
+}
+
+#[test]
 fn the_slug_and_shown_placeholders_fill_in_layout_and_part_titles() {
     let layout = headwork_core::config::LayoutConfig {
         title: "{slug}|{shown}|{name}|{effort}".to_owned(),

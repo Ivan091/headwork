@@ -124,13 +124,8 @@ pub fn reap_snapshot(
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn end_task_leftovers(
-    store: &mut Store,
-    env: &Env<'_>,
-    task: TaskId,
-    name: &str,
-) -> Result<Vec<Reaped>> {
-    let sessions: Vec<EndedSession> = ended_sessions(store, |row| row.name == name)?
+pub fn end_task_leftovers(store: &mut Store, env: &Env<'_>, task: TaskId) -> Result<Vec<Reaped>> {
+    let sessions: Vec<EndedSession> = ended_sessions(store, |row| row.task == Some(task.0))?
         .into_iter()
         .map(|session| EndedSession {
             ended: None,

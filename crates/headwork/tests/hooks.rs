@@ -4226,7 +4226,7 @@ fn the_rules_follow_the_tasks_shape() {
     w.session = w.store.session_of(part.id).unwrap().unwrap().id;
     let part_rules = context(&w.start());
     assert!(
-        part_rules.contains("Your lead is the session `demo-sand`"),
+        part_rules.contains("Your lead is the session `sand`"),
         "a part reports to its lead: {part_rules}"
     );
     assert!(
@@ -4635,7 +4635,7 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
     assert!(
         !is_error
             && text.contains("Fix or dispute every finding")
-            && text.contains("exactly `demo-sand-review`"),
+            && text.contains("exactly `sand-review`"),
         "{text}"
     );
     let review = w.store.open_review(w.task.id).unwrap().unwrap();
@@ -4926,10 +4926,7 @@ fn a_level_one_review_runs_its_nodes_delivers_rechecks_the_fix_and_finishes() {
     let (is_error, text) = w.tool(me.clone(), "review_deliver", &json!({}));
     assert!(!is_error, "{text}");
     let delivered = json_of(&text);
-    assert_eq!(
-        delivered["tell"], "demo-sand",
-        "the implementing lead is told"
-    );
+    assert_eq!(delivered["tell"], "sand", "the implementing lead is told");
     let id = delivered["findings"][0]["id"].as_i64().unwrap();
     assert_eq!(delivered["findings"].as_array().unwrap().len(), 1, "{text}");
 
@@ -4947,7 +4944,7 @@ fn a_level_one_review_runs_its_nodes_delivers_rechecks_the_fix_and_finishes() {
     assert!(!is_error, "{text}");
     assert_eq!(
         json_of(&text)["tell"],
-        "demo-sand-review",
+        "sand-review",
         "the reviewer lead is told"
     );
     let checkout = w.dir.path().join("demo-sand-review");

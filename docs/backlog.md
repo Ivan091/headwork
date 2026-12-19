@@ -437,7 +437,7 @@ Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (l
 
 P4 spun an epic up with `backlog start`, which spawned its explorer (`ops::epic::spin_up`, slug `epic-<id>-<words>`, plan
 file under `epics/`). Since the idea flow (section 15) that path is gone: an epic's explorer is its analyzer, spawned by
-`backlog analyze` like any item's (slug `idea-<id>-<topic words>`, plan file `<home>/ideas/<id>-<topic words>.md`, never committed),
+`backlog analyze` like any item's (slug `a<id>-<topic words>` (`idea-<id>-` before 2026-12-19), plan file `<home>/ideas/<id>-<topic words>.md`, never committed),
 and `backlog start` of an analyzed epic spawns no explorer: the epic moves to `in_progress` and the runner starts its
 children. The spawn records the epic on the task (`SpawnRequest::epic`, `tasks.epic_id`); the plan
 file is always `<home>/ideas/<id>-<words>.md` (section 15, "Stored first"), with or without `brief_writable`. An epic P4 spun up keeps its `<home>/epics/` file: the runner's re-plans and
@@ -784,7 +784,7 @@ or the refusal. Refused before anything moves: an item of an epic (`#N belongs t
 the user's words) is quoted in the brief and appended to the item as a note line once the analyzer is spawned, so a refused
 item keeps its notes.
 
-The analyzer is an `explore` task (the kind's model and silent close), slug `idea-<id>-<topic words>`
+The analyzer is an `explore` task (the kind's model and silent close), slug `a<id>-<topic words>` (`idea-<id>-` before 2026-12-19)
 (`core::backlog::analysis_slug`, `-2`, `-3`, ... when taken), `tasks.epic_id` = the item (`Store::set_task_epic` takes any
 item that has no parent), spawned through `ops::epic::spawn_with_brief` (the brief file in `<home>/incoming`, removed after
 the spawn, then `spawn_linked`). Its brief (`core::backlog::analysis_brief`) has the goal line `Analyze backlog item #<id>
@@ -974,7 +974,7 @@ an agent owns it: then the user's start spawns its task from its stored plan, li
 from its stored plan, else (no `analysis_brief` stored) the kind's defaults and a generic brief: `planned_request` (the epic
 runner's request builder) with the planned kind (`code` when unset), model, review level, close, effort and merge, the
 flag table's for any left out, slug
-`item-<id>-<topic words>` (`core::backlog::item_slug`), no epic recorded, the stored brief or, when it is empty,
+`i<id>-<topic words>` (`core::backlog::item_slug`; `item-<id>-` before 2026-12-19), no epic recorded, the stored brief or, when it is empty,
 `core::backlog::item_brief` (its text, notes and the analysis file to read first), through `runner_brief`. The analysis
 file is named as read-only context and never put on a `Writes:` line (a planned `Writes:` line is dropped); an `explore`
 task, which needs a report path, writes `<analysis file stem>-report.md`. A start of an item never analyzed is refused

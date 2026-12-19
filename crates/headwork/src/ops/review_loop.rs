@@ -675,7 +675,7 @@ pub fn deliver(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Step> {
     let lead_task = store.task(review.task_id)?;
     let late = lead_moved_on(env, &lead_task, &review);
     let review = store.set_late_commits(review.id, late)?;
-    let lead = lead_task.name.to_string();
+    let lead = super::title::shown_of(store, &lead_task)?;
     let rows = store.review_findings(review.id)?;
     let findings: Vec<FindingRow> = rows
         .iter()
@@ -824,7 +824,8 @@ pub fn resolve(store: &mut Store, env: &Env<'_>, lead: &Task, items: &[Resolve])
         .part_id
         .map(|id| store.task(id))
         .transpose()?
-        .map(|part| part.name.to_string());
+        .map(|part| super::title::shown_of(store, &part))
+        .transpose()?;
     let findings = store
         .review_findings(review.id)?
         .into_iter()
@@ -1052,7 +1053,7 @@ pub(super) fn record_decided(
 }
 
 fn after_recheck(store: &Store, review: ReviewRow) -> Result<Step> {
-    let lead = store.task(review.task_id)?.name.to_string();
+    let lead = super::title::shown_of(store, &store.task(review.task_id)?)?;
     let all = store.review_findings(review.id)?;
     let (findings, tell, next) = match review.state {
         ReviewState::Asking => (
@@ -1113,7 +1114,7 @@ pub fn finish(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Step> {
     let round_due = due(store, &loaded, &review)?;
     let review = store.move_review(review.id, ReviewTrigger::Finish, true, round_due, env.actor)?;
     let findings = store.review_findings(review.id)?;
-    let lead = store.task(review.task_id)?.name.to_string();
+    let lead = super::title::shown_of(store, &store.task(review.task_id)?)?;
     let count = |wanted: &[Resolution]| {
         findings
             .iter()

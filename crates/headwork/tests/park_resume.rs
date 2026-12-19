@@ -1006,6 +1006,35 @@ fn a_resumed_worker_starts_in_the_mode_its_transcript_last_records() {
 }
 
 #[test]
+fn a_resumed_worker_keeps_the_name_its_task_started_with() {
+    let mut w = world();
+    let (sand, session, pid) = w.working("sand");
+    assert_eq!(
+        w.store.session_of(sand.id).unwrap().unwrap().rc_name,
+        "sand",
+        "a new spawn shows the slug"
+    );
+    rusqlite::Connection::open(w.home.root().join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET rc_name = 'demo-sand' WHERE id = ?1",
+            [&session],
+        )
+        .unwrap();
+    w.crash(&sand, pid);
+    let env = env!(w);
+    let opts = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(&w, &[]),
+    };
+    resume(&mut w.store, &env, &opts).unwrap();
+    let row = w.store.session_of(sand.id).unwrap().unwrap();
+    assert_ne!(row.id, session, "a new conversation");
+    assert_eq!(row.rc_name, "demo-sand", "the old name carries over");
+}
+
+#[test]
 fn a_worker_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_reported() {
     let mut w = world();
     let (sand, session, pid) = w.working("sand");

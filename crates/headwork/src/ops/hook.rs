@@ -505,7 +505,10 @@ fn rules_for(store: &mut Store, call: &Call<'_>) -> Result<(String, i64)> {
     let parent = call
         .task
         .and_then(|task| task.shape.parent())
-        .map(|lead| store.task(lead).map(|lead| lead.name.to_string()))
+        .map(|lead| {
+            let lead = store.task(lead)?;
+            super::title::shown_of(store, &lead)
+        })
         .transpose()?;
     let (epic, analyzer) = match call.task {
         Some(task) => (

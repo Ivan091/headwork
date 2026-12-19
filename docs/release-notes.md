@@ -17,7 +17,7 @@ headwork release-notes v0.1.190 --to origin/master
 - With the store (`~/.headwork/state.db`, read only), a pull request is tied to the done items whose worker, respawn or
   replan tasks merged it. The line is `#<id> <item title> (PR #n)`, grouped under the item's epic, else its backlog section,
   else "Other items".
-- Without the store (`--no-store`, and on the release runner, which has none), a branch named `item-<id>-...` names the
+- Without the store (`--no-store`, and on the release runner, which has none), a branch named `i<id>-...` (or the older `item-<id>-...`) names the
   item (grouped under "Other items") and a branch named `e<epic>-<id>-...`, an epic child, names the item and its epic
   (grouped under `Epic #<epic>`); the id must end at a `-` or the end of the name, so `item-466x` and `e2e-tests` name
   nothing. The pull request's title is the line text. The store knows the epic's title and the item's section, so a
