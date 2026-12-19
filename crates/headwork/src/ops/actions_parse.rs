@@ -3,7 +3,9 @@
 //! The console's tools parse the body they build for a write, so it passes the checks of every caller. Pure: nothing
 //! here reads a store, a file or a socket.
 
-use headwork_core::backlog::{BacklogDate, BacklogOwner, BlockReason, check_scene, parse_scene};
+use headwork_core::backlog::{
+    BacklogDate, BacklogOwner, BlockReason, LimitedField, check_length, check_scene, parse_scene,
+};
 use headwork_core::{CloseMode, Effort, MergeMode, Model};
 use headwork_store::{BacklogEdit, ItemPlan};
 use serde::Deserialize;
@@ -12,9 +14,6 @@ use super::actions::{Action, ActionPath, WriteAction, WritePath};
 
 /// The most ids one analyze or cancel takes.
 pub const IDS_MAX: usize = 100;
-
-/// The longest note, reason or answer, in characters.
-pub const NOTE_MAX: usize = 2000;
 
 /// The most answers one re-analysis takes.
 pub const ANSWERS_MAX: usize = 20;
@@ -45,6 +44,8 @@ impl Refused {
 struct AddBody {
     project: String,
     text: String,
+    title: Option<String>,
+    brief: Option<String>,
     #[serde(default)]
     notes: Vec<String>,
     section: Option<String>,
@@ -212,13 +213,24 @@ impl WriteAction {
                 if add.notes.len() > NOTES_MAX {
                     return Err(Refused::new(400, format!("at most {NOTES_MAX} note lines")));
                 }
-                for line in add.notes.iter().chain(std::iter::once(&add.text)) {
-                    limit(line)?;
+                for line in &add.notes {
+                    limit(LimitedField::Note, line)?;
+                }
+                limit(LimitedField::Text, &add.text)?;
+                for (field, text) in [
+                    (LimitedField::Title, &add.title),
+                    (LimitedField::Brief, &add.brief),
+                    (LimitedField::Section, &add.section),
+                ] {
+                    if let Some(text) = text {
+                        limit(field, text)?;
+                    }
                 }
                 let plan = plan_of(&add)?;
                 Ok(Self::Add {
                     project: add.project,
                     text: add.text,
+                    title: add.title,
                     notes: add.notes,
                     section: add.section,
                     plan,
@@ -228,7 +240,7 @@ impl WriteAction {
                 let analyze: AnalyzeBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Analyze {
                     ids: ids(analyze.ids)?,
-                    note: words(analyze.note)?,
+                    note: words(analyze.note, LimitedField::Note)?,
                     park: analyze.park,
                 })
             }
@@ -236,7 +248,7 @@ impl WriteAction {
                 let cancel: CancelBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Cancel {
                     ids: ids(cancel.ids)?,
-                    reason: words(cancel.reason)?,
+                    reason: words(cancel.reason, LimitedField::Reason)?,
                 })
             }
             WritePath::ReadAll => {
@@ -257,7 +269,7 @@ impl WriteAction {
                 let edit: EditBody = serde_json::from_slice(body).map_err(bad)?;
                 let allow_ask = edit.allow_ask.clone();
                 for command in allow_ask.iter().flatten() {
-                    limit(command)?;
+                    limit(LimitedField::Command, command)?;
                 }
                 Ok(Self::Edit {
                     id,
@@ -287,7 +299,7 @@ impl WriteAction {
                 if !matches!(block.reason, BlockReason::Decision | BlockReason::Event) {
                     return Err(Refused::new(400, "a block is for a decision or an event"));
                 }
-                let note = words(Some(block.note))?
+                let note = words(Some(block.note), LimitedField::Note)?
                     .ok_or_else(|| Refused::new(400, "a block needs a note"))?;
                 Ok(Self::Block {
                     id,
@@ -300,9 +312,10 @@ impl WriteAction {
                 if again.answers.len() > ANSWERS_MAX {
                     return Err(Refused::new(400, format!("at most {ANSWERS_MAX} answers")));
                 }
-                let mut parts: Vec<String> = words(again.note)?.into_iter().collect();
+                let mut parts: Vec<String> =
+                    words(again.note, LimitedField::Note)?.into_iter().collect();
                 for answer in again.answers {
-                    limit(&answer.answer)?;
+                    limit(LimitedField::Answer, &answer.answer)?;
                     let text = one_line(&answer.answer);
                     if !text.is_empty() {
                         parts.push(format!("Answer {}: {text}", answer.n));
@@ -317,7 +330,7 @@ impl WriteAction {
                 let reopen: ReopenBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::ReopenFinding {
                     id,
-                    note: words(reopen.note)?,
+                    note: words(reopen.note, LimitedField::Note)?,
                 })
             }
             WritePath::CancelTask { id } => {
@@ -329,7 +342,9 @@ impl WriteAction {
                 Ok(Self::Item { id, verb })
             }
             WritePath::Action(path) => {
-                let words = |text| words(text).map_err(|refused| BadBody(refused.message));
+                let words = |text| {
+                    words(text, LimitedField::Reason).map_err(|refused| BadBody(refused.message))
+                };
                 Action::parse(path, body, words)
                     .map(Self::Action)
                     .map_err(|bad| Refused::new(400, bad.0))
@@ -340,21 +355,20 @@ impl WriteAction {
 
 impl EditBody {
     fn into_edit(self) -> Result<BacklogEdit, Refused> {
-        for text in [
-            &self.text,
-            &self.title,
-            &self.project,
-            &self.append,
-            &self.brief,
-            &self.task_kind,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            limit(text)?;
+        for (field, text) in [
+            (LimitedField::Text, &self.text),
+            (LimitedField::Title, &self.title),
+            (LimitedField::Other("project"), &self.project),
+            (LimitedField::Note, &self.append),
+            (LimitedField::Brief, &self.brief),
+            (LimitedField::Other("task_kind"), &self.task_kind),
+        ] {
+            if let Some(text) = text {
+                limit(field, text)?;
+            }
         }
         if let Patch::Set(section) = &self.section {
-            limit(section)?;
+            limit(LimitedField::Section, section)?;
         }
         if self.review.is_some_and(|review| review > 3) {
             return Err(Refused::new(400, "the review level is 0 to 3"));
@@ -448,7 +462,7 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         .map_err(|error| Refused::new(400, error.to_string()))?
         .flatten();
     Ok(ItemPlan {
-        brief: None,
+        brief: add.brief.clone(),
         task_kind: kind.map(str::to_owned),
         model: model.map(|model| model.to_string()),
         review: add.review,
@@ -460,25 +474,19 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
     })
 }
 
-fn limit(text: &str) -> Result<(), Refused> {
-    if text.chars().count() > NOTE_MAX {
-        return Err(Refused::new(
-            400,
-            format!("a text is at most {NOTE_MAX} characters"),
-        ));
-    }
-    Ok(())
+fn limit(field: LimitedField, text: &str) -> Result<(), Refused> {
+    check_length(field, text).map_err(|error| Refused::new(400, error.to_string()))
 }
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn words(text: Option<String>) -> Result<Option<String>, Refused> {
+fn words(text: Option<String>, field: LimitedField) -> Result<Option<String>, Refused> {
     let Some(text) = text else {
         return Ok(None);
     };
-    limit(&text)?;
+    limit(field, &text)?;
     let line = one_line(&text);
     Ok((!line.is_empty()).then_some(line))
 }
@@ -633,7 +641,10 @@ mod tests {
             let refused = WriteAction::parse(path, bad).unwrap_err();
             assert_eq!(refused.status, 400, "{bad:?}");
         }
-        let long = format!(r#"{{"note":"{}"}}"#, "x".repeat(NOTE_MAX + 1));
+        let long = format!(
+            r#"{{"note":"{}"}}"#,
+            "x".repeat(LimitedField::Note.cap() + 1)
+        );
         assert_eq!(
             WriteAction::parse(path, long.as_bytes())
                 .unwrap_err()
@@ -659,6 +670,7 @@ mod tests {
             WriteAction::Add {
                 project: "demo".to_owned(),
                 text: "An idea".to_owned(),
+                title: None,
                 notes: Vec::new(),
                 section: None,
                 plan: ItemPlan {
@@ -705,6 +717,7 @@ mod tests {
             WriteAction::Add {
                 project: "demo".to_owned(),
                 text: "An idea".to_owned(),
+                title: None,
                 notes: vec!["why".to_owned()],
                 section: None,
                 plan: ItemPlan::default(),
@@ -752,7 +765,10 @@ mod tests {
                 "{empty:?}"
             );
         }
-        let long = format!(r#"{{"ids":[1],"note":"{}"}}"#, "x".repeat(NOTE_MAX + 1));
+        let long = format!(
+            r#"{{"ids":[1],"note":"{}"}}"#,
+            "x".repeat(LimitedField::Note.cap() + 1)
+        );
         let many: Vec<i64> = (1..=i64::try_from(IDS_MAX).unwrap() + 1).collect();
         let many = serde_json::json!({ "ids": many }).to_string();
         let refusals: [(WritePath, &[u8]); 11] = [

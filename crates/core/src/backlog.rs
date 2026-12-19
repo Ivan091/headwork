@@ -17,6 +17,7 @@ mod dep_action;
 mod deps;
 mod epic;
 mod hold;
+mod limits;
 mod named;
 mod outputs;
 mod refine;
@@ -49,6 +50,7 @@ pub use hold::{
     HoldCandidate, HoldFacts, HoldKind, SCENE_MAX_CHARS, SceneError, StartHold, TaskHolds,
     check_scene, parse_scene, start_hold,
 };
+pub use limits::{BRIEF_MAX, LINE_MAX, LimitedField, TEXT_MAX, TooLong, check_length};
 pub use named::named_items;
 pub use outputs::{
     MAX_OUTPUT_TITLE, OutputDraft, OutputKind, OutputRefusal, ReportExport, check_output,

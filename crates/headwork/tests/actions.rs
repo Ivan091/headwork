@@ -210,6 +210,7 @@ fn add_creates_the_item_and_logs_the_write() {
     let action = WriteAction::Add {
         project: "demo".to_owned(),
         text: "A new idea".to_owned(),
+        title: None,
         notes: Vec::new(),
         section: None,
         plan: ItemPlan::default(),

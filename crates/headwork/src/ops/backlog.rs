@@ -11,9 +11,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
-    BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
-    OutputKind, Relation, Target, TaskHolds, Unparsed, analysis_brief, analysis_slug,
-    block_note_from_error, child_refusal, clean_note, item_brief, item_slug, runner_brief,
+    BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus,
+    LimitedField, MoveVia, OutputKind, Relation, Target, TaskHolds, TooLong, Unparsed,
+    analysis_brief, analysis_slug, block_note_from_error, check_length, child_refusal, clean_note,
+    item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::{
@@ -615,6 +616,7 @@ pub fn add_item_for(
     mover: BacklogActor,
     task: Option<TaskId>,
 ) -> Result<BacklogItem> {
+    check_request_lengths(request)?;
     let title = request
         .title
         .as_deref()
@@ -630,6 +632,64 @@ pub fn add_item_for(
         ..BacklogEdit::default()
     };
     Ok(store.edit_backlog_item(item.id, &titled, env.actor)?)
+}
+
+/// Checks the fields of `request` against the length rule (`headwork_core::backlog::limits`): the same refusal for the
+/// CLI, the worker, lead and explorer tools and the console tools.
+///
+/// # Errors
+///
+/// A bad-input refusal naming the field, its length, the cap and the way out.
+pub fn check_request_lengths(request: &AddRequest) -> Result<()> {
+    let fields = [
+        (LimitedField::Text, Some(request.text.as_str())),
+        (LimitedField::Title, request.title.as_deref()),
+        (LimitedField::Section, request.section.as_deref()),
+        (LimitedField::Brief, request.shape.plan.brief.as_deref()),
+    ];
+    for (field, text) in fields {
+        if let Some(text) = text {
+            check_length(field, text).map_err(too_long)?;
+        }
+    }
+    for note in &request.notes {
+        check_length(LimitedField::Note, note).map_err(too_long)?;
+    }
+    Ok(())
+}
+
+/// Checks the fields `edit` writes against the length rule; a field the edit leaves alone is not checked, so an item
+/// stored over a cap stays editable.
+///
+/// # Errors
+///
+/// A bad-input refusal naming the field, its length, the cap and the way out.
+pub fn check_edit_lengths(edit: &BacklogEdit) -> Result<()> {
+    let fields = [
+        (LimitedField::Text, edit.text.as_deref()),
+        (LimitedField::Title, edit.title.as_deref()),
+        (LimitedField::Other("project"), edit.project.as_deref()),
+        (LimitedField::Note, edit.append.as_deref()),
+        (LimitedField::Brief, edit.plan.brief.as_deref()),
+        (
+            LimitedField::Other("task_kind"),
+            edit.plan.task_kind.as_deref(),
+        ),
+        (
+            LimitedField::Section,
+            edit.section.as_ref().and_then(Option::as_deref),
+        ),
+    ];
+    for (field, text) in fields {
+        if let Some(text) = text {
+            check_length(field, text).map_err(too_long)?;
+        }
+    }
+    Ok(())
+}
+
+fn too_long(error: TooLong) -> anyhow::Error {
+    Refusal::bad_input(error.to_string()).into()
 }
 
 /// The draft of a new item as `request` says: the text read as an import reads a line, the owner defaulting to the agent.
@@ -1751,6 +1811,7 @@ fn apply_edit(
     task: Option<TaskId>,
     stored: StoredCommands,
 ) -> Result<Change> {
+    check_edit_lengths(edit)?;
     let mut edit = edit.clone();
     if let Some(text) = &edit.text {
         let found = backlog::normalize(text.trim());

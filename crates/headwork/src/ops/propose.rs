@@ -3,10 +3,10 @@
 
 use anyhow::{Result, bail};
 use headwork_core::backlog::BacklogOwner;
-use headwork_store::{ItemShape, Proposal, Store, Task};
+use headwork_store::{ItemPlan, ItemShape, Proposal, Store, Task};
 
 use super::Env;
-use super::backlog::{AddRequest, Change, changed, draft_of};
+use super::backlog::{AddRequest, Change, changed, check_request_lengths, draft_of};
 
 /// Adds `request` as the proposal of the lead `task`: an agent item blocked `decision`, with a note naming the lead and its
 /// item, and logs `item-proposed`.
@@ -27,7 +27,15 @@ pub fn propose(
             task.name
         );
     }
-    if request.shape != ItemShape::default() {
+    check_request_lengths(request)?;
+    let plain = ItemShape {
+        plan: ItemPlan {
+            brief: request.shape.plan.brief.clone(),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    if request.shape != plain {
         bail!("a proposal is a plain item: an epic, a parent and dependencies are the user's");
     }
     if request.owner == Some(BacklogOwner::User) {

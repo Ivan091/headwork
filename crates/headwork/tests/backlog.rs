@@ -1476,3 +1476,40 @@ fn a_title_over_seventy_characters_adds_nothing() {
         "nothing was added"
     );
 }
+
+const TEXT_TOO_LONG: &str = "`text` is 9000 characters, at most 8000: put the detail in `brief` (up to 20000) or add it afterwards with \
+                             item_output_add (kind plan)";
+
+#[test]
+fn the_cli_refuses_a_long_text_by_the_shared_rule_and_files_a_long_brief_in_one_call() {
+    let m = Machine::new();
+    let refused = m.run(&["backlog", "add", "me-sim", &"x".repeat(9000)]);
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(message.contains(TEXT_TOO_LONG), "{message}");
+    let brief = "b".repeat(18000);
+    let file = m.dir.path().join("brief.md");
+    std::fs::write(&file, &brief).unwrap();
+    let added = m.ok(&[
+        "backlog",
+        "add",
+        "me-sim",
+        "Short text",
+        "--title",
+        "A short title",
+        "--brief-file",
+        &forward(&file),
+    ]);
+    let id: i64 = id_of(&added).parse().unwrap();
+    let store = Home::at(Some(m.home())).unwrap().open_store().unwrap();
+    assert_eq!(store.backlog_plan(id).unwrap().brief, Some(brief));
+    let over = "b".repeat(20001);
+    let refused = m.run(&["backlog", "add", "me-sim", "Short text", "--brief", &over]);
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        message.contains("`brief` is 20001 characters, at most 20000")
+            && message.contains("item_output_add (kind plan)"),
+        "{message}"
+    );
+}

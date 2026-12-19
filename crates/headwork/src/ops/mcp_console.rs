@@ -157,12 +157,16 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_add",
-        description: "Add an idea to a project's backlog. The flags are the item's plan.",
+        description: "Add an idea to a project's backlog. The flags are the item's plan. A long item is one call: a short \
+                      `text` (at most 8000 characters), a `title` (at most 70) and the full plan `brief` (at most 20000); a longer \
+                      plan goes afterwards in `item_output_add` (kind plan).",
         schema: || {
             object(
                 json!({
                     "project": { "type": "string" },
                     "text": { "type": "string" },
+                    "title": { "type": "string", "maxLength": 70 },
+                    "brief": { "type": "string" },
                     "notes": { "type": "array", "items": { "type": "string" } },
                     "section": { "type": "string" },
                     "kind": { "type": "string" },

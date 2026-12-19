@@ -69,8 +69,9 @@ pub enum GoRefusal {
          {project} is not main-only: {}; add `--allow-ask \"<exact command>\"` when the user asked a worker to run it. If \
          the line only mentions it, drop the name or forbid it right before it, as in \"never run `{pattern}`\": the \
          worker rules already keep it the user's. The console fixes a planned item with `backlog_edit` of its brief (at \
-         most 2000 characters) or an allow-ask on the item",
-        kind_hint(.project, .suggested)
+         most {brief_max} characters) or an allow-ask on the item",
+        kind_hint(.project, .suggested),
+        brief_max = crate::backlog::BRIEF_MAX
     )]
     NotMainOnly {
         /// The project.
@@ -697,7 +698,7 @@ mod tests {
             "names the line: {refusal}"
         );
         assert!(
-            refusal.contains("backlog_edit") && refusal.contains("2000"),
+            refusal.contains("backlog_edit") && refusal.contains("20000"),
             "says how the console fixes it: {refusal}"
         );
     }

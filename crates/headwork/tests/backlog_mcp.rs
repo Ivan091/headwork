@@ -710,3 +710,46 @@ fn a_workers_body_only_report_gets_no_default_path_and_no_file() {
     assert!(stored["output"]["path"].is_null(), "{stored}");
     assert!(!w.home.root().join("reports").exists());
 }
+
+#[test]
+fn a_leads_add_takes_a_long_brief_in_one_call_and_refuses_a_long_text_by_the_shared_rule() {
+    let mut w = world();
+    lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    let (is_error, text) = w.worker_tool(
+        "demo-lead",
+        "backlog_add",
+        &json!({ "project": "demo", "text": "x".repeat(9000) }),
+    );
+    assert!(
+        is_error
+            && text.contains(
+                "`text` is 9000 characters, at most 8000: put the detail in `brief` (up to 20000) or add it afterwards with \
+                 item_output_add (kind plan)"
+            ),
+        "{text}"
+    );
+    let brief = "b".repeat(18000);
+    let (is_error, text) = w.worker_tool(
+        "demo-lead",
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Short text", "title": "A short title", "brief": brief }),
+    );
+    assert!(!is_error, "{text}");
+    let item = w
+        .store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(item.title, "A short title");
+    assert_eq!(w.store.backlog_plan(item.id).unwrap().brief, Some(brief));
+    let (is_error, text) = w.worker_tool(
+        "demo-lead",
+        "backlog_add",
+        &json!({ "project": "demo", "text": "x", "brief": "b".repeat(20001) }),
+    );
+    assert!(
+        is_error && text.contains("`brief` is 20001 characters, at most 20000"),
+        "{text}"
+    );
+}
