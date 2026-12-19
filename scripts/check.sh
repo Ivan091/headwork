@@ -54,7 +54,7 @@ export TMP="$tests_tmp" TEMP="$tests_tmp" TMPDIR="$tests_tmp"
 step() { printf '\n== %s\n' "$1"; }
 
 leftover_marker="$tests_tmp/tests-started"
-run_header="# run $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$$ ${args[*]}"
+run_header="# run $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$$ ${args[*]:-}"
 
 begin_temp_check() {
   find target/tmp -maxdepth 1 -name '.tmp*' -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
