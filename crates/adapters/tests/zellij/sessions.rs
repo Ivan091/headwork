@@ -77,6 +77,12 @@ fn an_exited_session_of_the_same_name_is_deleted_before_a_new_one_is_made() {
     assert_eq!(notes.len(), 1, "one note: {notes:?}");
     assert!(notes[0].contains("hw"), "names the session");
     assert!(zellij.take_notes().is_empty(), "drained");
+    assert_eq!(
+        zellij.take_reset_sessions(),
+        ["hw"],
+        "the reset is reported by name"
+    );
+    assert!(zellij.take_reset_sessions().is_empty(), "drained");
 
     let running = Recorder::answering(&[&live(&["hw"]).text()]);
     host(&running, labels.path())

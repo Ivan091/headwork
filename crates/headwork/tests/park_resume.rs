@@ -1082,6 +1082,29 @@ fn park_leaves_a_program_that_took_a_sessions_pid_over_alone() {
     assert!(reused >= 1, "logged");
 }
 
+#[test]
+fn park_leaves_a_pane_alone_that_the_host_numbered_again_for_another_task() {
+    let mut w = world();
+    let (sand, _, _) = w.working("sand");
+    w.host.reset_numbering("elsewhere");
+    let (rock, _, _) = w.working("rock");
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    let skipped = |task: &Task| {
+        w.store
+            .events(EventFilter {
+                task: Some(task.id),
+                limit: 300,
+            })
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == "stale-place-skipped")
+            .count()
+    };
+    assert_eq!(skipped(&sand), 1, "sand's recorded surface is rock's now");
+    assert_eq!(skipped(&rock), 0, "rock's own surface is closed as always");
+}
+
 fn plain_task(w: &mut World, slug: &str) -> Task {
     let new = NewTask {
         request: TaskRequest {
