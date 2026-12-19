@@ -1212,7 +1212,7 @@ impl<'b> Run<'_, 'b> {
             if !settled || capped {
                 continue;
             }
-            if self.store.slot_refusal(id)?.is_some() {
+            if self.store.room_refusal(id)?.is_some() {
                 continue;
             }
             let resumed =
@@ -3067,7 +3067,7 @@ impl<'b> Run<'_, 'b> {
                 continue;
             }
             let task = self.store.task(id)?;
-            if self.store.slot_refusal(id)?.is_some() {
+            if self.store.room_refusal(id)?.is_some() {
                 continue;
             }
             let resumed =
@@ -3409,7 +3409,8 @@ impl<'b> Run<'_, 'b> {
         let detail = serde_json::json!({ "idle_s": idle_s, "state": state.as_str() });
         if state != TaskState::Working {
             let notice = format!(
-                "{name} has sat idle at its prompt for {} min in {state}: its worker slot is freed; it stays open until it is closed",
+                "{name} has sat idle at its prompt for {} min in {state}: it gave up its place in the queue; \
+                 it stays open until it is closed",
                 idle_s / 60
             );
             return self

@@ -13,7 +13,7 @@ use crate::names::ProjectName;
 use crate::vocabulary::{CloseMode, Effort, FindingId, Model, RuleId, RuleMode, Severity};
 
 /// Placeholders a command template may use.
-pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
+pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "out", "temp"];
 
 /// Keys a project-local file may set.
 pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only"];
@@ -483,15 +483,15 @@ pub struct WatchConfig {
     #[serde(skip_serializing)]
     pub stuck_after_min: u32,
     /// Minutes a `merged` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
-    /// nothing running) before it gives up its worker slot; 0 never frees it.
+    /// nothing running) before it parks; 0 never frees it.
     #[serde(skip_serializing)]
     pub idle_free_merged_min: u32,
     /// Minutes an `in_review` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
-    /// nothing running) before it gives up its worker slot; 0 never frees it.
+    /// nothing running) before it parks; 0 never frees it.
     #[serde(skip_serializing)]
     pub idle_free_review_min: u32,
     /// Minutes a `working` session may sit quiet with nothing pending (no ask, job, part, background work, shell or open
-    /// pull request) before the tick frees its worker slot and parks the task as a backlog
+    /// pull request) before the tick parks the task as a backlog
     /// item; 0 turns it off. A session is judged quiet only after `stuck_after_min`, so the effective wait is the larger of
     /// the two.
     #[serde(skip_serializing)]

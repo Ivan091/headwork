@@ -233,11 +233,8 @@ finding `migration-pending` (which reaches the user through the notifier and the
 release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`. A body line `Rollback: <reason>` lets a
 change through that goes back to an older master version of a file (`scripts/rollback-check.sh`, a step of `check.sh`;
 `docs/decisions/2026-12-17-rollback-guard.md`).
-The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `core/src/backlog.rs` parses and renders `backlog.md` (pure),
-`store/src/backlog.rs` holds the rows (`backlog_items`) and `backlog_files`, `ops/backlog.rs` imports, exports and changes items for `headwork backlog` and
-the console. `headwork backlog export --file P` writes the generated file on demand only (nothing exports after a change, a close or in
-the tick; `[backlog] file` and `leave_pointer` were retired on 2026-12-07): it refuses a file never imported, and copies a
-hand-edited one to `<home>/backlog-backups` first. Each item has a stored status (`backlog`, `in_progress`, `blocked`, `done`, `cancelled`;
+The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `store/src/backlog.rs` holds the rows (`backlog_items`), `ops/backlog.rs` changes items for `headwork backlog` and
+the console. The `backlog.md` file, `backlog import` and `backlog export` were removed on 2026-12-19. Each item has a stored status (`backlog`, `in_progress`, `blocked`, `done`, `cancelled`;
 section 10): moves go through the pure guard `core::backlog::transition` and `Store::move_backlog_item` (logs `backlog-moved`), adds through
 `transition(None, ...)`.
 Paused items (`docs/backlog.md`, section 10; `docs/decisions/2026-12-05-paused-items.md`; migration 0048): the block reasons `paused` and `dep_paused`, not a status. `backlog block --reason paused` pauses; only `backlog unblock` by the user resumes (`PausedByUser` for others); the pause event keeps the earlier block (`from_blocked_reason`, `from_blocked_note`, `pause: true`) and `latest_block_event` and `newest_block_move` skip pause events; an epic's pause pauses its children (note `paused with epic #N`); `settle_dependency_block` turns direct dependants `dep_paused`; `migrate.rs` runs the `REBUILDS` with foreign keys off. Handlers skip these items; the kanban shows them in the Paused column.

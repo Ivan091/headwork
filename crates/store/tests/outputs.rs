@@ -8,8 +8,7 @@
 use std::path::Path;
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogStatus, ItemKind, MoveVia, OutputKind, OutputRefusal,
-    Target, parse,
+    BacklogActor, BacklogDraft, BacklogStatus, ItemKind, MoveVia, OutputKind, OutputRefusal, Target,
 };
 use headwork_core::lifecycle::{CleanupFacts, Trigger, WorktreeEnd};
 use headwork_core::{Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest};
@@ -26,9 +25,7 @@ fn store() -> (Store, Config) {
 }
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     draft
 }

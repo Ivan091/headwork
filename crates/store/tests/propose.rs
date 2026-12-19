@@ -8,9 +8,7 @@
 
 use std::path::Path;
 
-use headwork_core::backlog::{
-    BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, PROPOSE_CAP, parse,
-};
+use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, PROPOSE_CAP};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest, TaskShape,
 };
@@ -52,9 +50,7 @@ fn lead(store: &mut Store, config: &Config, slug: &str) -> Task {
 }
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     draft.owner = BacklogOwner::Agent;
     draft

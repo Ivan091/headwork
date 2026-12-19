@@ -2651,7 +2651,6 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
         "no item is linked"
     );
     let free = headwork_core::lifecycle::StartFacts {
-        slot: headwork_core::SlotClaim::Worker,
         main_only_kind_busy: false,
         dependency: headwork_core::lifecycle::Dependency::Merged,
         fable: headwork_core::lifecycle::FableGate::NotNeeded,

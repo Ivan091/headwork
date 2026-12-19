@@ -589,7 +589,7 @@ pub fn relaunch_ended(
         }
         if !store.task_has_open_pr(id)?
             || !store.pr_comment_relaunch_allowed(id, config.relaunch_per_day)?
-            || store.slot_refusal(id)?.is_some()
+            || store.room_refusal(id)?.is_some()
         {
             continue;
         }

@@ -1462,7 +1462,7 @@ mod tests {
             queue: vec![Pumped {
                 name: "demo-task".to_owned(),
                 outcome: Outcome::Waiting {
-                    reason: "slots full".to_owned(),
+                    reason: "project full".to_owned(),
                 },
             }],
             ..plain_change()

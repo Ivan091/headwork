@@ -128,7 +128,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Create a task and start it in its own pane when a slot is free; otherwise it waits in the queue.
+    /// Create a task and start it in its own pane when the project has room; otherwise it waits in the queue.
     Spawn(SpawnArgs),
     /// The dispatch pause: `status` (the default), `pause [--note N]`, `resume`. While paused nothing moves new work to in
     /// progress and nothing brings back stopped work; live tasks, their parts, reviews and jobs keep running.
@@ -287,7 +287,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Write one Markdown file with the board and the backlog, to share. Read only; `backlog export` stays the `backlog.md` sync file.
+    /// Write one Markdown file with the board and the backlog, to share. Read only.
     Snapshot {
         /// The file to write, or a folder to put the stamped file in; default `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`.
         #[arg(long = "out", value_name = "PATH", conflicts_with = "stdout")]
@@ -1321,27 +1321,6 @@ enum BacklogAction {
         /// Clear the item's allowed commands; only the user sets them.
         #[arg(long)]
         no_allow_ask: bool,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Read a `backlog.md` and add the items the store lacks (matched by text); never deletes, changes or rewrites anything.
-    Import {
-        /// The file.
-        #[arg(long)]
-        file: Option<PathBuf>,
-        /// Report what would be added and write nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Write the items to the `backlog.md` sync file when they changed; `headwork snapshot` is the shareable view.
-    Export {
-        /// The file.
-        #[arg(long)]
-        file: Option<PathBuf>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2939,7 +2918,6 @@ fn spawn_command(
     Ok(exit_for(&spawned.pumped))
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per backlog action")]
 fn backlog_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2978,29 +2956,6 @@ fn backlog_command(
             }
         }
         BacklogAction::Output { action } => backlog_output_command(store, ctx, action, out)?,
-        BacklogAction::Import {
-            file,
-            dry_run,
-            json,
-        } => {
-            let report = list::import(store, file.as_deref(), dry_run, Actor::User)?;
-            if json {
-                json_out(out, &report)?;
-            } else {
-                out.write_all(report.text().as_bytes())?;
-            }
-        }
-        BacklogAction::Export { file, json } => {
-            let done = list::export(store, ctx.home, file.as_deref(), Actor::User)?;
-            if json {
-                json_out(out, &done)?;
-            } else {
-                writeln!(out, "{}", done.summary())?;
-            }
-            if matches!(done, list::Export::NotImported { .. }) {
-                return Ok(ExitCode::FAILURE);
-            }
-        }
         ordering @ (BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
         | BacklogAction::Relate { .. }) => {
@@ -3395,9 +3350,7 @@ fn backlog_change_command(
         | BacklogAction::Analyze { .. }
         | BacklogAction::StartDeps { .. }
         | BacklogAction::Groom { .. }
-        | BacklogAction::Retry { .. }
-        | BacklogAction::Import { .. }
-        | BacklogAction::Export { .. } => {
+        | BacklogAction::Retry { .. } => {
             return Ok(());
         }
     };
@@ -3456,9 +3409,7 @@ fn backlog_order_command(
         | BacklogAction::Unblock { .. }
         | BacklogAction::Reopen { .. }
         | BacklogAction::Retry { .. }
-        | BacklogAction::Edit { .. }
-        | BacklogAction::Import { .. }
-        | BacklogAction::Export { .. } => return Ok(()),
+        | BacklogAction::Edit { .. } => return Ok(()),
     };
     if json {
         json_out(out, &done)

@@ -1,4 +1,4 @@
-//! Sessions that wait on the user and run nothing else give up their worker slot (`headwork_core::slots`).
+//! Sessions that wait on the user and run nothing else give up their place in the queue (`headwork_core::slots`).
 //!
 //! The hook that opens an ask (`AskUserQuestion`, a permission prompt) checks the session at once and marks it; the
 //! session's next hook call clears the mark, since it works again. The tick checks every session with a waiting ask

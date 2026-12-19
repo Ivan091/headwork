@@ -8,7 +8,6 @@
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
-    parse,
 };
 use headwork_core::{Actor, EXPLORE_KIND};
 use headwork_store::{
@@ -21,7 +20,7 @@ fn store() -> Store {
 }
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## demo\n\n- [ ] {text}\n")).items.remove(0);
+    let mut draft = BacklogDraft::from_line("demo", text);
     draft.status = BacklogStatus::Backlog;
     draft
 }

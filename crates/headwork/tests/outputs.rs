@@ -15,7 +15,7 @@ use headwork::ops::Env;
 use headwork::ops::outputs::{self, Exported, MAX_OUTPUT_FILE_BYTES, OutputRequest};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogStatus, OutputKind, OutputRefusal, parse,
+    BacklogActor, BacklogDraft, BacklogStatus, OutputKind, OutputRefusal,
 };
 use headwork_core::{Actor, Config};
 use headwork_store::{ItemShape, Store, StoreError};
@@ -59,7 +59,7 @@ fn world() -> World {
 }
 
 fn item(w: &mut World) -> i64 {
-    let mut draft: BacklogDraft = parse("## demo\n\n- [ ] Item\n").items.remove(0);
+    let mut draft: BacklogDraft = BacklogDraft::from_line("demo", "Item");
     draft.status = BacklogStatus::Backlog;
     w.store
         .add_backlog_item_shaped(

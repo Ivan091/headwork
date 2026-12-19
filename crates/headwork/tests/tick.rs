@@ -2362,7 +2362,11 @@ fn a_merged_session_idle_at_its_prompt_frees_its_slot() {
         second.lines
     );
     assert!(idle_marked(&w, &session), "marked idle");
-    assert!(notified(&w, "worker slot is freed"), "{:?}", w.host.calls());
+    assert!(
+        notified(&w, "gave up its place in the queue"),
+        "{:?}",
+        w.host.calls()
+    );
     assert_eq!(live_and_waiting(&w), (0, 1), "one waiting");
     assert_eq!(state(&w, &task), TaskState::Merged, "nothing was closed");
     let findings = count(&w, "finding");
@@ -4232,9 +4236,7 @@ fn the_tick_writes_no_backlog_file_even_where_a_retired_key_names_one() {
     let file = folder.path().join("backlog.md");
     let slashed = file.display().to_string().replace('\\', "/");
     let mut w = world_extra(false, &format!("\n[backlog]\nfile = \"{slashed}\"\n"));
-    let pending = headwork_core::backlog::parse("## demo\n\n- [ ] Pending item\n")
-        .items
-        .remove(0);
+    let pending = headwork_core::backlog::BacklogDraft::from_line("demo", "Pending item");
     w.store.add_backlog_item(&pending, Actor::User).unwrap();
     let report = run_tick(&mut w);
     assert!(
@@ -4254,9 +4256,7 @@ fn the_tick_pushes_the_digest_once_a_day_when_something_waits_on_the_user() {
     run_tick(&mut w);
     assert!(!notified(&w, "Needs you"), "nothing waits");
     let mut draft =
-        headwork_core::backlog::parse("## demo\n\n- [ ] For you: Read the invented note\n")
-            .items
-            .remove(0);
+        headwork_core::backlog::BacklogDraft::from_line("demo", "For you: Read the invented note");
     draft.status = headwork_core::backlog::BacklogStatus::Backlog;
     w.store.add_backlog_item(&draft, Actor::User).unwrap();
     run_tick(&mut w);
@@ -7130,16 +7130,12 @@ fn an_informational_stall_stays_silent() {
 }
 
 fn add_demo_items(w: &mut World, texts: &[&str]) -> Vec<i64> {
-    let mut body = String::new();
-    for text in texts {
-        body.push_str("- [ ] ");
-        body.push_str(text);
-        body.push('\n');
-    }
-    headwork_core::backlog::parse(&format!("## demo\n\n{body}"))
-        .items
-        .into_iter()
-        .map(|draft| w.store.add_backlog_item(&draft, Actor::User).unwrap().id)
+    texts
+        .iter()
+        .map(|text| {
+            let draft = headwork_core::backlog::BacklogDraft::from_line("demo", text);
+            w.store.add_backlog_item(&draft, Actor::User).unwrap().id
+        })
         .collect()
 }
 
@@ -7232,14 +7228,7 @@ fn done_cancelled_and_other_project_items_stay_as_they_are() {
     let mut w = world();
     let (_, _) = working(&mut w, "sand");
     let ids = add_demo_items(&mut w, &["Done", "Cancelled"]);
-    let other = headwork_core::backlog::parse(
-        "## elsewhere
-
-- [ ] Foreign
-",
-    )
-    .items
-    .remove(0);
+    let other = headwork_core::backlog::BacklogDraft::from_line("elsewhere", "Foreign");
     let foreign = w.store.add_backlog_item(&other, Actor::User).unwrap().id;
     for (id, target) in [(ids[0], Target::Done), (ids[1], Target::Cancelled)] {
         let request =
@@ -7349,9 +7338,7 @@ fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_res
         .with_via(MoveVia::Spawn)
     };
     w.store.move_backlog_item(held, &claim).unwrap();
-    let draft = headwork_core::backlog::parse("## demo\n\n- [ ] Epic\n")
-        .items
-        .remove(0);
+    let draft = headwork_core::backlog::BacklogDraft::from_line("demo", "Epic");
     let shape = headwork_store::ItemShape {
         kind: Some(ItemKind::Epic),
         ..headwork_store::ItemShape::default()

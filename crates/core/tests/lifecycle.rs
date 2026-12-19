@@ -7,7 +7,7 @@
 
 use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, DispatchGate, FableGate,
-    FinishFacts, MergePolicy, MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts,
+    FinishFacts, MergePolicy, MergeSource, ParkedFacts, PrEnd, SessionFacts, StartFacts,
     WorktreeEnd, resume_target,
 };
 use headwork_core::{MachineMode, Refusal, TaskSnapshot, TaskState, Trigger, apply};
@@ -16,7 +16,6 @@ use proptest::prelude::*;
 use TaskState as S;
 
 const FREE: StartFacts = StartFacts {
-    slot: SlotClaim::Worker,
     main_only_kind_busy: false,
     dependency: Dependency::Merged,
     fable: FableGate::NotNeeded,
@@ -709,7 +708,6 @@ fn start_facts() -> impl Strategy<Value = StartFacts> {
     ];
     (any::<bool>(), dependency, fable, machine_mode(), dispatch).prop_map(
         |(main_only_kind_busy, dependency, fable, machine, dispatch)| StartFacts {
-            slot: SlotClaim::Worker,
             main_only_kind_busy,
             dependency,
             fable,
@@ -942,76 +940,6 @@ fn the_analysis_unfinished_refusal_names_its_rule_and_the_way_out() {
     assert!(text.starts_with("analysis-unfinished:"), "{text}");
     assert!(text.contains("`analysis_finish`"), "{text}");
     assert!(text.contains("before `done`"), "{text}");
-}
-
-const REVIEW: StartFacts = StartFacts {
-    slot: SlotClaim::Review,
-    ..FREE
-};
-
-#[test]
-fn a_review_claim_still_obeys_the_other_guards() {
-    assert_eq!(
-        refused_start(StartFacts {
-            machine: MachineMode::Parked,
-            ..REVIEW
-        }),
-        Refusal::MachineMode(MachineMode::Parked),
-        "parked"
-    );
-    assert_eq!(
-        refused_start(StartFacts {
-            machine: MachineMode::Parking,
-            ..REVIEW
-        }),
-        Refusal::MachineMode(MachineMode::Parking),
-        "parking"
-    );
-    assert_eq!(
-        refused_start(StartFacts {
-            dependency: Dependency::Waiting,
-            ..REVIEW
-        }),
-        Refusal::DependencyNotMerged,
-        "dependency"
-    );
-    assert_eq!(
-        refused_start(StartFacts {
-            fable: FableGate::Waiting,
-            ..REVIEW
-        }),
-        Refusal::FableNotAllowed,
-        "fable"
-    );
-    assert_eq!(
-        refused_start(StartFacts {
-            main_only_kind_busy: true,
-            ..REVIEW
-        }),
-        Refusal::MainOnlyKindBusy,
-        "main-only kind"
-    );
-}
-
-#[test]
-fn only_a_part_of_kind_review_claims_a_review_slot() {
-    use headwork_core::{REVIEW_KIND, TaskShape};
-    let part = TaskShape::Part { parent: 1_u32 };
-    for (kind, shape, expected) in [
-        (REVIEW_KIND, part, SlotClaim::Review),
-        (REVIEW_KIND, TaskShape::Plain, SlotClaim::Worker),
-        (REVIEW_KIND, TaskShape::Lead, SlotClaim::Worker),
-        ("task", part, SlotClaim::Worker),
-        ("explore", part, SlotClaim::Worker),
-        ("", part, SlotClaim::Worker),
-        ("Review", part, SlotClaim::Worker),
-    ] {
-        assert_eq!(
-            SlotClaim::for_task(kind, shape),
-            expected,
-            "{kind} {shape:?}"
-        );
-    }
 }
 
 #[test]

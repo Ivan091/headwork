@@ -203,8 +203,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
 }
 
 /// [`outside`] of a `backlog` subcommand: the ones that spawn a task (`start`, `unblock`, `analyze`, `groom`, `retry`), ask git
-/// in a project's checkout or read or write a file the caller names (`import --file`, `export --file`)
-/// act outside the store.
+/// in a project's checkout act outside the store.
 const fn backlog_outside(args: &BacklogArgs) -> Option<&'static str> {
     let Some(action) = &args.action else {
         return None;
@@ -226,11 +225,7 @@ const fn backlog_outside(args: &BacklogArgs) -> Option<&'static str> {
         | BacklogAction::Block { .. }
         | BacklogAction::Refine { .. }
         | BacklogAction::Reopen { .. }
-        | BacklogAction::Edit { .. }
-        | BacklogAction::Import { file: None, .. }
-        | BacklogAction::Export { file: None, .. } => None,
-        BacklogAction::Import { file: Some(_), .. } => Some("backlog import --file"),
-        BacklogAction::Export { file: Some(_), .. } => Some("backlog export --file"),
+        | BacklogAction::Edit { .. } => None,
         BacklogAction::Start { .. } => Some("backlog start"),
         BacklogAction::Unblock { .. } => Some("backlog unblock"),
         BacklogAction::Analyze { .. } => Some("backlog analyze"),
@@ -300,10 +295,6 @@ mod tests {
             ("backlog refine", None),
             ("backlog reopen 1", None),
             ("backlog edit 1 --title t", None),
-            ("backlog import", None),
-            ("backlog export", None),
-            ("backlog import --file x.md", Some("backlog import --file")),
-            ("backlog export --file x.md", Some("backlog export --file")),
             ("backlog start 1", Some("backlog start")),
             ("backlog unblock 1", Some("backlog unblock")),
             ("backlog analyze 1", Some("backlog analyze")),

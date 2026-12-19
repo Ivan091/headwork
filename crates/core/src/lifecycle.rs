@@ -4,7 +4,6 @@
 //! the guard needs, and returns the [`Step`] to record or the [`Refusal`] that explains why not. It has no I/O; the
 //! store gathers the facts and writes the result.
 
-use crate::lead::TaskShape;
 use crate::vocabulary::{MachineMode, TaskState};
 
 /// The parts of a task the lifecycle reads.
@@ -40,28 +39,6 @@ pub enum FableGate {
     Allowed,
     /// The approval is not answered, or was refused.
     Waiting,
-}
-
-/// How a task claims its place among the machine's sessions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotClaim {
-    /// An ordinary task; the name is from when a worker slot limited the sessions (`docs/glossary.md`).
-    Worker,
-    /// A review part, which its lead waits on and which runs no builds.
-    Review,
-}
-
-impl SlotClaim {
-    /// The claim of a task of `kind` with `shape`: [`SlotClaim::Review`] only for a part of kind
-    /// [`REVIEW_KIND`](crate::config::REVIEW_KIND), which only the review start creates; every other task waits for a slot.
-    #[must_use]
-    pub fn for_task<P: Copy>(kind: &str, shape: TaskShape<P>) -> Self {
-        if kind == crate::config::REVIEW_KIND && matches!(shape, TaskShape::Part { .. }) {
-            Self::Review
-        } else {
-            Self::Worker
-        }
-    }
 }
 
 /// Where the dispatch pause stands for one task: whether new work may start for it.
@@ -104,8 +81,6 @@ impl DispatchGate {
 /// Facts for `queued` → `spawning`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartFacts {
-    /// How the task claims its place among the sessions.
-    pub slot: SlotClaim,
     /// The task's kind is main-only and another live task of the project already runs that kind.
     pub main_only_kind_busy: bool,
     /// The dependency's state.
@@ -260,7 +235,7 @@ pub struct ParkedFacts {
 /// An event that may move a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
-    /// A slot is free: `queued` → `spawning`.
+    /// The task starts: `queued` → `spawning`.
     Start(StartFacts),
     /// `SessionStart` arrived: `spawning` → `working`, or back to the state before a park.
     SessionStarted(SessionFacts),

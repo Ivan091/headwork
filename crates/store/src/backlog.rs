@@ -1,11 +1,6 @@
-//! The backlog list (`docs/backlog.md`): items, their link to the task spawned for them, and the record of the file they are
-//! imported from and exported to.
+//! The backlog list (`docs/backlog.md`): items and their link to the task spawned for them.
 //!
-//! `backlog_items.position` orders the export: an import keeps file order, a new item goes last. `backlog_items.notes` holds the
-//! sub-bullets one per line. the `backlog_files` table remembers, per path, when the file was imported and the hash and time of the
-//! last export, so an export can tell that the file was edited by hand since.
-
-use std::collections::HashSet;
+//! `backlog_items.position` orders the list; a new item goes last. `backlog_items.notes` holds the sub-bullets one per line.
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
@@ -13,7 +8,7 @@ use headwork_core::backlog::{
     ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts,
     MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP, ParentFacts, Relation, Target, TaskEndEffect,
     TaskOutcome, WaitingDependencies, check_dependency, check_make_epic, check_parent, check_title,
-    dependency_block, derive_title, drop_cancels_child, identity, on_analyzer_end, on_linked_end,
+    dependency_block, derive_title, drop_cancels_child, on_analyzer_end, on_linked_end,
     on_task_end, proposals_left, transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
@@ -101,12 +96,6 @@ pub const EVENT_TASK_EPIC: &str = "task-epic";
 
 /// The event of an item made an epic by its analyzer (`item`, `from`, `to`, `task`).
 pub const EVENT_BACKLOG_KIND: &str = "backlog-kind";
-
-/// The event of an import.
-pub const EVENT_BACKLOG_IMPORTED: &str = "backlog-imported";
-
-/// The event of an export that wrote the file.
-pub const EVENT_BACKLOG_EXPORTED: &str = "backlog-exported";
 
 const TODAY: &str = "date('now', 'localtime')";
 
@@ -333,32 +322,6 @@ pub struct BacklogEdit {
     pub go: Option<bool>,
     /// The new epic; `Some(None)` takes the item out of its epic.
     pub parent: Option<Option<i64>>,
-}
-
-/// What an import did, or would do.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct ImportCounts {
-    /// Items new to the store.
-    pub added: usize,
-    /// Items whose text the store already holds, in any state.
-    pub already: usize,
-    /// Items whose text an earlier line of the same file already had.
-    pub duplicate: usize,
-}
-
-/// The record of one `backlog.md` path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BacklogFile {
-    /// The path, with forward slashes.
-    pub path: String,
-    /// When it was imported, UTC.
-    pub imported_at: Option<String>,
-    /// The hash of the last export's content.
-    pub export_hash: Option<String>,
-    /// When it was last exported, UTC.
-    pub exported_at: Option<String>,
-    /// When it was last exported as the configured `[backlog] file`, UTC; an export to `--file` leaves it alone.
-    pub configured_at: Option<String>,
 }
 
 pub(crate) struct RawBacklogItem {
@@ -688,35 +651,6 @@ fn event(
         "kind": item.kind.as_str(),
     });
     insert_event(tx, actor, task, None, kind, &data)
-}
-
-fn counts(
-    conn: &Connection,
-    drafts: &[BacklogDraft],
-) -> Result<(ImportCounts, Vec<bool>), StoreError> {
-    let mut known: HashSet<String> = HashSet::new();
-    let mut statement = conn.prepare("SELECT text FROM backlog_items")?;
-    for text in statement.query_map([], |row| row.get::<_, String>(0))? {
-        known.insert(identity(&text?));
-    }
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut counts = ImportCounts::default();
-    let mut fresh = Vec::with_capacity(drafts.len());
-    for draft in drafts {
-        let key = identity(&draft.text);
-        let is_new = if !seen.insert(key.clone()) {
-            counts.duplicate += 1;
-            false
-        } else if known.contains(&key) {
-            counts.already += 1;
-            false
-        } else {
-            counts.added += 1;
-            true
-        };
-        fresh.push(is_new);
-    }
-    Ok((counts, fresh))
 }
 
 fn facts<'a>(
@@ -2964,98 +2898,6 @@ impl Store {
         let item = load(&tx, id)?;
         tx.commit()?;
         Ok(item)
-    }
-
-    /// What importing `drafts` would do: new items, items the store already holds by text, and repeats within the list.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn backlog_import_plan(&self, drafts: &[BacklogDraft]) -> Result<ImportCounts, StoreError> {
-        Ok(counts(&self.conn, drafts)?.0)
-    }
-
-    /// Adds the items whose text the store lacks, in order, after the ones it has; never changes or deletes a row.
-    /// Records `path` as imported and logs `backlog-imported`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the SQLite error; nothing is added then.
-    pub fn import_backlog_items(
-        &mut self,
-        path: &str,
-        drafts: &[BacklogDraft],
-        actor: Actor,
-    ) -> Result<ImportCounts, StoreError> {
-        let tx = self.conn.transaction()?;
-        let (counts, fresh) = counts(&tx, drafts)?;
-        for (draft, _) in drafts.iter().zip(&fresh).filter(|(_, fresh)| **fresh) {
-            insert(&tx, draft, ItemKind::Item, None, &ItemPlan::default())?;
-        }
-        tx.execute(
-            &format!(
-                "INSERT INTO backlog_files (path, imported_at) VALUES (?1, {NOW})
-                 ON CONFLICT (path) DO UPDATE SET imported_at = excluded.imported_at"
-            ),
-            params![path],
-        )?;
-        let data = serde_json::json!({ "path": path, "counts": counts });
-        insert_event(&tx, actor, None, None, EVENT_BACKLOG_IMPORTED, &data)?;
-        tx.commit()?;
-        Ok(counts)
-    }
-
-    /// The record of a `backlog.md` path, when it has one.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn backlog_file(&self, path: &str) -> Result<Option<BacklogFile>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT imported_at, export_hash, exported_at, configured_at FROM backlog_files WHERE path = ?1",
-                params![path],
-                |row| {
-                    Ok(BacklogFile {
-                        path: path.to_owned(),
-                        imported_at: row.get(0)?,
-                        export_hash: row.get(1)?,
-                        exported_at: row.get(2)?,
-                        configured_at: row.get(3)?,
-                    })
-                },
-            )
-            .optional()?)
-    }
-
-    /// Records an export of `hash` to `path` and logs `backlog-exported`; `configured` marks it an export of the
-    /// configured `[backlog] file` (`configured_at`).
-    ///
-    /// # Errors
-    ///
-    /// Returns the SQLite error.
-    pub fn record_backlog_export(
-        &mut self,
-        path: &str,
-        hash: &str,
-        configured: bool,
-        actor: Actor,
-    ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            &format!(
-                "INSERT INTO backlog_files (path, export_hash, exported_at, configured_at)
-                 VALUES (?1, ?2, {NOW}, CASE WHEN ?3 THEN {NOW} END)
-                 ON CONFLICT (path) DO UPDATE SET export_hash = excluded.export_hash, exported_at = excluded.exported_at,
-                 configured_at = coalesce(excluded.configured_at, backlog_files.configured_at)"
-            ),
-            params![path, hash, configured],
-        )?;
-        let data = serde_json::json!({ "path": path, "hash": hash });
-        insert_event(&tx, actor, None, None, EVENT_BACKLOG_EXPORTED, &data)?;
-        tx.commit()?;
-        Ok(())
     }
 }
 

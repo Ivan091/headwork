@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use headwork_core::backlog::{BacklogActor, BacklogStatus, ItemKind, TaskHolds, parse};
+use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogStatus, ItemKind, TaskHolds};
 use headwork_core::lifecycle::CleanupFacts;
 use headwork_core::lifecycle::WorktreeEnd;
 use headwork_core::lifecycle::{MergePolicy, MergeSource, SessionFacts};
@@ -259,14 +259,7 @@ fn a_planned_item_meets_the_hold_of_a_live_task() {
 }
 
 fn epic(store: &mut Store, text: &str) -> i64 {
-    let mut draft = parse(&format!(
-        "## me-sim
-
-- [ ] {text}
-"
-    ))
-    .items
-    .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     store
         .add_backlog_item_shaped(

@@ -2,13 +2,13 @@
 
 > **The dashboard is gone.** The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`). Where this document says "the dashboard", its board, its Backlog tab, a button or a `/api/...` route, read the console tools (`docs/internals.md`, "Console tools") and the `headwork backlog` commands that run the same ops (`ops/actions.rs`); the sections below keep the design history.
 
-Status: built (the store, `headwork backlog`, the console tools, import, on-demand export, the spawn link, the "Needs you"
+Status: built (the store, `headwork backlog`, the console tools, the spawn link, the "Needs you"
 digest of section 8, the stored statuses of section 10, and the idea flow's phases F1 and F2 of section 15: analyze,
 the analyzer's `analysis_*` tools and the `analysis-unfinished` guard, review, later, start from the plan).
 
 The user's backlog of deferred work used to be one Markdown file, `S:/Code/todo.md`, edited by hand by the
 old orchestrator session. A session that read it had to re-parse prose; two sessions could overwrite each other; nothing tied an item
-to the task that finished it. The list now lives in headwork's store; `headwork backlog export --file` writes a `backlog.md` on demand.
+to the task that finished it. The list now lives in headwork's store.
 
 ## 1. The model
 
@@ -26,90 +26,20 @@ migration 0031 replaced `state` with the stored status (section 10) (`crates/sto
 | `notes` | The indented sub-bullets, one per line |
 | `status` | `backlog`, `in_progress`, `blocked`, `done` or `cancelled` (section 10) |
 | `blocked_reason`, `blocked_note`, `status_before_block` | Only on a blocked item: why, a note, and where an unblock returns it (`backlog` or `in_progress`) |
-| `owner` | `user` or `agent`: the only place ownership lives. A leading `For you:` or `For you (...):` (any case) is removed from the text when an item is imported, added or edited, and sets `user` |
+| `owner` | `user` or `agent`: the only place ownership lives. A leading `For you:` or `For you (...):` (any case) is removed from the text when an item is added or edited, and sets `user` |
 | `added`, `not_before`, `due` | `YYYY-MM-DD` or none |
 | `done_on`, `done_note` | When an item was done or cancelled, and what was said |
 | `task_id` | The task spawned for it |
-| `position` | The backlog's order, followed by the export, the board, an epic's children and the item runner: an import keeps file order, a new item goes last, the console's `backlog_order` moves one before another (`backlog-ordered`) |
-
-`backlog_files` holds one row per `backlog.md` path: `imported_at`, and the `export_hash` and `exported_at` of the last export.
+| `position` | The backlog's order, followed by the board, an epic's children and the item runner: a new item goes last, the console's `backlog_order` moves one before another (`backlog-ordered`) |
 
 Events: `backlog-added`, `backlog-moved` (every status move, section 10), `backlog-edited` (a change of the fields),
-`backlog-imported`, `backlog-exported`, and `backlog-export-overwrote` when an export replaced a file edited by hand.
 `backlog-done` and `backlog-dropped`, written before migration 0031, stay in the log as they are.
 
-## 2. The file format
+## 2. The `backlog.md` file (removed)
 
-`parse` and `render` in `core/src/backlog.rs` are pure.
-
-| In the file | Becomes |
-|---|---|
-| `# Backlog` and prose right under it | Ignored, not reported |
-| `## <heading>` | The project; `### <heading>` the section, cleared by the next `##` |
-| `## Done`, `## Cancelled`, `## Dropped` (also `## Done (last 20)`) | Every item below is done, or cancelled; project `general` |
-| `- [ ] body` | In the backlog, or the status its tag names |
-| `- [ ] body [in progress]`, `[in progress: task <name> <state>]` | In progress; the task part is ignored |
-| `- [ ] body [blocked: <reason>]`, `[blocked: <reason>: <note>]` | Blocked; back to the backlog on unblock, or to in progress when the reason is followed by `, from in progress` (`[blocked: task_lost, from in progress: task x dropped]`) |
-| A `[in progress: ...]` or `[blocked: ...]` tag that cannot be read | The item is imported in the backlog as plain text, the tag kept in its text, and the import lists a warning for the line. Only `[in progress]`, `[in progress: ...]` and `[blocked: ...]` count as tags: `Collect [in progress reports]` is plain text |
-| `- [x] body` | Done, or cancelled when its trailing group starts with `cancelled`, `dropped` or `superseded` |
-| `- body` | Cancelled under `## Cancelled` or `## Dropped`, done under `## Done`; anywhere else it is reported |
-| An indented `  - note` right after an item | One of its notes |
-| `(done D: note)`, `(cancelled D: note)`, `(dropped D: note)`, `(superseded ...)` last on a checked item | `done_on` (the first date in it, if any) and `done_note`; removed from the text. In an open item it stays in the text |
-| `(added D)`, `(not before D)`, `(due D)`, `(by D)` | The date field; the group is removed from the text only when it is exactly that |
-| `added D` inside a longer group, `due D` anywhere | The date field; the text is left as it is |
-| Anything else non-blank | Reported as `Unparsed { line_no, line, reason }` |
-
-Lines are split on `\n` only, so a stray `\r` inside a line stays and one at its end goes. A line that starts with
-`#` and is not `#`, `##` or `###` is reported too.
-
-The export (`render`) writes the title and one intro paragraph, then every open item by project (in the order of the
-projects' first items, `general` last) with the items that have no section first and each section after, then
-`## Done (last 20)` with the 20 most recent done items. An item prints `For you: ` when its owner is the user (and only then), and `(not before D) (due D) (added D)` unless the
-text already says that date. An item in progress ends with `[in progress]`, or `[in progress: task <name> <task state>]`
-when a task is linked; a blocked one with `[blocked: <reason>]` or `[blocked: <reason>: <note>]`, with `, from in progress`
-after the reason when an unblock returns it there; an item in the backlog
-has no tag. The reader also takes the earlier `(task <name>)` and `(task <name>, <state>)`. Cancelled items are not
-written. The reader understands what the renderer writes: a test renders then parses and compares text, status, owner
-and dates.
-
-## 3. Import
-
-`headwork backlog import [--file P] [--dry-run]` reads the file (`--file` is required), matches each item to the store by
-text, and adds the ones the store lacks.
-
-- Identity is the text with whitespace collapsed and a leading `For you:` or `For you (...):` removed. An item whose text a row already has,
-  in any state, counts as `already` and is skipped. A second line with the same text in the same file counts as
-  `duplicate` and is skipped.
-- It never deletes or changes a row and never writes the file. Importing the same file twice adds nothing.
-- It is the one way in that skips the status guard: it restores the statuses the file names (done, cancelled, in
-  progress, blocked), where `add` and `backlog_add` pass `transition(None, backlog, ...)` and always add to the backlog.
-- It prints the counts, every unparsed line with its number and reason, and every warning (an item taken with a status
-  tag it could not read), and records `backlog_files.imported_at`.
-  `--dry-run` prints the same and writes nothing, not even `imported_at`.
-
-## 4. Export
-
-`headwork backlog export --file P` writes the store to the `backlog.md` sync file, on demand only; `headwork snapshot` is the
-shareable view of the board and the backlog (`docs/internals.md`, "The snapshot"). No change, close or tick exports (the
-automatic export and the `[backlog] file` key were removed on 2026-12-07, `docs/decisions/2026-12-07-remove-backlog-export.md`).
-
-1. Render. When the content hashes to `backlog_files.export_hash` and the file exists, nothing is written (a file edited by
-   hand stays until the store changes). The hash ignores the difference between `\n` and `\r\n`, so a Windows checkout
-   does not look edited. A file that is missing is written again.
-2. A file that exists while `backlog_files` has neither `imported_at` nor an `export_hash` for its path is never written: the
-   command says "run `headwork backlog import` first". A file headwork created itself has an `export_hash`, so it counts
-   as imported.
-3. The new content is written to a temp file in the same folder (its name is unique per call). Then, when the file on
-   disk no longer hashes to `export_hash` (edited by hand since the last export, or never exported after an import), it
-   is copied to `<home>/backlog-backups/backlog-<timestamp>.md` (the newest 10 are kept), `backlog-export-overwrote` is logged with
-   the copy's path and the command's output names the copy. A temp file that cannot be written makes no copy and no event.
-4. The temp file is renamed over the file.
-
-The path is made absolute (and resolved when the file exists) before it is used as the key of `backlog_files`, so `--file
-backlog.md` and its absolute path are one record.
-
-headwork never commits the file. Without `--file`, nothing is exported and the output says so. A failed export is the
-command's error.
+The `backlog.md` file format, `headwork backlog import` and `headwork backlog export` (sections 2 to 4 of earlier versions) were
+removed on 2026-12-19 (`docs/decisions/2026-12-19-dead-words-out-code.md`). The store is the only copy of the list; `headwork snapshot`
+is the shareable view. Section numbers below are unchanged.
 
 ## 5. Commands and tools
 
@@ -128,8 +58,6 @@ headwork backlog retry <id>          # respawn an item blocked task_lost or part
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
 headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
-headwork backlog import [--file P] [--dry-run] [--json]
-headwork backlog export [--file P] [--json]
 ```
 
 A list line is `#<id> [<project>/<section>] <text> (owner, status, dates, task <name>, <state>)`; the status is left out
@@ -138,7 +66,7 @@ for an item in the backlog. `--status` defaults to `open` (backlog, in progress 
 An item must be writable to the file: the text is non-empty and one line, the project is non-empty, one line, does not
 start with `#` and does not start with Done, Cancelled or Dropped (those headings hold finished items), the section is one line
 and does not start with `#`, and each note is one line (a leading `- ` is dropped). `add` and `edit` trim, read the text
-as an import reads a line (date groups become the fields, a `For you:` prefix the owner; an explicit option wins) and
+as a backlog line is read (date groups become the fields, a `For you:` prefix the owner; an explicit option wins) and
 refuse what is left with the reason; the store refuses it too.
 
 The user changes items in the console or with `headwork backlog` (the orchestrator's `backlog_*` MCP tools were removed on 2026-12-08). Workers have no `backlog_*` tool, except an explorer (a task of kind `explore`, not a part):
@@ -171,8 +99,7 @@ first, the answers in a `User's answers` section of the report, and only then th
 
 ## 7. One machine
 
-The store is local to each machine. Two machines that both import the same `backlog.md` and then change items would
-diverge; nothing exports the list for git to carry any more, so the store of one machine is the list.
+The store is local to each machine. Nothing exports the list for git to carry, so the store of one machine is the list.
 
 ## 8. "Needs you": what waits on the user
 
@@ -250,8 +177,7 @@ to `2026-11-26-todo-to-backlog`.
 ## 10. Stored statuses
 
 Each item's status is stored. Every move goes through one pure guard, `transition(from, to, actor, facts)` in
-`crates/core/src/backlog/status.rs`, and adds through `transition(None, backlog, ...)`; import is the one way in that
-skips the guard (section 3). A move is written by one store call, `Store::move_backlog_item`, which writes the row and the event
+`crates/core/src/backlog/status.rs`, and adds through `transition(None, backlog, ...)`. A move is written by one store call, `Store::move_backlog_item`, which writes the row and the event
 `backlog-moved` (`item`, `from`, `to`, `actor`, `reason`, `kind`, `task`) in one transaction. The design is
 `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`; this is its phases P1 and P2 (dependencies and epics are P3, section 11; no automatic respawn yet; a respawn by hand is `spawn --backlog` of a `task_lost` or `partial` item). Decisions: `docs/decisions/2026-11-27-stored-backlog-statuses.md`.
 

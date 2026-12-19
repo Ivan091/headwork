@@ -1398,7 +1398,7 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     )?;
     if tool == "AskUserQuestion" && reply.exit == 0 {
         open_ask(store, call, tool_input)?;
-        free_slot_while_asking(store, call)?;
+        free_session_while_asking(store, call)?;
     }
     if reply.exit == 0
         && matches!(call.session.role, Role::Console | Role::Desk)
@@ -1678,7 +1678,7 @@ fn review_preview(store: &mut Store, call: &Call<'_>, kind: AskKind) -> Result<O
 }
 
 /// A worker that now waits on the user and runs nothing else gives up its slot, and a queued task may take it.
-fn free_slot_while_asking(store: &mut Store, call: &Call<'_>) -> Result<()> {
+fn free_session_while_asking(store: &mut Store, call: &Call<'_>) -> Result<()> {
     let Some(task) = call.task else {
         return Ok(());
     };

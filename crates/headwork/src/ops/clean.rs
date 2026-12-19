@@ -647,7 +647,7 @@ pub fn gc_block(store: &Store, project: &ProjectName, main: &Path) -> Result<Opt
         .tasks
         .iter()
         .map(|entry| &entry.task)
-        .find(|task| task.project() == project && task.in_main && task.state.takes_slot())
+        .find(|task| task.project() == project && task.in_main && task.state.has_session())
         .map(|task| GcBlock::MainTask {
             task: task.name.to_string(),
         }))

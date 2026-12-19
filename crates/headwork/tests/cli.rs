@@ -1855,9 +1855,7 @@ fn closing_a_task_by_hand_with_no_pull_request_blocks_its_item() {
     let config = headwork_core::Config::parse(&fixture("config.toml"), "config.toml").unwrap();
     let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
     store.sync_projects(&config).unwrap();
-    let mut draft = headwork_core::backlog::parse("## me-sim\n\n- [ ] Do the thing\n")
-        .items
-        .remove(0);
+    let mut draft = headwork_core::backlog::BacklogDraft::from_line("me-sim", "Do the thing");
     draft.status = BacklogStatus::Backlog;
     let id = store
         .add_backlog_item(&draft, headwork_core::Actor::User)
