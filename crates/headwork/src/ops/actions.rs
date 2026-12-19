@@ -265,6 +265,8 @@ pub enum WriteAction {
         project: String,
         /// The text.
         text: String,
+        /// The short title; derived from the text when absent.
+        title: Option<String>,
         /// Note lines.
         notes: Vec<String>,
         /// A subheading.
@@ -783,6 +785,7 @@ fn act(
         WriteAction::Add {
             project,
             text,
+            title,
             notes,
             section,
             plan,
@@ -790,7 +793,7 @@ fn act(
             let request = AddRequest {
                 project: project.clone(),
                 text: text.clone(),
-                title: None,
+                title: title.clone(),
                 section: section.clone(),
                 owner: None,
                 not_before: None,

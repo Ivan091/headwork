@@ -523,6 +523,8 @@ Add an item, last
 - `<project>`: The area heading, such as `me-sim` or `Setup`
 - `<text>`: The item text; starting with `For you` makes it the user's
 - `--title`: A short title, at most 70 characters; taken from the first clause of the text when absent
+- `--brief`: The item's plan brief, at most 20000 characters; the item's `text` stays short
+- `--brief-file`: A file holding the plan brief, as `--brief`
 - `--section`: A subheading under the project
 - `--owner` (user|agent): Who acts: `user` or `agent`; the user when the text starts with `For you`
 - `--not-before`: The first day it may start, `YYYY-MM-DD`

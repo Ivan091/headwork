@@ -664,3 +664,81 @@ fn the_console_has_no_proposals_tool() {
     );
     assert!(is_error && text.contains("not a console tool"), "{text}");
 }
+
+#[test]
+fn a_console_add_takes_a_title_and_a_long_brief_and_refuses_a_long_text_by_the_shared_rule() {
+    let mut w = world();
+    let (is_error, text) = w.console(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "x".repeat(9000) }),
+    );
+    assert!(
+        is_error
+            && text.contains(
+                "`text` is 9000 characters, at most 8000: put the detail in `brief` (up to 20000) or add it afterwards with \
+                 item_output_add (kind plan)"
+            ),
+        "{text}"
+    );
+    let brief = "b".repeat(18000);
+    let (is_error, text) = w.console(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Short text", "title": "A short title", "brief": brief }),
+    );
+    assert!(!is_error, "{text}");
+    let item = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(item.title, "A short title");
+    assert_eq!(w.store.backlog_plan(item.id).unwrap().brief, Some(brief));
+    let (is_error, text) = w.console(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "x", "brief": "b".repeat(20001) }),
+    );
+    assert!(
+        is_error && text.contains("`brief` is 20001 characters, at most 20000"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_edit_of_the_due_date_succeeds_on_an_item_stored_over_the_text_cap() {
+    let mut w = world();
+    let draft = headwork_core::backlog::BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: "x".repeat(9000),
+        notes: Vec::new(),
+        status: headwork_core::backlog::BacklogStatus::Backlog,
+        owner: headwork_core::backlog::BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let id = w
+        .store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &headwork_store::ItemShape::default(),
+        )
+        .unwrap()
+        .id;
+    let (is_error, text) = w.console("backlog_edit", &json!({ "id": id, "due": "2027-01-15" }));
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.console(
+        "backlog_edit",
+        &json!({ "id": id, "text": "y".repeat(8001) }),
+    );
+    assert!(
+        is_error && text.contains("`text` is 8001 characters"),
+        "{text}"
+    );
+}

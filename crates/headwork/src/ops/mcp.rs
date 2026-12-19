@@ -250,8 +250,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Add an item to the backlog list, last. Text that starts with ",
             "`For you` is the user's. A lead's add is a proposal: a plain item for an agent, added blocked for the user's go ",
-            "(they unblock or start it with the console or `headwork backlog`), at most 5 per task; full brief-like text and the ",
-            "project it belongs to.",
+            "(the user unblocks it), at most 5 per task. Long item: short `text` ",
+            "(max 8000), `title`, full plan `brief` (max 20000) in one call.",
         ),
         schema: || {
             object(
@@ -259,6 +259,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "project": { "type": "string", "description": "The area heading: me-sim, headwork, me-studio, Setup, ..." },
                     "text": { "type": "string" },
                     "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
+                    "brief": { "type": "string" },
                     "section": { "type": "string", "description": "A subheading under the project." },
                     "owner": { "type": "string", "enum": BacklogOwner::WORDS, "description": "The user for `For you` text." },
                     "not_before": { "type": "string", "description": "YYYY-MM-DD: do not start before." },
@@ -1633,7 +1634,10 @@ impl<'a> Server<'a> {
                         .collect::<Result<_>>()?,
                     Some(_) => bail!("`after` is a list of item ids"),
                 },
-                plan: headwork_store::ItemPlan::default(),
+                plan: headwork_store::ItemPlan {
+                    brief: optional("brief").map(str::to_owned),
+                    ..headwork_store::ItemPlan::default()
+                },
             },
         };
         if let Some((session, Role::Worker)) = self.identity.managed() {

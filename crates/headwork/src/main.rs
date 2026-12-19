@@ -1035,6 +1035,12 @@ enum BacklogAction {
         /// A short title, at most 70 characters; taken from the first clause of the text when absent.
         #[arg(long)]
         title: Option<String>,
+        /// The item's plan brief, at most 20000 characters; the item's `text` stays short.
+        #[arg(long, conflicts_with = "brief_file")]
+        brief: Option<String>,
+        /// A file holding the plan brief, as `--brief`.
+        #[arg(long, value_name = "FILE")]
+        brief_file: Option<PathBuf>,
         /// A subheading under the project.
         #[arg(long)]
         section: Option<String>,
@@ -3247,6 +3253,8 @@ fn backlog_change_command(
             project,
             text,
             title,
+            brief,
+            brief_file,
             section,
             owner,
             not_before,
@@ -3257,6 +3265,13 @@ fn backlog_change_command(
             parent,
             json,
         } => {
+            let brief = match brief_file {
+                Some(path) => Some(
+                    std::fs::read_to_string(&path)
+                        .with_context(|| format!("reading {}", path.display()))?,
+                ),
+                None => brief,
+            };
             let request = AddRequest {
                 project,
                 text,
@@ -3270,7 +3285,10 @@ fn backlog_change_command(
                     kind: epic.then_some(headwork_core::backlog::ItemKind::Epic),
                     parent,
                     after,
-                    plan: headwork_store::ItemPlan::default(),
+                    plan: headwork_store::ItemPlan {
+                        brief,
+                        ..headwork_store::ItemPlan::default()
+                    },
                 },
             };
             (act(&mut |env| list::add(store, env, &request))?, json)
