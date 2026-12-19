@@ -1490,9 +1490,11 @@ impl<'a> Server<'a> {
         if headwork_core::usage::fresh_claude(&program) {
             let helper = uuid::Uuid::new_v4().to_string();
             let mut flags = vec!["--session-id".to_owned(), helper.clone()];
-            if let Some(dir) = super::plugin_files::load(self.env.home, self.env.exe)?.flag() {
+            let plugin = super::plugin_files::load(self.env.home, self.env.exe)?;
+            if let Some(dir) = plugin.flag() {
                 flags.extend(["--plugin-dir".to_owned(), dir.to_owned()]);
             }
+            flags.extend(["--settings".to_owned(), plugin.settings]);
             program.splice(1..1, flags);
             self.store
                 .record_helper_session(task.id, &helper, &program, self.env.actor)?;

@@ -40,6 +40,8 @@ pub struct ClaudeLaunch<'a> {
     pub permission_mode: PermissionMode,
     /// A plugin folder to load for this session only (`--plugin-dir`).
     pub plugin_dir: Option<&'a str>,
+    /// A settings file layered over the user's for this session only (`--settings`).
+    pub settings: Option<&'a str>,
     /// The first prompt.
     pub prompt: &'a str,
 }
@@ -80,6 +82,9 @@ impl ClaudeLaunch<'_> {
         }
         if let Some(dir) = self.plugin_dir {
             argv.extend(["--plugin-dir".to_owned(), dir.to_owned()]);
+        }
+        if let Some(settings) = self.settings {
+            argv.extend(["--settings".to_owned(), settings.to_owned()]);
         }
         argv.extend(extra.iter().cloned());
         argv.extend(["--".to_owned(), self.prompt.to_owned()]);

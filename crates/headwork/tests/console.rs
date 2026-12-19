@@ -797,6 +797,7 @@ fn argv_of(w: &World, start: &ConsoleStart) -> Vec<String> {
             effort: Some(start.effort),
             permission_mode: PermissionMode::Auto,
             plugin_dir: None,
+            settings: None,
             prompt: "wait",
         },
     )
@@ -826,7 +827,14 @@ fn the_console_launches_on_haiku_in_auto_mode_with_only_ask_and_headwork_tools()
         "mcp__headwork__*",
         "{argv:?}"
     );
-    assert!(!argv.contains(&"--settings".to_owned()), "{argv:?}");
+    let merged = std::fs::read_to_string(after(&argv, "--settings")).unwrap();
+    assert!(merged.contains("\"defaultMode\":\"auto\""), "{merged}");
+    assert!(merged.contains("headwork clean*"), "{merged}");
+    assert_eq!(
+        argv.iter().filter(|arg| *arg == "--settings").count(),
+        1,
+        "{argv:?}"
+    );
     let mcp = std::fs::read_to_string(after(&argv, "--mcp-config")).unwrap();
     let mcp: serde_json::Value = serde_json::from_str(&mcp).unwrap();
     assert_eq!(mcp["mcpServers"].as_object().unwrap().len(), 1, "{mcp}");
@@ -867,6 +875,7 @@ fn a_project_console_gets_the_pin_through_settings_and_nothing_in_the_checkout()
     let text = std::fs::read_to_string(&settings).unwrap();
     assert!(text.contains("\"model\":\"haiku\""), "{text}");
     assert!(text.contains("\"defaultMode\":\"auto\""), "{text}");
+    assert!(text.contains("headwork reap*"), "{text}");
 }
 
 #[test]
@@ -929,7 +938,8 @@ fn the_settings_files_are_whole_after_two_writes_and_leave_no_temporary_file() {
     for model in [Model::Sonnet, Model::Haiku] {
         let files =
             headwork::ops::console::write_launch_files(&w.home, Path::new(EXE), model).unwrap();
-        headwork::ops::console::write_desk_files(&w.home, model, Effort::Low).unwrap();
+        headwork::ops::console::write_desk_files(&w.home, Path::new(EXE), model, Effort::Low)
+            .unwrap();
         let settings: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&files.settings).unwrap()).unwrap();
         assert_eq!(settings["model"], model.as_str());

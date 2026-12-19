@@ -623,6 +623,7 @@ pub fn session_command(
         start,
         &ClaudeLaunch {
             plugin_dir: plugin.flag(),
+            settings: None,
             session_id: id,
             resume: start.resume,
             name,
@@ -736,8 +737,10 @@ pub fn console_mcp_config(exe: &Path) -> String {
     .to_string()
 }
 
-/// Writes the console's launch files: `<home>/console/.claude/settings.json` (the pin for a resume in that folder),
-/// `settings.json` and `mcp.json` beside it.
+/// Writes the console's launch files under `<home>/console/`.
+///
+/// `.claude/settings.json` is the pin for a resume in that folder; `settings.json` (the pin merged with the plugin's
+/// settings layer, passed with `--settings`) and `mcp.json` sit beside it.
 ///
 /// # Errors
 ///
@@ -745,6 +748,8 @@ pub fn console_mcp_config(exe: &Path) -> String {
 pub fn write_launch_files(home: &Home, exe: &Path, model: Model) -> Result<LaunchFiles> {
     let dir = console_dir(home)?;
     let pinned = pinned_settings(model);
+    let layered =
+        super::plugin_files::merge_settings(&super::plugin_files::settings_text(exe), &pinned)?;
     let claude_dir = dir.join(".claude");
     std::fs::create_dir_all(&claude_dir)
         .with_context(|| format!("making {}", claude_dir.display()))?;
@@ -754,7 +759,7 @@ pub fn write_launch_files(home: &Home, exe: &Path, model: Model) -> Result<Launc
         mcp_config: dir.join("mcp.json"),
         settings: dir.join("settings.json"),
     };
-    write(&files.settings, &pinned)?;
+    write(&files.settings, &layered)?;
     write(&files.mcp_config, &console_mcp_config(exe))?;
     Ok(files)
 }
@@ -780,9 +785,9 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
 }
 
 /// The flags that make a console forward only: the one built-in tool, headwork's MCP server alone with its tools allowed,
-/// and `--settings` for a console that runs in a project's checkout.
+/// and `--settings` with the pin merged with the plugin's settings layer.
 #[must_use]
-pub fn forward_flags(files: &LaunchFiles, with_settings: bool) -> Vec<String> {
+pub fn forward_flags(files: &LaunchFiles) -> Vec<String> {
     let mut flags = vec![
         "--tools".to_owned(),
         CONSOLE_BUILTIN_TOOLS.to_owned(),
@@ -792,10 +797,8 @@ pub fn forward_flags(files: &LaunchFiles, with_settings: bool) -> Vec<String> {
         "--allowedTools".to_owned(),
         CONSOLE_ALLOWED_TOOLS.to_owned(),
     ];
-    if with_settings {
-        flags.push("--settings".to_owned());
-        flags.push(super::slashed(&files.settings));
-    }
+    flags.push("--settings".to_owned());
+    flags.push(super::slashed(&files.settings));
     flags
 }
 
@@ -811,11 +814,11 @@ pub fn launch_argv(
     launch: &ClaudeLaunch<'_>,
 ) -> Result<Vec<String>> {
     if start.role == Role::Desk {
-        let settings = write_desk_files(home, start.model, start.effort)?;
-        return Ok(launch.argv_with(&desk_flags(&settings, start.project.is_some())));
+        let settings = write_desk_files(home, exe, start.model, start.effort)?;
+        return Ok(launch.argv_with(&desk_flags(&settings)));
     }
     let files = write_launch_files(home, exe, start.model)?;
-    Ok(launch.argv_with(&forward_flags(&files, start.project.is_some())))
+    Ok(launch.argv_with(&forward_flags(&files)))
 }
 
 /// The settings text that pins a desk's model, effort and auto mode, as [`pinned_settings`] does for a console.
@@ -831,13 +834,13 @@ pub fn pinned_desk_settings(model: Model, effort: Effort) -> String {
 
 /// Writes the desk's pin and returns the path of `<home>/desk/settings.json`.
 ///
-/// `<home>/desk/.claude/settings.json` is read by a resume in that folder; `settings.json` beside it is passed with
-/// `--settings` for a `--project` desk, so no file lands in the checkout.
+/// `<home>/desk/.claude/settings.json` is read by a resume in that folder; `settings.json` beside it, the pin merged
+/// with the plugin's settings layer, is passed with `--settings`, so no file lands in the checkout.
 ///
 /// # Errors
 ///
 /// Fails when a folder or file cannot be written.
-pub fn write_desk_files(home: &Home, model: Model, effort: Effort) -> Result<PathBuf> {
+pub fn write_desk_files(home: &Home, exe: &Path, model: Model, effort: Effort) -> Result<PathBuf> {
     let dir = profile_dir(home, &Profile::DESK)?;
     let pinned = pinned_desk_settings(model, effort);
     let claude_dir = dir.join(".claude");
@@ -845,18 +848,16 @@ pub fn write_desk_files(home: &Home, model: Model, effort: Effort) -> Result<Pat
         .with_context(|| format!("making {}", claude_dir.display()))?;
     write_atomic(&claude_dir.join("settings.json"), &pinned)?;
     let settings = dir.join("settings.json");
-    write_atomic(&settings, &pinned)?;
+    let layered =
+        super::plugin_files::merge_settings(&super::plugin_files::settings_text(exe), &pinned)?;
+    write_atomic(&settings, &layered)?;
     Ok(settings)
 }
 
-/// The flags of a desk's `claude`: none that restrict tools or MCP servers; `--settings` for a `--project` desk.
+/// The flags of a desk's `claude`: none that restrict tools or MCP servers; `--settings` with the merged file.
 #[must_use]
-pub fn desk_flags(settings: &Path, with_settings: bool) -> Vec<String> {
-    if with_settings {
-        vec!["--settings".to_owned(), super::slashed(settings)]
-    } else {
-        Vec::new()
-    }
+pub fn desk_flags(settings: &Path) -> Vec<String> {
+    vec!["--settings".to_owned(), super::slashed(settings)]
 }
 
 fn existing(

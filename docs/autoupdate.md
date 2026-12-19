@@ -166,7 +166,9 @@ changes nothing else. Without a park, in a dry run, the report says so.
 The plugin files are embedded in the binary: before every `claude` start headwork writes them to `<home>/plugin/`,
 with its own program path in place of `$HEADWORK_EXE`, and passes `--plugin-dir` (`docs/decisions/2026-12-18-plugin-per-session.md`),
 so a new session gets the new hooks as soon as the new binary runs and a session started before keeps the old ones
-until park and resume. After an install, the update fast-forwards the main checkout to the release's commit (`git fetch` then
+until park and resume. The plugin folder also carries `skills/` (`headwork:todo`) and `settings.json`, the permissions layer
+every start passes with `--settings` (`docs/decisions/2026-12-19-plugin-settings-layer.md`); both update with the binary, roll
+back with `update --to`, and reach a running session only after park and resume. After an install, the update fast-forwards the main checkout to the release's commit (`git fetch` then
 `git merge --ff-only <sha>`, with `GIT_TERMINAL_PROMPT=0`, `ssh -o BatchMode=yes -o ConnectTimeout=10` and a timeout).
 When the checkout is not on `master`, is dirty, has local commits, or `index.lock` is taken, that step is skipped
 quietly with the event `checkout-not-forwarded` and retried at the next update. When the release changed files under

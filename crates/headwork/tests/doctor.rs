@@ -213,6 +213,40 @@ fn a_machine_wide_plugin_warns_and_names_the_migration_note() {
 }
 
 #[test]
+fn a_user_config_that_still_holds_what_the_plugin_ships_warns() {
+    let install = install();
+    let report = run(&install, &FakeProbe::default());
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|check| check.id != "claude-config-overlap"),
+        "{:?}",
+        report.checks
+    );
+    let settings = json!({ "permissions": { "allow": ["Bash(headwork clean*)"] } });
+    write(&install.claude.join("settings.json"), &settings.to_string());
+    write(&install.claude.join("skills/todo/SKILL.md"), "x");
+    write(&install.claude.join("docs/headwork-guard-rules.md"), "x");
+    let report = run(&install, &FakeProbe::default());
+    assert!(report.healthy(), "a warning only: {:?}", report.checks);
+    assert_eq!(status(&report, "claude-config-overlap"), Status::Warn);
+    let detail = &report
+        .checks
+        .iter()
+        .find(|check| check.id == "claude-config-overlap")
+        .unwrap()
+        .detail;
+    assert!(
+        detail.contains("skills/todo")
+            && detail.contains("clean*")
+            && detail.contains("guard-rules"),
+        "{detail}"
+    );
+    assert!(fix(&report, "claude-config-overlap").contains("migration note"));
+}
+
+#[test]
 fn an_unwritten_plugin_folder_warns_until_a_session_starts() {
     let install = install();
     std::fs::remove_dir_all(install.home.root().join("plugin")).unwrap();

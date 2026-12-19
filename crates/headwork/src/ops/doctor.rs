@@ -854,7 +854,40 @@ fn plugin_checks(d: &Doctor<'_>) -> Vec<Check> {
             "apply the migration note `2026-12-18-plugin-per-session` (`headwork migrate show 2026-12-18-plugin-per-session`)",
         ));
     }
+    checks.extend(claude_config_overlap_check(d.claude_dir));
     checks
+}
+
+fn claude_config_overlap_check(claude_dir: &Path) -> Option<Check> {
+    let allow = user_settings(claude_dir)
+        .and_then(|settings| {
+            settings["permissions"]["allow"].as_array().map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let facts = headwork_core::claude_overlap::ClaudeConfigFacts {
+        todo_skill: claude_dir.join("skills/todo").exists(),
+        allow,
+        guard_rules_doc: claude_dir.join("docs/headwork-guard-rules.md").exists(),
+    };
+    let found = headwork_core::claude_overlap::overlaps(&facts);
+    if found.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = found.iter().map(|overlap| overlap.describe()).collect();
+    Some(Check::warn(
+        "claude-config-overlap",
+        format!(
+            "the user's Claude config still holds what headwork's plugin now ships: {}",
+            names.join(", ")
+        ),
+        "apply the claude-config migration note that removes them (`headwork migrate list`)",
+    ))
 }
 
 fn hooks_check(plugin: &Path) -> Check {

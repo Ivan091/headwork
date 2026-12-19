@@ -350,6 +350,16 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   spawned brief gets a `## Decisions` section. `explore-questions-unasked` needs no change: it counts any answered ask, so a
   `Proposals` round the user answered counts.
 
+## The plugin's skills and settings layer
+
+`<home>/plugin/` (`ops/plugin_files.rs`) holds the hooks, the MCP config, the manifest, `skills/` (a fixed embedded list,
+`headwork:todo` today; files the binary no longer ships are removed at each write) and `settings.json` (`permissions.allow` for
+`headwork clean*`/`reap*`). Every managed `claude` start passes `--settings` with it; the desk and the console pass one merged file
+(layer plus model pin, `merge_settings`). All of it updates with the binary and rolls back with `update --to`; a running session keeps
+the old copy until park and resume (`docs/decisions/2026-12-19-plugin-settings-layer.md`). `doctor` check `claude-config-overlap`
+(`core/src/claude_overlap.rs`) warns while the user's `~/.claude` still holds a copy. The guard rules and why each is enforced or in
+shadow are in `docs/guard-rules.md`.
+
 ## Nested sessions
 
 Hooks name their session by `HEADWORK_SESSION`, which a child `claude` (a worker's `claude -p` probe) inherits, so Claude's own

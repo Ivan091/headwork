@@ -1466,6 +1466,12 @@ fn a_task_start_loads_the_plugin_written_to_the_home_and_skips_it_while_settings
     let args = argv_text(&command);
     let at = args.iter().position(|arg| arg == "--plugin-dir").unwrap();
     assert_eq!(args[at + 1], plugin, "{args:?}");
+    let settings = args.iter().position(|arg| arg == "--settings").unwrap();
+    assert_eq!(
+        args[settings + 1],
+        format!("{plugin}/settings.json"),
+        "{args:?}"
+    );
     assert_eq!(
         env_of(&command, "HEADWORK_PLUGIN_DIR"),
         Some(plugin.clone())
