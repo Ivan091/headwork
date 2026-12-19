@@ -49,6 +49,7 @@ those areas.
 ```bash
 headwork --help                 # every command
 headwork <command> --help       # its flags, and the subcommands under it
+headwork control [--new]        # focus or open the desk and the console, show what waits on you, attach on Zellij
 ```
 
 On macOS the terminal host is Zellij; `[machine] host = "cmux"` is retired and fails with an error naming Zellij.

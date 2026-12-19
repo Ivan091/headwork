@@ -795,20 +795,31 @@ Open the console, a Claude session for steering headwork through its tools, in a
 
 ### `headwork control`
 
-Restart the control place (the desks and the consoles), `headwork-control` in Zellij
+The one entry point over the desk and the console: focus the newest live ones or open the missing ones, print what runs and what waits on you, and on Zellij with project sessions make this terminal the `headwork-control` session (docs/operations.md, "Control")
 
+- `--new`: Open a fresh desk and a fresh console even while some run
+- `--no-attach`: Do not attach this terminal to the `headwork-control` session at the end
+- `--json`: Print JSON instead of text; never attaches
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork control list`
+
+Print only the status block: the live desks and consoles, the asks waiting, In progress and the queue, the digest
+
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork control focus`
+
+Focus the live desk or console with this tab title
+
+- `<title>`: The tab title, as `control list` shows it
+- `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
 ### `headwork control restart`
 
 Restart the whole `headwork-control` session: every desk and console comes back with its title and conversation, and ones in the old `headwork-desk` and `headwork-console` sessions move into it. Task sessions are left alone. Runs detached
-
-- `--json`: Print JSON instead of text
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
-### `headwork start`
-
-Open a desk and a console together, each its own independent session in its own tab, and print both titles (`headwork desk` and `headwork console` with their configured defaults; docs/operations.md, "The desk")
 
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused

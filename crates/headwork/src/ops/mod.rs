@@ -22,6 +22,7 @@ pub mod dispatch;
 pub mod doctor;
 pub mod done_check;
 pub mod effort;
+pub mod entry;
 pub mod epic;
 pub mod exit;
 pub mod explore;

@@ -331,6 +331,24 @@ pub trait TerminalHost: fmt::Debug {
         self.ensure_workspace(workspace, cwd)
     }
 
+    /// The one host session that holds the desk and every console as tabs, when the host keeps such a place (Zellij
+    /// with `zellij_sessions = "project"`: `headwork-control`); `None` for every other host.
+    fn control_session(&self) -> Option<String> {
+        None
+    }
+
+    /// Makes the calling terminal a client of the host session `session`, in the foreground, and returns when the
+    /// client ends. Only a host that has a [`TerminalHost::control_session`] does it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure, or [`HostError::Missing`] where the host cannot attach a terminal.
+    fn attach_terminal(&self, session: &str) -> Result<(), HostError> {
+        Err(HostError::Missing(format!(
+            "this host cannot attach the terminal to {session}"
+        )))
+    }
+
     /// Ends the shared control place and the sessions of the per-role workspaces `workspaces` (the desk's and the
     /// consoles'), so the next [`TerminalHost::ensure_control_tab`] makes them again. Returns the names of the
     /// sessions ended. A host with no such sessions ends nothing. Task sessions are never touched.

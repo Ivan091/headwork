@@ -35,6 +35,7 @@ struct State {
     events: Vec<HostEvent>,
     deleted: Option<()>,
     resets: Vec<String>,
+    control_session: Option<&'static str>,
 }
 
 impl State {
@@ -136,6 +137,14 @@ impl FakeHost {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The same host keeping the desk and the consoles in one shared session, `headwork-control`, as Zellij does with
+    /// project sessions.
+    #[must_use]
+    pub fn with_control_session(self) -> Self {
+        self.state.borrow_mut().control_session = Some("headwork-control");
+        self
     }
 
     /// Every [`TerminalHost::ensure_workspace_in`] so far: the group asked for and the title.
@@ -648,6 +657,15 @@ impl TerminalHost for FakeHost {
             .filter(|pane| &pane.surface == surface)
             .for_each(|pane| pane.running = false);
         state.calls.push(format!("close-surface {surface}"));
+        Ok(())
+    }
+
+    fn control_session(&self) -> Option<String> {
+        self.state.borrow().control_session.map(ToOwned::to_owned)
+    }
+
+    fn attach_terminal(&self, session: &str) -> Result<(), HostError> {
+        self.record(format!("attach {session}"));
         Ok(())
     }
 

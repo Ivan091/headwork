@@ -23,6 +23,7 @@ use headwork::ops::close::{
 use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
+use headwork::ops::entry::Attach;
 use headwork::ops::graph::{GraphQuery, Which};
 use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_for};
 use headwork::ops::hook_journal;
@@ -524,13 +525,27 @@ enum Command {
         #[arg(long, hide = true, requires = "here")]
         name: Option<String>,
     },
-    /// Restart the control place (the desks and the consoles), `headwork-control` in Zellij.
+    /// The one entry point over the desk and the console: focus the newest live ones or open the missing ones, print what
+    /// runs and what waits on you, and on Zellij with project sessions make this terminal the `headwork-control`
+    /// session (docs/operations.md, "Control").
     Control {
+        /// Open a fresh desk and a fresh console even while some run.
+        #[arg(long = "new")]
+        new: bool,
+        /// Do not attach this terminal to the `headwork-control` session at the end.
+        #[arg(long)]
+        no_attach: bool,
+        /// Print JSON instead of text; never attaches.
+        #[arg(long)]
+        json: bool,
+        /// The headwork home; panes do not inherit the caller's environment.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
         #[command(subcommand)]
-        action: ControlAction,
+        action: Option<ControlAction>,
     },
-    /// Open a desk and a console together, each its own independent session in its own tab, and print both titles
-    /// (`headwork desk` and `headwork console` with their configured defaults; docs/operations.md, "The desk").
+    /// The same as `control --new`: open a desk and a console together, each its own session in its own tab.
+    #[command(hide = true)]
     Start {
         /// Print JSON instead of text.
         #[arg(long)]
@@ -1491,6 +1506,26 @@ struct ControlArgs {
 /// What `headwork control` does.
 #[derive(Debug, Subcommand)]
 enum ControlAction {
+    /// Print only the status block: the live desks and consoles, the asks waiting, In progress and the queue, the digest.
+    List {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// The headwork home; panes do not inherit the caller's environment.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
+    },
+    /// Focus the live desk or console with this tab title.
+    Focus {
+        /// The tab title, as `control list` shows it.
+        title: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// The headwork home; panes do not inherit the caller's environment.
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
+    },
     /// Restart the whole `headwork-control` session: every desk and console comes back with its title and
     /// conversation, and ones in the old `headwork-desk` and `headwork-console` sessions move into it. Task sessions are
     /// left alone. Runs detached.
@@ -1913,9 +1948,27 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             );
         }
         Command::Control {
-            action: ControlAction::Restart { now, json, home },
+            action: Some(ControlAction::Restart { now, json, home }),
+            ..
         } => return control_restart_command(&Home::at(home)?, now, json, out),
-        Command::Start { json, home } => return start_command(&Home::at(home)?, json, out),
+        Command::Control {
+            action: Some(ControlAction::List { json, home }),
+            ..
+        } => return control_list_command(&Home::at(home)?, json, out),
+        Command::Control {
+            action: Some(ControlAction::Focus { title, json, home }),
+            ..
+        } => return control_focus_command(&Home::at(home)?, &title, json, out),
+        Command::Control {
+            new,
+            no_attach,
+            json,
+            home,
+            action: None,
+        } => return control_command(&Home::at(home)?, new, no_attach, json, out),
+        Command::Start { json, home } => {
+            return control_command(&Home::at(home)?, true, false, json, out);
+        }
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
         Command::Wait(args) => return wait_command(&args, out),
@@ -4669,48 +4722,82 @@ fn control_restart_command(
     finish_control(&done, json, out)
 }
 
-fn start_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {
-    let config = home.load_config().ok();
-    let console_defaults = config
-        .as_ref()
-        .map_or_else(ConsoleConfig::default, |config| config.console);
-    let desk_defaults = config.map_or_else(DeskConfig::default, |config| config.desk);
-    let starts = ConsoleStart::pair(&desk_defaults, &console_defaults);
-    let mut opened = Vec::new();
-    for start in &starts {
-        let result = standalone(home, Actor::User, |store, env| {
-            headwork::ops::console::open(home, store, env.host, env.exe, start)
-        });
-        match result {
-            Ok(result) => opened.push(result),
-            Err(error) => {
-                if !json {
-                    for (done, result) in starts.iter().zip(&opened) {
-                        writeln!(out, "{}", start_line(done, result))?;
-                    }
-                }
-                return Err(error);
-            }
+fn control_command(
+    home: &Home,
+    new: bool,
+    no_attach: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let config = home.load_config()?;
+    let mut store = home.open_store()?;
+    store
+        .sync_projects(&config)
+        .context("recording the configured projects")?;
+    let exe = std::env::current_exe().context("finding the headwork program")?;
+    let host = host_for(home, &config)?;
+    let env = Env {
+        home,
+        config: &config,
+        host: host.as_ref(),
+        exe: &exe,
+        actor: Actor::User,
+    };
+    let entered = headwork::ops::entry::enter(&env, &mut store, new, |step| {
+        if !json {
+            drop(writeln!(out, "{}", step.line()));
         }
-    }
+    })?;
+    let status = headwork::ops::entry::status(&mut store, &config)?;
+    let inside_host = std::env::var_os("ZELLIJ").is_some_and(|value| !value.is_empty());
+    let attach = headwork::ops::entry::attach_plan(host.as_ref(), inside_host, no_attach, json);
     if json {
-        json_out(out, &opened)?;
+        json_out(
+            out,
+            &serde_json::json!({ "entered": entered, "status": status }),
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
-    for (start, result) in starts.iter().zip(&opened) {
-        writeln!(out, "{}", start_line(start, result))?;
+    out.write_all(status.render().as_bytes())?;
+    match attach {
+        Attach::Nothing => {}
+        Attach::Switch(session) => writeln!(out, "switch to the Zellij session {session}")?,
+        Attach::Session(session) => {
+            out.flush()?;
+            host.attach_terminal(&session)
+                .with_context(|| format!("attaching to {session}"))?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn start_line(start: &ConsoleStart, result: &ConsoleOpened) -> String {
-    let name = start.profile().name;
-    match result {
-        ConsoleOpened::Opened { title, .. } => format!("opened the {name}: {title}"),
-        ConsoleOpened::Focused { session } | ConsoleOpened::Running { session } => {
-            format!("the {name} runs already (session {session})")
-        }
+fn control_list_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {
+    let config = home.load_config()?;
+    let mut store = home.open_store()?;
+    let status = headwork::ops::entry::status(&mut store, &config)?;
+    if json {
+        json_out(out, &status)?;
+    } else {
+        out.write_all(status.render().as_bytes())?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn control_focus_command(
+    home: &Home,
+    title: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let entered = standalone(home, Actor::User, |store, env| {
+        headwork::ops::entry::focus_title(store, env.host, title)
+    })?;
+    if json {
+        json_out(out, &entered)?;
+    } else {
+        writeln!(out, "{}", entered.line())?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn doctor_command(
