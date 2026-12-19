@@ -17,6 +17,9 @@ use crate::queries::insert_event;
 pub const EVENT_PR_STATE_SETTLED: &str = "pr-state-settled";
 use crate::{NOW, Store, StoreError, TaskId};
 
+/// How many minutes before the watermark a listing still reaches, so an update the host stamped late is not missed.
+const LISTING_OVERLAP_MINUTES: u32 = 10;
+
 /// A pull request the tick reads the comments of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolledPr {
@@ -405,6 +408,46 @@ impl Store {
         self.conn.execute(
             "UPDATE prs SET comments_updated_at = ?2 WHERE url = ?1",
             params![url, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// How far back the next listing of the repository at `repo` has to reach: the newest host `updatedAt` the last fully
+    /// successful listing and reads of it saw, less ten minutes; none when there was none yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn listing_watermark(&self, repo: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', datetime(listed_through, '-{LISTING_OVERLAP_MINUTES} minutes'))
+                     FROM pr_listing_marks WHERE repo = ?1"
+                ),
+                params![repo],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Records that the listing and the reads of the repository at `repo` succeeded through `updated_at`; an older time
+    /// than the one kept leaves it alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn set_listing_watermark(
+        &mut self,
+        repo: &str,
+        updated_at: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO pr_listing_marks (repo, listed_through) VALUES (?1, ?2)
+             ON CONFLICT(repo) DO UPDATE SET listed_through = MAX(listed_through, excluded.listed_through)",
+            params![repo, updated_at],
         )?;
         Ok(())
     }

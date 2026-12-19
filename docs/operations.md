@@ -29,7 +29,7 @@ The loop runs two kinds of pass. A full pass (every stage) runs every `[tick] ev
 child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
 `launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
 `headwork tick --nudge` does it, and so do the stop and session-end hooks and a console write that starts a task or answers an ask.
-A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log`, and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
+A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state. `runaway` keeps dividing by the time since the last full pass, its own last run.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh` and wmux

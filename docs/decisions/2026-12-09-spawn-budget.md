@@ -103,7 +103,7 @@ test -p headwork --test <binary>`):
   mutating command forgets them, so the tick asks `agent list` once. `spawn` reads the list fresh. `rename-surface` is skipped
   when the title equals the one headwork last gave the surface (`<home>/titles.json`); a title the user changed by hand is
   no longer re-asserted by the tick, only by `headwork retitle`. `wmux ping` stays: its tests pin its answer.
-- Pull requests: the tick's `Gh::snapshotting()` answers `pr_for_branch` and `pr_by_url` from one `gh pr list --state all
+- Pull requests (superseded by `2026-12-19-targeted-pull-request-snapshot.md`): the tick's `Gh::snapshotting()` answers `pr_for_branch` and `pr_by_url` from one `gh pr list --state all
   --limit 100` per github.com repository. A branch the list does not show is `Ok(None)` when the list was complete (fewer
   than 100) and a `gh pr view` otherwise; a URL not in the list, and any other host, is a `gh pr view`.
 - Processes: Windows `is_alive`, `pids_named`, `kill_tree` and `kill_one` use `sysinfo` (`TerminateProcess`), so `tasklist`

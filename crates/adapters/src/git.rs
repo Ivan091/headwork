@@ -109,6 +109,15 @@ pub struct PrActivity {
     pub closed_at: Option<String>,
 }
 
+/// The first page of a repository's activity listing, as [`GitHost::pr_activity_first`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityPage {
+    /// The pull requests of the page, newest change first.
+    pub list: Vec<PrActivity>,
+    /// Whether the host has older pull requests on further pages.
+    pub more: bool,
+}
+
 /// What one pull request of a batched comments read came back with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrBatchRead {
@@ -214,6 +223,23 @@ pub trait GitHost: fmt::Debug {
     fn pr_activity(&self, repo: &str, since: Option<&str>)
     -> Result<Vec<PrActivity>, GitHostError>;
 
+    /// The first page of the listing of every repository in `repos` (each a repository URL and how far back its listing is
+    /// to reach), in one request where the host allows: one answer per repository, in order, so one that fails leaves the
+    /// others intact. A page with `more` set that still reaches the repository's floor is to be paged on alone with
+    /// [`GitHost::pr_activity`]. The default lists each repository on its own and never reports more pages.
+    fn pr_activity_first(
+        &self,
+        repos: &[(&str, Option<&str>)],
+    ) -> Vec<Result<ActivityPage, GitHostError>> {
+        repos
+            .iter()
+            .map(|(repo, since)| {
+                self.pr_activity(repo, *since)
+                    .map(|list| ActivityPage { list, more: false })
+            })
+            .collect()
+    }
+
     /// The comments of the pull requests `numbers` (at most [`COMMENTS_BATCH`]) of the repository at `repo`, in one
     /// request. A pull request whose lists do not fit one page of 100 comes back without comments, for the paged read
     /// of [`GitHost::pr_comments`].
@@ -246,18 +272,25 @@ pub trait GitHost: fmt::Debug {
     ///
     /// Returns [`GitHostError`] when the host cannot answer.
     fn current_user(&self) -> Result<String, GitHostError>;
+
+    /// Tells the host which pull requests (by URL) the lookups that follow are about, so that a host which keeps a snapshot
+    /// reads exactly these, one request per repository, and answers [`GitHost::pr_by_url`] and [`GitHost::pr_for_branch`]
+    /// from it. A pull request it was not told of is asked for on its own. The default does nothing.
+    fn prefetch_prs(&self, urls: &[String]) {
+        let _ = urls;
+    }
 }
 
-/// How many pull requests of a repository one `gh pr list` of a snapshot reads.
-const LIST_LIMIT: usize = 100;
+/// How many pull requests of a repository one targeted snapshot request reads.
+const SNAPSHOT_BATCH: usize = 25;
 
 const PR_FIELDS: &str = "number,state,url,createdAt,title,headRefName,headRefOid,statusCheckRollup,reviewDecision,mergeable,mergedAt";
 
-/// What one `gh pr list` of a repository found.
+/// What the targeted snapshot of a repository read: exactly the pull requests it was told of, so a branch it does not show
+/// may still have one.
 #[derive(Debug, Clone)]
 struct Listed {
     prs: Vec<PrInfo>,
-    complete: bool,
 }
 
 type Snapshot = Arc<Mutex<BTreeMap<String, Option<Listed>>>>;
@@ -279,10 +312,11 @@ impl Gh {
         }
     }
 
-    /// Like [`Gh::default`], but answering [`GitHost::pr_for_branch`] and [`GitHost::pr_by_url`] from one `gh pr list` per
-    /// github.com repository, kept as long as this value lives: for a program that makes many lookups at one moment, such as
-    /// a tick. A pull request the list does not show (a list cut at its limit, a host other than github.com) is asked for
-    /// with `gh pr view` as before.
+    /// Like [`Gh::default`], but answering [`GitHost::pr_for_branch`] and [`GitHost::pr_by_url`] from the pull requests
+    /// [`GitHost::prefetch_prs`] was told of, read by one aliased GraphQL request per github.com repository and kept as long
+    /// as this value lives: for a program that makes many lookups at one moment, such as a tick. A pull request the
+    /// snapshot does not hold (one it was not told of, a host other than github.com, a failed read) is asked for with
+    /// `gh pr view` as before.
     #[must_use]
     pub fn snapshotting() -> Self {
         Self {
@@ -293,34 +327,23 @@ impl Gh {
 
     fn listed(&self, repo: &str) -> Option<Listed> {
         let snapshot = self.snapshot.as_ref()?;
-        let key = repo.to_ascii_lowercase();
-        if let Ok(known) = snapshot.lock()
-            && let Some(listed) = known.get(&key)
-        {
-            return listed.clone();
-        }
-        let listed = self.list(repo);
-        if let Ok(mut known) = snapshot.lock() {
-            known.insert(key, listed.clone());
-        }
-        listed
+        let known = snapshot.lock().ok()?;
+        known.get(&repo.to_ascii_lowercase()).cloned().flatten()
     }
 
-    fn list(&self, repo: &str) -> Option<Listed> {
-        let limit = LIST_LIMIT.to_string();
-        let mut command = Command::new(&self.program);
-        command.args([
-            "pr", "list", "--repo", repo, "--state", "all", "--limit", &limit, "--json", PR_FIELDS,
-        ]);
-        let ran = timed::run(&mut command, GH_TIMEOUT).ok()?;
-        if !ran.success() {
-            return None;
+    fn read_targets(&self, repo: &str, numbers: &[i64]) -> Option<Listed> {
+        let (host, owner, name) = split_repo_url(&format!("https://github.com/{repo}"))?;
+        let mut prs = Vec::new();
+        for chunk in numbers.chunks(SNAPSHOT_BATCH) {
+            let shown = format!("api graphql {owner}/{name} pull requests x{}", chunk.len());
+            let variables = [("owner", owner.clone()), ("name", name.clone())];
+            let args = graphql_args(&host, &targets_query(chunk), &variables);
+            let text = self.run_gh_partial(&args, &shown).ok()?;
+            for found in parse_targets(&text, chunk).ok()?.into_iter().flatten() {
+                prs.push(found);
+            }
         }
-        let prs = parse_pr_list(&ran.stdout).ok()?;
-        Some(Listed {
-            complete: prs.len() < LIST_LIMIT,
-            prs,
-        })
+        Some(Listed { prs })
     }
 
     fn listed_for_dir(&self, dir: &Path) -> Option<Listed> {
@@ -445,13 +468,7 @@ pub fn interpret_view(
 
 impl Gh {
     fn view(&self, dir: Option<&Path>, target: &str) -> Result<Option<PrInfo>, GitHostError> {
-        let args = [
-            "pr",
-            "view",
-            target,
-            "--json",
-            "number,state,url,createdAt,title,headRefName,headRefOid,statusCheckRollup,reviewDecision,mergeable,mergedAt",
-        ];
+        let args = ["pr", "view", target, "--json", PR_FIELDS];
         let shown = args.join(" ");
         let mut command = Command::new(&self.program);
         command.args(args);
@@ -509,15 +526,8 @@ impl GitHost for Gh {
                 .iter()
                 .filter(|pr| pr.facts.branch.as_deref() == Some(branch));
             let all: Vec<&PrInfo> = named.by_ref().collect();
-            let chosen = all
-                .iter()
-                .find(|pr| pr.state == PrState::Open)
-                .or_else(|| all.first());
-            if let Some(pr) = chosen {
+            if let Some(pr) = all.iter().find(|pr| pr.state == PrState::Open) {
                 return Ok(Some((*pr).clone()));
-            }
-            if listed.complete {
-                return Ok(None);
             }
         }
         self.view(Some(dir), branch)
@@ -634,6 +644,63 @@ impl GitHost for Gh {
         Ok(found)
     }
 
+    fn pr_activity_first(
+        &self,
+        repos: &[(&str, Option<&str>)],
+    ) -> Vec<Result<ActivityPage, GitHostError>> {
+        let failed = |message: String| GitHostError::Failed {
+            command: "api graphql".to_owned(),
+            message,
+        };
+        let mut out: Vec<Option<Result<ActivityPage, GitHostError>>> =
+            repos.iter().map(|_| None).collect();
+        let mut groups: BTreeMap<String, Vec<(usize, String, String)>> = BTreeMap::new();
+        for (at, (repo, _)) in repos.iter().enumerate() {
+            match split_repo_url(repo)
+                .filter(|(_, owner, name)| is_plain_name(owner) && is_plain_name(name))
+            {
+                Some((host, owner, name)) => {
+                    groups.entry(host).or_default().push((at, owner, name));
+                }
+                None => out[at] = Some(Err(failed(format!("`{repo}` is not a repository URL")))),
+            }
+        }
+        for (host, members) in groups {
+            for chunk in members.chunks(ACTIVITY_BATCH) {
+                let shown = format!("api graphql {} repositories pulls", chunk.len());
+                let named: Vec<(&str, &str)> = chunk
+                    .iter()
+                    .map(|(_, owner, name)| (owner.as_str(), name.as_str()))
+                    .collect();
+                let args = graphql_args(&host, &activity_batch_query(&named), &[]);
+                let pages = self.run_gh_data(&args, &shown).and_then(|text| {
+                    parse_activity_batch(&text, chunk.len()).map_err(|source| GitHostError::Parse {
+                        command: shown.clone(),
+                        source,
+                    })
+                });
+                match pages {
+                    Ok(pages) => {
+                        for ((at, owner, name), page) in chunk.iter().zip(pages) {
+                            out[*at] =
+                                Some(page.map_err(|message| {
+                                    failed(format!("{owner}/{name}: {message}"))
+                                }));
+                        }
+                    }
+                    Err(error) => {
+                        for (at, _, _) in chunk {
+                            out[*at] = Some(Err(failed(error.to_string())));
+                        }
+                    }
+                }
+            }
+        }
+        out.into_iter()
+            .map(|answer| answer.unwrap_or_else(|| Err(failed("no answer".to_owned()))))
+            .collect()
+    }
+
     fn pr_comments_many(
         &self,
         repo: &str,
@@ -699,6 +766,31 @@ impl GitHost for Gh {
         let text = self.run_gh(&args, "api user")?;
         Ok(text.trim().to_owned())
     }
+
+    fn prefetch_prs(&self, urls: &[String]) {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let mut wanted: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for url in urls {
+            if url.contains("//github.com/")
+                && let Some((_, _, _, number)) = split_pr_url(url)
+            {
+                let numbers = wanted
+                    .entry(repo_of_url(url).to_ascii_lowercase())
+                    .or_default();
+                if !numbers.contains(&number) {
+                    numbers.push(number);
+                }
+            }
+        }
+        for (repo, numbers) in wanted {
+            let listed = self.read_targets(&repo, &numbers);
+            if let Ok(mut known) = snapshot.lock() {
+                known.insert(repo, listed);
+            }
+        }
+    }
 }
 
 impl Gh {
@@ -715,6 +807,27 @@ impl Gh {
             },
         })?;
         if ran.success() || ran.stdout.contains("\"repository\":{") {
+            return Ok(ran.stdout);
+        }
+        Err(GitHostError::Failed {
+            command: shown.to_owned(),
+            message: ran.stderr.trim().to_owned(),
+        })
+    }
+
+    /// Like [`Self::run_gh`], but an answer that failed only for some aliases of a query (`gh` exits 1 when the errors
+    /// list is not empty) is returned when it still holds data; those aliases are null in it.
+    fn run_gh_data(&self, args: &[String], shown: &str) -> Result<String, GitHostError> {
+        let mut command = Command::new(&self.program);
+        command.args(args);
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.to_owned(),
+                message: error.to_string(),
+            },
+        })?;
+        if ran.success() || ran.stdout.contains("\"data\":{") {
             return Ok(ran.stdout);
         }
         Err(GitHostError::Failed {
@@ -793,6 +906,32 @@ pub const COMMENTS_BATCH: usize = 20;
 
 const MAX_ACTIVITY_PAGES: usize = 50;
 
+/// The most repositories one [`GitHost::pr_activity_first`] request lists.
+const ACTIVITY_BATCH: usize = 10;
+
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn activity_batch_query(repos: &[(&str, &str)]) -> String {
+    let aliases = repos
+        .iter()
+        .enumerate()
+        .map(|(at, (owner, name))| {
+            format!(
+                "r{at}: repository(owner: \"{owner}\", name: \"{name}\") {{ pullRequests(first: 100, \
+orderBy: {{field: UPDATED_AT, direction: DESC}}, states: [OPEN, MERGED, CLOSED]) {{ \
+pageInfo {{ hasNextPage endCursor }} nodes {{ number state updatedAt mergedAt closedAt }} }} }} "
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    format!("query {{ {aliases}}}")
+}
+
 const ACTIVITY_QUERY: &str = "query($owner: String!, $name: String!, $after: String) { \
 repository(owner: $owner, name: $name) { pullRequests(first: 100, after: $after, \
 orderBy: {field: UPDATED_AT, direction: DESC}, states: [OPEN, MERGED, CLOSED]) { \
@@ -838,6 +977,42 @@ pub fn parse_activity(text: &str) -> Result<(Vec<PrActivity>, Option<String>), s
         .pointer("/data/repository/pullRequests")
         .cloned()
         .ok_or_else(|| serde::de::Error::custom("the answer holds no pull request list"))?;
+    activity_page(found)
+}
+
+/// Parses the answer of an aliased listing of `count` repositories (`r0`, `r1`, ...), one first page or the reason there is
+/// none for each, in order.
+///
+/// # Errors
+///
+/// Returns the parser's error, including for an answer without data.
+pub fn parse_activity_batch(
+    text: &str,
+    count: usize,
+) -> Result<Vec<Result<ActivityPage, String>>, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let data = value
+        .pointer("/data")
+        .filter(|data| data.is_object())
+        .ok_or_else(|| serde::de::Error::custom("the answer holds no data"))?;
+    Ok((0..count)
+        .map(|at| {
+            let found = data
+                .pointer(&format!("/r{at}/pullRequests"))
+                .cloned()
+                .ok_or_else(|| "the host did not answer for it".to_owned())?;
+            let (list, next) = activity_page(found).map_err(|error| error.to_string())?;
+            Ok(ActivityPage {
+                list,
+                more: next.is_some(),
+            })
+        })
+        .collect())
+}
+
+fn activity_page(
+    found: serde_json::Value,
+) -> Result<(Vec<PrActivity>, Option<String>), serde_json::Error> {
     let page: Nodes<RawActivity> = serde_json::from_value(found)?;
     let next = page.next_cursor();
     let list = page
@@ -1274,6 +1449,101 @@ pub fn parse_pr(text: &str) -> Result<PrInfo, serde_json::Error> {
     Ok(pr_of(raw))
 }
 
+const TARGET_FIELDS: &str = "number state url createdAt title headRefName headRefOid reviewDecision mergeable mergedAt \
+commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename \
+... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
+
+fn targets_query(numbers: &[i64]) -> String {
+    let pulls = numbers
+        .iter()
+        .map(|number| format!("p{number}: pullRequest(number: {number}) {{ {TARGET_FIELDS} }} "))
+        .collect::<Vec<_>>()
+        .concat();
+    format!(
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {pulls}}} }}"
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTarget {
+    number: i64,
+    state: String,
+    url: String,
+    created_at: Option<String>,
+    title: Option<String>,
+    head_ref_name: Option<String>,
+    head_ref_oid: Option<String>,
+    review_decision: Option<String>,
+    mergeable: Option<String>,
+    merged_at: Option<String>,
+    commits: Option<Nodes<RawTargetCommit>>,
+}
+
+#[derive(Deserialize)]
+struct RawTargetCommit {
+    commit: RawTargetCommitInner,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTargetCommitInner {
+    status_check_rollup: Option<RawTargetRollup>,
+}
+
+#[derive(Deserialize)]
+struct RawTargetRollup {
+    contexts: Nodes<RollupEntry>,
+}
+
+/// Parses the answer of a targeted read of the pull requests `numbers` (`p<number>` aliases of one repository): each one's
+/// facts, or none for one the host could not resolve.
+///
+/// # Errors
+///
+/// Returns the parser's error, including for an answer without the repository.
+pub fn parse_targets(
+    text: &str,
+    numbers: &[i64],
+) -> Result<Vec<Option<PrInfo>>, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let repository = value
+        .pointer("/data/repository")
+        .filter(|repository| repository.is_object())
+        .ok_or_else(|| serde::de::Error::custom("the answer holds no repository"))?;
+    let mut found = Vec::new();
+    for number in numbers {
+        let pull = repository
+            .get(format!("p{number}"))
+            .filter(|pull| pull.is_object());
+        found.push(match pull {
+            Some(pull) => {
+                let raw: RawTarget = serde_json::from_value(pull.clone())?;
+                let rollup = raw
+                    .commits
+                    .and_then(|commits| commits.nodes.into_iter().next())
+                    .and_then(|node| node.commit.status_check_rollup)
+                    .map(|rollup| rollup.contexts.nodes);
+                Some(pr_of(RawPr {
+                    number: raw.number,
+                    state: raw.state,
+                    url: raw.url,
+                    created_at: raw.created_at,
+                    title: raw.title,
+                    head_ref_name: raw.head_ref_name,
+                    head_ref_oid: raw.head_ref_oid,
+                    status_check_rollup: rollup,
+                    review_decision: raw.review_decision,
+                    mergeable: raw.mergeable,
+                    merged_at: raw.merged_at,
+                }))
+            }
+            None => None,
+        });
+    }
+    Ok(found)
+}
+
 /// Parses the JSON array of `gh pr list --json` with the fields [`parse_pr`] reads.
 ///
 /// # Errors
@@ -1366,6 +1636,11 @@ pub struct FakeGit {
     activity: RefCell<HashMap<String, Vec<PrActivity>>>,
     long_pulls: RefCell<Vec<String>>,
     listings: std::cell::Cell<usize>,
+    floors: RefCell<Vec<(String, Option<String>)>>,
+    queries: std::cell::Cell<usize>,
+    prefetched: RefCell<Vec<Vec<String>>>,
+    page_size: std::cell::Cell<Option<usize>>,
+    listings_down: RefCell<Vec<String>>,
     batches_down: std::cell::Cell<bool>,
     batches: RefCell<Vec<(String, Vec<i64>)>>,
 }
@@ -1456,6 +1731,34 @@ impl FakeGit {
     #[must_use]
     pub const fn listings(&self) -> usize {
         self.listings.get()
+    }
+
+    /// The pull requests the host was told of by [`GitHost::prefetch_prs`], one list per call, oldest call first.
+    #[must_use]
+    pub fn prefetched(&self) -> Vec<Vec<String>> {
+        self.prefetched.borrow().clone()
+    }
+
+    /// Cuts the first page of a listing at `size` pull requests, so a longer one needs the paged read.
+    pub fn set_page_size(&self, size: usize) {
+        self.page_size.set(Some(size));
+    }
+
+    /// Makes the listing of the repository at `repo` fail while the others keep answering.
+    pub fn set_listing_down(&self, repo: &str) {
+        self.listings_down.borrow_mut().push(repo.to_owned());
+    }
+
+    /// How many requests listed first pages, each for any number of repositories.
+    #[must_use]
+    pub const fn listing_queries(&self) -> usize {
+        self.queries.get()
+    }
+
+    /// The listings asked for so far, oldest first: the repository and how far back each was to reach.
+    #[must_use]
+    pub fn listing_floors(&self) -> Vec<(String, Option<String>)> {
+        self.floors.borrow().clone()
     }
 
     /// The batched comment reads so far: the repository and the numbers of each.
@@ -1553,13 +1856,38 @@ impl GitHost for FakeGit {
         Ok(self.comments.borrow().get(url).cloned().unwrap_or_default())
     }
 
+    fn prefetch_prs(&self, urls: &[String]) {
+        self.prefetched.borrow_mut().push(urls.to_vec());
+    }
+
+    fn pr_activity_first(
+        &self,
+        repos: &[(&str, Option<&str>)],
+    ) -> Vec<Result<ActivityPage, GitHostError>> {
+        self.queries.set(self.queries.get() + 1);
+        repos
+            .iter()
+            .map(|(repo, since)| {
+                let mut list = self.pr_activity(repo, *since)?;
+                let more = self.page_size.get().is_some_and(|size| list.len() > size);
+                if let Some(size) = self.page_size.get() {
+                    list.truncate(size);
+                }
+                Ok(ActivityPage { list, more })
+            })
+            .collect()
+    }
+
     fn pr_activity(
         &self,
         repo: &str,
         since: Option<&str>,
     ) -> Result<Vec<PrActivity>, GitHostError> {
         self.listings.set(self.listings.get() + 1);
-        if self.comments_down.get() {
+        self.floors
+            .borrow_mut()
+            .push((repo.to_owned(), since.map(str::to_owned)));
+        if self.comments_down.get() || self.listings_down.borrow().iter().any(|down| down == repo) {
             return Err(GitHostError::Failed {
                 command: "api graphql".to_owned(),
                 message: "listing unavailable".to_owned(),
@@ -1675,6 +2003,71 @@ mod tests {
         assert_eq!(list[0].merged_at.as_deref(), Some("2026-12-10T10:00:00Z"));
         assert_eq!((list[1].number, list[1].state.as_str()), (8, "open"));
         assert!(parse_activity("{}").is_err());
+    }
+
+    #[test]
+    fn an_aliased_listing_gives_each_repository_its_page_and_a_null_alias_its_reason() {
+        let text = r#"{"data":{"r0":{"pullRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"c"},
+            "nodes":[{"number":3,"state":"OPEN","updatedAt":"2026-12-11T10:00:00Z","mergedAt":null,"closedAt":null}]}},
+            "r1":null,"r2":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#;
+        let pages = parse_activity_batch(text, 3).unwrap();
+        let first = pages[0].as_ref().unwrap();
+        assert!(first.more);
+        assert_eq!(first.list[0].number, 3);
+        assert!(pages[1].is_err(), "the alias the host could not resolve");
+        let last = pages[2].as_ref().unwrap();
+        assert!(!last.more && last.list.is_empty());
+        assert!(parse_activity_batch("{}", 1).is_err());
+    }
+
+    #[test]
+    fn a_targeted_read_gives_each_pull_request_its_facts_and_a_null_alias_none() {
+        let text = r#"{"data":{"repository":{"p7":{"number":7,"state":"OPEN","url":"https://github.com/o/r/pull/7",
+            "createdAt":"2026-12-19T10:00:00Z","title":"t","headRefName":"b","headRefOid":"abc","reviewDecision":"APPROVED",
+            "mergeable":"MERGEABLE","mergedAt":null,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[
+            {"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"}]}}}}]}},
+            "p8":null,"p9":{"number":9,"state":"MERGED","url":"https://github.com/o/r/pull/9","mergedAt":"2026-12-19T09:00:00Z",
+            "commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}}}}"#;
+        let found = parse_targets(text, &[7, 8, 9]).unwrap();
+        let seven = found[0].as_ref().unwrap();
+        assert_eq!((seven.number, seven.state), (7, PrState::Open));
+        assert_eq!(seven.facts.branch.as_deref(), Some("b"));
+        assert_eq!(seven.facts.checks, ChecksState::Failing);
+        assert_eq!(seven.facts.review, ReviewDecision::Approved);
+        assert_eq!(seven.facts.mergeable, Mergeable::Mergeable);
+        assert!(found[1].is_none(), "the alias the host could not resolve");
+        let nine = found[2].as_ref().unwrap();
+        assert_eq!(
+            (nine.state, nine.facts.checks),
+            (PrState::Merged, ChecksState::None)
+        );
+        assert!(parse_targets("{}", &[7]).is_err());
+    }
+
+    #[test]
+    fn a_targeted_query_asks_for_exactly_the_numbers_it_is_given() {
+        let query = targets_query(&[7, 12]);
+        assert!(query.contains("p7: pullRequest(number: 7)"), "{query}");
+        assert!(query.contains("p12: pullRequest(number: 12)"), "{query}");
+        assert!(
+            !query.contains("first: 100, orderBy"),
+            "no listing: {query}"
+        );
+    }
+
+    #[test]
+    fn an_aliased_listing_query_names_every_repository_once() {
+        let query = activity_batch_query(&[("o", "a"), ("o", "b")]);
+        assert!(
+            query.contains("r0: repository(owner: \"o\", name: \"a\")"),
+            "{query}"
+        );
+        assert!(
+            query.contains("r1: repository(owner: \"o\", name: \"b\")"),
+            "{query}"
+        );
+        assert!(is_plain_name("me-sim_2.x") && !is_plain_name("a\"b") && !is_plain_name(""));
     }
 
     #[test]

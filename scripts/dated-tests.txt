@@ -1,9 +1,8 @@
-crates/core/tests/backlog.rs 10
 crates/core/tests/backlog_runner.rs 4
 crates/core/tests/guard.rs 3
 crates/core/tests/verdict.rs 11
 crates/headwork/tests/actions.rs 5
-crates/headwork/tests/backlog.rs 6
+crates/headwork/tests/backlog.rs 1
 crates/headwork/tests/cli.rs 5
 crates/headwork/tests/close_reap.rs 1
 crates/headwork/tests/console_mcp.rs 1
@@ -12,6 +11,7 @@ crates/headwork/tests/doctor.rs 4
 crates/headwork/tests/graph.rs 6
 crates/headwork/tests/hooks.rs 12
 crates/headwork/tests/park_resume.rs 3
+crates/headwork/tests/pr_comments_batched.rs 4
 crates/headwork/tests/refine.rs 3
 crates/headwork/tests/relay.rs 1
 crates/headwork/tests/tick.rs 4
@@ -21,8 +21,8 @@ crates/store/tests/console.rs 1
 crates/store/tests/digest.rs 3
 crates/store/tests/graph.rs 19
 crates/store/tests/history.rs 12
-crates/store/tests/pr_comments.rs 2
+crates/store/tests/pr_comments.rs 5
 crates/store/tests/reviews.rs 1
-crates/store/tests/store.rs 23
+crates/store/tests/store.rs 22
 crates/store/tests/ticket.rs 19
 crates/store/tests/usage.rs 30

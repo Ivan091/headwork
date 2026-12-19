@@ -576,3 +576,26 @@ fn a_user_dismissal_survives_reads_and_leaves_every_hold() {
     assert_eq!(count_events(&store, task.id, "pr-comment-back"), 0);
     assert_eq!(count_events(&store, task.id, "pr-comment-dismissed"), 1);
 }
+
+#[test]
+fn the_listing_watermark_only_moves_forward_and_is_read_back_less_ten_minutes() {
+    let (mut store, _) = setup();
+    let repo = "https://github.com/o/r";
+    assert_eq!(store.listing_watermark(repo).unwrap(), None);
+    store
+        .set_listing_watermark(repo, "2026-12-19T12:00:00Z")
+        .unwrap();
+    store
+        .set_listing_watermark(repo, "2026-12-19T11:00:00Z")
+        .unwrap();
+    assert_eq!(
+        store.listing_watermark(repo).unwrap().as_deref(),
+        Some("2026-12-19T11:50:00Z")
+    );
+    assert_eq!(
+        store
+            .listing_watermark("https://github.com/o/other")
+            .unwrap(),
+        None
+    );
+}
