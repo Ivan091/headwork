@@ -931,8 +931,19 @@ headwork: the user set this task to {}.
 
 /// The user's `release`: clears the task's `keep` (`keep-cleared`, via `tab`), and the reply carries the worker rules'
 /// `## Closing yourself` section; the session's next rules injection renders the plain worker rules. A task that is no
-/// standing session is left alone.
+/// standing session, and one already dropped, closing or closed, is left alone.
 fn release_prompt(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
+    let now = store.task(task.id)?.state;
+    if matches!(
+        now,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped
+    ) {
+        return Ok(format!(
+            "
+headwork: the user typed `release`, but this task is {now}; nothing changed.
+"
+        ));
+    }
     if !super::standing::release(
         store,
         Actor::User,

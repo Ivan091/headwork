@@ -10125,3 +10125,64 @@ fn a_forced_task_close_leaves_a_standing_session_standing() {
     assert!(keep_cleared(&w).is_empty(), "no release");
     assert_eq!(w.state(), TaskState::Working, "untouched");
 }
+
+#[test]
+fn a_typed_release_in_a_session_without_a_task_changes_nothing() {
+    let mut w = world("", true);
+    w.start();
+    w.store
+        .record_session(
+            &NewSession {
+                id: "console-1".to_owned(),
+                task_id: None,
+                role: Role::Console,
+                rc_name: "console".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    "console-1".clone_into(&mut w.session);
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(!text.contains("released"), "{text}");
+    assert!(
+        w.store.task(w.task.id).unwrap().keep,
+        "the task stays standing"
+    );
+    assert!(keep_cleared(&w).is_empty(), "nothing cleared");
+}
+
+#[test]
+fn a_typed_release_in_a_dropped_task_changes_nothing() {
+    let mut w = world("", true);
+    w.start();
+    w.store.drop_task(w.task.id, Actor::User).unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(
+        text.contains("this task is dropped; nothing changed"),
+        "{text}"
+    );
+    assert!(w.store.task(w.task.id).unwrap().keep, "keep untouched");
+    assert!(keep_cleared(&w).is_empty(), "nothing cleared");
+}
+
+#[test]
+fn a_typed_release_fills_the_closing_command_when_the_task_has_no_worktree() {
+    let mut w = world("", true);
+    w.start();
+    let removed = rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute("DELETE FROM worktrees WHERE task_id = ?1", [w.task.id.0])
+        .unwrap();
+    assert!(removed > 0, "the worktree row is gone");
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(
+        text.contains(CLOSING_HEADING)
+            && text.contains("close demo-sand")
+            && !text.contains("{close}"),
+        "{text}"
+    );
+    assert!(!w.store.task(w.task.id).unwrap().keep, "released");
+}
