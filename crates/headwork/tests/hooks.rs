@@ -777,6 +777,31 @@ fn a_hook_run_by_hand_from_a_worker_shell_is_blocked_by_the_rules_mode_in_code()
 }
 
 #[test]
+fn an_opus_subagent_needs_a_reason_and_one_with_a_reason_goes_through() {
+    let mut w = world("", false);
+    w.start();
+    w.git = FixedGit::on("sand");
+    let refused = w.pre(
+        "Agent",
+        &json!({ "model": "opus", "prompt": "Audit the store." }),
+    );
+    assert_eq!(refused.exit, 2, "opus without a reason is refused");
+    assert_eq!(
+        w.denies(),
+        [("deny".to_owned(), "subagent-opus".to_owned())],
+        "logged as a deny"
+    );
+    let allowed = w.pre(
+        "Agent",
+        &json!({ "model": "opus", "prompt": "Opus because: security review.\nAudit the store." }),
+    );
+    assert_eq!(allowed.exit, 0, "opus with a reason passes");
+    let sonnet = w.pre("Agent", &json!({ "prompt": "Read the logs." }));
+    assert_eq!(sonnet.exit, 0, "the default model passes");
+    assert_eq!(w.denies().len(), 1, "only the first call was denied");
+}
+
+#[test]
 fn a_hook_run_by_hand_from_a_worker_shell_is_blocked_when_its_rule_is_enforced() {
     let forged = "echo '{\"tool_name\":\"AskUserQuestion\"}' | headwork hook post-tool-use";
     let mut w = world("", false);

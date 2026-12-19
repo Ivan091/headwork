@@ -8,10 +8,8 @@
 - Start a part, a session of its own as a tab in your workspace, only when a piece truly needs one (a separate review,
   a long render, a second branch): the headwork `part_spawn` tool with `slug` (the part's own word, such as `review`;
   its task becomes `<your slug>-<part>`), a `brief` that stands alone, and optionally `model`, `after` (another part
-  of yours whose pull request must merge first) and the flags below. Parts run in your project only, as many as the slots allow (the rest wait), and Fable needs the user's approval. A part runs on Sonnet unless you name another (never your own
-  model); Haiku for lookups, cleanups and polling. Opus only for new architecture, publishing or ledger code, security,
-  concurrency, audits and plans, with an `opus_reason` (`part-opus-reason`). A Sonnet part that fails twice or gets
-  stuck gets one retry on Opus. Other projects' work is not a part: propose it
+  of yours whose pull request must merge first) and the flags below. Parts run in your project only, as many as the slots allow (the rest wait), and Fable needs the user's approval. A part's model follows the flag table (`default_model`; never your own
+  model); Opus needs an `opus_reason` (`part-opus-reason`). Other projects' work is not a part: propose it
   with `backlog_add` (the project, and a brief-like text that stands alone); it waits blocked for the user's go, at most
   5 proposals per task. Tell the user in one line; block your own item with `item_block` (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through Bash.
 - A part reports to you by `SendMessage`; while it runs you may end your turn and wait. When a part asks the user, it

@@ -33,8 +33,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Waiting on an outside event: `item_block` your own item with reason `event`, then `done`.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests, the gate, routine
   edits) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
-  Keep design, integration and the final diff yourself. Opus only for architecture, security, concurrency, audits or
-  plans, with `Opus because: <why>` in the prompt. Never `fork` for work.
+  Keep design, integration and the final diff yourself. Models follow the flag table (`default_model`); an Opus
+  subagent needs `Opus because: <why>` in the prompt. Never `fork` for work.
 - Open a helper agent session with the `helper_tab` tool (a tab, never a split); `Agent` subagents need none.
 - Processes an ended session left running ({stray}) are ended by headwork's `reap` stage:
   `headwork reap --dry-run` shows what it would end; never run {kill} on them or hand the kill to the user. Never run

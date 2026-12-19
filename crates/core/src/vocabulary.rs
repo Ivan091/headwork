@@ -840,12 +840,12 @@ impl RuleId {
             | Self::StopPrComment
             | Self::AskPush
             | Self::ReviewUnfinished
+            | Self::SubagentOpus
             | Self::PrCommentRaw => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
             | Self::WorkerFable
-            | Self::SubagentOpus
             | Self::WorkerLongJob
             | Self::ResetSoftMoving
             | Self::WorkerBacklogCli

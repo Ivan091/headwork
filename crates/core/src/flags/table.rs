@@ -132,6 +132,8 @@ pub fn default_review(kind: &str, main_only: bool) -> Option<Level> {
 
 /// The model of a start of `kind` at `review` that names none.
 ///
+/// The one model ladder: Haiku for lookups, cleanups and polling (only when configured), Sonnet the default, Opus for
+/// `explore` and level-3 work, and for a subagent or part that gives an `Opus because:` reason; Fable only on the user's `Allow`.
 /// The kind's configured model, else Opus for `explore` and level-3 work, else the default; a pick the project does not
 /// allow falls back to the default model, else the first model the project allows, so the table never names a model
 /// admission refuses. An empty `allowed` allows every model.
