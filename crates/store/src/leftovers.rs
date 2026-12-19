@@ -97,7 +97,7 @@ mod tests {
                     task_id: None,
                     role: Role::Worker,
                     rc_name: format!("rc-{id}"),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },

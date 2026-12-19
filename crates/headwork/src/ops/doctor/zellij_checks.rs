@@ -1,9 +1,9 @@
-//! Doctor checks that run only while `[machine] host = "zellij"` (`docs/zellij.md`). All of them read through
+//! Doctor checks that run only of the Zellij host (`docs/zellij.md`). All of them read through
 //! [`Probe`](super::Probe) and the settings file, so tests run against fakes.
 
 use headwork_adapters::host::zellij::{parse_exited_sessions, parse_sessions};
 use headwork_core::Config;
-use headwork_core::config::{HostKind, ZellijSessions};
+use headwork_core::config::ZellijSessions;
 use headwork_store::Store;
 
 use super::{Check, Doctor};
@@ -11,15 +11,9 @@ use super::{Check, Doctor};
 /// The oldest Zellij the adapter was checked against.
 const MIN_VERSION: [u32; 3] = [0, 46, 1];
 
-/// The hint that moves the Claude hooks from wmux to the machine's own settings.
-const HOOKS_FIX: &str = "bash ~/.claude/install.sh machines/<machine> --settings";
-
-/// The checks of a Zellij-hosted machine; none for any other host.
+/// The checks of a Zellij-hosted machine.
 pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Vec<Check> {
     let key = sessions_key_check(config, cfg!(windows));
-    if config.machine.host != HostKind::Zellij {
-        return key.into_iter().collect();
-    }
     let program = config.machine.host_bin.as_deref().unwrap_or("zellij");
     let names = workspace_names(config, store);
     let (live, exited) = sessions(d, program);
@@ -27,28 +21,17 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
     found.extend([
         version_check(d, program),
         exited_check(program, &names, &exited),
-        hooks_check(d),
         client_check(d, program, &names, &live),
         quit_key_check(config_text().as_deref()),
     ]);
     found
 }
 
-/// `[machine] zellij_sessions = "project"` where it has no effect: on another host, or outside Windows, where no hidden
+/// `[machine] zellij_sessions = "project"` where it has no effect: outside Windows, where no hidden
 /// client makes a tab and every task falls back to a session of its own. `None` when the key is unset or `"task"`.
 pub(super) fn sessions_key_check(config: &Config, windows: bool) -> Option<Check> {
     if config.machine.zellij_sessions != ZellijSessions::Project {
         return None;
-    }
-    if config.machine.host != HostKind::Zellij {
-        return Some(Check::warn(
-            "zellij-sessions",
-            format!(
-                "`machine.zellij_sessions = \"project\"` has no effect on the {} host",
-                config.machine.host.as_str()
-            ),
-            "remove `machine.zellij_sessions` from config.toml",
-        ));
     }
     if !windows {
         return Some(Check::warn(
@@ -380,21 +363,6 @@ fn quit_key_check(config: Option<&str>) -> Check {
     }
 }
 
-fn hooks_check(d: &Doctor<'_>) -> Check {
-    let named = super::user_settings(d.claude_dir)
-        .and_then(|settings| settings.get("hooks").map(ToString::to_string))
-        .is_some_and(|hooks| hooks.contains("wmux-hook.js"));
-    if named {
-        Check::warn(
-            "wmux-hooks",
-            "~/.claude/settings.json still has hooks that run wmux-hook.js, and the host is not wmux",
-            HOOKS_FIX,
-        )
-    } else {
-        Check::ok("wmux-hooks", "no hook of settings.json runs wmux-hook.js")
-    }
-}
-
 fn client_check(d: &Doctor<'_>, program: &str, names: &[String], live: &[String]) -> Check {
     let ours: Vec<&String> = live.iter().filter(|name| names.contains(name)).collect();
     if ours.is_empty() {
@@ -584,12 +552,12 @@ mod tests {
     #[test]
     fn the_sessions_key_warns_only_where_it_has_no_effect() -> Result<(), headwork_core::ConfigError>
     {
-        let unset = parsed("[machine]\nhost = \"zellij\"\n")?;
+        let unset = parsed("[machine]\n")?;
         assert!(
             sessions_key_check(&unset, true).is_none(),
             "unset: no check"
         );
-        let on_zellij = parsed("[machine]\nhost = \"zellij\"\nzellij_sessions = \"project\"\n")?;
+        let on_zellij = parsed("[machine]\nzellij_sessions = \"project\"\n")?;
         assert!(
             sessions_key_check(&on_zellij, true).is_some_and(|check| check.fix.is_none()),
             "Windows Zellij: fine"
@@ -597,11 +565,6 @@ mod tests {
         assert!(
             sessions_key_check(&on_zellij, false).is_some_and(|check| check.fix.is_some()),
             "elsewhere: a warning"
-        );
-        let on_wmux = parsed("[machine]\nhost = \"wmux\"\nzellij_sessions = \"project\"\n")?;
-        assert!(
-            sessions_key_check(&on_wmux, true).is_some_and(|check| check.detail.contains("wmux")),
-            "another host: a warning naming it"
         );
         Ok(())
     }

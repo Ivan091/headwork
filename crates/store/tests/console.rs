@@ -15,7 +15,7 @@ fn console_row(id: &str) -> NewSession {
         task_id: None,
         role: Role::Console,
         rc_name: "console".to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: None,
         host_surface: None,
     }

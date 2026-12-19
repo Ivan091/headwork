@@ -6,7 +6,6 @@ use headwork_core::Config;
 use headwork_core::backlog::child_refusal;
 
 const CONFIG: &str = "[machine]
-host = \"wmux\"
 
 [project.alpha]
 main = \"S:/alpha\"

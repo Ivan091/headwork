@@ -37,7 +37,7 @@ fn world() -> World {
         .to_string()
         .replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.headwork]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+        "[machine]\n\n[project.headwork]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
          worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
          allowed_repos = [\"acme/headwork\"]\n"
     );

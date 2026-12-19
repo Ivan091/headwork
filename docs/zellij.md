@@ -53,7 +53,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 
 `zellij attach -b` starts the server, and the server and every pane inherit the environment of the process that created
 it **[V]**; `zellij run` does not pass the caller's environment to its pane. So the creating process's variables must not
-leak into every later pane: `ensure_workspace` removes every variable starting with `CLAUDE`, `ZELLIJ`, `WMUX_`,
+leak into every later pane: `ensure_workspace` removes every variable starting with `CLAUDE`, `ZELLIJ`,
 `CMUX_`, and `HEADWORK_` except `HEADWORK_HOME` (`zellij::variables_to_drop`). Every other call removes `ZELLIJ`,
 `ZELLIJ_SESSION_NAME` and `ZELLIJ_PANE_ID` from the child's environment (headwork may itself run in a Zellij pane) and sets
 `ZELLIJ_PANE_ID` only to aim `run` and `prompt notify` at one pane.
@@ -300,13 +300,13 @@ it whole (`af6b718a`).
 
 | Change | What broke | What fixed it | Covered by |
 |---|---|---|---|
-| item 779, #485 | Nothing checked a Zellij machine: version, exited sessions, leftover wmux hooks, an attached client | `ops/doctor/zellij_checks.rs`: `zellij-version` (at least 0.46.1), exited sessions named like a workspace, wmux hooks while the host is not wmux, an attached client; worker rules and `docs/operations.md` made host-neutral | `the_zellij_checks_run_only_for_a_zellij_host`, `an_old_or_missing_zellij_warns`, `exited_sessions_with_a_workspace_name_are_listed`, `wmux_hooks_in_settings_warn_while_the_host_is_not_wmux`, `a_missing_client_is_said_and_an_attached_one_is_not`, `the_notifier_says_zellij_notices_reach_only_an_attached_client` (`crates/headwork/tests/doctor.rs`) |
+| item 779, #485 | Nothing checked a Zellij machine: version, exited sessions, an attached client | `ops/doctor/zellij_checks.rs`: `zellij-version` (at least 0.46.1), exited sessions named like a workspace, an attached client; worker rules and `docs/operations.md` made host-neutral | `the_zellij_checks_run`, `an_old_or_missing_zellij_warns`, `exited_sessions_with_a_workspace_name_are_listed`, `a_missing_client_is_said_and_an_attached_one_is_not`, `the_notifier_says_zellij_notices_reach_only_an_attached_client` (`crates/headwork/tests/doctor.rs`) |
 | item 780, #486 | Phone access had no setup or check | The "Phone" section and the read-only `zellij-web` doctor check | `the_zellij_web_check_runs_only_on_a_zellij_machine_and_is_a_note_when_down`, `the_zellij_web_check_warns_when_the_server_listens_beyond_localhost` (`crates/headwork/tests/doctor.rs`) |
 
 ### Host-close log (#876)
 
 Every closing command (`kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `quit`, and `action`
-`close-tab*`, `close-pane`, `quit`; wmux `close-*` and `agent kill`) appends a line to
+`close-tab*`, `close-pane`, `quit`) appends a line to
 `%LOCALAPPDATA%/headwork/host-closes.log` (macOS `~/Library/Application Support/headwork/`, else `$XDG_DATA_HOME` or
 `~/.local/share`) before it runs and an `outcome` line after: time, host, command, Rust caller, pid, argv, ancestry (pid and
 image), `HEADWORK_HOME`, whether `HEADWORK_TEST_TMP` is set, the guard's under-test verdict and any refusal. It rotates at
@@ -331,8 +331,8 @@ The backlog holds the state of each; this list only names them.
   probe; headwork's own states come from hooks, so it matters for the phone view only.
 - Item 780: the phone view through `zellij web` and `tailscale serve`; its remaining steps (the login token, the logon task,
   `tailscale serve`) are the user's, listed in the cutover note.
-- Items 785 and 786: after the rollback window, uninstall wmux, then remove its leftovers from the Claude config. The wmux
-  adapter stays in headwork.
+- Items 785 and 786: uninstall wmux, then remove its leftovers from the Claude config. The wmux adapter was deleted
+  (`docs/decisions/2026-12-19-wmux-deleted.md`).
 
 ## Trial 2026-12
 

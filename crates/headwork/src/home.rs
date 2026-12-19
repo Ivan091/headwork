@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use headwork_core::config::RetiredHit;
 use headwork_core::config::expand_home;
-use headwork_core::config::{HostKind, RetiredHit};
 use headwork_core::sandbox::is_sandbox_home;
 use headwork_core::{Actor, Config, ProjectOverlay, TaskName};
 use headwork_store::{Migrate, Store, StoreError};
@@ -615,8 +615,7 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
         .map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
-/// The machine keys the config sets to what detection finds anyway: `machine.host` when it is the host of this OS and
-/// `machine.shell` when it is the shell found without it.
+/// The machine keys the config sets to what detection finds anyway: `machine.shell` when it is the shell found without it.
 fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
     let Ok(table) = text.parse::<toml::Table>() else {
         return Vec::new();
@@ -625,9 +624,6 @@ fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
     let Some(machine) = table.get("machine").and_then(toml::Value::as_table) else {
         return droppable;
     };
-    if machine.contains_key("host") && config.machine.host == HostKind::detected() {
-        droppable.push("machine.host".to_owned());
-    }
     let normal = |path: &str| path.replace('\\', "/").to_lowercase();
     if let Some(shell) = &config.machine.shell
         && machine.contains_key("shell")

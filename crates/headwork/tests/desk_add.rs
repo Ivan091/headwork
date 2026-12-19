@@ -46,7 +46,7 @@ fn world(extra: &str) -> World {
     common::new_repo_with_origin(&main, &dir.path().join("origin.git"));
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\
          user_only = [\"scripts/publish.sh\"]\nmain_only = [\"publish\"]\n\n{extra}"
@@ -67,7 +67,7 @@ fn world(extra: &str) -> World {
                     task_id: None,
                     role,
                     rc_name: id.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },

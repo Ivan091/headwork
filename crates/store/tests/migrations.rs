@@ -207,9 +207,9 @@ fn migration_0070_rewrites_the_retired_spellings_and_drops_the_backlog_file_tabl
          INSERT INTO migrations_applied (repo, note_id, state, actor, at) VALUES ('r', 'c', 'applied', 'child', 't');
          INSERT INTO migrations_applied (repo, note_id, state, actor, at) VALUES ('r', 'd', 'applied', 'user', 't');
          INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at)
-             VALUES ('s1', 'orchestrator', 'root', 'pane', 'wmux', 'ended', 't'),
-                    ('s2', 'worker', 'w', 'pane', 'wmux', 'ended', 't'),
-                    ('s3', 'console', 'c', 'pane', 'wmux', 'ended', 't');
+             VALUES ('s1', 'orchestrator', 'root', 'pane', 'zellij', 'ended', 't'),
+                    ('s2', 'worker', 'w', 'pane', 'zellij', 'ended', 't'),
+                    ('s3', 'console', 'c', 'pane', 'zellij', 'ended', 't');
          INSERT INTO usage_daily (day, session_id, role, dir, model, responses, input, cache_write_5m, cache_write_1h,
                                   cache_read, output, thinking, web_searches, web_fetches)
              VALUES ('d', 's1', 'orchestrator', 'x', 'm', 1, 1, 1, 1, 1, 1, 1, 1, 1),

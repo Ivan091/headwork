@@ -130,7 +130,7 @@ impl OwnedChild {
 /// Starts `command` outside every job, so it outlives the pane and the tree that started it; returns its pid.
 ///
 /// Nothing waits for it. On Windows it gets a hidden console of its own (`CREATE_NO_WINDOW`), so the console programs
-/// it runs (`tasklist`, `wmux`, `git`) open no window, which they would without any console (`DETACHED_PROCESS`).
+/// it runs (`tasklist`, `git`) open no window, which they would without any console (`DETACHED_PROCESS`).
 ///
 /// On Windows it asks to leave the enclosing jobs; when a job forbids that it starts inside them, and the reason is
 /// returned beside the pid.

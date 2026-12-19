@@ -54,7 +54,7 @@ fn world_with(items: &str, plan_folder: bool) -> World {
         String::new()
     };
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n{hooks}\
+        "[machine]\n\n{hooks}\
          [project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{items}"
@@ -916,7 +916,7 @@ fn session_of(w: &mut World, task: i64, id: &str) {
                 task_id: Some(headwork_store::TaskId(task)),
                 role: headwork_core::Role::Worker,
                 rc_name: id.to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

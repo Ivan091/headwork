@@ -65,7 +65,7 @@ fn world_with(extra: &str) -> World {
     common::new_repo_with_tracked_file(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\n\n[watch]\nexit_grace_s = 1\n{extra}"
     );
@@ -758,7 +758,7 @@ impl World {
 }
 
 impl World {
-    /// A crashed task whose conversation the host runs again outside headwork in the surface returned, as wmux does after a
+    /// A crashed task whose conversation the host runs again outside headwork in the surface returned, as a host may after a
     /// reboot with a plain `claude --resume <id>`.
     fn unmanaged_session(&mut self) -> (String, String) {
         let (task, id, pid) = self.working("sand");
@@ -3294,7 +3294,7 @@ fn park_leaves_the_console_running_and_its_pane_untouched() {
                 task_id: None,
                 role: headwork_core::Role::Console,
                 rc_name: "console".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

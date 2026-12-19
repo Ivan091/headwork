@@ -8,7 +8,7 @@ use headwork_core::Config;
 use headwork_core::config::TUNING_KEYS;
 use toml::Table;
 
-const SAMPLE: &str = "[machine]\nhost = \"wmux\"\n\n[project.example]\nmain = \"<main>\"\n";
+const SAMPLE: &str = "[machine]\n\n[project.example]\nmain = \"<main>\"\n";
 
 const PLATFORM_INSTALL_HELP: &str = concat!(
     "Create or replace the scheduled task (Windows) or launchd agent (macOS) that keeps `headwork tick --loop` running, ",
@@ -19,7 +19,6 @@ const PLATFORM_UNINSTALL_HELP: &str =
     "Remove that scheduled task or launchd agent, and run no tick.";
 
 const ENUM_KEYS: &[(&str, &[&str])] = &[
-    ("machine.host", &["wmux", "cmux", "zellij"]),
     ("machine.push", &["claude", "none"]),
     ("machine.zellij_sessions", &["task", "project"]),
     ("console.model", &["haiku", "sonnet", "opus", "fable"]),
@@ -49,16 +48,11 @@ pub fn defaults() -> Result<BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
     leaves(&table, &mut Vec::new(), &mut found);
     found.retain(|key, value| key.contains('.') || value != "{}");
-    found.remove("machine.host");
     found.remove("project.example.main");
     let mut keys = BTreeMap::new();
     for (key, value) in found {
         keys.insert(key.replacen("project.example", "project.<name>", 1), value);
     }
-    keys.insert(
-        "machine.host".to_owned(),
-        "\"wmux\" on Windows, \"zellij\" on macOS".to_owned(),
-    );
     keys.insert("project.<name>.main".to_owned(), "required".to_owned());
     Ok(keys)
 }
@@ -339,6 +333,9 @@ mod tests {
             keys.contains_key("project.<name>.main"),
             "the project key is listed"
         );
-        assert!(keys.contains_key("machine.host"), "the host key is listed");
+        assert!(
+            keys.contains_key("machine.push"),
+            "the machine keys are listed"
+        );
     }
 }

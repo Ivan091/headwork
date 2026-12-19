@@ -52,7 +52,7 @@ fn world_with(writable: bool) -> World {
         "[hooks]\n\n".to_owned()
     };
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\
          user_only = [\"scripts/release.sh\"]\n\n\
@@ -288,7 +288,7 @@ impl World {
                         task_id: Some(id),
                         role: Role::Worker,
                         rc_name: task.to_owned(),
-                        host: "wmux".to_owned(),
+                        host: "zellij".to_owned(),
                         host_workspace: None,
                         host_surface: None,
                     },

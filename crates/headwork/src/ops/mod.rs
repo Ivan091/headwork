@@ -109,10 +109,9 @@ use anyhow::{Context, Result, bail};
 use headwork_adapters::git::{FakeGit, Gh, GitHost};
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
-use headwork_adapters::host::wmux::{Cli as WmuxCli, Wmux};
 use headwork_adapters::host::zellij::{Cli as ZellijCli, Zellij};
 use headwork_adapters::worktree::Worktrees;
-use headwork_core::config::{HostKind, ProjectConfig, TaskVars, ZellijSessions};
+use headwork_core::config::{ProjectConfig, TaskVars, ZellijSessions};
 use headwork_core::names::ProjectName;
 use headwork_core::{Actor, Config};
 use headwork_store::{Store, Task};
@@ -214,7 +213,7 @@ impl Env<'_> {
     }
 }
 
-/// The terminal host the config names; the fake one over a sandbox home or a test scratch home.
+/// The terminal host: Zellij; the fake one over a sandbox home or a test scratch home.
 ///
 /// A test scratch home is one in `target/tmp` whose config names no `host_bin`: no pane is touched and no Claude session starts.
 ///
@@ -228,7 +227,7 @@ pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
     build_host(config, || Ok(home.root().to_path_buf()))
 }
 
-/// The terminal host the config names, whatever the home: for `doctor`, which never runs over a sandbox home.
+/// The terminal host, Zellij, whatever the home: for `doctor`, which never runs over a sandbox home.
 ///
 /// # Errors
 ///
@@ -241,22 +240,14 @@ fn build_host(
     config: &Config,
     home_root: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<Box<dyn TerminalHost>> {
-    match config.machine.host {
-        HostKind::Zellij => Ok(Box::new(
-            Zellij::new(
-                ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
-                home_root()?.join("host/zellij"),
-            )
-            .with_project_sessions(config.machine.zellij_sessions == ZellijSessions::Project)
-            .with_shared_sessions(config.projects.keys().map(ProjectName::as_str)),
-        )),
-        HostKind::Wmux => Ok(Box::new(Wmux::new(WmuxCli::locate(
-            config.machine.host_bin.as_deref().map(Path::new),
-        )))),
-        HostKind::Cmux => bail!(
-            "[machine] host = \"cmux\" is retired: cmux has no adapter any more; set host = \"zellij\" (docs/zellij.md)"
-        ),
-    }
+    Ok(Box::new(
+        Zellij::new(
+            ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
+            home_root()?.join("host/zellij"),
+        )
+        .with_project_sessions(config.machine.zellij_sessions == ZellijSessions::Project)
+        .with_shared_sessions(config.projects.keys().map(ProjectName::as_str)),
+    ))
 }
 
 /// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.
@@ -387,46 +378,5 @@ pub(crate) fn instant(store: &Store, text: &str) -> Result<String> {
         None => bail!(
             "cannot read `{text}` as a time: use YYYY-MM-DD, an RFC 3339 date and time, or a span such as 24h or 7d"
         ),
-    }
-}
-
-#[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    reason = "tests fail loudly on an unexpected error"
-)]
-mod build_host_tests {
-    use super::*;
-
-    #[test]
-    fn the_retired_cmux_host_fails_naming_zellij() {
-        let config = Config::parse(
-            "[machine]
-host = \"cmux\"
-",
-            "test",
-        )
-        .unwrap();
-        let error = build_host(&config, || Ok(PathBuf::new()))
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(
-            error.contains("retired") && error.contains("zellij"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn macos_detects_zellij() {
-        assert_eq!(
-            HostKind::detected(),
-            if cfg!(target_os = "macos") {
-                HostKind::Zellij
-            } else {
-                HostKind::Wmux
-            },
-            "detected host"
-        );
     }
 }

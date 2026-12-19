@@ -222,8 +222,8 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
                  VALUES (1, 'me-sim', 'sand', 'scene', 'working', 'opus', 'b.md', 't', 't');
              INSERT INTO sessions (id, task_id, role, rc_name, runtime, host, state, started_at, host_pane, dir)
-                 VALUES ('r', NULL, 'root', 'root', 'pane', 'wmux', 'live', 't', NULL, 'S:/Code'),
-                        ('c', 1, 'child', 'me-sim-sand', 'pane', 'wmux', 'live', 't', 'p1', NULL);
+                 VALUES ('r', NULL, 'root', 'root', 'pane', 'zellij', 'live', 't', NULL, 'S:/Code'),
+                        ('c', 1, 'child', 'me-sim-sand', 'pane', 'zellij', 'live', 't', 'p1', NULL);
              INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at)
                  VALUES (1, 'c', 'question', 'q', '[]', 'open', 't');
              INSERT INTO screen_samples (session_id, hash, at) VALUES ('c', 'x', 't');
@@ -289,8 +289,8 @@ fn migration_10_ends_the_sessions_and_jobs_of_closed_tasks() {
                  VALUES (1, 'me-sim', 'old', 'scene', 'closed', 'opus', 'b.md', 't', 't'),
                         (2, 'me-sim', 'new', 'scene', 'working', 'opus', 'b.md', 't', 't');
              INSERT INTO sessions (id, task_id, role, rc_name, runtime, host, state, started_at)
-                 VALUES ('a', 1, 'worker', 'me-sim-old', 'pane', 'wmux', 'live', 't'),
-                        ('b', 2, 'worker', 'me-sim-new', 'pane', 'wmux', 'live', 't');
+                 VALUES ('a', 1, 'worker', 'me-sim-old', 'pane', 'zellij', 'live', 't'),
+                        ('b', 2, 'worker', 'me-sim-new', 'pane', 'zellij', 'live', 't');
              INSERT INTO jobs (id, task_id, project, label, park_policy, argv, cwd, state, log_path, started_at)
                  VALUES (1, 1, 'me-sim', 'old run', 'rerun', '[]', '.', 'parked', 'l', 't'),
                         (2, 2, 'me-sim', 'new run', 'rerun', '[]', '.', 'running', 'l', 't');",
@@ -561,7 +561,7 @@ fn board_shows_sessions_asks_and_states() {
         task_id: Some(task.id),
         role: Role::Worker,
         rc_name: "me-sim-sand".to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: Some("ws-1".to_owned()),
         host_surface: Some("surface:7".to_owned()),
     };
@@ -618,7 +618,7 @@ fn a_closing_task_whose_session_ended_frees_its_slot() {
         task_id: Some(task.id),
         role: Role::Worker,
         rc_name: "me-sim-sand".to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: Some("ws-1".to_owned()),
         host_surface: Some("surface:7".to_owned()),
     };
@@ -679,7 +679,7 @@ fn launcher_records_place_pids_exit_and_worktree() {
         task_id: Some(task.id),
         role: Role::Worker,
         rc_name: "me-sim-sand".to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: None,
         host_surface: None,
     };
@@ -783,7 +783,7 @@ fn an_ended_session_carries_its_tasks_folders() {
         task_id: Some(task.id),
         role: Role::Worker,
         rc_name: "me-sim-sand".to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: None,
         host_surface: None,
     };
@@ -812,7 +812,7 @@ fn hook_world() -> (Store, Task, String) {
         task_id: Some(task.id),
         role: Role::Worker,
         rc_name: "me-sim-sand".to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: None,
         host_surface: Some("surf-1".to_owned()),
     };
@@ -1143,7 +1143,7 @@ fn a_session_records_the_surface_it_runs_in() {
                 task_id: None,
                 role: Role::Worker,
                 rc_name: "orchestrator".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -1319,7 +1319,7 @@ fn a_placed_session_records_its_pane_and_holds_its_surface_while_live() {
         task_id: Some(task.id),
         role: Role::Worker,
         rc_name: "me-sim-sand".to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: None,
         host_surface: None,
     };
@@ -1748,12 +1748,12 @@ fn migration_15_dates_recorded_pids_and_backfills_the_end_of_ended_sessions() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "INSERT INTO sessions (id, role, rc_name, runtime, host, launcher_pid, claude_pid, state, started_at, last_event_at)
-         VALUES ('launched', 'worker', 'me-sim-a', 'pane', 'wmux', 10, 11, 'live', '2026-11-20T10:00:00.000Z',
+         VALUES ('launched', 'worker', 'me-sim-a', 'pane', 'zellij', 10, 11, 'live', '2026-11-20T10:00:00.000Z',
                  '2026-11-20T11:00:00.000Z'),
-                ('imported', 'worker', 'me-sim-b', 'pane', 'wmux', NULL, 12, 'live', '2026-11-20T09:00:00.000Z', NULL),
-                ('gone', 'worker', 'me-sim-c', 'pane', 'wmux', 13, 14, 'gone', '2026-11-20T09:00:00.000Z',
+                ('imported', 'worker', 'me-sim-b', 'pane', 'zellij', NULL, 12, 'live', '2026-11-20T09:00:00.000Z', NULL),
+                ('gone', 'worker', 'me-sim-c', 'pane', 'zellij', 13, 14, 'gone', '2026-11-20T09:00:00.000Z',
                  '2026-11-20T13:00:00.000Z'),
-                ('quiet', 'worker', 'me-sim-d', 'pane', 'wmux', NULL, NULL, 'ended', '2026-11-20T09:00:00.000Z', NULL);
+                ('quiet', 'worker', 'me-sim-d', 'pane', 'zellij', NULL, NULL, 'ended', '2026-11-20T09:00:00.000Z', NULL);
          INSERT INTO events (at, actor, session_id, type, data) VALUES
                 ('2026-11-20T10:00:05.000Z', 'worker', 'launched', 'launched', '{}'),
                 ('2026-11-20T10:30:00.000Z', 'hook', 'launched', 'tool', '{}'),
@@ -2162,7 +2162,7 @@ fn live_session(store: &mut Store, config: &Config, slug: &str, number: u32) -> 
         task_id: Some(task.id),
         role: Role::Worker,
         rc_name: format!("me-sim-{slug}"),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: Some("ws-1".to_owned()),
         host_surface: Some(format!("surface:{number}")),
     };
@@ -3052,7 +3052,7 @@ fn a_keyed_start_older_than_the_age_limit_is_over() {
                 task_id: Some(task.id),
                 role: Role::Worker,
                 rc_name: "me-sim-sand".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: Some("surf-1".to_owned()),
             },
@@ -3156,7 +3156,7 @@ fn an_ask_of_an_ended_session_that_is_not_the_newest_does_not_count() {
                 task_id: Some(task.id),
                 role: Role::Worker,
                 rc_name: "me-sim-sand".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: Some("surf-2".to_owned()),
             },

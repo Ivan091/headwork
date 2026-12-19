@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const MACHINE: &str = "[machine]\nhost = \"wmux\"\n";
+const MACHINE: &str = "[machine]\n";
 
 struct Gate {
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.

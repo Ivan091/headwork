@@ -4,7 +4,7 @@
 //! of `headwork.exe` whose PE header names the GUI subsystem ([`gui_subsystem`]), so Windows gives it no console.
 //! When a program named `headworkw` starts, it does nothing but [`forward`]: it runs the `headwork` beside it with the
 //! same arguments under `CREATE_NO_WINDOW`, which gives that process a console of its own that is never shown. Every
-//! console program the tick starts (git, gh, bash, wmux) shares that hidden console, so none opens a window either.
+//! console program the tick starts (git, gh, bash, zellij) shares that hidden console, so none opens a window either.
 //! Output goes to `<home>/tick.log`, as on macOS.
 //!
 //! A launcher started as `headworkw tick --loop` stays and supervises the loop ([`supervise`]).

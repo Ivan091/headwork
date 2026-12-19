@@ -6,7 +6,7 @@
 //! and its CLI command, or to a named exclusion; an action added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
-use headwork_core::{PlannedStart, Platform, Role};
+use headwork_core::{PlannedStart, Role};
 use headwork_store::EventFilter;
 use serde_json::{Value, json};
 
@@ -1055,14 +1055,14 @@ impl Server<'_> {
 
     fn console_config_show(&self) -> Result<String> {
         let text = super::config_file::read_text(self.env.home)?;
-        let report = super::config_file::check(self.env.home, Platform::current());
+        let report = super::config_file::check(self.env.home);
         Ok(format!("{text}\n---\ncheck: {report}"))
     }
 
     fn console_config_edit(&self, session: &str, args: &Value) -> Result<String> {
         let old = word(args, "old_text").ok_or_else(|| anyhow!("`old_text` is required"))?;
         let new = word(args, "new_text").ok_or_else(|| anyhow!("`new_text` is required"))?;
-        let outcome = super::config_file::edit(self.env.home, old, new, Platform::current());
+        let outcome = super::config_file::edit(self.env.home, old, new);
         self.store.append_event(
             self.identity.actor(),
             None,

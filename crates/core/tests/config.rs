@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use headwork_core::config::{
-    ConfigError, Delivery, HostKind, ParkPolicy, PlannedStart, PushMode, TaskVars, TemplateProblem,
-    TitleFacts, WorktreeCommand, ZellijSessions, check_template, expand_home,
+    ConfigError, Delivery, ParkPolicy, PlannedStart, PushMode, TaskVars, TemplateProblem,
+    TitleFacts, WorktreeCommand, ZellijSessions, check_template, expand_home, own_surface,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -28,7 +28,7 @@ fn project(name: &str) -> ProjectName {
 }
 
 #[test]
-fn each_host_reads_the_surface_a_program_runs_in_from_its_own_variables() {
+fn zellij_tells_the_surface_a_program_runs_in_through_its_variables() {
     let env = |pairs: &'static [(&'static str, &'static str)]| {
         move |name: &str| {
             pairs
@@ -37,64 +37,41 @@ fn each_host_reads_the_surface_a_program_runs_in_from_its_own_variables() {
                 .map(|(_, value)| (*value).to_owned())
         }
     };
-    let wmux = env(&[("WMUX_SURFACE_ID", "surf-1")]);
-    let cmux = env(&[("CMUX_SURFACE_ID", "UUID-1")]);
     let zellij = env(&[("ZELLIJ_SESSION_NAME", "headwork"), ("ZELLIJ_PANE_ID", "5")]);
+    assert_eq!(own_surface(zellij).as_deref(), Some("headwork:5"), "zellij");
     assert_eq!(
-        HostKind::Wmux.surface_from_env(wmux).as_deref(),
-        Some("surf-1"),
-        "wmux"
-    );
-    assert_eq!(
-        HostKind::Cmux.surface_from_env(cmux),
-        None,
-        "cmux is retired and tells no surface"
-    );
-    assert_eq!(
-        HostKind::Zellij.surface_from_env(zellij).as_deref(),
-        Some("headwork:5"),
-        "zellij"
-    );
-    assert_eq!(
-        HostKind::Wmux.surface_from_env(cmux),
-        None,
-        "another host's variable"
-    );
-    assert_eq!(
-        HostKind::Zellij.surface_from_env(env(&[("ZELLIJ_PANE_ID", "5")])),
+        own_surface(env(&[("ZELLIJ_PANE_ID", "5")])),
         None,
         "no session name"
     );
     assert_eq!(
-        HostKind::Wmux.surface_from_env(env(&[("WMUX_SURFACE_ID", "")])),
+        own_surface(env(&[("ZELLIJ_SESSION_NAME", ""), ("ZELLIJ_PANE_ID", "5")])),
         None,
         "empty"
     );
     assert_eq!(
-        HostKind::own_surface(zellij).as_deref(),
-        Some("headwork:5"),
-        "any host"
+        own_surface(env(&[("CMUX_SURFACE_ID", "UUID-1")])),
+        None,
+        "another host's variable"
     );
-    assert_eq!(HostKind::own_surface(env(&[])), None, "outside every pane");
+    assert_eq!(own_surface(env(&[])), None, "outside every pane");
 }
 
 #[test]
-fn zellij_is_spelled_zellij_in_the_config() {
-    let config = Config::parse(
-        "[machine]
-host = \"zellij\"
-",
-        "minimal",
-    )
-    .unwrap();
-    assert_eq!(config.machine.host, HostKind::Zellij, "host");
-    assert_eq!(HostKind::Zellij.as_str(), "zellij", "spelling");
+fn the_host_key_is_retired_whatever_it_names() {
+    for host in ["wmux", "cmux", "zellij"] {
+        let text = format!("[machine]\nhost = \"{host}\"\n");
+        Config::parse(&text, "retired").unwrap();
+        let hits = Config::retired_keys(&text);
+        assert_eq!(hits.len(), 1, "one warning for {host}");
+        assert_eq!(hits[0].key, "machine.host", "the key");
+        assert!(hits[0].describe().contains("Zellij"), "names Zellij");
+    }
 }
 
 #[test]
 fn fixture_parses_with_all_three_projects() {
     let config = machine();
-    assert_eq!(config.machine.host, HostKind::Wmux, "host");
     let names: Vec<_> = config.projects.keys().map(ProjectName::as_str).collect();
     assert_eq!(
         names,
@@ -146,7 +123,7 @@ fn work_repository_is_narrower() {
 
 #[test]
 fn defaults_fill_a_minimal_config() {
-    let config = Config::parse("[machine]\nhost = \"cmux\"\n", "minimal").unwrap();
+    let config = Config::parse("[machine]\n", "minimal").unwrap();
     assert_eq!(config.machine.push, PushMode::Claude, "default push");
     assert_eq!(config.models.default, Model::Sonnet, "default model");
     assert_eq!(config.watch.disk_warn_gb, 15, "default disk warning");
@@ -165,7 +142,6 @@ fn retired_paths(text: &str) -> Vec<String> {
 #[test]
 fn a_dash_table_loads_as_retired_and_is_ignored() {
     let text = "[machine]
-host = \"wmux\"
 [dash]
 enabled = true
 port = 8740
@@ -177,7 +153,6 @@ port = 8740
 #[test]
 fn the_backlog_export_and_notes_repository_keys_load_as_retired() {
     let text = "[machine]
-host = \"wmux\"
 [backlog]
 file = \"S:/x/backlog.md\"
 leave_pointer = true
@@ -289,16 +264,13 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
 
 #[test]
 fn unknown_keys_are_refused() {
-    let error = Config::parse("[machine]\nhost = \"wmux\"\nmax_kids = 3\n", "typo").unwrap_err();
+    let error = Config::parse("[machine]\nmax_kids = 3\n", "typo").unwrap_err();
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
 }
 
 #[test]
 fn bad_project_names_are_refused() {
-    let text = format!(
-        "{}\n[project.Me_Sim]\nmain = \"x\"\n",
-        "[machine]\nhost = \"wmux\""
-    );
+    let text = format!("{}\n[project.Me_Sim]\nmain = \"x\"\n", "[machine]");
     assert!(
         matches!(Config::parse(&text, "name"), Err(ConfigError::Parse { .. })),
         "uppercase project name"
@@ -317,7 +289,6 @@ slots = 3
     ] {
         let full = format!(
             "[machine]
-host = \"wmux\"
 {text}"
         );
         assert!(Config::parse(&full, "gates").is_err(), "{text}");
@@ -452,7 +423,7 @@ fn task_templates_expand() {
 #[test]
 fn machine_shell_and_host_bin_are_optional() {
     let config = Config::parse(
-        "[machine]\nhost = \"wmux\"\nshell = \"C:/Program Files/Git/bin/bash.exe\"\n",
+        "[machine]\nshell = \"C:/Program Files/Git/bin/bash.exe\"\n",
         "shell",
     )
     .unwrap();
@@ -466,17 +437,13 @@ fn machine_shell_and_host_bin_are_optional() {
 
 #[test]
 fn zellij_sessions_default_to_one_per_task_and_take_project() {
-    let plain = Config::parse("[machine]\nhost = \"zellij\"\n", "plain").unwrap();
+    let plain = Config::parse("[machine]\n", "plain").unwrap();
     assert_eq!(
         plain.machine.zellij_sessions,
         ZellijSessions::Task,
         "the default keeps a session per task"
     );
-    let project = Config::parse(
-        "[machine]\nhost = \"zellij\"\nzellij_sessions = \"project\"\n",
-        "project",
-    )
-    .unwrap();
+    let project = Config::parse("[machine]\nzellij_sessions = \"project\"\n", "project").unwrap();
     assert_eq!(
         project.machine.zellij_sessions,
         ZellijSessions::Project,
@@ -491,7 +458,7 @@ fn zellij_sessions_default_to_one_per_task_and_take_project() {
 #[test]
 fn layout_takes_a_mode_and_a_pane_count() {
     let config = Config::parse(
-        "[machine]\nhost = \"wmux\"\n\n[layout]\nmode = \"tabs\"\npanes = 2\n",
+        "[machine]\n\n[layout]\nmode = \"tabs\"\npanes = 2\n",
         "layout",
     )
     .unwrap();
@@ -499,7 +466,6 @@ fn layout_takes_a_mode_and_a_pane_count() {
     assert_eq!(config.layout.panes.get(), 2, "two panes");
     let config = Config::parse(
         "[machine]
-host = \"wmux\"
 
 [layout]
 mode = \"workspaces\"
@@ -509,7 +475,7 @@ mode = \"workspaces\"
     .unwrap();
     assert_eq!(config.layout.mode, LayoutMode::Workspaces, "workspaces");
     for bad in ["mode = \"grid\"", "panes = 0", "columns = 2"] {
-        let text = format!("[machine]\nhost = \"wmux\"\n\n[layout]\n{bad}\n");
+        let text = format!("[machine]\n\n[layout]\n{bad}\n");
         assert!(Config::parse(&text, "layout").is_err(), "{bad} is refused");
     }
 }
@@ -517,7 +483,8 @@ mode = \"workspaces\"
 #[test]
 fn retired_enforce_rules_and_enforce_are_ignored_and_reported() {
     use headwork_core::RuleId;
-    let listed = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\", \"no-such-rule\"]\n";
+    let listed =
+        "[machine]\n[hooks]\nenforce_rules = [\"worker-edit-outside\", \"no-such-rule\"]\n";
     assert_eq!(
         retired_paths(listed),
         vec!["hooks.enforce_rules".to_owned()],
@@ -537,7 +504,7 @@ fn retired_enforce_rules_and_enforce_are_ignored_and_reported() {
         config.hooks.enforces(RuleId::UserOnly),
         "enforced by its mode in code"
     );
-    let all = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce = true\n";
+    let all = "[machine]\n[hooks]\nenforce = true\n";
     assert_eq!(
         retired_paths(all),
         vec!["hooks.enforce".to_owned()],
@@ -609,7 +576,6 @@ fn extra_writable_paths_name_their_task_kinds() {
 fn an_exploration_runs_opus_and_other_kinds_sonnet() {
     let plain = Config::parse(
         "[machine]
-host = \"cmux\"
 ",
         "explore",
     )
@@ -621,7 +587,6 @@ host = \"cmux\"
 #[test]
 fn the_machine_keys_that_are_gone_are_stripped_with_a_warning() {
     let text = "[machine]
-host = \"cmux\"
 remote_control = false
 rules_dir = \"~/rules\"
 resume_after_crash = \"never\"
@@ -662,21 +627,9 @@ models.allowed = [\"haiku\"]
 }
 
 #[test]
-fn the_host_is_detected_when_the_config_names_none() {
-    let config = Config::parse(
-        "[machine]
-",
-        "detected",
-    )
-    .unwrap();
-    assert_eq!(config.machine.host, HostKind::detected(), "detected host");
-}
-
-#[test]
 fn the_parts_of_an_exploration_take_sonnet() {
     let plain = Config::parse(
         "[machine]
-host = \"cmux\"
 ",
         "parts",
     )
@@ -689,7 +642,7 @@ host = \"cmux\"
     );
 }
 
-const ONLY_MACHINE: &str = "[machine]\nhost = \"wmux\"\n";
+const ONLY_MACHINE: &str = "[machine]\n";
 
 #[test]
 fn tuning_values_are_constants_taken_from_the_defaults() {
@@ -1016,11 +969,11 @@ fn the_fast_interval_defaults_to_a_minute_and_stays_in_range() {
 
 #[test]
 fn the_console_section_defaults_to_haiku_at_medium_and_reads_both_keys() {
-    let plain = Config::parse("[machine]\nhost = \"cmux\"\n", "plain").unwrap();
+    let plain = Config::parse("[machine]\n", "plain").unwrap();
     assert_eq!(plain.console.model, Model::Haiku);
     assert_eq!(plain.console.effort, headwork_core::Effort::Medium);
     let set = Config::parse(
-        "[machine]\nhost = \"cmux\"\n[console]\nmodel = \"opus\"\neffort = \"high\"\n",
+        "[machine]\n[console]\nmodel = \"opus\"\neffort = \"high\"\n",
         "set",
     )
     .unwrap();
@@ -1031,18 +984,18 @@ fn the_console_section_defaults_to_haiku_at_medium_and_reads_both_keys() {
 #[test]
 fn the_console_section_rejects_a_bad_model_effort_or_key() {
     for body in ["model = \"gpt\"", "effort = \"extreme\"", "tools = \"all\""] {
-        let text = format!("[machine]\nhost = \"cmux\"\n[console]\n{body}\n");
+        let text = format!("[machine]\n[console]\n{body}\n");
         assert!(Config::parse(&text, "bad").is_err(), "{body}");
     }
 }
 
 #[test]
 fn the_desk_section_defaults_to_opus_at_high_and_reads_both_keys() {
-    let plain = Config::parse("[machine]\nhost = \"cmux\"\n", "plain").unwrap();
+    let plain = Config::parse("[machine]\n", "plain").unwrap();
     assert_eq!(plain.desk.model, Model::Opus);
     assert_eq!(plain.desk.effort, headwork_core::Effort::High);
     let set = Config::parse(
-        "[machine]\nhost = \"cmux\"\n[desk]\nmodel = \"sonnet\"\neffort = \"low\"\n",
+        "[machine]\n[desk]\nmodel = \"sonnet\"\neffort = \"low\"\n",
         "set",
     )
     .unwrap();
@@ -1053,7 +1006,7 @@ fn the_desk_section_defaults_to_opus_at_high_and_reads_both_keys() {
 #[test]
 fn the_desk_section_rejects_a_bad_model_effort_or_key() {
     for body in ["model = \"gpt\"", "effort = \"extreme\"", "tools = \"all\""] {
-        let text = format!("[machine]\nhost = \"cmux\"\n[desk]\n{body}\n");
+        let text = format!("[machine]\n[desk]\n{body}\n");
         assert!(Config::parse(&text, "bad").is_err(), "{body}");
     }
 }
@@ -1061,11 +1014,11 @@ fn the_desk_section_rejects_a_bad_model_effort_or_key() {
 type Row = (&'static str, headwork_core::config_lint::LintStatus, String);
 
 fn base() -> Config {
-    Config::parse("[machine]\nhost = \"wmux\"\n", "lint").unwrap()
+    Config::parse("[machine]\n", "lint").unwrap()
 }
 
 fn with_project(config: &mut Config, extra: &str) {
-    let text = format!("[machine]\nhost = \"wmux\"\n[project.p]\nmain = \"/m\"\n{extra}\n");
+    let text = format!("[machine]\n[project.p]\nmain = \"/m\"\n{extra}\n");
     config.projects = Config::parse(&text, "lint").unwrap().projects;
 }
 

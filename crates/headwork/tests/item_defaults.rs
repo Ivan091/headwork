@@ -45,7 +45,7 @@ fn world() -> World {
     let main = dir.path().join("demo");
     common::new_repo(&main);
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\
          user_only = [\"scripts/publish.sh\"]\nmain_only = [\"code\"]\n\n[watch]\nexit_grace_s = 2\n",
         forward(&main)
@@ -357,7 +357,7 @@ fn the_cli_accepts_merge_auto_for_an_item_with_commands() {
     std::fs::write(
         root.join("config.toml"),
         format!(
-            "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\nuser_only = [\"scripts/publish.sh\"]\nmain_only = [\"code\"]\n",
+            "[machine]\n\n[project.demo]\nmain = \"{}\"\nuser_only = [\"scripts/publish.sh\"]\nmain_only = [\"code\"]\n",
             forward(&dir.path().join("demo"))
         ),
     )

@@ -1,7 +1,7 @@
 //! A session's launcher and `claude`, judged by what was recorded with their pids.
 //!
 //! Windows reuses process ids, so a task that sat in `closing` for days may have its recorded pids held by unrelated
-//! programs (wmux, a shell). Every check and kill of a session's processes goes through here: a pid counts as the
+//! programs (zellij, a shell). Every check and kill of a session's processes goes through here: a pid counts as the
 //! session's only while [`headwork_core::process::RecordedPid::judge`] says it still names the recorded process, and
 //! a pid another program took over counts as gone and is never signalled.
 

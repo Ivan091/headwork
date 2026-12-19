@@ -297,7 +297,11 @@ mod tests {
                 Some(id("claude.exe", 900)),
                 reused("claude.exe", 900),
             ),
-            (&known, Some(id("wmux.exe", 1000)), reused("wmux.exe", 1000)),
+            (
+                &known,
+                Some(id("zellij.exe", 1000)),
+                reused("zellij.exe", 1000),
+            ),
             (&shim, Some(id("claude", 1000)), Liveness::Alive),
             (
                 &shim,
@@ -315,7 +319,11 @@ mod tests {
             (&bare, None, Liveness::Gone),
             (&bare, Some(id("anything.exe", 990)), Liveness::Alive),
             (&bare, Some(id("anything.exe", 1003)), Liveness::Alive),
-            (&bare, Some(id("wmux.exe", 1004)), reused("wmux.exe", 1004)),
+            (
+                &bare,
+                Some(id("zellij.exe", 1004)),
+                reused("zellij.exe", 1004),
+            ),
             (&bare, Some(id("idle.exe", 0)), reused("idle.exe", 0)),
             (
                 &untimed,

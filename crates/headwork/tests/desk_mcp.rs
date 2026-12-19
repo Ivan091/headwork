@@ -42,7 +42,7 @@ fn world() -> World {
     std::fs::create_dir(&main).unwrap();
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n\
          [dispatch]\nplanned_start = \"idea\"\n"
@@ -62,7 +62,7 @@ fn world() -> World {
                     task_id: None,
                     role,
                     rc_name: id.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -263,7 +263,7 @@ fn config_edit_logs_as_the_desk() {
     let mut w = world();
     std::fs::write(
         w.home.config_path(),
-        "[machine]\nhost = \"zellij\"\n\n[desk]\nmodel = \"opus\"\n",
+        "[machine]\n\n[desk]\nmodel = \"opus\"\n",
     )
     .unwrap();
     let mark = w.last_event();
@@ -314,7 +314,7 @@ fn desk_open_and_console_open_start_new_sessions_and_refuse_when_the_host_is_dow
     std::fs::write(
         w.home.config_path(),
         format!(
-            "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main}\"\n\
+            "[machine]\n\n[project.demo]\nmain = \"{main}\"\n\
              worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
              deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
         ),

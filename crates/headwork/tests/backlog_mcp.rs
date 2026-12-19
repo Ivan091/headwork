@@ -43,7 +43,7 @@ fn world() -> World {
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
     );
@@ -76,7 +76,7 @@ impl World {
                         task_id: Some(id),
                         role: Role::Worker,
                         rc_name: task.to_owned(),
-                        host: "wmux".to_owned(),
+                        host: "zellij".to_owned(),
                         host_workspace: None,
                         host_surface: None,
                     },

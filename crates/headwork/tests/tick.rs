@@ -106,7 +106,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n\
+        "[machine]\n\n\
          [project.demo]\nmain = \"{main_text}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
          main_only = [\"probe\"]\nallowed_repos = [\"acme/demo\"]\n{extra}"
@@ -7499,7 +7499,8 @@ fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_res
     assert_eq!(read.data["closed"], serde_json::json!([plain]), "{read:?}");
 }
 
-const HOST_TIMEOUT: &str = "`list-workspaces` failed: workspace.list timed out: wmux sent no reply. The command may still have completed.";
+const HOST_TIMEOUT: &str = "`list-workspaces` failed: workspace.list timed out: zellij sent no reply. \
+    The command may still have completed.";
 
 fn sql_for(w: &World, statement: &str) {
     db(w).execute(statement, []).unwrap();
@@ -10873,7 +10874,7 @@ mod desk_reload {
                     task_id: None,
                     role,
                     rc_name: id.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },

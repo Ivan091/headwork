@@ -5,12 +5,12 @@
 //! or rearranged by hand is simply read as it now is.
 //!
 //! Workers fill a grid of equal quarters, two rows of two, and no pane is ever cut smaller than a quarter of the
-//! workspace. The choices follow what wmux can do without moving a surface: it splits a workspace's first pane (top
+//! workspace. The choices follow what the host can do without moving a surface: it splits a workspace's first pane (top
 //! left) side by side or top and bottom, any other pane only side by side, and a pane whose last surface closes leaves
 //! the layout, its sibling taking its space. Two rows of two is the only grid those splits reach, so the second worker
 //! takes the bottom half, the third the top right quarter, the fourth the bottom right; later workers stack as tabs.
 //! With a limit of two panes the one split is side by side, so two workers sit left and right. Columns first cannot
-//! reach a grid of quarters (wmux splits only the first pane top and bottom, so the right column would stay whole), so
+//! reach a grid of quarters (the host splits only the first pane top and bottom, so the right column would stay whole), so
 //! a larger limit keeps rows first. A closing worker's pane simply goes: no empty pane is ever cut ahead of time or
 //! kept behind, and the next worker
 //! splits the half its neighbour grew into back into quarters.
@@ -74,7 +74,7 @@ pub enum Placement {
     },
     /// Split this pane into equal halves and start the worker in the new one (right or bottom), replacing its shell.
     Split {
-        /// The cell. Only the first cell is ever split `down`, the one pane wmux splits top and bottom.
+        /// The cell. Only the first cell is ever split `down`, the one pane the host splits top and bottom.
         cell: usize,
         /// Top and bottom rather than side by side.
         down: bool,
@@ -325,7 +325,7 @@ mod tests {
         );
     }
 
-    /// A workspace as wmux keeps it: a binary tree of splits whose leaves are panes holding workers, or the fresh
+    /// A workspace as the host keeps it: a binary tree of splits whose leaves are panes holding workers, or the fresh
     /// workspace's shell.
     #[derive(Debug, Clone)]
     enum Tree {
@@ -594,7 +594,7 @@ mod tests {
         assert_eq!(
             shape(&tree),
             [(0.5, 0.5, 1), (0.5, 0.5, 1), (0.5, 1.0, 1)],
-            "the left column splits top and bottom; wmux cannot split the right one so"
+            "the left column splits top and bottom; the host cannot split the right one so"
         );
         tree.open(6);
         assert_eq!(

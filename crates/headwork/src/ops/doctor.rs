@@ -14,7 +14,7 @@ use headwork_adapters::disk::Disks;
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::trust::Trust;
 use headwork_adapters::{proc, shell};
-use headwork_core::config::{HostKind, RetiredHit};
+use headwork_core::config::RetiredHit;
 use headwork_core::vocabulary::RuleMode;
 use headwork_core::{Actor, Config, Platform, Role, RuleId};
 use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store};
@@ -194,9 +194,8 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         Ok(config) => checks.push(Check::ok(
             "config",
             format!(
-                "{} projects, host {}, {}",
+                "{} projects, host zellij, {}",
                 config.projects.len(),
-                config.machine.host.as_str(),
                 "rule modes in code"
             ),
         )),
@@ -219,9 +218,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     let store = store_check(d, &mut checks);
     if let Ok(config) = &config {
         checks.push(host_check(d, config));
-        if config.machine.host == HostKind::Zellij {
-            checks.push(zellij_web_check(d, config));
-        }
+        checks.push(zellij_web_check(d, config));
         checks.extend(zellij_checks::checks(d, config, store.as_ref()));
         checks.push(shell_check(config));
         checks.push(rules_folder_check(d, config));
@@ -245,11 +242,11 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
             checks.push(desk_check(store));
         }
     }
-    if let Ok(config) = &config {
+    if config.is_ok() {
         let host_up = checks
             .iter()
             .any(|check| check.id == "host" && check.status == Status::Ok);
-        checks.push(notifier_check(config, host_up));
+        checks.push(notifier_check(host_up));
     }
     if let Some(store) = &store {
         checks.extend(store_checks(d, store));
@@ -684,17 +681,11 @@ fn shell_check(config: &Config) -> Check {
 fn host_check(d: &Doctor<'_>, config: &Config) -> Check {
     let reply = (d.host)(config).and_then(|host| host.ping().map_err(anyhow::Error::from));
     match reply {
-        Ok(()) => Check::ok("host", format!("{} answers", config.machine.host.as_str())),
+        Ok(()) => Check::ok("host", "zellij answers"),
         Err(error) => Check::fail(
             "host",
-            format!(
-                "{} does not answer: {error:#}",
-                config.machine.host.as_str()
-            ),
-            format!(
-                "start {}, or set `machine.host_bin` in config.toml to its CLI",
-                config.machine.host.as_str()
-            ),
+            format!("zellij does not answer: {error:#}"),
+            "start Zellij, or set `machine.host_bin` in config.toml to its CLI",
         ),
     }
 }
@@ -1065,24 +1056,16 @@ fn migrations_check(d: &Doctor<'_>, config: &Config, store: &Store) -> Check {
 }
 
 /// The tick's host notifications are how the user hears of failures: the host must answer.
-fn notifier_check(config: &Config, host_up: bool) -> Check {
-    if host_up && config.machine.host == HostKind::Zellij {
+fn notifier_check(host_up: bool) -> Check {
+    if host_up {
         Check::ok(
             "notifier",
             "the tick's notices reach only a client attached to a Zellij session; there is no phone push",
         )
-    } else if host_up {
-        Check::ok(
-            "notifier",
-            format!("the tick notifies through {}", config.machine.host.as_str()),
-        )
     } else {
         Check::fail(
             "notifier",
-            format!(
-                "{} does not answer, so no notification reaches you",
-                config.machine.host.as_str()
-            ),
+            "zellij does not answer, so no notification reaches you",
             "start the terminal host (see the `host` check)",
         )
     }
@@ -1127,7 +1110,7 @@ fn tick_hung_check(d: &Doctor<'_>) -> Check {
                 super::tick_lock::now_s().saturating_sub(stamp.started_s) / 60
             ),
             format!(
-                "look at what process {} waits on (a hung gh or wmux call); end it and the next tick takes the lock",
+                "look at what process {} waits on (a hung gh or zellij call); end it and the next tick takes the lock",
                 stamp.pid
             ),
         ),
@@ -1526,17 +1509,13 @@ mod tests {
 
     #[test]
     fn the_stale_tick_limit_is_the_interval_plus_the_hung_limit() {
-        let long = Config::parse_tuned(
-            "[machine]\nhost = \"wmux\"\n[tick]\nevery_s = 3600\n",
-            "test",
-        )
-        .unwrap();
+        let long = Config::parse_tuned("[machine]\n[tick]\nevery_s = 3600\n", "test").unwrap();
         assert_eq!(tick_stale_s(Some(&long)), 3600 + 900, "configured");
         assert_eq!(tick_stale_s(None), 300 + 900, "default");
         assert_eq!(tick_stale_s(Some(&off_config())), 300 + 900, "unset");
     }
 
     fn off_config() -> Config {
-        Config::parse_tuned("[machine]\nhost = \"wmux\"\n", "test").unwrap()
+        Config::parse_tuned("[machine]\n", "test").unwrap()
     }
 }

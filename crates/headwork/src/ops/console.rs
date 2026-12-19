@@ -517,7 +517,7 @@ pub fn run_here(
     workspace: Option<&str>,
     name: Option<&str>,
 ) -> Result<ConsoleHere> {
-    let config = home.load_config()?;
+    home.load_config()?;
     let mut store = home.open_store()?;
     let profile = start.profile();
     let live = live_sessions(&mut store, profile.role)?;
@@ -554,7 +554,7 @@ pub fn run_here(
                 task_id: None,
                 role: profile.role,
                 rc_name: title.clone(),
-                host: config.machine.host.as_str().to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -577,7 +577,7 @@ pub fn run_here(
         dir: &dir,
         workspace,
     };
-    match start_claude(home, &config, &mut store, &running, start) {
+    match start_claude(home, &mut store, &running, start) {
         Ok(child) => {
             drop(store);
             let status = child.wait();
@@ -661,7 +661,6 @@ pub fn session_command(
 
 fn start_claude(
     home: &Home,
-    config: &Config,
     store: &mut Store,
     running: &Running<'_>,
     start: &ConsoleStart,
@@ -674,10 +673,7 @@ fn start_claude(
     } = *running;
     store.set_session_dir(id, &super::slashed(dir))?;
     store.set_session_mode(id, PermissionMode::Auto, Actor::User)?;
-    let surface = config
-        .machine
-        .host
-        .surface_from_env(|name| std::env::var(name).ok());
+    let surface = headwork_core::config::own_surface(|name| std::env::var(name).ok());
     match (workspace, surface.as_deref()) {
         (Some(workspace), Some(surface)) => store.set_session_place(
             id,

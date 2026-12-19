@@ -3,7 +3,7 @@
 //! In `panes` mode each worker gets a pane of its own, up to `layout.panes` and never smaller than a quarter of the
 //! workspace, so at most a grid of two rows of two; later workers stack as tabs. A worker takes a free pane when there
 //! is one (a fresh workspace's shell, a pane the user left), else splits one in half: the first pane top and bottom or
-//! side by side (`split`), any other side by side (`split_pane`), as wmux allows; no empty pane is cut ahead of time.
+//! side by side (`split`), any other side by side (`split_pane`), as the host allows; no empty pane is cut ahead of time.
 //! A closing worker's surface closes, and when it was its pane's last the pane leaves the layout and its neighbours
 //! take the space; the workspace closes once
 //! nothing in it holds a session. The choice is [`headwork_core::layout::place`]; this module reads the workspace from
@@ -418,7 +418,7 @@ fn pane(store: &Store, env: &Env<'_>, workspace: &WorkspaceId) -> Result<(Target
     })
 }
 
-/// Splits the first pane of `workspace` and returns the new pane. wmux splits in the workspace of the surface it is
+/// Splits the first pane of `workspace` and returns the new pane. The host splits in the workspace of the surface it is
 /// run from and, for a surface it does not know, in whatever workspace the user looks at; so a new pane that did not
 /// land in `workspace` is closed again and `None` returned.
 fn split_first(

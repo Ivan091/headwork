@@ -1,10 +1,8 @@
 //! The terminal host (design section 4.1): workspaces, panes, screens, keys, blocked states and notifications.
 //!
-//! [`TerminalHost`] is all the rest of headwork sees. [`wmux::Wmux`] drives wmux on Windows,
-//! [`zellij::Zellij`] drives Zellij on either; [`fake::FakeHost`] records calls for tests.
+//! [`TerminalHost`] is all the rest of headwork sees. [`zellij::Zellij`] drives Zellij; [`fake::FakeHost`] records calls for tests.
 
 pub mod fake;
-pub mod wmux;
 pub mod zellij;
 
 use std::fmt;
@@ -91,21 +89,20 @@ macro_rules! host_id {
 }
 
 host_id!(
-    /// A workspace, such as wmux's `ws-…`.
+    /// A workspace, such as Zellij's session name.
     WorkspaceId
 );
 host_id!(
-    /// A surface: one terminal tab in a pane, such as wmux's `surf-…`.
+    /// A surface: one terminal tab in a pane, such as Zellij's pane id.
     SurfaceId
 );
 host_id!(
-    /// A program the host started and tracks, such as wmux's `agent-…`.
+    /// A program the host started and tracks, such as the id of a process the host tracks.
     AgentId
 );
 
 host_id!(
-    /// A pane: one region of a workspace's split layout, holding one or more surfaces as tabs, such as wmux's
-    /// `pane-…`.
+    /// A pane: one region of a workspace's split layout, holding one or more surfaces as tabs.
     PaneId
 );
 
@@ -433,9 +430,8 @@ pub trait TerminalHost: fmt::Debug {
     fn layout(&self, workspace: &WorkspaceId) -> Result<PaneTree, HostError>;
 
     /// Splits the first pane of the workspace that holds `beside` in two, side by side or `down`, and returns the new
-    /// pane with the shell surface it opened. Other panes keep their surfaces. wmux's `split` reaches no other pane
-    /// ([`TerminalHost::split_pane`] does, side by side only), and for a surface it does not know it splits the
-    /// workspace the user looks at.
+    /// pane with the shell surface it opened. Other panes keep their surfaces. It reaches no other pane
+    /// ([`TerminalHost::split_pane`] does, side by side only).
     ///
     /// # Errors
     ///
@@ -443,8 +439,8 @@ pub trait TerminalHost: fmt::Debug {
     fn split(&self, beside: &SurfaceId, down: bool) -> Result<(PaneId, SurfaceId), HostError>;
 
     /// Splits `pane` of `workspace` side by side into equal halves and returns the new right pane with the shell
-    /// surface it opened. The pane keeps its surfaces in the left half; other panes keep theirs. wmux does this for
-    /// any pane (`layout agents --count 1 --coordinator-ratio 0.5 --anchor-pane`), but only side by side.
+    /// surface it opened. The pane keeps its surfaces in the left half; other panes keep theirs. It works on
+    /// any pane, but only side by side.
     ///
     /// # Errors
     ///

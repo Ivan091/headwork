@@ -58,7 +58,7 @@ fn world() -> World {
     std::fs::create_dir(&main).unwrap();
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\npush_settle_ms = 0\n\
+        "[machine]\n\n[hooks]\npush_settle_ms = 0\n\
          \n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"Ivan091/demo\"]\n"
@@ -79,7 +79,7 @@ fn world() -> World {
                 task_id: None,
                 role: Role::Desk,
                 rc_name: "desk".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

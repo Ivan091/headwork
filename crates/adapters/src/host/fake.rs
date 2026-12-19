@@ -2,7 +2,7 @@
 //!
 //! Each workspace holds a [`PaneTree`]: a new workspace is one empty pane, a split halves a pane (the first one, or any
 //! pane side by side) and opens a shell in the new half, and a pane whose last surface closes leaves the tree, its
-//! sibling taking its place, as in wmux.
+//! sibling taking its place.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -317,8 +317,7 @@ impl FakeHost {
             .for_each(|pane| pane.workspace = Some(ws.clone()));
     }
 
-    /// Makes every later split land outside the workspace it was meant for, as wmux does when it does not know the
-    /// surface it is run from: the new pane then belongs to a workspace no one listed.
+    /// Makes every later split land outside the workspace it was meant for; the new pane then belongs to a workspace no one listed.
     pub fn stray_splits(&self) {
         self.state.borrow_mut().stray_splits = true;
     }

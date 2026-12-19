@@ -23,11 +23,7 @@ impl Machine {
         let dir = common::tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
-        std::fs::write(
-            home.join("config.toml"),
-            format!("[machine]\nhost = \"wmux\"\n{extra}"),
-        )
-        .unwrap();
+        std::fs::write(home.join("config.toml"), format!("[machine]\n{extra}")).unwrap();
         Self { dir }
     }
 

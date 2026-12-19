@@ -35,7 +35,7 @@ fn forward(path: &Path) -> String {
 
 fn config_text(main: &Path) -> String {
     format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\
          user_only = [\"scripts/publish.sh\"]\nmain_only = [\"publish\"]\n\n[watch]\nexit_grace_s = 2\n",
         forward(main)
