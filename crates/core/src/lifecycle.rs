@@ -404,8 +404,10 @@ pub enum Refusal {
     /// The project merges by hand; only the git host may report a merge.
     #[error("the project merges by hand; only the git host can mark the task merged")]
     HumanMergeOnly,
-    /// Keep tasks do not close on their own.
-    #[error("a keep task closes only when the user closes it")]
+    /// Keep tasks (standing sessions) do not close on their own: the user releases them first.
+    #[error(
+        "a standing session is released by the user (`headwork close <name>`, `task_close` or `release` typed in its tab)"
+    )]
     KeepTask,
     /// An ask waits on the user.
     #[error("an ask of the task still waits on the user")]

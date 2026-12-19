@@ -155,7 +155,7 @@ Start every queued task that fits; with `--order`, put these queued tasks first,
 
 ### `headwork close`
 
-Close a task: its session, pane, process tree and worktree, verified before it is marked closed. From a worker's own session it takes the checked path (merged or no pull request, report sent, nothing waiting on the user)
+Close a task: its session, pane, process tree and worktree, verified before it is marked closed. From a worker's own session it takes the checked path (merged or no pull request, report sent, nothing waiting on the user). The user's close of a standing session releases it (clears `keep`) and takes the checked path too
 
 - `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`
 - `--force`: Finish a task stuck in `closing` whose pull requests are all merged and that has no live job; a worktree the remove command refuses is kept on disk instead of blocking

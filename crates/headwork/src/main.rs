@@ -41,6 +41,7 @@ use headwork::ops::sandbox::OfflineGit;
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
+use headwork::ops::standing::release_and_close;
 use headwork::ops::tick::{StageTime, TickCache, TickEnv, tick_pass};
 use headwork::ops::tick_lock::{self, Acquired};
 use headwork::ops::tick_loop::{self, LoopOptions};
@@ -149,7 +150,8 @@ enum Command {
         json: bool,
     },
     /// Close a task: its session, pane, process tree and worktree, verified before it is marked closed. From a worker's
-    /// own session it takes the checked path (merged or no pull request, report sent, nothing waiting on the user).
+    /// own session it takes the checked path (merged or no pull request, report sent, nothing waiting on the user). The
+    /// user's close of a standing session releases it (clears `keep`) and takes the checked path too.
     Close {
         /// A task, as `<project>-<slug>` or `<project>/<slug>`.
         name: String,
@@ -3551,6 +3553,14 @@ fn close_command(
             )?
         } else if actor == Actor::Worker && own_task {
             close_own(
+                store,
+                env,
+                &*git_host(env.home),
+                task.id,
+                identity.session(),
+            )?
+        } else if task.keep && actor != Actor::Worker {
+            release_and_close(
                 store,
                 env,
                 &*git_host(env.home),

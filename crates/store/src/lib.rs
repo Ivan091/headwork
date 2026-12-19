@@ -105,8 +105,8 @@ pub use pr_comments::{
 };
 pub use proposals::{EVENT_PROPOSALS_DECIDED, EVENT_PROPOSALS_ROUND, ProposalsOwner, StoredRound};
 pub use queries::{
-    EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter,
-    FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,
+    EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_KEEP_CLEARED, EVENT_LAUNCH_RETRY,
+    EventFilter, FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,
 };
 pub use records::{
     AskId, AskRow, Board, BoardTask, EventRecord, PrRow, ProjectRow, RemovalAttempts, SessionRow,

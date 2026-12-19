@@ -137,8 +137,8 @@ pub struct FindingFact {
 /// met, and what clears it.
 #[must_use]
 pub fn merged_idle_line(age_s: u64, refusal: &str) -> String {
-    let action = if refusal == "keep" || refusal.contains("keep task") {
-        "clear keep or close it with `headwork close`"
+    let action = if refusal == "keep" || refusal.contains("standing session") {
+        "release it: `headwork close <name>` or `release` typed in its tab"
     } else if refusal.contains("ask of the task") {
         "answer the ask"
     } else if refusal.contains("job of the task") {

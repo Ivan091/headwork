@@ -506,6 +506,44 @@ fn fable_waits_for_the_users_approval() {
 }
 
 #[test]
+fn clearing_keep_logs_once_and_leaves_a_plain_task_alone() {
+    let (mut store, config) = store();
+    let mut kept = request("me-sim", "workshop", "scene");
+    kept.request.keep = true;
+    let task = store.create_task(&config, &kept, Actor::User).unwrap();
+    assert!(store.task(task.id).unwrap().keep, "created standing");
+    assert!(
+        store.clear_task_keep(task.id, "cli", Actor::User).unwrap(),
+        "the first clear reports it was set"
+    );
+    assert!(!store.task(task.id).unwrap().keep, "keep is cleared");
+    assert!(
+        !store.clear_task_keep(task.id, "tab", Actor::User).unwrap(),
+        "a second clear changes nothing"
+    );
+    let cleared: Vec<_> = store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_KEEP_CLEARED)
+        .collect();
+    assert_eq!(cleared.len(), 1, "one keep-cleared event");
+    let event = cleared.first().unwrap();
+    assert_eq!(event.actor, Actor::User, "the user cleared it");
+    assert_eq!(event.data["via"], "cli", "how it was released");
+    assert!(
+        matches!(
+            store.clear_task_keep(TaskId(9999), "cli", Actor::User),
+            Err(StoreError::UnknownTask(9999))
+        ),
+        "an unknown task is an error"
+    );
+}
+
+#[test]
 fn refusals_and_transitions_are_logged() {
     let (mut store, config) = store();
     let task = create(&mut store, &config, "me-sim", "sand");

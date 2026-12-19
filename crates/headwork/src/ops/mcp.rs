@@ -2262,7 +2262,7 @@ impl<'a> Server<'a> {
 
     fn done(&mut self, session: &str, task: Task, args: &Value) -> Result<String> {
         if task.keep {
-            bail!("a keep task does not finish by itself: the user closes it");
+            bail!("{}", headwork_core::Refusal::KeepTask);
         }
         let waiting = self.store.unanswered_pr_comments(task.id)?;
         if !waiting.is_empty() {

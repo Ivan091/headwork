@@ -129,6 +129,8 @@ pub enum FlagPrompt {
     MergeAuto,
     /// `merge ask`.
     MergeAsk,
+    /// `release`: the user releases a standing session, clearing its `keep`.
+    Release,
 }
 
 impl FlagPrompt {
@@ -142,6 +144,7 @@ impl FlagPrompt {
             Self::NoReview => "no review",
             Self::MergeAuto => "merge auto",
             Self::MergeAsk => "merge ask",
+            Self::Release => "release",
         }
     }
 
@@ -151,7 +154,7 @@ impl FlagPrompt {
         match self {
             Self::MergeAuto => Some(MergeMode::Auto),
             Self::MergeAsk => Some(MergeMode::Ask),
-            Self::Silent | Self::Confirm | Self::Auto | Self::NoReview => None,
+            Self::Silent | Self::Confirm | Self::Auto | Self::NoReview | Self::Release => None,
         }
     }
 
@@ -162,12 +165,13 @@ impl FlagPrompt {
             Self::Silent => Some(CloseMode::Silent),
             Self::Confirm => Some(CloseMode::Confirm),
             Self::Auto => Some(CloseMode::AutoWhenClean),
-            Self::NoReview | Self::MergeAuto | Self::MergeAsk => None,
+            Self::NoReview | Self::MergeAuto | Self::MergeAsk | Self::Release => None,
         }
     }
 }
 
-/// Recognises a prompt that is exactly `silent`, `confirm` or `no review`: trimmed, any case, trailing `.` and `!` dropped.
+/// Recognises a prompt that is exactly one of the flag words (`silent`, `confirm`, `auto`, `no review`, `merge auto`,
+/// `merge ask`, `release`): trimmed, any case, trailing `.` and `!` dropped.
 #[must_use]
 pub fn parse_flag_prompt(prompt: &str) -> Option<FlagPrompt> {
     let word = prompt
@@ -182,6 +186,7 @@ pub fn parse_flag_prompt(prompt: &str) -> Option<FlagPrompt> {
         "no review" => Some(FlagPrompt::NoReview),
         "merge auto" => Some(FlagPrompt::MergeAuto),
         "merge ask" => Some(FlagPrompt::MergeAsk),
+        "release" => Some(FlagPrompt::Release),
         _ => None,
     }
 }
@@ -266,6 +271,8 @@ mod tests {
             ("No Review!.", Some(FlagPrompt::NoReview)),
             ("merge auto", Some(FlagPrompt::MergeAuto)),
             (" Merge Ask. ", Some(FlagPrompt::MergeAsk)),
+            ("Release.", Some(FlagPrompt::Release)),
+            ("release it", None),
             ("merge  auto", None),
             ("make it silent", None),
             ("silent please", None),
@@ -281,6 +288,16 @@ mod tests {
         assert_eq!(FlagPrompt::MergeAuto.merge(), Some(MergeMode::Auto));
         assert_eq!(FlagPrompt::MergeAsk.merge(), Some(MergeMode::Ask));
         assert_eq!(FlagPrompt::Silent.merge(), None);
+        assert_eq!(
+            FlagPrompt::Release.merge(),
+            None,
+            "release sets no merge mode"
+        );
+        assert_eq!(
+            FlagPrompt::Release.close(),
+            None,
+            "release sets no close mode"
+        );
     }
 
     #[test]

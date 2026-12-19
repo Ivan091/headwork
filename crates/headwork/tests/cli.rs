@@ -2111,3 +2111,65 @@ fn control_restart_is_a_command() {
         stdout(&output)
     );
 }
+
+#[test]
+fn the_users_close_of_a_queued_standing_session_releases_and_closes_it() {
+    let home = home_with_fixture();
+    let config = headwork_core::Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+    let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    store.sync_projects(&config).unwrap();
+    let task = store
+        .create_task(
+            &config,
+            &headwork_store::NewTask {
+                request: headwork_core::TaskRequest {
+                    project: headwork_core::ProjectName::new("me-sim").unwrap(),
+                    slug: headwork_core::Slug::new("workshop").unwrap(),
+                    kind: "scene".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: true,
+                    close: headwork_core::CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: "briefs/me-sim-workshop.md".to_owned(),
+                depends_on: None,
+                permission_mode: headwork_core::PermissionMode::Auto,
+                shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
+            },
+            headwork_core::Actor::User,
+        )
+        .unwrap();
+    drop(store);
+    let closed = headwork(home.path(), &["close", &task.name.to_string()]);
+    assert!(
+        closed.status.success(),
+        "{} {}",
+        stdout(&closed),
+        stderr(&closed)
+    );
+    let store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    let after = store.task(task.id).unwrap();
+    assert_eq!(after.state, headwork_core::TaskState::Closed, "closed");
+    assert!(!after.keep, "released");
+    let cleared: Vec<_> = store
+        .events(headwork_store::EventFilter {
+            task: Some(task.id),
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_KEEP_CLEARED)
+        .collect();
+    assert_eq!(cleared.len(), 1, "one keep-cleared event");
+    assert_eq!(cleared.first().unwrap().data["via"], "cli", "from the CLI");
+    assert_eq!(
+        cleared.first().unwrap().actor,
+        headwork_core::Actor::User,
+        "the user"
+    );
+}

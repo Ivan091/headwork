@@ -87,6 +87,7 @@ pub mod session_procs;
 pub mod shadow;
 pub mod snapshot;
 pub mod spawn;
+pub mod standing;
 pub mod status;
 pub mod store_backup;
 pub mod tick;

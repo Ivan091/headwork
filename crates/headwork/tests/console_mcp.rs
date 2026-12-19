@@ -417,6 +417,10 @@ fn plain_task(w: &mut World, slug: &str) -> headwork_store::Task {
 }
 
 fn task_of_kind(w: &mut World, slug: &str, kind: &str) -> headwork_store::Task {
+    task_kept(w, slug, kind, false)
+}
+
+fn task_kept(w: &mut World, slug: &str, kind: &str, keep: bool) -> headwork_store::Task {
     w.store
         .create_task(
             &w.config,
@@ -428,7 +432,7 @@ fn task_of_kind(w: &mut World, slug: &str, kind: &str) -> headwork_store::Task {
                     model: Some(headwork_core::Model::Sonnet),
                     effort: None,
                     in_main: false,
-                    keep: false,
+                    keep,
                     close: headwork_core::CloseMode::Silent,
                     review: None,
                     decision: None,
@@ -443,6 +447,35 @@ fn task_of_kind(w: &mut World, slug: &str, kind: &str) -> headwork_store::Task {
             Actor::User,
         )
         .unwrap()
+}
+
+#[test]
+fn task_close_of_a_queued_standing_session_releases_and_closes_it() {
+    let mut w = world();
+    let task = task_kept(&mut w, "workshop", "task", true);
+    let mark = w.last_event();
+    let (is_error, text) = w.console("task_close", &json!({ "task": task.id.0 }));
+    assert!(
+        !is_error,
+        "a queued standing session has no session to finish it: {text}"
+    );
+    let after = w.store.task(task.id).unwrap();
+    assert!(!after.keep, "keep is cleared");
+    assert!(
+        matches!(
+            after.state,
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        after.state
+    );
+    let events = w.events_after(mark);
+    let cleared = events
+        .iter()
+        .find(|event| event.kind == headwork_store::EVENT_KEEP_CLEARED)
+        .unwrap();
+    assert_eq!(cleared.actor, Actor::Console, "{cleared:?}");
+    assert_eq!(cleared.data["via"], "console", "{cleared:?}");
 }
 
 #[test]

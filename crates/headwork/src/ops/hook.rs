@@ -785,6 +785,12 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     if !text.starts_with("<cross-session-message") && !notification {
         waiting.push_str(&context_nudge(store, call)?);
     }
+    if let Some(task) = call.task
+        && task.keep
+        && !store.task(task.id)?.keep
+    {
+        return Ok(HookReply::context(HookEvent::UserPromptSubmit, &waiting));
+    }
     let files = rules::current(call.env.home, call.env.config)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
     if call.session.rules_seen >= version {
@@ -889,10 +895,10 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
     }
 }
 
-/// The user's `silent`, `confirm`, `no review`, `merge auto` or `merge ask` in a task's tab: sets the task's close mode,
-/// clears its planned review or sets its merge mode, logs `flags-set` and tells the session. The close and review words
-/// apply to leads only; the merge words to any task, and `merge auto` runs the same `check_merge` a spawn does.
-/// Empty for every other prompt and session.
+/// The user's `silent`, `confirm`, `no review`, `merge auto`, `merge ask` or `release` in a task's tab: sets the task's
+/// close mode, clears its planned review, sets its merge mode or releases a standing session, logs it and tells the
+/// session. The close and review words apply to leads only; the merge words and `release` to any task, and `merge auto`
+/// runs the same `check_merge` a spawn does. Empty for every other prompt and session.
 fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<String> {
     let Some(task) = call.task else {
         return Ok(String::new());
@@ -900,6 +906,9 @@ fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<Strin
     let Some(parsed) = headwork_core::flags::parse_flag_prompt(prompt) else {
         return Ok(String::new());
     };
+    if parsed == headwork_core::flags::FlagPrompt::Release {
+        return release_prompt(store, call, task);
+    }
     if let Some(mode) = parsed.merge() {
         return merge_prompt(store, call, task, parsed.words(), mode);
     }
@@ -918,6 +927,57 @@ headwork: the user set this task to {}.
         store.set_review_plan(task.id, None, headwork_core::DecidedBy::User, Actor::User)?;
     }
     Ok(reply)
+}
+
+/// The user's `release`: clears the task's `keep` (`keep-cleared`, via `tab`), and the reply carries the worker rules'
+/// `## Closing yourself` section; the session's next rules injection renders the plain worker rules. A task that is no
+/// standing session, and one already dropped, closing or closed, is left alone.
+fn release_prompt(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
+    let now = store.task(task.id)?.state;
+    if matches!(
+        now,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped
+    ) {
+        return Ok(format!(
+            "
+headwork: the user typed `release`, but this task is {now}; nothing changed.
+"
+        ));
+    }
+    if !super::standing::release(
+        store,
+        Actor::User,
+        task.id,
+        super::standing::ReleaseVia::Tab,
+    )? {
+        return Ok("
+headwork: the user typed `release`, but this task is no standing session; nothing changed.
+"
+        .to_owned());
+    }
+    let task = store.task(task.id)?;
+    let files = rules::current(call.env.home, call.env.config)?;
+    let dir = task_dir(store, call.env, &task)?.unwrap_or_default();
+    let card = Card {
+        task: &task,
+        dir: &dir,
+        parent: None,
+        epic: false,
+        analyzer: false,
+    };
+    let section = files.filled_worker_section(
+        rules::CLOSING_HEADING,
+        call.env.config,
+        call.env.exe,
+        Some(&card),
+    );
+    Ok(format!(
+        "
+headwork: the user released this standing session: keep is cleared and the `Standing session` rules no longer apply. \
+Finish what is open, then close yourself:
+
+{section}"
+    ))
 }
 
 /// The user's `merge auto` or `merge ask`: a refused `auto` keeps the mode and logs `flags-refused`; an accepted one
