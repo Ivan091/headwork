@@ -2741,12 +2741,7 @@ impl<'b> Run<'_, 'b> {
                 let screen = match self.env().host.read_screen(&surface, 60) {
                     Ok(screen) => screen,
                     Err(error) => {
-                        self.unmark_idle(&session.id)?;
-                        self.error(
-                            &format!("stuck-screen:{}", session.id),
-                            Some(id),
-                            &error.to_string(),
-                        )?;
+                        self.screen_unreadable(id, &session.id, &error.to_string())?;
                         continue;
                     }
                 };
@@ -2771,8 +2766,7 @@ impl<'b> Run<'_, 'b> {
                     session.claude_pid,
                     &procs,
                 )?;
-                if state != TaskState::Closing && busy.runs_only_gated_jobs() {
-                    self.free_gated_slot(&session.id)?;
+                if self.free_gated_slot(state, &session.id, busy)? {
                     continue;
                 }
                 if idle_free.is_none() {
@@ -3416,10 +3410,23 @@ impl<'b> Run<'_, 'b> {
     /// Frees the place of a session whose only work is registered jobs that hold a gate class: the gate bounds that work
     /// (`docs/decisions/2026-12-19-gated-jobs-free-their-place.md`). It raises no finding; the next hook event or the end
     /// of the last gated job takes the place back.
-    fn free_gated_slot(&mut self, session: &str) -> Result<()> {
+    fn screen_unreadable(&mut self, id: TaskId, session: &str, error: &str) -> Result<()> {
+        self.unmark_idle(session)?;
+        self.error(&format!("stuck-screen:{session}"), Some(id), error)
+    }
+
+    fn free_gated_slot(
+        &mut self,
+        state: TaskState,
+        session: &str,
+        busy: WaitFacts,
+    ) -> Result<bool> {
+        if state == TaskState::Closing || !busy.runs_only_gated_jobs() {
+            return Ok(false);
+        }
         let actor = self.actor();
         self.store.set_session_idle(session, true, actor)?;
-        Ok(())
+        Ok(true)
     }
 
     fn free_idle_slot(
