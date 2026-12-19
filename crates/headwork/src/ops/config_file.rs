@@ -12,13 +12,13 @@ use toml::{Table, Value};
 
 use crate::home::Home;
 
-/// Whether a terminal host runs on an OS: wmux on Windows, either elsewhere; Zellij on all of them; cmux is retired and suits none.
+/// Whether a terminal host runs on an OS: wmux on Windows, wmux or Zellij elsewhere; Zellij on all of them; cmux is retired and suits none.
 #[must_use]
 pub const fn host_suits(host: HostKind, platform: Platform) -> bool {
     match platform {
         Platform::Windows => matches!(host, HostKind::Wmux | HostKind::Zellij),
         Platform::MacOs => matches!(host, HostKind::Zellij),
-        Platform::Unix => true,
+        Platform::Unix => !matches!(host, HostKind::Cmux),
     }
 }
 
@@ -222,4 +222,31 @@ pub fn show_defaults(home: &Home) -> Result<Vec<ShownKey>> {
         );
     }
     Ok(shown.into_values().collect())
+}
+
+#[cfg(test)]
+mod host_suits_tests {
+    use super::*;
+
+    #[test]
+    fn zellij_suits_every_platform_and_cmux_none() {
+        for platform in [Platform::Windows, Platform::MacOs, Platform::Unix] {
+            assert!(
+                host_suits(HostKind::Zellij, platform),
+                "zellij on {platform:?}"
+            );
+            assert!(
+                !host_suits(HostKind::Cmux, platform),
+                "cmux on {platform:?}"
+            );
+        }
+        assert!(
+            host_suits(HostKind::Wmux, Platform::Windows),
+            "wmux on Windows"
+        );
+        assert!(
+            !host_suits(HostKind::Wmux, Platform::MacOs),
+            "wmux on macOS"
+        );
+    }
 }
