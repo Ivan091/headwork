@@ -15,8 +15,9 @@ use headwork::ops::entry::{self, Attach};
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::spawn::Logged;
+use headwork_core::AskKind;
 use headwork_core::{Actor, Config, Role};
-use headwork_store::{Launched, NewSession, Place, Store};
+use headwork_store::{Launched, NewAsk, NewSession, NewTask, Place, Store};
 use serde_json::Value;
 
 mod common;
@@ -308,4 +309,198 @@ fn control_focus_of_an_unknown_title_fails_and_start_acts_as_control_new() {
         "{value}"
     );
     assert_eq!(value["status"]["sessions"], serde_json::json!([]));
+}
+
+fn sql(w: &World, statement: &str) {
+    let db = rusqlite::Connection::open(w.home.root().join("state.db")).unwrap();
+    db.execute(statement, []).unwrap();
+}
+
+fn state_of(w: &mut World, title: &str) -> String {
+    let status = entry::status(&mut w.store, &w.config).unwrap();
+    status
+        .sessions
+        .into_iter()
+        .find(|line| line.title == title)
+        .unwrap()
+        .state
+}
+
+#[test]
+fn a_session_is_idle_when_quiet_and_working_again_after_an_event() {
+    let mut w = world();
+    w.live("c1", Role::Console, "console");
+    assert_eq!(state_of(&mut w, "console"), "working");
+    sql(
+        &w,
+        "UPDATE sessions SET last_event_at = datetime('now', '-1 hour') WHERE id = 'c1'",
+    );
+    assert_eq!(state_of(&mut w, "console"), "idle");
+    w.store.touch_session("c1").unwrap();
+    assert_eq!(state_of(&mut w, "console"), "working");
+}
+
+#[test]
+fn a_session_with_no_event_is_judged_by_its_start_and_a_future_event_counts_as_now() {
+    let mut w = world();
+    w.live("c1", Role::Console, "console");
+    sql(
+        &w,
+        "UPDATE sessions SET last_event_at = NULL, started_at = datetime('now', '-1 hour') WHERE id = 'c1'",
+    );
+    assert_eq!(w.store.session_quiet_s("c1").unwrap() / 60, 60);
+    assert_eq!(state_of(&mut w, "console"), "idle");
+    sql(
+        &w,
+        "UPDATE sessions SET last_event_at = datetime('now', '+1 hour') WHERE id = 'c1'",
+    );
+    assert_eq!(w.store.session_quiet_s("c1").unwrap(), 0);
+    assert_eq!(w.store.session_quiet_s("nobody").unwrap(), 0);
+}
+
+#[test]
+fn a_waiting_mark_or_a_dialog_ask_makes_a_session_asking() {
+    let mut w = world();
+    w.live("c1", Role::Console, "console");
+    w.live("d1", Role::Desk, "desk");
+    w.store
+        .set_session_waiting("c1", true, Actor::User)
+        .unwrap();
+    assert_eq!(state_of(&mut w, "console"), "asking");
+    assert_eq!(state_of(&mut w, "desk"), "working");
+    w.store
+        .set_session_waiting("c1", false, Actor::User)
+        .unwrap();
+    w.store
+        .open_ask(
+            &NewAsk {
+                task_id: None,
+                session_id: Some("d1".to_owned()),
+                kind: AskKind::Question,
+                question: "Which?".to_owned(),
+                options: vec!["a".to_owned(), "b".to_owned()],
+                header: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    assert_eq!(state_of(&mut w, "console"), "working");
+    assert_eq!(state_of(&mut w, "desk"), "asking");
+}
+
+#[test]
+fn asks_and_the_queue_show_in_the_block() {
+    let dir = common::tempdir();
+    let main = dir.path().join("demo");
+    common::new_repo(&main);
+    let main_text = main.display().to_string().replace('\\', "/");
+    let text = format!(
+        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
+    );
+    let config = Config::parse_tuned(&text, "test").unwrap();
+    let home = Home::at(Some(dir.path().join("home")))
+        .unwrap()
+        .with_claude_json(dir.path().join(".claude.json"))
+        .with_claude_dir(dir.path().join(".claude"));
+    let mut store = home.open_store().unwrap();
+    store.sync_projects(&config).unwrap();
+    let mut made = Vec::new();
+    for slug in ["waits", "plain"] {
+        let task = store
+            .create_task(
+                &config,
+                &NewTask {
+                    request: headwork_core::TaskRequest {
+                        project: headwork_core::ProjectName::new("demo").unwrap(),
+                        slug: headwork_core::Slug::new(slug).unwrap(),
+                        kind: "work".to_owned(),
+                        model: None,
+                        effort: None,
+                        in_main: false,
+                        keep: false,
+                        close: headwork_core::CloseMode::Silent,
+                        review: None,
+                        decision: None,
+                        merge: headwork_core::MergeMode::Ask,
+                    },
+                    brief_path: "briefs/demo-task.md".to_owned(),
+                    depends_on: None,
+                    permission_mode: headwork_core::PermissionMode::Auto,
+                    shape: headwork_core::TaskShape::Plain,
+                    holds: headwork_core::backlog::TaskHolds::default(),
+                },
+                Actor::User,
+            )
+            .unwrap();
+        made.push(task);
+    }
+    let task = made.remove(0);
+    for task_id in [Some(task.id), None] {
+        store
+            .open_ask(
+                &NewAsk {
+                    task_id,
+                    session_id: None,
+                    kind: AskKind::Question,
+                    question: "Keep it?".to_owned(),
+                    options: vec!["Keep".to_owned(), "Drop".to_owned()],
+                    header: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+    }
+    let status = entry::status(&mut store, &config).unwrap();
+    let tasks: Vec<Option<&str>> = status.asks.iter().map(|ask| ask.task.as_deref()).collect();
+    assert_eq!(tasks, [Some("demo-waits"), None]);
+    assert_eq!(status.queued, 1);
+    let text = status.render();
+    assert!(
+        text.contains("asks waiting: 2 (demo-waits, (no task))"),
+        "{text}"
+    );
+}
+
+#[test]
+fn finish_attaches_switches_or_does_nothing_and_the_zellij_variable_is_read() {
+    let host = FakeHost::new().with_control_session();
+    let mut out = Vec::new();
+    entry::finish(&host, &Attach::Nothing, &mut out).unwrap();
+    assert_eq!(out.len(), 0);
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|call| call.starts_with("attach "))
+            .count(),
+        0
+    );
+    entry::finish(
+        &host,
+        &Attach::Switch("headwork-control".to_owned()),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "switch to the Zellij session headwork-control\n"
+    );
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|call| call.starts_with("attach "))
+            .count(),
+        0
+    );
+    entry::finish(
+        &host,
+        &Attach::Session("headwork-control".to_owned()),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(host.calls().contains(&"attach headwork-control".to_owned()));
+    assert!(!entry::inside_host(None));
+    assert!(!entry::inside_host(Some(std::ffi::OsStr::new(""))));
+    assert!(entry::inside_host(Some(std::ffi::OsStr::new("0"))));
 }

@@ -23,7 +23,6 @@ use headwork::ops::close::{
 use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
-use headwork::ops::entry::Attach;
 use headwork::ops::graph::{GraphQuery, Which};
 use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_for};
 use headwork::ops::hook_journal;
@@ -1967,7 +1966,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             action: None,
         } => return control_command(&Home::at(home)?, new, no_attach, json, out),
         Command::Start { json, home } => {
-            return control_command(&Home::at(home)?, true, false, json, out);
+            return control_command(&Home::at(home)?, true, true, json, out);
         }
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
@@ -4749,7 +4748,7 @@ fn control_command(
         }
     })?;
     let status = headwork::ops::entry::status(&mut store, &config)?;
-    let inside_host = std::env::var_os("ZELLIJ").is_some_and(|value| !value.is_empty());
+    let inside_host = headwork::ops::entry::inside_host(std::env::var_os("ZELLIJ").as_deref());
     let attach = headwork::ops::entry::attach_plan(host.as_ref(), inside_host, no_attach, json);
     if json {
         json_out(
@@ -4759,15 +4758,7 @@ fn control_command(
         return Ok(ExitCode::SUCCESS);
     }
     out.write_all(status.render().as_bytes())?;
-    match attach {
-        Attach::Nothing => {}
-        Attach::Switch(session) => writeln!(out, "switch to the Zellij session {session}")?,
-        Attach::Session(session) => {
-            out.flush()?;
-            host.attach_terminal(&session)
-                .with_context(|| format!("attaching to {session}"))?;
-        }
-    }
+    headwork::ops::entry::finish(host.as_ref(), &attach, out)?;
     Ok(ExitCode::SUCCESS)
 }
 
