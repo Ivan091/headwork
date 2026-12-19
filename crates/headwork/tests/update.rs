@@ -192,7 +192,7 @@ struct Rig {
 
 fn config_text(enabled: bool, main: &Path) -> String {
     format!(
-        "[machine]\nhost = \"wmux\"\n\n[update]\nenabled = {enabled}\n\n[project.headwork]\nmain = \"{}\"\n\
+        "[machine]\n\n[update]\nenabled = {enabled}\n\n[project.headwork]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"human\"\nallowed_repos = [\"Ivan091/headwork\"]\n",
         main.display().to_string().replace('\\', "/")

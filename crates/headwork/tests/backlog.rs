@@ -40,7 +40,6 @@ impl Machine {
         std::fs::write(
             home.join("config.toml"),
             "[machine]
-host = \"wmux\"
 ",
         )
         .unwrap();
@@ -193,7 +192,7 @@ fn world() -> World {
     let main = dir.path().join("demo");
     common::new_repo(&main);
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n[watch]\nexit_grace_s = 2\n",
         forward(&main)
@@ -568,7 +567,7 @@ fn analysis_world() -> World {
     let mut w = world();
     let notes = forward(&w.dir.path().join("notes"));
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
+        "[machine]\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n",
         forward(&w.dir.path().join("demo"))

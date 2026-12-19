@@ -1,5 +1,4 @@
 [machine]
-host = "wmux"
 push = "claude"
 
 [watch]

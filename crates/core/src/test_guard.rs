@@ -293,27 +293,6 @@ pub fn zellij_closes(args: &[&str]) -> bool {
     }
 }
 
-const WMUX_ENDING_VERBS: [&str; 3] = ["close-pane", "close-surface", "close-workspace"];
-
-const WMUX_TYPING_VERBS: [&str; 3] = ["send", "send-key", "send-keys"];
-
-/// Whether a wmux command closes or kills something: `close-pane`, `close-surface`, `close-workspace`, `agent kill`.
-#[must_use]
-pub fn wmux_ends(args: &[&str]) -> bool {
-    match args {
-        ["agent", "kill", ..] => true,
-        [verb, ..] => WMUX_ENDING_VERBS.contains(verb),
-        [] => false,
-    }
-}
-
-/// Whether a wmux command is one the guard watches: it ends something ([`wmux_ends`]) or types into it (`send`).
-/// wmux names nothing a test could own, so under test every one is refused.
-#[must_use]
-pub fn wmux_guarded(args: &[&str]) -> bool {
-    wmux_ends(args) || matches!(args, [verb, ..] if WMUX_TYPING_VERBS.contains(verb))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -743,16 +722,6 @@ mod tests {
         for (args, expected) in zellij {
             assert_eq!(zellij_closes(args), expected, "zellij {args:?}");
         }
-        let wmux: [(&[&str], bool); 5] = [
-            (&["close-pane", "p"], true),
-            (&["agent", "kill", "a"], true),
-            (&["send", "x"], false),
-            (&["send-key", "enter"], false),
-            (&["list-workspaces"], false),
-        ];
-        for (args, expected) in wmux {
-            assert_eq!(wmux_ends(args), expected, "wmux {args:?}");
-        }
     }
 
     #[test]
@@ -766,21 +735,6 @@ mod tests {
         ];
         for (target, expected) in cases {
             assert_eq!(zellij_allowed(&target), expected, "{target:?}");
-        }
-    }
-
-    #[test]
-    fn wmux_close_verbs_are_watched() {
-        let wmux: [(&[&str], bool); 6] = [
-            (&["close-pane", "p"], true),
-            (&["close-surface", "s"], true),
-            (&["close-workspace", "w"], true),
-            (&["agent", "kill", "a"], true),
-            (&["list-workspaces"], false),
-            (&["kill"], false),
-        ];
-        for (args, expected) in wmux {
-            assert_eq!(wmux_guarded(args), expected, "wmux {args:?}");
         }
     }
 }

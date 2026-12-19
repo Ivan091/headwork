@@ -1,6 +1,6 @@
 //! The title of a worker's pane or tab: the shown name (the slug, `names::shown_name`) by default, from `[layout] title`.
 //!
-//! wmux keeps a title set with `rename-surface` apart from the one a program sets by escape sequence, so Claude's own
+//! The host keeps a title set by headwork apart from the one a program sets by escape sequence, so Claude's own
 //! title never replaces it. It is set when a pane opens (spawn and resume), re-asserted on every tick when it changed (the
 //! last title given to each surface is kept in `titles.json`), and `headwork retitle` sets it for every session.
 //!

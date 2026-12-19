@@ -141,7 +141,7 @@ impl Drop for Client {
 /// How long one Zellij call may take before it is ended and reported as a failure.
 const ZELLIJ_TIMEOUT: Duration = Duration::from_secs(60);
 
-const PREFIXES_TO_DROP: [&str; 4] = ["CLAUDE", "ZELLIJ", "WMUX_", "CMUX_"];
+const PREFIXES_TO_DROP: [&str; 3] = ["CLAUDE", "ZELLIJ", "CMUX_"];
 
 const HEADWORK_PREFIX: &str = "HEADWORK_";
 
@@ -212,7 +212,7 @@ pub fn parse_tabs(text: &str) -> Result<Vec<ListedTab>, serde_json::Error> {
 /// The variables of the creating process that must not reach a session's server.
 ///
 /// Task and tool variables of whichever process happened to create it would otherwise sit in every pane started later.
-/// Names that start with `CLAUDE`, `ZELLIJ`, `WMUX_`, `CMUX_` or `HEADWORK_` go, except `HEADWORK_HOME`.
+/// Names that start with `CLAUDE`, `ZELLIJ`, `CMUX_` or `HEADWORK_` go, except `HEADWORK_HOME`.
 #[must_use]
 pub fn variables_to_drop<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     names

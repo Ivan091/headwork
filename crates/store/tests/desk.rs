@@ -19,7 +19,7 @@ fn session(id: &str, role: Role, name: &str) -> NewSession {
         task_id: None,
         role,
         rc_name: name.to_owned(),
-        host: "wmux".to_owned(),
+        host: "zellij".to_owned(),
         host_workspace: None,
         host_surface: None,
     }
@@ -70,13 +70,13 @@ fn a_store_made_before_the_desk_upgrades_and_then_takes_desk_rows() {
     }
     conn.execute(
         "INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at)
-         VALUES ('old-console', 'console', 'console', 'pane', 'wmux', 'live', datetime('now'))",
+         VALUES ('old-console', 'console', 'console', 'pane', 'zellij', 'live', datetime('now'))",
         [],
     )
     .unwrap();
     let refused = conn.execute(
         "INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at)
-         VALUES ('too-early', 'desk', 'desk', 'pane', 'wmux', 'live', datetime('now'))",
+         VALUES ('too-early', 'desk', 'desk', 'pane', 'zellij', 'live', datetime('now'))",
         [],
     );
     assert!(refused.is_err(), "the old schema does not know the desk");

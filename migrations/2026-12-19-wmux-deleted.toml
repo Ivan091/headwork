@@ -1,0 +1,14 @@
+id = "2026-12-19-wmux-deleted"
+title = "A machine on wmux, or whose config sets host, moves to Zellij and drops the key"
+since = "2026-12-19"
+requires = ["headwork"]
+why = """The wmux host adapter is deleted: Zellij is the only terminal host, and [machine] host is a retired key that is \
+ignored with a warning. A machine that still runs its sessions in wmux must install Zellij (docs/zellij.md) and run them \
+there; a config that sets host = "wmux" (or "cmux" or "zellij") loads but warns until the line is removed. Install Zellij \
+0.46.1 or newer, delete the `host = ...` line of [machine] from ~/.headwork/config.toml (in claude-config: \
+machines/<machine>/headwork.toml, then `bash ~/.claude/install.sh machines/<machine>`), then run `headwork doctor`."""
+check = "headwork doctor"
+
+[[step]]
+kind = "confirm"
+run = "headwork config check"

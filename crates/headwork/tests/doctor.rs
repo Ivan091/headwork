@@ -483,7 +483,7 @@ fn claude_processes_are_counted_and_the_unrecorded_ones_listed() {
                 task_id: None,
                 role: Role::Worker,
                 rc_name: "root".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -745,7 +745,7 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
     log_would_deny(&store, "stop-unfinished");
     log_would_deny(&store, "worker-edit-outside");
     let hooks = Config::parse_tuned(
-        "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\"]\n",
+        "[machine]\n[hooks]\nenforce_rules = [\"worker-edit-outside\"]\n",
         "t",
     )
     .unwrap()
@@ -1097,7 +1097,7 @@ fn a_live_console_is_reported_as_an_ok_check_and_its_absence_too() {
                 task_id: None,
                 role: Role::Console,
                 rc_name: "console".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -1134,7 +1134,7 @@ fn a_live_desk_is_reported_as_an_ok_check_and_its_absence_too() {
                 task_id: None,
                 role: Role::Desk,
                 rc_name: "desk".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -1321,7 +1321,7 @@ fn a_file_that_is_not_a_store_is_not_called_ahead() {
 fn set_config(install: &Install, text: &str) {
     write(
         &install.home.root().join("config.toml"),
-        &format!("[machine]\nhost = \"wmux\"\n{text}"),
+        &format!("[machine]\n{text}"),
     );
 }
 
@@ -1597,22 +1597,9 @@ fn a_scratch_home_with_no_projects_has_no_config_refusal_failure() {
     }
 }
 
-fn zellij_install() -> Install {
-    let install = install();
-    let path = install.home.config_path();
-    let text = std::fs::read_to_string(&path).unwrap();
-    write(&path, &text.replace("host = \"wmux\"", "host = \"zellij\""));
-    install
-}
-
 #[test]
-fn the_zellij_web_check_runs_only_on_a_zellij_machine_and_is_a_note_when_down() {
-    let wmux = run(&install(), &FakeProbe::default());
-    assert!(
-        wmux.checks.iter().all(|check| check.id != "zellij-web"),
-        "no check on wmux"
-    );
-    let report = run(&zellij_install(), &FakeProbe::default());
+fn the_zellij_web_check_is_a_note_when_down() {
+    let report = run(&install(), &FakeProbe::default());
     assert_eq!(
         status(&report, "zellij-web"),
         Status::Ok,
@@ -1631,7 +1618,7 @@ fn the_zellij_web_check_warns_when_the_server_listens_beyond_localhost() {
         ..FakeProbe::default()
     };
     assert_eq!(
-        status(&run(&zellij_install(), &probe), "zellij-web"),
+        status(&run(&install(), &probe), "zellij-web"),
         Status::Warn,
         "0.0.0.0 is not local"
     );
@@ -1640,7 +1627,7 @@ fn the_zellij_web_check_warns_when_the_server_listens_beyond_localhost() {
         ..FakeProbe::default()
     };
     assert_eq!(
-        status(&run(&zellij_install(), &local), "zellij-web"),
+        status(&run(&install(), &local), "zellij-web"),
         Status::Ok,
         "localhost is fine"
     );
@@ -1667,25 +1654,15 @@ fn project_name(install: &Install) -> String {
 }
 
 #[test]
-fn the_zellij_checks_run_only_for_a_zellij_host() {
+fn the_zellij_checks_run() {
     let install = install();
-    let report = run(&install, &zellij_probe());
-    assert!(
-        report
-            .checks
-            .iter()
-            .all(|check| !check.id.starts_with("zellij")),
-        "{:?}",
-        report.checks
-    );
-    let install = zellij_install();
     let report = run(&install, &zellij_probe());
     assert_eq!(status(&report, "zellij-version"), Status::Ok, "version");
 }
 
 #[test]
 fn an_old_or_missing_zellij_warns() {
-    let install = zellij_install();
+    let install = install();
     for (version, expected) in [
         (Some("zellij 0.46.1"), Status::Ok),
         (Some("zellij 0.47.0"), Status::Ok),
@@ -1705,7 +1682,7 @@ fn an_old_or_missing_zellij_warns() {
 
 #[test]
 fn exited_sessions_with_a_workspace_name_are_listed() {
-    let install = zellij_install();
+    let install = install();
     let project = project_name(&install);
     let report = run(&install, &zellij_probe());
     assert_eq!(status(&report, "zellij-exited"), Status::Ok, "none");
@@ -1731,33 +1708,8 @@ fn exited_sessions_with_a_workspace_name_are_listed() {
 }
 
 #[test]
-fn wmux_hooks_in_settings_warn_while_the_host_is_not_wmux() {
-    let install = zellij_install();
-    let report = run(&install, &zellij_probe());
-    assert_eq!(status(&report, "wmux-hooks"), Status::Ok, "clean");
-    let settings = json!({
-        "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "node C:/x/wmux-hook.js stop" }] }] }
-    });
-    write(&install.claude.join("settings.json"), &settings.to_string());
-    let report = run(&install, &zellij_probe());
-    assert_eq!(status(&report, "wmux-hooks"), Status::Warn);
-    let fix = report
-        .checks
-        .iter()
-        .find(|c| c.id == "wmux-hooks")
-        .unwrap()
-        .fix
-        .clone()
-        .unwrap();
-    assert!(
-        fix.contains("install.sh machines/<machine> --settings"),
-        "{fix}"
-    );
-}
-
-#[test]
 fn a_missing_client_is_said_and_an_attached_one_is_not() {
-    let install = zellij_install();
+    let install = install();
     let project = project_name(&install);
     let live: &'static str = Box::leak(format!("{project} [Created 1h ago]\n").into_boxed_str());
     let none = FakeProbe {
@@ -1780,7 +1732,7 @@ fn a_missing_client_is_said_and_an_attached_one_is_not() {
 
 #[test]
 fn the_notifier_says_zellij_notices_reach_only_an_attached_client() {
-    let install = zellij_install();
+    let install = install();
     let report = run(&install, &zellij_probe());
     assert_eq!(status(&report, "notifier"), Status::Ok);
     assert!(
@@ -1857,7 +1809,7 @@ fn a_desk_pins_the_build_check_until_it_records_its_build() {
                 task_id: None,
                 role: Role::Desk,
                 rc_name: "desk".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

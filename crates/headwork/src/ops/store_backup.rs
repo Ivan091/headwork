@@ -548,7 +548,6 @@ mod tests {
         let home = Home::at(Some(home.path().to_path_buf())).unwrap();
         let mut config = Config::parse(
             "[machine]
-host = \"wmux\"
 ",
             "test",
         )

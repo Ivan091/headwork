@@ -166,7 +166,7 @@ fn a_widening_overlay_is_refused() {
     .unwrap();
     let main = project.path().display().to_string().replace('\\', "/");
     let config = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.repo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+        "[machine]\n\n[project.repo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
          worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"human\"\n"
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
@@ -271,7 +271,7 @@ fn tick_runs_on_an_empty_store() {
     let config = fixture("config.toml")
         .replace(
             "[machine]",
-            "[machine]\nhost_bin = \"S:/no-such-host/wmux.js\"",
+            "[machine]\nhost_bin = \"S:/no-such-host/zellij\"",
         )
         .replace("disk_warn_gb = 15", "disk_warn_gb = 2")
         .replace("disk_stop_gb = 5", "disk_stop_gb = 1")
@@ -308,7 +308,7 @@ fn spawn_with_review_and_merge_auto_stores_the_mode_and_logs_it() {
     let config = fixture("config.toml").replace(
         "[machine]",
         "[machine]
-host_bin = \"S:/no-such-host/wmux.js\"",
+host_bin = \"S:/no-such-host/zellij\"",
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     std::fs::write(
@@ -361,7 +361,7 @@ fn spawn_naming_merge_is_the_users_choice_and_one_without_it_is_not() {
     let home = common::tempdir();
     let config = fixture("config.toml").replace(
         "[machine]",
-        "[machine]\nhost_bin = \"S:/no-such-host/wmux.js\"",
+        "[machine]\nhost_bin = \"S:/no-such-host/zellij\"",
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     std::fs::write(home.path().join("brief.md"), "# Task\n\nDo it.\n").unwrap();
@@ -877,7 +877,7 @@ fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
                 task_id: Some(task.id),
                 role: Role::Worker,
                 rc_name: "probe".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -957,7 +957,7 @@ fn report_and_recap_write_work_from_the_cli_for_the_callers_own_task() {
                 task_id: Some(task.id),
                 role: Role::Worker,
                 rc_name: "fallback".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -1713,7 +1713,7 @@ fn board_lists_every_live_console_under_sessions_without_a_task() {
                     task_id: None,
                     role: Role::Console,
                     rc_name: title.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -1765,7 +1765,7 @@ fn board_lists_every_live_desk_beside_the_consoles_under_sessions_without_a_task
                     task_id: None,
                     role,
                     rc_name: title.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -1976,7 +1976,7 @@ fn comment_list_and_dismiss_release_a_counting_comment() {
     let config = fixture("config.toml").replace(
         "[machine]",
         "[machine]
-host_bin = \"S:/no-such-host/wmux.js\"",
+host_bin = \"S:/no-such-host/zellij\"",
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     std::fs::write(home.path().join("brief.md"), "# Task\n\nDo it.\n").unwrap();

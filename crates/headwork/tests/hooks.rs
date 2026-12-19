@@ -135,7 +135,7 @@ fn world_flagged(
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\npush_settle_ms = 0\n{hooks}\n\n\
+        "[machine]\n\n[hooks]\npush_settle_ms = 0\n{hooks}\n\n\
          [project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"Ivan091/demo\"]\n\
@@ -7388,7 +7388,7 @@ fn done_check_refusal_is_logged_and_an_empty_check_is_a_config_error() {
                 .any(|event| event.kind == "done-check-refused"),
         "logged"
     );
-    let bad = "[machine]\nhost = \"wmux\"\n[project.demo]\nmain = \"S:/x\"\nworktree_new = \"builtin\"\n\
+    let bad = "[machine]\n[project.demo]\nmain = \"S:/x\"\nworktree_new = \"builtin\"\n\
                worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
                done_check = { kinds = [], command = [\"x\"] }\n";
     assert!(Config::parse_tuned(bad, "test").is_err(), "empty kinds");
@@ -7687,7 +7687,7 @@ fn part_session(w: &mut World, id: &str) -> Task {
                 task_id: Some(part.id),
                 role: Role::Worker,
                 rc_name: "probe".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

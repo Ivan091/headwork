@@ -86,9 +86,7 @@ pub enum TemplateProblem {
     Unclosed,
 }
 
-/// The variable in which wmux tells a program its surface.
-const WMUX_SURFACE_VAR: &str = "WMUX_SURFACE_ID";
-/// The variable in which cmux tells a program its surface.
+/// The variable in which cmux told a program its surface; it is still cleared from the environment of what headwork starts.
 const CMUX_SURFACE_VAR: &str = "CMUX_SURFACE_ID";
 /// The variable Zellij sets in every pane it starts.
 const ZELLIJ_MARKER_VAR: &str = "ZELLIJ";
@@ -98,70 +96,21 @@ const ZELLIJ_SESSION_VAR: &str = "ZELLIJ_SESSION_NAME";
 const ZELLIJ_PANE_VAR: &str = "ZELLIJ_PANE_ID";
 
 /// The environment variables in which a terminal host tells a program the surface it runs in.
-pub const SURFACE_VARS: [&str; 5] = [
-    WMUX_SURFACE_VAR,
+pub const SURFACE_VARS: [&str; 4] = [
     CMUX_SURFACE_VAR,
     ZELLIJ_MARKER_VAR,
     ZELLIJ_SESSION_VAR,
     ZELLIJ_PANE_VAR,
 ];
 
-/// The terminal multiplexer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HostKind {
-    /// wmux on Windows.
-    Wmux,
-    /// Retired: cmux no longer has an adapter; a config that names it fails to start a host and points at Zellij.
-    Cmux,
-    /// Zellij on Windows or macOS.
-    Zellij,
-}
-
-impl HostKind {
-    /// The host of the OS this build runs on: Zellij on macOS, wmux elsewhere.
-    #[must_use]
-    pub const fn detected() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::Zellij
-        } else {
-            Self::Wmux
-        }
-    }
-
-    /// The config spelling.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Wmux => "wmux",
-            Self::Cmux => "cmux",
-            Self::Zellij => "zellij",
-        }
-    }
-
-    /// The surface a program runs in, as this host tells it through the environment: the host's surface variable, or
-    /// for Zellij `<ZELLIJ_SESSION_NAME>:<ZELLIJ_PANE_ID>`. Empty values count as unset. `lookup` reads one variable.
-    #[must_use]
-    pub fn surface_from_env(self, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
-        let read = |name: &str| lookup(name).filter(|value| !value.is_empty());
-        match self {
-            Self::Wmux => read(WMUX_SURFACE_VAR),
-            Self::Cmux => None,
-            Self::Zellij => {
-                let session = read(ZELLIJ_SESSION_VAR)?;
-                let pane = read(ZELLIJ_PANE_VAR)?;
-                Some(format!("{session}:{pane}"))
-            }
-        }
-    }
-
-    /// The surface this process runs in, whichever host tells it: the first host of the live ones that does.
-    #[must_use]
-    pub fn own_surface(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
-        [Self::Wmux, Self::Zellij]
-            .into_iter()
-            .find_map(|host| host.surface_from_env(&lookup))
-    }
+/// The surface this process runs in, as Zellij tells it through the environment: `<ZELLIJ_SESSION_NAME>:<ZELLIJ_PANE_ID>`.
+/// Empty values count as unset. `lookup` reads one variable.
+#[must_use]
+pub fn own_surface(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let read = |name: &str| lookup(name).filter(|value| !value.is_empty());
+    let session = read(ZELLIJ_SESSION_VAR)?;
+    let pane = read(ZELLIJ_PANE_VAR)?;
+    Some(format!("{session}:{pane}"))
 }
 
 /// How the Zellij host groups tasks into sessions (`[machine] zellij_sessions`, `docs/zellij.md`, "Tabs").
@@ -432,9 +381,6 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineConfig {
-    /// The terminal host. Detected: Zellij on macOS, wmux elsewhere.
-    #[serde(default = "HostKind::detected")]
-    pub host: HostKind,
     /// Who pushes notifications.
     #[serde(default = "default_push")]
     pub push: PushMode,
@@ -771,6 +717,11 @@ pub struct RetiredKey {
 
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
+    RetiredKey {
+        path: "machine.host",
+        since: "2026-12-19",
+        replacement: None,
+    },
     RetiredKey {
         path: "hooks.plugin_dir",
         since: "2026-12-18",
@@ -1181,8 +1132,13 @@ impl RetiredHit {
     /// One line naming the key and what to do about it.
     #[must_use]
     pub fn describe(&self) -> String {
+        let note = if self.key == "machine.host" {
+            "Zellij is the only terminal host"
+        } else {
+            "ignored"
+        };
         self.replacement.as_ref().map_or_else(
-            || format!("{} (retired {}; ignored, remove it)", self.key, self.since),
+            || format!("{} (retired {}; {note}, remove it)", self.key, self.since),
             |new| format!("{} (retired {}; now {new})", self.key, self.since),
         )
     }

@@ -70,7 +70,7 @@ impl World {
                     task_id: None,
                     role,
                     rc_name: title.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -118,7 +118,7 @@ impl World {
         std::fs::write(
             self.home.config_path(),
             format!(
-                "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+                "[machine]\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
                  worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\n\
                  merge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
             ),

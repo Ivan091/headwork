@@ -50,7 +50,6 @@ fn world_with(worktree_new: &str, extra: &str) -> World {
     let extra = extra.replace("{MAIN}", &main_text);
     let text = format!(
         r#"[machine]
-host = "wmux"
 
 [project.demo]
 main = "{main_text}"
@@ -1534,7 +1533,7 @@ fn a_task_whose_session_shows_the_full_name_asks_for_the_full_name() {
                 task_id: Some(task.id),
                 role: headwork_core::Role::Worker,
                 rc_name: task.name.to_string(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

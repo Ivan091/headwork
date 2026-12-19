@@ -93,7 +93,7 @@ fn session(store: &mut Store, id: &str, task: &Task) {
                 task_id: Some(task.id),
                 role: Role::Worker,
                 rc_name: id.to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

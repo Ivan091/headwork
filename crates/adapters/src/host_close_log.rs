@@ -1,7 +1,7 @@
 //! The machine-wide record of every command that closes something in the terminal host.
 //!
-//! A Zellij session or a wmux surface that ends leaves no trace of who ended it. Each closing command (see
-//! [`headwork_core::test_guard::zellij_closes`] and [`headwork_core::test_guard::wmux_ends`]) appends a line to
+//! A Zellij session that ends leaves no trace of who ended it. Each closing command (see
+//! [`headwork_core::test_guard::zellij_closes`]) appends a line to
 //! `host-closes.log` in the machine's local data folder before it runs and a second line with the outcome after it. The
 //! file does not depend on `HEADWORK_HOME`, so a process with a scratch home is recorded too. A command a process under
 //! a test runner sends (a fake runner, a `hw-test-*` session, a refusal the test provokes; refusals are also in
@@ -258,7 +258,7 @@ mod tests {
         let path = dir.path().join(LOG_NAME);
         Closing::begin_at(
             Some(path.clone()),
-            "wmux",
+            "zellij",
             "close-pane p",
             Location::caller(),
             Some("under test"),
@@ -268,7 +268,7 @@ mod tests {
         std::fs::write(&path, vec![b'x'; usize::try_from(ROTATE_AT).unwrap()]).unwrap();
         drop(Closing::begin_at(
             Some(path.clone()),
-            "wmux",
+            "zellij",
             "close-pane p",
             Location::caller(),
             None,

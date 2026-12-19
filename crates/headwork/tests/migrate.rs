@@ -59,14 +59,8 @@ impl Machine {
         );
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
-        let host = if cfg!(target_os = "macos") {
-            "zellij"
-        } else {
-            "wmux"
-        };
         let config = std::fs::read_to_string(fixture)
             .unwrap()
-            .replace("host = \"wmux\"", &format!("host = \"{host}\""))
             .replace("S:/Code/me-sim/me-sim", &forward(&clone));
         let home = common::tempdir();
         std::fs::write(home.path().join("config.toml"), config).unwrap();
@@ -439,11 +433,7 @@ fn two_projects_on_one_checkout_are_one_source() {
         )
     };
     let config = headwork_core::Config::parse_tuned(
-        &format!(
-            "[machine]\nhost = \"wmux\"\n\n{}\n{}",
-            project("notes"),
-            project("demo")
-        ),
+        &format!("[machine]\n\n{}\n{}", project("notes"), project("demo")),
         "test",
     )
     .unwrap();

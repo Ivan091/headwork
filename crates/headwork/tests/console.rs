@@ -76,7 +76,7 @@ impl World {
                     task_id: None,
                     role: Role::Console,
                     rc_name: title.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -259,7 +259,7 @@ fn a_console_row_with_no_launcher_is_dead() {
                 task_id: None,
                 role: Role::Console,
                 rc_name: "console".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },
@@ -277,7 +277,7 @@ fn with_project(w: &World) -> String {
     std::fs::write(
         w.home.config_path(),
         format!(
-            "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+            "[machine]\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
              worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
              allowed_repos = [\"acme/demo\"]\n"
         ),
@@ -501,11 +501,7 @@ mod run_here {
         fn new(claude_script: Option<&str>) -> Self {
             let dir = crate::common::tempdir();
             std::fs::create_dir_all(dir.path().join("home")).unwrap();
-            std::fs::write(
-                dir.path().join("home/config.toml"),
-                "[machine]\nhost = \"cmux\"\n",
-            )
-            .unwrap();
+            std::fs::write(dir.path().join("home/config.toml"), "[machine]\n").unwrap();
             let bin = dir.path().join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             if let Some(script) = claude_script {
@@ -534,7 +530,6 @@ mod run_here {
                 .args(extra)
                 .env("PATH", self.dir.path().join("bin"))
                 .env_remove("CMUX_SURFACE_ID")
-                .env_remove("WMUX_SURFACE_ID")
                 .env_remove("ZELLIJ_SESSION_NAME")
                 .env_remove("ZELLIJ_PANE_ID")
                 .env_remove("HEADWORK_SESSION")
@@ -589,7 +584,8 @@ mod run_here {
             .arg(here.home_dir())
             .env("PATH", here.dir.path().join("bin"))
             .env_remove("CMUX_SURFACE_ID")
-            .env_remove("WMUX_SURFACE_ID")
+            .env_remove("ZELLIJ_SESSION_NAME")
+            .env_remove("ZELLIJ_PANE_ID")
             .env_remove("HEADWORK_SESSION")
             .env_remove("HEADWORK_ROLE")
             .env_remove("HEADWORK_HOME")
@@ -681,7 +677,7 @@ mod run_here {
             std::fs::write(
                 self.home_dir().join("config.toml"),
                 format!(
-                    "[machine]\nhost = \"cmux\"\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
+                    "[machine]\n\n[project.demo]\nmain = \"{main}\"\nworktree_new = \"builtin\"\n\
                      worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\n\
                      merge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
                 ),

@@ -61,7 +61,7 @@ fn world() -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let store = home.open_store().unwrap();
     World {
-        config: Config::parse_tuned("[machine]\nhost = \"wmux\"\n", "test").unwrap(),
+        config: Config::parse_tuned("[machine]\n", "test").unwrap(),
         _dir: dir,
         home,
         store,
@@ -78,7 +78,7 @@ impl World {
                     task_id: None,
                     role,
                     rc_name: title.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -417,7 +417,7 @@ fn the_detached_arguments_name_the_session_and_the_verb() {
 #[test]
 fn continuing_an_unknown_or_live_session_is_refused() {
     let mut w = world();
-    std::fs::write(w.home.config_path(), "[machine]\nhost = \"wmux\"\n").unwrap();
+    std::fs::write(w.home.config_path(), "[machine]\n").unwrap();
     w.live("d1", Role::Desk, "desk");
     for id in ["nope", "d1"] {
         let start = headwork::ops::console::ConsoleStart {

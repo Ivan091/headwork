@@ -44,7 +44,7 @@ fn world() -> World {
     std::fs::create_dir(&main).unwrap();
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n\
          [dispatch]\nplanned_start = \"idea\"\n"
@@ -64,7 +64,7 @@ fn world() -> World {
                     task_id: None,
                     role,
                     rc_name: id.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -566,7 +566,7 @@ fn snapshot_with_all_works() {
     assert_eq!(snapshot_files(&w).len(), 1);
 }
 
-const CONFIG: &str = "[machine]\nhost = \"zellij\"\n\n[console]\nmodel = \"haiku\"\n";
+const CONFIG: &str = "[machine]\n\n[console]\nmodel = \"haiku\"\n";
 
 fn write_config(w: &World) {
     std::fs::write(w.home.config_path(), CONFIG).unwrap();

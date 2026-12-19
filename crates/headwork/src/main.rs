@@ -4460,7 +4460,7 @@ fn config_command(action: &ConfigAction, out: &mut impl Write) -> Result<ExitCod
     let home = Home::locate()?;
     match action {
         ConfigAction::Check { json } => {
-            let report = headwork::ops::config_file::check(&home, Platform::current());
+            let report = headwork::ops::config_file::check(&home);
             if *json {
                 json_out(out, &report)?;
             } else {

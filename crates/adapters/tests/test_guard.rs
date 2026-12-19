@@ -20,7 +20,6 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use headwork_adapters::host::HostError;
-use headwork_adapters::host::wmux::{Cli as WmuxCli, Runner as _};
 use headwork_adapters::host::zellij::{Cli as ZellijCli, Runner as _};
 use headwork_adapters::proc::{
     OwnedChild, ProcError, RecordedPid, end_recorded_tree, identify, is_alive, kill_one, kill_tree,
@@ -146,10 +145,6 @@ fn helper_guarded() {
         ),
         "a test session is let through (and the missing program fails to start)"
     );
-    refused(
-        WmuxCli::locate(Some(&missing)).run(&["close-workspace", "w"]),
-        "wmux close-workspace",
-    );
 }
 
 #[test]
@@ -181,8 +176,7 @@ fn refusals_are_errors_and_each_is_logged() {
         [
             "kill-session headwork",
             "-s headwork action close-tab-by-id 1",
-            "kill-session hw-test-guard",
-            "close-workspace w"
+            "kill-session hw-test-guard"
         ],
         "every closing command is logged, attach is not: {closes}"
     );
@@ -203,7 +197,7 @@ fn refusals_are_errors_and_each_is_logged() {
         .collect();
     assert_eq!(
         refused,
-        [true, true, false, true],
+        [true, true, false],
         "the let-through session is not refused"
     );
     let outcomes = closes
@@ -224,7 +218,6 @@ fn refusals_are_errors_and_each_is_logged() {
         "refused=zellij kill-session headwork".to_owned(),
         "refused=zellij -s headwork action close-tab-by-id 1".to_owned(),
         "refused=zellij attach -b headwork".to_owned(),
-        "refused=wmux close-workspace w".to_owned(),
     ];
     assert_eq!(lines.len(), expected.len(), "one line per refusal: {log}");
     for (line, wanted) in lines.iter().zip(&expected) {

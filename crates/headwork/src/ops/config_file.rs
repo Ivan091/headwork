@@ -5,22 +5,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use anyhow::{Context, Result};
-use headwork_core::Platform;
-use headwork_core::config::HostKind;
 use serde::Serialize;
 use toml::{Table, Value};
 
 use crate::home::Home;
-
-/// Whether a terminal host runs on an OS: wmux on Windows, wmux or Zellij elsewhere; Zellij on all of them; cmux is retired and suits none.
-#[must_use]
-pub const fn host_suits(host: HostKind, platform: Platform) -> bool {
-    match platform {
-        Platform::Windows => matches!(host, HostKind::Wmux | HostKind::Zellij),
-        Platform::MacOs => matches!(host, HostKind::Zellij),
-        Platform::Unix => !matches!(host, HostKind::Cmux),
-    }
-}
 
 /// The result of `config check`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,19 +31,12 @@ impl fmt::Display for CheckReport {
     }
 }
 
-/// Parses `config.toml` with the project overlays and detection, and checks the host against the OS.
+/// Parses `config.toml` with the project overlays and detection.
 #[must_use]
-pub fn check(home: &Home, platform: Platform) -> CheckReport {
+pub fn check(home: &Home) -> CheckReport {
     let mut problems = Vec::new();
     match home.load_config() {
-        Ok(config) => {
-            if !host_suits(config.machine.host, platform) {
-                problems.push(format!(
-                    "machine.host is {:?}, which does not run on this OS",
-                    config.machine.host
-                ));
-            }
-        }
+        Ok(_) => {}
         Err(error) => problems.push(format!("{error:#}")),
     }
     CheckReport {
@@ -83,7 +64,7 @@ pub fn read_text(home: &Home) -> Result<String> {
 ///
 /// Fails when `old_text` is empty, missing or found more than once, the file cannot be read or written, or the check of
 /// the edited file fails (the message holds the check's problems and says the edit was rolled back).
-pub fn edit(home: &Home, old_text: &str, new_text: &str, platform: Platform) -> Result<String> {
+pub fn edit(home: &Home, old_text: &str, new_text: &str) -> Result<String> {
     let before = read_text(home)?;
     if old_text.is_empty() {
         anyhow::bail!("`old_text` is empty; name the text to replace");
@@ -102,7 +83,7 @@ pub fn edit(home: &Home, old_text: &str, new_text: &str, platform: Platform) -> 
     std::fs::write(&backup, &before).with_context(|| format!("writing {}", backup.display()))?;
     std::fs::write(&path, before.replacen(old_text, new_text, 1))
         .with_context(|| format!("writing {}", path.display()))?;
-    let report = check(home, platform);
+    let report = check(home);
     if report.ok {
         return Ok(report.to_string());
     }
@@ -222,31 +203,4 @@ pub fn show_defaults(home: &Home) -> Result<Vec<ShownKey>> {
         );
     }
     Ok(shown.into_values().collect())
-}
-
-#[cfg(test)]
-mod host_suits_tests {
-    use super::*;
-
-    #[test]
-    fn zellij_suits_every_platform_and_cmux_none() {
-        for platform in [Platform::Windows, Platform::MacOs, Platform::Unix] {
-            assert!(
-                host_suits(HostKind::Zellij, platform),
-                "zellij on {platform:?}"
-            );
-            assert!(
-                !host_suits(HostKind::Cmux, platform),
-                "cmux on {platform:?}"
-            );
-        }
-        assert!(
-            host_suits(HostKind::Wmux, Platform::Windows),
-            "wmux on Windows"
-        );
-        assert!(
-            !host_suits(HostKind::Wmux, Platform::MacOs),
-            "wmux on macOS"
-        );
-    }
 }

@@ -32,7 +32,7 @@ child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `dig
 A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state. `runaway` keeps dividing by the time since the last full pass, its own last run.
 
-A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh` and wmux
+A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh` and Zellij
 calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
@@ -42,7 +42,7 @@ Each stage that acts on the machine has a mode in code (`TickStage::acts` in `cr
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
 `headworkw` only forwards: it runs the `headwork` beside it with the same arguments under `CREATE_NO_WINDOW`, so the
-tick and every console program it starts (git, gh, bash, wmux) share one console that has no window, and appends their
+tick and every console program it starts (git, gh, bash, zellij) share one console that has no window, and appends their
 output to `<home>/tick.log`. It forwards to whatever `headwork` sits beside it, so hot reload and `update` need no new
 launcher. A launcher started as `headworkw tick --loop` stays and supervises the loop: after exit code 75 it starts the `headwork`
 again at once; after a crash with a wait of 5 s doubling to 5 min while no loop holds `tick-loop.lock`; and when `tick.started` has
@@ -92,14 +92,13 @@ Access, `+`, press Cmd+Shift+G, enter `~/.local/bin`, pick `headwork`, switch it
 `panes = 4`, gives each worker its own pane, at most a grid of four equal quarters, two rows of two, and never a pane
 smaller than a quarter: the first worker holds the whole workspace, the second takes the bottom half, the third the top
 right quarter, the fourth the bottom right; a fifth and later stack as tabs on the pane with the fewest sessions (then
-the largest, then the later one). Rows, not columns, because wmux (the constraint is wmux's; Zellij places panes by its own `run`, `docs/zellij.md`) splits only the first pane top and bottom; any other
-pane it splits only side by side (`layout agents --anchor-pane`). A worker takes a free pane when there is one, and no
+the largest, then the later one). Rows, not columns, because the host adapter splits only the first pane top and bottom and any other pane only side by side (Zellij places panes by its own `run`, `docs/zellij.md`). A worker takes a free pane when there is one, and no
 empty pane is cut ahead of time. A worker that closes takes its pane away and the pane beside it takes the space; the
 next worker splits that half back into quarters. When both workers of a row close, the other row grows into two
 columns; then the next worker splits the left column, and the right one is never cut into narrow strips, so further
 workers stack until the workspace empties. The workspace closes with its last worker. A pane that still holds a session
 (a stacked worker) stays. `mode = "tabs"` keeps every worker a tab. Workers already open are never
-moved (wmux cannot move a surface). A worker's tab is titled by `[layout] title`, default `{shown}`, the name the Claude app lists (`{slug}`, `{name}`, `{role}`, `{model}`, `{effort}` and `{title}` also fill in; `docs/decisions/2026-12-19-short-session-names.md`). The pure choice is `core/src/layout.rs`. `headwork board` prints each session's
+moved (the host cannot move a surface). A worker's tab is titled by `[layout] title`, default `{shown}`, the name the Claude app lists (`{slug}`, `{name}`, `{role}`, `{model}`, `{effort}` and `{title}` also fill in; `docs/decisions/2026-12-19-short-session-names.md`). The pure choice is `core/src/layout.rs`. `headwork board` prints each session's
 pane, or that it is a tab. Why it works this way is in `docs/history/decisions.md` (2026-11-14, split panes; 2026-11-16, panes
 close with their worker; 2026-11-19, a grid of quarters). Run the real check with
 `headwork gate run cpu -- cargo test -p headwork --test live -- --ignored`; it opens and closes `headwork-test` workspaces.
@@ -280,7 +279,7 @@ old, else `idle`. `--json` prints `{"entered": [...], "status": {...}}`.
 On Zellij with `[machine] zellij_sessions = "project"` the desk and the consoles are tabs of the session `headwork-control`. When
 the calling process is not inside Zellij (`ZELLIJ` unset), `control` ends by running `zellij attach headwork-control` in the
 foreground, so the terminal becomes that session; inside Zellij it prints `switch to the Zellij session headwork-control`.
-`--no-attach` and `--json` skip it. On wmux and on Zellij without project sessions there is no single session, so focus is all there is.
+`--no-attach` and `--json` skip it. On Zellij without project sessions there is no single session, so focus is all there is.
 
 `headwork control list [--json]` prints only the status block. `headwork control focus <title>` focuses the live desk or console
 with that tab title; an unknown title is an error that lists the live ones. Closing stays `/exit` (and `desk --close`,
@@ -292,7 +291,7 @@ tools is in `docs/decisions/2026-12-17-headwork-control.md`.
 `headwork restart` (below) does all of this in one go. Before restarting the computer, run `headwork park` (or ask the console to; `headwork resume` after the restart); a finished park sends a notification saying whether it is safe to restart. It waits
 up to `--deadline` seconds (default 300) for each session's recap and each `checkpoint` job's next checkpoint, asks
 every worker to exit in one pass of the outside exit ladder (so the park takes one ladder however many workers run),
-then closes the panes, ends what stayed and prints "safe to restart". After the restart start the terminal host (wmux, or the Zellij app, which is how the user views sessions on Windows) and run `headwork resume`; the panes come
+then closes the panes, ends what stayed and prints "safe to restart". After the restart start the Zellij app (how the user views sessions on Windows) and run `headwork resume`; the panes come
 back as new Claude sessions with an empty context (resume never continues the old conversation; the recap carries what
 the session knew: its own, or a mechanical one from the store, and after a crash the handoff file is built at resume),
 with the same names and Remote Control, the permission mode each was last in (its transcript's last `permissionMode`,
@@ -427,7 +426,7 @@ Gaps with an ask open, a live `headwork wait`, a running job or background work 
 ## Migration on this machine (step 0)
 
 Milestone 7 installed headwork for real, with every rule and tick stage at its mode in code. `headwork doctor` checks all of it
-(binary, PATH, config, store, the terminal host and, on Zellij, its version, exited sessions, leftover wmux hooks and attached client, gh, claude, plugin entry, hooks file, rule modes, disk, deprecated config keys,
+(binary, PATH, config, store, the terminal host and, on Zellij, its version, exited sessions and attached client, gh, claude, plugin entry, hooks file, rule modes, disk, deprecated config keys,
 claude processes) and exits 1 on a problem; `headwork shadow-report` lists the would-deny events by rule id.
 
 What changed in the live setup:

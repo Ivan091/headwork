@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_core::backlog::{BacklogSection, render_backlog_section};
-use headwork_core::config::{HostKind, ParkPolicy, ResumeOccasion};
+use headwork_core::config::{ParkPolicy, ResumeOccasion, own_surface as surface_from_env};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{JobState, MachineMode, PermissionMode, RecapKind, Role, TaskState};
@@ -800,7 +800,7 @@ fn session_for(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<(String,
             task_id: Some(task.id),
             role: Role::Worker,
             rc_name: super::title::shown_of(store, task)?,
-            host: env.config.machine.host.as_str().to_owned(),
+            host: "zellij".to_owned(),
             host_workspace: None,
             host_surface: None,
         },
@@ -832,7 +832,7 @@ pub use headwork_core::config::SURFACE_VARS;
 /// The surface this process runs in, as whichever terminal host started it tells it, or `None` outside any pane.
 #[must_use]
 pub fn own_surface() -> Option<String> {
-    HostKind::own_surface(|name| std::env::var(name).ok())
+    surface_from_env(|name| std::env::var(name).ok())
 }
 
 /// Starts `headwork resume` again as a detached process with no surface of its own, so it outlives the surface it was
@@ -886,7 +886,7 @@ fn resumed_sessions(store: &Store) -> Result<Vec<String>> {
 }
 
 /// Closes the panes the host restored by itself for sessions that are about to be resumed here, so no conversation
-/// runs twice. After a reboot wmux reopens each Claude pane with a plain `claude --resume <id>`.
+/// runs twice. After a reboot the host may reopen each Claude pane with a plain `claude --resume <id>`.
 ///
 /// That `claude` runs outside headwork, so no pid of it is known: every restored pane first gets the
 /// [`ExitMode::Outside`] ladder in one pass, and its `claude` counts as gone once the host no longer shows the session

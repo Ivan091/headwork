@@ -40,7 +40,7 @@ fn world() -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let store = home.open_store().unwrap();
     World {
-        config: Config::parse_tuned("[machine]\nhost = \"wmux\"\n", "test").unwrap(),
+        config: Config::parse_tuned("[machine]\n", "test").unwrap(),
         _dir: dir,
         home,
         store,
@@ -57,7 +57,7 @@ impl World {
                     task_id: None,
                     role,
                     rc_name: title.to_owned(),
-                    host: "wmux".to_owned(),
+                    host: "zellij".to_owned(),
                     host_workspace: None,
                     host_surface: None,
                 },
@@ -252,7 +252,7 @@ impl Machine {
         let dir = common::tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
-        std::fs::write(home.join("config.toml"), "[machine]\nhost = \"wmux\"\n").unwrap();
+        std::fs::write(home.join("config.toml"), "[machine]\n").unwrap();
         Self { dir }
     }
 
@@ -395,7 +395,7 @@ fn asks_and_the_queue_show_in_the_block() {
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
     );

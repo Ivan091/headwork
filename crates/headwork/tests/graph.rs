@@ -55,7 +55,7 @@ fn store_with_task() -> (Store, TaskId) {
                 task_id: Some(task.id),
                 role: Role::Worker,
                 rc_name: "me-sim-sand".to_owned(),
-                host: "wmux".to_owned(),
+                host: "zellij".to_owned(),
                 host_workspace: None,
                 host_surface: None,
             },

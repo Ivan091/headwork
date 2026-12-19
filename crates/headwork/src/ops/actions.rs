@@ -1216,7 +1216,7 @@ mod tests {
         );
         let respawn = anyhow::Error::from(HostError::Failed {
             command: "new-split".to_owned(),
-            message: "no wmux".to_owned(),
+            message: "no zellij".to_owned(),
         })
         .context("also: dropping demo-x: database is locked");
         assert_eq!(
@@ -1276,7 +1276,7 @@ mod tests {
         assert_eq!(failure_status(&sqlite), 500, "sqlite");
         let host = anyhow::Error::from(HostError::Failed {
             command: "list".to_owned(),
-            message: "no wmux".to_owned(),
+            message: "no zellij".to_owned(),
         })
         .context("spawning");
         assert_eq!(failure_status(&host), 500, "host");
@@ -1405,7 +1405,7 @@ mod tests {
         Pumped {
             name: name.to_owned(),
             outcome: Outcome::Failed {
-                error: "wmux is not running".to_owned(),
+                error: "zellij is not running".to_owned(),
             },
         }
     }
@@ -1423,7 +1423,7 @@ mod tests {
         assert_eq!(start.status, 500, "{}", start.body);
         let error = start.body["error"].as_str().unwrap();
         assert!(
-            error.contains("demo-task") && error.contains("wmux is not running"),
+            error.contains("demo-task") && error.contains("zellij is not running"),
             "{error}"
         );
         assert!(!error.contains("demo-other"), "{error}");
