@@ -614,7 +614,7 @@ fn refuse_open_proposals(
     }
     bail!(
         "proposals {} are still open: put the next round to the user with `proposals`, or pass each open one in `questions` \
-         for later as `Proposal N: <what is open>` (the user's `Implement` reply finishes without that)",
+         for later as `Proposal N: <what is open>` (the user's `Accept all and implement` pick finishes without that)",
         unlisted.join(", ")
     )
 }

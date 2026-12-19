@@ -341,7 +341,7 @@ pub fn is_proposals_ask(asked: &Value) -> bool {
 ///
 /// The answer (an option's label, else the typed text) is read against the newest unanswered round, the reading is logged as
 /// `proposals-decided`, and the item's `Proposals` output is rebuilt. For an analyzer of an item under analysis a Park or
-/// Drop reading is logged as `analysis-picked` (an Implement reading clears an earlier pick) and the answers output is
+/// Drop reading is logged as `analysis-picked` (an `Accept all and implement` reading clears an earlier pick) and the answers output is
 /// rebuilt. Nothing for an ask with another header, an unanswered ask or a task with no unanswered round.
 ///
 /// # Errors

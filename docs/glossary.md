@@ -92,7 +92,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | tick ask | An ask no session owns (keep or delete a worktree, for example). Only `answer` settles it. |
 | inbox | Open asks, PRs waiting on you, stuck sessions. |
 | digest | The "Needs you" list, at most 10 lines. |
-| proposals round | Numbered proposals. Replies: `accept`, `3b`, `accept up to 4`, `implement`, `park`, `drop`. |
+| proposals round | Numbered proposals. Options: `Accept all and implement`, `Park`, `Drop`; typed: `3b`, `up to 4`, words. |
 | report (tool) | A task's status: `progress`, `review`, `blocked`, `done`. |
 | report (output) | The stored text on the ticket. Only this counts toward a checked close. |
 | recap | A summary written at park or close (formerly "handoff"). |
