@@ -16,6 +16,7 @@ use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
+use headwork::ops::actions::{Action, WriteAction};
 use headwork::ops::hook::{
     EVENT_UNSENT, GitProbe, HookEnv, HookEvent, HookReply, UNSENT_REASON, run_hook,
 };
@@ -9864,15 +9865,9 @@ fn the_users_close_of_a_clean_standing_session_releases_and_closes_it() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let report = headwork::ops::standing::release_and_close(
-        &mut w.store,
-        &env,
-        &w.prs,
-        w.task.id,
-        ReleaseVia::Cli,
-        None,
-    )
-    .unwrap();
+    let report =
+        headwork::ops::standing::release_and_close(&mut w.store, &env, &w.prs, w.task.id, None)
+            .unwrap();
     assert!(
         matches!(report.state, TaskState::Closing | TaskState::Closed),
         "closed through the checked path: {report:?}"
@@ -9911,15 +9906,9 @@ fn an_open_pull_request_refuses_the_users_close_but_keep_stays_cleared() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let refused = headwork::ops::standing::release_and_close(
-        &mut w.store,
-        &env,
-        &w.prs,
-        w.task.id,
-        ReleaseVia::Cli,
-        None,
-    )
-    .unwrap_err();
+    let refused =
+        headwork::ops::standing::release_and_close(&mut w.store, &env, &w.prs, w.task.id, None)
+            .unwrap_err();
     let text = format!("{refused:#}");
     assert!(
         text.contains("is released") && text.contains("`done`") && text.contains("still open"),
@@ -9930,6 +9919,18 @@ fn an_open_pull_request_refuses_the_users_close_but_keep_stays_cleared() {
     assert!(
         w.events().iter().any(|event| event.kind == "close-refused"),
         "the refusal is logged"
+    );
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let report = headwork::ops::close::close(&mut w.store, &env, w.task.id, None).unwrap();
+    assert!(
+        matches!(report.state, TaskState::Closing | TaskState::Closed),
+        "the second close closes it, as the reply promised: {report:?}"
     );
 }
 
@@ -9951,6 +9952,12 @@ fn a_worker_never_releases_or_closes_its_own_standing_session() {
         "a worker's own close is refused"
     );
     assert_eq!(w.state(), TaskState::Working, "untouched");
+    assert!(
+        w.events()
+            .iter()
+            .any(|event| event.kind == "close-refused" && event.actor == Actor::Worker),
+        "the refused close is logged"
+    );
     for actor in [Actor::Worker, Actor::Hook, Actor::Tick] {
         let refused =
             headwork::ops::standing::release(&mut w.store, actor, w.task.id, ReleaseVia::Cli);
@@ -9966,14 +9973,8 @@ fn a_worker_never_releases_or_closes_its_own_standing_session() {
         exe: Path::new(EXE),
         actor: Actor::Worker,
     };
-    let refused = headwork::ops::standing::release_and_close(
-        &mut w.store,
-        &env,
-        &w.prs,
-        w.task.id,
-        ReleaseVia::Cli,
-        None,
-    );
+    let refused =
+        headwork::ops::standing::release_and_close(&mut w.store, &env, &w.prs, w.task.id, None);
     assert!(refused.is_err(), "a worker's release-and-close is refused");
     assert!(w.store.task(w.task.id).unwrap().keep, "still standing");
     assert!(keep_cleared(&w).is_empty(), "nothing cleared");
@@ -10021,4 +10022,106 @@ fn the_users_typed_release_clears_keep_and_hands_back_closing_yourself() {
         "a second release changes nothing: {again}"
     );
     assert_eq!(keep_cleared(&w).len(), 1, "still one event");
+}
+
+#[test]
+fn a_standing_lead_refuses_its_own_close_even_with_the_users_go() {
+    let mut w = world(LEADS, true);
+    w.start();
+    w.reported();
+    give_close_go(&mut w, "Close it (Recommended)");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let refused = headwork::ops::close::begin_own_close(&mut w.store, &env, &w.prs, w.task.id);
+    assert!(
+        refused.is_err_and(|error| error.to_string().contains("released by the user")),
+        "a standing lead's own close is refused"
+    );
+    assert_eq!(w.state(), TaskState::Working, "untouched");
+    assert!(w.store.task(w.task.id).unwrap().keep, "still standing");
+}
+
+#[test]
+fn a_typed_release_wins_over_a_rules_change_in_the_same_prompt() {
+    let mut w = world("", true);
+    w.start();
+    let rules = w.home.root().join("rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("global.md"), "Global rule PAPAYA.\n").unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(
+        text.contains("the user released this standing session")
+            && !text.contains("## Standing session"),
+        "no standing-session rules beside the release: {text}"
+    );
+    let next = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+    assert!(
+        next.contains("PAPAYA")
+            && next.contains(CLOSING_HEADING)
+            && !next.contains("## Standing session"),
+        "the next prompt carries the changed plain rules: {next}"
+    );
+}
+
+#[test]
+fn a_typed_release_hands_a_standing_lead_its_closing_section() {
+    let mut w = world(LEADS, true);
+    w.start();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(
+        text.contains(CLOSING_HEADING) && text.contains("close demo-sand"),
+        "{text}"
+    );
+    assert!(!w.store.task(w.task.id).unwrap().keep, "released");
+}
+
+fn close_as(w: &mut World, actor: Actor, force: bool) -> headwork::ops::actions::WriteAnswer {
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor,
+    };
+    let action = WriteAction::Action(Action::Close {
+        task: w.task.id.0,
+        force,
+    });
+    headwork::ops::actions::run(&mut w.store, &env, &w.prs, &action)
+}
+
+#[test]
+fn task_close_by_the_console_or_the_desk_releases_and_closes_a_clean_standing_session() {
+    for (actor, via) in [(Actor::Console, "console"), (Actor::Desk, "desk")] {
+        let mut w = world("", true);
+        w.start();
+        w.reported();
+        let answer = close_as(&mut w, actor, false);
+        assert_eq!(answer.status, 200, "{actor}: {}", answer.body);
+        assert!(
+            matches!(w.state(), TaskState::Closing | TaskState::Closed),
+            "{actor}: {:?}",
+            w.state()
+        );
+        let cleared = keep_cleared(&w);
+        assert_eq!(cleared.len(), 1, "{actor}");
+        assert_eq!(cleared.first().unwrap().actor, actor, "{actor}");
+        assert_eq!(cleared.first().unwrap().data["via"], via, "{actor}");
+    }
+}
+
+#[test]
+fn a_forced_task_close_leaves_a_standing_session_standing() {
+    let mut w = world("", true);
+    w.start();
+    let answer = close_as(&mut w, Actor::Console, true);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(w.store.task(w.task.id).unwrap().keep, "keep stays set");
+    assert!(keep_cleared(&w).is_empty(), "no release");
+    assert_eq!(w.state(), TaskState::Working, "untouched");
 }

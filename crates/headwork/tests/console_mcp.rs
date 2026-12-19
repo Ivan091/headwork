@@ -450,21 +450,24 @@ fn task_kept(w: &mut World, slug: &str, kind: &str, keep: bool) -> headwork_stor
 }
 
 #[test]
-fn task_close_of_a_standing_session_releases_it_and_runs_the_checked_close() {
+fn task_close_of_a_queued_standing_session_releases_and_closes_it() {
     let mut w = world();
     let task = task_kept(&mut w, "workshop", "task", true);
     let mark = w.last_event();
     let (is_error, text) = w.console("task_close", &json!({ "task": task.id.0 }));
     assert!(
-        is_error && text.contains("is released") && text.contains("`done`"),
-        "a queued standing session is released, and the checked close refuses: {text}"
+        !is_error,
+        "a queued standing session has no session to finish it: {text}"
     );
     let after = w.store.task(task.id).unwrap();
     assert!(!after.keep, "keep is cleared");
-    assert_eq!(
-        after.state,
-        headwork_core::TaskState::Queued,
-        "no force-close"
+    assert!(
+        matches!(
+            after.state,
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        after.state
     );
     let events = w.events_after(mark);
     let cleared = events

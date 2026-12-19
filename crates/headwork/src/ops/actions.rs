@@ -1116,14 +1116,7 @@ pub fn act_action(
             let report = if *force {
                 super::close::close_forced(store, env, git, id, None)?
             } else if store.task(id)?.keep {
-                super::standing::release_and_close(
-                    store,
-                    env,
-                    git,
-                    id,
-                    super::standing::ReleaseVia::of_action(env.actor),
-                    None,
-                )?
+                super::standing::release_and_close(store, env, git, id, None)?
             } else {
                 super::close::close(store, env, id, None)?
             };

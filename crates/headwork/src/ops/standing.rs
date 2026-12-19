@@ -1,19 +1,22 @@
 //! The user's release of a standing session (a `keep` task): clears its `keep`, logged `keep-cleared` with how the
-//! user released it, then, for `headwork close` and `task_close`, runs the ordinary checked close.
+//! user released it, then, for `headwork close` and `task_close`, closes it.
 //!
 //! Only the user releases one: from a plain terminal (`headwork close <name>`), through the console or the desk after
 //! the user's go (`task_close`), or by typing `release` in the task's tab. A worker, the Stop hook and the tick never
-//! do; a worker's close of its own standing session is refused. A release whose close the checks refuse (an open pull
-//! request, an ask, a job, a live part) leaves `keep` cleared: the session's rules give it `Closing yourself` back and
-//! it finishes with `done`.
+//! do; a worker's close of its own standing session is refused. A task with a running session takes the ordinary
+//! checked close: when the checks refuse (an open pull request, an ask, a job, a live part), `keep` stays cleared, the
+//! session's rules give it `Closing yourself` back and it finishes with `done`. A task with no session to finish it
+//! (queued, failed, interrupted, parked) closes as the user's close of any other task does.
 
 use anyhow::Result;
-use headwork_adapters::git::GitHost;
-use headwork_core::Actor;
-use headwork_store::{Store, TaskId};
+use headwork_adapters::git::{GitHost, GitHostError};
+use headwork_core::{Actor, TaskState};
+use headwork_store::{Store, StoreError, TaskId};
 
 use super::Env;
-use super::close::{CloseGoBy, CloseReport, OwnExit, begin_checked_close, end_closing};
+use super::close::{
+    CloseGoBy, CloseReport, OwnExit, begin_checked_close, close_with_git, end_closing,
+};
 use super::refusal::Refusal;
 
 /// How the user released a standing session, as the `keep-cleared` event records it.
@@ -41,14 +44,15 @@ impl ReleaseVia {
         }
     }
 
-    /// How a `task_close` by `actor` released it: the desk's own, else the console's.
+    /// How a close by `actor` releases: the user's own terminal, the console or the desk; `None` for every actor that
+    /// never releases (a worker, a hook, the tick).
     #[must_use]
-    pub const fn of_action(actor: Actor) -> Self {
+    pub const fn of_close(actor: Actor) -> Option<Self> {
         match actor {
-            Actor::Desk => Self::Desk,
-            Actor::Console | Actor::User | Actor::Worker | Actor::Hook | Actor::Tick => {
-                Self::Console
-            }
+            Actor::User => Some(Self::Cli),
+            Actor::Console => Some(Self::Console),
+            Actor::Desk => Some(Self::Desk),
+            Actor::Worker | Actor::Hook | Actor::Tick => None,
         }
     }
 }
@@ -58,6 +62,10 @@ const fn may_release(actor: Actor) -> bool {
     matches!(actor, Actor::User | Actor::Console | Actor::Desk)
 }
 
+fn refused() -> anyhow::Error {
+    Refusal::guard(headwork_core::Refusal::KeepTask.to_string()).into()
+}
+
 /// Clears the `keep` of task `id` for the user. Returns whether it was set.
 ///
 /// # Errors
@@ -65,29 +73,48 @@ const fn may_release(actor: Actor) -> bool {
 /// Fails with a guard refusal when `actor` is not the user, the console or the desk, or when the store fails.
 pub fn release(store: &mut Store, actor: Actor, id: TaskId, via: ReleaseVia) -> Result<bool> {
     if !may_release(actor) {
-        return Err(Refusal::guard(headwork_core::Refusal::KeepTask.to_string()).into());
+        return Err(refused());
     }
     Ok(store.clear_task_keep(id, via.as_str(), actor)?)
 }
 
-/// The user's close of a standing session: [`release`], then the ordinary checked close, the user's close counting as a
-/// lead's go.
+/// The user's close of a standing session, by `env.actor`: [`release`], then the close.
+///
+/// A task whose session can still finish takes the ordinary checked close, the user's close counting as a lead's go; one
+/// with no session (queued, failed, interrupted, parked) closes as the user's close of a plain task does.
 ///
 /// # Errors
 ///
-/// Fails as [`release`] does; when the checked close refuses, fails with a refusal that says `keep` is cleared and the
-/// worker now finishes with `done`; also when the store, the host or the git host fails.
+/// Fails as [`release`] does. When the checked close refuses, fails with a refusal that says `keep` is cleared and the
+/// session now finishes with `done`; a store or git host failure passes through, noting that `keep` is cleared.
 pub fn release_and_close(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
     id: TaskId,
-    via: ReleaseVia,
     own_session: Option<&str>,
 ) -> Result<CloseReport> {
-    let name = store.task(id)?.name.to_string();
+    let Some(via) = ReleaseVia::of_close(env.actor) else {
+        return Err(refused());
+    };
+    let task = store.task(id)?;
+    let name = task.name.to_string();
     release(store, env.actor, id, via)?;
+    if matches!(
+        task.state,
+        TaskState::Queued | TaskState::Failed | TaskState::Interrupted | TaskState::Parked
+    ) {
+        return close_with_git(store, env, git, id, own_session);
+    }
     if let Err(error) = begin_checked_close(store, env, git, id, CloseGoBy::User) {
+        if error
+            .chain()
+            .any(|cause| cause.is::<StoreError>() || cause.is::<GitHostError>())
+        {
+            return Err(error.context(format!(
+                "{name} is released (keep is cleared), but its close failed"
+            )));
+        }
         return Err(Refusal::wrong_state(format!(
             "{name} is released: keep is cleared, so its session gets `Closing yourself` back and finishes with `done`; \
              the checked close refused for now: {error:#}. `headwork close {name}` once more closes it without the checks"
@@ -95,4 +122,32 @@ pub fn release_and_close(
         .into());
     }
     end_closing(store, env, id, own_session, OwnExit::Detached)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_users_closes_release() {
+        assert_eq!(
+            ReleaseVia::of_close(Actor::User),
+            Some(ReleaseVia::Cli),
+            "terminal"
+        );
+        assert_eq!(
+            ReleaseVia::of_close(Actor::Console),
+            Some(ReleaseVia::Console),
+            "console"
+        );
+        assert_eq!(
+            ReleaseVia::of_close(Actor::Desk),
+            Some(ReleaseVia::Desk),
+            "desk"
+        );
+        for actor in [Actor::Worker, Actor::Hook, Actor::Tick] {
+            assert_eq!(ReleaseVia::of_close(actor), None, "{actor}");
+            assert!(!may_release(actor), "{actor}");
+        }
+    }
 }

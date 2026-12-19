@@ -13,7 +13,13 @@ Choices:
   `headwork close` of any task, keep included, was an unchecked `ForceClose`. A keep task now goes through
   `begin_checked_close`, so an open pull request, ask, job, live part or missing report refuses with its usual reason.
   `keep` stays cleared after such a refusal and the session finishes with `done`; a second `headwork close` meets a
-  plain task and force-closes it as before, which keeps the user's way out of a stuck or parked session.
+  plain task and force-closes it as before. A task with no session to finish it (queued, failed, interrupted, parked)
+  is released and closed as the user's close of a plain task, since nobody would call `done`, and a queued one would
+  otherwise start later as a plain worker.
+- **`force` does not release.** `headwork close --force` and a forced `task_close` act only on a task stuck in
+  `closing`; on a standing session they are refused and `keep` stays set.
+- **The word `release`.** The bare word, as the user chose it for #827 (plan answer 2), matches only as the whole
+  prompt; in me-sim and me-studio publishing is a command (`release.sh`), never this word typed alone.
 - **The user's close is the lead's go.** A lead released by the user's `close` does not need its own `Close` ask
   (`CloseGoBy::User`).
 - **The typed `release` does not close.** The hook runs inside the session's own turn; it clears `keep`, the reply

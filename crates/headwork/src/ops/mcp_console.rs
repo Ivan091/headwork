@@ -333,7 +333,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "task_close",
-        description: "Close a task, verified. `force` finishes one stuck in closing. Ask the user first, in your own question.",
+        description: "Close a task, verified. A standing session is released and takes the checked close. `force` finishes one stuck in closing. Ask the user first, in your own question.",
         schema: || {
             object(
                 json!({ "task": id_schema("The task's row id."), "force": { "type": "boolean" } }),

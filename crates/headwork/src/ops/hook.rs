@@ -785,6 +785,12 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     if !text.starts_with("<cross-session-message") && !notification {
         waiting.push_str(&context_nudge(store, call)?);
     }
+    if let Some(task) = call.task
+        && task.keep
+        && !store.task(task.id)?.keep
+    {
+        return Ok(HookReply::context(HookEvent::UserPromptSubmit, &waiting));
+    }
     let files = rules::current(call.env.home, call.env.config)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
     if call.session.rules_seen >= version {
@@ -940,19 +946,19 @@ headwork: the user typed `release`, but this task is no standing session; nothin
     }
     let task = store.task(task.id)?;
     let files = rules::current(call.env.home, call.env.config)?;
-    let dir = task_dir(store, call.env, &task)?;
-    let card = dir.as_deref().map(|dir| Card {
+    let dir = task_dir(store, call.env, &task)?.unwrap_or_default();
+    let card = Card {
         task: &task,
-        dir,
+        dir: &dir,
         parent: None,
         epic: false,
         analyzer: false,
-    });
+    };
     let section = files.filled_worker_section(
         rules::CLOSING_HEADING,
         call.env.config,
         call.env.exe,
-        card.as_ref(),
+        Some(&card),
     );
     Ok(format!(
         "
