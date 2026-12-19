@@ -90,7 +90,7 @@ project's tasks share the one tab named after the project). `place::workspace_fo
 one closes only its tab, and a blocked mark or notify reaches its tab by the tab id kept as the session's workspace. Without
 `"project"` (and on other hosts) they keep the workspaces `headwork desk` and `headwork console`. Sessions `headwork-desk`
 and `headwork-console` left by an older version stay as they are and end when their last pane does; new opens go to
-`headwork-control`, so no migration note is needed. `headwork control restart` ends all three sessions and opens every desk and console again in `headwork-control`, so the old ones move over; `desk --restart`, `desk --close` and the console's give one tab a new life or end it (`docs/operations.md`, "The desk"). A lead's parts and helpers open as panes in the lead's tab, and a lead's release closes its tab. Checked on Zellij 0.46.1,
+`headwork-control`, so no migration note is needed. `headwork control restart` ends all three sessions and opens every desk and console again in `headwork-control`, so the old ones move over; `desk --restart`, `desk --close` and the console's give one tab a new life or end it (`docs/operations.md`, "The desk"). `headwork control` makes the calling terminal a client of `headwork-control` (`zellij attach headwork-control`, in the foreground, through `TerminalHost::attach_terminal`) when `ZELLIJ` is unset and the host keeps project sessions (`TerminalHost::control_session`); inside Zellij it only names the session, and `--no-attach` or `--json` skip it (`docs/operations.md`, "Control"). A lead's parts and helpers open as panes in the lead's tab, and a lead's release closes its tab. Checked on Zellij 0.46.1,
 Windows:
 
 | Fact | Checked |

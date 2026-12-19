@@ -507,6 +507,27 @@ impl Store {
         Ok(age.and_then(|age| u64::try_from(age).ok()).unwrap_or(0))
     }
 
+    /// Seconds since the session's last hook event, or since it started when it had none; 0 for an unknown session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn session_quiet_s(&self, session: &str) -> Result<u64, StoreError> {
+        let quiet: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT CAST(strftime('%s', 'now') AS INTEGER)
+                        - CAST(strftime('%s', COALESCE(last_event_at, started_at)) AS INTEGER)
+                 FROM sessions WHERE id = ?1",
+                params![session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(quiet
+            .and_then(|quiet| u64::try_from(quiet).ok())
+            .unwrap_or(0))
+    }
+
     /// Records where the host put a session.
     ///
     /// # Errors

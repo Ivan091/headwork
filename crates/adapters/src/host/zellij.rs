@@ -47,6 +47,17 @@ pub trait Runner: std::fmt::Debug {
     #[track_caller]
     fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError>;
 
+    /// Runs `zellij attach <session>` in the foreground, with this process's terminal, and returns when the client ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostError::Run`] when the program cannot start and [`HostError::Failed`] when it exits with a failure.
+    fn attach_foreground(&self, session: &str) -> Result<(), HostError> {
+        Err(HostError::Missing(format!(
+            "this runner cannot attach the terminal to {session}"
+        )))
+    }
+
     /// Starts a client of `session` that nobody sees (`zellij attach <session>` with a hidden console), so commands
     /// that need a client, such as `new-tab`, take effect. The client ends when the returned [`Client`] drops.
     ///
@@ -436,6 +447,27 @@ impl Runner for Cli {
                 .run_timed(self.attach_command(&args, cwd), &args)
                 .map(drop),
             other => other.map(drop),
+        }
+    }
+
+    fn attach_foreground(&self, session: &str) -> Result<(), HostError> {
+        let args = ["attach", session];
+        guard(&args)?;
+        let mut command = self.command(&args);
+        for name in inherited_variables_to_drop() {
+            command.env_remove(name);
+        }
+        let status = command.status().map_err(|source| HostError::Run {
+            program: self.program.display().to_string(),
+            source,
+        })?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(HostError::Failed {
+                command: args.join(" "),
+                message: format!("exited with {status}"),
+            })
         }
     }
 
@@ -1859,6 +1891,14 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         }
         self.project_tab_or_session(CONTROL_SESSION, title, workspace, cwd)
             .map(|(found, _)| found)
+    }
+
+    fn control_session(&self) -> Option<String> {
+        self.per_project.then(|| CONTROL_SESSION.to_owned())
+    }
+
+    fn attach_terminal(&self, session: &str) -> Result<(), HostError> {
+        self.runner.attach_foreground(session)
     }
 
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {

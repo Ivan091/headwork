@@ -51,7 +51,16 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Desk { home, .. }
         | Command::Start { home, .. }
         | Command::Control {
-            action: super::ControlAction::Restart { home, .. },
+            home, action: None, ..
+        }
+        | Command::Control {
+            action:
+                Some(
+                    super::ControlAction::Restart { home, .. }
+                    | super::ControlAction::List { home, .. }
+                    | super::ControlAction::Focus { home, .. },
+                ),
+            ..
         }
         | Command::Launch { home, .. } => home.as_ref(),
         Command::Board { .. }
@@ -155,7 +164,11 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
             ..
         }
         | Command::Comment { .. }
-        | Command::Dev { .. } => None,
+        | Command::Dev { .. }
+        | Command::Control {
+            action: Some(super::ControlAction::List { .. }),
+            ..
+        } => None,
         Command::Backlog(args) => backlog_outside(args),
         Command::Config { action } => match action {
             ConfigAction::Show { .. } | ConfigAction::Reference => None,

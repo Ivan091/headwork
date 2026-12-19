@@ -219,9 +219,7 @@ in `<home>/rules/console.md`).
 After an install, a desk or console on an older build restarts itself in place once it is quiet (`docs/hot-reload.md`, "Desks and
 consoles restart after an install"; `docs/internals.md`, "Desks and consoles after an install"); the same holds for the console.
 
-`headwork start [--json]` opens a desk and a console together: it runs `headwork desk` and `headwork console` with their configured
-models and efforts, each as its own new, independent session in its own tab, and prints both titles (`opened the desk: desk-2`,
-`opened the console: console`). Both are always new sessions (`--new`), so a console that runs already stays and a second one opens; a failure opening the console still reports the desk that opened.
+`headwork control --new` opens a desk and a console together (see "Control"); `headwork start` is a hidden alias of it.
 
 `headwork desk [--model M] [--effort E] [--here] [--continue] [--focus] [--project P]` opens a general Claude session with no
 task and no worktree, for work across the projects and the machine that is not a ticketed task (`docs/decisions/2026-12-11-desk-session.md`).
@@ -265,6 +263,29 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
 - **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` and `leftovers` treat it as any managed session.
 - **Listings.** `headwork board` shows live desks under "sessions without a task" (and `desk` in its JSON), `headwork doctor`
   has a `desk` check (information only), `headwork usage --by role` shows `desk`.
+
+## Control
+
+`headwork control [--new] [--no-attach] [--json]` is the one entry point over the desk and the console. It focuses the newest live
+desk and the newest live console and opens each that does not run (`headwork desk --focus` and `headwork console`, each with its
+own `[desk]` and `[console]` defaults), then prints the status block. `--new` always opens a fresh desk and a fresh console, each in
+its own tab, as the hidden `headwork start` does (`opened the desk: desk-2`, `opened the console: console`); a failure opening the
+console still reports the desk that opened.
+
+The status block lists the live desks and consoles (tab title, role, state `working`, `idle` or `asking`, age), the asks waiting on
+the user (count and task names), `In progress n/limit` with the queue length, and how many items the "Needs you" digest holds. A
+session is `asking` while an ask or a permission dialog of its own waits, `working` when its last hook event is under two minutes
+old, else `idle`. `--json` prints `{"entered": [...], "status": {...}}`.
+
+On Zellij with `[machine] zellij_sessions = "project"` the desk and the consoles are tabs of the session `headwork-control`. When
+the calling process is not inside Zellij (`ZELLIJ` unset), `control` ends by running `zellij attach headwork-control` in the
+foreground, so the terminal becomes that session; inside Zellij it prints `switch to the Zellij session headwork-control`.
+`--no-attach` and `--json` skip it. On wmux and on Zellij without project sessions there is no single session, so focus is all there is.
+
+`headwork control list [--json]` prints only the status block. `headwork control focus <title>` focuses the live desk or console
+with that tab title; an unknown title is an error that lists the live ones. Closing stays `/exit` (and `desk --close`,
+`console --close`); `headwork control restart` is unchanged. The choice of a CLI verb over a TUI tab, a Zellij plugin and console
+tools is in `docs/decisions/2026-12-17-headwork-control.md`.
 
 ## Restart: park, then resume
 
