@@ -6833,21 +6833,28 @@ mod nudges {
         );
     }
 
+    fn plan_consumed(w: &World, task: &Task) {
+        w.store
+            .append_event(
+                Actor::Worker,
+                Some(task.id),
+                None,
+                "review-planned",
+                &serde_json::json!({
+                    "level": headwork_core::review::Level::Standard.number(),
+                    "flow": "default",
+                    "review": 1
+                }),
+            )
+            .unwrap();
+    }
+
     #[test]
     fn a_keep_task_gets_its_planned_review_again_for_the_next_pull_request() {
         let mut w = quiet_world(true, "");
         let (task, _, _) = idle_working(&mut w, "sand");
         make_keep(&w, &task);
-        w.store
-            .request_review(
-                task.id,
-                "default",
-                headwork_core::review::Level::Standard,
-                "",
-                Actor::Worker,
-            )
-            .unwrap();
-        assert_eq!(w.store.task(task.id).unwrap().review_plan, None, "consumed");
+        plan_consumed(&w, &task);
         w.git.set("sand", pr(PrState::Merged));
         run_tick(&mut w);
         assert_eq!(
@@ -6855,6 +6862,28 @@ mod nudges {
             Some(headwork_core::review::Level::Standard),
             "re-armed"
         );
+    }
+
+    #[test]
+    fn a_keep_task_whose_plan_the_user_cleared_or_that_never_had_one_is_not_re_armed() {
+        for cleared in [true, false] {
+            let mut w = quiet_world(true, "");
+            let (task, _, _) = idle_working(&mut w, "sand");
+            make_keep(&w, &task);
+            if cleared {
+                plan_consumed(&w, &task);
+                w.store
+                    .set_review_plan(task.id, None, headwork_core::DecidedBy::User, Actor::User)
+                    .unwrap();
+            }
+            w.git.set("sand", pr(PrState::Merged));
+            run_tick(&mut w);
+            assert_eq!(
+                w.store.task(task.id).unwrap().review_plan,
+                None,
+                "cleared {cleared}"
+            );
+        }
     }
 
     #[test]
