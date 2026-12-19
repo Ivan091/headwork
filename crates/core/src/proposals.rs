@@ -296,8 +296,8 @@ pub enum Reply {
 
 impl Reply {
     /// The reply an ask's answer is: the label of the `Accept all and implement` option, or the older `Accept all` and
-    /// `Implement` labels (with or without the recommended mark, in any case), else the typed text, which reads `Park` and
-    /// `Drop` as the picks.
+    /// `Implement` labels (with or without the recommended mark, in any case), else the typed text; the `Park` and `Drop`
+    /// labels, numbered or marked, become the plain words that [`read_reply`] reads as the picks.
     #[must_use]
     pub fn from_answer(answer: &str) -> Self {
         let plain = crate::guard::ask::plain_label(answer);
@@ -307,6 +307,8 @@ impl Reply {
             || plain.eq_ignore_ascii_case(OLD_IMPLEMENT_LABEL)
         {
             Self::Implement
+        } else if plain.eq_ignore_ascii_case(PARK_LABEL) || plain.eq_ignore_ascii_case(DROP_LABEL) {
+            Self::Text(plain)
         } else {
             Self::Text(answer.to_owned())
         }
@@ -1145,6 +1147,42 @@ mod tests {
             ]
         );
         assert!(!text.contains("because"), "{text}");
+    }
+
+    #[test]
+    fn numbered_and_marked_park_and_drop_labels_read_as_picks() {
+        let round = round_of(&[1, 2], 1);
+        for (label, pick) in [
+            ("2. Park", Pick::Park),
+            ("Park (Recommended)", Pick::Park),
+            ("PARK", Pick::Park),
+            ("3. drop", Pick::Drop),
+        ] {
+            let reading = read_reply(&round, &Reply::from_answer(label));
+            assert_eq!(reading.pick(), Some(pick), "{label}");
+        }
+    }
+
+    #[test]
+    fn ask_options_must_be_exactly_the_three_in_order() {
+        assert!(is_ask_options(&[
+            "1. Accept all and implement (Recommended)",
+            "2. Park",
+            "3. Drop"
+        ]));
+        assert!(!is_ask_options(&[
+            "Park",
+            "Accept all and implement",
+            "Drop"
+        ]));
+        assert!(!is_ask_options(&[
+            "Accept all and implement",
+            "Park",
+            "Drop",
+            "Other"
+        ]));
+        assert!(!is_ask_options(&["Accept all and implement"]));
+        assert!(!is_ask_options(&[]));
     }
 
     #[test]
