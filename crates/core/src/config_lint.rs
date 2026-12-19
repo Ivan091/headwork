@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{Config, EXPLORE_KIND, REVIEW_KIND, SILENT_KIND};
+use crate::config::{Config, EXPLORE_KIND, PlannedStart, REVIEW_KIND, SILENT_KIND};
 use crate::vocabulary::Model;
 
 /// Programs so common that a `user_only` or `long_jobs` pattern naming only one blocks ordinary work.
@@ -175,6 +175,14 @@ impl Config {
                 "dispatch.start_now_kinds",
                 "is empty: every Start now is refused",
             ));
+            if self.dispatch.planned_start == PlannedStart::Go {
+                found.push(ConfigLint::new(
+                    id,
+                    LintStatus::Warn,
+                    "dispatch.planned_start",
+                    "is `go` with `start_now_kinds` empty: every planned add falls back to an idea",
+                ));
+            }
         }
         for (name, project) in &self.projects {
             for (index, extra) in project.extra_writable.iter().enumerate() {

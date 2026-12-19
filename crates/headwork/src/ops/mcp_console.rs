@@ -6,7 +6,7 @@
 //! and its CLI command, or to a named exclusion; an action added without a mapping does not compile.
 
 use anyhow::{Result, anyhow, bail};
-use headwork_core::{Platform, Role};
+use headwork_core::{PlannedStart, Platform, Role};
 use headwork_store::EventFilter;
 use serde_json::{Value, json};
 
@@ -157,9 +157,12 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_add",
-        description: "Add an idea to a project's backlog. The flags are the item's plan. A long item is one call: a short \
-                      `text` (at most 8000 characters), a `title` (at most 70) and the full plan `brief` (at most 20000); a longer \
-                      plan goes afterwards in `item_output_add` (kind plan).",
+        description: "Add an item to a project's backlog. A change the user planned with you is added with its plan `brief` and \
+                      starts itself when there is room (`start` go, the default of `[dispatch] planned_start`); `start` idea \
+                      only notes it (\"later\", \"not now\"), `start` analyze has an analyzer plan it. Act only on the user's own \
+                      typed words. The flags are the item's plan. A long item is one call: a short `text` (at most 8000 \
+                      characters), a `title` (at most 70) and the full plan `brief` (at most 20000); a longer plan goes afterwards \
+                      in `item_output_add` (kind plan).",
         schema: || {
             object(
                 json!({
@@ -167,6 +170,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "text": { "type": "string" },
                     "title": { "type": "string", "maxLength": 70 },
                     "brief": { "type": "string" },
+                    "start": { "type": "string", "enum": ["go", "analyze", "idea"] },
                     "notes": { "type": "array", "items": { "type": "string" } },
                     "section": { "type": "string" },
                     "kind": { "type": "string" },
@@ -669,6 +673,17 @@ fn without(args: &Value, keys: &[&str]) -> Value {
     body
 }
 
+/// What `backlog_add` does with the item ([`Server::console_add`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddStart {
+    /// Plan it with the user's go.
+    Go,
+    /// Add it, then analyze it at once.
+    Analyze,
+    /// Add it as an idea.
+    Idea,
+}
+
 fn integer(args: &Value, key: &str) -> Result<i64> {
     args.get(key)
         .and_then(Value::as_i64)
@@ -812,6 +827,9 @@ impl Server<'_> {
         if name == "migrate_list" {
             super::sandbox::refuse_outside(self.env.home, "the `migrate_list` tool")?;
         }
+        if name == "backlog_add" {
+            return self.console_add(session, args);
+        }
         if let Some((path, body)) = route(name, args)? {
             return self.console_write(path, &body);
         }
@@ -843,6 +861,89 @@ impl Server<'_> {
             "control_restart" => self.console_control_restart(session),
             other => bail!("unknown tool `{other}`"),
         }
+    }
+
+    /// `backlog_add`: `start` (else `[dispatch] planned_start`) says whether the item is planned with the go (`go`), an idea
+    /// (`idea`, the plain add) or an idea an analyzer plans at once (`analyze`).
+    ///
+    /// The go is handled here and on no `WritePath` because only the console tier's call knows the session whose typed turn
+    /// the guard checks; the dashboard's add and the worker tier's carry no `start`.
+    fn console_add(&mut self, session: &str, args: &Value) -> Result<String> {
+        let start = match args.get("start") {
+            None | Some(Value::Null) => match self.env.config.dispatch.planned_start {
+                PlannedStart::Go => AddStart::Go,
+                PlannedStart::Idea => AddStart::Idea,
+            },
+            Some(Value::String(word)) => match word.as_str() {
+                "go" => AddStart::Go,
+                "analyze" => AddStart::Analyze,
+                "idea" => AddStart::Idea,
+                other => bail!("`start` is `go`, `analyze` or `idea`, not `{other}`"),
+            },
+            Some(_) => bail!("`start` is `go`, `analyze` or `idea`"),
+        };
+        let body = without(args, &["start"]);
+        match start {
+            AddStart::Idea => self.console_write(WritePath::Add, &body),
+            AddStart::Analyze => {
+                let added = self.console_answer(WritePath::Add, &body)?;
+                let Some(id) = added["items"]
+                    .get(0)
+                    .and_then(Value::as_str)
+                    .and_then(|line| line.strip_prefix('#'))
+                    .and_then(|line| line.split(|c: char| !c.is_ascii_digit()).next())
+                    .and_then(|digits| digits.parse::<i64>().ok())
+                else {
+                    return to_text(&added);
+                };
+                let analyzed = match self.console_write(WritePath::Analyze, &json!({ "ids": [id] }))
+                {
+                    Ok(text) => text,
+                    Err(error) => format!("the analysis of #{id} did not start: {error:#}"),
+                };
+                Ok(format!("{}\n{analyzed}", to_text(&added)?))
+            }
+            AddStart::Go => {
+                let action = WriteAction::parse(WritePath::Add, body.to_string().as_bytes())
+                    .map_err(|refused| anyhow!("{}", refused.message))?;
+                let WriteAction::Add {
+                    project,
+                    text,
+                    title,
+                    notes,
+                    section,
+                    plan,
+                } = action
+                else {
+                    bail!("`backlog_add` parsed as another write");
+                };
+                let request = super::backlog::AddRequest {
+                    project,
+                    text,
+                    title,
+                    section,
+                    owner: None,
+                    not_before: None,
+                    due: None,
+                    notes,
+                    shape: headwork_store::ItemShape {
+                        plan,
+                        ..headwork_store::ItemShape::default()
+                    },
+                };
+                Ok(super::backlog::add_planned(self.store, &self.env, &request, session)?.reply)
+            }
+        }
+    }
+
+    fn console_answer(&mut self, path: WritePath, body: &Value) -> Result<Value> {
+        let action = WriteAction::parse(path, body.to_string().as_bytes())
+            .map_err(|refused| anyhow!("{}", refused.message))?;
+        let answer = actions::run(self.store, &self.env, self.git, &action);
+        if answer.status >= 400 {
+            bail!("{}", to_text(&answer.body)?);
+        }
+        Ok(answer.body)
     }
 
     fn console_write(&mut self, path: WritePath, body: &Value) -> Result<String> {

@@ -1,0 +1,522 @@
+//! The console tier's planned add (`backlog_add` with `start`, `ops::backlog::add_planned`): the item, its plan and the go
+//! in one transaction, the pump after it and its replies, the fallbacks that leave an idea, and the refusals that write nothing.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+mod common;
+
+use std::num::NonZeroU32;
+use std::path::Path;
+
+use headwork::home::Home;
+use headwork::ops::Env;
+use headwork::ops::identity::Identity;
+use headwork::ops::mcp::Server;
+use headwork_adapters::git::FakeGit;
+use headwork_adapters::host::fake::FakeHost;
+use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, OutputKind};
+use headwork_core::wip::ColumnKey;
+use headwork_core::{Actor, Config, PlannedStart, Role};
+use headwork_store::{
+    BacklogFilter, DeskPlan, DeskPlanRequest, ItemPlan, ItemShape, NewSession, PlannedAdd, Store,
+    StoreError,
+};
+use serde_json::{Value, json};
+
+const DESK: &str = "desk-session";
+const WORKER: &str = "worker-session";
+const BRIEF: &str = "Goal: change the demo.\n\nScope: one file.\n\nDone when: the test passes.";
+
+struct World {
+    home: Home,
+    config: Config,
+    store: Store,
+    host: FakeHost,
+    git: FakeGit,
+    /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
+    _dir: common::TestDir,
+}
+
+fn world(extra: &str) -> World {
+    let dir = common::tempdir();
+    let main = dir.path().join("demo");
+    common::new_repo_with_origin(&main, &dir.path().join("origin.git"));
+    let main_text = main.display().to_string().replace('\\', "/");
+    let text = format!(
+        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\
+         user_only = [\"scripts/publish.sh\"]\nmain_only = [\"publish\"]\n\n{extra}"
+    );
+    let mut config = Config::parse_tuned(&text, "test").unwrap();
+    config.dispatch.max_analyzers = 0;
+    let home = Home::at(Some(dir.path().join("home")))
+        .unwrap()
+        .with_claude_json(dir.path().join(".claude.json"))
+        .with_claude_dir(dir.path().join(".claude"));
+    let mut store = home.open_store().unwrap();
+    store.sync_projects(&config).unwrap();
+    for (id, role) in [(DESK, Role::Desk), (WORKER, Role::Worker)] {
+        store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role,
+                    rc_name: id.to_owned(),
+                    host: "wmux".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::Hook,
+            )
+            .unwrap();
+    }
+    World {
+        _dir: dir,
+        home,
+        config,
+        store,
+        host: FakeHost::new(),
+        git: FakeGit::new(),
+    }
+}
+
+impl World {
+    fn call(&mut self, session: &str, role: Role, name: &str, arguments: &Value) -> (bool, String) {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::User,
+        };
+        let message = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        });
+        let result = Server::new(
+            &mut self.store,
+            env,
+            &self.git,
+            Identity::recorded(session, role),
+        )
+        .handle(&message)
+        .unwrap()["result"]
+            .clone();
+        (
+            result["isError"].as_bool().unwrap(),
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn add(&mut self, arguments: &Value) -> (bool, String) {
+        self.call(DESK, Role::Desk, "backlog_add", arguments)
+    }
+
+    fn prompt(&self, data: &Value) {
+        self.store
+            .append_event(Actor::Hook, None, Some(DESK), "prompt", data)
+            .unwrap();
+    }
+
+    fn typed(&self) {
+        self.prompt(&json!({ "cross_session": false, "notification": false }));
+    }
+
+    fn ids(&self) -> Vec<i64> {
+        self.store
+            .backlog_items(&BacklogFilter::default())
+            .unwrap()
+            .iter()
+            .map(|item| item.id)
+            .collect()
+    }
+
+    fn brief_of(&self, id: i64) -> Option<String> {
+        self.store.backlog_plan(id).unwrap().brief
+    }
+
+    fn set_limit(&mut self, limit: u32) {
+        self.store
+            .set_column_limit(
+                ColumnKey::InProgress,
+                NonZeroU32::new(limit).unwrap(),
+                Actor::User,
+            )
+            .unwrap();
+    }
+}
+
+fn planned(text: &str) -> Value {
+    json!({ "project": "demo", "text": text, "brief": BRIEF, "start": "go" })
+}
+
+fn is_idea(w: &World, id: i64) {
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(item.go_at.is_none(), "no go: {item:?}");
+    assert!(item.task.is_none(), "no task");
+    assert_eq!(
+        item.draft.status,
+        BacklogStatus::Backlog,
+        "still in the backlog"
+    );
+    assert!(!w.store.analysis_logged(id).unwrap(), "never analyzed");
+}
+
+#[test]
+fn start_go_stores_the_plan_and_the_go_and_starts_the_task() {
+    let mut w = world("");
+    w.typed();
+    let (error, reply) = w.add(&planned("Change the demo"));
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(
+        reply.starts_with(&format!("#{id} started demo-")),
+        "{reply}"
+    );
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(item.go_at.is_some(), "{item:?}");
+    assert!(item.task.is_some(), "its task runs");
+    assert!(
+        w.store.analysis_logged(id).unwrap(),
+        "the plan stands in for the analysis"
+    );
+    assert_eq!(w.brief_of(id).as_deref(), Some(BRIEF));
+    let outputs = w.store.item_outputs(id).unwrap();
+    let plan = outputs.newest(OutputKind::Plan).unwrap();
+    assert_eq!(plan.title, "Desk plan");
+    assert_eq!(plan.meta["by"], "desk");
+    assert_eq!(plan.meta["session"], DESK);
+}
+
+#[test]
+fn start_go_without_a_brief_uses_the_items_own_brief() {
+    let mut w = world("");
+    w.typed();
+    let (error, reply) =
+        w.add(&json!({ "project": "demo", "text": "Fix the demo", "start": "go" }));
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(reply.contains("started"), "{reply}");
+    let brief = w.brief_of(id).unwrap();
+    assert!(
+        brief.contains("Goal: Fix the demo") && brief.contains(&format!("#{id}")),
+        "{brief}"
+    );
+}
+
+#[test]
+fn start_idea_adds_an_idea_with_the_brief_as_its_plan() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Note it");
+    arguments["start"] = json!("idea");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    is_idea(&w, id);
+    assert_eq!(w.brief_of(id).as_deref(), Some(BRIEF));
+}
+
+#[test]
+fn start_analyze_adds_the_idea_and_runs_its_analysis() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Analyze it");
+    arguments["start"] = json!("analyze");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(item.go_at.is_none(), "no go: {item:?}");
+    assert!(item.task.is_some(), "an analyzer is linked: {reply}");
+    assert_eq!(item.draft.status, BacklogStatus::InProgress, "analyzing");
+    assert_eq!(w.brief_of(id).as_deref(), Some(BRIEF));
+}
+
+#[test]
+fn an_absent_start_follows_planned_start_and_a_bad_one_is_refused() {
+    let mut w = world("");
+    w.typed();
+    w.config.dispatch.planned_start = PlannedStart::Idea;
+    let mut arguments = planned("Default idea");
+    arguments.as_object_mut().unwrap().remove("start");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let first = w.ids()[0];
+    is_idea(&w, first);
+    w.config.dispatch.planned_start = PlannedStart::Go;
+    let mut arguments = planned("Default go");
+    arguments.as_object_mut().unwrap().remove("start");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error && reply.contains("started"), "{reply}");
+    let mut arguments = planned("Bad start");
+    arguments["start"] = json!("now");
+    let (error, reply) = w.add(&arguments);
+    assert!(error && reply.contains("`start`"), "{reply}");
+    assert_eq!(w.ids().len(), 2, "the bad start wrote nothing");
+}
+
+#[test]
+fn a_refused_go_leaves_an_idea_with_the_brief_as_its_plan_and_the_reason_in_the_reply() {
+    let table: [(&str, Value, &str); 4] = [
+        (
+            "main only",
+            json!({ "text": "Release", "kind": "publish" }),
+            "kind `publish` is main only",
+        ),
+        (
+            "not listed",
+            json!({ "text": "Docs", "kind": "docs" }),
+            "kind `docs` is not in `[dispatch] start_now_kinds`",
+        ),
+        (
+            "for the user",
+            json!({ "text": "For you: call the bank" }),
+            "it is for the user",
+        ),
+        (
+            "not typed",
+            json!({ "text": "Untyped" }),
+            "not one the user typed",
+        ),
+    ];
+    for (name, extra, reason) in table {
+        let mut w = world("");
+        if name != "not typed" {
+            w.typed();
+        }
+        let mut arguments = planned("x");
+        for (key, value) in extra.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        let (error, reply) = w.add(&arguments);
+        assert!(!error, "{name}: {reply}");
+        assert!(reply.contains(reason), "{name}: {reply}");
+        let ids = w.ids();
+        assert_eq!(ids.len(), 1, "{name}: one item, no rolled-back twin");
+        is_idea(&w, ids[0]);
+        assert_eq!(w.brief_of(ids[0]).as_deref(), Some(BRIEF), "{name}");
+    }
+}
+
+#[test]
+fn only_a_typed_newest_prompt_takes_the_go() {
+    let table: [(&str, Value, bool); 3] = [
+        (
+            "typed",
+            json!({ "cross_session": false, "notification": false }),
+            true,
+        ),
+        (
+            "a notification",
+            json!({ "cross_session": false, "notification": true }),
+            false,
+        ),
+        (
+            "another session",
+            json!({ "cross_session": true, "notification": false }),
+            false,
+        ),
+    ];
+    for (name, prompt, taken) in table {
+        let mut w = world("");
+        w.prompt(&prompt);
+        let (error, reply) = w.add(&planned("Turn"));
+        assert!(!error, "{name}: {reply}");
+        let id = w.ids()[0];
+        assert_eq!(
+            w.store.backlog_item(id).unwrap().go_at.is_some(),
+            taken,
+            "{name}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn a_user_only_command_in_the_brief_refuses_the_whole_add() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Publish it");
+    arguments["brief"] = json!(
+        "Goal: ship it.
+
+Then run `scripts/publish.sh --video wheel`."
+    );
+    let (error, reply) = w.add(&arguments);
+    assert!(error, "{reply}");
+    assert!(w.ids().is_empty(), "nothing written");
+}
+
+#[test]
+fn the_reply_names_a_dispatch_pause() {
+    let mut w = world("");
+    w.typed();
+    w.store.pause_dispatch(None, Actor::User).unwrap();
+    let (error, reply) = w.add(&planned("Paused"));
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(
+        reply.starts_with(&format!("#{id} waits: dispatch paused")),
+        "{reply}"
+    );
+    assert!(
+        w.store.backlog_item(id).unwrap().go_at.is_some(),
+        "the go is recorded"
+    );
+}
+
+#[test]
+fn the_reply_names_a_full_in_progress_column() {
+    let mut w = world("");
+    w.typed();
+    w.set_limit(1);
+    let (_, first) = w.add(&planned("First"));
+    assert!(first.contains("started"), "{first}");
+    let (error, second) = w.add(&planned("Second"));
+    assert!(!error, "{second}");
+    let id = w.ids()[1];
+    assert!(
+        second.starts_with(&format!("#{id} waits: In progress 1/1")),
+        "{second}"
+    );
+}
+
+#[test]
+fn the_reply_names_the_task_that_holds_the_start() {
+    let mut w = world("");
+    w.typed();
+    let mut first = planned("First migration");
+    first["migration"] = json!(true);
+    let (_, started) = w.add(&first);
+    assert!(started.contains("started"), "{started}");
+    let mut second = planned("Second migration");
+    second["migration"] = json!(true);
+    let (error, reply) = w.add(&second);
+    assert!(!error, "{reply}");
+    let id = w.ids()[1];
+    assert!(
+        reply.starts_with(&format!("#{id} waits: held by demo-")),
+        "{reply}"
+    );
+}
+
+fn plain_draft(text: &str) -> BacklogDraft {
+    BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    }
+}
+
+#[test]
+fn the_reply_names_an_open_dependency() {
+    let mut w = world("");
+    let first = w
+        .store
+        .add_backlog_item_shaped(
+            &plain_draft("First"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape::default(),
+        )
+        .unwrap();
+    let second = w
+        .store
+        .add_backlog_item_shaped(
+            &plain_draft("Second"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                after: vec![first.id],
+                ..ItemShape::default()
+            },
+        )
+        .unwrap();
+    let item = w.store.backlog_item(second.id).unwrap();
+    let why = headwork::ops::backlog::waits_because(&w.store, &item).unwrap();
+    assert_eq!(why, format!("waits for #{}", first.id));
+}
+
+#[test]
+fn a_start_that_fails_is_reported_with_its_error() {
+    let mut w = world("");
+    w.typed();
+    w.host.fail_spawn();
+    let (error, reply) = w.add(&planned("Cannot start"));
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(reply.starts_with(&format!("#{id} failed: ")), "{reply}");
+    assert!(
+        w.store.backlog_item(id).unwrap().go_at.is_some(),
+        "the go stays"
+    );
+}
+
+#[test]
+fn no_state_has_the_item_without_its_plan() {
+    let mut w = world("");
+    let draft = plain_draft("Atomic");
+    let shape = ItemShape::default();
+    let plan = ItemPlan {
+        brief: Some(BRIEF.to_owned()),
+        task_kind: Some("code".to_owned()),
+        ..ItemPlan::default()
+    };
+    let added = |has_project: bool| PlannedAdd {
+        draft: &draft,
+        title: None,
+        mover: BacklogActor::User,
+        shape: &shape,
+        desk: DeskPlan {
+            by: Actor::Desk,
+            has_project,
+            request: DeskPlanRequest {
+                session: DESK,
+                kind: "code",
+                kind_listed: true,
+                kind_main_only: false,
+            },
+            plan: &plan,
+        },
+    };
+    w.typed();
+    let refused = w.store.add_planned_backlog_item(&added(false)).unwrap_err();
+    assert!(
+        matches!(refused, StoreError::BacklogRefused { .. }),
+        "{refused:?}"
+    );
+    assert!(
+        w.ids().is_empty(),
+        "a refusal that is no fallback writes nothing"
+    );
+    let stored = w.store.add_planned_backlog_item(&added(true)).unwrap();
+    assert!(stored.idea_because.is_none(), "{stored:?}");
+    let id = stored.item.id;
+    assert!(stored.item.go_at.is_some());
+    assert!(w.store.analysis_logged(id).unwrap());
+    assert_eq!(w.brief_of(id).as_deref(), Some(BRIEF));
+    assert_eq!(w.ids(), vec![id]);
+}
+
+#[test]
+fn a_worker_session_has_no_start_and_no_planned_add() {
+    let mut w = world("");
+    let (error, reply) = w.call(WORKER, Role::Worker, "backlog_add", &planned("Forged"));
+    assert!(error, "{reply}");
+    assert!(w.ids().is_empty(), "nothing written: {reply}");
+}

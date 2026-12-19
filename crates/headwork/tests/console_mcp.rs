@@ -44,7 +44,8 @@ fn world() -> World {
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
-         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n\
+         [dispatch]\nplanned_start = \"idea\"\n"
     );
     let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))

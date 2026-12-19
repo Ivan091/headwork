@@ -40,6 +40,9 @@ pub const REPORTS_DIR: &str = "reports";
 /// The title of an analysis plan stored at `analysis_finish`.
 pub const ANALYSIS_PLAN_TITLE: &str = "Analysis plan";
 
+/// The title of the `plan` output of an item the user planned with the desk or a console ([`store_desk_plan`]).
+pub const DESK_PLAN_TITLE: &str = "Desk plan";
+
 /// What an export did to the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "export", rename_all = "snake_case")]
@@ -630,6 +633,39 @@ pub fn store_plan(
             url: None,
             meta: Some(plan.meta),
             created_by: &task.name.to_string(),
+            replaces: headwork_store::Replaces::ByKind,
+        },
+    )?;
+    Ok(added.output)
+}
+
+/// Stores the plan the user made with the desk or a console on `item` as a `plan` output titled [`DESK_PLAN_TITLE`], with the
+/// meta `{ "by": "desk", "session": <session> }`; a later plan output replaces it by kind.
+///
+/// # Errors
+///
+/// Fails when the store refuses the output.
+pub fn store_desk_plan(
+    store: &mut Store,
+    env: &Env<'_>,
+    item: i64,
+    session: &str,
+    brief: &str,
+) -> Result<ItemOutput> {
+    let meta = serde_json::json!({ "by": "desk", "session": session });
+    let added = add(
+        store,
+        env,
+        &OutputRequest {
+            item_id: item,
+            task_id: None,
+            kind: OutputKind::Plan,
+            title: DESK_PLAN_TITLE,
+            body: Some(brief),
+            path: None,
+            url: None,
+            meta: Some(&meta),
+            created_by: "desk",
             replaces: headwork_store::Replaces::ByKind,
         },
     )?;

@@ -14,6 +14,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | task | A queued or running unit of work, named `<project>-<slug>`. Every task starts from a ticket. It runs one session in its own worktree. |
 | part | A session a task starts as a tab (`part_spawn`), slug `<task>-<part>`. A part has no parts of its own. It is not a child item. |
 | kind | A free-text word on a task. `code` is the default for an item and a planned epic child; `spawn` without `--kind` uses `task`, a kind with no special treatment. `explore` is read-only and writes a report. `silent` closes without asking. `review` is a reviewer part. Main-only kinds run in the main checkout with no PR. |
+| `planned_start` | `[dispatch]`: what a console or desk `backlog_add` does with an item the user planned: `go` (default, the item starts at once when there is room) or `idea`. The call's `start` overrides it. |
 | `start_now_kinds` | The kinds `backlog start --now` starts without analysis: `code` and `explore`. |
 | owner | `user` or `agent`. An item whose text starts `For you:` is the user's: it is never analyzed, and starting it only records that you are on it. |
 | go | Your mark that an item may start (`backlog edit --go on`). It moves the item to To Do, and the item runner starts it. Since 2026-12-13 a finished analysis starts the item by default. |

@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use headwork_core::config::{
-    ConfigError, Delivery, HostKind, ParkPolicy, PushMode, TaskVars, TemplateProblem,
+    ConfigError, Delivery, HostKind, ParkPolicy, PlannedStart, PushMode, TaskVars, TemplateProblem,
     WorktreeCommand, ZellijSessions, check_template, expand_home,
 };
 use headwork_core::gate::GateClass;
@@ -1156,7 +1156,7 @@ fn lint_kinds_known_table() {
     use headwork_core::config_lint::LintStatus::{Fail, Warn};
     type Edit = fn(&mut Config);
     type Expect = Vec<(headwork_core::config_lint::LintStatus, &'static str)>;
-    let table: [(&str, Edit, Expect); 8] = [
+    let table: [(&str, Edit, Expect); 9] = [
         ("defaults", |_| {}, vec![]),
         (
             "a lone misspelling",
@@ -1179,6 +1179,17 @@ fn lint_kinds_known_table() {
         (
             "no start now kind",
             |c| c.dispatch.start_now_kinds = vec![],
+            vec![
+                (Warn, "dispatch.start_now_kinds"),
+                (Warn, "dispatch.planned_start"),
+            ],
+        ),
+        (
+            "no start now kind and planned ideas",
+            |c| {
+                c.dispatch.start_now_kinds = vec![];
+                c.dispatch.planned_start = PlannedStart::Idea;
+            },
             vec![(Warn, "dispatch.start_now_kinds")],
         ),
         (
@@ -1274,4 +1285,18 @@ fn the_title_placeholder_is_the_items_title_and_empty_without_one() {
 
 fn layout_default() -> String {
     headwork_core::config::LayoutConfig::default().title_for("p-s", "worker", "opus", None, "T")
+}
+
+#[test]
+fn planned_start_defaults_to_go_parses_idea_and_refuses_another_word() {
+    assert_eq!(machine().dispatch.planned_start, PlannedStart::Go);
+    let text = |value: &str| {
+        format!(
+            "{}\n[dispatch]\nplanned_start = \"{value}\"\n",
+            fixture("config.toml")
+        )
+    };
+    let config = Config::parse(&text("idea"), "config.toml").unwrap();
+    assert_eq!(config.dispatch.planned_start, PlannedStart::Idea);
+    assert!(Config::parse(&text("now"), "config.toml").is_err());
 }

@@ -37,7 +37,7 @@ pub(super) fn check_command(scope: &Scope, command: &SimpleCommand, cwd: Option<
             RuleId::DeskGit,
             format!(
                 "the desk owns no project code: `git {sub}` in a project repository belongs in a task; add a backlog \
-                 item with `backlog_add`"
+                 item with `backlog_add` and a `brief`"
             ),
         );
     }
@@ -97,7 +97,7 @@ pub(super) fn check_write(scope: &Scope, tool: &str, path: &str, target: &GuardP
             RuleId::DeskEdit,
             format!(
                 "the desk owns no project code: {tool} on {path} is inside a project's checkout or a task worktree; \
-                 add a backlog item with `backlog_add` and let a task make the change"
+                 add a backlog item with `backlog_add` and a `brief`, which starts itself, and let a task make the change"
             ),
         );
     }
