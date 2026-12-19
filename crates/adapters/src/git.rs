@@ -331,21 +331,6 @@ impl Gh {
         known.get(&repo.to_ascii_lowercase()).cloned().flatten()
     }
 
-    fn read_targets(&self, repo: &str, numbers: &[i64]) -> Option<Listed> {
-        let (host, owner, name) = split_repo_url(&format!("https://github.com/{repo}"))?;
-        let mut prs = Vec::new();
-        for chunk in numbers.chunks(SNAPSHOT_BATCH) {
-            let shown = format!("api graphql {owner}/{name} pull requests x{}", chunk.len());
-            let variables = [("owner", owner.clone()), ("name", name.clone())];
-            let args = graphql_args(&host, &targets_query(chunk), &variables);
-            let text = self.run_gh_partial(&args, &shown).ok()?;
-            for found in parse_targets(&text, chunk).ok()?.into_iter().flatten() {
-                prs.push(found);
-            }
-        }
-        Some(Listed { prs })
-    }
-
     fn listed_for_dir(&self, dir: &Path) -> Option<Listed> {
         self.snapshot.as_ref()?;
         let url = crate::gitfiles::dirs(dir)?.remote_url("origin").ok()??;
@@ -520,15 +505,10 @@ impl Gh {
 
 impl GitHost for Gh {
     fn pr_for_branch(&self, dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
-        if let Some(listed) = self.listed_for_dir(dir) {
-            let mut named = listed
-                .prs
-                .iter()
-                .filter(|pr| pr.facts.branch.as_deref() == Some(branch));
-            let all: Vec<&PrInfo> = named.by_ref().collect();
-            if let Some(pr) = all.iter().find(|pr| pr.state == PrState::Open) {
-                return Ok(Some((*pr).clone()));
-            }
+        if let Some(listed) = self.listed_for_dir(dir)
+            && let Some(pr) = open_pr_of_branch(&listed, branch)
+        {
+            return Ok(Some(pr));
         }
         self.view(Some(dir), branch)
     }
@@ -648,57 +628,7 @@ impl GitHost for Gh {
         &self,
         repos: &[(&str, Option<&str>)],
     ) -> Vec<Result<ActivityPage, GitHostError>> {
-        let failed = |message: String| GitHostError::Failed {
-            command: "api graphql".to_owned(),
-            message,
-        };
-        let mut out: Vec<Option<Result<ActivityPage, GitHostError>>> =
-            repos.iter().map(|_| None).collect();
-        let mut groups: BTreeMap<String, Vec<(usize, String, String)>> = BTreeMap::new();
-        for (at, (repo, _)) in repos.iter().enumerate() {
-            match split_repo_url(repo)
-                .filter(|(_, owner, name)| is_plain_name(owner) && is_plain_name(name))
-            {
-                Some((host, owner, name)) => {
-                    groups.entry(host).or_default().push((at, owner, name));
-                }
-                None => out[at] = Some(Err(failed(format!("`{repo}` is not a repository URL")))),
-            }
-        }
-        for (host, members) in groups {
-            for chunk in members.chunks(ACTIVITY_BATCH) {
-                let shown = format!("api graphql {} repositories pulls", chunk.len());
-                let named: Vec<(&str, &str)> = chunk
-                    .iter()
-                    .map(|(_, owner, name)| (owner.as_str(), name.as_str()))
-                    .collect();
-                let args = graphql_args(&host, &activity_batch_query(&named), &[]);
-                let pages = self.run_gh_data(&args, &shown).and_then(|text| {
-                    parse_activity_batch(&text, chunk.len()).map_err(|source| GitHostError::Parse {
-                        command: shown.clone(),
-                        source,
-                    })
-                });
-                match pages {
-                    Ok(pages) => {
-                        for ((at, owner, name), page) in chunk.iter().zip(pages) {
-                            out[*at] =
-                                Some(page.map_err(|message| {
-                                    failed(format!("{owner}/{name}: {message}"))
-                                }));
-                        }
-                    }
-                    Err(error) => {
-                        for (at, _, _) in chunk {
-                            out[*at] = Some(Err(failed(error.to_string())));
-                        }
-                    }
-                }
-            }
-        }
-        out.into_iter()
-            .map(|answer| answer.unwrap_or_else(|| Err(failed("no answer".to_owned()))))
-            .collect()
+        activity_first_via(&|args, shown| self.run_gh_data(args, shown), repos)
     }
 
     fn pr_comments_many(
@@ -771,21 +701,13 @@ impl GitHost for Gh {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
-        let mut wanted: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        for url in urls {
-            if url.contains("//github.com/")
-                && let Some((_, _, _, number)) = split_pr_url(url)
-            {
-                let numbers = wanted
-                    .entry(repo_of_url(url).to_ascii_lowercase())
-                    .or_default();
-                if !numbers.contains(&number) {
-                    numbers.push(number);
-                }
-            }
-        }
+        let wanted = targets_by_repo(urls);
         for (repo, numbers) in wanted {
-            let listed = self.read_targets(&repo, &numbers);
+            let listed = read_targets_via(
+                &|args, shown| self.run_gh_partial(args, shown),
+                &repo,
+                &numbers,
+            );
             if let Ok(mut known) = snapshot.lock() {
                 known.insert(repo, listed);
             }
@@ -904,7 +826,106 @@ fn threads_selection() -> String {
 /// The most pull requests one [`GitHost::pr_comments_many`] request reads.
 pub const COMMENTS_BATCH: usize = 20;
 
+fn read_targets_via(run: Runner<'_>, repo: &str, numbers: &[i64]) -> Option<Listed> {
+    let (host, owner, name) = split_repo_url(&format!("https://github.com/{repo}"))?;
+    let mut prs = Vec::new();
+    for chunk in numbers.chunks(SNAPSHOT_BATCH) {
+        let shown = format!("api graphql {owner}/{name} pull requests x{}", chunk.len());
+        let variables = [("owner", owner.clone()), ("name", name.clone())];
+        let args = graphql_args(&host, &targets_query(chunk), &variables);
+        let text = run(&args, &shown).ok()?;
+        prs.extend(parse_targets(&text, chunk).ok()?.into_iter().flatten());
+    }
+    Some(Listed { prs })
+}
+
+/// The pull request numbers to read per repository (lowercase `owner/name`) for the github.com URLs among `urls`.
+fn targets_by_repo(urls: &[String]) -> BTreeMap<String, Vec<i64>> {
+    let mut wanted: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for url in urls {
+        if url.contains("//github.com/")
+            && let Some((_, _, _, number)) = split_pr_url(url)
+        {
+            let numbers = wanted
+                .entry(repo_of_url(url).to_ascii_lowercase())
+                .or_default();
+            if !numbers.contains(&number) {
+                numbers.push(number);
+            }
+        }
+    }
+    wanted
+}
+
+/// The open pull request of `branch` among those the snapshot holds; a merged or closed one, or none, is not an answer.
+fn open_pr_of_branch(listed: &Listed, branch: &str) -> Option<PrInfo> {
+    listed
+        .prs
+        .iter()
+        .find(|pr| pr.state == PrState::Open && pr.facts.branch.as_deref() == Some(branch))
+        .cloned()
+}
+
+type Runner<'a> = &'a dyn Fn(&[String], &str) -> Result<String, GitHostError>;
+
 const MAX_ACTIVITY_PAGES: usize = 50;
+
+/// Lists the first page of each repository of `repos`, grouped by host and chunked, asking `run` for each request.
+fn activity_first_via(
+    run: Runner<'_>,
+    repos: &[(&str, Option<&str>)],
+) -> Vec<Result<ActivityPage, GitHostError>> {
+    let failed = |message: String| GitHostError::Failed {
+        command: "api graphql".to_owned(),
+        message,
+    };
+    let mut out: Vec<Option<Result<ActivityPage, GitHostError>>> =
+        repos.iter().map(|_| None).collect();
+    let mut groups: BTreeMap<String, Vec<(usize, String, String)>> = BTreeMap::new();
+    for (at, (repo, _)) in repos.iter().enumerate() {
+        match split_repo_url(repo)
+            .filter(|(_, owner, name)| is_plain_name(owner) && is_plain_name(name))
+        {
+            Some((host, owner, name)) => {
+                groups.entry(host).or_default().push((at, owner, name));
+            }
+            None => out[at] = Some(Err(failed(format!("`{repo}` is not a repository URL")))),
+        }
+    }
+    for (host, members) in groups {
+        for chunk in members.chunks(ACTIVITY_BATCH) {
+            let shown = format!("api graphql {} repositories pulls", chunk.len());
+            let named: Vec<(&str, &str)> = chunk
+                .iter()
+                .map(|(_, owner, name)| (owner.as_str(), name.as_str()))
+                .collect();
+            let args = graphql_args(&host, &activity_batch_query(&named), &[]);
+            let pages = run(&args, &shown).and_then(|text| {
+                parse_activity_batch(&text, chunk.len()).map_err(|source| GitHostError::Parse {
+                    command: shown.clone(),
+                    source,
+                })
+            });
+            match pages {
+                Ok(pages) => {
+                    for ((at, owner, name), page) in chunk.iter().zip(pages) {
+                        out[*at] = Some(
+                            page.map_err(|message| failed(format!("{owner}/{name}: {message}"))),
+                        );
+                    }
+                }
+                Err(error) => {
+                    for (at, _, _) in chunk {
+                        out[*at] = Some(Err(failed(error.to_string())));
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .map(|answer| answer.unwrap_or_else(|| Err(failed("no answer".to_owned()))))
+        .collect()
+}
 
 /// The most repositories one [`GitHost::pr_activity_first`] request lists.
 const ACTIVITY_BATCH: usize = 10;
@@ -1530,27 +1551,25 @@ pub fn parse_targets(
                     .commits
                     .and_then(|commits| commits.nodes.into_iter().next())
                     .and_then(|node| node.commit.status_check_rollup);
-                if rollup
+                let paged = rollup
                     .as_ref()
-                    .is_some_and(|rollup| rollup.contexts.next_cursor().is_some())
-                {
-                    found.push(None);
-                    continue;
-                }
+                    .is_some_and(|rollup| rollup.contexts.next_cursor().is_some());
                 let rollup = rollup.map(|rollup| rollup.contexts.nodes);
-                Some(pr_of(RawPr {
-                    number: raw.number,
-                    state: raw.state,
-                    url: raw.url,
-                    created_at: raw.created_at,
-                    title: raw.title,
-                    head_ref_name: raw.head_ref_name,
-                    head_ref_oid: raw.head_ref_oid,
-                    status_check_rollup: rollup,
-                    review_decision: raw.review_decision,
-                    mergeable: raw.mergeable,
-                    merged_at: raw.merged_at,
-                }))
+                (!paged).then(|| {
+                    pr_of(RawPr {
+                        number: raw.number,
+                        state: raw.state,
+                        url: raw.url,
+                        created_at: raw.created_at,
+                        title: raw.title,
+                        head_ref_name: raw.head_ref_name,
+                        head_ref_oid: raw.head_ref_oid,
+                        status_check_rollup: rollup,
+                        review_decision: raw.review_decision,
+                        mergeable: raw.mergeable,
+                        merged_at: raw.merged_at,
+                    })
+                })
             }
             None => None,
         });
@@ -2072,6 +2091,129 @@ mod tests {
         assert!(holds_data(r#"{"data": {"r0": null}, "errors": []}"#));
         assert!(!holds_data(r#"{"data":null,"errors":[{}]}"#));
         assert!(!holds_data("not json"));
+    }
+
+    fn listed_pr(number: i64, state: PrState, branch: &str) -> PrInfo {
+        PrInfo {
+            repo: "o/r".to_owned(),
+            number,
+            url: format!("https://github.com/o/r/pull/{number}"),
+            state,
+            created_at: None,
+            facts: PrFacts {
+                branch: Some(branch.to_owned()),
+                ..PrFacts::default()
+            },
+        }
+    }
+
+    #[test]
+    fn the_snapshot_answers_a_branch_only_with_an_open_pull_request() {
+        let listed = Listed {
+            prs: vec![
+                listed_pr(1, PrState::Merged, "work"),
+                listed_pr(2, PrState::Open, "work"),
+                listed_pr(3, PrState::Closed, "gone"),
+            ],
+        };
+        assert_eq!(open_pr_of_branch(&listed, "work").unwrap().number, 2);
+        assert!(
+            open_pr_of_branch(&listed, "gone").is_none(),
+            "falls through to gh pr view"
+        );
+        assert!(open_pr_of_branch(&listed, "other").is_none());
+    }
+
+    #[test]
+    fn urls_are_grouped_by_repository_without_case_or_repeats_and_other_hosts_are_left_out() {
+        let urls: Vec<String> = [
+            "https://github.com/O/R/pull/2",
+            "https://github.com/o/r/pull/2",
+            "https://github.com/o/r/pull/5",
+            "https://github.com/o/s/pull/1",
+            "https://ghe.example.com/o/r/pull/9",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let wanted = targets_by_repo(&urls);
+        assert_eq!(wanted["o/r"], [2, 5]);
+        assert_eq!(wanted["o/s"], [1]);
+        assert_eq!(wanted.len(), 2, "{wanted:?}");
+    }
+
+    const LAST_NUMBER: i64 = 26;
+
+    #[test]
+    fn a_snapshot_read_asks_in_chunks_and_any_failed_chunk_leaves_the_repository_to_gh_pr_view() {
+        let numbers: Vec<i64> = (1..=LAST_NUMBER).collect();
+        let calls = std::cell::Cell::new(0);
+        let run = |args: &[String], _: &str| {
+            calls.set(calls.get() + 1);
+            let query = args.iter().find(|a| a.starts_with("query=")).unwrap();
+            let pulls: Vec<String> = (1..=LAST_NUMBER)
+                .filter(|n| query.contains(&format!("p{n}: ")))
+                .map(|n| format!(r#""p{n}":{{"number":{n},"state":"OPEN","url":"https://github.com/o/r/pull/{n}"}}"#))
+                .collect();
+            Ok(format!(
+                r#"{{"data":{{"repository":{{{}}}}}}}"#,
+                pulls.join(",")
+            ))
+        };
+        let listed = read_targets_via(&run, "o/r", &numbers).unwrap();
+        assert_eq!(calls.get(), 2, "25 and 1");
+        assert_eq!(listed.prs.len(), numbers.len());
+        let failing = |_: &[String], shown: &str| {
+            Err(GitHostError::Failed {
+                command: shown.to_owned(),
+                message: "down".to_owned(),
+            })
+        };
+        assert!(read_targets_via(&failing, "o/r", &numbers).is_none());
+    }
+
+    #[test]
+    fn more_than_ten_repositories_are_listed_in_chunks_and_each_gets_its_own_page() {
+        let names: Vec<String> = (0..12)
+            .map(|n| format!("https://github.com/o/repo{n}"))
+            .collect();
+        let mut asked: Vec<(&str, Option<&str>)> =
+            names.iter().map(|n| (n.as_str(), None)).collect();
+        asked.insert(3, ("not a url", None));
+        let run = |args: &[String], _: &str| {
+            let query = args.iter().find(|a| a.starts_with("query=")).unwrap();
+            let mut pages = Vec::new();
+            for at in 0..ACTIVITY_BATCH {
+                if let Some(rest) = query
+                    .split(&format!("r{at}: repository(owner: \"o\", name: \""))
+                    .nth(1)
+                {
+                    let name = rest.split('"').next().unwrap();
+                    let number: i64 = name.trim_start_matches("repo").parse().unwrap();
+                    let head = format!(
+                        r#""r{at}":{{"pullRequests":{{"pageInfo":{{"hasNextPage":false}},"#
+                    );
+                    let node = format!(
+                        r#""nodes":[{{"number":{number},"state":"OPEN","updatedAt":"t"}}]}}}}"#
+                    );
+                    pages.push(head + &node);
+                }
+            }
+            Ok(format!(r#"{{"data":{{{}}}}}"#, pages.join(",")))
+        };
+        let answers = activity_first_via(&run, &asked);
+        assert_eq!(answers.len(), 13);
+        assert!(answers[3].is_err(), "the invalid URL");
+        for (at, answer) in answers.iter().enumerate() {
+            if at == 3 {
+                continue;
+            }
+            let repo = if at < 3 { at } else { at - 1 };
+            assert_eq!(
+                answer.as_ref().unwrap().list[0].number,
+                i64::try_from(repo).unwrap(),
+                "repository {repo}"
+            );
+        }
     }
 
     #[test]
