@@ -411,3 +411,86 @@ fn the_daily_window_pass_lists_back_to_the_oldest_stamp_whatever_the_watermark()
     let floors = w.git.listing_floors();
     assert_eq!(floors.last().unwrap().1.as_deref(), Some(DAY_OLD));
 }
+
+fn two_repositories() -> World {
+    let mut w = world();
+    let owner = task(&mut w, "two");
+    add_pr(&mut w, &owner, "a", 1, "open");
+    add_pr(&mut w, &owner, "b", 1, "open");
+    stamp_with(&mut w, DAY_OLD);
+    w.store.mark_pr_window_read().unwrap();
+    w.git.set_activity(&repo_url("a"), vec![activity(1, NOON)]);
+    w.git
+        .set_activity(&repo_url("b"), vec![activity(1, DAY_OLD)]);
+    w
+}
+
+#[test]
+fn every_repository_is_listed_in_one_request() {
+    let mut w = two_repositories();
+    let polled = run(&mut w);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    assert_eq!(w.git.listing_queries(), 1);
+    assert_eq!(w.git.listing_floors().len(), 2);
+}
+
+#[test]
+fn a_repository_whose_first_page_does_not_reach_its_floor_pages_on_alone() {
+    let mut w = world();
+    let owner = task(&mut w, "long");
+    add_pr(&mut w, &owner, "a", 1, "open");
+    add_pr(&mut w, &owner, "a", 2, "open");
+    add_pr(&mut w, &owner, "a", 3, "open");
+    add_pr(&mut w, &owner, "b", 1, "open");
+    stamp_with(&mut w, DAY_OLD);
+    w.store.mark_pr_window_read().unwrap();
+    w.git.set_activity(
+        &repo_url("a"),
+        vec![activity(3, LATER), activity(2, NOON), activity(1, DAY_OLD)],
+    );
+    w.git
+        .set_activity(&repo_url("b"), vec![activity(1, DAY_OLD)]);
+    w.git.set_page_size(2);
+    let polled = run(&mut w);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    assert_eq!(w.git.listing_queries(), 1);
+    let floors = w.git.listing_floors();
+    assert_eq!(
+        floors
+            .iter()
+            .filter(|(repo, _)| *repo == repo_url("a"))
+            .count(),
+        2,
+        "a: the first page, then alone: {floors:?}"
+    );
+    assert_eq!(
+        floors
+            .iter()
+            .filter(|(repo, _)| *repo == repo_url("b"))
+            .count(),
+        1,
+        "b: the first page only: {floors:?}"
+    );
+    let batches = w.git.batches();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(batches[0].1, [2, 3], "the pull request on page two is read");
+}
+
+#[test]
+fn a_repository_that_fails_to_list_leaves_the_others_intact() {
+    let mut w = two_repositories();
+    w.git.set_listing_down(&repo_url("b"));
+    let polled = run(&mut w);
+    assert_eq!(polled.failures.len(), 1, "{:?}", polled.failures);
+    assert!(polled.failures[0].key.ends_with(&repo_url("b")));
+    assert_eq!(
+        w.store
+            .listing_watermark(&repo_url("a"))
+            .unwrap()
+            .as_deref(),
+        Some(NOON_LESS_OVERLAP),
+        "a listed and read"
+    );
+    assert_eq!(w.store.listing_watermark(&repo_url("b")).unwrap(), None);
+    assert_eq!(w.git.batches().len(), 1, "a's change is read");
+}

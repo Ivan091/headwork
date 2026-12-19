@@ -109,6 +109,15 @@ pub struct PrActivity {
     pub closed_at: Option<String>,
 }
 
+/// The first page of a repository's activity listing, as [`GitHost::pr_activity_first`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityPage {
+    /// The pull requests of the page, newest change first.
+    pub list: Vec<PrActivity>,
+    /// Whether the host has older pull requests on further pages.
+    pub more: bool,
+}
+
 /// What one pull request of a batched comments read came back with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrBatchRead {
@@ -213,6 +222,23 @@ pub trait GitHost: fmt::Debug {
     /// Returns [`GitHostError`] when the host cannot answer, including when it cannot resolve the repository.
     fn pr_activity(&self, repo: &str, since: Option<&str>)
     -> Result<Vec<PrActivity>, GitHostError>;
+
+    /// The first page of the listing of every repository in `repos` (each a repository URL and how far back its listing is
+    /// to reach), in one request where the host allows: one answer per repository, in order, so one that fails leaves the
+    /// others intact. A page with `more` set that still reaches the repository's floor is to be paged on alone with
+    /// [`GitHost::pr_activity`]. The default lists each repository on its own and never reports more pages.
+    fn pr_activity_first(
+        &self,
+        repos: &[(&str, Option<&str>)],
+    ) -> Vec<Result<ActivityPage, GitHostError>> {
+        repos
+            .iter()
+            .map(|(repo, since)| {
+                self.pr_activity(repo, *since)
+                    .map(|list| ActivityPage { list, more: false })
+            })
+            .collect()
+    }
 
     /// The comments of the pull requests `numbers` (at most [`COMMENTS_BATCH`]) of the repository at `repo`, in one
     /// request. A pull request whose lists do not fit one page of 100 comes back without comments, for the paged read
@@ -634,6 +660,63 @@ impl GitHost for Gh {
         Ok(found)
     }
 
+    fn pr_activity_first(
+        &self,
+        repos: &[(&str, Option<&str>)],
+    ) -> Vec<Result<ActivityPage, GitHostError>> {
+        let failed = |message: String| GitHostError::Failed {
+            command: "api graphql".to_owned(),
+            message,
+        };
+        let mut out: Vec<Option<Result<ActivityPage, GitHostError>>> =
+            repos.iter().map(|_| None).collect();
+        let mut groups: BTreeMap<String, Vec<(usize, String, String)>> = BTreeMap::new();
+        for (at, (repo, _)) in repos.iter().enumerate() {
+            match split_repo_url(repo)
+                .filter(|(_, owner, name)| is_plain_name(owner) && is_plain_name(name))
+            {
+                Some((host, owner, name)) => {
+                    groups.entry(host).or_default().push((at, owner, name));
+                }
+                None => out[at] = Some(Err(failed(format!("`{repo}` is not a repository URL")))),
+            }
+        }
+        for (host, members) in groups {
+            for chunk in members.chunks(ACTIVITY_BATCH) {
+                let shown = format!("api graphql {} repositories pulls", chunk.len());
+                let named: Vec<(&str, &str)> = chunk
+                    .iter()
+                    .map(|(_, owner, name)| (owner.as_str(), name.as_str()))
+                    .collect();
+                let args = graphql_args(&host, &activity_batch_query(&named), &[]);
+                let pages = self.run_gh_data(&args, &shown).and_then(|text| {
+                    parse_activity_batch(&text, chunk.len()).map_err(|source| GitHostError::Parse {
+                        command: shown.clone(),
+                        source,
+                    })
+                });
+                match pages {
+                    Ok(pages) => {
+                        for ((at, owner, name), page) in chunk.iter().zip(pages) {
+                            out[*at] =
+                                Some(page.map_err(|message| {
+                                    failed(format!("{owner}/{name}: {message}"))
+                                }));
+                        }
+                    }
+                    Err(error) => {
+                        for (at, _, _) in chunk {
+                            out[*at] = Some(Err(failed(error.to_string())));
+                        }
+                    }
+                }
+            }
+        }
+        out.into_iter()
+            .map(|answer| answer.unwrap_or_else(|| Err(failed("no answer".to_owned()))))
+            .collect()
+    }
+
     fn pr_comments_many(
         &self,
         repo: &str,
@@ -723,6 +806,27 @@ impl Gh {
         })
     }
 
+    /// Like [`Self::run_gh`], but an answer that failed only for some aliases of a query (`gh` exits 1 when the errors
+    /// list is not empty) is returned when it still holds data; those aliases are null in it.
+    fn run_gh_data(&self, args: &[String], shown: &str) -> Result<String, GitHostError> {
+        let mut command = Command::new(&self.program);
+        command.args(args);
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.to_owned(),
+                message: error.to_string(),
+            },
+        })?;
+        if ran.success() || ran.stdout.contains("\"data\":{") {
+            return Ok(ran.stdout);
+        }
+        Err(GitHostError::Failed {
+            command: shown.to_owned(),
+            message: ran.stderr.trim().to_owned(),
+        })
+    }
+
     fn run_gh(&self, args: &[String], shown: &str) -> Result<String, GitHostError> {
         let mut command = Command::new(&self.program);
         command.args(args);
@@ -793,6 +897,32 @@ pub const COMMENTS_BATCH: usize = 20;
 
 const MAX_ACTIVITY_PAGES: usize = 50;
 
+/// The most repositories one [`GitHost::pr_activity_first`] request lists.
+const ACTIVITY_BATCH: usize = 10;
+
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn activity_batch_query(repos: &[(&str, &str)]) -> String {
+    let aliases = repos
+        .iter()
+        .enumerate()
+        .map(|(at, (owner, name))| {
+            format!(
+                "r{at}: repository(owner: \"{owner}\", name: \"{name}\") {{ pullRequests(first: 100, \
+orderBy: {{field: UPDATED_AT, direction: DESC}}, states: [OPEN, MERGED, CLOSED]) {{ \
+pageInfo {{ hasNextPage endCursor }} nodes {{ number state updatedAt mergedAt closedAt }} }} }} "
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    format!("query {{ {aliases}}}")
+}
+
 const ACTIVITY_QUERY: &str = "query($owner: String!, $name: String!, $after: String) { \
 repository(owner: $owner, name: $name) { pullRequests(first: 100, after: $after, \
 orderBy: {field: UPDATED_AT, direction: DESC}, states: [OPEN, MERGED, CLOSED]) { \
@@ -838,6 +968,42 @@ pub fn parse_activity(text: &str) -> Result<(Vec<PrActivity>, Option<String>), s
         .pointer("/data/repository/pullRequests")
         .cloned()
         .ok_or_else(|| serde::de::Error::custom("the answer holds no pull request list"))?;
+    activity_page(found)
+}
+
+/// Parses the answer of an aliased listing of `count` repositories (`r0`, `r1`, ...), one first page or the reason there is
+/// none for each, in order.
+///
+/// # Errors
+///
+/// Returns the parser's error, including for an answer without data.
+pub fn parse_activity_batch(
+    text: &str,
+    count: usize,
+) -> Result<Vec<Result<ActivityPage, String>>, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let data = value
+        .pointer("/data")
+        .filter(|data| data.is_object())
+        .ok_or_else(|| serde::de::Error::custom("the answer holds no data"))?;
+    Ok((0..count)
+        .map(|at| {
+            let found = data
+                .pointer(&format!("/r{at}/pullRequests"))
+                .cloned()
+                .ok_or_else(|| "the host did not answer for it".to_owned())?;
+            let (list, next) = activity_page(found).map_err(|error| error.to_string())?;
+            Ok(ActivityPage {
+                list,
+                more: next.is_some(),
+            })
+        })
+        .collect())
+}
+
+fn activity_page(
+    found: serde_json::Value,
+) -> Result<(Vec<PrActivity>, Option<String>), serde_json::Error> {
     let page: Nodes<RawActivity> = serde_json::from_value(found)?;
     let next = page.next_cursor();
     let list = page
@@ -1367,6 +1533,9 @@ pub struct FakeGit {
     long_pulls: RefCell<Vec<String>>,
     listings: std::cell::Cell<usize>,
     floors: RefCell<Vec<(String, Option<String>)>>,
+    queries: std::cell::Cell<usize>,
+    page_size: std::cell::Cell<Option<usize>>,
+    listings_down: RefCell<Vec<String>>,
     batches_down: std::cell::Cell<bool>,
     batches: RefCell<Vec<(String, Vec<i64>)>>,
 }
@@ -1457,6 +1626,22 @@ impl FakeGit {
     #[must_use]
     pub const fn listings(&self) -> usize {
         self.listings.get()
+    }
+
+    /// Cuts the first page of a listing at `size` pull requests, so a longer one needs the paged read.
+    pub fn set_page_size(&self, size: usize) {
+        self.page_size.set(Some(size));
+    }
+
+    /// Makes the listing of the repository at `repo` fail while the others keep answering.
+    pub fn set_listing_down(&self, repo: &str) {
+        self.listings_down.borrow_mut().push(repo.to_owned());
+    }
+
+    /// How many requests listed first pages, each for any number of repositories.
+    #[must_use]
+    pub const fn listing_queries(&self) -> usize {
+        self.queries.get()
     }
 
     /// The listings asked for so far, oldest first: the repository and how far back each was to reach.
@@ -1560,6 +1745,24 @@ impl GitHost for FakeGit {
         Ok(self.comments.borrow().get(url).cloned().unwrap_or_default())
     }
 
+    fn pr_activity_first(
+        &self,
+        repos: &[(&str, Option<&str>)],
+    ) -> Vec<Result<ActivityPage, GitHostError>> {
+        self.queries.set(self.queries.get() + 1);
+        repos
+            .iter()
+            .map(|(repo, since)| {
+                let mut list = self.pr_activity(repo, *since)?;
+                let more = self.page_size.get().is_some_and(|size| list.len() > size);
+                if let Some(size) = self.page_size.get() {
+                    list.truncate(size);
+                }
+                Ok(ActivityPage { list, more })
+            })
+            .collect()
+    }
+
     fn pr_activity(
         &self,
         repo: &str,
@@ -1569,7 +1772,7 @@ impl GitHost for FakeGit {
         self.floors
             .borrow_mut()
             .push((repo.to_owned(), since.map(str::to_owned)));
-        if self.comments_down.get() {
+        if self.comments_down.get() || self.listings_down.borrow().iter().any(|down| down == repo) {
             return Err(GitHostError::Failed {
                 command: "api graphql".to_owned(),
                 message: "listing unavailable".to_owned(),
@@ -1685,6 +1888,35 @@ mod tests {
         assert_eq!(list[0].merged_at.as_deref(), Some("2026-12-10T10:00:00Z"));
         assert_eq!((list[1].number, list[1].state.as_str()), (8, "open"));
         assert!(parse_activity("{}").is_err());
+    }
+
+    #[test]
+    fn an_aliased_listing_gives_each_repository_its_page_and_a_null_alias_its_reason() {
+        let text = r#"{"data":{"r0":{"pullRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"c"},
+            "nodes":[{"number":3,"state":"OPEN","updatedAt":"2026-12-11T10:00:00Z","mergedAt":null,"closedAt":null}]}},
+            "r1":null,"r2":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#;
+        let pages = parse_activity_batch(text, 3).unwrap();
+        let first = pages[0].as_ref().unwrap();
+        assert!(first.more);
+        assert_eq!(first.list[0].number, 3);
+        assert!(pages[1].is_err(), "the alias the host could not resolve");
+        let last = pages[2].as_ref().unwrap();
+        assert!(!last.more && last.list.is_empty());
+        assert!(parse_activity_batch("{}", 1).is_err());
+    }
+
+    #[test]
+    fn an_aliased_listing_query_names_every_repository_once() {
+        let query = activity_batch_query(&[("o", "a"), ("o", "b")]);
+        assert!(
+            query.contains("r0: repository(owner: \"o\", name: \"a\")"),
+            "{query}"
+        );
+        assert!(
+            query.contains("r1: repository(owner: \"o\", name: \"b\")"),
+            "{query}"
+        );
+        assert!(is_plain_name("me-sim_2.x") && !is_plain_name("a\"b") && !is_plain_name(""));
     }
 
     #[test]

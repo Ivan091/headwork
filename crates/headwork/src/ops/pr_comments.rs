@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::{
-    COMMENTS_BATCH, GitHost, PrActivity, PrComment, number_of_url, repo_url_of,
+    COMMENTS_BATCH, GitHost, GitHostError, PrActivity, PrComment, number_of_url, repo_url_of,
 };
 use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, MoveVia};
@@ -174,15 +174,20 @@ pub fn poll(
         by_repo.entry(repo_url_of(&pr.url)).or_default().push(pr);
     }
     let mut reads = Reads::default();
+    let mut listings = list_repos(store, git, &by_repo, daily, &mut reads, &mut polled)?;
     for (repo, rows) in &by_repo {
+        let listed = repo
+            .as_ref()
+            .and_then(|repo| listings.remove(repo))
+            .unwrap_or_default();
         read_repo(
             store,
             git,
             config,
             (repo.as_deref(), rows),
+            &listed,
             daily,
             &mut reads,
-            &mut polled,
             actor,
         )?;
     }
@@ -237,7 +242,82 @@ struct Reads {
     listed: BTreeMap<Option<String>, Option<String>>,
 }
 
-/// Settles, picks and reads the pull requests of one repository (`None`: URLs of no known repository, read one by one).
+/// Lists every repository of the window: the first page of each in one request, and a repository whose first page does not
+/// reach its floor alone, page by page. A repository whose listing fails is a [`Failure`] and is left out of the answer.
+fn list_repos(
+    store: &Store,
+    git: &dyn GitHost,
+    by_repo: &BTreeMap<Option<String>, Vec<&PolledPr>>,
+    daily: bool,
+    reads: &mut Reads,
+    polled: &mut Polled,
+) -> Result<BTreeMap<String, BTreeMap<i64, PrActivity>>> {
+    let mut asked: Vec<(&str, Option<String>)> = Vec::new();
+    for (repo, rows) in by_repo {
+        let Some(repo) = repo else {
+            continue;
+        };
+        let watermark = if daily {
+            None
+        } else {
+            store.listing_watermark(repo)?
+        };
+        asked.push((repo, listing_floor(rows, watermark.as_deref())));
+    }
+    let mut listings = BTreeMap::new();
+    if asked.is_empty() {
+        return Ok(listings);
+    }
+    let request: Vec<(&str, Option<&str>)> = asked
+        .iter()
+        .map(|(repo, floor)| (*repo, floor.as_deref()))
+        .collect();
+    let mut answers = git.pr_activity_first(&request).into_iter();
+    for (repo, floor) in &asked {
+        let answer = answers
+            .next()
+            .unwrap_or_else(|| {
+                Err(GitHostError::Failed {
+                    command: "api graphql".to_owned(),
+                    message: "the host gave no answer for the repository".to_owned(),
+                })
+            })
+            .and_then(|page| {
+                let reaches = page.more
+                    && page.list.last().is_some_and(|last| {
+                        floor
+                            .as_deref()
+                            .is_none_or(|floor| last.updated_at.as_str() >= floor)
+                    });
+                if reaches {
+                    git.pr_activity(repo, floor.as_deref())
+                } else {
+                    Ok(page.list)
+                }
+            });
+        match answer {
+            Ok(list) => {
+                let newest = list.iter().map(|a| a.updated_at.clone()).max();
+                reads.listed.insert(Some((*repo).to_owned()), newest);
+                listings.insert(
+                    (*repo).to_owned(),
+                    list.into_iter()
+                        .map(|activity| (activity.number, activity))
+                        .collect(),
+                );
+            }
+            Err(error) => polled.failures.push(Failure {
+                key: format!("pr-comments:list:{repo}"),
+                task: None,
+                message: error.to_string(),
+            }),
+        }
+    }
+    Ok(listings)
+}
+
+/// Settles, picks and reads the pull requests of one repository (`None`: URLs of no known repository, read one by one),
+/// `listed` being what its listing found.
 #[expect(
     clippy::too_many_arguments,
     reason = "one step of poll, with the state it fills"
@@ -247,31 +327,11 @@ fn read_repo(
     git: &dyn GitHost,
     config: &PrCommentsConfig,
     (repo, rows): (Option<&str>, &[&PolledPr]),
+    listed: &BTreeMap<i64, PrActivity>,
     daily: bool,
     reads: &mut Reads,
-    polled: &mut Polled,
     actor: Actor,
 ) -> Result<()> {
-    let mut listed: BTreeMap<i64, PrActivity> = BTreeMap::new();
-    if let Some(repo) = repo {
-        let watermark = if daily {
-            None
-        } else {
-            store.listing_watermark(repo)?
-        };
-        match git.pr_activity(repo, listing_floor(rows, watermark.as_deref()).as_deref()) {
-            Ok(list) => {
-                let newest = list.iter().map(|a| a.updated_at.clone()).max();
-                reads.listed.insert(Some(repo.to_owned()), newest);
-                listed.extend(list.into_iter().map(|activity| (activity.number, activity)));
-            }
-            Err(error) => polled.failures.push(Failure {
-                key: format!("pr-comments:list:{repo}"),
-                task: None,
-                message: error.to_string(),
-            }),
-        }
-    }
     let mut wanted: Vec<Wanted> = Vec::new();
     for pr in rows {
         let number = number_of_url(&pr.url);
@@ -313,7 +373,7 @@ fn read_repo(
         }
     }
     if let Some(repo) = repo {
-        read_batches(git, repo, &wanted, &listed, reads);
+        read_batches(git, repo, &wanted, listed, reads);
     }
     Ok(())
 }
