@@ -185,6 +185,10 @@ fn a_nudge_makes_the_loop_run_a_fast_pass_within_a_slice() {
     assert!(full.is_some(), "the first pass is a full one");
     let full = full.unwrap();
     assert!(full.contains("; slowest "), "slowest stages: {full}");
+    assert!(
+        full.contains("; github pull_requests ") && full.contains(", pr_comments "),
+        "the github stages always end a full pass line: {full}"
+    );
     let time = full.split(' ').next().unwrap();
     assert_eq!(time.len(), 8, "led by a local time: {full}");
     assert_eq!(time.matches(':').count(), 2, "led by a local time: {full}");

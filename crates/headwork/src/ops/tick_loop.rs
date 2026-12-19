@@ -22,7 +22,7 @@ use headwork_store::{Store, StoreError};
 use crate::home::Home;
 use crate::ops::build_watch::{build_changed, build_stamp, installed_beside};
 use crate::ops::install::Stamp;
-use crate::ops::tick::{StageTime, slowest};
+use crate::ops::tick::{StageTime, github_stages, slowest};
 use crate::ops::tick_lock::{self, now_s};
 use crate::ops::tick_wake;
 use crate::ops::windowless::{LOG_LIMIT, LOG_NAME};
@@ -181,6 +181,11 @@ fn pass_once<W: Write>(
         String::new()
     } else {
         format!("; slowest {tail}")
+    };
+    let tail = if pass == Pass::Full {
+        format!("{tail}; {}", github_stages(stages))
+    } else {
+        tail
     };
     writeln!(
         out,

@@ -297,6 +297,19 @@ pub fn slowest(stages: &[StageTime], n: usize) -> String {
         .join(", ")
 }
 
+/// The two stages that talk to GitHub, as `github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`; a stage
+/// the pass did not run shows `-`.
+#[must_use]
+pub fn github_stages(stages: &[StageTime]) -> String {
+    let one = |name: &str| {
+        stages.iter().find(|s| s.stage == name).map_or_else(
+            || format!("{name} -"),
+            |s| format!("{name} {}/{} ms", s.spawns, s.ms),
+        )
+    };
+    format!("github {}, {}", one("pull_requests"), one("pr_comments"))
+}
+
 /// Runs one tick.
 ///
 /// # Errors
