@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use headwork_adapters::host::TerminalHost;
 use headwork_core::wip::ColumnKey;
 use headwork_core::{Config, Role, TaskStatus};
@@ -246,7 +246,7 @@ pub fn focus_title(store: &mut Store, host: &dyn TerminalHost, title: &str) -> R
         }
     }
     if live_titles.is_empty() {
-        bail!("no desk or console `{title}` runs; none runs");
+        bail!("no desk or console `{title}` runs");
     }
     bail!(
         "no desk or console `{title}` runs; live: {}",
@@ -284,4 +284,28 @@ pub fn attach_plan(
         Some(session) if inside_host => Attach::Switch(session),
         Some(session) => Attach::Session(session),
     }
+}
+
+/// Whether the `ZELLIJ` variable says this process runs inside the host.
+#[must_use]
+pub fn inside_host(variable: Option<&std::ffi::OsStr>) -> bool {
+    variable.is_some_and(|value| !value.is_empty())
+}
+
+/// Does what the attach plan says: nothing, a line naming the session to switch to, or the foreground attach.
+///
+/// # Errors
+///
+/// Fails when the line cannot be written or the host cannot attach the terminal.
+pub fn finish(host: &dyn TerminalHost, plan: &Attach, out: &mut impl std::io::Write) -> Result<()> {
+    match plan {
+        Attach::Nothing => {}
+        Attach::Switch(session) => writeln!(out, "switch to the Zellij session {session}")?,
+        Attach::Session(session) => {
+            out.flush()?;
+            host.attach_terminal(session)
+                .with_context(|| format!("attaching to {session}"))?;
+        }
+    }
+    Ok(())
 }
