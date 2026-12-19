@@ -18,11 +18,40 @@ pub const MAX_ALTERNATIVES: usize = 4;
 /// The header of the `AskUserQuestion` that puts a round to the user.
 pub const PROPOSALS_HEADER: &str = "Proposals";
 
-/// The label of the option that accepts every open proposal, without the recommended mark.
-pub const ACCEPT_ALL_LABEL: &str = "Accept all";
+/// The label of the option that accepts every open proposal and starts the work, without the recommended mark.
+pub const ACCEPT_IMPLEMENT_LABEL: &str = "Accept all and implement";
 
-/// The label of the option that accepts every open proposal and starts the work.
-pub const IMPLEMENT_LABEL: &str = "Implement";
+/// The label of the option that parks the plan: not now, nothing gets built.
+pub const PARK_LABEL: &str = "Park";
+
+/// The label of the option that drops the plan: do not do it.
+pub const DROP_LABEL: &str = "Drop";
+
+const OLD_ACCEPT_ALL_LABEL: &str = "Accept all";
+
+const OLD_IMPLEMENT_LABEL: &str = "Implement";
+
+const RECOMMENDED_MARK: &str = " (Recommended)";
+
+/// The options of the `Proposals` ask, in order, the first marked ` (Recommended)`.
+#[must_use]
+pub fn ask_options() -> Vec<String> {
+    vec![
+        format!("{ACCEPT_IMPLEMENT_LABEL}{RECOMMENDED_MARK}"),
+        PARK_LABEL.to_owned(),
+        DROP_LABEL.to_owned(),
+    ]
+}
+
+/// Whether `options` are exactly the three [`ask_options`] labels in order, the recommended mark, numbering and case ignored.
+#[must_use]
+pub fn is_ask_options(options: &[&str]) -> bool {
+    let wanted = [ACCEPT_IMPLEMENT_LABEL, PARK_LABEL, DROP_LABEL];
+    options.len() == wanted.len()
+        && options.iter().zip(wanted).all(|(option, label)| {
+            crate::guard::ask::plain_label(option).eq_ignore_ascii_case(label)
+        })
+}
 
 const LETTERS: [char; MAX_ALTERNATIVES] = ['A', 'B', 'C', 'D'];
 
@@ -266,14 +295,17 @@ pub enum Reply {
 }
 
 impl Reply {
-    /// The reply an ask's answer is: the label of the `Accept all` or `Implement` option (with or without the recommended
-    /// mark, in any case), else the typed text.
+    /// The reply an ask's answer is: the label of the `Accept all and implement` option, or the older `Accept all` and
+    /// `Implement` labels (with or without the recommended mark, in any case), else the typed text, which reads `Park` and
+    /// `Drop` as the picks.
     #[must_use]
     pub fn from_answer(answer: &str) -> Self {
         let plain = crate::guard::ask::plain_label(answer);
-        if plain.eq_ignore_ascii_case(ACCEPT_ALL_LABEL) {
+        if plain.eq_ignore_ascii_case(OLD_ACCEPT_ALL_LABEL) {
             Self::AcceptAll
-        } else if plain.eq_ignore_ascii_case(IMPLEMENT_LABEL) {
+        } else if plain.eq_ignore_ascii_case(ACCEPT_IMPLEMENT_LABEL)
+            || plain.eq_ignore_ascii_case(OLD_IMPLEMENT_LABEL)
+        {
             Self::Implement
         } else {
             Self::Text(answer.to_owned())
@@ -655,12 +687,22 @@ pub fn render_ask_text(round: &Round, previous: Option<&Reading>) -> String {
         lines.push(reading.summary_line());
     }
     lines.push(format!(
-        "{} open. Reply: accept, 3b, accept up to 4, implement, or your own words.",
+        "{} open. Pick an option, or type 3b, up to 4, or your own words.",
         round.proposals().len()
     ));
     for proposal in round.proposals() {
+        let alternatives: Vec<String> = proposal
+            .alternatives
+            .iter()
+            .map(|alt| format!("{}: {}", alt.letter, alt.text.trim()))
+            .collect();
+        let shown = if alternatives.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", alternatives.join(" · "))
+        };
         lines.push(format!(
-            "{}. {}",
+            "{}. {}{shown}",
             proposal.number,
             proposal.statement.trim()
         ));
@@ -1093,10 +1135,44 @@ mod tests {
         assert_eq!(lines[0], "Not read: your words go to the agent. 10 open.");
         assert_eq!(
             lines[1],
-            "2 open. Reply: accept, 3b, accept up to 4, implement, or your own words."
+            "2 open. Pick an option, or type 3b, up to 4, or your own words."
         );
-        assert_eq!(lines[2..], ["4. statement 4", "5. statement 5"]);
+        assert_eq!(
+            lines[2..],
+            [
+                "4. statement 4 (A: option A · B: option B)",
+                "5. statement 5 (A: option A · B: option B)"
+            ]
+        );
         assert!(!text.contains("because"), "{text}");
+    }
+
+    #[test]
+    fn park_and_drop_labels_read_as_picks_deciding_nothing() {
+        let round = round_of(&[1, 2], 1);
+        for (label, pick) in [(PARK_LABEL, Pick::Park), (DROP_LABEL, Pick::Drop)] {
+            let reading = read_reply(&round, &Reply::from_answer(label));
+            assert_eq!(reading.pick(), Some(pick), "{label}");
+            assert_eq!(reading.open_count(), 2, "{label}");
+            assert!(!reading.go() && !reading.unread(), "{label}");
+        }
+    }
+
+    #[test]
+    fn ask_text_has_no_brackets_without_alternatives() {
+        let text = render_ask_text(&round_of(&[1, 2], 0), None);
+        assert_eq!(
+            text.lines().collect::<Vec<_>>()[1..],
+            ["1. statement 1", "2. statement 2"]
+        );
+    }
+
+    #[test]
+    fn ask_text_keeps_long_alternatives_whole() {
+        let mut long = proposal(1, 1);
+        long.alternatives[0].text = "x".repeat(300);
+        let round = Round::new(1, vec![long, proposal(2, 0)]).expect("valid round");
+        assert!(render_ask_text(&round, None).contains(&format!("(A: {})", "x".repeat(300))));
     }
 
     #[test]
@@ -1211,6 +1287,37 @@ mod header_tests {
             Reply::AcceptAll
         );
         assert_eq!(Reply::from_answer("implement"), Reply::Implement);
+        for label in [
+            "Accept all and implement (Recommended)",
+            "accept ALL and Implement",
+            "1. Accept all and implement",
+        ] {
+            assert_eq!(Reply::from_answer(label), Reply::Implement, "{label}");
+        }
+    }
+
+    #[test]
+    fn the_ask_options_are_three_with_the_first_recommended() {
+        assert_eq!(
+            ask_options(),
+            ["Accept all and implement (Recommended)", "Park", "Drop"]
+        );
+        assert!(is_ask_options(&[
+            "Accept all and implement (Recommended)",
+            "Park",
+            "Drop"
+        ]));
+        assert!(is_ask_options(&[
+            "accept all and implement",
+            "park",
+            "DROP"
+        ]));
+        assert!(!is_ask_options(&["Accept all (Recommended)", "Implement"]));
+        assert!(!is_ask_options(&["Park", "Drop"]));
+    }
+
+    #[test]
+    fn the_typed_answers_still_read() {
         assert_eq!(Reply::from_answer("3b"), Reply::Text("3b".to_owned()));
         assert_eq!(
             Reply::from_answer("accept up to 4"),

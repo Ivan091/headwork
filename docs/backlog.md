@@ -917,8 +917,8 @@ An analyzer puts its open choices to the user as rounds of numbered proposals (s
 tool, `docs/internals.md`, "Proposals"; `docs/decisions/2026-12-13-proposals-tool.md`). The hook records the user's reply to each
 round (`ops::proposals::record`):
 
-- a reading with `pick` Park or Drop (the typed words `park` or `drop`) on an analyzer whose item is under analysis is logged as
-  `analysis-picked`, the same trusted path as the old `Go` ask's pick, and `finish_analysis` honours it. An `Implement` reading
+- a reading with `pick` Park or Drop (the `Park` or `Drop` option, or the typed words) on an analyzer whose item is under analysis is logged as
+  `analysis-picked`, the same trusted path as the old `Go` ask's pick, and `finish_analysis` honours it. An `Accept all and implement` reading
   (`go`) is recorded but needs no pick, since Go is the default; it clears an earlier Park or Drop pick;
 - the answers output `The user's answers` is rebuilt, and the questions headed `Proposals` are never logged as plain answers;
 - `analysis_finish` is refused while the newest round has open proposals ("proposals 4, 5 are still open"), unless its reading

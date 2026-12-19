@@ -441,7 +441,7 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         "there is no `Go` ask",
         "alternatives A, B, C",
         "headed `Proposals`",
-        "`implement` means call `analysis_finish` now",
+        "`Accept all and implement` means call `analysis_finish` now",
         "Pass `park` only when the user explicitly said to park",
         "send a `PushNotification`",
         "A `reject` verdict stays in Review",

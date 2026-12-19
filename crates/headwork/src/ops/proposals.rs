@@ -11,9 +11,8 @@ use std::collections::BTreeMap;
 use anyhow::{Context as _, Result, anyhow};
 use headwork_core::backlog::{GrillPick, OutputKind};
 use headwork_core::proposals::{
-    ACCEPT_ALL_LABEL, Decision, Draft, IMPLEMENT_LABEL, PROPOSALS_HEADER, Pick, Proposal, Reading,
-    Reply, Round, is_proposals_header, read_reply, render_ask_text, render_decisions,
-    render_markdown,
+    Decision, Draft, PROPOSALS_HEADER, Pick, Proposal, Reading, Reply, Round, ask_options,
+    is_proposals_header, read_reply, render_ask_text, render_decisions, render_markdown,
 };
 use headwork_store::{GoAnswer, ProposalsOwner, Replaces, Store, StoredRound, Task};
 use serde::{Deserialize, Serialize};
@@ -257,10 +256,7 @@ pub fn submit(
         path: file.to_string_lossy().replace('\\', "/"),
         header: PROPOSALS_HEADER,
         ask_question: render_ask_text(&round, previous.as_ref()),
-        ask_options: vec![
-            format!("{ACCEPT_ALL_LABEL} (Recommended)"),
-            IMPLEMENT_LABEL.to_owned(),
-        ],
+        ask_options: ask_options(),
         open: round.proposals().len(),
         next: format!(
             "send `path` with SendUserFile, push, then ask one AskUserQuestion headed `{PROPOSALS_HEADER}` with `ask_question` as \
