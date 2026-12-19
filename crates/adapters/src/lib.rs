@@ -9,6 +9,7 @@ pub mod gate;
 pub mod git;
 pub mod gitfiles;
 pub mod host;
+pub mod host_close_log;
 pub mod notes;
 pub mod proc;
 pub mod release;

@@ -294,6 +294,7 @@ pub trait TerminalHost: fmt::Debug {
     /// # Errors
     ///
     /// Returns the host's failure.
+    #[track_caller]
     fn ensure_workspace(&self, title: &str, cwd: &Path) -> Result<(WorkspaceId, bool), HostError>;
 
     /// [`TerminalHost::ensure_workspace`] for a workspace that belongs to `group`, a project: a host that keeps a
@@ -337,6 +338,7 @@ pub trait TerminalHost: fmt::Debug {
     /// # Errors
     ///
     /// Returns the first failure, after trying every session.
+    #[track_caller]
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
         let _ = workspaces;
         Ok(Vec::new())
@@ -496,6 +498,7 @@ pub trait TerminalHost: fmt::Debug {
     /// # Errors
     ///
     /// Returns the host's failure.
+    #[track_caller]
     fn close_surface(&self, surface: &SurfaceId) -> Result<(), HostError>;
 
     /// Closes a workspace with everything in it.
@@ -503,6 +506,7 @@ pub trait TerminalHost: fmt::Debug {
     /// # Errors
     ///
     /// Returns the host's failure.
+    #[track_caller]
     fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), HostError>;
 
     /// Ends a program the host started.
@@ -510,6 +514,7 @@ pub trait TerminalHost: fmt::Debug {
     /// # Errors
     ///
     /// Returns the host's failure.
+    #[track_caller]
     fn kill_agent(&self, agent: &AgentId) -> Result<(), HostError>;
 
     /// Marks a surface as waiting on the user, with buttons that send keys.

@@ -127,13 +127,32 @@ fn recorded(spawned: &[Spawned], process: &Process) -> bool {
     })
 }
 
-/// Whether `me` runs under test: a test runner is among its ancestors, or it descends from a program a test started
-/// detached (whose parent, and so the link to the runner, may be gone).
+/// Whether the walk up from the end of `chain` stopped because the recorded parent no longer runs, and that parent is a
+/// program a test started detached that began no later than the stopped process (plus the start slack).
+fn orphan_of_recorded(table: &[Process], chain: &[&Process], spawned: &[Spawned]) -> bool {
+    let Some(last) = chain.last() else {
+        return false;
+    };
+    let Some(parent) = last.parent else {
+        return false;
+    };
+    find(table, parent).is_none()
+        && spawned.iter().any(|record| {
+            record.pid == parent && record.started <= last.started.saturating_add(START_SLACK_S)
+        })
+}
+
+/// Whether `me` runs under test.
+///
+/// A test runner is among its ancestors, or it descends from a program a test started detached (whose parent, and so
+/// the link to the runner, may be gone), or its chain stops at a parent that no longer runs and that is in the spawn
+/// record.
 #[must_use]
 pub fn under_test(table: &[Process], me: u32, spawned: &[Spawned]) -> bool {
-    ancestry(table, me).iter().enumerate().any(|(at, process)| {
+    let chain = ancestry(table, me);
+    chain.iter().enumerate().any(|(at, process)| {
         (at > 0 && is_runner(&process.image, &process.argv)) || recorded(spawned, process)
-    })
+    }) || orphan_of_recorded(table, &chain, spawned)
 }
 
 /// Whether `me` may end the process `target` (and its tree).
@@ -158,7 +177,9 @@ pub fn judge_kill(table: &[Process], me: u32, target: u32, spawned: &[Spawned]) 
     }
     let started_by_test =
         |process: &&Process| is_runner(&process.image, &process.argv) || recorded(spawned, process);
-    if ancestry(table, target).iter().any(started_by_test) {
+    let target_chain = ancestry(table, target);
+    if target_chain.iter().any(started_by_test) || orphan_of_recorded(table, &target_chain, spawned)
+    {
         KillVerdict::Allowed
     } else {
         KillVerdict::Refused(Refusal::Outside)
@@ -247,6 +268,51 @@ pub fn wmux_closes(args: &[&str]) -> bool {
     match args {
         ["agent", "kill", ..] => true,
         [verb, ..] => WMUX_CLOSE_VERBS.contains(verb),
+        [] => false,
+    }
+}
+
+const ZELLIJ_CLOSING_VERBS: [&str; 5] = [
+    "kill-session",
+    "delete-session",
+    "kill-all-sessions",
+    "delete-all-sessions",
+    "quit",
+];
+
+/// Whether a Zellij command ends a session, a tab or a pane.
+///
+/// `kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `quit`, and `action close-tab*`,
+/// `close-pane` or `quit`. Typing into a pane is not one.
+#[must_use]
+pub fn zellij_closes(args: &[&str]) -> bool {
+    let mut rest = args.iter().copied();
+    let verb = loop {
+        let Some(arg) = rest.next() else {
+            return false;
+        };
+        if matches!(arg, "-s" | "--session") {
+            rest.next();
+        } else if !arg.starts_with('-') {
+            break arg;
+        }
+    };
+    if verb == "action" {
+        rest.find(|arg| !arg.starts_with('-'))
+            .is_some_and(|action| {
+                action.starts_with("close-tab") || matches!(action, "close-pane" | "quit")
+            })
+    } else {
+        ZELLIJ_CLOSING_VERBS.contains(&verb)
+    }
+}
+
+/// Whether a wmux command closes or kills something: `close-pane`, `close-surface`, `close-workspace`, `agent kill`.
+#[must_use]
+pub fn wmux_ends(args: &[&str]) -> bool {
+    match args {
+        ["agent", "kill", ..] => true,
+        [verb, ..] => matches!(*verb, "close-pane" | "close-surface" | "close-workspace"),
         [] => false,
     }
 }
@@ -473,6 +539,100 @@ mod tests {
     }
 
     #[test]
+    fn an_orphan_whose_missing_parent_was_recorded_is_under_test() {
+        let mut table = machine();
+        table.push(proc(
+            50,
+            Some(777),
+            "headwork.exe",
+            600,
+            &["headwork", "launch"],
+        ));
+        table.push(proc(
+            51,
+            Some(50),
+            "headwork.exe",
+            610,
+            &["headwork", "close"],
+        ));
+        let spawned = [Spawned {
+            pid: 777,
+            started: 590,
+        }];
+        assert!(!under_test(&table, 51, &[]), "no record, no link");
+        assert!(
+            under_test(&table, 51, &spawned),
+            "the grandchild of a gone recorded program"
+        );
+        assert!(under_test(&table, 50, &spawned), "the orphan itself");
+    }
+
+    #[test]
+    fn a_record_that_started_after_the_orphan_does_not_count() {
+        let mut table = machine();
+        table.push(proc(
+            50,
+            Some(777),
+            "headwork.exe",
+            600,
+            &["headwork", "launch"],
+        ));
+        let later = [Spawned {
+            pid: 777,
+            started: 600 + START_SLACK_S + 1,
+        }];
+        assert!(!under_test(&table, 50, &later));
+        assert_eq!(
+            judge_kill(&table, 50, 12, &later),
+            KillVerdict::NotUnderTest
+        );
+    }
+
+    #[test]
+    fn a_chain_reaching_a_live_root_stays_not_under_test() {
+        let table = machine();
+        let spawned = [Spawned {
+            pid: 1,
+            started: 100,
+        }];
+        let mut with_gone = table.clone();
+        with_gone.push(proc(60, Some(999), "x.exe", 700, &[]));
+        assert!(!under_test(
+            &table,
+            32,
+            &[Spawned {
+                pid: 999,
+                started: 1
+            }]
+        ));
+        assert!(!under_test(&with_gone, 60, &[]));
+        assert!(!under_test(&table, 32, &spawned[..0]));
+    }
+
+    #[test]
+    fn kills_of_an_orphaned_target_follow_the_same_rule() {
+        let mut table = machine();
+        table.push(proc(70, Some(888), "sleep.exe", 620, &["sleep"]));
+        let spawned = [Spawned {
+            pid: 888,
+            started: 610,
+        }];
+        assert_eq!(judge_kill(&table, 24, 70, &spawned), KillVerdict::Allowed);
+        assert_eq!(
+            judge_kill(&table, 24, 70, &[]),
+            KillVerdict::Refused(Refusal::Outside)
+        );
+        let later = [Spawned {
+            pid: 888,
+            started: 9999,
+        }];
+        assert_eq!(
+            judge_kill(&table, 24, 70, &later),
+            KillVerdict::Refused(Refusal::Outside)
+        );
+    }
+
+    #[test]
     fn zellij_verbs_name_their_session() {
         let session = |name: &str| Some(ZellijTarget::Session(name.to_owned()));
         let cases: [(&[&str], Option<ZellijTarget>); 20] = [
@@ -538,6 +698,35 @@ mod tests {
         ];
         for (args, expected) in cases {
             assert_eq!(zellij_target(args), expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_closing_verbs_are_told_from_typing() {
+        let zellij: [(&[&str], bool); 10] = [
+            (&["kill-session", "x"], true),
+            (&["delete-all-sessions"], true),
+            (&["-s", "x", "action", "close-tab-by-id", "3"], true),
+            (&["-s", "x", "action", "close-pane"], true),
+            (&["-s", "x", "action", "quit"], true),
+            (&["quit"], true),
+            (&["-s", "x", "action", "write-chars", "q"], false),
+            (&["-s", "x", "action", "send-keys", "Enter"], false),
+            (&["list-sessions"], false),
+            (&[], false),
+        ];
+        for (args, expected) in zellij {
+            assert_eq!(zellij_closes(args), expected, "zellij {args:?}");
+        }
+        let wmux: [(&[&str], bool); 5] = [
+            (&["close-pane", "p"], true),
+            (&["agent", "kill", "a"], true),
+            (&["send", "x"], false),
+            (&["send-key", "enter"], false),
+            (&["list-workspaces"], false),
+        ];
+        for (args, expected) in wmux {
+            assert_eq!(wmux_ends(args), expected, "wmux {args:?}");
         }
     }
 
