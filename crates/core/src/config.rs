@@ -1784,6 +1784,20 @@ pub struct DispatchConfig {
     /// Analyzers alive at once before the analysis runner starts another for an idea never analyzed, counted inside
     /// `[watch] many_sessions`; 0 turns the runner off.
     pub max_analyzers: u32,
+    /// What a console or desk `backlog_add` does with an item the user planned, when the call names no `start`.
+    pub planned_start: PlannedStart,
+}
+
+/// `[dispatch] planned_start`: how the console tier's `backlog_add` takes an item planned with the user
+/// (`docs/decisions/2026-12-16-planned-items-start-at-once.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlannedStart {
+    /// The item is stored with its plan and the user's go, and starts at once when there is room.
+    #[default]
+    Go,
+    /// The item is an idea, which the analysis runner analyzes.
+    Idea,
 }
 
 impl DispatchConfig {
@@ -1799,6 +1813,7 @@ impl Default for DispatchConfig {
         Self {
             start_now_kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
             max_analyzers: 1,
+            planned_start: PlannedStart::default(),
         }
     }
 }

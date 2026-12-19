@@ -10,12 +10,13 @@ use headwork_core::backlog::{
     check_length, child_refusal, clean_note, item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
+use headwork_core::wip::ColumnKey;
 use headwork_core::{
     Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState, user_go,
 };
 use headwork_store::{
     ALLOW_ASK_USER_ONLY, BacklogEdit, BacklogFilter, BacklogMove, DeskPlan, DeskPlanRequest,
-    ItemPlan, ItemShape, Store, Task, TaskId,
+    ItemPlan, ItemShape, PlannedAdd, Store, Task, TaskId,
 };
 use serde::Serialize;
 
@@ -748,6 +749,191 @@ pub fn plan_at_desk(
         },
     )?;
     Ok(changed(&[planned]))
+}
+
+/// An item added with the plan and the go of the user's own words, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedAdded {
+    /// The item as it stands after the pump.
+    pub item: BacklogItem,
+    /// The reply: `#<id> started <task>`, `#<id> waits: <why>`, `#<id> failed: <error>`, or why the add is an idea, then
+    /// the pump's other lines.
+    pub reply: String,
+}
+
+/// Adds an item the user planned with the desk or a console, with its plan and its go, then pumps.
+///
+/// The item, its plan and its go are one store transaction (`Store::add_planned_backlog_item`), and the pump starts it at
+/// once when there is room (`docs/decisions/2026-12-16-planned-items-start-at-once.md`).
+///
+/// The brief is checked as [`plan_at_desk`] checks it, before anything is written; with none, the item's own brief
+/// (`item_brief`) stands in, as in Start now. A go the guard refuses for the item's shape or kind, or for a turn the user did
+/// not type, leaves a plain idea carrying the desk's brief as its `plan.brief`; the reply names the reason. A `Desk plan`
+/// `plan` output holds the brief of a planned item.
+///
+/// # Errors
+///
+/// A refusal when the fields are invalid, the project is not one headwork runs or the brief names a user-only command; else
+/// the store's error. Nothing is written then.
+pub fn add_planned(
+    store: &mut Store,
+    env: &Env<'_>,
+    request: &AddRequest,
+    session: &str,
+) -> Result<PlannedAdded> {
+    check_request_lengths(request)?;
+    let own = &request.shape.plan;
+    let fields = PlanFields {
+        brief: own.brief.clone(),
+        kind: own.task_kind.clone(),
+        model: own.model.clone(),
+        review: own.review.map(u64::from),
+        migration: own.migration,
+        scene: own.scene.clone(),
+    };
+    let checked = fields.checked_as(BriefOf::Item)?;
+    let plan = ItemPlan {
+        merge: own.merge,
+        close: own.close,
+        effort: own.effort,
+        ..checked
+    };
+    let kind = plan
+        .task_kind
+        .clone()
+        .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
+    let project = planned_item_project(env.config, request.project.trim())?;
+    let draft = draft_of(store, request)?;
+    let brief = plan.brief.clone().unwrap_or_else(|| {
+        item_brief(&ItemBrief {
+            id: 0,
+            text: &draft.text,
+            notes: &draft.notes,
+            project: &draft.project,
+            analysis: None,
+            analysis_output: None,
+        })
+    });
+    go_checked(env, &draft.project, &kind, &brief, BriefOf::Item)?;
+    let shape = ItemShape {
+        plan: plan.clone(),
+        ..request.shape.clone()
+    };
+    let planned_plan = ItemPlan {
+        task_kind: Some(kind.clone()),
+        ..plan
+    };
+    let stored = store.add_planned_backlog_item(&PlannedAdd {
+        draft: &draft,
+        title: request.title.as_deref(),
+        mover: backlog_actor(env.actor),
+        shape: &shape,
+        desk: DeskPlan {
+            by: env.actor,
+            has_project: true,
+            request: DeskPlanRequest {
+                session,
+                kind: &kind,
+                kind_listed: env.config.dispatch.allows_start_now(&kind),
+                kind_main_only: project.is_main_only(&kind),
+            },
+            plan: &planned_plan,
+        },
+    })?;
+    let id = stored.item.id;
+    if let Some(reason) = stored.idea_because {
+        return Ok(PlannedAdded {
+            reply: format!(
+                "{}: added as an idea, not started: {reason}\n",
+                stored.item.line()
+            ),
+            item: stored.item,
+        });
+    }
+    let mut lines = Vec::new();
+    let plan_brief = store.backlog_plan(id)?.brief.unwrap_or(brief);
+    if let Err(error) = super::outputs::store_desk_plan(store, env, id, session, &plan_brief) {
+        lines.push(format!(
+            "#{id}: the Desk plan output was not stored: {error:#}"
+        ));
+    }
+    let pumped = match super::spawn::pump(store, env) {
+        Ok(pumped) => pumped,
+        Err(error) => {
+            lines.push(format!("the pump failed: {error:#}"));
+            Vec::new()
+        }
+    };
+    let item = store.backlog_item(id)?;
+    let own_task = item.task.as_ref().map(|task| task.name.clone());
+    let status = planned_status(store, &item, &pumped)?;
+    let mut reply = format!("{status}\n");
+    for pumped in pumped
+        .iter()
+        .filter(|pumped| Some(&pumped.name) != own_task.as_ref())
+    {
+        reply.push_str(&pumped_line(pumped));
+        reply.push('\n');
+    }
+    for line in lines {
+        reply.push_str(&line);
+        reply.push('\n');
+    }
+    Ok(PlannedAdded { item, reply })
+}
+
+/// What became of planned item `item` after the pump: `#<id> started <task>`, `#<id> failed: <error>` or `#<id> waits: <why>`.
+fn planned_status(store: &Store, item: &BacklogItem, pumped: &[Pumped]) -> Result<String> {
+    let id = item.id;
+    if let Some(task) = &item.task {
+        let failed = pumped.iter().find_map(|pumped| match &pumped.outcome {
+            Outcome::Failed { error } if pumped.name == task.name => Some(error.as_str()),
+            Outcome::Started { .. } | Outcome::Waiting { .. } | Outcome::Failed { .. } => None,
+        });
+        return Ok(failed.map_or_else(
+            || format!("#{id} started {}", task.name),
+            |error| format!("#{id} failed: {error}"),
+        ));
+    }
+    if let BacklogStatus::Blocked(block) = &item.draft.status
+        && block.reason == BlockReason::TaskLost
+    {
+        let note = block.note.as_deref().unwrap_or("the task was lost");
+        return Ok(format!("#{id} failed: {note}"));
+    }
+    Ok(format!("#{id} waits: {}", waits_because(store, item)?))
+}
+
+/// Why planned item `item` is not started: the first that holds of the dispatch pause, an open dependency, a start hold and a
+/// full In progress column.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn waits_because(store: &Store, item: &BacklogItem) -> Result<String> {
+    if !store.dispatch()?.is_running() {
+        return Ok("dispatch paused".to_owned());
+    }
+    for dep in &item.deps {
+        if store.backlog_item(*dep)?.draft.status.kind().is_open() {
+            return Ok(format!("waits for #{dep}"));
+        }
+    }
+    let holds = super::holds::plan_holds(&store.backlog_plan(item.id)?);
+    if let Some(hold) = store.item_hold(&item.draft.project, &holds)? {
+        return Ok(format!("held by {}", hold.holder));
+    }
+    let held = store.in_progress_held()?;
+    let limit = store
+        .column_limits()?
+        .into_iter()
+        .find_map(|(column, max)| (column == ColumnKey::InProgress).then_some(max.get()));
+    if let Some(limit) = limit
+        && held >= limit
+    {
+        return Ok(format!("In progress {held}/{limit}"));
+    }
+    Ok("the item runner takes it at its next pass".to_owned())
 }
 
 /// Spawns the task of analyzed top-level item `item` from its stored plan, with the epic runner's request builder.

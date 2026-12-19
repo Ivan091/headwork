@@ -5,11 +5,11 @@
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
     BlockReason, DESK_PLAN_REASON, DateEffect, DepNode, DeskPlanFacts, EndedBy, GrillPick,
-    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts,
-    MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP, ParentFacts, Relation, Target, TaskEndEffect,
-    TaskOutcome, WaitingDependencies, check_dependency, check_make_epic, check_parent, check_title,
-    dependency_block, derive_title, drop_cancels_child, on_analyzer_end, on_linked_end,
-    on_task_end, proposals_left, transition, with_relation_note,
+    ItemBrief, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts,
+    MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP, ParentFacts, Relation, Target,
+    TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
+    check_parent, check_title, dependency_block, derive_title, drop_cancels_child, item_brief,
+    on_analyzer_end, on_linked_end, on_task_end, proposals_left, transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -204,6 +204,30 @@ pub struct DeskPlan<'a> {
     pub request: DeskPlanRequest<'a>,
     /// The plan to store: the brief and the flags; its kind is [`DeskPlanRequest::kind`].
     pub plan: &'a ItemPlan,
+}
+
+/// A new item added with a planned go ([`Store::add_planned_backlog_item`]).
+#[derive(Debug, Clone, Copy)]
+pub struct PlannedAdd<'a> {
+    /// The new item.
+    pub draft: &'a BacklogDraft,
+    /// The short title, checked and stored with the item.
+    pub title: Option<&'a str>,
+    /// Who moves the item in.
+    pub mover: BacklogActor,
+    /// The item's own shape and plan, stored as it is when the go falls back to an idea.
+    pub shape: &'a ItemShape,
+    /// The planned go; its plan carries the planned kind.
+    pub desk: DeskPlan<'a>,
+}
+
+/// What [`Store::add_planned_backlog_item`] stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedItem {
+    /// The item as stored.
+    pub item: BacklogItem,
+    /// Why the go was not taken and the item is an idea; `None` when it is planned with its go.
+    pub idea_because: Option<String>,
 }
 
 /// What a planned go from the console tier names, for the guard's [`DeskPlanFacts`].
@@ -701,6 +725,80 @@ fn facts<'a>(
         before_pause: None,
         desk_plan: None,
     }
+}
+
+/// The plan of a planned go for item `id`, written with the go in `tx` (see [`Store::plan_at_desk`]).
+fn plan_in(tx: &Transaction<'_>, id: i64, desk: &DeskPlan<'_>) -> Result<BacklogItem, StoreError> {
+    if desk
+        .plan
+        .brief
+        .as_deref()
+        .is_none_or(|brief| brief.trim().is_empty())
+    {
+        return Err(refused(
+            id,
+            "a planned go needs the plan's brief".to_owned(),
+        ));
+    }
+    let before = load(tx, id)?;
+    let request = BacklogMove::new(
+        Target::Backlog,
+        BacklogActor::User,
+        desk.by,
+        desk.has_project,
+    )
+    .with_desk_plan(desk.request);
+    let step = check(tx, &before, &request)?;
+    let plan = ItemPlan {
+        task_kind: Some(desk.request.kind.to_owned()),
+        ..desk.plan.clone()
+    };
+    write_plan(tx, id, &plan)?;
+    write_move(tx, &before, &step, &request)?;
+    tx.execute(
+        &format!(
+            "UPDATE backlog_items SET go_at = coalesce(go_at, {NOW}), updated_at = {NOW} WHERE id = ?1"
+        ),
+        params![id],
+    )?;
+    let item = load(tx, id)?;
+    event(tx, desk.by, None, EVENT_BACKLOG_EDITED, &item)?;
+    Ok(item)
+}
+
+/// Adds the item of `added` with its title in `tx`.
+fn add_titled(tx: &Transaction<'_>, added: &PlannedAdd<'_>) -> Result<BacklogItem, StoreError> {
+    let item = add_shaped(
+        tx,
+        added.draft,
+        added.desk.by,
+        added.mover,
+        None,
+        added.shape,
+    )?;
+    let Some(title) = added.title else {
+        return Ok(item);
+    };
+    let title = check_title(title).map_err(StoreError::InvalidBacklogItem)?;
+    tx.execute(
+        &format!("UPDATE backlog_items SET title = ?2, updated_at = {NOW} WHERE id = ?1"),
+        params![item.id, title],
+    )?;
+    load(tx, item.id)
+}
+
+/// Whether the guard's `reason` is one of the refusals that leave the item as an idea ([`Store::add_planned_backlog_item`]).
+fn falls_back(reason: &str, desk: &DeskPlan<'_>) -> bool {
+    let kind = desk.request.kind.to_owned();
+    [
+        MoveRefusal::NotTyped,
+        MoveRefusal::PlannedEpic,
+        MoveRefusal::PlannedForUser,
+        MoveRefusal::PlannedMainOnly(kind.clone()),
+        MoveRefusal::PlannedKindNotListed(kind),
+    ]
+    .iter()
+    .any(|refusal| refusal.to_string() == reason)
 }
 
 /// The facts of a planned go: who moves, whether the session's newest prompt is typed, the kind and the item's shape.
@@ -2076,45 +2174,73 @@ impl Store {
         id: i64,
         desk: &DeskPlan<'_>,
     ) -> Result<BacklogItem, StoreError> {
-        if desk
-            .plan
-            .brief
-            .as_deref()
-            .is_none_or(|brief| brief.trim().is_empty())
-        {
-            return Err(refused(
-                id,
-                "a planned go needs the plan's brief".to_owned(),
-            ));
-        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = load(&tx, id)?;
-        let request = BacklogMove::new(
-            Target::Backlog,
-            BacklogActor::User,
-            desk.by,
-            desk.has_project,
-        )
-        .with_desk_plan(desk.request);
-        let step = check(&tx, &before, &request)?;
-        let plan = ItemPlan {
-            task_kind: Some(desk.request.kind.to_owned()),
-            ..desk.plan.clone()
-        };
-        write_plan(&tx, id, &plan)?;
-        write_move(&tx, &before, &step, &request)?;
-        tx.execute(
-            &format!(
-                "UPDATE backlog_items SET go_at = coalesce(go_at, {NOW}), updated_at = {NOW} WHERE id = ?1"
-            ),
-            params![id],
-        )?;
-        let item = load(&tx, id)?;
-        event(&tx, desk.by, None, EVENT_BACKLOG_EDITED, &item)?;
+        let item = plan_in(&tx, id, desk)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// Adds an item and plans it with the go ([`Store::plan_at_desk`]) in one immediate transaction, so no reader sees the
+    /// item without its plan. A plan with no brief gets the one a Start now makes from the item (`item_brief`). When the guard
+    /// refuses the go for a reason that makes the item an idea (an epic, a user's item, a main-only or unlisted kind, a turn
+    /// the user did not type), the transaction is rolled back and the item is added as a plain idea with `shape` as its
+    /// plan; the reason is returned with it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::BacklogRefused`] when the guard refuses the go for another reason, [`StoreError::InvalidBacklogItem`]
+    /// for a bad title, [`StoreError::BacklogAddRefused`] when the add is refused, or a write error; nothing is written then.
+    pub fn add_planned_backlog_item(
+        &mut self,
+        added: &PlannedAdd<'_>,
+    ) -> Result<PlannedItem, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let item = add_titled(&tx, added)?;
+        let made = ItemPlan {
+            brief: Some(item_brief(&ItemBrief {
+                id: item.id,
+                text: &item.draft.text,
+                notes: &item.draft.notes,
+                project: &item.draft.project,
+                analysis: None,
+                analysis_output: None,
+            })),
+            ..added.desk.plan.clone()
+        };
+        let desk = &if added.desk.plan.brief.is_some() {
+            added.desk
+        } else {
+            DeskPlan {
+                plan: &made,
+                ..added.desk
+            }
+        };
+        match plan_in(&tx, item.id, desk) {
+            Ok(planned) => {
+                tx.commit()?;
+                Ok(PlannedItem {
+                    item: planned,
+                    idea_because: None,
+                })
+            }
+            Err(StoreError::BacklogRefused { reason, .. }) if falls_back(&reason, desk) => {
+                drop(tx);
+                let tx = self
+                    .conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let item = add_titled(&tx, added)?;
+                tx.commit()?;
+                Ok(PlannedItem {
+                    item,
+                    idea_because: Some(reason),
+                })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Finishes the analysis of item `id` in one transaction, nothing moving when one move is refused

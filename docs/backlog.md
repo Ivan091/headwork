@@ -723,6 +723,11 @@ below is a column that exists or an event the store already logs.
 | Dropped | `cancelled`, analyzed, done note `dropped at the grill`: a Drop at the grill, cancelled right after the analysis block (an epic with its open children) |
 | Started | `in_progress`, linked to the task spawned from the stored plan, or (an epic) run by the epic runner: after the user's start from Review, or a Go at the grill right after the analysis block (backlog #387) |
 
+A planned add skips the analyzer: the console tier's `backlog_add` with a `brief` stores the item, its plan and a move of kind
+`analysis` (`MoveVia::DeskPlan`, reason `planned with the user at the desk`) in one transaction, so the item is analyzed
+from its first moment (`docs/decisions/2026-12-19-planned-add-tool.md`). A refused go leaves an idea with the brief as its
+`plan.brief`.
+
 An item is **analyzed** (`Store::item_analyzed`, the guard fact `MoveFacts::analyzed`) when a `backlog-moved` event of kind
 `analysis` was ever logged for it, when it has a parent (an epic's child: its epic's plan is its analysis), or when it is the
 user's own (`For you`: it is never analyzed, and the user starts it to say they work on it). Analyzed stays true for good:
@@ -1056,7 +1061,8 @@ Migration 0052 adds `backlog_items.go_at`, carries every item the old night flag
 An item with a go (`go_at`, the time the user said go) is one the user approved to start without anyone. There is no
 night, window or switch: the go is one stored fact. Only the user sets it: `backlog edit <id> --go on|off` in their own
 terminal. It is refused from workers and over MCP (`backlog_edit` has no
-go field). Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item can never start, and
+go field). The one other way is a typed planned add from the console tier: `backlog_add` with `start` `go` (the default of
+`[dispatch] planned_start`) sets `go_at` with the plan in one transaction, only on a turn the user typed. Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item can never start, and
 its analysis would clear the go anyway. `backlog list --go` (the `go` filter of `backlog_list`) shows only items with a
 go, a list line carries the fact `go`, and the JSON carries `go_at`. It is never exported to `backlog.md`.
 
@@ -1151,7 +1157,8 @@ An idea (`Store::analysis_candidates`, in the backlog's order: `position`, then 
 
 The last rule is what keeps an idea from being analyzed in a loop: a grill Park moves the item back to `backlog`, but its
 analysis is logged, so the runner never takes it again. The same holds for an analyzer that ended without a pick, a
-Start now and any task that ran. Only the user's own `backlog analyze` brings such an item back.
+Start now and any task that ran. Only the user's own `backlog analyze` brings such an item back. A planned add (section 15) is
+the same case: its `DeskPlan` move is a logged analysis, so the runner skips the item and the item runner starts it.
 
 Caps, all of which apply at once:
 
