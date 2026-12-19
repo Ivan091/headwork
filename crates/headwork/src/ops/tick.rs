@@ -1606,6 +1606,8 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn pull_requests(&mut self) -> Result<()> {
+        let urls = self.pr_urls_to_look_up()?;
+        self.t.git.prefetch_prs(&urls);
         for id in self.store.tasks_in(TaskState::Closing)? {
             let task = self.store.task(id)?;
             if !task.in_main {
@@ -1633,6 +1635,31 @@ impl<'b> Run<'_, 'b> {
             }
         }
         Ok(())
+    }
+
+    /// The recorded pull requests, not merged yet, of the tasks the stage looks up and of the dependencies that still wait for
+    /// a merge: all the host is asked about in this pass.
+    fn pr_urls_to_look_up(&self) -> Result<Vec<String>> {
+        let mut ids = self.store.unsettled_dependencies()?;
+        for state in [
+            TaskState::Working,
+            TaskState::InReview,
+            TaskState::Merged,
+            TaskState::Interrupted,
+        ] {
+            ids.extend(self.store.tasks_in(state)?);
+        }
+        let mut urls: Vec<String> = Vec::new();
+        for id in ids {
+            for recorded in self.store.recorded_prs(id)? {
+                if recorded.state != headwork_adapters::git::PrState::Merged.as_str()
+                    && !urls.contains(&recorded.url)
+                {
+                    urls.push(recorded.url);
+                }
+            }
+        }
+        Ok(urls)
     }
 
     fn pr_comments(&mut self) -> Result<()> {

@@ -633,6 +633,34 @@ fn pull_requests_move_a_task_through_review_to_merged() {
 }
 
 #[test]
+fn the_tick_tells_the_host_exactly_the_recorded_pull_requests_not_merged_yet() {
+    let mut w = world();
+    let (_open, _) = working(&mut w, "sand");
+    let (_done, _) = working(&mut w, "gravel");
+    w.git.set("sand", pr(PrState::Open));
+    run_tick(&mut w);
+    let told = w.git.prefetched();
+    assert_eq!(told.len(), 1, "once a pass: {told:?}");
+    assert!(told[0].is_empty(), "nothing recorded yet: {told:?}");
+    run_tick(&mut w);
+    let told = w.git.prefetched();
+    assert_eq!(told.len(), 2);
+    assert_eq!(
+        told[1],
+        [pr(PrState::Open).url],
+        "the one recorded open pull request, and no listing of the repository"
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    run_tick(&mut w);
+    let told = w.git.prefetched();
+    assert!(
+        told.last().unwrap().is_empty(),
+        "a merged one is final and not asked again: {told:?}"
+    );
+}
+
+#[test]
 fn the_tick_stores_the_checks_review_and_conflicts_of_a_pull_request_and_their_changes() {
     use headwork_core::{ChecksState, Mergeable, PrFacts, ReviewDecision};
     let mut w = world();
