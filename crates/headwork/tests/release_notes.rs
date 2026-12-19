@@ -36,6 +36,13 @@ fn branch_names_give_item_ids() {
     let cases = [
         ("Ivan091/item-466-release-notes", item(466)),
         ("item-7", item(7)),
+        ("Ivan091/i466-release-notes", item(466)),
+        ("i7", item(7)),
+        ("i7-x-1", item(7)),
+        ("i18n-x", None),
+        ("i-7", None),
+        ("i466x", None),
+        ("a654-foo", None),
         ("Ivan091/e639-641-the-tick-s-pr", child(639, 641)),
         ("e592-651-headwork-s-mcp", child(592, 651)),
         ("e592-651", child(592, 651)),

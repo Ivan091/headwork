@@ -3167,3 +3167,102 @@ fn an_ask_of_an_ended_session_that_is_not_the_newest_does_not_count() {
         "ended and no longer the newest"
     );
 }
+
+fn file_store(dir: &tempfile::TempDir) -> (Store, Config, std::path::PathBuf) {
+    let path = dir.path().join("state.db");
+    let config = config();
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+    (store, config, path)
+}
+
+fn set_state(path: &Path, task: &Task, state: &str) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET state = ?1 WHERE id = ?2",
+            rusqlite::params![state, task.id.0],
+        )
+        .unwrap();
+}
+
+#[test]
+fn find_task_takes_a_bare_slug_when_one_live_task_has_it() {
+    let (mut store, config) = store();
+    let made = create(&mut store, &config, "me-sim", "i878-short-names");
+    create(&mut store, &config, "me-sim", "other");
+    assert_eq!(
+        store.find_task("i878-short-names").unwrap().unwrap().id,
+        made.id,
+        "bare slug"
+    );
+    assert_eq!(
+        store
+            .find_task("me-sim-i878-short-names")
+            .unwrap()
+            .unwrap()
+            .id,
+        made.id,
+        "full name"
+    );
+    assert_eq!(
+        store
+            .find_task("me-sim/i878-short-names")
+            .unwrap()
+            .unwrap()
+            .id,
+        made.id,
+        "slash form"
+    );
+    assert!(
+        store.find_task("nothing-here").unwrap().is_none(),
+        "unknown"
+    );
+}
+
+#[test]
+fn find_task_refuses_a_bare_slug_of_two_projects_and_names_them() {
+    let (mut store, config) = store();
+    create(&mut store, &config, "me-sim", "shared");
+    create(&mut store, &config, "me-studio", "shared");
+    let error = store.find_task("shared").unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            StoreError::AmbiguousSlug { slug, candidates }
+                if slug == "shared" && candidates == "me-sim-shared, me-studio-shared"
+        ),
+        "{error:?}"
+    );
+    assert!(
+        store.find_task("me-sim-shared").unwrap().is_some(),
+        "the full name still works"
+    );
+}
+
+#[test]
+fn find_task_falls_back_to_the_closed_task_of_the_one_project_that_has_the_slug() {
+    let dir = common::tempdir();
+    let (mut store, config, path) = file_store(&dir);
+    let old = create(&mut store, &config, "me-sim", "done-work");
+    set_state(&path, &old, "closed");
+    assert_eq!(
+        store.find_task("done-work").unwrap().unwrap().id,
+        old.id,
+        "one closed task"
+    );
+    let live = create(&mut store, &config, "me-studio", "done-work");
+    assert_eq!(
+        store.find_task("done-work").unwrap().unwrap().id,
+        live.id,
+        "the live one wins over a closed one elsewhere"
+    );
+    set_state(&path, &live, "closed");
+    assert!(
+        matches!(
+            store.find_task("done-work"),
+            Err(StoreError::AmbiguousSlug { .. })
+        ),
+        "closed in two projects"
+    );
+}

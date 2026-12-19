@@ -625,7 +625,7 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
-    /// The newest live task of `project` whose slug is `base` (`e<epic>-<child>` or `item-<id>`, the id part of a runner
+    /// The newest live task of `project` whose slug is `base` (`e<epic>-<child>`, `i<id>` or the older `item-<id>`, the id part of a runner
     /// name) or `base-` followed by anything: the topic words, a `-<number>` re-spawn suffix, or both. A title edited
     /// after the spawn does not change the match. `e7-1` does not match `e7-12-x`. Case-sensitive.
     ///

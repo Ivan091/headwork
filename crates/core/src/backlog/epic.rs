@@ -110,9 +110,16 @@ fn with_words(prefix: String, words: &str) -> String {
     }
 }
 
-/// The id part of the slug of the task a start spawns for item `id` (`item-<id>`), which every [`item_slug`] starts with.
+/// The id part of the slug of the task a start spawns for item `id` (`i<id>`), which every [`item_slug`] starts with.
 #[must_use]
 pub fn item_id_prefix(id: i64) -> String {
+    format!("i{id}")
+}
+
+/// The id part of the slug of the task a start spawned for item `id` before the `i<id>` marker (`item-<id>`), which live
+/// tasks may still carry.
+#[must_use]
+pub fn legacy_item_id_prefix(id: i64) -> String {
     format!("item-{id}")
 }
 
@@ -123,15 +130,15 @@ pub fn child_id_prefix(epic: i64, child: i64) -> String {
     format!("e{epic}-{child}")
 }
 
-/// The slug of item `id`'s analyzer task (`backlog analyze`): `idea-<id>-<topic words>` ([`topic_slug`]), or `idea-<id>`
+/// The slug of item `id`'s analyzer task (`backlog analyze`): `a<id>-<topic words>` ([`topic_slug`]), or `a<id>`
 /// when they are empty.
 #[must_use]
 pub fn analysis_slug(id: i64, title: &str, text: &str, project: &str) -> String {
-    with_words(format!("idea-{id}"), &topic_slug(title, text, project))
+    with_words(format!("a{id}"), &topic_slug(title, text, project))
 }
 
-/// The slug of the task a start spawns for analyzed item `id` from its stored plan: `item-<id>-<topic words>`, or
-/// `item-<id>` when they are empty.
+/// The slug of the task a start spawns for analyzed item `id` from its stored plan: `i<id>-<topic words>`, or
+/// `i<id>` when they are empty.
 #[must_use]
 pub fn item_slug(id: i64, title: &str, text: &str, project: &str) -> String {
     with_words(item_id_prefix(id), &topic_slug(title, text, project))

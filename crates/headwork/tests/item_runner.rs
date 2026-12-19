@@ -617,6 +617,28 @@ fn the_reconcile_links_a_live_task_whose_slug_has_a_number() {
 }
 
 #[test]
+fn the_reconcile_links_a_live_task_with_the_old_item_prefix() {
+    let mut w = world(ITEMS);
+    let (id, task) = unlinked_start(&mut w, "Old prefix work");
+    assert!(
+        task.slug().as_str().starts_with(&format!("i{id}")),
+        "new marker"
+    );
+    w.sql(&format!(
+        "UPDATE tasks SET slug = 'item-' || substr(slug, 2) WHERE id = {}",
+        task.id.0
+    ));
+    w.backdate_moves(id);
+    w.pump();
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(
+        item.task.map(|linked| linked.id),
+        Some(task.id.0),
+        "linked to the item-<id> task"
+    );
+}
+
+#[test]
 fn the_reconcile_blocks_a_claim_whose_task_with_its_slug_is_closed_or_dropped() {
     for state in ["closed", "dropped"] {
         let mut w = world(ITEMS);

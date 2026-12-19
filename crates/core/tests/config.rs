@@ -6,7 +6,7 @@ use std::path::Path;
 
 use headwork_core::config::{
     ConfigError, Delivery, HostKind, ParkPolicy, PlannedStart, PushMode, TaskVars, TemplateProblem,
-    WorktreeCommand, ZellijSessions, check_template, expand_home,
+    TitleFacts, WorktreeCommand, ZellijSessions, check_template, expand_home,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -729,13 +729,16 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
     assert_eq!(config.update.poll_min, 15, "update");
     assert_eq!(config.update.project, project("headwork"), "update project");
     assert_eq!(config.leads.part_title, "{part}", "part title");
-    assert_eq!(
-        config
-            .layout
-            .title_for("me-sim-cars", "worker", "opus", Some("high"), ""),
-        "me-sim-cars",
-        "pane title"
-    );
+    let facts = TitleFacts {
+        name: "me-sim-cars",
+        slug: "cars",
+        shown: "cars",
+        role: "worker",
+        model: "opus",
+        effort: Some("high"),
+        title: "",
+    };
+    assert_eq!(config.layout.title_for(&facts), "cars", "pane title");
 }
 
 #[test]
@@ -1262,30 +1265,50 @@ fn the_fixture_configuration_lints_clean_of_failures() {
     assert!(failing.is_empty(), "{failing:?}");
 }
 
+const fn facts(title: &str) -> TitleFacts<'_> {
+    TitleFacts {
+        name: "p-s",
+        slug: "s",
+        shown: "p-s-shown",
+        role: "worker",
+        model: "opus",
+        effort: None,
+        title,
+    }
+}
+
 #[test]
 fn the_title_placeholder_is_the_items_title_and_empty_without_one() {
     let layout = headwork_core::config::LayoutConfig {
         title: "{name}: {title}".to_owned(),
         ..Default::default()
     };
-    assert_eq!(
-        layout.title_for("p-s", "worker", "opus", None, "Web UI"),
-        "p-s: Web UI"
-    );
-    assert_eq!(layout.title_for("p-s", "worker", "opus", None, ""), "p-s: ");
+    assert_eq!(layout.title_for(&facts("Web UI")), "p-s: Web UI");
+    assert_eq!(layout.title_for(&facts("")), "p-s: ");
     let leads = headwork_core::config::LeadsConfig {
         part_title: "{part} {title}".to_owned(),
         ..Default::default()
     };
+    assert_eq!(leads.title_for("a", &facts("T")), "a T");
     assert_eq!(
-        leads.title_for("a", "p-s", "part", "opus", None, "T"),
-        "a T"
+        headwork_core::config::LayoutConfig::default().title_for(&facts("T")),
+        "p-s-shown",
+        "the default title is the shown name"
     );
-    assert_eq!(layout_default(), "p-s");
 }
 
-fn layout_default() -> String {
-    headwork_core::config::LayoutConfig::default().title_for("p-s", "worker", "opus", None, "T")
+#[test]
+fn the_slug_and_shown_placeholders_fill_in_layout_and_part_titles() {
+    let layout = headwork_core::config::LayoutConfig {
+        title: "{slug}|{shown}|{name}|{effort}".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(layout.title_for(&facts("")), "s|p-s-shown|p-s|?");
+    let leads = headwork_core::config::LeadsConfig {
+        part_title: "{part}:{slug}:{shown}".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(leads.title_for("x", &facts("")), "x:s:p-s-shown");
 }
 
 #[test]

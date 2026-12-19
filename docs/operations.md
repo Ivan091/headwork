@@ -99,7 +99,7 @@ next worker splits that half back into quarters. When both workers of a row clos
 columns; then the next worker splits the left column, and the right one is never cut into narrow strips, so further
 workers stack until the workspace empties. The workspace closes with its last worker. A pane that still holds a session
 (a stacked worker) stays. `mode = "tabs"` keeps every worker a tab. Workers already open are never
-moved (wmux cannot move a surface). The pure choice is `core/src/layout.rs`. `headwork board` prints each session's
+moved (wmux cannot move a surface). A worker's tab is titled by `[layout] title`, default `{shown}`, the name the Claude app lists (`{slug}`, `{name}`, `{role}`, `{model}`, `{effort}` and `{title}` also fill in; `docs/decisions/2026-12-19-short-session-names.md`). The pure choice is `core/src/layout.rs`. `headwork board` prints each session's
 pane, or that it is a tab. Why it works this way is in `docs/history/decisions.md` (2026-11-14, split panes; 2026-11-16, panes
 close with their worker; 2026-11-19, a grid of quarters). Run the real check with
 `headwork gate run cpu -- cargo test -p headwork --test live -- --ignored`; it opens and closes `headwork-test` workspaces.

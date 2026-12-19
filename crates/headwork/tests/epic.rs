@@ -383,7 +383,7 @@ fn analyzing_an_epic_spawns_its_explorer_linked_to_it_with_the_plan_file_on_its_
         "backlog_analyze",
         &json!({ "ids": [epic], "note": "split the store part out" }),
     );
-    let name = format!("demo-idea-{epic}-backlog-workflow-v2");
+    let name = format!("demo-a{epic}-backlog-workflow-v2");
     let plan = format!("{}/ideas/{epic}-backlog-workflow-v2.md", w.home_dir());
     let spawned = &started[0]["spawned"];
     assert_eq!(started[0]["item"], json!(epic), "{started}");
@@ -471,7 +471,7 @@ fn analyze_refuses_each_item_on_its_own_and_a_bare_start_of_an_idea_is_refused()
     );
     assert_eq!(
         results[3]["spawned"]["task"],
-        json!(format!("demo-idea-{good}-good")),
+        json!(format!("demo-a{good}-good")),
         "{results}"
     );
     let (is_error, text) = w.tool(
@@ -841,7 +841,7 @@ fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
     let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
     close_task(&mut w, &analyzer);
     let change = w.ok("backlog_unblock", &json!({ "id": id }));
-    let task = format!("demo-item-{id}-ship");
+    let task = format!("demo-i{id}-ship");
     assert_eq!(change["spawned"]["task"], json!(task), "{change}");
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(item.draft.status, BacklogStatus::InProgress);
@@ -4075,7 +4075,7 @@ fn analysis_finish_with_a_title_names_the_topic_before_the_task_spawns_and_refus
         "Voice capture for ideas"
     );
     let spawned = assert_started(&w, id, &finished, &analyzer);
-    assert_eq!(spawned, format!("demo-item-{id}-voice-capture-ideas"));
+    assert_eq!(spawned, format!("demo-i{id}-voice-capture-ideas"));
 }
 
 #[test]

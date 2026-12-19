@@ -384,14 +384,14 @@ fn the_analyzer_slug_the_item_slug_and_plan_file_come_from_the_item_s_topic_word
     }
     assert_eq!(
         analysis_slug(7, "Backlog workflow v2", "", "headwork"),
-        "idea-7-backlog-workflow-v2"
+        "a7-backlog-workflow-v2"
     );
-    assert_eq!(analysis_slug(7, "", "!!!", "headwork"), "idea-7");
+    assert_eq!(analysis_slug(7, "", "!!!", "headwork"), "a7");
     assert_eq!(
         item_slug(7, "", "Backlog workflow v2", "headwork"),
-        "item-7-backlog-workflow-v2"
+        "i7-backlog-workflow-v2"
     );
-    assert_eq!(item_slug(7, "", "", "headwork"), "item-7");
+    assert_eq!(item_slug(7, "", "", "headwork"), "i7");
     assert_eq!(
         plan_file_name(7, "Backlog workflow v2", "", "headwork"),
         "7-backlog-workflow-v2.md"
