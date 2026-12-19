@@ -12,8 +12,7 @@ use headwork_core::backlog::{
 use headwork_core::config::ProjectConfig;
 use headwork_core::wip::ColumnKey;
 use headwork_core::{
-    Actor, Config, DecidedBy, EXPLORE_KIND, MachineMode, ProjectName, TaskRequest, TaskState,
-    user_go,
+    Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState, user_go,
 };
 use headwork_store::{
     ALLOW_ASK_USER_ONLY, BacklogEdit, BacklogFilter, BacklogMove, DeskPlan, DeskPlanRequest,
@@ -974,18 +973,17 @@ pub fn waits_because(store: &Store, env: &Env<'_>, item: &BacklogItem) -> Result
     {
         return Ok(format!("In progress {held}/{limit}"));
     }
-    if store.machine_mode()? != MachineMode::Normal {
+    if !super::dispatch::may_dispatch(store)? {
         return Ok(format!("machine mode {}", store.machine_mode()?));
+    }
+    if super::items::session_room(store, env)? == Some(0) {
+        return Ok(format!(
+            "no free session: `[watch] many_sessions` is {}",
+            env.config.watch.many_sessions
+        ));
     }
     if !super::kanban::wip(store)?.pull_allowed() {
         return Ok("the In progress or Needs you limit is reached".to_owned());
-    }
-    let sessions = env.config.watch.many_sessions;
-    let live = store.live_session_pids()?.len();
-    if sessions != 0 && live >= usize::try_from(sessions).unwrap_or(usize::MAX) {
-        return Ok(format!(
-            "{live} sessions run, `[watch] many_sessions` is {sessions}"
-        ));
     }
     Ok("the item runner takes it at its next pass".to_owned())
 }

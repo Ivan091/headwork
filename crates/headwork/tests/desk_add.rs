@@ -591,3 +591,45 @@ fn an_analysis_that_cannot_start_is_reported_beside_the_added_item() {
     );
     is_idea(&w, id);
 }
+
+#[test]
+fn the_reply_names_a_machine_that_is_not_normal_and_a_full_session_room() {
+    let mut w = world("");
+    w.typed();
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::User)
+        .unwrap();
+    let (error, reply) = w.add(&planned("Parked"));
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(
+        reply.starts_with(&format!("#{id} waits: machine mode")),
+        "{reply}"
+    );
+
+    let mut w = world(
+        "[watch]
+many_sessions = 3
+",
+    );
+    w.typed();
+    let (_, first) = w.add(&planned("First"));
+    assert!(first.contains("started"), "{first}");
+    let (error, second) = w.add(&planned("Second"));
+    assert!(!error, "{second}");
+    let id = w.ids()[1];
+    assert!(
+        second.starts_with(&format!("#{id} waits: no free session")),
+        "{second}"
+    );
+}
+
+#[test]
+fn an_add_with_no_start_takes_the_go_by_default() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Default");
+    arguments.as_object_mut().unwrap().remove("start");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error && reply.contains("started"), "{reply}");
+}

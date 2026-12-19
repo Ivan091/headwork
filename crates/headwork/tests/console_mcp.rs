@@ -1,5 +1,7 @@
 //! The console's MCP tier against a temporary home, the fake host and an in-process store: it lists only its own tools,
 //! refuses a worker the console-only ones, and its writes run the shared ops as the actor `console`.
+//! Its world sets `[dispatch] planned_start = "idea"` so an add with no `start` stays the plain idea these tests follow; the default `go`
+//! is tested in `desk_add.rs`.
 
 #![expect(
     clippy::unwrap_used,
