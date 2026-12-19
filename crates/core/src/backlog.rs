@@ -17,6 +17,7 @@ mod epic;
 mod hold;
 mod limits;
 mod named;
+mod number;
 mod outputs;
 mod refine;
 mod relation;
@@ -50,6 +51,10 @@ pub use hold::{
 };
 pub use limits::{BRIEF_MAX, LINE_MAX, LimitedField, TEXT_MAX, TooLong, check_length};
 pub use named::named_items;
+pub use number::{
+    CHECK_AFTER_DAYS, CHECK_AFTER_SECONDS, Exemption, NUMBERED_PROJECT, NumberLine, NumberRefusal,
+    check_notes, feature_check_title, needs_number, number_of,
+};
 pub use outputs::{
     MAX_OUTPUT_TITLE, OutputDraft, OutputKind, OutputRefusal, ReportExport, check_output,
     is_file_kind, media_type_of, report_export,

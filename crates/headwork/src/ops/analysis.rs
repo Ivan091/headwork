@@ -14,8 +14,8 @@ use headwork_core::Actor;
 use headwork_core::backlog::{
     AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
     GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Target, Verdict,
-    VerdictFacts, check_verdict, meta_digest, plan_meta, previous_digest, ready_note,
-    render_answers_decided, render_plan, verdict_line,
+    VerdictFacts, check_verdict, meta_digest, needs_number, number_of, plan_meta, previous_digest,
+    ready_note, render_answers_decided, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
 use headwork_core::proposals::is_proposals_header;
@@ -474,7 +474,35 @@ fn checked_verdict(
         },
     )
     .map_err(|refusal| anyhow!("{refusal}"))?;
+    match verdict {
+        Verdict::Single => require_number(store, item)?,
+        Verdict::Epic => {
+            for child in children
+                .iter()
+                .filter(|child| child.draft.status.kind() != ItemStatus::Cancelled)
+            {
+                require_number(store, child)?;
+            }
+        }
+        Verdict::Reject => {}
+    }
     Ok((children, open_children))
+}
+
+/// The number line of `item` when its project needs one: in its text, its notes or its stored brief.
+///
+/// # Errors
+///
+/// Fails naming the item when a headwork item carries no usable `Number:` line, or the store fails.
+pub(super) fn require_number(store: &Store, item: &BacklogItem) -> Result<()> {
+    if !needs_number(&item.draft.project) {
+        return Ok(());
+    }
+    let brief = store.backlog_plan(item.id)?.brief.unwrap_or_default();
+    let notes = item.draft.notes.join("\n");
+    number_of([item.draft.text.as_str(), notes.as_str(), brief.as_str()])
+        .map(drop)
+        .map_err(|refusal| anyhow!("#{} carries no number: {refusal}", item.id))
 }
 
 /// Writes the plan file of `item` and stores it as its `plan` output with the fixed fields in `meta`; returns the file and

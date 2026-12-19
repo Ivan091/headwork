@@ -25,6 +25,7 @@ pub mod effort;
 pub mod epic;
 pub mod exit;
 pub mod explore;
+pub mod feature_check;
 pub mod flags;
 pub mod flows;
 pub mod gate;

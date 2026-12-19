@@ -44,6 +44,7 @@ fn world_with(writable: bool) -> World {
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let main = dir.path().join("demo");
     common::new_repo(&main);
+    common::new_repo(&dir.path().join("demo-headwork"));
     let main_text = main.display().to_string().replace('\\', "/");
     let hooks = if writable {
         format!("[hooks]\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n")
@@ -56,7 +57,9 @@ fn world_with(writable: bool) -> World {
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\
          user_only = [\"scripts/release.sh\"]\n\n\
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
-         worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/beta\"]\n"
+         worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/beta\"]\n\n\
+         [project.headwork]\nmain = \"{main_text}-headwork\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
+         worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/headwork\"]\n"
     );
     let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
@@ -4035,4 +4038,53 @@ fn analysis_finish_with_a_title_names_the_topic_before_the_task_spawns_and_refus
     );
     let spawned = assert_started(&w, id, &finished, &analyzer);
     assert_eq!(spawned, format!("demo-item-{id}-voice-capture-ideas"));
+}
+
+#[test]
+fn an_analysis_of_a_headwork_item_without_a_number_is_refused_until_the_line_is_in_the_brief() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "headwork", "text": "A new feature" }),
+    );
+    let id = w.last_item();
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    w.make_plain(&analyzer);
+    plan_with_brief(&mut w, id, &analyzer, "a-new-feature");
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &single_report());
+    assert!(is_error, "refused: {text}");
+    assert!(text.contains("no `Number:` line"), "{text}");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: a feature
+Number: untouched_pct from 40% to 60%
+" }),
+    );
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &single_report());
+    assert_eq!(finished["verdict"], json!("single"), "{finished}");
+}
+
+#[test]
+fn an_analysis_of_a_headwork_epic_needs_a_number_on_every_child() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "headwork", "text": "A big feature", "epic": true, "section": "Plans" }),
+    );
+    let epic = w.last_item();
+    let started = w.ok("backlog_analyze", &json!({ "ids": [epic] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    w.make_plain(&analyzer);
+    w.worker_ok(
+        &analyzer,
+        "plan_add",
+        &json!({ "text": "Piece one", "brief": "Goal: piece one
+" }),
+    );
+    let report = json!({ "summary": "One piece.", "verdict": "epic", "estimate": "M" });
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report);
+    assert!(is_error, "refused: {text}");
+    assert!(text.contains("carries no number"), "{text}");
 }
