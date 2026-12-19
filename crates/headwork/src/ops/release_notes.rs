@@ -81,7 +81,8 @@ fn ends_name(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with('-')
 }
 
-/// The item (and epic) in a branch named `i<id>[-<slug>]` (or the older `item-<id>[-<slug>]`) or `e<epic>-<id>[-<slug>]`, after the last `/`.
+/// The item (and epic) in a branch named `i<id>[-<slug>]` (or the older `item-<id>[-<slug>]`) or
+/// `e<epic>-<id>[-<slug>]`, after the last `/`.
 #[must_use]
 pub fn branch_item(branch: &str) -> Option<BranchItem> {
     let name = branch.rsplit('/').next().unwrap_or(branch);

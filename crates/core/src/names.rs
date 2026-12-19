@@ -174,8 +174,8 @@ impl TaskName {
 
 /// The name a task shows in the Claude app and, by default, in its tab.
 ///
-/// It is the task's slug, or `<project>-<slug>` when a live task of another project (`live`, as `(project, slug)` pairs) has the same slug. Only free slugs can clash, since item ids
-/// are global.
+/// It is the task's slug, or `<project>-<slug>` when a live task of another project (`live`, as `(project, slug)`
+/// pairs) has the same slug. Only free slugs can clash, since item ids are global.
 #[must_use]
 pub fn shown_name<'a>(
     project: &str,
