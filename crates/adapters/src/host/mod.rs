@@ -352,6 +352,12 @@ pub trait TerminalHost: fmt::Debug {
         Ok(self.workspaces()?.iter().any(|open| &open.id == workspace))
     }
 
+    /// The host sessions the host deleted and created again since the last call: it numbers surfaces from 0 in a new
+    /// session, so the places recorded in the old one now name other panes. Empty for a host whose ids are never reused.
+    fn take_reset_sessions(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// What the host did on its own since the last call, such as deleting an exited session before creating it again;
     /// the caller records it as an event. Empty for a host that does nothing of the kind.
     fn take_notes(&self) -> Vec<String> {

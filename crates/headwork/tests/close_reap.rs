@@ -19,15 +19,15 @@ use headwork::ops::close::{CLOSER_ASKS, SelfExit, close, reap, self_exit_after};
 use headwork::ops::exit::{Asked, ExitTarget, ask};
 use headwork::ops::helpers::add as add_helper;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn_shaped};
-use headwork_adapters::host::SurfaceId;
 use headwork_adapters::host::fake::FakeHost;
+use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_core::config::ParkPolicy;
 use headwork_core::exit::ExitMode;
 use headwork_core::{
     Actor, Config, JobState, Model, PermissionMode, ProjectName, SessionState, Slug, TaskRequest,
     TaskState, Trigger,
 };
-use headwork_store::{EventFilter, NewJob, Store, Task};
+use headwork_store::{EventFilter, NewJob, Place, Store, Task};
 
 const EXE: &str = "S:/bin/headwork.exe";
 
@@ -175,6 +175,126 @@ fn close_removes_brief_pane_and_worktree_then_marks_closed() {
     for kind in ["worktree-state", "transition"] {
         assert!(kinds.iter().any(|k| k == kind), "{kind} in {kinds:?}");
     }
+}
+
+#[test]
+fn a_close_leaves_a_pane_alone_that_the_host_numbered_again_and_a_new_place_clears_the_old_one() {
+    let mut w = world();
+    let (alpha, _) = spawn_task(&mut w, "alpha", false, false);
+    let old = w.store.session_of(alpha.id).unwrap().unwrap();
+    let workspace = old.host_workspace.clone().unwrap();
+    let surface = old.host_surface.clone().unwrap();
+    w.store
+        .set_session_state(&old.id, SessionState::Gone, Actor::Tick)
+        .unwrap();
+    w.host.reset_numbering("elsewhere");
+    let (beta, _) = spawn_task(&mut w, "beta", false, false);
+    let fresh = w.store.session_of(beta.id).unwrap().unwrap();
+    assert_eq!(
+        fresh.host_surface.as_deref(),
+        Some(surface.as_str()),
+        "the host numbered the new pane like the old one"
+    );
+    let forgotten = w.store.session_of(alpha.id).unwrap().unwrap();
+    assert_eq!(
+        forgotten.host_surface, None,
+        "placing beta cleared alpha's place"
+    );
+    assert_eq!(forgotten.host_workspace, None, "workspace too");
+    w.store
+        .set_session_place(
+            &old.id,
+            &Place {
+                workspace: &workspace,
+                surface: &surface,
+                pane: None,
+                kind: None,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(
+        w.store
+            .session_of(beta.id)
+            .unwrap()
+            .unwrap()
+            .host_surface
+            .as_deref(),
+        Some(surface.as_str()),
+        "a live session keeps its place"
+    );
+    let env = env!(w);
+    let report = close(&mut w.store, &env, alpha.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    let panes = w.host.panes().unwrap();
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.label == "demo/beta" && pane.running),
+        "beta's pane still runs: {panes:?}"
+    );
+    assert!(
+        !w.host.calls().iter().any(|call| call.starts_with("close-")),
+        "nothing of beta closed: {:?}",
+        w.host.calls()
+    );
+    let skipped: Vec<_> = w
+        .store
+        .events(EventFilter {
+            task: Some(alpha.id),
+            limit: 200,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "stale-place-skipped")
+        .collect();
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].data["label"], "demo/beta", "{skipped:?}");
+    assert_eq!(skipped[0].data["surface"], surface.as_str(), "{skipped:?}");
+}
+
+#[test]
+fn a_host_session_reset_forgets_the_places_of_gone_sessions_in_it_only() {
+    let mut w = world();
+    let (alpha, _) = spawn_task(&mut w, "alpha", false, false);
+    let (beta, _) = spawn_task(&mut w, "beta", false, false);
+    let gone = w.store.session_of(alpha.id).unwrap().unwrap();
+    let live = w.store.session_of(beta.id).unwrap().unwrap();
+    for (session, surface) in [(&gone.id, "demo:1"), (&live.id, "demo:2")] {
+        w.store
+            .set_session_place(
+                session,
+                &Place {
+                    workspace: "demo#0",
+                    surface,
+                    pane: None,
+                    kind: None,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+    }
+    w.store
+        .set_session_state(&gone.id, SessionState::Gone, Actor::Tick)
+        .unwrap();
+    assert_eq!(
+        w.store.forget_gone_places_in("other").unwrap(),
+        0,
+        "another host session"
+    );
+    assert_eq!(
+        w.store.forget_gone_places_in("demo").unwrap(),
+        1,
+        "the gone one"
+    );
+    let gone = w.store.session_of(alpha.id).unwrap().unwrap();
+    assert_eq!((gone.host_surface, gone.host_workspace), (None, None));
+    let live = w.store.session_of(beta.id).unwrap().unwrap();
+    assert_eq!(
+        live.host_surface.as_deref(),
+        Some("demo:2"),
+        "a live session keeps its place"
+    );
 }
 
 fn update_triggers(store: &Store) -> Vec<serde_json::Value> {

@@ -989,7 +989,11 @@ an analyzed plain top-level item blocked `task_lost` or `partial`: the resume's 
 for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
 `core::backlog::retry_refusal`: it refuses an item not blocked by a lost or partial task, an epic's child (its runner
 respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
-`backlog start`. Retry is `headwork backlog retry <id>` and the console's `backlog_retry`; they call the same op and refuse as it
+`backlog start`. A retry also revives an in-progress item whose linked task is `interrupted` by `process-lost` with its session `gone`
+(`core::backlog::retry_route`, `Revival`): the task is resumed in a fresh session at once through `resume::resume_interrupted`, and an
+`auto-resume` event is logged, so the tick's 12 h cap counts it. It is refused with the reason while dispatch is paused (or the machine is not
+in normal mode) or the project has no room; the refusal of `backlog start` ("task X already works on it") then also names that the task is
+interrupted, why it waits and when the tick resumes it (`resume_backlog::interrupted_note`). Retry is `headwork backlog retry <id>` and the console's `backlog_retry`; they call the same op and refuse as it
 does. An op's refusals are a typed `ops::refusal::Refusal`, which the console reports as a refusal; an error of any other type is a failure.
 
 ### Item to epic

@@ -15,8 +15,8 @@ use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::config::ParkPolicy;
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::{ParkedFacts, Trigger};
-use headwork_core::{JobState, MachineMode, RecapKind, SessionState, TaskShape, TaskState};
-use headwork_store::{JobRow, NewRecap, SessionRow, Store, Task, TaskId};
+use headwork_core::{JobState, MachineMode, RecapKind, SessionState, TaskState};
+use headwork_store::{JobRow, NewRecap, SessionRow, Store, Task};
 use serde::Serialize;
 
 use super::close::{close_pane, wait_until};
@@ -443,7 +443,7 @@ fn finish_session(
         &facts,
     )?;
     let snapshot = snapshot_worktree(store, env, &task)?;
-    let problem = stop_session(store, env, task.id, task.shape, target.session.as_ref())?;
+    let problem = stop_session(store, env, &task, target.session.as_ref())?;
     store.transition(
         task.id,
         &Trigger::Parked(ParkedFacts {
@@ -487,15 +487,15 @@ fn ref_exists(dir: &Path, reference: &str) -> bool {
 fn stop_session(
     store: &mut Store,
     env: &Env<'_>,
-    id: TaskId,
-    shape: TaskShape<TaskId>,
+    task: &Task,
     session: Option<&SessionRow>,
 ) -> Result<Option<String>> {
     let Some(session) = session else {
         return Ok(None);
     };
+    let id = task.id;
     let mut problem =
-        (!close_pane(env, shape, session)?).then(|| "the pane is still open".to_owned());
+        (!close_pane(store, env, task, session)?).then(|| "the pane is still open".to_owned());
     let records = session.processes();
     super::session_procs::end(env.home, &records)?.log(store, env.actor, Some(id), &session.id)?;
     let gone = wait_until(Duration::from_secs(10), || {

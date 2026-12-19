@@ -10,10 +10,12 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use headwork_core::TaskState;
 use headwork_core::backlog::{
     BackInProgress, BacklogActor, BacklogItem, BacklogSection, BlockReason, ItemKind, ItemStatus,
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, RetryFacts,
-    RetryPlan, StillBlocked, Target, block_note_from_error, resume_action, retry_refusal,
+    RetryPlan, RetryRoute, Revival, StillBlocked, Target, block_note_from_error, resume_action,
+    retry_route,
 };
 use headwork_core::{DecidedBy, PermissionMode, TaskRequest};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
@@ -271,12 +273,20 @@ pub struct Retried {
     /// Why the respawn was not counted, when counting it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncounted: Option<String>,
+    /// Whether the item's own interrupted task was resumed in a fresh session, not replaced by a new task.
+    pub resumed: bool,
 }
 
 impl Retried {
     /// The retry in words: the new task, the task it replaces and what went wrong around it.
     #[must_use]
     pub fn text(&self) -> String {
+        if self.resumed {
+            return format!(
+                "#{} resumed: {} runs in a new session\n",
+                self.respawned.item, self.respawned.task
+            );
+        }
         let mut text = format!(
             "#{} respawned as {}",
             self.respawned.item, self.respawned.task
@@ -295,12 +305,12 @@ impl Retried {
 /// The user's retry of a top-level plain item whose task was lost or ended partial (`docs/backlog.md`, section 15).
 ///
 /// It is the same respawn a resume makes, with its brief, its "Before the restart" handoff, its undo of a half-spawned task and its
-/// respawn count. Who may be retried is the core guard [`retry_refusal`]: the resume's respawn cap and its rule for a
+/// respawn count. Who may be retried is the core guard [`retry_route`]: the resume's respawn cap and its rule for a
 /// dropped task do not apply, since the retry is the user's own act, and it is counted.
 ///
 /// # Errors
 ///
-/// Refused as [`retry_refusal`] refuses (the item is not blocked as `task_lost` or `partial`, belongs to an epic or is
+/// Refused as [`retry_route`] refuses (the item is not blocked as `task_lost` or `partial`, belongs to an epic or is
 /// one, was never analyzed, or lost its analyzer); fails as the respawn does.
 pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     let item = store.backlog_item(id)?;
@@ -321,22 +331,146 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     } else {
         RetryPlan::Missing
     };
+    let interrupted = match &item.task {
+        Some(linked)
+            if matches!(
+                item.draft.status,
+                headwork_core::backlog::BacklogStatus::InProgress
+            ) =>
+        {
+            Some(store.task(TaskId(linked.id))?)
+        }
+        _ => None,
+    };
+    let revival = match &interrupted {
+        Some(task) => revival(store, task)?,
+        None => Revival::None,
+    };
     let facts = RetryFacts {
         block,
         has_parent: item.parent.is_some(),
         kind: item.kind,
         plan,
         lost_analyzer,
+        revival,
     };
-    if let Some(refusal) = retry_refusal(&facts) {
-        return Err(Refusal::wrong_state(format!("#{id} {refusal}")).into());
+    match retry_route(&facts) {
+        Err(refusal) => Err(Refusal::wrong_state(format!("#{id} {refusal}")).into()),
+        Ok(RetryRoute::Resume) => interrupted.as_ref().map_or_else(
+            || Err(Refusal::wrong_state(format!("#{id} has no interrupted task")).into()),
+            |task| resume_now(store, env, &item, task),
+        ),
+        Ok(RetryRoute::Respawn) => {
+            let done = respawn(store, env, &item, old_task)?;
+            Ok(Retried {
+                respawned: done.respawned,
+                queue: done.pumped,
+                unlinked: done.unlinked,
+                uncounted: done.uncounted,
+                resumed: false,
+            })
+        }
     }
-    let done = respawn(store, env, &item, old_task)?;
+}
+
+/// Whether a task can be resumed at once: it is interrupted by a lost session (`tick::lost_not_ended`) and neither a pause
+/// nor a lack of room holds a resume back.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn revival(store: &Store, task: &Task) -> Result<Revival> {
+    if task.state != TaskState::Interrupted || !super::tick::lost_not_ended(store, task.id)? {
+        return Ok(Revival::None);
+    }
+    if !super::dispatch::may_dispatch(store)? {
+        return Ok(Revival::Paused);
+    }
+    if store.room_refusal(task.id)?.is_some() {
+        return Ok(Revival::NoRoom);
+    }
+    Ok(Revival::Ready)
+}
+
+/// Why an interrupted task of an item is not worked on yet and when the tick resumes it, for the refusal of a start or
+/// a retry; `None` when the task is not interrupted by a lost session.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn interrupted_note(store: &Store, task: &Task) -> Result<Option<String>> {
+    let reason = match revival(store, task)? {
+        Revival::None => return Ok(None),
+        Revival::Paused => {
+            "dispatch is paused, so the tick resumes it once dispatch runs again".to_owned()
+        }
+        Revival::NoRoom => {
+            "its project has no room for a session now, so the tick resumes it once there is"
+                .to_owned()
+        }
+        Revival::Ready => {
+            let settle = store
+                .seconds_since_transition_to(task.id, TaskState::Interrupted)?
+                .map_or(0, |age| {
+                    super::tick::AUTO_RESUME_SETTLE_S.saturating_sub(age)
+                });
+            let capped = store
+                .seconds_since_event(task.id, super::tick::EVENT_AUTO_RESUME)?
+                .map_or(0, |age| super::tick::AUTO_RESUME_CAP_S.saturating_sub(age));
+            let wait = settle.max(capped);
+            if wait == 0 {
+                "the tick resumes it on its next pass".to_owned()
+            } else {
+                format!("the tick resumes it in about {} min", wait.div_ceil(60))
+            }
+        }
+    };
+    Ok(Some(format!(
+        "task {} is interrupted: its session was lost; {reason}, or resume it now with `backlog retry`",
+        task.name
+    )))
+}
+
+/// Resumes the interrupted task of an item in a fresh session at once, and records the `auto-resume` event the tick's
+/// 12 h cap counts.
+fn resume_now(
+    store: &mut Store,
+    env: &Env<'_>,
+    item: &BacklogItem,
+    task: &Task,
+) -> Result<Retried> {
+    let machine = store.machine_mode()?;
+    let resumed = super::resume::resume_interrupted(store, env, task, machine)?;
+    if let TaskOutcome::Skipped { reason } = &resumed.outcome {
+        return Err(Refusal::wrong_state(format!("#{} was not resumed: {reason}", item.id)).into());
+    }
+    let detail = serde_json::to_value(&resumed.outcome)?;
+    store.append_event(
+        env.actor,
+        Some(task.id),
+        None,
+        super::tick::EVENT_AUTO_RESUME,
+        &detail,
+    )?;
+    if let TaskOutcome::Failed { error } | TaskOutcome::Dropped { reason: error } = &resumed.outcome
+    {
+        return Err(anyhow::anyhow!(
+            "#{} could not be resumed: {error}",
+            item.id
+        ));
+    }
+    let name = task.name.to_string();
     Ok(Retried {
-        respawned: done.respawned,
-        queue: done.pumped,
-        unlinked: done.unlinked,
-        uncounted: done.uncounted,
+        respawned: Respawned {
+            item: item.id,
+            text: item.draft.text.clone(),
+            old_task: Some(name.clone()),
+            task: name,
+        },
+        queue: Vec::new(),
+        unlinked: None,
+        uncounted: None,
+        resumed: true,
     })
 }
 

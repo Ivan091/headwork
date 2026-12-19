@@ -526,6 +526,11 @@ impl Store {
             "UPDATE sessions SET host_workspace = ?1, host_surface = ?2, host_pane = ?3, host_place = ?4 WHERE id = ?5",
             params![place.workspace, place.surface, place.pane, kind, id],
         )?;
+        tx.execute(
+            "UPDATE sessions SET host_workspace = NULL, host_surface = NULL, host_pane = NULL, host_place = NULL
+             WHERE id <> ?1 AND host_surface = ?2 AND state NOT IN ('starting', 'live')",
+            params![id, place.surface],
+        )?;
         let data = serde_json::json!({
             "workspace": place.workspace,
             "surface": place.surface,
@@ -542,6 +547,24 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Forgets the places of every session that is not `starting` or `live` and sat in the host session `name`: the
+    /// host numbers surfaces from 0 again in a session it created anew, so those places name other panes now. Returns
+    /// how many sessions forgot theirs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn forget_gone_places_in(&self, name: &str) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET host_workspace = NULL, host_surface = NULL, host_pane = NULL, host_place = NULL
+             WHERE state NOT IN ('starting', 'live')
+               AND (substr(host_surface, 1, length(?1) + 1) = ?1 || ':'
+                    OR host_workspace = ?1
+                    OR substr(host_workspace, 1, length(?1) + 1) = ?1 || '#')",
+            params![name],
+        )?)
     }
 
     /// Records the host surface a session runs in when only the surface is known, such as a session started by

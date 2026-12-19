@@ -187,6 +187,16 @@ pub(super) fn workspace_for(
                 &serde_json::json!({ "note": note }),
             )?;
         }
+        for session in env.host.take_reset_sessions() {
+            let forgot = store.forget_gone_places_in(&session)?;
+            store.append_event(
+                env.actor,
+                Some(task.id),
+                None,
+                "host-places-forgotten",
+                &serde_json::json!({ "host_session": session, "sessions": forgot }),
+            )?;
+        }
         record_host_events(store, env.host, env.actor, Some(task.id))?;
         return Ok(ensured);
     };

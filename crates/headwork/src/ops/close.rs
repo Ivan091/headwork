@@ -956,7 +956,7 @@ fn finish_claimed(
     let mut pane_gone = true;
     if let Some(session) = &session {
         super::exit::ask_session(store, env, ExitMode::Outside, Some(id), session)?;
-        pane_gone = close_pane(env, task.shape, session)?;
+        pane_gone = close_pane(store, env, &task, session)?;
         session_procs::end_all(env.home, session)?.log(store, env.actor, Some(id), &session.id)?;
     }
     let records = session
@@ -1092,9 +1092,13 @@ fn finalize_jobs(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<()> {
 
 /// Closes the session's pane, or its workspace when the pane is the last thing in it, then ends the host's program.
 /// Returns whether the pane is gone.
+///
+/// A recorded surface the host now shows another task's program in is not this task's any more (Zellij numbers panes
+/// from 0 again in a new session): it is left alone, logged as `stale-place-skipped`, and counts as gone.
 pub(super) fn close_pane(
+    store: &Store,
     env: &Env<'_>,
-    shape: TaskShape<TaskId>,
+    task: &Task,
     session: &SessionRow,
 ) -> Result<bool> {
     let host = env.host;
@@ -1105,12 +1109,15 @@ pub(super) fn close_pane(
     else {
         return Ok(true);
     };
+    if skip_foreign(store, env, task, &surface)? {
+        return Ok(true);
+    }
     let workspace = session
         .host_workspace
         .as_deref()
         .map(|w| WorkspaceId(w.to_owned()));
     if surface_present(host, workspace.as_ref(), &surface)? {
-        close_surface_or_workspace(env, shape, workspace.as_ref(), &surface)?;
+        close_surface_or_workspace(env, task.shape, workspace.as_ref(), &surface)?;
     }
     for pane in host.panes()? {
         if pane.surface == surface && pane.running {
@@ -1119,6 +1126,55 @@ pub(super) fn close_pane(
     }
     Ok(!surface_present(host, workspace.as_ref(), &surface)?)
 }
+
+/// The label of another program running in `surface`, when the host shows one there: the surface then belongs to
+/// another task, not to `task`. A pane with no label (a host that keeps none) never counts as another's.
+///
+/// # Errors
+///
+/// Returns the host's failure.
+pub(super) fn foreign_label(
+    host: &dyn TerminalHost,
+    task: &Task,
+    surface: &SurfaceId,
+) -> Result<Option<String>> {
+    let own = super::label(task);
+    Ok(host
+        .panes()?
+        .into_iter()
+        .find(|pane| {
+            pane.running && &pane.surface == surface && !pane.label.is_empty() && pane.label != own
+        })
+        .map(|pane| pane.label))
+}
+
+/// Whether `surface` now holds another program than the task's own; when it does, logs `stale-place-skipped` with the
+/// task, the surface and the label found, and the caller leaves the surface alone.
+///
+/// # Errors
+///
+/// Returns the host's or the store's failure.
+pub(super) fn skip_foreign(
+    store: &Store,
+    env: &Env<'_>,
+    task: &Task,
+    surface: &SurfaceId,
+) -> Result<bool> {
+    let Some(found) = foreign_label(env.host, task, surface)? else {
+        return Ok(false);
+    };
+    store.append_event(
+        env.actor,
+        Some(task.id),
+        None,
+        EVENT_STALE_PLACE_SKIPPED,
+        &serde_json::json!({ "task": task.name.to_string(), "surface": surface.as_str(), "label": found }),
+    )?;
+    Ok(true)
+}
+
+/// The event logged when a task's recorded surface holds another task's program and is left alone.
+pub const EVENT_STALE_PLACE_SKIPPED: &str = "stale-place-skipped";
 
 pub(super) fn surface_present(
     host: &dyn TerminalHost,

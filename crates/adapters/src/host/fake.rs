@@ -34,6 +34,7 @@ struct State {
     ping_error: Option<&'static str>,
     events: Vec<HostEvent>,
     deleted: Option<()>,
+    resets: Vec<String>,
 }
 
 impl State {
@@ -180,6 +181,21 @@ impl FakeHost {
         let surface = SurfaceId(state.id("surf"));
         state.add_to_first_pane(&ws, surface.clone());
         surface
+    }
+
+    /// Restarts the host as a Zellij session reset does: every workspace, pane and surface is gone and the numbering
+    /// starts from 0 again, so the next ids repeat the first ones. `session` is what [`TerminalHost::take_reset_sessions`]
+    /// reports afterwards.
+    pub fn reset_numbering(&self, session: &str) {
+        let mut state = self.state.borrow_mut();
+        state.next = 0;
+        state.workspaces.clear();
+        state.trees.clear();
+        state.panes.clear();
+        state.states.clear();
+        state.screens.clear();
+        state.resets.push(session.to_owned());
+        state.calls.push(format!("reset {session}"));
     }
 
     /// Adds a surface state, as `agent-state` reports it.
@@ -358,6 +374,10 @@ impl TerminalHost for FakeHost {
             text: title.to_owned(),
         });
         Ok((id, true))
+    }
+
+    fn take_reset_sessions(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.borrow_mut().resets)
     }
 
     fn take_events(&self) -> Vec<HostEvent> {

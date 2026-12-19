@@ -1121,6 +1121,7 @@ pub struct Zellij<R> {
     labels: PathBuf,
     shell: PathBuf,
     notes: std::sync::Mutex<Vec<String>>,
+    resets: std::sync::Mutex<Vec<String>>,
     per_project: bool,
     shared: BTreeSet<String>,
     client_wait: Duration,
@@ -1138,6 +1139,7 @@ impl<R: Runner> Zellij<R> {
             labels,
             shell: crate::shell::default_shell(),
             notes: std::sync::Mutex::new(Vec::new()),
+            resets: std::sync::Mutex::new(Vec::new()),
             per_project: false,
             shared: BTreeSet::new(),
             client_wait: CLIENT_WAIT,
@@ -1853,6 +1855,9 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         if sessions.is_exited(&name) {
             tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop))?;
             drop(std::fs::remove_dir_all(self.labels.join(&name)));
+            if let Ok(mut resets) = self.resets.lock() {
+                resets.push(name.clone());
+            }
             self.record_note(format!(
                 "deleted the exited Zellij session `{name}` before creating it again, so its old panes are not resurrected"
             ));
@@ -2179,6 +2184,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         };
         Ok(unless_gone(self.tabs(session))?
             .is_some_and(|tabs| tabs.iter().any(|listed| listed.tab_id == tab)))
+    }
+
+    fn take_reset_sessions(&self) -> Vec<String> {
+        self.resets
+            .lock()
+            .map(|mut resets| std::mem::take(&mut *resets))
+            .unwrap_or_default()
     }
 
     fn take_notes(&self) -> Vec<String> {
