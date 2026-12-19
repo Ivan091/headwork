@@ -842,7 +842,7 @@ fn resume_brings_each_lead_back_before_its_parts_and_the_parts_become_tabs_again
         .collect::<Vec<_>>();
     assert_eq!(
         created,
-        ["new-workspace demo-plan", "new-workspace demo-plan"],
+        ["new-workspace plan", "new-workspace plan"],
         "only the lead makes a workspace, at spawn and at resume"
     );
 }
