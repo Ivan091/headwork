@@ -100,13 +100,7 @@ fn pass(
         return Ok(false);
     }
     reconcile(store, env, failed)?;
-    let limit = env.config.watch.many_sessions;
-    let live = store.live_session_pids()?.len();
-    let mut room = (limit != 0).then(|| {
-        usize::try_from(limit)
-            .unwrap_or(usize::MAX)
-            .saturating_sub(live)
-    });
+    let mut room = session_room(store, env)?;
     let mut wip = match kanban::wip(store) {
         Ok(wip) => wip,
         Err(error) => {
@@ -141,6 +135,22 @@ fn pass(
         }
     }
     Ok(true)
+}
+
+/// How many more sessions `[watch] many_sessions` leaves room for; `None` when it sets no limit. The runner's pass and the
+/// reply of a planned add (`ops::backlog::waits_because`) both read it.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn session_room(store: &Store, env: &Env<'_>) -> Result<Option<usize>> {
+    let limit = env.config.watch.many_sessions;
+    let live = store.live_session_pids()?.len();
+    Ok((limit != 0).then(|| {
+        usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(live)
+    }))
 }
 
 /// Claims and starts candidate `item` when it is ready; an error before the claim is the caller's to log, one after it

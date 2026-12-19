@@ -151,6 +151,16 @@ impl World {
     }
 }
 
+fn env_of(w: &World) -> Env<'_> {
+    Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    }
+}
+
 fn planned(text: &str) -> Value {
     json!({ "project": "demo", "text": text, "brief": BRIEF, "start": "go" })
 }
@@ -448,7 +458,7 @@ fn the_reply_names_an_open_dependency() {
         )
         .unwrap();
     let item = w.store.backlog_item(second.id).unwrap();
-    let why = headwork::ops::backlog::waits_because(&w.store, &item).unwrap();
+    let why = headwork::ops::backlog::waits_because(&w.store, &env_of(&w), &item).unwrap();
     assert_eq!(why, format!("waits for #{}", first.id));
 }
 
@@ -519,4 +529,107 @@ fn a_worker_session_has_no_start_and_no_planned_add() {
     let (error, reply) = w.call(WORKER, Role::Worker, "backlog_add", &planned("Forged"));
     assert!(error, "{reply}");
     assert!(w.ids().is_empty(), "nothing written: {reply}");
+}
+
+#[test]
+fn an_epic_and_a_project_this_machine_does_not_run_fall_back_to_an_idea() {
+    let mut w = world("");
+    w.typed();
+    let draft = plain_draft("An epic");
+    let shape = ItemShape {
+        kind: Some(headwork_core::backlog::ItemKind::Epic),
+        ..ItemShape::default()
+    };
+    let plan = ItemPlan {
+        brief: Some(BRIEF.to_owned()),
+        task_kind: Some("code".to_owned()),
+        ..ItemPlan::default()
+    };
+    let stored = w
+        .store
+        .add_planned_backlog_item(&PlannedAdd {
+            draft: &draft,
+            title: None,
+            mover: BacklogActor::User,
+            shape: &shape,
+            desk: DeskPlan {
+                by: Actor::Desk,
+                has_project: true,
+                request: DeskPlanRequest {
+                    session: DESK,
+                    kind: "code",
+                    kind_listed: true,
+                    kind_main_only: false,
+                },
+                plan: &plan,
+            },
+        })
+        .unwrap();
+    let reason = stored.idea_because.unwrap();
+    assert!(reason.contains("epic"), "{reason}");
+    assert!(stored.item.go_at.is_none());
+    let mut other = planned("Elsewhere");
+    other["project"] = json!("not-run-here");
+    let (error, reply) = w.add(&other);
+    assert!(!error && reply.contains("added as an idea"), "{reply}");
+    assert_eq!(w.ids().len(), 2);
+}
+
+#[test]
+fn an_analysis_that_cannot_start_is_reported_beside_the_added_item() {
+    let mut w = world("");
+    w.typed();
+    w.store.pause_dispatch(None, Actor::User).unwrap();
+    let mut arguments = planned("Analyze while paused");
+    arguments["start"] = json!("analyze");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(
+        reply.contains(&format!("the analysis of #{id} did not start")),
+        "{reply}"
+    );
+    is_idea(&w, id);
+}
+
+#[test]
+fn the_reply_names_a_machine_that_is_not_normal_and_a_full_session_room() {
+    let mut w = world("");
+    w.typed();
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::User)
+        .unwrap();
+    let (error, reply) = w.add(&planned("Parked"));
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(
+        reply.starts_with(&format!("#{id} waits: machine mode")),
+        "{reply}"
+    );
+
+    let mut w = world(
+        "[watch]
+many_sessions = 3
+",
+    );
+    w.typed();
+    let (_, first) = w.add(&planned("First"));
+    assert!(first.contains("started"), "{first}");
+    let (error, second) = w.add(&planned("Second"));
+    assert!(!error, "{second}");
+    let id = w.ids()[1];
+    assert!(
+        second.starts_with(&format!("#{id} waits: no free session")),
+        "{second}"
+    );
+}
+
+#[test]
+fn an_add_with_no_start_takes_the_go_by_default() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Default");
+    arguments.as_object_mut().unwrap().remove("start");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error && reply.contains("started"), "{reply}");
 }

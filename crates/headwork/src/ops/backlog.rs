@@ -798,7 +798,27 @@ pub fn add_planned(
         .task_kind
         .clone()
         .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
-    let project = planned_item_project(env.config, request.project.trim())?;
+    let project = match planned_item_project(env.config, request.project.trim()) {
+        Ok(project) => project,
+        Err(error) => {
+            let shape = ItemShape {
+                plan,
+                ..request.shape.clone()
+            };
+            let idea = AddRequest {
+                shape,
+                ..request.clone()
+            };
+            let item = add_item_for(store, env, &idea, backlog_actor(env.actor), None)?;
+            return Ok(PlannedAdded {
+                reply: format!(
+                    "{}: added as an idea, not started: {error:#}\n",
+                    item.line()
+                ),
+                item,
+            });
+        }
+    };
     let draft = draft_of(store, request)?;
     let brief = plan.brief.clone().unwrap_or_else(|| {
         item_brief(&ItemBrief {
@@ -836,7 +856,6 @@ pub fn add_planned(
             plan: &planned_plan,
         },
     })?;
-    let id = stored.item.id;
     if let Some(reason) = stored.idea_because {
         return Ok(PlannedAdded {
             reply: format!(
@@ -846,12 +865,32 @@ pub fn add_planned(
             item: stored.item,
         });
     }
+    Ok(pump_planned(store, env, stored.item, session, brief))
+}
+
+/// Stores the `Desk plan` output of committed planned item `planned`, pumps and tells what became of it; a failure after the
+/// commit is a line of the reply, never an error, so a retry cannot add the item twice.
+fn pump_planned(
+    store: &mut Store,
+    env: &Env<'_>,
+    planned: BacklogItem,
+    session: &str,
+    brief: String,
+) -> PlannedAdded {
+    let id = planned.id;
     let mut lines = Vec::new();
-    let plan_brief = store.backlog_plan(id)?.brief.unwrap_or(brief);
-    if let Err(error) = super::outputs::store_desk_plan(store, env, id, session, &plan_brief) {
-        lines.push(format!(
-            "#{id}: the Desk plan output was not stored: {error:#}"
-        ));
+    match store.backlog_plan(id) {
+        Ok(stored_plan) => {
+            let plan_brief = stored_plan.brief.unwrap_or(brief);
+            if let Err(error) =
+                super::outputs::store_desk_plan(store, env, id, session, &plan_brief)
+            {
+                lines.push(format!(
+                    "#{id}: the Desk plan output was not stored: {error:#}"
+                ));
+            }
+        }
+        Err(error) => lines.push(format!("#{id}: the stored plan was not read: {error:#}")),
     }
     let pumped = match super::spawn::pump(store, env) {
         Ok(pumped) => pumped,
@@ -860,9 +899,11 @@ pub fn add_planned(
             Vec::new()
         }
     };
-    let item = store.backlog_item(id)?;
+    let item = store.backlog_item(id).unwrap_or(planned);
     let own_task = item.task.as_ref().map(|task| task.name.clone());
-    let status = planned_status(store, &item, &pumped)?;
+    let status = planned_status(store, env, &item, &pumped).unwrap_or_else(|error| {
+        format!("#{id} was added with its go; its state was not read: {error:#}")
+    });
     let mut reply = format!("{status}\n");
     for pumped in pumped
         .iter()
@@ -875,21 +916,24 @@ pub fn add_planned(
         reply.push_str(&line);
         reply.push('\n');
     }
-    Ok(PlannedAdded { item, reply })
+    PlannedAdded { item, reply }
 }
 
 /// What became of planned item `item` after the pump: `#<id> started <task>`, `#<id> failed: <error>` or `#<id> waits: <why>`.
-fn planned_status(store: &Store, item: &BacklogItem, pumped: &[Pumped]) -> Result<String> {
+fn planned_status(
+    store: &Store,
+    env: &Env<'_>,
+    item: &BacklogItem,
+    pumped: &[Pumped],
+) -> Result<String> {
     let id = item.id;
     if let Some(task) = &item.task {
-        let failed = pumped.iter().find_map(|pumped| match &pumped.outcome {
-            Outcome::Failed { error } if pumped.name == task.name => Some(error.as_str()),
-            Outcome::Started { .. } | Outcome::Waiting { .. } | Outcome::Failed { .. } => None,
+        let own = pumped.iter().find(|pumped| pumped.name == task.name);
+        return Ok(match own.map(|pumped| &pumped.outcome) {
+            Some(Outcome::Failed { error }) => format!("#{id} failed: {error}"),
+            Some(Outcome::Waiting { reason }) => format!("#{id} waits: {reason}"),
+            Some(Outcome::Started { .. }) | None => format!("#{id} started {}", task.name),
         });
-        return Ok(failed.map_or_else(
-            || format!("#{id} started {}", task.name),
-            |error| format!("#{id} failed: {error}"),
-        ));
     }
     if let BacklogStatus::Blocked(block) = &item.draft.status
         && block.reason == BlockReason::TaskLost
@@ -897,7 +941,7 @@ fn planned_status(store: &Store, item: &BacklogItem, pumped: &[Pumped]) -> Resul
         let note = block.note.as_deref().unwrap_or("the task was lost");
         return Ok(format!("#{id} failed: {note}"));
     }
-    Ok(format!("#{id} waits: {}", waits_because(store, item)?))
+    Ok(format!("#{id} waits: {}", waits_because(store, env, item)?))
 }
 
 /// Why planned item `item` is not started: the first that holds of the dispatch pause, an open dependency, a start hold and a
@@ -906,7 +950,7 @@ fn planned_status(store: &Store, item: &BacklogItem, pumped: &[Pumped]) -> Resul
 /// # Errors
 ///
 /// Fails when the store does.
-pub fn waits_because(store: &Store, item: &BacklogItem) -> Result<String> {
+pub fn waits_because(store: &Store, env: &Env<'_>, item: &BacklogItem) -> Result<String> {
     if !store.dispatch()?.is_running() {
         return Ok("dispatch paused".to_owned());
     }
@@ -928,6 +972,18 @@ pub fn waits_because(store: &Store, item: &BacklogItem) -> Result<String> {
         && held >= limit
     {
         return Ok(format!("In progress {held}/{limit}"));
+    }
+    if !super::dispatch::may_dispatch(store)? {
+        return Ok(format!("machine mode {}", store.machine_mode()?));
+    }
+    if super::items::session_room(store, env)? == Some(0) {
+        return Ok(format!(
+            "no free session: `[watch] many_sessions` is {}",
+            env.config.watch.many_sessions
+        ));
+    }
+    if !super::kanban::wip(store)?.pull_allowed() {
+        return Ok("the In progress or Needs you limit is reached".to_owned());
     }
     Ok("the item runner takes it at its next pass".to_owned())
 }
