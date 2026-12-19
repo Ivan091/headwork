@@ -159,6 +159,35 @@ fn branch_prs(store: &Store, env: &Env<'_>, git: &dyn GitHost, task: &Task) -> R
     Ok(found)
 }
 
+/// The states of the tasks whose pull requests the tick looks up each pass.
+pub const LOOKED_UP_STATES: [TaskState; 4] = [
+    TaskState::Working,
+    TaskState::InReview,
+    TaskState::Merged,
+    TaskState::Interrupted,
+];
+
+/// The recorded pull requests [`lookup`] asks the host about for the tasks `ids`: not merged yet, once each, none for a task
+/// in the main checkout.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn urls_to_look_up(store: &Store, ids: &[headwork_store::TaskId]) -> Result<Vec<String>> {
+    let mut urls: Vec<String> = Vec::new();
+    for id in ids {
+        if store.task(*id)?.in_main {
+            continue;
+        }
+        for recorded in store.recorded_prs(*id)? {
+            if recorded.state != PrState::Merged.as_str() && !urls.contains(&recorded.url) {
+                urls.push(recorded.url);
+            }
+        }
+    }
+    Ok(urls)
+}
+
 /// Asks the git host again for the pull requests of queued tasks' ending dependencies not counted merged yet.
 ///
 /// A dependency closed straight from `in_review` then counts once its pull requests merged. A lookup that fails is

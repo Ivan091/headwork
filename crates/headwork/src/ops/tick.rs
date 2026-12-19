@@ -1614,12 +1614,7 @@ impl<'b> Run<'_, 'b> {
                 self.name_items(&task)?;
             }
         }
-        for state in [
-            TaskState::Working,
-            TaskState::InReview,
-            TaskState::Merged,
-            TaskState::Interrupted,
-        ] {
+        for state in super::prs::LOOKED_UP_STATES {
             for id in self.store.tasks_in(state)? {
                 let task = self.store.task(id)?;
                 if task.in_main {
@@ -1641,25 +1636,10 @@ impl<'b> Run<'_, 'b> {
     /// a merge: all the host is asked about in this pass.
     fn pr_urls_to_look_up(&self) -> Result<Vec<String>> {
         let mut ids = self.store.unsettled_dependencies()?;
-        for state in [
-            TaskState::Working,
-            TaskState::InReview,
-            TaskState::Merged,
-            TaskState::Interrupted,
-        ] {
+        for state in super::prs::LOOKED_UP_STATES {
             ids.extend(self.store.tasks_in(state)?);
         }
-        let mut urls: Vec<String> = Vec::new();
-        for id in ids {
-            for recorded in self.store.recorded_prs(id)? {
-                if recorded.state != headwork_adapters::git::PrState::Merged.as_str()
-                    && !urls.contains(&recorded.url)
-                {
-                    urls.push(recorded.url);
-                }
-            }
-        }
-        Ok(urls)
+        super::prs::urls_to_look_up(self.store, &ids)
     }
 
     fn pr_comments(&mut self) -> Result<()> {

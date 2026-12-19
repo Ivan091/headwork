@@ -827,7 +827,7 @@ impl Gh {
                 message: error.to_string(),
             },
         })?;
-        if ran.success() || ran.stdout.contains("\"data\":{") {
+        if ran.success() || holds_data(&ran.stdout) {
             return Ok(ran.stdout);
         }
         Err(GitHostError::Failed {
@@ -1449,8 +1449,15 @@ pub fn parse_pr(text: &str) -> Result<PrInfo, serde_json::Error> {
     Ok(pr_of(raw))
 }
 
+/// Whether `text` is a GraphQL answer with a `data` object, whatever its spacing; `gh` exits 1 for an answer whose errors
+/// list is not empty even when most aliases were read.
+fn holds_data(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|value| value.get("data").is_some_and(serde_json::Value::is_object))
+}
+
 const TARGET_FIELDS: &str = "number state url createdAt title headRefName headRefOid reviewDecision mergeable mergedAt \
-commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename \
+commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes { __typename \
 ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }";
 
 fn targets_query(numbers: &[i64]) -> String {
@@ -1522,8 +1529,15 @@ pub fn parse_targets(
                 let rollup = raw
                     .commits
                     .and_then(|commits| commits.nodes.into_iter().next())
-                    .and_then(|node| node.commit.status_check_rollup)
-                    .map(|rollup| rollup.contexts.nodes);
+                    .and_then(|node| node.commit.status_check_rollup);
+                if rollup
+                    .as_ref()
+                    .is_some_and(|rollup| rollup.contexts.next_cursor().is_some())
+                {
+                    found.push(None);
+                    continue;
+                }
+                let rollup = rollup.map(|rollup| rollup.contexts.nodes);
                 Some(pr_of(RawPr {
                     number: raw.number,
                     state: raw.state,
@@ -2043,6 +2057,21 @@ mod tests {
             (PrState::Merged, ChecksState::None)
         );
         assert!(parse_targets("{}", &[7]).is_err());
+    }
+
+    #[test]
+    fn a_pull_request_with_more_than_a_page_of_checks_is_left_to_the_full_read() {
+        let text = r#"{"data":{"repository":{"p7":{"number":7,"state":"OPEN","url":"https://github.com/o/r/pull/7",
+            "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":true,"endCursor":"c"},
+            "nodes":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]}}}}]}}}}}"#;
+        assert!(parse_targets(text, &[7]).unwrap()[0].is_none());
+    }
+
+    #[test]
+    fn an_answer_with_data_is_kept_whatever_its_spacing_and_one_without_is_not() {
+        assert!(holds_data(r#"{"data": {"r0": null}, "errors": []}"#));
+        assert!(!holds_data(r#"{"data":null,"errors":[{}]}"#));
+        assert!(!holds_data("not json"));
     }
 
     #[test]
