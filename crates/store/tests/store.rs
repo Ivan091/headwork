@@ -252,15 +252,15 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
         strings(
             "SELECT role || ' ' || coalesce(host_pane, '-') || ' ' || coalesce(dir, '-') FROM sessions ORDER BY id"
         ),
-        ["worker p1 -", "orchestrator - S:/Code"],
+        ["worker p1 -", "worker - S:/Code"],
         "roles renamed, other columns kept"
     );
     assert_eq!(
         strings("SELECT actor || ' ' || type || ' ' || data FROM events ORDER BY id"),
         [
-            "orchestrator park-orchestrator {\"session\": \"r\"}",
+            "user park-orchestrator {\"session\": \"r\"}",
             "hook would-deny {\"rule\":\"worker-edit-outside\"}",
-            "user rule-test {\"role\":\"orchestrator\",\"result\":{\"rule\":\"orchestrator-git\"}}",
+            "user rule-test {\"role\":\"worker\",\"result\":{\"rule\":\"orchestrator-git\"}}",
             "worker note not json",
         ],
         "events renamed"
@@ -2311,26 +2311,6 @@ fn the_backlog_migration_renames_the_tables_and_the_event_types_and_keeps_the_ro
         (text.as_str(), task, status.as_str()),
         ("Keep me", None, "backlog"),
         "the item stays; 0031 drops a link to a task the store never had"
-    );
-    let mut files = conn
-        .prepare("SELECT path, export_hash, configured_at FROM backlog_files ORDER BY path")
-        .unwrap();
-    let files: Vec<(String, Option<String>, Option<String>)> = files
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(
-        files,
-        [
-            ("S:/x/never.md".to_owned(), None, None),
-            (
-                "S:/x/todo.md".to_owned(),
-                Some("abc".to_owned()),
-                Some("2026-11-26T10:00:00.000Z".to_owned())
-            ),
-        ],
-        "an exported file counts as the configured one it was"
     );
     let mut statement = conn.prepare("SELECT type FROM events ORDER BY id").unwrap();
     let kinds: Vec<String> = statement

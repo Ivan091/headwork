@@ -185,3 +185,63 @@ fn a_fresh_store_has_none_of_the_dropped_table_or_columns() {
         assert_eq!(found, 0, "{table}.{column} is gone");
     }
 }
+
+#[test]
+fn migration_0070_rewrites_the_retired_spellings_and_drops_the_backlog_file_table() {
+    use headwork_store::{MIGRATIONS, migrate};
+    use rusqlite::Connection;
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    for sql in &MIGRATIONS[..69] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 69).unwrap();
+    conn.execute_batch(
+        "INSERT INTO events (at, actor, type, data) VALUES ('t', 'orchestrator', 'x', '{\"role\":\"orchestrator\"}');
+         INSERT INTO events (at, actor, type, data) VALUES ('t', 'root', 'x', '{}');
+         INSERT INTO events (at, actor, type, data) VALUES ('t', 'child', 'x', '{}');
+         INSERT INTO events (at, actor, type, data) VALUES ('t', 'tick', 'x', '{}');
+         INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at)
+             VALUES ('s1', 'orchestrator', 'root', 'pane', 'wmux', 'ended', 't');
+         INSERT INTO usage_daily (day, session_id, role, dir, model, responses, input, cache_write_5m, cache_write_1h,
+                                  cache_read, output, thinking, web_searches, web_fetches)
+             VALUES ('d', 's1', 'orchestrator', 'x', 'm', 1, 1, 1, 1, 1, 1, 1, 1, 1);",
+    )
+    .unwrap();
+    assert_eq!(
+        migrate(&mut conn).unwrap(),
+        i64::try_from(MIGRATIONS.len()).unwrap()
+    );
+    let actors: Vec<String> = conn
+        .prepare("SELECT actor FROM events ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(actors, ["user", "user", "worker", "tick"]);
+    let role: String = conn
+        .query_row(
+            "SELECT json_extract(data, '$.role') FROM events WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(role, "worker");
+    let session: String = conn
+        .query_row("SELECT role FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(session, "worker");
+    let usage: String = conn
+        .query_row("SELECT role FROM usage_daily", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(usage, "unmanaged");
+    let table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'backlog_files'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(table, 0, "the table is gone");
+}

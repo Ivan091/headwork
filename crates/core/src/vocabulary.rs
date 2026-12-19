@@ -1,8 +1,7 @@
 //! Closed sets of words stored as text: task and machine states, models, actors.
 //!
 //! A word may have older spellings after `|`: they still parse, from a store, an environment or an event log written
-//! before a rename or a removal, and are never written. Workers were called children until 2026-11-14; the orchestrator
-//! session was removed on 2026-12-08 and what it stored reads as a user's or a worker's.
+//! before a rename or a removal, and are never written.
 
 use std::fmt;
 use std::str::FromStr;
@@ -107,7 +106,7 @@ pub(crate) use text_enum;
 text_enum!(
     /// Where a task is in its lifecycle (design section 2.3).
     TaskState, "task state" {
-        /// Waiting for a slot, its dependency or the Fable approval.
+        /// Waiting for its dependency or the Fable approval.
         Queued => "queued",
         /// A pane and launcher are starting; no `SessionStart` seen yet.
         Spawning => "spawning",
@@ -144,10 +143,9 @@ impl TaskState {
         !matches!(self, Self::Closed)
     }
 
-    /// Whether the task has a live or closing session. "Worker slot" is the old name: session caps were removed on
-    /// 2026-12-03 and nothing is limited by it (`docs/glossary.md`).
+    /// Whether the task has a live or closing session.
     #[must_use]
-    pub const fn takes_slot(self) -> bool {
+    pub const fn has_session(self) -> bool {
         match self {
             Self::Spawning
             | Self::Working
@@ -165,12 +163,11 @@ impl TaskState {
         }
     }
 
-    /// Whether the task occupies a worker slot, knowing whether its newest session is over (ended, gone, or never
-    /// started): a task in `closing` whose session is over runs nothing and only waits on its worktree, so it frees its
-    /// slot.
+    /// Whether the task holds a session, knowing whether its newest session is over (ended, gone, or never
+    /// started): a task in `closing` whose session is over runs nothing and only waits on its worktree.
     #[must_use]
-    pub const fn holds_slot(self, session_over: bool) -> bool {
-        self.takes_slot() && !(session_over && matches!(self, Self::Closing))
+    pub const fn holds_session(self, session_over: bool) -> bool {
+        self.has_session() && !(session_over && matches!(self, Self::Closing))
     }
 }
 
@@ -290,9 +287,9 @@ text_enum!(
     /// Who caused an event.
     Actor, "actor" {
         /// A worker session.
-        Worker => "worker" | "child",
-        /// A person at the CLI; also what events written by the retired orchestrator session read as.
-        User => "user" | "orchestrator" | "root",
+        Worker => "worker",
+        /// A person at the CLI.
+        User => "user",
         /// The watchdog tick.
         Tick => "tick",
         /// A Claude Code hook.
@@ -658,11 +655,10 @@ impl Resolution {
 }
 
 text_enum!(
-    /// A session's role. The retired orchestrator role (and `root`, `child`) is read as [`Role::Worker`], so an
-    /// `Option<Role>` carries only whether a role is present.
+    /// A session's role.
     Role, "role" {
-        /// A task session; sessions stored by the retired orchestrator read as workers.
-        Worker => "worker" | "child" | "orchestrator" | "root",
+        /// A task session.
+        Worker => "worker",
         /// The console: an on-demand session the user opens to steer headwork, with no task (`headwork console`).
         Console => "console",
         /// The desk: an on-demand general session with no task and no worktree (`headwork desk`).
@@ -676,23 +672,23 @@ text_enum!(
         /// A session runs a command only the user runs (publish, upload, release, login).
         UserOnly => "user-only",
         /// A worker edits a file outside its worktree, the temp folder and the configured writable folders.
-        WorkerEditOutside => "worker-edit-outside" | "child-edit-outside",
+        WorkerEditOutside => "worker-edit-outside",
         /// A worker edits a file under one of its project's read-only paths.
-        WorkerReadOnly => "worker-read-only" | "child-read-only",
+        WorkerReadOnly => "worker-read-only",
         /// A worker commits or pushes on the default branch.
-        WorkerDefaultBranch => "worker-default-branch" | "child-default-branch",
+        WorkerDefaultBranch => "worker-default-branch",
         /// A worker pushes to a repository its project does not allow.
-        WorkerPushRepo => "worker-push-repo" | "child-push-repo",
+        WorkerPushRepo => "worker-push-repo",
         /// A worker force pushes without a lease, or leases a branch that is not its own task branch.
         WorkerForcePush => "worker-force-push",
         /// A worker uses a global delivery skill where its project names its own delivery command.
-        WorkerGlobalSkill => "worker-global-skill" | "child-global-skill",
+        WorkerGlobalSkill => "worker-global-skill",
         /// A worker starts a Fable subagent without the user's approval.
-        WorkerFable => "worker-fable" | "child-fable",
+        WorkerFable => "worker-fable",
         /// A worker starts an Opus subagent without an `Opus because:` line in its prompt.
         SubagentOpus => "subagent-opus",
         /// A worker starts a long job in the background instead of registering it.
-        WorkerLongJob => "worker-long-job" | "child-long-job",
+        WorkerLongJob => "worker-long-job",
         /// A worker runs cargo build, test, clippy or bench, or `check.sh`, outside `headwork gate run` or `heavy.sh`.
         HeavyUngated => "heavy-ungated",
         /// A worker runs `git reset --soft` onto a remote-tracking ref (`origin/...`, `@{u}`), which a fetch moves under it.
@@ -711,7 +707,7 @@ text_enum!(
         /// `HEADWORK_SESSION` or `HEADWORK_ROLE` anywhere on the line, whatever the program, or removes one; names any
         /// of the three on a PowerShell line, a read too; hides a headwork command in a shell fed from stdin;
         /// nests launchers too deep to read; or runs `powershell -EncodedCommand`.
-        WorkerAdmin => "worker-admin" | "child-admin",
+        WorkerAdmin => "worker-admin",
         /// A worker runs a git write (commit, push, reset...) against a folder outside its writable folders.
         WorkerGitOutside => "worker-git-outside",
         /// The console edits a file outside the scratchpad and the headwork `config.toml`.
@@ -902,7 +898,7 @@ text_enum!(
         Stuck => "stuck",
         /// A queued task waits on a dependency that will never be merged.
         DeadDependency => "dead-dependency",
-        /// A session idle at its prompt in `in_review` or `merged` gave up its worker slot.
+        /// A session idle at its prompt in `in_review` or `merged` went idle.
         IdleSlot => "idle-slot",
         /// More sessions are live than `[watch] many_sessions`; sessions are not capped, so this only tells.
         ManySessions => "many-sessions",
@@ -1028,7 +1024,7 @@ text_enum!(
         /// A helper session a worker opened with `helper_tab`.
         Helper => "helper",
         /// A Claude session headwork did not start.
-        Unmanaged => "unmanaged" | "orchestrator",
+        Unmanaged => "unmanaged",
         /// The console session.
         Console => "console",
         /// The desk session.
@@ -1164,25 +1160,16 @@ mod tests {
     }
 
     #[test]
-    fn old_role_spellings_parse_and_new_ones_are_written() {
-        assert_eq!("root".parse::<Role>(), Ok(Role::Worker), "root");
-        assert_eq!(
-            "orchestrator".parse::<Actor>(),
-            Ok(Actor::User),
-            "removed orchestrator actor"
+    fn old_role_spellings_are_refused_and_new_ones_are_written() {
+        for old in ["root", "orchestrator", "child"] {
+            assert!(old.parse::<Role>().is_err(), "{old} role");
+            assert!(old.parse::<Actor>().is_err(), "{old} actor");
+        }
+        assert!(
+            "orchestrator".parse::<UsageRole>().is_err(),
+            "orchestrator usage"
         );
-        assert_eq!(
-            "orchestrator".parse::<UsageRole>(),
-            Ok(UsageRole::Unmanaged),
-            "removed orchestrator usage"
-        );
-        assert_eq!("child".parse::<Role>(), Ok(Role::Worker), "child");
-        assert_eq!("child".parse::<Actor>(), Ok(Actor::Worker), "actor");
-        assert_eq!(
-            "child-edit-outside".parse::<RuleId>(),
-            Ok(RuleId::WorkerEditOutside),
-            "rule id"
-        );
+        assert!("child-edit-outside".parse::<RuleId>().is_err(), "rule id");
         assert_eq!(Role::Worker.as_str(), "worker", "role written");
         assert_eq!("console".parse::<Role>(), Ok(Role::Console), "console role");
         assert_eq!(
@@ -1210,19 +1197,19 @@ mod tests {
     #[test]
     fn a_closing_task_whose_session_is_over_frees_its_slot() {
         assert!(
-            TaskState::Closing.holds_slot(false),
+            TaskState::Closing.holds_session(false),
             "closing, session live"
         );
         assert!(
-            !TaskState::Closing.holds_slot(true),
+            !TaskState::Closing.holds_session(true),
             "closing, session over"
         );
         assert!(
-            TaskState::Working.holds_slot(true),
+            TaskState::Working.holds_session(true),
             "working keeps its slot until lost"
         );
         assert!(
-            !TaskState::Queued.holds_slot(false),
+            !TaskState::Queued.holds_session(false),
             "queued never holds one"
         );
     }

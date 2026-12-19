@@ -1803,14 +1803,8 @@ fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
 }
 
 fn kanban_draft(text: &str) -> headwork_core::backlog::BacklogDraft {
-    let mut draft = headwork_core::backlog::parse(&format!(
-        "## demo
-
-- [ ] For you: {text}
-"
-    ))
-    .items
-    .remove(0);
+    let mut draft =
+        headwork_core::backlog::BacklogDraft::from_line("demo", &format!("For you: {text}"));
     draft.status = headwork_core::backlog::BacklogStatus::Backlog;
     draft
 }
@@ -1931,14 +1925,7 @@ fn the_kanban_epic_lane_sums_the_tokens_of_its_children_tasks() {
 }
 
 fn agent_draft(text: &str) -> headwork_core::backlog::BacklogDraft {
-    let mut draft = headwork_core::backlog::parse(&format!(
-        "## demo
-
-- [ ] {text}
-"
-    ))
-    .items
-    .remove(0);
+    let mut draft = headwork_core::backlog::BacklogDraft::from_line("demo", text);
     draft.status = headwork_core::backlog::BacklogStatus::Backlog;
     draft
 }

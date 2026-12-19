@@ -267,9 +267,8 @@ impl BacklogActor {
 text_enum!(
     /// Who moves an item (`docs/backlog.md`, section 10).
     BacklogActor, "backlog actor" {
-        /// The user at the CLI, with no `HEADWORK_SESSION`; the retired orchestrator's moves read as
-        /// the user's.
-        User => "user" | "orchestrator",
+        /// The user at the CLI, with no `HEADWORK_SESSION`.
+        User => "user",
         /// The explore task linked to an epic, for that epic's children only.
         Explorer => "explorer",
         /// The task linked to the item, for that item only.

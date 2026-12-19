@@ -48,7 +48,7 @@ impl DepAction {
 pub enum DepWork {
     /// An analyzer writes its plan.
     Analyzing,
-    /// Queued for a slot.
+    /// Queued.
     Queued,
     /// Working.
     Working,

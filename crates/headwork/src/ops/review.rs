@@ -62,7 +62,7 @@ pub struct Started {
     pub part: String,
     /// The read-only worktree at the commit under review.
     pub worktree: String,
-    /// What the queue did; the part may wait there for a slot.
+    /// What the queue did; the part may wait there.
     pub queue: Vec<Pumped>,
     /// The exact `SendMessage` address of the reviewer lead.
     pub reviewer: String,

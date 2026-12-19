@@ -7,14 +7,56 @@
 
 use headwork_core::Actor;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogStatus, ItemKind, ItemStatus, Target, parse,
+    BacklogActor, BacklogDraft, BacklogStatus, ItemKind, ItemStatus, Target,
 };
 use headwork_store::{BacklogMove, HistoryCursor, HistoryFilter, ItemShape, Store};
 
+mod common;
+
+struct Rig {
+    store: Store,
+    path: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = common::tempdir();
+        let path = dir.path().join("state.db");
+        Self {
+            store: Store::open(&path).unwrap(),
+            path,
+            _dir: dir,
+        }
+    }
+
+    fn set_done_on(&self, id: i64, on: Option<&str>) {
+        rusqlite::Connection::open(&self.path)
+            .unwrap()
+            .execute(
+                "UPDATE backlog_items SET done_on = ?1 WHERE id = ?2",
+                rusqlite::params![on, id],
+            )
+            .unwrap();
+    }
+}
+
+impl std::ops::Deref for Rig {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        &self.store
+    }
+}
+
+impl std::ops::DerefMut for Rig {
+    fn deref_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+}
+
 fn draft(project: &str, text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## {project}\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line(project, text);
     draft.status = BacklogStatus::Backlog;
     draft
 }
@@ -222,50 +264,29 @@ fn cursors_parse_only_their_own_text() {
     }
 }
 
-fn imported(store: &mut Store, project: &str, text: &str, status: BacklogStatus, on: &str) -> i64 {
-    let mut item = draft(project, text);
-    item.status = status;
-    item.done_on = Some(headwork_core::backlog::BacklogDate::parse(on).unwrap());
-    store
-        .import_backlog_items(&format!("{project}-{text}.md"), &[item], Actor::User)
-        .unwrap();
-    store
-        .backlog_items(&headwork_store::BacklogFilter::default())
-        .unwrap()
-        .into_iter()
-        .find(|found| found.draft.text == text)
-        .unwrap()
-        .id
+fn added(rig: &mut Rig, project: &str, text: &str, target: Target, on: &str) -> i64 {
+    let id = add(rig, project, text, &ItemShape::default());
+    finish(rig, id, target, "finished");
+    rig.set_done_on(id, Some(on));
+    id
 }
 
-fn dated() -> (Store, [i64; 4]) {
-    let mut store = Store::open_in_memory().unwrap();
-    let old = imported(
-        &mut store,
-        "alpha",
-        "old done",
-        BacklogStatus::Done,
-        "2026-01-05",
-    );
-    let mid = imported(
+fn dated() -> (Rig, [i64; 4]) {
+    let mut store = Rig::new();
+    let old = added(&mut store, "alpha", "old done", Target::Done, "2026-01-05");
+    let mid = added(
         &mut store,
         "alpha",
         "mid cancelled",
-        BacklogStatus::Cancelled,
+        Target::Cancelled,
         "2026-01-10",
     );
-    let last = imported(
-        &mut store,
-        "beta",
-        "last done",
-        BacklogStatus::Done,
-        "2026-01-10",
-    );
-    let big = imported(
+    let last = added(&mut store, "beta", "last done", Target::Done, "2026-01-10");
+    let big = added(
         &mut store,
         "alpha",
         "oldest but newest id",
-        BacklogStatus::Done,
+        Target::Done,
         "2026-01-01",
     );
     (store, [old, mid, last, big])
@@ -419,25 +440,13 @@ fn civil_from_days(days: i64) -> String {
 
 #[test]
 fn within_days_counts_today_as_the_first_day_and_a_done_item_without_a_date_finishes_today() {
-    let mut store = Store::open_in_memory().unwrap();
+    let mut store = Rig::new();
     let today = store.backlog_today().unwrap().to_string();
     let base = days_from_civil(&today);
     let on = |back: i64| civil_from_days(base - back);
-    let today_item = imported(&mut store, "alpha", "today", BacklogStatus::Done, &on(0));
-    let yesterday = imported(
-        &mut store,
-        "alpha",
-        "yesterday",
-        BacklogStatus::Done,
-        &on(1),
-    );
-    let before = imported(
-        &mut store,
-        "alpha",
-        "two days ago",
-        BacklogStatus::Done,
-        &on(2),
-    );
+    let today_item = added(&mut store, "alpha", "today", Target::Done, &on(0));
+    let yesterday = added(&mut store, "alpha", "yesterday", Target::Done, &on(1));
+    let before = added(&mut store, "alpha", "two days ago", Target::Done, &on(2));
     let by = |days: u32| {
         ids(
             &store,
@@ -455,11 +464,9 @@ fn within_days_counts_today_as_the_first_day_and_a_done_item_without_a_date_fini
     );
     assert_eq!(by(3), vec![today_item, yesterday, before]);
 
-    let mut undated = draft("alpha", "undated");
-    undated.status = BacklogStatus::Done;
-    store
-        .import_backlog_items("undated.md", &[undated], Actor::User)
-        .unwrap();
+    let undated = add(&mut store, "alpha", "undated", &ItemShape::default());
+    finish(&mut store, undated, Target::Done, "finished");
+    store.set_done_on(undated, None);
     let page = store
         .backlog_history(&HistoryFilter {
             text: Some("undated".to_owned()),

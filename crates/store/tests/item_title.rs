@@ -6,9 +6,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
-use headwork_core::backlog::{
-    BacklogDraft, BacklogStatus, MAX_TITLE, check_title, derive_title, parse,
-};
+use headwork_core::backlog::{BacklogDraft, BacklogStatus, MAX_TITLE, check_title, derive_title};
 use headwork_core::{Actor, Config};
 use headwork_store::{BacklogEdit, Store, StoreError, migrate};
 use std::path::Path;
@@ -22,9 +20,7 @@ fn store() -> Store {
 }
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     draft
 }

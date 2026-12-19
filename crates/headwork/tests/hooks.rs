@@ -5927,9 +5927,8 @@ fn a_part_is_spawned_on_merge_auto() {
 }
 
 fn digest_backlog_item(text: &str) -> headwork_core::backlog::BacklogDraft {
-    let mut draft = headwork_core::backlog::parse(&format!("## demo\n\n- [ ] For you: {text}\n"))
-        .items
-        .remove(0);
+    let mut draft =
+        headwork_core::backlog::BacklogDraft::from_line("demo", &format!("For you: {text}"));
     draft.status = headwork_core::backlog::BacklogStatus::Backlog;
     draft
 }

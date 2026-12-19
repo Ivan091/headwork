@@ -478,7 +478,7 @@ fn waiting_for_lead(store: &Store, task: &Task) -> Result<Option<String>> {
         return Ok(None);
     };
     let lead = store.task(parent)?;
-    Ok((!lead.state.takes_slot()).then(|| {
+    Ok((!lead.state.has_session()).then(|| {
         format!(
             "its lead {} is {}, not back; the part resumes with its lead",
             lead.name, lead.state

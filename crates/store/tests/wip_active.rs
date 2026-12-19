@@ -10,7 +10,7 @@
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use headwork_core::backlog::{BacklogActor, BacklogStatus, MoveVia, Target, parse};
+use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogStatus, MoveVia, Target};
 use headwork_core::lifecycle::{MergePolicy, MergeSource, SessionFacts};
 use headwork_core::wip::ColumnKey;
 use headwork_core::{
@@ -31,9 +31,7 @@ fn store() -> (Store, Config) {
 }
 
 fn plain(store: &mut Store, text: &str) -> i64 {
-    let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     store
         .add_backlog_item_shaped(

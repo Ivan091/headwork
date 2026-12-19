@@ -1,7 +1,7 @@
 //! Reads and writes of tasks, sessions, asks, projects and events.
 
 use headwork_core::backlog::TaskHolds;
-use headwork_core::lifecycle::{Dependency, FableGate, SlotClaim, StartFacts, droppable};
+use headwork_core::lifecycle::{Dependency, FableGate, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
     Actor, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode, MergeMode,
@@ -351,18 +351,18 @@ struct LiveTask {
 
 impl LiveTask {
     /// Its session is starting, running or closing, waiting on the user or not: it holds its pane and checkout.
-    const fn holds_slot(&self) -> bool {
-        self.state.holds_slot(self.session_over)
+    const fn holds_session(&self) -> bool {
+        self.state.holds_session(self.session_over)
     }
 
-    /// It holds a slot and works: its session does not wait on the user with nothing else running.
+    /// It holds a session and works: its session does not wait on the user with nothing else running.
     const fn works(&self) -> bool {
-        self.holds_slot() && !self.waiting
+        self.holds_session() && !self.waiting
     }
 
-    /// It holds a slot only to wait on the user, running nothing else.
+    /// It holds a session only to wait on the user, running nothing else.
     const fn waits(&self) -> bool {
-        self.holds_slot() && self.waiting
+        self.holds_session() && self.waiting
     }
 }
 
@@ -389,19 +389,23 @@ fn session_waiting_sql(task: &str) -> String {
     )
 }
 
-/// The states of `TaskState::takes_slot`, as SQL; a test keeps the list equal to the Rust predicate.
-const SLOT_STATES_SQL: &str =
+/// The states of `TaskState::has_session`, as SQL; a test keeps the list equal to the Rust predicate.
+const SESSION_STATES_SQL: &str =
     "'spawning', 'working', 'needs_user', 'in_review', 'merged', 'closing', 'parking'";
 
-/// The SQL of [`LiveTask::waits`] for the task row aliased `task`: it holds a slot (`TaskState::takes_slot`, but a closing
+/// The SQL of [`LiveTask::waits`] for the task row aliased `task`: it holds a session (`TaskState::has_session`, but a closing
 /// task whose session is over) and its newest session only waits. `store/tests/wip_active.rs` checks it against the Rust predicate.
 pub(crate) fn task_waits_sql(task: &str) -> String {
     let over = session_over_sql(task);
     let waiting = session_waiting_sql(task);
     format!(
-        "({task}.state IN ({SLOT_STATES_SQL})
+        "({task}.state IN ({SESSION_STATES_SQL})
           AND NOT ({task}.state = 'closing' AND {over}) AND {waiting})"
     )
+}
+
+fn is_review_part(task: &Task) -> bool {
+    task.kind == headwork_core::config::REVIEW_KIND && matches!(task.shape, TaskShape::Part { .. })
 }
 
 fn live_tasks(conn: &Connection) -> Result<Vec<LiveTask>, StoreError> {
@@ -473,7 +477,7 @@ fn count(n: usize) -> Result<u32, StoreError> {
 }
 
 impl Store {
-    /// The tasks that hold a slot only to wait on the user: a dialog ask pending or open, or an idle mark in `working`,
+    /// The tasks that hold a session only to wait on the user: a dialog ask pending or open, or an idle mark in `working`,
     /// `in_review` or `merged`. The In progress limit does not count them (`docs/decisions/2026-12-13-wip-counts-active-work.md`).
     ///
     /// # Errors
@@ -793,8 +797,8 @@ impl Store {
             .transpose()
     }
 
-    /// Moves a queued task to `spawning` when the start guard passes, with the facts read from the store: slots,
-    /// the project cap, main-only kinds, the dependency and the Fable approval.
+    /// Moves a queued task to `spawning` when the start guard passes, with the facts read from the store: the project cap,
+    /// main-only kinds, the dependency and the Fable approval.
     ///
     /// # Errors
     ///
@@ -820,7 +824,7 @@ impl Store {
         }
         match apply_in(&tx, id, &trigger, actor)? {
             Ok(step) => {
-                if matches!(facts.slot, SlotClaim::Review)
+                if is_review_part(&queued)
                     && let Some(review) = crate::reviews::open_review_of_part_in(&tx, id)?
                 {
                     crate::reviews::note_review_queued_in(&tx, review.id, actor)?;
@@ -835,13 +839,13 @@ impl Store {
         }
     }
 
-    /// The refusal the start guard would give the task for lack of room, if any: no free worker slot, a full overflow, the
+    /// The refusal the start guard would give the task for lack of room, if any: no room in the project, the
     /// project or part cap, or a busy main-only kind. Dependencies and other gates are not looked at.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn slot_refusal(&self, id: TaskId) -> Result<Option<Refusal>, StoreError> {
+    pub fn room_refusal(&self, id: TaskId) -> Result<Option<Refusal>, StoreError> {
         Ok(
             headwork_core::lifecycle::check_start(&self.start_facts(id)?)
                 .err()
@@ -852,11 +856,9 @@ impl Store {
     fn start_facts(&self, id: TaskId) -> Result<StartFacts, StoreError> {
         let task = load_task(&self.conn, id)?;
         let live = live_tasks(&self.conn)?;
-        let slots = live.iter().filter(|other| other.holds_slot());
+        let slots = live.iter().filter(|other| other.holds_session());
         let project = task.project().as_str();
-        let slot = SlotClaim::for_task(&task.kind, task.shape);
         Ok(StartFacts {
-            slot,
             main_only_kind_busy: task.in_main
                 && slots
                     .filter(|other| {
@@ -1587,11 +1589,11 @@ fn word<T: std::str::FromStr>(text: Option<String>) -> Option<T> {
     clippy::unwrap_used,
     reason = "tests fail loudly on an unexpected error"
 )]
-mod slot_states_tests {
+mod session_states_tests {
     use super::*;
 
     #[test]
-    fn the_sql_slot_states_are_the_states_that_take_a_slot() {
+    fn the_sql_session_states_are_the_states_that_have_a_session() {
         let conn = Connection::open_in_memory().unwrap();
         for state in [
             "queued",
@@ -1610,14 +1612,14 @@ mod slot_states_tests {
         ] {
             let sql: bool = conn
                 .query_row(
-                    &format!("SELECT ?1 IN ({SLOT_STATES_SQL})"),
+                    &format!("SELECT ?1 IN ({SESSION_STATES_SQL})"),
                     params![state],
                     |row| row.get(0),
                 )
                 .unwrap();
             assert_eq!(
                 sql,
-                state.parse::<TaskState>().unwrap().takes_slot(),
+                state.parse::<TaskState>().unwrap().has_session(),
                 "{state}"
             );
         }

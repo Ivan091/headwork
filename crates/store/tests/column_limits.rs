@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 
 use headwork_core::Actor;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, ItemKind, MoveVia, Target, parse,
+    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, ItemKind, MoveVia, Target,
 };
 use headwork_core::wip::ColumnKey;
 use headwork_store::{
@@ -26,7 +26,7 @@ const fn limit(n: u32) -> NonZeroU32 {
 }
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## demo\n\n- [ ] {text}\n")).items.remove(0);
+    let mut draft = BacklogDraft::from_line("demo", text);
     draft.status = BacklogStatus::Backlog;
     draft
 }

@@ -19,12 +19,11 @@ pub struct Limits {
     pub file: u64,
     /// Seconds without a hook event before a session may be stuck.
     pub stuck_after: u64,
-    /// Seconds a `merged` session may sit idle before it gives up its slot; `None` never frees it.
+    /// Seconds a `merged` session may sit idle before the tick parks it; `None` never frees it.
     pub idle_free_merged: Option<u64>,
-    /// Seconds an `in_review` session may sit idle before it gives up its slot; `None` never frees it.
+    /// Seconds an `in_review` session may sit idle before the tick parks it; `None` never frees it.
     pub idle_free_review: Option<u64>,
-    /// Seconds a `working` session may sit quiet with nothing pending before the task is to be parked as a backlog item
-    /// and its slot is freed; `None` never parks it.
+    /// Seconds a `working` session may sit quiet with nothing pending before the task is parked as a backlog item; `None` never parks it.
     pub idle_park_working: Option<u64>,
     /// Seconds a spawning task may take to report `SessionStart`.
     pub spawn_timeout: u64,
@@ -211,7 +210,7 @@ pub const fn idle_park_after(state: TaskState, limits: &Limits) -> Option<u64> {
     }
 }
 
-/// Seconds a session in `state` may sit idle at its prompt before it gives up its worker slot; `None` when the state
+/// Seconds a session in `state` may sit idle at its prompt before the tick parks it; `None` when the state
 /// never frees one (or the limit is off).
 #[must_use]
 pub const fn idle_free_after(state: TaskState, limits: &Limits) -> Option<u64> {

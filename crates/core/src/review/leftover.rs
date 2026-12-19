@@ -5,7 +5,7 @@ use crate::vocabulary::TaskState;
 
 /// Whether the tick closes a reviewer part whose review is `done`.
 ///
-/// A part that is over (`closing`, `closed`) needs nothing; one that waits for a slot, starts, or is parked or parking
+/// A part that is over (`closing`, `closed`) needs nothing; one that waits in the queue, starts, or is parked or parking
 /// belongs to the queue and to `park` and `resume`. Every other state, `failed` and `dropped` included, still counts
 /// as a live part of the lead (`lead-parts-live`) and nothing else would close it.
 #[must_use]

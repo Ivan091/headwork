@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogStatus, MoveVia, Target, parse};
+use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogStatus, MoveVia, Target};
 use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
 use headwork_core::review::{Instance, Level, NodeId};
 use headwork_core::{
@@ -29,9 +29,7 @@ fn store() -> (Store, Config) {
 }
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     draft
 }

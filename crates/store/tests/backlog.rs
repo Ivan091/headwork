@@ -10,7 +10,7 @@ use std::path::Path;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ItemKind,
-    ItemStatus, MoveVia, ReturnTo, Target, parse,
+    ItemStatus, MoveVia, ReturnTo, Target,
 };
 use headwork_core::lifecycle::{
     CleanupFacts, CloseGo, FinishFacts, MergePolicy, MergeSource, PrEnd, SessionFacts, WorktreeEnd,
@@ -19,9 +19,8 @@ use headwork_core::{
     Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest, TaskState, Trigger,
 };
 use headwork_store::{
-    BacklogEdit, BacklogFilter, BacklogMove, EVENT_BACKLOG_ADDED, EVENT_BACKLOG_EXPORTED,
-    EVENT_BACKLOG_IMPORTED, EVENT_BACKLOG_MOVED, EVENT_BACKLOG_PICKED, EventFilter, ItemShape,
-    NewTask, PrSeen, Store, StoreError, Task, TaskId,
+    BacklogEdit, BacklogFilter, BacklogMove, EVENT_BACKLOG_ADDED, EVENT_BACKLOG_MOVED,
+    EVENT_BACKLOG_PICKED, EventFilter, ItemShape, NewTask, PrSeen, Store, StoreError, Task, TaskId,
 };
 
 fn store() -> (Store, Config) {
@@ -33,9 +32,7 @@ fn store() -> (Store, Config) {
 }
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     draft
 }
@@ -340,86 +337,6 @@ fn an_edit_changes_only_what_it_names_and_appends_notes() {
         )
         .unwrap();
     assert_eq!((cleared.draft.due, cleared.draft.section), (None, None));
-}
-
-#[test]
-fn import_counts_new_known_and_repeated_items_and_changes_nothing_else() {
-    let (mut store, _) = store();
-    let known = store
-        .add_backlog_item(&draft("Already here"), Actor::User)
-        .unwrap();
-    by_user(&mut store, known.id, Target::Done, None).unwrap();
-    let drafts = parse(
-        "## p\n\n- [ ] Brand new\n- [ ] For you: Already here\n- [ ] Brand  new\n- [ ] Another\n",
-    )
-    .items;
-    let plan = store.backlog_import_plan(&drafts).unwrap();
-    assert_eq!((plan.added, plan.already, plan.duplicate), (2, 1, 1));
-    assert_eq!(
-        store
-            .backlog_items(&BacklogFilter::default())
-            .unwrap()
-            .len(),
-        1,
-        "a plan writes nothing"
-    );
-    let counts = store
-        .import_backlog_items("S:/x/backlog.md", &drafts, Actor::User)
-        .unwrap();
-    assert_eq!(counts, plan);
-    let rows = store.backlog_items(&BacklogFilter::default()).unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(|t| t.draft.text.as_str())
-            .collect::<Vec<_>>(),
-        ["Already here", "Brand new", "Another"],
-        "file order after the old rows"
-    );
-    assert_eq!(
-        rows.first().map(|t| t.draft.status.clone()),
-        Some(BacklogStatus::Done),
-        "an old row is not changed"
-    );
-    let again = store
-        .import_backlog_items("S:/x/backlog.md", &drafts, Actor::User)
-        .unwrap();
-    assert_eq!(
-        (again.added, again.already, again.duplicate),
-        (0, 3, 1),
-        "idempotent"
-    );
-    assert!(
-        store
-            .backlog_file("S:/x/backlog.md")
-            .unwrap()
-            .unwrap()
-            .imported_at
-            .is_some()
-    );
-    assert!(kinds(&store).contains(&EVENT_BACKLOG_IMPORTED.to_owned()));
-}
-
-#[test]
-fn the_export_record_keeps_the_last_hash() {
-    let (mut store, _) = store();
-    assert!(store.backlog_file("p").unwrap().is_none());
-    store
-        .record_backlog_export("p", "abc", true, Actor::Tick)
-        .unwrap();
-    let file = store.backlog_file("p").unwrap().unwrap();
-    assert_eq!(
-        (file.export_hash.as_deref(), file.imported_at),
-        (Some("abc"), None)
-    );
-    store.import_backlog_items("p", &[], Actor::User).unwrap();
-    let file = store.backlog_file("p").unwrap().unwrap();
-    assert_eq!(
-        file.export_hash.as_deref(),
-        Some("abc"),
-        "an import keeps the hash"
-    );
-    assert!(file.imported_at.is_some());
-    assert!(kinds(&store).contains(&EVENT_BACKLOG_EXPORTED.to_owned()));
 }
 
 #[test]

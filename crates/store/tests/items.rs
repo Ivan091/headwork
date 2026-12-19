@@ -12,7 +12,7 @@ use std::num::NonZeroU32;
 
 use headwork_core::Actor;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, MoveVia, Target, parse,
+    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, MoveVia, Target,
 };
 use headwork_core::wip::ColumnKey;
 use headwork_store::{
@@ -21,9 +21,7 @@ use headwork_store::{
 };
 
 fn draft(text: &str) -> BacklogDraft {
-    let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
-        .items
-        .remove(0);
+    let mut draft = BacklogDraft::from_line("me-sim", text);
     draft.status = BacklogStatus::Backlog;
     draft
 }

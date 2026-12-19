@@ -98,7 +98,7 @@ Show the event log, all of it or one task's
 
 ### `headwork spawn`
 
-Create a task and start it in its own pane when a slot is free; otherwise it waits in the queue
+Create a task and start it in its own pane when the project has room; otherwise it waits in the queue
 
 - `<project>`: The project
 - `<slug>`: The task's slug, kebab-case
@@ -286,7 +286,7 @@ Show what waits on the user: asks, backlog items due, migration notes, pull requ
 
 ### `headwork snapshot`
 
-Write one Markdown file with the board and the backlog, to share. Read only; `backlog export` stays the `backlog.md` sync file
+Write one Markdown file with the board and the backlog, to share. Read only
 
 - `--out`: The file to write, or a folder to put the stamped file in; default `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`
 - `--stdout`: Print the Markdown instead of writing a file
@@ -693,23 +693,6 @@ Change an item
 - `--scene`: The me-sim scene the task works on, so a second task on the same scene waits; an empty value clears it
 - `--allow-ask`: A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user sets it
 - `--no-allow-ask`: Clear the item's allowed commands; only the user sets them
-- `--json`: Print JSON instead of text
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
-### `headwork backlog import`
-
-Read a `backlog.md` and add the items the store lacks (matched by text); never deletes, changes or rewrites anything
-
-- `--file`: The file
-- `--dry-run`: Report what would be added and write nothing
-- `--json`: Print JSON instead of text
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
-### `headwork backlog export`
-
-Write the items to the `backlog.md` sync file when they changed; `headwork snapshot` is the shareable view
-
-- `--file`: The file
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
