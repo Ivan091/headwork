@@ -517,6 +517,15 @@ fn a_keep_task_gets_no_closing_section() {
     let text = context(&w.start());
     assert!(!text.contains(CLOSING_HEADING), "{text}");
     assert!(!text.contains("close demo-sand"), "{text}");
+    assert!(text.contains("## Standing session"), "{text}");
+}
+
+#[test]
+fn a_task_that_is_not_keep_has_no_standing_session_section() {
+    let mut w = world("", false);
+    let text = context(&w.start());
+    assert!(text.contains(CLOSING_HEADING), "{text}");
+    assert!(!text.contains("## Standing session"), "{text}");
 }
 
 #[test]

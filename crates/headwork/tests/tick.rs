@@ -6803,6 +6803,61 @@ mod nudges {
     }
 
     #[test]
+    fn a_merged_pull_request_nudges_a_keep_task_to_store_its_report_and_wait() {
+        let mut w = quiet_world(true, "");
+        let (task, session, surface) = idle_working(&mut w, "sand");
+        make_keep(&w, &task);
+        w.git.set("sand", pr(PrState::Merged));
+        run_tick(&mut w);
+        w.git.set("sand-part-two", second_pr(PrState::Open));
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 8,
+                    url: "https://github.com/acme/demo/pull/8",
+                    state: "open",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        run_tick(&mut w);
+        quiet_since_hours(&w, &session, 2);
+        four_ticks(&mut w);
+        assert_nudged_once(
+            &w,
+            &surface,
+            "headwork: PR #7 merged: store its report, write a recap and wait.",
+            "pr-merged",
+        );
+    }
+
+    #[test]
+    fn a_keep_task_gets_its_planned_review_again_for_the_next_pull_request() {
+        let mut w = quiet_world(true, "");
+        let (task, _, _) = idle_working(&mut w, "sand");
+        make_keep(&w, &task);
+        w.store
+            .request_review(
+                task.id,
+                "default",
+                headwork_core::review::Level::Standard,
+                "",
+                Actor::Worker,
+            )
+            .unwrap();
+        assert_eq!(w.store.task(task.id).unwrap().review_plan, None, "consumed");
+        w.git.set("sand", pr(PrState::Merged));
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.task(task.id).unwrap().review_plan,
+            Some(headwork_core::review::Level::Standard),
+            "re-armed"
+        );
+    }
+
+    #[test]
     fn a_merged_or_closing_task_is_not_nudged() {
         for target in ["merged", "closing"] {
             let mut w = quiet_world(true, "");

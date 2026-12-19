@@ -64,6 +64,15 @@ When your task is finished, close your own session as your very last action: cal
 
 Otherwise it is refused with the reason: finish what is missing, or ask the user. Run nothing after it.
 
+## Standing session
+
+You are a standing session: stay open until the user releases you. Sitting idle at the prompt between asks is normal; end
+a turn there. One pull request per change, each from a new kebab-case branch off a fresh `origin/master` in your
+worktree. Report each with `report` (status `review`, its `pr` URL) and follow the merge flow for each one. After each
+merge store its report on the ticket (`item_output_add`, kind `report`), write a `recap` that stands alone, then wait for
+the next ask. Never call `done` unless the user released you; then the `Closing yourself` section comes back. Start long
+work with `job_start`.
+
 ## PR comments
 
 A PR comment: fix, push, `pr_reply`; never `gh` replies.

@@ -6,7 +6,7 @@
 //! `{stray}`, `{kill}` and `{tick_install}` take the words of the OS headwork runs on ([`Platform`]).
 //! A role file headwork wrote is recorded by hash in `.managed` and refreshed while it still matches; any other copy is an
 //! override and stays.
-//! A keep task's rules lose their "Closing yourself" section.
+//! A keep task's rules lose their "Closing yourself" section and gain "Standing session", which other tasks lose.
 //!
 //! Leads (`docs/leads.md`): a lead's rules are `worker.md` and `lead.md`; a lead's and a part's `worker.md` lose the
 //! "When your brief makes you a lead" section, which is the convention for plain workers. `{parent}` is a part's
@@ -63,6 +63,9 @@ pub const REVIEWER_RULES: &str = include_str!("../../../../rules/reviewer.md");
 
 /// The heading of the section a keep task's rules leave out.
 pub const CLOSING_HEADING: &str = "## Closing yourself";
+
+/// The heading of the section only a keep task's rules keep.
+pub const STANDING_HEADING: &str = "## Standing session";
 
 /// The heading of `worker.md`'s section for a plain worker that leads by convention; a lead and a part leave it out.
 pub const PLAIN_LEAD_HEADING: &str = "## When your brief makes you a lead";
@@ -380,6 +383,9 @@ impl RuleFiles {
                 } else {
                     self.worker.clone()
                 };
+                if !keep {
+                    worker = without_section(&worker, STANDING_HEADING);
+                }
                 let explores = card.is_some_and(|card| card.task.kind == EXPLORE_KIND);
                 if explores || !matches!(shape, TaskShape::Plain) {
                     worker = without_section(&worker, PLAIN_LEAD_HEADING);

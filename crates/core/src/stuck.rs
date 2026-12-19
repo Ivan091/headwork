@@ -137,8 +137,9 @@ impl StuckVerdict {
         cause: &StuckCause,
         state: TaskState,
         screen: &Screen,
+        keep: bool,
     ) -> Option<String> {
-        let line = cause.nudge()?;
+        let line = cause.nudge_for(keep)?;
         let due = matches!(state, TaskState::Working | TaskState::InReview)
             && !self.nudged.iter().any(|done| done == cause.word())
             && idle_prompt(screen);
@@ -372,6 +373,13 @@ impl StuckCause {
     /// that only waits, that the lead cannot resolve, or whose reason is unknown.
     #[must_use]
     pub fn nudge(&self) -> Option<String> {
+        self.nudge_for(false)
+    }
+
+    /// [`Self::nudge`] for a task that is `keep` or not: a keep task's session stays open, so a merged pull request
+    /// tells it to store the report and write a recap instead of calling `done`.
+    #[must_use]
+    pub fn nudge_for(&self, keep: bool) -> Option<String> {
         let line = match self {
             Self::ReviewFinished(id) => {
                 format!("review {id} finished: read its result, then report and call done")
@@ -382,6 +390,9 @@ impl StuckCause {
             Self::ReviewFindingsWait(id) => format!(
                 "your reviewer waits on your answers to review {id}: fix or dispute the findings, then call review_resolve"
             ),
+            Self::PrMerged(number) if keep => {
+                format!("PR #{number} merged: store its report, write a recap and wait")
+            }
             Self::PrMerged(number) => format!("PR #{number} merged: report and call done"),
             Self::JobEnded { job, failed } => format!(
                 "job {job} ended ({}): read its log with job_status and carry on",
@@ -681,6 +692,20 @@ mod tests {
     }
 
     #[test]
+    fn a_keep_task_is_told_to_store_the_report_and_wait_after_a_merge() {
+        assert_eq!(
+            StuckCause::PrMerged(9).nudge_for(true).as_deref(),
+            Some("headwork: PR #9 merged: store its report, write a recap and wait."),
+            "keep"
+        );
+        assert_eq!(
+            StuckCause::PrMerged(9).nudge_for(false),
+            StuckCause::PrMerged(9).nudge(),
+            "not keep"
+        );
+    }
+
+    #[test]
     fn a_cause_that_waits_or_is_unknown_has_no_nudge() {
         let causes = [
             StuckCause::OpenAsk {
@@ -842,7 +867,7 @@ mod tests {
             if was_nudged {
                 verdict.nudged = vec!["pr-merged".to_owned()];
             }
-            let got = verdict.nudge_due(&pr, state, &Screen::plain(screen.to_owned()));
+            let got = verdict.nudge_due(&pr, state, &Screen::plain(screen.to_owned()), false);
             assert_eq!(got, want.then(|| due.clone()).flatten(), "{label}");
         }
     }
@@ -850,9 +875,10 @@ mod tests {
     #[test]
     fn a_cause_with_no_line_is_never_nudged() {
         let own_job = StuckCause::OwnJob;
-        let got = own_job
-            .verdict()
-            .nudge_due(&own_job, TaskState::Working, &Screen::plain("> "));
+        let got =
+            own_job
+                .verdict()
+                .nudge_due(&own_job, TaskState::Working, &Screen::plain("> "), false);
         assert_eq!(got, None, "no line");
     }
 
