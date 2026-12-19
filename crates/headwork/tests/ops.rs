@@ -47,6 +47,7 @@ fn world_with(worktree_new: &str, extra: &str) -> World {
     let main = dir.path().join("demo");
     common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
+    let extra = extra.replace("{MAIN}", &main_text);
     let text = format!(
         r#"[machine]
 host = "wmux"
@@ -330,6 +331,37 @@ fn a_failing_worktree_command_fails_the_task_and_logs_why() {
         w.host.calls().iter().all(|c| !c.starts_with("spawn")),
         "no pane"
     );
+}
+
+#[test]
+fn a_slug_another_projects_live_task_has_is_shown_with_its_project() {
+    let mut w = world_with(
+        "builtin",
+        r#"
+[project.other]
+main = "{MAIN}"
+worktree_new = "builtin"
+worktree_remove = "builtin"
+worktree_path = "{main}-other-{slug}"
+deliver = "pr"
+merge = "deliver"
+main_only = ["probe"]
+"#,
+    );
+    let mut first = request(&w.brief, "cars", true);
+    first.request.project = ProjectName::new("other").unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let (other, _) = spawn_shaped(&mut w.store, &env, &first, w.shape).unwrap();
+    let (demo, _) = w.spawn("cars", false);
+    let shown = |task: &headwork_store::Task| w.store.session_of(task.id).unwrap().unwrap().rc_name;
+    assert_eq!(shown(&other), "cars", "the first keeps the bare slug");
+    assert_eq!(shown(&demo), "demo-cars", "the clash shows the full name");
 }
 
 #[test]

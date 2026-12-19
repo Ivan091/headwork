@@ -728,13 +728,13 @@ pub struct TitleFacts<'a> {
 impl TitleFacts<'_> {
     fn fill(&self, template: &str) -> String {
         template
-            .replace("{title}", self.title)
             .replace("{name}", self.name)
             .replace("{slug}", self.slug)
             .replace("{shown}", self.shown)
             .replace("{role}", self.role)
             .replace("{model}", self.model)
             .replace("{effort}", self.effort.unwrap_or("?"))
+            .replace("{title}", self.title)
     }
 }
 
@@ -1475,8 +1475,8 @@ pub const DEFAULT_PART_TITLE: &str = "{part}";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LeadsConfig {
-    /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name, `{slug}`
-    /// and `{shown}` as in `[layout] title`, `{role}`, `{model}`, `{effort}` and `{title}` as in `[layout] title`.
+    /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name; `{slug}`,
+    /// `{shown}`, `{role}`, `{model}`, `{effort}` and `{title}` are as in `[layout] title`.
     #[serde(skip_serializing)]
     pub part_title: String,
     /// A lead asks the user before its task closes: its own close and the tick's merged-grace close wait for the

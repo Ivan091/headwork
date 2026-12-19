@@ -142,13 +142,14 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
     };
     store.set_review_target(review.id, Some(part.id), &base, &head, env.actor)?;
     let review = store.move_review(review.id, ReviewTrigger::Start, false, false, env.actor)?;
+    let address = super::title::shown_of(store, &part)?;
     Ok(Started {
         review,
         part: part.name.to_string(),
         worktree: path_text,
         queue,
-        next: lead_next(&part.name.to_string()),
-        reviewer: part.name.to_string(),
+        next: lead_next(&address),
+        reviewer: address,
     })
 }
 

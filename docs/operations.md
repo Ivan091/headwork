@@ -142,7 +142,7 @@ The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
 
 ## Pane titles
 
-Each worker's pane or tab is titled `<task name>`, from `title` (default `{name}`; `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
+Each worker's pane or tab is titled with its shown name (the slug, `docs/decisions/2026-12-19-short-session-names.md`), from `title` (default `{shown}`; `{name}` (`<project>-<slug>`), `{slug}`, `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
 when the pane opens, re-asserted by every tick, and by `headwork retitle [<name>]` on demand. The effort is the stored
 one, else the level Claude's settings give the model (`ops/effort.rs`), else `medium`; spawn stores it. `?` shows only when
 it cannot be told. See `docs/history/decisions.md` (2026-11-14, pane titles).

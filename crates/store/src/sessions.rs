@@ -98,8 +98,10 @@ fn seconds(value: Option<i64>) -> Result<Option<u64>, StoreError> {
 /// A session that ended, as `reap` reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndedSession {
-    /// Its Remote Control name: the task's name.
+    /// Its Remote Control name: the shown name its task started with.
     pub name: String,
+    /// The task it belongs to.
+    pub task: Option<i64>,
     /// The launcher process.
     pub launcher_pid: Option<u32>,
     /// The `claude` process.
@@ -384,6 +386,7 @@ impl Store {
                     };
                     Ok(EndedSession {
                         name,
+                        task,
                         launcher_pid: pid(launcher)?,
                         claude_pid: pid(claude)?,
                         launcher_started: seconds(launcher_started)?,
