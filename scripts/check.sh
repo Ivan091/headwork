@@ -54,17 +54,30 @@ export TMP="$tests_tmp" TEMP="$tests_tmp" TMPDIR="$tests_tmp"
 step() { printf '\n== %s\n' "$1"; }
 
 leftover_marker="$tests_tmp/tests-started"
+run_header="# run $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$$ ${args[*]}"
 
 begin_temp_check() {
   find target/tmp -maxdepth 1 -name '.tmp*' -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
   touch "$leftover_marker"
-  rm -f target/tmp/refused-kills.log target/tmp/test-spawned.log
+  local log
+  for log in refused-kills.log test-spawned.log; do
+    if [[ -f "target/tmp/$log" ]]; then
+      tail -n 2000 "target/tmp/$log" > "target/tmp/$log.trim"
+      mv "target/tmp/$log.trim" "target/tmp/$log"
+    fi
+    printf '%s\n' "$run_header" >> "target/tmp/$log"
+  done
 }
 
 end_refused_check() {
-  if [[ -s target/tmp/refused-kills.log ]]; then
-    printf 'tests asked to end a process or close a host session that was not theirs (target/tmp/refused-kills.log):\n' >&2
-    cat target/tmp/refused-kills.log >&2
+  local log=target/tmp/refused-kills.log own refused
+  own=$(grep -nxF -- "$run_header" "$log" | tail -n 1 | cut -d: -f1 || true)
+  refused=
+  if [[ -n "$own" ]]; then
+    refused=$(tail -n +"$((own + 1))" "$log" | grep -v '^#' || true)
+  fi
+  if [[ -n "$refused" ]]; then
+    printf 'tests asked to end a process or close a host session that was not theirs (%s):\n%s\n' "$log" "$refused" >&2
     exit 1
   fi
 }

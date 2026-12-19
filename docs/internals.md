@@ -377,8 +377,15 @@ named `hw-test-*`; the wmux CLI refuses every close and send verb. A process tha
 detached start runs under test too, though its link to the runner is gone. The scan runs only while `HEADWORK_TEST_TMP`
 is set (cargo and nextest set it for tests; an installed headwork never scans). A refusal is an error and one line in
 `target/tmp/refused-kills.log` (test binary, thread, program, target, reason, caller; stderr when the file cannot be
-written), and `scripts/check.sh` clears it and the spawn record before the tests and fails when it is not empty after
-them (`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
+written). The logs are kept between runs: `scripts/check.sh` trims each to its last 2000 lines, appends a header
+`# run <UTC> pid=<pid> <args>` to both, and after the tests fails only when a refusal follows its own header; the
+spawn-record parser skips lines that are not records. A process whose chain stops at a parent that no longer runs counts as
+under test when that pid is in the spawn record with a start time no later than its own (orphan rule, in `under_test` and
+for the target of `judge_kill`). The refusal's caller is the real one: `#[track_caller]` runs through `Runner::run`,
+`attach`, `run_as` and the host operations that close. Every closing command sent to a host (not only under test) is also
+one line in the machine-wide `host-closes.log` (`host_close_log.rs`, `docs/decisions/2026-12-19-host-close-log.md`,
+`docs/zellij.md`)
+(`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
 
 ## The tick loop
 

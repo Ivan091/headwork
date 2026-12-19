@@ -29,6 +29,7 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
         exited_check(program, &names, &exited),
         hooks_check(d),
         client_check(d, program, &names, &live),
+        quit_key_check(config_text().as_deref()),
     ]);
     found
 }
@@ -147,6 +148,139 @@ fn exited_check(program: &str, names: &[String], exited: &[String]) -> Check {
     )
 }
 
+/// The text of the Zellij config file this machine reads: `ZELLIJ_CONFIG_FILE`, else `config.kdl` in `ZELLIJ_CONFIG_DIR`,
+/// else in the default config folder (`%APPDATA%/Zellij/config` on Windows, `$XDG_CONFIG_HOME/zellij` or
+/// `~/.config/zellij` elsewhere). `None` when there is no such file, so Zellij uses its built-in defaults.
+fn config_text() -> Option<String> {
+    let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let path = env("ZELLIJ_CONFIG_FILE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let dir = env("ZELLIJ_CONFIG_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    if cfg!(windows) {
+                        env("APPDATA")
+                            .map(|base| std::path::PathBuf::from(base).join("Zellij/config"))
+                    } else {
+                        env("XDG_CONFIG_HOME")
+                            .map(|base| std::path::PathBuf::from(base).join("zellij"))
+                            .or_else(|| {
+                                env("HOME").map(|home| {
+                                    std::path::PathBuf::from(home).join(".config/zellij")
+                                })
+                            })
+                    }
+                })?;
+            Some(dir.join("config.kdl"))
+        })?;
+    std::fs::read_to_string(path).ok()
+}
+
+/// What a Zellij config does with `Ctrl q`, read from its text.
+///
+/// Zellij's built-in default binds it to `Quit`, which ends the whole session for every client. Each `bind` or `unbind`
+/// that names `"Ctrl q"` decides it, the last one winning; `keybinds clear-defaults=true` drops the built-in binding.
+fn ctrl_q_quits(config: Option<&str>) -> bool {
+    let Some(text) = config else {
+        return true;
+    };
+    let tokens = tokens(text);
+    let mut quits = !tokens.iter().any(|token| token == "clear-defaults=true");
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        at += 1;
+        let unbind = token == "unbind";
+        if !unbind && token != "bind" {
+            continue;
+        }
+        let mut names_ctrl_q = false;
+        while let Some(key) = tokens.get(at).filter(|key| key.starts_with('"')) {
+            names_ctrl_q |= key == "\"Ctrl q\"";
+            at += 1;
+        }
+        let mut body_quits = false;
+        if tokens.get(at).is_some_and(|token| token == "{") {
+            let mut depth = 0_u32;
+            while let Some(inner) = tokens.get(at) {
+                at += 1;
+                match inner.as_str() {
+                    "{" => depth += 1,
+                    "}" => depth = depth.saturating_sub(1),
+                    word => body_quits |= word == "Quit",
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        if names_ctrl_q {
+            quits = !unbind && body_quits;
+        }
+    }
+    quits
+}
+
+/// The tokens of KDL text without its `//` comments: quoted strings (quotes kept), braces, and bare words.
+fn tokens(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let mut word = String::new();
+        let mut quoted = false;
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if quoted {
+                word.push(c);
+                if c == '"' {
+                    found.push(std::mem::take(&mut word));
+                    quoted = false;
+                }
+            } else if c == '/' && chars.peek() == Some(&'/') {
+                break;
+            } else if c == '"' {
+                if !word.is_empty() {
+                    found.push(std::mem::take(&mut word));
+                }
+                word.push(c);
+                quoted = true;
+            } else if matches!(c, '{' | '}') {
+                if !word.is_empty() {
+                    found.push(std::mem::take(&mut word));
+                }
+                found.push(c.to_string());
+            } else if c.is_whitespace() || c == ';' {
+                if !word.is_empty() {
+                    found.push(std::mem::take(&mut word));
+                }
+            } else {
+                word.push(c);
+            }
+        }
+        if !word.is_empty() {
+            found.push(word);
+        }
+    }
+    found
+}
+
+/// Warns when `Ctrl q` still quits Zellij: one key press on the attached client ends the session, and with
+/// `zellij_sessions = "project"` that is `headwork-control` with every desk and the console in it.
+fn quit_key_check(config: Option<&str>) -> Check {
+    if ctrl_q_quits(config) {
+        Check::warn(
+            "zellij-quit-key",
+            "`Ctrl q` is bound to `Quit` in the Zellij config (the built-in default): pressing it on the attached client ends \
+             the whole session, including `headwork-control`, and Zellij logs nothing",
+            "in config.kdl bind it to Detach: `keybinds { shared_except \"locked\" { bind \"Ctrl q\" { Detach; } } }`",
+        )
+    } else {
+        Check::ok(
+            "zellij-quit-key",
+            "`Ctrl q` does not quit the Zellij session",
+        )
+    }
+}
+
 fn hooks_check(d: &Doctor<'_>) -> Check {
     let named = super::user_settings(d.claude_dir)
         .and_then(|settings| settings.get("hooks").map(ToString::to_string))
@@ -201,6 +335,69 @@ mod tests {
         assert_eq!(parse_version("zellij 1.2"), Some([1, 2, 0]), "two parts");
         assert_eq!(parse_version("zellij"), None, "none");
         assert!(parse_version("zellij 0.45.9") < Some(MIN_VERSION), "older");
+    }
+
+    #[test]
+    fn ctrl_q_quits_unless_the_config_rebinds_it() {
+        let detach = "keybinds {\n    shared_except \"locked\" {\n        bind \"Ctrl q\" { Detach; }\n    }\n}\n";
+        let quit = "keybinds {\n    shared_except \"locked\" {\n        bind \"Ctrl q\" { Quit; }\n    }\n}\n";
+        let cases = [
+            (None, true, "no file: the built-in default"),
+            (
+                Some("theme \"dracula\"\n"),
+                true,
+                "no keybinds: the default",
+            ),
+            (Some(detach), false, "rebound to Detach"),
+            (Some(quit), true, "bound to Quit"),
+            (
+                Some("keybinds {\n shared { unbind \"Ctrl q\" }\n}\n"),
+                false,
+                "unbound",
+            ),
+            (
+                Some(
+                    "keybinds clear-defaults=true {\n normal { bind \"Ctrl g\" { SwitchToMode \"locked\"; } }\n}\n",
+                ),
+                false,
+                "defaults cleared, nothing on the key",
+            ),
+            (
+                Some("keybinds {\n // bind \"Ctrl q\" { Detach; }\n}\n"),
+                true,
+                "a commented-out rebinding does not count",
+            ),
+            (
+                Some("keybinds {\n bind \"Ctrl a\" { Detach; }\n}\n"),
+                true,
+                "another key",
+            ),
+            (
+                Some("keybinds {\n unbind \"Ctrl q\"\n bind \"Ctrl q\" { Quit; }\n}\n"),
+                true,
+                "the last binding wins",
+            ),
+        ];
+        for (text, expected, why) in cases {
+            assert_eq!(ctrl_q_quits(text), expected, "{why}");
+        }
+    }
+
+    #[test]
+    fn the_quit_key_check_is_a_warning_naming_the_control_session() {
+        let warn = quit_key_check(None);
+        assert!(
+            warn.fix
+                .as_deref()
+                .is_some_and(|fix| fix.contains("Detach")),
+            "{warn:?}"
+        );
+        assert!(warn.detail.contains("headwork-control"), "{warn:?}");
+        assert!(
+            quit_key_check(Some("keybinds {\n bind \"Ctrl q\" { Detach; }\n}\n"))
+                .fix
+                .is_none()
+        );
     }
 
     fn parsed(text: &str) -> Result<Config, headwork_core::ConfigError> {

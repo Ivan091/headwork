@@ -6,7 +6,7 @@ use crate::support::{
     CLIENTS_HEADER, CLIENTS_ONE, Recorder, host, json_pane, listing, plugin, projects, ready,
     surface, tabbed, tabs, ws,
 };
-use headwork_adapters::host::zellij::{EVENT_SHARED_SESSION_KEPT, Zellij};
+use headwork_adapters::host::zellij::{EVENT_SESSION_CLOSED, EVENT_SHARED_SESSION_KEPT, Zellij};
 use headwork_adapters::host::{PaneId, Target, TerminalHost, WorkspaceId};
 
 #[test]
@@ -355,10 +355,24 @@ fn a_bare_shared_session_is_never_ended_with_project_sessions() {
 fn a_bare_task_session_is_still_ended_with_project_sessions() {
     let labels = common::tempdir();
     let recorder = Recorder::default();
-    projects(&recorder, labels.path())
-        .with_shared_sessions(["headwork"])
+    let zellij = projects(&recorder, labels.path()).with_shared_sessions(["headwork"]);
+    zellij
         .close_workspace(&WorkspaceId("headwork-item-816-fix".to_owned()))
         .unwrap();
+    let texts: Vec<String> = zellij
+        .take_events()
+        .into_iter()
+        .filter(|event| event.kind == EVENT_SESSION_CLOSED)
+        .map(|event| event.text)
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "headwork-item-816-fix: kill-session",
+            "headwork-item-816-fix: delete-session"
+        ],
+        "each close is an event"
+    );
     assert_eq!(
         recorder.calls(),
         [

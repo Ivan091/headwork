@@ -23,14 +23,14 @@ pub const SPAWNED_LOG: &str = "test-spawned.log";
 
 /// The tests' temporary root, `HEADWORK_TEST_TMP`; while it is unset nothing runs under a test runner of this
 /// repository and the guard reads nothing.
-fn tmp_root() -> Option<PathBuf> {
+pub(crate) fn tmp_root() -> Option<PathBuf> {
     std::env::var_os("HEADWORK_TEST_TMP")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
 
 /// Every process with its parent and start time; the command line only for this process and its ancestors.
-fn read_table() -> Vec<Process> {
+pub(crate) fn read_table() -> Vec<Process> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
@@ -69,12 +69,19 @@ fn read_table() -> Vec<Process> {
     table
 }
 
-fn read_spawned() -> Vec<Spawned> {
+pub(crate) fn read_spawned() -> Vec<Spawned> {
     let Some(text) =
         tmp_root().and_then(|root| std::fs::read_to_string(root.join(SPAWNED_LOG)).ok())
     else {
         return Vec::new();
     };
+    parse_spawned(&text)
+}
+
+/// The records in the text of `test-spawned.log`; a line that is not `<pid> <start>`, such as a run header
+/// (`# run <time> pid=<pid> <args>`), is skipped.
+#[must_use]
+pub fn parse_spawned(text: &str) -> Vec<Spawned> {
     text.lines()
         .filter_map(|line| {
             let (pid, started) = line.split_once(' ')?;
@@ -197,5 +204,28 @@ pub fn record_spawn(pid: u32) {
     }
     if let Some(process) = table.iter().find(|process| process.pid == pid) {
         append(SPAWNED_LOG, &format!("{pid} {}\n", process.started));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_headers_and_other_lines_are_not_records() {
+        let text = "# run 2026-12-19T10:00:00Z pid=12 --quick\n12 345\n\nnot a record\n# run x pid=1 1 2\n7 8 9\n40 50\n";
+        assert_eq!(
+            parse_spawned(text),
+            [
+                Spawned {
+                    pid: 12,
+                    started: 345
+                },
+                Spawned {
+                    pid: 40,
+                    started: 50
+                }
+            ]
+        );
     }
 }

@@ -26,6 +26,7 @@ pub trait Runner: std::fmt::Debug {
     /// # Errors
     ///
     /// Returns [`HostError::Run`] when the program cannot start and [`HostError::Failed`] when it exits with a failure.
+    #[track_caller]
     fn run_as(&self, caller: Option<&str>, args: &[&str]) -> Result<String, HostError>;
 
     /// Runs `wmux <args>`.
@@ -33,6 +34,7 @@ pub trait Runner: std::fmt::Debug {
     /// # Errors
     ///
     /// As [`Runner::run_as`].
+    #[track_caller]
     fn run(&self, args: &[&str]) -> Result<String, HostError> {
         self.run_as(None, args)
     }
@@ -85,17 +87,37 @@ impl Cli {
 
 impl Runner for Cli {
     fn run_as(&self, caller: Option<&str>, args: &[&str]) -> Result<String, HostError> {
+        let caller_location = std::panic::Location::caller();
+        let mut refusal = None;
         if headwork_core::test_guard::wmux_closes(args) {
             let command = args.join(" ");
             if let Some(message) = crate::test_guard::host_refusal(
                 "wmux",
                 &command,
                 "under test no wmux surface, workspace or agent may be closed",
-                std::panic::Location::caller(),
+                caller_location,
             ) {
-                return Err(HostError::Failed { command, message });
+                refusal = Some(HostError::Failed { command, message });
             }
         }
+        let closing = headwork_core::test_guard::wmux_ends(args).then(|| {
+            crate::host_close_log::Closing::begin(
+                "wmux",
+                &args.join(" "),
+                caller_location,
+                refusal.as_ref().map(ToString::to_string).as_deref(),
+            )
+        });
+        let result = refusal.map_or_else(|| self.execute(caller, args), Err);
+        if let Some(closing) = closing {
+            closing.finish(&result);
+        }
+        result
+    }
+}
+
+impl Cli {
+    fn execute(&self, caller: Option<&str>, args: &[&str]) -> Result<String, HostError> {
         let mut command = Command::new(&self.node);
         command
             .arg(&self.script)
@@ -155,6 +177,7 @@ impl<R: Runner> Wmux<R> {
         }
     }
 
+    #[track_caller]
     fn quiet(&self, args: &[&str]) -> Result<(), HostError> {
         let ran = self.runner.run(args).map(drop);
         self.forget();

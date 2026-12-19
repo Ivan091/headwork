@@ -35,6 +35,7 @@ pub trait Runner: std::fmt::Debug {
     /// # Errors
     ///
     /// Returns [`HostError::Run`] when the program cannot start and [`HostError::Failed`] when it exits with a failure.
+    #[track_caller]
     fn run(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError>;
 
     /// Starts a detached session `session` whose first pane is a shell in `cwd`, with this process's environment minus
@@ -43,6 +44,7 @@ pub trait Runner: std::fmt::Debug {
     /// # Errors
     ///
     /// Returns [`HostError::Run`] when the program cannot start and [`HostError::Failed`] when it exits with a failure.
+    #[track_caller]
     fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError>;
 
     /// Starts a client of `session` that nobody sees (`zellij attach <session>` with a hidden console), so commands
@@ -97,6 +99,9 @@ const EVENT_TOUCH_FAILED: &str = "host-touch-failed";
 /// The event kind of a whole-session close that was not done because the session is shared (a project's or
 /// `headwork-control`).
 pub const EVENT_SHARED_SESSION_KEPT: &str = "host-shared-session-kept";
+
+/// The event kind of a `kill-session` or `delete-session` this host sent, with the session and the operation.
+pub const EVENT_SESSION_CLOSED: &str = "host-session-closed";
 
 /// A hidden Zellij client from [`Runner::hidden_client`]; dropping it ends the process and waits for it.
 #[derive(Debug)]
@@ -372,6 +377,26 @@ fn guard(args: &[&str]) -> Result<(), HostError> {
     })
 }
 
+/// Runs `run` after the guard, and writes the host-close log lines around it when the command closes something.
+#[track_caller]
+fn logged<T>(args: &[&str], run: impl FnOnce() -> Result<T, HostError>) -> Result<T, HostError> {
+    let caller = std::panic::Location::caller();
+    let refused = guard(args);
+    let closing = headwork_core::test_guard::zellij_closes(args).then(|| {
+        crate::host_close_log::Closing::begin(
+            "zellij",
+            &args.join(" "),
+            caller,
+            refused.as_ref().err().map(ToString::to_string).as_deref(),
+        )
+    });
+    let result = refused.and_then(|()| run());
+    if let Some(closing) = closing {
+        closing.finish(&result);
+    }
+    result
+}
+
 fn on_path() -> Option<PathBuf> {
     let name = format!("zellij{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH")?)
@@ -391,12 +416,13 @@ fn installed() -> Option<PathBuf> {
 
 impl Runner for Cli {
     fn run(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
-        guard(args)?;
-        let mut command = self.command(args);
-        if let Some(pane) = pane {
-            command.env(PANE_VAR, pane);
-        }
-        self.run_timed(command, args)
+        logged(args, || {
+            let mut command = self.command(args);
+            if let Some(pane) = pane {
+                command.env(PANE_VAR, pane);
+            }
+            self.run_timed(command, args)
+        })
     }
 
     fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError> {
@@ -1389,6 +1415,7 @@ impl<R: Runner> Zellij<R> {
             .collect())
     }
 
+    #[track_caller]
     fn run_in_session(
         &self,
         session: &str,
@@ -1401,6 +1428,7 @@ impl<R: Runner> Zellij<R> {
         self.runner.run(pane.as_deref(), &args)
     }
 
+    #[track_caller]
     fn run_on_pane(&self, surface: &SurfaceId, rest: &[&str]) -> Result<String, HostError> {
         let (session, number) = parse_pane_id(surface.as_str())?;
         let target = terminal_target(number);
@@ -1821,10 +1849,15 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             if !sessions.is_live(&name) && !sessions.is_exited(&name) {
                 continue;
             }
-            let killed = tolerate_gone(self.runner.run(None, &["kill-session", &name]).map(drop))
-                .and_then(|()| {
-                    tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop))
-                });
+            let mut killed =
+                tolerate_gone(self.runner.run(None, &["kill-session", &name]).map(drop));
+            if killed.is_ok() {
+                self.record_event(EVENT_SESSION_CLOSED, format!("{name}: kill-session"));
+                killed = tolerate_gone(self.runner.run(None, &["delete-session", &name]).map(drop));
+                if killed.is_ok() {
+                    self.record_event(EVENT_SESSION_CLOSED, format!("{name}: delete-session"));
+                }
+            }
             drop(std::fs::remove_dir_all(self.labels.join(&name)));
             drop(std::fs::remove_file(self.touched_marker(&name)));
             match killed {
@@ -2096,11 +2129,13 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             return Ok(());
         }
         tolerate_gone(self.runner.run(None, &["kill-session", session]).map(drop))?;
+        self.record_event(EVENT_SESSION_CLOSED, format!("{session}: kill-session"));
         tolerate_gone(
             self.runner
                 .run(None, &["delete-session", session])
                 .map(drop),
         )?;
+        self.record_event(EVENT_SESSION_CLOSED, format!("{session}: delete-session"));
         drop(std::fs::remove_dir_all(self.labels.join(session)));
         Ok(())
     }

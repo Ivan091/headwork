@@ -62,3 +62,5 @@ No test tripped the guard. Three guarded runs on this machine, each with the liv
   (`concurrent_writers_wait_for_each_other_instead_of_failing`), `refused-kills.log` empty.
 
 The kill was not reproduced; the guards now make any test that tries it fail loudly and name itself in the log.
+
+Follow-up: `2026-12-19-host-close-log.md` (#876) logs every close sent to the host, keeps these logs between runs and closes the orphan gap.
