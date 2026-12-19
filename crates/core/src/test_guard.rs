@@ -127,8 +127,13 @@ fn recorded(spawned: &[Spawned], process: &Process) -> bool {
     })
 }
 
+/// How long before an orphan its recorded parent may have started: a pid that a test recorded hours earlier and a later
+/// launcher reused is not the orphan's parent.
+pub const ORPHAN_RECORD_WINDOW_S: u64 = 2 * 3_600;
+
 /// Whether the walk up from the end of `chain` stopped because the recorded parent no longer runs, and that parent is a
-/// program a test started detached that began no later than the stopped process (plus the start slack).
+/// program a test started detached that began no later than the stopped process (plus the start slack) and not more than
+/// [`ORPHAN_RECORD_WINDOW_S`] before it.
 fn orphan_of_recorded(table: &[Process], chain: &[&Process], spawned: &[Spawned]) -> bool {
     let Some(last) = chain.last() else {
         return false;
@@ -138,7 +143,9 @@ fn orphan_of_recorded(table: &[Process], chain: &[&Process], spawned: &[Spawned]
     };
     find(table, parent).is_none()
         && spawned.iter().any(|record| {
-            record.pid == parent && record.started <= last.started.saturating_add(START_SLACK_S)
+            record.pid == parent
+                && record.started <= last.started.saturating_add(START_SLACK_S)
+                && last.started.saturating_sub(record.started) <= ORPHAN_RECORD_WINDOW_S
         })
 }
 
@@ -251,27 +258,6 @@ pub fn zellij_allowed(target: &ZellijTarget) -> bool {
     matches!(target, ZellijTarget::Session(name) if name.starts_with(TEST_SESSION_PREFIX))
 }
 
-const WMUX_CLOSE_VERBS: [&str; 6] = [
-    "close-pane",
-    "close-surface",
-    "close-workspace",
-    "send",
-    "send-key",
-    "send-keys",
-];
-
-/// Whether a wmux command closes, kills or types into something (`close-pane`, `close-surface`, `close-workspace`,
-/// `agent kill`, `send`).
-/// wmux names nothing a test could own, so under test every one is refused.
-#[must_use]
-pub fn wmux_closes(args: &[&str]) -> bool {
-    match args {
-        ["agent", "kill", ..] => true,
-        [verb, ..] => WMUX_CLOSE_VERBS.contains(verb),
-        [] => false,
-    }
-}
-
 const ZELLIJ_CLOSING_VERBS: [&str; 5] = [
     "kill-session",
     "delete-session",
@@ -307,14 +293,25 @@ pub fn zellij_closes(args: &[&str]) -> bool {
     }
 }
 
+const WMUX_ENDING_VERBS: [&str; 3] = ["close-pane", "close-surface", "close-workspace"];
+
+const WMUX_TYPING_VERBS: [&str; 3] = ["send", "send-key", "send-keys"];
+
 /// Whether a wmux command closes or kills something: `close-pane`, `close-surface`, `close-workspace`, `agent kill`.
 #[must_use]
 pub fn wmux_ends(args: &[&str]) -> bool {
     match args {
         ["agent", "kill", ..] => true,
-        [verb, ..] => matches!(*verb, "close-pane" | "close-surface" | "close-workspace"),
+        [verb, ..] => WMUX_ENDING_VERBS.contains(verb),
         [] => false,
     }
+}
+
+/// Whether a wmux command is one the guard watches: it ends something ([`wmux_ends`]) or types into it (`send`).
+/// wmux names nothing a test could own, so under test every one is refused.
+#[must_use]
+pub fn wmux_guarded(args: &[&str]) -> bool {
+    wmux_ends(args) || matches!(args, [verb, ..] if WMUX_TYPING_VERBS.contains(verb))
 }
 
 #[cfg(test)]
@@ -591,22 +588,50 @@ mod tests {
     #[test]
     fn a_chain_reaching_a_live_root_stays_not_under_test() {
         let table = machine();
-        let spawned = [Spawned {
-            pid: 1,
+        let recorded_root = [Spawned {
+            pid: 999,
             started: 100,
         }];
+        assert!(
+            !under_test(&table, 32, &recorded_root),
+            "cargo run reaches a live root: the chain does not stop at a missing parent, whatever else is recorded"
+        );
         let mut with_gone = table.clone();
         with_gone.push(proc(60, Some(999), "x.exe", 700, &[]));
-        assert!(!under_test(
-            &table,
-            32,
-            &[Spawned {
-                pid: 999,
-                started: 1
-            }]
+        assert!(
+            !under_test(&with_gone, 60, &[]),
+            "a missing parent nobody recorded"
+        );
+        assert!(!under_test(&table, 32, &[]));
+    }
+
+    #[test]
+    fn a_record_far_older_than_the_orphan_is_a_reused_pid() {
+        let mut table = machine();
+        table.push(proc(
+            50,
+            Some(777),
+            "headwork.exe",
+            100_000,
+            &["headwork", "launch"],
         ));
-        assert!(!under_test(&with_gone, 60, &[]));
-        assert!(!under_test(&table, 32, &spawned[..0]));
+        let stale = [Spawned {
+            pid: 777,
+            started: 100_000 - ORPHAN_RECORD_WINDOW_S - 1,
+        }];
+        let fresh = [Spawned {
+            pid: 777,
+            started: 100_000 - ORPHAN_RECORD_WINDOW_S,
+        }];
+        assert!(
+            !under_test(&table, 50, &stale),
+            "recorded in an earlier run"
+        );
+        assert_eq!(
+            judge_kill(&table, 24, 50, &stale),
+            KillVerdict::Refused(Refusal::Outside)
+        );
+        assert!(under_test(&table, 50, &fresh), "inside the window");
     }
 
     #[test]
@@ -755,7 +780,7 @@ mod tests {
             (&["kill"], false),
         ];
         for (args, expected) in wmux {
-            assert_eq!(wmux_closes(args), expected, "wmux {args:?}");
+            assert_eq!(wmux_guarded(args), expected, "wmux {args:?}");
         }
     }
 }

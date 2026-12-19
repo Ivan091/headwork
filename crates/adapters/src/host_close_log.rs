@@ -46,37 +46,12 @@ pub fn log_path() -> Option<PathBuf> {
     base.map(|base| base.join("headwork").join(LOG_NAME))
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` for `secs` since the unix epoch.
-#[must_use]
-pub fn utc(secs: u64) -> String {
-    let days = i64::try_from(secs / 86_400).unwrap_or(0);
-    let rest = secs % 86_400;
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
-    )
-}
-
 fn now() -> String {
-    utc(std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs()))
+    headwork_core::numbers::utc_seconds(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+    )
 }
 
 fn append(path: Option<&Path>, line: &str) {
@@ -167,7 +142,9 @@ impl Closing {
             .collect::<Vec<_>>()
             .join(",");
         let path = if redirect_tests && under_test {
-            crate::test_guard::tmp_root().map(|root| root.join(LOG_NAME))
+            crate::test_guard::tmp_root()
+                .map(|root| root.join(LOG_NAME))
+                .or(path)
         } else {
             path
         };
@@ -229,14 +206,6 @@ impl Closing {
 )]
 mod tests {
     use super::*;
-
-    #[test]
-    fn utc_formats_known_instants() {
-        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc(1_766_134_056), "2025-12-19T08:47:36Z");
-        assert_eq!(utc(1_797_670_056), "2026-12-19T08:47:36Z");
-        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
-    }
 
     fn lines(path: &Path) -> Vec<String> {
         std::fs::read_to_string(path)
@@ -308,6 +277,25 @@ mod tests {
         old.push(".1");
         assert_eq!(std::fs::metadata(&old).unwrap().len(), ROTATE_AT);
         assert_eq!(lines(&path).len(), 1);
+    }
+
+    #[test]
+    fn a_close_under_a_test_runner_goes_to_the_tests_temporary_root() {
+        let marker = format!("kill-session redirect-{}", std::process::id());
+        Closing::begin("zellij", &marker, Location::caller(), None).finish(&Ok::<(), String>(()));
+        let root = crate::test_guard::tmp_root().unwrap();
+        let written = lines(&root.join(LOG_NAME));
+        assert!(
+            written
+                .iter()
+                .any(|line| line.contains(&marker) && line.contains("under_test=yes")),
+            "{marker} in the tests' log"
+        );
+        assert!(
+            log_path().is_none_or(|machine| !machine.exists()
+                || !std::fs::read_to_string(machine).unwrap().contains(&marker)),
+            "and not in the machine's log"
+        );
     }
 
     #[test]

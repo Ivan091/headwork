@@ -78,11 +78,20 @@ pub(crate) fn read_spawned() -> Vec<Spawned> {
     parse_spawned(&text)
 }
 
-/// The records in the text of `test-spawned.log`; a line that is not `<pid> <start>`, such as a run header
-/// (`# run <time> pid=<pid> <args>`), is skipped.
+/// The records of the latest run in the text of `test-spawned.log`.
+///
+/// Those after its last run header (`# run <time> pid=<pid> <args>`, written by `scripts/check.sh`), so a pid recorded in
+/// an earlier run, and reused since, never counts. A line that is not `<pid> <start>` is skipped.
 #[must_use]
 pub fn parse_spawned(text: &str) -> Vec<Spawned> {
-    text.lines()
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines
+        .iter()
+        .rposition(|line| line.starts_with("# run "))
+        .map_or(0, |at| at + 1);
+    lines
+        .into_iter()
+        .skip(from)
         .filter_map(|line| {
             let (pid, started) = line.split_once(' ')?;
             Some(Spawned {
@@ -213,9 +222,19 @@ mod tests {
 
     #[test]
     fn run_headers_and_other_lines_are_not_records() {
-        let text = "# run 2026-12-19T10:00:00Z pid=12 --quick\n12 345\n\nnot a record\n# run x pid=1 1 2\n7 8 9\n40 50\n";
+        let text = [
+            "# run 2026-12-19T09:00:00Z pid=3 --quick",
+            "99 1",
+            "# run 2026-12-19T10:00:00Z pid=12 --quick",
+            "12 345",
+            "",
+            "not a record",
+            "7 8 9",
+            "40 50",
+        ]
+        .join("\n");
         assert_eq!(
-            parse_spawned(text),
+            parse_spawned(&text),
             [
                 Spawned {
                     pid: 12,

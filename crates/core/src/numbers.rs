@@ -6,6 +6,24 @@ use serde::Serialize;
 
 use crate::usage::percent;
 
+/// `YYYY-MM-DDTHH:MM:SSZ` for `secs` seconds after the Unix epoch, in UTC.
+#[must_use]
+pub fn utc_seconds(secs: u64) -> String {
+    let day = Day::of_epoch(
+        i64::try_from(secs / 86_400)
+            .unwrap_or(0)
+            .saturating_mul(86_400),
+    );
+    let rest = secs % 86_400;
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        day.text(),
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
 /// A day of the proleptic Gregorian calendar, as days since 1970-01-01.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Day(i64);
@@ -182,6 +200,14 @@ impl ItemFigures {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utc_seconds_formats_known_instants() {
+        assert_eq!(utc_seconds(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_seconds(1_766_134_056), "2025-12-19T08:47:36Z");
+        assert_eq!(utc_seconds(1_797_670_056), "2026-12-19T08:47:36Z");
+        assert_eq!(utc_seconds(951_782_400), "2000-02-29T00:00:00Z");
+    }
 
     #[test]
     fn weeks_follow_iso_8601() {

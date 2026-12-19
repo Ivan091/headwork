@@ -28,8 +28,8 @@ headwork wrote no lasting record of the `kill-session` and `delete-session` comm
    on Windows, `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` elsewhere), rotated at 1 MiB to
    `host-closes.log.1`. `HEADWORK_HOST_CLOSE_LOG` overrides the path (tests, diagnosis). Written at the choke points
    `zellij::Cli::run` and `wmux::Cli::run_as`, only for the closing verbs (`headwork_core::test_guard::zellij_closes`,
-   `wmux_ends`): Zellij `kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `quit`, `action
-   close-tab*`, `close-pane`, `quit`; wmux `close-pane`, `close-surface`, `close-workspace`, `agent kill`. Not
+   `wmux_ends`): Zellij `kill-session`, `delete-session`, `kill-all-sessions`, `delete-all-sessions`, `quit`, and `action`
+   `close-tab*`, `close-pane`, `quit`; wmux `close-pane`, `close-surface`, `close-workspace`, `agent kill`. Not
    `write-chars` or `send-keys`.
    - One tab-separated line before the command: UTC time, `close`, host, command, Rust caller, `pid=`, `argv=`, `ancestry=`
      (pid:image, nearest first), `HEADWORK_HOME=`, `HEADWORK_TEST_TMP=set|unset`, `under_test=yes|no`, `refused=no|<why>`.
@@ -49,5 +49,19 @@ headwork wrote no lasting record of the `kill-session` and `delete-session` comm
    if that pid is in the spawn record with a start time no later than the stopped process's own (plus `START_SLACK_S`). It
    applies to `under_test` and to the target side of `judge_kill`. A chain that reaches a live non-test root (`cargo run`)
    stays real. A reused pid errs towards "under test", which only refuses.
-5. **Doctor**: `zellij-quit-key` warns, on a Zellij host only, when the Zellij config leaves `Ctrl q` bound to `Quit`
+5. **Review fixes (review 353)**:
+   - The orphan rule counts a record only when it started no more than `ORPHAN_RECORD_WINDOW_S` (2 h) before the orphan, and
+     `parse_spawned` reads only the records after the last `# run` header, so a pid recorded in an earlier run and reused
+     since does not make a stranger "under test". A pid reused by an unrelated launcher inside one run and window cannot be
+     told from the real parent (the parent is gone and its start unknown); that residual risk is accepted: the orphan has
+     to start within 2 h of a recorded program of the same run, and a kill it allows still needs the target to descend from it.
+   - `check.sh` finds its own header with `grep -nxF`. Two `check.sh` runs in one worktree share the logs: one can fail on
+     the other's refusal and the trim can lose lines. Concurrent runs in one worktree are not supported (the cpu gate
+     serialises them in practice); each worktree has its own `target/tmp`.
+   - Under a test runner without `HEADWORK_TEST_TMP`, the line goes to the machine log. The event
+     `host-session-closed` is recorded only when the command succeeded; `ensure_workspace`'s delete of an exited session
+     records it too. One `end_session` helper sends kill and delete.
+   - The doctor scan counts a bind only in `keybinds` or a `shared*` block and `clear-defaults` only on `keybinds`; what it
+     cannot place it reads as still quitting. It is a text scan, not a KDL parser.
+6. **Doctor**: `zellij-quit-key` warns, on a Zellij host only, when the Zellij config leaves `Ctrl q` bound to `Quit`
    (the built-in default, also with no config file), and suggests binding it to `Detach`. A warning, never an error.
