@@ -1567,6 +1567,14 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     if is_proposals_ask(tool_input) && !has_waiting_round(store, call.task, &call.session.id)? {
         return Ok(headwork_core::guard::ask::proposals_unstored());
     }
+    if is_proposals_ask(tool_input)
+        && let Some((_, _, options)) = parsed.first()
+        && !headwork_core::proposals::is_ask_options(
+            &options.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    {
+        return Ok(headwork_core::guard::ask::proposals_options());
+    }
     Ok(check_ask(
         &questions,
         AskFacts {

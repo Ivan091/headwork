@@ -34,7 +34,7 @@
   builds, tests and measurements are fine, gated as usual.
 - Write the plan to the file on your brief's `Writes:` line: the goal, the children in order with why, the dependency
   graph, risks. Run proposals rounds on the plan's open choices before `plan_add` (`proposals`, the file with `SendUserFile`, a `PushNotification`,
-  one `AskUserQuestion` headed `Proposals` with `Accept all (Recommended)` and `Implement`), until none is open, instead of leaving open questions in the plan file;
+  one `AskUserQuestion` headed `Proposals` with the returned options `Accept all and implement (Recommended)`, `Park` and `Drop`; real alternatives A, B, C each, yes/no needs none), until none is open, instead of leaving open questions in the plan file;
   a re-plan explorer does the same. Commit and push it there as that grant allows (not when it lies in headwork's home), then store it with `item_output_add` (kind `plan`, that path).
 - Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
   tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3), `migration`, `scene` and `after` for its order; a
@@ -68,12 +68,12 @@
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
 - Send the draft plan file with `SendUserFile`, then research until you have an opinion and answer your own questions, then put every open choice
   to the user as proposals rounds until none is open: `proposals` (4 to 10 statements, 2 is the floor for a late round, ordered by how
-  much of the plan a pushback would change, each with a background: reasoning, then alternatives A, B, C), the returned file with
+  much of the plan a pushback would change, each with a background: reasoning, then real alternatives A, B, C; yes/no needs none), the returned file with
   `SendUserFile`, a `PushNotification`, one `AskUserQuestion` headed `Proposals` with the returned question and the options
-  `Accept all (Recommended)` and `Implement`. The reply is `accept`, `3b`, `accept up to 4`, `implement` or words; headwork reads it and the next
-  round carries the open ones. Words it could not read: revise the proposals and run the next round. Never ask what you can look up.
-  `implement` means call `analysis_finish` now (Go is the default, no `Go` ask); `accept` with nothing open means finish; a typed `park`
-  or `drop` is recorded by headwork as the pick; any pushback keeps the analysis going. Put the accepted decisions into the
+  `Accept all and implement (Recommended)`, `Park` and `Drop`. The reply is an option, `3b`, `up to 4` or words; headwork reads it and the next
+  round carries the open ones. Unread words: revise the proposals, run the next round. Never ask what you can look up.
+  `Accept all and implement` means call `analysis_finish` now (no `Go` ask); nothing open means finish; `Park` (not now) or `Drop` (do not do it)
+  is recorded as the pick: call `analysis_finish`, headwork parks or cancels the item; any pushback keeps analysing. Put the accepted decisions into the
   `analysis_brief` or the children's briefs (headwork appends `## Decisions` to a plain item's brief).
 - Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later, and a `title` of 3 to 6 words
   naming the topic when the item's own title is long or vague: the task spawned for it carries those words): it starts the item (its

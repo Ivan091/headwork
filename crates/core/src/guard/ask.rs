@@ -137,6 +137,17 @@ pub fn proposals_unstored() -> Decision {
     )
 }
 
+/// The deny of an ask headed `Proposals` whose options are not the three the `proposals` tool returned.
+#[must_use]
+pub fn proposals_options() -> Decision {
+    Decision::deny(
+        RuleId::ProposalsOptions,
+        "the `Proposals` ask takes exactly the three options the `proposals` tool returned, in order: `Accept all and \
+         implement (Recommended)`, `Park`, `Drop`; ask again with those and nothing else (the user types anything \
+         different)",
+    )
+}
+
 /// A label as the user reads it: without the recommended mark (in any case) and the list number in front.
 #[must_use]
 pub fn plain_label(label: &str) -> String {

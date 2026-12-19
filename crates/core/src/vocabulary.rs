@@ -742,6 +742,8 @@ text_enum!(
         AskReviewFile => "ask-review-file",
         /// An ask headed `Proposals` while the task has no stored round: the `proposals` tool writes the round first.
         ProposalsUnstored => "proposals-unstored",
+        /// An ask headed `Proposals` whose options are not the three the `proposals` tool returned.
+        ProposalsOptions => "proposals-options",
         /// A worker of an open task (working, in review or merged) stops with no way out: it is not done, no ask of it is
         /// open and nothing running will wake it.
         StopUnfinished => "stop-unfinished",
@@ -811,6 +813,7 @@ impl RuleId {
             | Self::AskChangesOption
             | Self::AskReviewFile
             | Self::ProposalsUnstored
+            | Self::ProposalsOptions
             | Self::WorkerGlobalSkill
             | Self::WorkerPushRepo
             | Self::WorkerReadOnly

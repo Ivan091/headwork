@@ -320,7 +320,10 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   (the Markdown with folded backgrounds; the desk, which has no task, uses `desk-<session>`) and returns
   `{round, path, header, ask_question, ask_options, open, next}`. The agent sends `path` with `SendUserFile`, pushes, then asks
   one `AskUserQuestion` headed `Proposals` whose question is `ask_question` and whose options are `ask_options`
-  (`Accept all (Recommended)`, `Implement`).
+  (`core::proposals::ask_options()`: `Accept all and implement (Recommended)`, `Park`, `Drop`). The ask text puts each
+  proposal's alternatives inline and untruncated, `3. statement (A: alt · B: alt)`, nothing in brackets without any, under the
+  hint `N open. Pick an option, or type 3b, up to 4, or your own words.`; the tool description asks for real alternatives
+  (short, lettered A, B, C by position), core does not require them.
 - **Events.** No store migration. `proposals-round` `{task, item?, round, proposals}` and `proposals-decided` `{task, item?,
   round, reply, decisions, go, pick, unread}` (`item` is set when the task is linked to one). A reading is stored with its
   reply and read back by reading the reply against the stored round again, so `core::proposals::read_reply` is the only
@@ -328,11 +331,13 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   else all of its own; a session without a task owns the events it logged. `Store::proposals_rounds` returns them, each round
   with its newest reply.
 - **The ask.** A `Proposals` header (trimmed, without regard to case, `core::proposals::PROPOSALS_HEADER`) is an ordinary
-  `Question` ask: blocked state, freed slot, `ask-push`, `digest` and `inbox` show its first line (`N open. Reply: ...` or the
+  `Question` ask: blocked state, freed slot, `ask-push`, `digest` and `inbox` show its first line (`N open. Pick an option, ...` or the
   read-as line). Its `PreToolUse` is refused by the rule `proposals-unstored` (enforced) when no stored round waits for the
-  answer, that is, when the newest round already has a reply or there is none.
+  answer, that is, when the newest round already has a reply or there is none, and by `proposals-options` (enforced) when its
+  options are not exactly the three `ask_options` labels (the recommended mark, numbering and case ignored); the refusal names them.
 - **The reading.** The `PostToolUse` hook (`ops::proposals::record`, beside `record_grill`) maps the answer (the label of
-  `Accept all` or `Implement`, else the typed text: `Reply::from_answer`) to a reply, reads it against the newest unanswered
+  `Accept all and implement`, else the typed text, where `Park` and `Drop` read as the picks; the older `Accept all` and
+  `Implement` labels still map: `Reply::from_answer`) to a reply, reads it against the newest unanswered
   round, logs `proposals-decided` and rebuilds the item's `decision` output `Proposals` (`Replaces::SameTitle`: the newest
   round's Markdown and `## Decisions so far`; `item_output_add` refuses that title). Only the hook records readings, never the
   agent. A reply that cannot be read decides nothing; the raw words reach the agent in the ask's result, and the next round

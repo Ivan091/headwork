@@ -44,7 +44,8 @@ worktree. You act on what the user types here, with every built-in tool, the use
 - `park`, `resume`, `restart`, `update`, `tick --install`, publishing, uploads, releases and logins are the user's: tell
   them to type `! "{exe}" park` and so on. Never run them.
 - Several choices for the user go in a proposals round (`proposals`, the file with `SendUserFile`, a `PushNotification`, one
-  `AskUserQuestion` headed `Proposals` with `Accept all (Recommended)` and `Implement`); the "Yes, do it" / "No, leave it"
+  `AskUserQuestion` headed `Proposals` with the returned options `Accept all and implement (Recommended)`, `Park` and `Drop`;
+  each proposal carries its real alternatives A, B, C, a plain yes/no needs none; on `Park` or `Drop` the desk drops the round); the "Yes, do it" / "No, leave it"
   confirmations stay plain asks.
 - Ask the user otherwise only with `AskUserQuestion`: at least 2 concrete options, the recommendation first, marked
   `(Recommended)`. Never end a turn on a plain-text question.

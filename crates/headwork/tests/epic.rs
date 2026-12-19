@@ -3660,7 +3660,7 @@ fn a_reject_with_no_pick_stays_in_review_and_the_digest_lists_it() {
     );
 }
 
-const PROPOSAL_LABELS: [&str; 2] = ["Accept all (Recommended)", "Implement"];
+const PROPOSAL_LABELS: [&str; 3] = ["Accept all and implement (Recommended)", "Park", "Drop"];
 
 fn five_proposals() -> Value {
     let one = |n: u32| {
@@ -3682,6 +3682,18 @@ impl World {
         question: &str,
         answer: Option<&str>,
     ) -> headwork::ops::hook::HookReply {
+        self.proposals_hook_with(task, event, tool, question, answer, &PROPOSAL_LABELS)
+    }
+
+    fn proposals_hook_with(
+        &mut self,
+        task: &str,
+        event: headwork::ops::hook::HookEvent,
+        tool: &str,
+        question: &str,
+        answer: Option<&str>,
+        labels: &[&str],
+    ) -> headwork::ops::hook::HookReply {
         let identity = self.worker_identity(task);
         let temp = self.dir.path().join("temp");
         let slots = headwork::ops::waiting::FakeSlots::hook_of_claude(false);
@@ -3696,7 +3708,7 @@ impl World {
             slots: &slots,
         };
         let session = identity.session().unwrap().to_owned();
-        let options: Vec<Value> = PROPOSAL_LABELS
+        let options: Vec<Value> = labels
             .iter()
             .map(|label| json!({ "label": label }))
             .collect();
@@ -3789,6 +3801,16 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
     );
     assert_eq!(denied.exit, 2, "no stored round, no Proposals ask");
     let round = w.put_round(&analyzer, &five_proposals());
+    let old = w.proposals_hook_with(
+        &analyzer,
+        headwork::ops::hook::HookEvent::PreToolUse,
+        "AskUserQuestion",
+        round["ask_question"].as_str().unwrap(),
+        None,
+        &["Accept all (Recommended)", "Implement"],
+    );
+    assert_eq!(old.exit, 2, "the old two options are refused: {old:?}");
+    assert!(format!("{old:?}").contains("proposals-options"), "{old:?}");
     assert_eq!(round["round"], json!(1));
     assert_eq!(round["open"], json!(5));
     assert_eq!(round["header"], json!("Proposals"));
@@ -3812,7 +3834,7 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
         headwork::ops::digest::digest(&w.store, &w.config).unwrap()
     );
     assert!(
-        digest.contains("5 open. Reply:"),
+        digest.contains("5 open. Pick an option"),
         "the open ask shows its first line: {digest}"
     );
     let (is_error, text) = w.worker(&analyzer, "proposals", &five_proposals());
@@ -3919,7 +3941,7 @@ fn analysis_finish_waits_for_open_proposals_until_implement_or_a_park() {
         "{text}"
     );
     let next = w.put_round(&analyzer, &json!({ "proposals": [] }));
-    w.reply(&analyzer, &next, "Implement");
+    w.reply(&analyzer, &next, "Accept all and implement (Recommended)");
     let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
     assert_eq!(finished["pick"], json!("go"));
     let plan = std::fs::read_to_string(finished["plan_file"].as_str().unwrap()).unwrap();
@@ -3955,7 +3977,7 @@ fn a_typed_park_on_an_analyzer_is_the_users_pick_and_open_questions_pass_on() {
         &json!({ "brief": "Goal: do it\n" }),
     );
     let round = w.put_round(&analyzer, &five_proposals());
-    w.reply(&analyzer, &round, "park");
+    w.reply(&analyzer, &round, "Park");
     assert_eq!(
         w.store
             .grill_pick(w.store.find_task(&analyzer).unwrap().unwrap().id, id)
@@ -3969,6 +3991,22 @@ fn a_typed_park_on_an_analyzer_is_the_users_pick_and_open_questions_pass_on() {
     );
     assert_eq!(finished["pick"], json!("park"));
     assert_eq!(w.status(id), BacklogStatus::Backlog);
+
+    let (id, analyzer) = w.analyze_plain("Drop by pick");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do it\n" }),
+    );
+    let round = w.put_round(&analyzer, &five_proposals());
+    w.reply(&analyzer, &round, "Drop");
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "single", "estimate": "S" }),
+    );
+    assert_eq!(finished["pick"], json!("drop"));
+    assert_eq!(w.status(id), BacklogStatus::Cancelled);
 
     let (id, analyzer) = w.analyze_plain("Pass them on");
     w.worker_ok(

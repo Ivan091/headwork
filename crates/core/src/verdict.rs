@@ -86,6 +86,7 @@ impl RuleId {
             | Self::AskChangesOption
             | Self::AskReviewFile
             | Self::ProposalsUnstored
+            | Self::ProposalsOptions
             | Self::WorkerGlobalSkill
             | Self::WorkerPushRepo
             | Self::WorkerReadOnly

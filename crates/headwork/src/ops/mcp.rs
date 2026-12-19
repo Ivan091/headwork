@@ -557,9 +557,10 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "proposals",
         description: concat!(
-            "Put a round of 2-10 numbered proposals to the user. Returns the Markdown `path` (SendUserFile it), then ask one ",
-            "AskUserQuestion headed `Proposals` with the returned `ask_question` and `ask_options`; headwork reads the reply. ",
-            "Open ones carry over, numbers kept. Refused while the last round is unanswered.",
+            "A round of 2-10 numbered proposals for the user. Returns the `path` (SendUserFile it); then ask one ",
+            "AskUserQuestion headed `Proposals` with returned `ask_question` and `ask_options`. ",
+            "Give each its real alternatives (A, B, C, few words; yes/no needs none). ",
+            "Open ones carry over. Refused while unanswered.",
         ),
         schema: || {
             object(
