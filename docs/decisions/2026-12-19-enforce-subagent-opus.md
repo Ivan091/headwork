@@ -10,3 +10,8 @@ No legitimate work would have been blocked, so the rule moves from `Log` to `Enf
   `rules/explorer.md` point at it in one line.
 - Opus share is read from `headwork usage --by delegation` until `headwork numbers` lands (#843). Target: at most 25% of worker
   subagent cost, read four weeks after the merge.
+
+Review 343 corrected the ladder cut: the flag table decides only the model of a task start, so the criteria for a subagent or
+part model (Haiku, Sonnet, Opus with a reason, one Opus retry) stay as one short line in `rules/worker.md` and `rules/lead.md`,
+the text agents actually read; `rules/explorer.md` keeps naming the table's picks; the `default_model` doc is back to what the
+function computes.
