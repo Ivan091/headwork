@@ -259,7 +259,7 @@ pub struct Board {
     pub dispatch: crate::Dispatch,
     /// Tasks whose sessions work.
     pub live_workers: u32,
-    /// Tasks whose sessions wait on the user, run nothing else and so gave up their slot.
+    /// Tasks whose sessions wait on the user, run nothing else and so stopped counting toward the In progress limit.
     pub waiting_workers: u32,
     /// Known projects.
     pub projects: Vec<ProjectRow>,

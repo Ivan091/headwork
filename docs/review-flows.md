@@ -307,7 +307,7 @@ Rules:
   each round (`git checkout --detach`, by headwork, not the reviewer). It is removed when the part closes; `clean`
   learns the shape.
 - The part opens as a tab of the task's workspace titled by `part_title` (`review`). It never waits for a slot
-  (sessions are not capped), and it counts as a slot holder
+  (sessions are not capped), and it counts as a session holder
   for every other task (`docs/decisions/2026-11-29-review-parts-skip-queue.md`).
 - The reviewer lead runs on `lead_model` (default Sonnet: it coordinates, the nodes carry the judgement).
 

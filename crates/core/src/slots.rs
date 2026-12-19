@@ -1,4 +1,4 @@
-//! When a worker session gives up its slot: it waits on the user and runs nothing else.
+//! When a worker session stops counting toward the In progress limit: it waits on the user and runs nothing else.
 //!
 //! A session that waits in a dialog (an `AskUserQuestion`, a permission prompt, a lead's `Close` question) and runs no
 //! background shell, job, background subagent or part does no work, so it stops counting as a working session on the
@@ -41,7 +41,7 @@ impl WaitFacts {
         !self.running_job && !self.live_part && !self.background_work && !self.shell_running
     }
 
-    /// Whether the session frees its slot.
+    /// Whether the session stops counting toward the In progress limit.
     #[must_use]
     pub const fn frees_slot(self) -> bool {
         self.waiting_ask && self.runs_nothing()

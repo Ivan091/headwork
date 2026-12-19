@@ -56,7 +56,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | Term | Meaning |
 |---|---|
 | queue | Tasks waiting to start. |
-| slot | Two meanings left. A CPU/GPU gate slot (`gate run`). And the old worker slot: session caps were removed on 2026-12-03, but `TaskState::takes_slot`, `SlotClaim` and texts like "waiting for a slot" or "gives up its worker slot" still name a task that has a live or closing session; it no longer limits anything. |
+| slot | A CPU/GPU gate slot (`gate run`). The worker slot is retired: session caps were removed on 2026-12-03, and its names (`takes_slot`, `SlotClaim`, "waiting for a slot") went on 2026-12-19 (`has_session`, `holds_session`). |
 | WIP limit | A per-column cap (`headwork limit`); In progress is seeded to 5. It limits only the runners. There are no session caps any more. |
 | dispatch pause | Nothing new starts and nothing stopped comes back; live work keeps running. |
 | runners | Item runner, epic runner, analysis runner. |

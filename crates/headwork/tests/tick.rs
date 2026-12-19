@@ -2363,7 +2363,7 @@ fn a_merged_session_idle_at_its_prompt_frees_its_slot() {
     );
     assert!(idle_marked(&w, &session), "marked idle");
     assert!(
-        notified(&w, "gave up its place in the queue"),
+        notified(&w, "stops counting toward the In progress limit"),
         "{:?}",
         w.host.calls()
     );

@@ -144,11 +144,6 @@ fn id_of(line: &str) -> String {
 fn an_item_that_cannot_be_written_is_refused_with_the_reason() {
     let m = Machine::new();
     for (args, reason) in [
-        (
-            ["backlog", "add", "Done", "x"],
-            "Done, Cancelled or Dropped",
-        ),
-        (["backlog", "add", "# x", "x"], "must not start with `#`"),
         (["backlog", "add", "me-sim", "  "], "the text is empty"),
         (["backlog", "add", "me-sim", "a\nb"], "must be one line"),
     ] {
@@ -162,7 +157,7 @@ fn an_item_that_cannot_be_written_is_refused_with_the_reason() {
     }
     let added = m.ok(&["backlog", "add", "me-sim", "Fine"]);
     let id = id_of(&added);
-    let refused = m.run(&["backlog", "edit", &id, "--project", "dropped things"]);
+    let refused = m.run(&["backlog", "edit", &id, "--project", " "]);
     assert!(!refused.status.success());
     let refused = m.run(&["backlog", "edit", &id, "--text", " "]);
     assert!(!refused.status.success());

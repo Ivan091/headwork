@@ -305,23 +305,19 @@ fn too_long(error: TooLong) -> anyhow::Error {
 ///
 /// Fails when the store cannot tell the day.
 pub(super) fn draft_of(store: &Store, request: &AddRequest) -> Result<BacklogDraft> {
-    let found = backlog::normalize(request.text.trim());
+    let found = BacklogDraft::from_line(request.project.trim(), &request.text);
     let today = store.backlog_today()?;
     Ok(BacklogDraft {
-        project: request.project.trim().to_owned(),
         section: request
             .section
             .as_deref()
             .map(|section| section.trim().to_owned()),
-        text: found.text,
         notes: request.notes.iter().map(|note| clean_note(note)).collect(),
-        status: BacklogStatus::Backlog,
-        owner: request.owner.or(found.owner).unwrap_or(BacklogOwner::Agent),
+        owner: request.owner.unwrap_or(found.owner),
         added: found.added.or(Some(today)),
         not_before: request.not_before.clone().or(found.not_before),
         due: request.due.clone().or(found.due),
-        done_on: None,
-        done_note: None,
+        ..found
     })
 }
 

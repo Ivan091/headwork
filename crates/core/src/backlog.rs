@@ -219,7 +219,7 @@ pub struct BacklogDraft {
 
 impl BacklogDraft {
     /// A backlog item of `project` read from one line of text: date groups become the fields and a leading `For you:` the
-    /// owner, as [`normalize`] reads them.
+    /// owner, as [`normalize`] reads them. The item is in the backlog with no section or notes; adding it fills the rest.
     #[must_use]
     pub fn from_line(project: &str, text: &str) -> Self {
         let read = normalize(text.trim());
@@ -243,9 +243,8 @@ impl BacklogDraft {
     /// # Errors
     ///
     /// Returns [`BacklogError::Invalid`] naming the field: a text that is empty, runs over several lines or starts with
-    /// `For you:` (the owner says that); a project that is empty, runs over several lines, starts with `#` or whose first
-    /// word is Done, Cancelled or Dropped (those headings hold finished items); a section that is empty, runs over several lines or
-    /// starts with `#`; a note that is empty or runs over several lines.
+    /// `For you:` (the owner says that); a project or a section that is empty or runs over several lines; a note that is
+    /// empty or runs over several lines.
     pub fn validate(&self) -> Result<(), BacklogError> {
         if self.text.trim().is_empty() {
             return Err(invalid("text", "is empty"));
@@ -260,18 +259,6 @@ impl BacklogDraft {
             ));
         }
         check_heading("project", &self.project)?;
-        let first = self
-            .project
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
-        if matches!(first.as_str(), "done" | "dropped" | "cancelled") {
-            return Err(invalid(
-                "project",
-                "must not start with Done, Cancelled or Dropped: those headings hold finished items",
-            ));
-        }
         if let Some(section) = &self.section {
             check_heading("section", section)?;
         }
@@ -292,8 +279,6 @@ fn check_heading(field: &'static str, name: &str) -> Result<(), BacklogError> {
         Err(invalid(field, "is empty"))
     } else if name.contains('\n') {
         Err(invalid(field, "must be one line"))
-    } else if name.trim_start().starts_with('#') {
-        Err(invalid(field, "must not start with `#`"))
     } else {
         Ok(())
     }
@@ -808,16 +793,14 @@ mod tests {
             bad(|d| d.project = "a\nb".to_owned()),
             "the project must be one line"
         );
-        assert_eq!(
-            bad(|d| d.project = "# x".to_owned()),
-            "the project must not start with `#`"
+        let mut hashed = good.clone();
+        hashed.project = "# x".to_owned();
+        assert!(
+            hashed.validate().is_ok(),
+            "a heading mark is plain text now"
         );
-        assert!(bad(|d| d.project = "Done soon".to_owned()).contains("Done, Cancelled or Dropped"));
-        assert!(bad(|d| d.project = "dropped".to_owned()).contains("Done, Cancelled or Dropped"));
-        assert_eq!(
-            bad(|d| d.section = Some("#x".to_owned())),
-            "the section must not start with `#`"
-        );
+        hashed.project = "Done".to_owned();
+        assert!(hashed.validate().is_ok(), "so is a project named Done");
         assert_eq!(
             bad(|d| d.section = Some("a\nb".to_owned())),
             "the section must be one line"
