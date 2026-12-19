@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -144,15 +145,75 @@ fn log_of_an_unknown_task_fails() {
 }
 
 #[test]
-fn a_missing_config_is_explained() {
+fn a_missing_config_runs_on_defaults() {
     let home = common::tempdir();
-    let output = headwork(home.path(), &["board"]);
-    assert!(!output.status.success(), "no config must fail");
+    for args in [
+        &["board"][..],
+        &["config", "check"],
+        &["config", "show", "--origin"],
+        &["config", "show"],
+        &["doctor", "--json"],
+    ] {
+        let output = headwork(home.path(), args);
+        assert!(
+            !stderr(&output).contains("no config at"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        if args[0] != "doctor" {
+            assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        }
+    }
+    let doctor = headwork(home.path(), &["doctor", "--json"]);
     assert!(
-        stderr(&output).contains("no config at"),
+        stdout(&doctor).contains("no config file, using defaults"),
         "{}",
-        stderr(&output)
+        stdout(&doctor)
     );
+}
+
+#[test]
+fn tick_runs_without_a_config_file() {
+    let home = common::tempdir();
+    let output = headwork(home.path(), &["tick", "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn an_empty_config_parses() {
+    let home = common::tempdir();
+    std::fs::write(home.path().join("config.toml"), "").unwrap();
+    let output = headwork(home.path(), &["config", "check"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn prices_equal_to_the_builtins_are_reported_droppable() {
+    let home = common::tempdir();
+    let mut text = String::new();
+    for (model, input, write5, write1, read, output) in [
+        ("claude-fable-5-2", 8.0, 10.0, 16.0, 0.2, 40.0),
+        ("claude-haiku-5-5", 0.1, 0.125, 0.2, 0.01, 0.5),
+        ("claude-opus-5-5", 4.0, 5.0, 8.0, 0.2, 20.0),
+        ("claude-sonnet-5-5", 2.0, 2.5, 4.0, 0.1, 10.0),
+    ] {
+        writeln!(
+            text,
+            "[usage.prices.\"{model}\"]\ninput = {input}\ncache_write_5m = {write5}\ncache_write_1h = {write1}\n\
+             cache_read = {read}\noutput = {output}\n"
+        )
+        .unwrap();
+    }
+    std::fs::write(home.path().join("config.toml"), text).unwrap();
+    let output = headwork(home.path(), &["config", "check"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let err = stderr(&output);
+    for model in ["fable-5-2", "haiku-5-5", "opus-5-5", "sonnet-5-5"] {
+        assert!(
+            err.contains(&format!("usage.prices.claude-{model}")),
+            "{err}"
+        );
+    }
 }
 
 #[test]

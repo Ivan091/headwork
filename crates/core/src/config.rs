@@ -32,6 +32,9 @@ pub enum ConfigError {
         /// The parser's error, shown once here and not repeated as a source.
         detail: Box<toml::de::Error>,
     },
+    /// A command needs a project and the config names none.
+    #[error("no projects: add a [project.<name>] table to ~/.headwork/config.toml")]
+    NoProjects,
     /// A project's `done_check` names no task kind or has no command, which would switch the gate off silently.
     #[error("project `{0}`: done_check needs at least one kind and a command")]
     EmptyDoneCheck(ProjectName),
@@ -313,10 +316,11 @@ impl fmt::Display for Repo {
 }
 
 /// The whole machine configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Machine-wide settings.
+    #[serde(default)]
     pub machine: MachineConfig,
     /// Watchdog thresholds.
     #[serde(default)]
@@ -379,10 +383,9 @@ pub struct Config {
 
 /// `[machine]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct MachineConfig {
     /// Who pushes notifications.
-    #[serde(default = "default_push")]
     pub push: PushMode,
     /// The shell that runs project command templates, such as a worktree script. When absent it is Git Bash on
     /// Windows (beside the `git` on `PATH`, in Git's install folders, or on `PATH`, never WSL's `System32/bash.exe`)
@@ -407,6 +410,20 @@ pub struct MachineConfig {
     /// This machine's name, which migration notes filter their `machines` by; `migrate apply --machine` gives it when absent.
     #[serde(default)]
     pub name: Option<String>,
+}
+
+impl Default for MachineConfig {
+    fn default() -> Self {
+        Self {
+            push: default_push(),
+            shell: None,
+            host_bin: None,
+            zellij_sessions: ZellijSessions::default(),
+            push_outbox: None,
+            backup_dir: None,
+            name: None,
+        }
+    }
 }
 
 /// `[watch]`.
@@ -1903,6 +1920,19 @@ const fn default_push() -> PushMode {
 }
 
 impl Config {
+    /// The refusal a command gives when it needs a project and the config names none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::NoProjects`] when there is no `[project.<name>]` table.
+    pub fn require_projects(&self) -> Result<(), ConfigError> {
+        if self.projects.is_empty() {
+            Err(ConfigError::NoProjects)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Parses and validates a machine configuration.
     ///
     /// # Errors

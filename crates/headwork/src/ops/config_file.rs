@@ -52,7 +52,11 @@ pub fn check(home: &Home) -> CheckReport {
 /// Fails when the file cannot be read.
 pub fn read_text(home: &Home) -> Result<String> {
     let path = home.config_path();
-    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 /// Replaces `old_text` with `new_text` in `config.toml`, which must hold it exactly once.
@@ -123,8 +127,7 @@ fn leaves(table: &Table, prefix: &mut Vec<String>, out: &mut BTreeMap<String, St
 
 fn file_leaves(home: &Home) -> Result<BTreeMap<String, String>> {
     let path = home.config_path();
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text = read_text(home)?;
     let table: Table =
         toml::from_str(&text).with_context(|| format!("{} is not TOML", path.display()))?;
     let mut found = BTreeMap::new();

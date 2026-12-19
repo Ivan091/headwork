@@ -429,6 +429,10 @@ Milestone 7 installed headwork for real, with every rule and tick stage at its m
 (binary, PATH, config, store, the terminal host and, on Zellij, its version, exited sessions and attached client, gh, claude, plugin entry, hooks file, rule modes, disk, deprecated config keys,
 claude processes) and exits 1 on a problem; `headwork shadow-report` lists the would-deny events by rule id.
 
+First run: a machine with no `~/.headwork/config.toml` runs on the defaults with no projects. `board`, `doctor`
+(which warns `no config file, using defaults`), `config check`, `config show` and `tick` all work; a command that needs a
+project says `no projects: add a [project.<name>] table to ~/.headwork/config.toml`. An empty file parses the same way.
+
 What changed in the live setup:
 
 | What | Where |
