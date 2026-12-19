@@ -131,6 +131,7 @@ pub fn claude_command_with(
     let plugin = super::plugin_files::load(home, exe)?;
     let argv = ClaudeLaunch {
         plugin_dir: plugin.flag(),
+        settings: Some(&plugin.settings),
         session_id: &session.id,
         resume: matches!(mode, StartMode::Resumed { .. }),
         name: &name,

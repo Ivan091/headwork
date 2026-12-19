@@ -291,6 +291,7 @@ fn argv_of(w: &World, start: &ConsoleStart) -> Vec<String> {
             effort: Some(start.effort),
             permission_mode: PermissionMode::Auto,
             plugin_dir: None,
+            settings: None,
             prompt: "wait",
         },
     )
@@ -314,10 +315,13 @@ fn the_desk_launches_on_opus_high_in_auto_mode_with_every_tool_and_server() {
         "--strict-mcp-config",
         "--mcp-config",
         "--allowedTools",
-        "--settings",
     ] {
         assert!(!argv.contains(&flag.to_owned()), "{flag} in {argv:?}");
     }
+    assert!(
+        after(&argv, "--settings").ends_with("desk/settings.json"),
+        "{argv:?}"
+    );
     assert_eq!(argv[argv.len() - 2], "--", "{argv:?}");
 }
 
@@ -356,6 +360,12 @@ fn a_project_desk_gets_the_pin_through_settings_and_nothing_in_the_checkout() {
     assert!(text.contains("\"model\":\"opus\""), "{text}");
     assert!(text.contains("\"effortLevel\":\"high\""), "{text}");
     assert!(text.contains("\"defaultMode\":\"auto\""), "{text}");
+    assert!(text.contains("headwork clean*"), "{text}");
+    assert_eq!(
+        argv.iter().filter(|arg| *arg == "--settings").count(),
+        1,
+        "{argv:?}"
+    );
     assert!(
         !Path::new(&main).join(".claude").exists(),
         "no file lands in the checkout"

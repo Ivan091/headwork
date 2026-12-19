@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(\"${HEADWORK_EXE:-headwork}\" clean*)",
+      "Bash(headwork clean*)",
+      "Bash(\"${HEADWORK_EXE:-headwork}\" reap*)",
+      "Bash(headwork reap*)"
+    ]
+  }
+}

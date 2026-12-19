@@ -4,6 +4,7 @@
 
 pub mod admission;
 pub mod backlog;
+pub mod claude_overlap;
 pub mod clean;
 pub mod config;
 pub mod config_lint;

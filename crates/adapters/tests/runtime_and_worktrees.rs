@@ -25,6 +25,7 @@ fn extra_flags_go_before_the_prompt_and_change_nothing_else() {
         effort: None,
         permission_mode: PermissionMode::Auto,
         plugin_dir: None,
+        settings: None,
         prompt: "p",
     };
     let extra = ["--tools".to_owned(), "AskUserQuestion".to_owned()];
@@ -46,6 +47,7 @@ fn argv_for_a_new_worker() {
         effort: None,
         permission_mode: PermissionMode::Auto,
         plugin_dir: None,
+        settings: None,
         prompt: "Read your brief.",
     };
     assert_eq!(
@@ -80,6 +82,7 @@ fn effort_becomes_the_effort_flag() {
         effort: Some(Effort::Xhigh),
         permission_mode: PermissionMode::Auto,
         plugin_dir: None,
+        settings: None,
         prompt: "p",
     };
     assert!(
@@ -102,6 +105,7 @@ fn argv_for_a_resumed_session_without_remote_control() {
         effort: Some(Effort::High),
         permission_mode: PermissionMode::Default,
         plugin_dir: Some("S:/x/plugin"),
+        settings: None,
         prompt: "Resumed.",
     };
     let argv = launch.argv();
@@ -133,6 +137,7 @@ fn argv_without_a_model_leaves_it_to_claude() {
         effort: None,
         permission_mode: PermissionMode::Default,
         plugin_dir: None,
+        settings: None,
         prompt: "Hi.",
     };
     assert!(
