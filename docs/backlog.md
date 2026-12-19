@@ -63,9 +63,7 @@ headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|non
 A list line is `#<id> [<project>/<section>] <text> (owner, status, dates, task <name>, <state>)`; the status is left out
 for an item in the backlog. `--status` defaults to `open` (backlog, in progress and blocked).
 
-An item must be writable to the file: the text is non-empty and one line, the project is non-empty, one line, does not
-start with `#` and does not start with Done, Cancelled or Dropped (those headings hold finished items), the section is one line
-and does not start with `#`, and each note is one line (a leading `- ` is dropped). `add` and `edit` trim, read the text
+An item must be storable: the text is non-empty and one line, the project is non-empty and one line, the section is one line, and each note is one line (a leading `- ` is dropped). `add` and `edit` trim, read the text
 as a backlog line is read (date groups become the fields, a `For you:` prefix the owner; an explicit option wins) and
 refuse what is left with the reason; the store refuses it too.
 
@@ -165,7 +163,7 @@ what remains is listed below.
 
 | Was | Is | Until removed |
 |---|---|---|
-| Tables `todos`, `todo_files`, index `todos_by_task` | `backlog_items`, `backlog_files` (with the new `configured_at`), `backlog_items_by_task` | nothing to keep: migration 0027 moves the rows and rewrites the event types `todo-*` to `backlog-*` |
+| Tables `todos`, `todo_files`, index `todos_by_task` | `backlog_items`, `backlog_items_by_task` (`backlog_files` was dropped by migration 0070) | nothing to keep: migration 0027 moves the rows and rewrites the event types `todo-*` to `backlog-*` |
 | Config `[todo]` | `[backlog]` | no longer read: an unknown-key error since the 2026-11-25 entry was dropped |
 | The folder `<home>/todo-backups` | `<home>/backlog-backups` | left in place: never listed, pruned, moved or deleted; new copies go to the new folder |
 | Item state `open`, `done`, `dropped` (migration 0031) | status `backlog`, `in_progress`, `blocked`, `done`, `cancelled` | `/api/backlog` still reads `state` with `open` (backlog, in progress, blocked), `done`, `dropped` (cancelled) and `all`; the CLI `--state` and the `state` argument of `backlog_list` are gone |
@@ -465,7 +463,7 @@ the analysis (section 15).
 ### Tools (`EPIC_TOOLS`)
 
 Listed and callable only for an epic explorer; any other session is refused. Each acts as `BacklogActor::Explorer` with the
-explorer's task as the acting task and `actor_epic` its epic, logs its events with the task, and exports `backlog.md`.
+explorer's task as the acting task and `actor_epic` its epic, logs its events with the task.
 
 | Tool | What it does |
 |---|---|

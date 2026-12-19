@@ -198,50 +198,76 @@ fn migration_0070_rewrites_the_retired_spellings_and_drops_the_backlog_file_tabl
     conn.pragma_update(None, "user_version", 69).unwrap();
     conn.execute_batch(
         "INSERT INTO events (at, actor, type, data) VALUES ('t', 'orchestrator', 'x', '{\"role\":\"orchestrator\"}');
-         INSERT INTO events (at, actor, type, data) VALUES ('t', 'root', 'x', '{}');
-         INSERT INTO events (at, actor, type, data) VALUES ('t', 'child', 'x', '{}');
-         INSERT INTO events (at, actor, type, data) VALUES ('t', 'tick', 'x', '{}');
+         INSERT INTO events (at, actor, type, data) VALUES ('t', 'root', 'x', '{\"role\":\"root\"}');
+         INSERT INTO events (at, actor, type, data) VALUES ('t', 'child', 'x', '{\"role\":\"child\"}');
+         INSERT INTO events (at, actor, type, data) VALUES ('t', 'tick', 'x', '{\"role\":\"console\"}');
+         INSERT INTO events (at, actor, type, data) VALUES ('t', 'orchestrator', 'x', 'not json');
+         INSERT INTO migrations_applied (repo, note_id, state, actor, at) VALUES ('r', 'a', 'applied', 'orchestrator', 't');
+         INSERT INTO migrations_applied (repo, note_id, state, actor, at) VALUES ('r', 'b', 'applied', 'root', 't');
+         INSERT INTO migrations_applied (repo, note_id, state, actor, at) VALUES ('r', 'c', 'applied', 'child', 't');
+         INSERT INTO migrations_applied (repo, note_id, state, actor, at) VALUES ('r', 'd', 'applied', 'user', 't');
          INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at)
-             VALUES ('s1', 'orchestrator', 'root', 'pane', 'wmux', 'ended', 't');
+             VALUES ('s1', 'orchestrator', 'root', 'pane', 'wmux', 'ended', 't'),
+                    ('s2', 'worker', 'w', 'pane', 'wmux', 'ended', 't'),
+                    ('s3', 'console', 'c', 'pane', 'wmux', 'ended', 't');
          INSERT INTO usage_daily (day, session_id, role, dir, model, responses, input, cache_write_5m, cache_write_1h,
                                   cache_read, output, thinking, web_searches, web_fetches)
-             VALUES ('d', 's1', 'orchestrator', 'x', 'm', 1, 1, 1, 1, 1, 1, 1, 1, 1);",
+             VALUES ('d', 's1', 'orchestrator', 'x', 'm', 1, 1, 1, 1, 1, 1, 1, 1, 1),
+                    ('d', 's2', 'worker', 'x', 'm', 1, 1, 1, 1, 1, 1, 1, 1, 1);
+         INSERT INTO usage (message_id, session_id, role, dir, at, model, input, cache_write_5m, cache_write_1h,
+                            cache_read, output, thinking, web_searches, web_fetches)
+             VALUES ('m1', 's1', 'orchestrator', 'x', 't', 'm', 1, 1, 1, 1, 1, 1, 1, 1),
+                    ('m2', 's2', 'lead', 'x', 't', 'm', 1, 1, 1, 1, 1, 1, 1, 1);",
     )
     .unwrap();
     assert_eq!(
         migrate(&mut conn).unwrap(),
         i64::try_from(MIGRATIONS.len()).unwrap()
     );
-    let actors: Vec<String> = conn
-        .prepare("SELECT actor FROM events ORDER BY id")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(actors, ["user", "user", "worker", "tick"]);
-    let role: String = conn
-        .query_row(
-            "SELECT json_extract(data, '$.role') FROM events WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(role, "worker");
-    let session: String = conn
-        .query_row("SELECT role FROM sessions", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(session, "worker");
-    let usage: String = conn
-        .query_row("SELECT role FROM usage_daily", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(usage, "unmanaged");
-    let table: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'backlog_files'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(table, 0, "the table is gone");
+    let column = |sql: &str| -> Vec<Option<String>> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let text = |items: &[&str]| -> Vec<Option<String>> {
+        items.iter().map(|item| Some((*item).to_owned())).collect()
+    };
+    assert_eq!(
+        column("SELECT actor FROM events ORDER BY id"),
+        text(&["user", "user", "worker", "tick", "user"])
+    );
+    assert_eq!(
+        column(
+            "SELECT json_extract(data, '$.role') FROM events WHERE json_valid(data) ORDER BY id"
+        ),
+        text(&["worker", "worker", "worker", "console"])
+    );
+    assert_eq!(
+        column("SELECT data FROM events WHERE id = 5"),
+        text(&["not json"])
+    );
+    assert_eq!(
+        column("SELECT actor FROM migrations_applied ORDER BY note_id"),
+        text(&["user", "user", "worker", "user"])
+    );
+    assert_eq!(
+        column("SELECT role FROM sessions ORDER BY id"),
+        text(&["worker", "worker", "console"])
+    );
+    assert_eq!(
+        column("SELECT role FROM usage ORDER BY message_id"),
+        text(&["unmanaged", "lead"])
+    );
+    assert_eq!(
+        column("SELECT role FROM usage_daily ORDER BY session_id"),
+        text(&["unmanaged", "worker"])
+    );
+    assert_eq!(
+        column("SELECT name FROM sqlite_master WHERE name = 'backlog_files'"),
+        Vec::<Option<String>>::new(),
+        "the table is gone"
+    );
 }

@@ -483,11 +483,11 @@ pub struct WatchConfig {
     #[serde(skip_serializing)]
     pub stuck_after_min: u32,
     /// Minutes a `merged` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
-    /// nothing running) before it parks; 0 never frees it.
+    /// nothing running) before it stops counting toward the In progress limit; 0 never frees it.
     #[serde(skip_serializing)]
     pub idle_free_merged_min: u32,
     /// Minutes an `in_review` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
-    /// nothing running) before it parks; 0 never frees it.
+    /// nothing running) before it stops counting toward the In progress limit; 0 never frees it.
     #[serde(skip_serializing)]
     pub idle_free_review_min: u32,
     /// Minutes a `working` session may sit quiet with nothing pending (no ask, job, part, background work, shell or open

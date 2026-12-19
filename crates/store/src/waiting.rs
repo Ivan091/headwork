@@ -1,4 +1,4 @@
-//! Sessions that wait on the user and run nothing else, and so give up their place in the queue (`headwork_core::slots`).
+//! Sessions that wait on the user and run nothing else, and so stop counting toward the In progress limit (`headwork_core::slots`).
 //!
 //! `sessions.waiting_since` holds the mark: set when such a session was seen, cleared by the session's next hook call
 //! or when a check finds it working again. A task counts as waiting only while its newest session is marked and an ask

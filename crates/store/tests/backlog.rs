@@ -786,23 +786,16 @@ fn the_done_note_lists_every_merged_pull_request_in_order() {
 }
 
 #[test]
-fn an_item_that_cannot_be_written_to_the_file_is_refused() {
+fn an_item_that_cannot_be_stored_is_refused() {
     type Change = fn(&mut BacklogDraft);
     let (mut store, _) = store();
-    let cases: [(Change, &str); 6] = [
+    let cases: [(Change, &str); 5] = [
         (|d| d.text = "  ".to_owned(), "the text is empty"),
         (|d| d.text = "a\nb".to_owned(), "the text must be one line"),
+        (|d| d.project = " ".to_owned(), "the project is empty"),
         (
-            |d| d.project = "# x".to_owned(),
-            "the project must not start with `#`",
-        ),
-        (
-            |d| d.project = "Done".to_owned(),
-            "Done, Cancelled or Dropped",
-        ),
-        (
-            |d| d.section = Some("#s".to_owned()),
-            "the section must not start",
+            |d| d.section = Some("a\nb".to_owned()),
+            "the section must be one line",
         ),
         (
             |d| d.notes = vec!["a\nb".to_owned()],
@@ -833,7 +826,7 @@ fn an_item_that_cannot_be_written_to_the_file_is_refused() {
     let refused = store.edit_backlog_item(
         one.id,
         &BacklogEdit {
-            project: Some("Dropped items".to_owned()),
+            project: Some(" ".to_owned()),
             ..BacklogEdit::default()
         },
         Actor::User,

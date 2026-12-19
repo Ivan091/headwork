@@ -1677,7 +1677,7 @@ fn review_preview(store: &mut Store, call: &Call<'_>, kind: AskKind) -> Result<O
     }))
 }
 
-/// A worker that now waits on the user and runs nothing else gives up its slot, and a queued task may take it.
+/// A worker that now waits on the user and runs nothing else stops counting toward the In progress limit, and a queued task may start.
 fn free_session_while_asking(store: &mut Store, call: &Call<'_>) -> Result<()> {
     let Some(task) = call.task else {
         return Ok(());

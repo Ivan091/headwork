@@ -117,9 +117,9 @@ blocking. A closing task whose session ended frees its worker slot, and so does 
 set a cap (`[machine] max_workers` and `idle_overflow`, a project's `max_workers`, `[leads] max_parts`) are retired
 (`RETIRED_KEYS`; `headwork doctor` names them under `config-keys`). The tick raises the standing finding `many-sessions` with a notice while more than
 the constant `many_sessions` (20) sessions are live; it refuses nothing (`docs/decisions/2026-11-26-gates-in-headwork.md`). A review part
-(kind `review`, shape part) takes `SlotClaim::Review` (set by `Store::start_facts`); it logs how long it queued (`review-queued`), runs no builds
+(kind `review`, shape part) is recognised from the task itself (`is_review_part` in `store/src/queries.rs`); it logs how long it queued (`review-queued`), runs no builds
 (0 `gate-acquired` events: a gate holder is a running command, never a session waiting on a review, so gates cannot deadlock either), and still counts as a
-slot holder for every other task. Machine mode, main-only kinds, dependencies and the Fable approval still apply to it (`docs/decisions/2026-11-29-review-parts-skip-queue.md`). A session idle at its prompt in `in_review` (`idle_free_review_min`, 60) or `merged` (`idle_free_merged_min`, 30) that runs
+session holder for every other task. Machine mode, main-only kinds, dependencies and the Fable approval still apply to it (`docs/decisions/2026-11-29-review-parts-skip-queue.md`). A session idle at its prompt in `in_review` (`idle_free_review_min`, 60) or `merged` (`idle_free_merged_min`, 30) that runs
 nothing frees its slot the same way after at least that long (the screen is compared over two ticks): `sessions.idle_since`, migration 0025,
 event `session-idle`, standing finding `idle-slot` with a notice. Its next hook call takes the slot back, and the tick never closes it. A limit
 of 0 means that state gets only the ordinary `stuck` finding at the constant `stuck_after_min` (30). A standing finding with a notice is told again after the constant `retell_after_h` (6 hours; event `finding-told`), `board` and `status` list open findings, and a task the tick failed, interrupted or began closing on its own reaches the user through the notifier (`docs/decisions/2026-11-26-tick-tells-again.md`; the orchestrator's next-prompt notices went with it). The stuck check also covers `in_review`, `merged` and
@@ -487,8 +487,7 @@ The `prs` row of a task holds, besides the state, what the git host said when th
 
 `headwork snapshot [--out P | --stdout] [--all] [--json]` writes one Markdown file with the board and the backlog, to
 paste or share. It is read only: no store write, no event, no tick stage, no commit, and it writes into a repository only
-when the user names that path. `headwork backlog export` stays the `backlog.md` sync file (import checks, hashes,
-backups); the snapshot is the view. The console runs it as its `snapshot` tool (`all` only, always the default path; docs/decisions/2026-12-14-console-snapshot.md).
+when the user names that path. The snapshot is the view of the board and the backlog. The console runs it as its `snapshot` tool (`all` only, always the default path; docs/decisions/2026-12-14-console-snapshot.md).
 
 - Without `--out` the file is `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`, the folder created. `--out` takes a file or a
   folder (a folder gets the stamped name). `--stdout` prints it. `--json` prints `{ path, bytes }`. `--all` adds closed

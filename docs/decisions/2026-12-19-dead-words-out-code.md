@@ -18,3 +18,6 @@ The code stops naming things that no longer exist.
 
 Not done: the retired-key lists in the config (`hooks.orchestrator_repos`, ...) and the `slots` module of the idle-session
 rule still carry the old words; they name keys and a mechanism that are live, and are a separate cleanup.
+
+Migration 0070 is one way: it folds old `orchestrator` usage rows into `unmanaged` and old actors and roles into `user` and
+`worker`, so the old spellings are not recoverable, and it is the first schema that refuses them on read.

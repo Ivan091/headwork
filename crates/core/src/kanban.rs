@@ -577,16 +577,11 @@ pub fn stage_name(key: &str) -> &'static str {
 }
 
 fn queued_label(task: &TaskCard) -> String {
-    let waits = task.dead_dependency.as_ref().map_or_else(
-        || {
-            task.waiting_for.as_ref().map_or_else(
-                || "waits in the queue".to_owned(),
-                |gate| format!("waits for slot {gate}"),
-            )
-        },
-        |gone| format!("waits for dependency {gone}"),
-    );
-    format!("queued, {waits}")
+    match (&task.dead_dependency, &task.waiting_for) {
+        (Some(gone), _) => format!("queued, waits for dependency {gone}"),
+        (None, Some(gate)) => format!("queued, waits for slot {gate}"),
+        (None, None) => "queued".to_owned(),
+    }
 }
 
 fn stage_label(card: &Card, stage: &str) -> Option<String> {
@@ -2466,10 +2461,7 @@ mod tests {
         assert_eq!(stage(&board, "in_progress"), vec![3, 2], "working, queued");
         assert_eq!(stage(&board, "analyze"), vec![1], "analyzing");
         assert_eq!(label_of(&board, 3).as_deref(), Some("working"));
-        assert_eq!(
-            label_of(&board, 2).as_deref(),
-            Some("queued, waits in the queue")
-        );
+        assert_eq!(label_of(&board, 2).as_deref(), Some("queued"));
         assert_eq!(label_of(&board, 1).as_deref(), Some("analyzing"));
     }
 

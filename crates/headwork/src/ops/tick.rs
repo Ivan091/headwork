@@ -3409,7 +3409,7 @@ impl<'b> Run<'_, 'b> {
         let detail = serde_json::json!({ "idle_s": idle_s, "state": state.as_str() });
         if state != TaskState::Working {
             let notice = format!(
-                "{name} has sat idle at its prompt for {} min in {state}: it gave up its place in the queue; \
+                "{name} has sat idle at its prompt for {} min in {state}: it stops counting toward the In progress limit; \
                  it stays open until it is closed",
                 idle_s / 60
             );
