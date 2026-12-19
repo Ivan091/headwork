@@ -1738,19 +1738,31 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Plans the next pull request's review of a keep task again, at the level of its latest review, once a pull request
-    /// merged and no plan stands.
+    /// Plans the next pull request's review of a keep task again, at the level its planned review ran at, once a pull
+    /// request merged and no plan stands. Nothing is re-planned when the plan was last ended by the user's flags, a broken
+    /// flow or an empty review rather than used by a requested review.
     fn rearm_review_plan(&mut self, task: &Task) -> Result<()> {
-        let fresh = self.store.task(task.id)?;
-        if fresh.review_plan.is_some() {
+        if self.store.task(task.id)?.review_plan.is_some() {
             return Ok(());
         }
-        let Some(level) = self
-            .store
-            .reviews_of(task.id)?
-            .last()
-            .map(|review| review.level)
-        else {
+        let events = self.store.events(headwork_store::EventFilter {
+            task: Some(task.id),
+            limit: 5000,
+        })?;
+        let level = events
+            .iter()
+            .rev()
+            .find(|event| {
+                matches!(
+                    event.kind.as_str(),
+                    "review-planned" | "flags-set" | "review-empty-dropped"
+                )
+            })
+            .filter(|event| event.kind == "review-planned" && event.data.get("review").is_some())
+            .and_then(|event| event.data.get("level")?.as_u64())
+            .and_then(|number| u8::try_from(number).ok())
+            .and_then(headwork_core::review::Level::from_number);
+        let Some(level) = level else {
             return Ok(());
         };
         let actor = self.actor();
