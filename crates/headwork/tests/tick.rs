@@ -11209,3 +11209,117 @@ mod desk_reload {
         assert_eq!(restarts(&w).len(), 0, "nothing restarted");
     }
 }
+
+fn register_job(
+    w: &mut World,
+    task: &Task,
+    session: &str,
+    gate: Option<headwork_core::gate::GateClass>,
+) -> Child {
+    let child = sleeper();
+    let argv = vec!["train".to_owned()];
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: Some(session),
+                project: "demo",
+                label: "training",
+                park_policy: ParkPolicy::Finish,
+                argv: &argv,
+                cwd: ".",
+                pid: Some(child.id()),
+                identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                checkpoint_path: None,
+                gate,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    child
+}
+
+fn waits(w: &World, task: &Task) -> bool {
+    w.store.waiting_task_ids().unwrap().contains(&task.id.0)
+}
+
+fn tick_thrice(w: &mut World) {
+    for _ in 0..3 {
+        run_tick(w);
+    }
+}
+
+#[test]
+fn a_working_task_with_only_a_running_gated_job_frees_its_place_and_takes_it_back() {
+    use headwork_core::gate::GateClass;
+    for gate in [GateClass::Cpu, GateClass::Gpu] {
+        let mut w = park_world(None);
+        let (task, session) = working(&mut w, "sand");
+        let mut child = register_job(&mut w, &task, &session, Some(gate));
+        tick_thrice(&mut w);
+        assert!(idle_marked(&w, &session), "{gate:?}: only a gated job runs");
+        assert!(waits(&w, &task), "{gate:?}: the place is free");
+        assert!(
+            w.store.waiting_task_ids().unwrap().contains(&task.id.0),
+            "{gate:?}: the board counts it waiting"
+        );
+        assert_eq!(
+            state(&w, &task),
+            TaskState::Working,
+            "{gate:?}: still working"
+        );
+
+        w.store.touch_session(&session).unwrap();
+        w.limits.stuck_after = 3600;
+        run_tick(&mut w);
+        assert!(
+            !idle_marked(&w, &session),
+            "{gate:?}: a turn takes the place back"
+        );
+        assert!(!waits(&w, &task), "{gate:?}: counted again");
+
+        w.limits.stuck_after = 0;
+        tick_thrice(&mut w);
+        assert!(idle_marked(&w, &session), "{gate:?}: quiet again");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        tick_thrice(&mut w);
+        assert!(
+            !idle_marked(&w, &session),
+            "{gate:?}: the last gated job ended"
+        );
+        assert!(!waits(&w, &task), "{gate:?}: counted again");
+    }
+}
+
+#[test]
+fn an_ungated_job_or_a_gated_job_with_other_work_keeps_the_place() {
+    use headwork_core::gate::GateClass;
+    let mut w = park_world(None);
+    let (task, session) = working(&mut w, "sand");
+    let mut gated = register_job(&mut w, &task, &session, Some(GateClass::Gpu));
+    let mut ungated = register_job(&mut w, &task, &session, None);
+    tick_thrice(&mut w);
+    assert!(!idle_marked(&w, &session), "an ungated job runs too");
+    assert!(!waits(&w, &task), "keeps its place");
+    ungated.kill().unwrap();
+    ungated.wait().unwrap();
+
+    let launcher = sleeper();
+    let pid = launcher.id();
+    w.children.push(launcher);
+    w.store
+        .session_launched(&session, pid, headwork::ops::waiting::FAKE_CLAUDE, "job")
+        .unwrap();
+    w.slots.set_shell(true);
+    tick_thrice(&mut w);
+    assert!(
+        !idle_marked(&w, &session),
+        "a shell runs beside the gated job"
+    );
+    assert!(!waits(&w, &task), "keeps its place");
+    gated.kill().unwrap();
+    gated.wait().unwrap();
+}

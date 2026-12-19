@@ -286,6 +286,21 @@ pub fn has_running_job(store: &Store, task: TaskId) -> Result<bool> {
     Ok(running_job_id(store, task)?.is_some())
 }
 
+/// The live `running` jobs of a task as `(any, any without a gate class)`.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn running_job_gates(store: &Store, task: TaskId) -> Result<(bool, bool)> {
+    let jobs = store.jobs_in(JobState::Running, Some(task))?;
+    let mut live = jobs
+        .iter()
+        .filter(|job| liveness(job).is_none_or(|now| now.is_alive()))
+        .peekable();
+    let any = live.peek().is_some();
+    Ok((any, live.any(|job| job.gate.is_none())))
+}
+
 /// The id of the oldest `running` job of a task whose process is still alive (or has no process id to check).
 ///
 /// # Errors
