@@ -1212,7 +1212,7 @@ fn replace_with_old_store(install: &Install, tables: bool) -> i64 {
             conn.execute_batch(sql).unwrap();
         }
     } else {
-        drop(conn.execute_batch(&headwork_store::MIGRATIONS[version]));
+        drop(conn.execute_batch(headwork_store::MIGRATIONS[version]));
     }
     let version = i64::try_from(version).unwrap();
     conn.pragma_update(None, "user_version", version).unwrap();
