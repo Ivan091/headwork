@@ -1,3 +1,5 @@
+> **History.** An exploration of 2026-11-14; the lead variant it recommended has since been retired too. Current docs: `docs/overview.md`.
+
 # Sub-roots: should a root spawn other roots?
 
 Status: the user chose the lead variant on 2026-11-15; sub-roots are not built. Exploration of 2026-11-14, no code changed. Since then the root is called the orchestrator and children
@@ -146,4 +148,4 @@ Guard the CLI hole from Q1: a would-deny rule (`child-admin`, shadow like the re
 themselves with `headwork close <own-name>`. It belongs in its own small task, after the shadow week's report.
 
 Done on 2026-11-16 as `worker-admin` (old spelling `child-admin`), with `worker-git-outside` beside it; see
-`docs/decisions.md`.
+`docs/history/decisions.md`.

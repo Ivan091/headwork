@@ -133,7 +133,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The `Review` asks superseded without an answer within the last `hours`, oldest first, each with how long it waited
+    /// The `Merge` asks superseded without an answer within the last `hours`, oldest first, each with how long it waited
     /// and why it ended. Asks that ended with their task or a park are no loss and stay out, as do asks whose event
     /// records no reason.
     ///

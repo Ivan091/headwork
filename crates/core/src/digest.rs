@@ -47,7 +47,7 @@ pub struct AskFact {
     pub waiting_s: u64,
 }
 
-/// A `Review` ask that ended without an answer, so the user never saw the result it held.
+/// A `Merge` ask that ended without an answer, so the user never saw the result it held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostFact {
     /// The ask's id.
@@ -227,7 +227,7 @@ pub struct Facts {
     pub today: BacklogDate,
     /// The asks that wait.
     pub asks: Vec<AskFact>,
-    /// The `Review` asks that ended unanswered, newly lost.
+    /// The `Merge` asks that ended unanswered, newly lost.
     pub lost: Vec<LostFact>,
     /// The backlog items, in any state.
     pub backlog_items: Vec<BacklogItem>,

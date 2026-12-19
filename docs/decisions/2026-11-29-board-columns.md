@@ -2,7 +2,7 @@
 
 Phase F5 of the idea flow (`S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`, section 1 and the user's answers Q1 to
 Q6; backlog #252) turns the board's columns into the stages an item passes, with the Review panel and its buttons
-(`docs/dashboard.md`, sections 7a and 7b). It supersedes `2026-11-28-kanban-analysis-column.md`: the derived Analysis column,
+(`docs/history/dashboard.md`, sections 7a and 7b). It supersedes `2026-11-28-kanban-analysis-column.md`: the derived Analysis column,
 `core::kanban::needs_analysis` and the `analyzed:` note convention are gone. Choices the proposal left open:
 
 - **No stored stage.** A card's column is told from facts the store already holds: in progress under its analyzer

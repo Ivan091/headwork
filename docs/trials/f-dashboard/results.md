@@ -1,6 +1,6 @@
 # Trial 8 (D4): the agent graph on a real lead, its review part and the live machine
 
-The trial milestone of `docs/dashboard.md` (section 9, D4). The page ran against this machine's own store, read only,
+The trial milestone of `docs/history/dashboard.md` (section 9, D4). The page ran against this machine's own store, read only,
 while the dashboard lead itself (`headwork-agent-graph-dashboard`, task 216) and four other tasks worked.
 
 **Verdict (2026-11-23): passed as far as an agent can watch it.** Every check below behaved as designed on real data.
@@ -37,6 +37,6 @@ What is left is the user's own look at the page (`headwork dash --open`), which 
    reach the leads and keep no resolution) as open, so a finished review showed 1 or 2 open per node. Fixed before the
    pull request: a rejected finding is never open.
 2. **The stream was silent at first.** A `tiny_http` response of unknown length holds its body back, so the first D3
-   build sent nothing. Fixed in D3 by writing the stream to the socket directly (`docs/decisions.md`, D3).
+   build sent nothing. Fixed in D3 by writing the stream to the socket directly (`docs/history/decisions.md`, D3).
 3. **The live view is large on this machine.** 300 nodes, mostly the car-training task's finished jobs and pull
    requests. The kind toggles hide them; a later change could hide finished satellites in the live view by default.

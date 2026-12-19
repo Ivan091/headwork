@@ -5750,7 +5750,7 @@ fn the_merge_section_reaches_only_tasks_set_to_merge_auto() {
     let default_rules = context(&w.start());
     assert!(
         !default_rules.contains(MERGE_WHEN_CLEAN_HEADING),
-        "a task on merge ask keeps the Review ask: {default_rules}"
+        "a task on merge ask keeps the Merge ask: {default_rules}"
     );
     w.store
         .set_task_merge(
@@ -5814,7 +5814,7 @@ fn the_user_s_merge_words_set_the_merge_mode_and_carry_the_section() {
     assert!(
         text.contains("the user set this task to merge auto")
             && text.contains(MERGE_WHEN_CLEAN_HEADING)
-            && text.contains("without the `Review` ask"),
+            && text.contains("without the `Merge` ask"),
         "the reply carries the conditions: {text}"
     );
     assert_eq!(merge_of(&w), MergeMode::Auto);
@@ -8333,7 +8333,7 @@ fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_agai
     );
     w.pre(
         "AskUserQuestion",
-        &ask_input(&["Merge (Recommended)", "Wait"], "Merge"),
+        &ask_input(&["Merge (Recommended)", "Wait"], "Plan"),
     );
     assert_eq!(
         superseded_reasons(&w),
@@ -8606,7 +8606,7 @@ fn the_delivery_script_merge_follows_the_ask_mode_through_bash() {
     let id = w.store.open_ask(&ask, Actor::Hook).unwrap();
     w.store.answer_ask(id, "Ship it", Actor::User).unwrap();
     w.pre("Bash", &merging);
-    assert_eq!(w.denies().len(), 1, "an answered Review ask releases it");
+    assert_eq!(w.denies().len(), 1, "an answered Merge ask releases it");
     let mut auto = world("", false);
     auto.start();
     auto.store

@@ -3,16 +3,18 @@
 headwork manages Claude Code sessions with hard rules in code: one Rust binary that keeps tasks, sessions, worktrees,
 pull requests, asks, rules, jobs and events in one SQLite store, and enforces the lifecycle through guarded state
 transitions, Claude Code hooks, an MCP server and a watchdog tick. It replaces the prose-only `orchestrate` skill step
-by step (`docs/design.md`, section 7.3).
+by step (`docs/history/design.md`, section 7.3).
 
+- `docs/overview.md` is the one current description of headwork: the two modes, the path of an item, the layers and where
+  each is documented. Start there.
 - `docs/charter.md` is the standing charter: what headwork is for, the version 1 scope line and the feature test. Read it
-  before building anything; it overrides the goals of `design.md` section 1.
-- `docs/design.md` is the approved design. It still says `agentctl`; read it as `headwork`. Section 8 lists the
-  milestones.
+  before building anything; it overrides the goals of `docs/history/design.md` section 1.
+- `docs/history/` holds the approved design of 2026-11-13 (it still says `agentctl`; read it as `headwork`), the retired
+  dashboard, sub-roots and the closed decisions log: history, not the current state.
 - `docs/research.md` and `docs/trials/` hold the research and trial results the design builds on.
 - `docs/decisions/` records choices the design left open, one file per entry (`<date>-<slug>.md`); add one whenever you
-  take a choice. `docs/decisions.md` holds the entries up to 2026-11-25 and takes no new lines.
-- `docs/glossary.md` is the current glossary: the words headwork uses, the retired ones, and the words with several meanings.
+  take a choice. `docs/history/decisions.md` holds the entries up to 2026-11-25 and takes no new lines.
+- `docs/glossary.md` is the current glossary: the words headwork uses, the retired ones, and the words with several meanings (none left).
 - `docs/contention.md` is the analysis of concurrent tasks contending in one project and the plan that follows from it.
 
 ## Layout

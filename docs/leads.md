@@ -1,6 +1,6 @@
 # Leads: one workspace per task, the user talks to the lead
 
-Status: plan of 2026-11-21; L1 (store and core), L2 (placement), L3 (MCP tools and rules) and L4 (close, tick, board) built, see `docs/decisions.md` (2026-11-21, leads, milestones L1 to L4); L5 tried on cmux, wmux still to do, see `docs/trials/e-leads/results.md`. It turns the "lead variant" that `docs/sub-roots.md` recommended (a brief
+Status: plan of 2026-11-21; L1 (store and core), L2 (placement), L3 (MCP tools and rules) and L4 (close, tick, board) built, see `docs/history/decisions.md` (2026-11-21, leads, milestones L1 to L4); L5 tried on cmux, wmux still to do, see `docs/trials/e-leads/results.md`. It turns the "lead variant" that `docs/history/sub-roots.md` recommended (a brief
 convention) into a role headwork knows, and changes who the user talks to. Research behind it: the retired `docs/cmux.md` (in history)
 ("Workspace groups", "Tabs in one workspace"), and the wmux notes below.
 
@@ -43,7 +43,7 @@ extra. A task the orchestrator spawns gets `lead = 1`; a part gets `lead = 0` an
   notification and the answer stay with that tab. The orchestrator's `inbox` once listed every ask with
   "lead `<task>` needs you", never the question; the orchestrator was removed on 2026-12-08
   (`docs/decisions/2026-12-08-remove-orchestrator.md`).
-- Reviews: the lead sends the file with `SendUserFile` and raises the `Review` ask itself. Any report or notes file handed to the user goes the same way (`rules/worker.md`, `rules/explorer.md`): the phone and the desktop app over Remote Control cannot open a local path.
+- Reviews: the lead sends the file with `SendUserFile` and raises the `Merge` ask itself. Any report or notes file handed to the user goes the same way (`rules/worker.md`, `rules/explorer.md`): the phone and the desktop app over Remote Control cannot open a local path.
 - Reports: a part sends its report to its lead by `SendMessage` (the worker rules name `{parent}`, the lead's address,
   instead of `{orchestrator}`). The lead sends the orchestrator only state changes: started, needs the user, in review
   (with the pull request URLs), finished, failed, each as `report` plus one short `SendMessage` line at the end.
@@ -51,7 +51,7 @@ extra. A task the orchestrator spawns gets `lead = 1`; a part gets `lead = 0` an
 
 ## 2. Placement: one workspace per task, sessions as tabs
 
-The user chose tabs in one workspace over workspace groups (2026-11-21, `docs/decisions.md`). Each lead task gets a
+The user chose tabs in one workspace over workspace groups (2026-11-21, `docs/history/decisions.md`). Each lead task gets a
 workspace of its own titled with the task name (`<project>-<slug>`). The lead opens in it full-screen, replacing the
 fresh workspace's shell, as `mode = "workspaces"` does today. Every part and every helper opens as a new tab of that
 workspace (`Target::Tab`), with no splits. The workspace and the lead's tab carry the task name; a part's tab shows only

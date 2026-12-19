@@ -200,9 +200,9 @@ impl CloseMode {
 text_enum!(
     /// Whether a task's worker merges its own pull request once the review passed and the gate is green.
     MergeMode, "merge mode" {
-        /// The worker raises the `Review` ask and the user merges (the default).
+        /// The worker raises the `Merge` ask and the user merges (the default).
         Ask => "ask",
-        /// The worker merges its own pull request without the `Review` ask.
+        /// The worker merges its own pull request without the `Merge` ask.
         Auto => "auto",
     }
 );
@@ -766,7 +766,7 @@ text_enum!(
         /// A reviewer lead stops while its review has a ready node or a resolution waits on its verdict.
         ReviewUnfinished => "review-unfinished",
         /// A task whose merge mode is `ask` runs `gh pr merge` or the project's delivery command without `--no-merge`
-        /// before the user answered its `Review` ask.
+        /// before the user answered its `Merge` ask.
         MergeAskUnanswered => "merge-ask-unanswered",
         /// Retired 2026-12-09 (one merge flow): no check produces it; kept so events that hold it
         /// still read.

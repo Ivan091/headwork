@@ -88,7 +88,7 @@ impl LadderFacts<'_> {
 /// Whether a stall of the cause with this [`StuckCause::word`] is one the tick nudges.
 ///
 /// The session stopped with nothing pending, left its pull request failing or conflicting, or left it open with checks
-/// that pass or run, no ask and nothing running: the merge or the `Review` ask is the worker's to make. A session that
+/// that pass or run, no ask and nothing running: the merge or the `Merge` ask is the worker's to make. A session that
 /// waits on something is no stall.
 #[must_use]
 pub fn climbs(word: &str) -> bool {

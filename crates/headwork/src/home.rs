@@ -191,7 +191,7 @@ impl Home {
         let path = self.config_path();
         let text = std::fs::read_to_string(&path).with_context(|| {
             format!(
-                "no config at {}; write one as in docs/design.md, section 5",
+                "no config at {}; write one as in docs/history/design.md, section 5",
                 path.display()
             )
         })?;

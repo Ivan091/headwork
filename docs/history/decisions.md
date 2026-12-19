@@ -1,3 +1,5 @@
+> **History.** The closed decisions log up to 2026-11-25; new decisions are files in docs/decisions/. Current docs: `docs/overview.md`.
+
 # Decisions
 
 Choices the design leaves open, taken without the user and open to revision. Newest last. Each line names the choice
@@ -271,7 +273,7 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   absent) on tasks and in the event data; the MCP `spawn` takes an optional `effort`.
 - 2026-11-14 Sub-roots are not built. Large work goes to a lead child (subagents in its own worktree; extra sessions
   proposed to the root, which spawns them with `--after`). Open for the user: whether to build sub-roots later (the
-  change set and triggers are in `docs/sub-roots.md`), and whether to add a shadow guard rule (`child-admin`) against
+  change set and triggers are in `docs/history/sub-roots.md`), and whether to add a shadow guard rule (`child-admin`) against
   children running `headwork spawn`/`queue`/`drop`/`park`/`resume`/`import` or closing other tasks through the CLI.
 - 2026-11-14 Hot reload (docs/hot-reload.md): no shim or versioned binaries beside `headwork.exe`. Windows lets a
   running program be renamed and the process keeps its original path, so `headwork install` renames the installed
@@ -322,7 +324,7 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   old rule (the workspace closes when the surface is all it holds).
 - 2026-11-14 Migration 0007 adds `sessions.host_pane` and `sessions.host_place` (`pane` or `tab`), as placed; the
   board prints "in its own pane <id>", "as a tab of <id>" or "as a tab" after the surface. Sub-roots, planned as 0007
-  in `docs/sub-roots.md`, takes the next free number. The split direction uses a window aspect of 16:9.
+  in `docs/history/sub-roots.md`, takes the next free number. The split direction uses a window aspect of 16:9.
 - 2026-11-14 Pane titles. A child's pane or tab is titled `<name> - <model> <effort>` (`[layout] title`, placeholders
   `{name}`, `{model}`, `{effort}`) with wmux `rename-surface`, which sets a custom title that Claude's own terminal title
   (an escape sequence) does not replace; checked live. It is set when a pane opens (spawn, resume), re-asserted by every
@@ -395,8 +397,8 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   `CLAUDE_CONFIG_DIR`) exists, else `root`, so `headwork orchestrator` works before and after the config task renames
   the agent file; `--agent` and `--name` override. A session brought back by resume keeps its recorded name, so a
   parked `root` comes back as `root`.
-- 2026-11-14 `docs/research.md`, `docs/trials/` and `docs/sub-roots.md` keep "root" and "child": they record research
-  and a proposal as written. `docs/design.md` gets a note at the top instead of a rewrite of every section.
+- 2026-11-14 `docs/research.md`, `docs/trials/` and `docs/history/sub-roots.md` keep "root" and "child": they record research
+  and a proposal as written. `docs/history/design.md` gets a note at the top instead of a rewrite of every section.
 - 2026-11-14 A session that ends moves its task to `interrupted` at once, not only at the next tick (`ops/lost.rs`).
   Before, the `SessionEnd` hook only marked the session `ended`, and the launcher's own exit record never ran when the
   pane was closed under it (`reason: other`), so with no tick scheduled in the shadow week a `--keep` worker showed
@@ -408,7 +410,7 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   down), and the tick, which also catches a vanished pane. A parking machine and tasks already closing are left alone.
   This is bookkeeping, so it runs in shadow mode too; the tick still records the `pane-lost` finding only for what it
   found itself.
-- 2026-11-15 Lead worker adopted (rules/orchestrator.md, rules/worker.md, docs/sub-roots.md); sub-roots not built. The `child-admin` shadow rule stays a separate task after the shadow week.
+- 2026-11-15 Lead worker adopted (rules/orchestrator.md, rules/worker.md, docs/history/sub-roots.md); sub-roots not built. The `child-admin` shadow rule stays a separate task after the shadow week.
 - 2026-11-15 Concurrent writers to `state.db` wait instead of failing with `database is locked`. Every store
   connection sets a 30-second busy timeout before anything else, and starts every transaction `IMMEDIATE`: a deferred
   transaction that read first could not upgrade to a write while another process wrote, and SQLite returns
@@ -754,7 +756,7 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   `ops/schedule.rs`) are a neutral placeholder that says no scheduler exists yet and nothing changes.
 - 2026-11-21 cmux asks keep having no buttons: the sidebar status and the notification of the earlier 2026-11-21 entry
   are the whole blocked state on the Mac, and the user dropped buttons for good.
-- 2026-11-21 This Mac does not use Remote Control. The macOS part of open question 2 in `docs/design.md`, the
+- 2026-11-21 This Mac does not use Remote Control. The macOS part of open question 2 in `docs/history/design.md`, the
   `--remote-control`/`-n` part of question 6 and items 4 and 10 of the Mac test list (`docs/trials/c-cmux/results.md`)
   do not apply. Whether closing a surface ends a shell-run process (the rest of question 6) stays open.
 - 2026-11-21 The macOS tick: a launchd LaunchAgent will run `headwork tick` every 5 minutes for the current user,
@@ -1296,7 +1298,7 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   roll-up runs in the tick's `usage` stage whenever rows older than `[usage] keep_days` exist (cheap on the `at`
   index, so at most once a day in effect), cuts on a UTC day boundary so no day is split between the tables, and a
   reread skips lines on or before the last summed day (`MAX(day)` of `usage_daily`). `keep_days = 0` never rolls up.
-- 2026-11-22 Dashboard plan (`docs/dashboard.md`). The agent graph is a page `headwork dash` serves on loopback from
+- 2026-11-22 Dashboard plan (`docs/history/dashboard.md`). The agent graph is a page `headwork dash` serves on loopback from
   the binary, read only (`query_only`), drawn with a vendored Cytoscape.js (compound nodes for a task around its lead
   and parts, force layout), served by synchronous `tiny_http` so no async runtime joins the build. Live view by
   server-sent events over new `events` ids; replay rebuilds the graph at a time from row start and end times and the

@@ -5,7 +5,7 @@ Epic #833, child 2. The plugin sources in `plugin/` are embedded in the binary (
 its own absolute program path in place of `${HEADWORK_EXE:-true}` and `${HEADWORK_EXE:-headwork}`, writes them to
 `<home>/plugin/` (a temp file in the same folder, then a rename, and only when the bytes differ), exports
 `HEADWORK_PLUGIN_DIR` and passes `--plugin-dir <home>/plugin`. This returns to the 2026-11-13 choice
-(`docs/decisions.md`, "The plugin is loaded per session with `--plugin-dir`") and replaces the 2026-11-14 install as a
+(`docs/history/decisions.md`, "The plugin is loaded per session with `--plugin-dir`") and replaces the 2026-11-14 install as a
 local marketplace on the main checkout. Hooks and the MCP server no longer depend on the checkout's branch, and an
 unmanaged session no longer starts `headwork mcp`, which opens the store.
 

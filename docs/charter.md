@@ -1,6 +1,6 @@
 # headwork charter
 
-Standing reference, set 2026-12-18 in the strategy grill (item #841, epic #842). It replaces the goals of `docs/design.md` section 1. Each line has its decision file in `docs/decisions/2026-12-18-*.md`. A new session answers "may I build X" from this page.
+Standing reference, set 2026-12-18 in the strategy grill (item #841, epic #842). It replaces the goals of `docs/history/design.md` section 1. Each line has its decision file in `docs/decisions/2026-12-18-*.md`. A new session answers "may I build X" from this page.
 
 ## What headwork is
 

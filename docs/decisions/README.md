@@ -5,4 +5,4 @@ Choices the design leaves open, taken without the user and open to revision. Eac
 paragraph naming the choice and the reason, and a second one only when the detail needs it. One file per entry
 keeps concurrent tasks from conflicting at the tail of a shared log (`docs/contention.md`, item 2).
 
-`docs/decisions.md` holds every entry up to 2026-11-25 and takes no new lines; references to it stay valid.
+`docs/history/decisions.md` holds every entry up to 2026-11-25 and takes no new lines; references to it stay valid.

@@ -4168,6 +4168,7 @@ fn a_worker_line_never_writes_the_session_or_role_whatever_the_program() {
 fn the_review_header_ignores_case_and_padding_only() {
     use headwork_core::guard::ask::is_review_header;
     assert!(is_review_header(" REVIEW "), "padded");
+    assert!(is_review_header("merge"), "the merge ask");
     assert!(!is_review_header("Reviews"), "longer");
     assert!(!is_review_header(""), "empty");
 }

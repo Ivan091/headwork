@@ -10,13 +10,17 @@ pub const MIN_OPTIONS: usize = 2;
 /// The mark of the recommended option.
 pub const RECOMMENDED: &str = "(recommended)";
 
-/// The header of an ask for the user's review of a result.
+/// The header of the ask for the user's merge verdict on a result.
+pub const MERGE_HEADER: &str = "Merge";
+
+/// The old header of the merge ask, still accepted so asks raised under it keep working.
 pub const REVIEW_HEADER: &str = "Review";
 
-/// Whether `header` is the header of an ask for the user's review: [`REVIEW_HEADER`], trimmed, in any case.
+/// Whether `header` is the header of the merge ask: [`MERGE_HEADER`] or the old [`REVIEW_HEADER`], trimmed, in any case.
 #[must_use]
 pub fn is_review_header(header: &str) -> bool {
-    header.trim().eq_ignore_ascii_case(REVIEW_HEADER)
+    let header = header.trim();
+    header.eq_ignore_ascii_case(MERGE_HEADER) || header.eq_ignore_ascii_case(REVIEW_HEADER)
 }
 
 /// Options that mean "needs changes"; the user types changes instead of picking one.

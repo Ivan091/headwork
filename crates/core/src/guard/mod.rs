@@ -302,26 +302,26 @@ pub struct Scope {
     /// The user's `settings.json` still enables the plugin machine-wide, so a `claude` loads it without `--plugin-dir`
     /// and the rule `claude-plugin-dir` asks for no flag.
     pub plugin_machine_wide: bool,
-    /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`).
+    /// Whether the task's own merge waits on the user's `Merge` answer (`merge-ask-unanswered`).
     pub merge_ask: MergeAsk,
     /// The rules whose denies block (their `RuleId::mode`). Where two
     /// rules refuse one command, the blocking one is reported, so a shadow rule never hides an enforced one.
     pub enforced: Vec<RuleId>,
 }
 
-/// Whether a task's merge waits on the user's answer to its `Review` ask (rule `merge-ask-unanswered`).
+/// Whether a task's merge waits on the user's answer to its `Merge` ask (rule `merge-ask-unanswered`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MergeAsk {
-    /// The task merges without asking, or its `Review` ask is answered, or the facts were not asked for.
+    /// The task merges without asking, or its `Merge` ask is answered, or the facts were not asked for.
     #[default]
     Clear,
-    /// The task's merge mode is `ask` and the user has not answered a `Review` ask of it.
+    /// The task's merge mode is `ask` and the user has not answered a `Merge` ask of it.
     Unanswered,
     /// The facts of a task's merge could not be read: the merge is refused under `merge-ask-unanswered`, with this
     /// error.
     Unread(String),
     /// The task is on `merge: auto` and this many comments of the user's on its pull requests are not answered with
-    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until the user answers a `Review` ask.
+    /// `pr_reply`: `gh pr merge` is refused under `merge-auto-comment` until the user answers a `Merge` ask.
     Comments(usize),
     /// The unanswered comments of a task on `merge: auto` could not be read: `gh pr merge` is refused under
     /// `merge-auto-comment`, with this error.

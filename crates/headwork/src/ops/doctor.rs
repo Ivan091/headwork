@@ -203,7 +203,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         Err(error) => checks.push(Check::fail(
             "config",
             format!("{error:#}"),
-            "fix the key named above; docs/design.md section 5 lists the keys, `headwork config show` prints those set",
+            "fix the key named above; docs/history/design.md section 5 lists the keys, `headwork config show` prints those set",
         )),
     }
     checks.push(config_leftover_check(d));
