@@ -728,17 +728,14 @@ fn facts<'a>(
 }
 
 /// The plan of a planned go for item `id`, written with the go in `tx` (see [`Store::plan_at_desk`]).
-fn plan_in(tx: &Transaction<'_>, id: i64, desk: &DeskPlan<'_>) -> Result<BacklogItem, StoreError> {
+fn plan_in(tx: &Transaction<'_>, id: i64, desk: &DeskPlan<'_>) -> Result<BacklogItem, Box<Denied>> {
     if desk
         .plan
         .brief
         .as_deref()
         .is_none_or(|brief| brief.trim().is_empty())
     {
-        return Err(refused(
-            id,
-            "a planned go needs the plan's brief".to_owned(),
-        ));
+        return Err(refused(id, "a planned go needs the plan's brief".to_owned()).into());
     }
     let before = load(tx, id)?;
     let request = BacklogMove::new(
@@ -748,7 +745,7 @@ fn plan_in(tx: &Transaction<'_>, id: i64, desk: &DeskPlan<'_>) -> Result<Backlog
         desk.has_project,
     )
     .with_desk_plan(desk.request);
-    let step = check(tx, &before, &request)?;
+    let step = check_typed(tx, &before, &request)?;
     let plan = ItemPlan {
         task_kind: Some(desk.request.kind.to_owned()),
         ..desk.plan.clone()
@@ -787,18 +784,16 @@ fn add_titled(tx: &Transaction<'_>, added: &PlannedAdd<'_>) -> Result<BacklogIte
     load(tx, item.id)
 }
 
-/// Whether the guard's `reason` is one of the refusals that leave the item as an idea ([`Store::add_planned_backlog_item`]).
-fn falls_back(reason: &str, desk: &DeskPlan<'_>) -> bool {
-    let kind = desk.request.kind.to_owned();
-    [
-        MoveRefusal::NotTyped,
-        MoveRefusal::PlannedEpic,
-        MoveRefusal::PlannedForUser,
-        MoveRefusal::PlannedMainOnly(kind.clone()),
-        MoveRefusal::PlannedKindNotListed(kind),
-    ]
-    .iter()
-    .any(|refusal| refusal.to_string() == reason)
+/// Whether the guard's `refusal` of a planned go leaves the item as an idea ([`Store::add_planned_backlog_item`]).
+const fn leaves_an_idea(refusal: &MoveRefusal) -> bool {
+    matches!(
+        refusal,
+        MoveRefusal::NotTyped
+            | MoveRefusal::PlannedEpic
+            | MoveRefusal::PlannedForUser
+            | MoveRefusal::PlannedMainOnly(_)
+            | MoveRefusal::PlannedKindNotListed(_)
+    )
 }
 
 /// The facts of a planned go: who moves, whether the session's newest prompt is typed, the kind and the item's shape.
@@ -950,6 +945,39 @@ pub(crate) fn check(
     item: &BacklogItem,
     request: &BacklogMove<'_>,
 ) -> Result<ItemMove, StoreError> {
+    check_typed(conn, item, request).map_err(|denied| denied.error)
+}
+
+/// A move the guard or a cap refused: the store's error, and the guard's own refusal when the guard refused.
+#[derive(Debug)]
+pub(crate) struct Denied {
+    /// The guard's refusal; `None` for a stage cap, a read error or a write error.
+    pub(crate) refusal: Option<MoveRefusal>,
+    /// The error [`check`] returns.
+    pub(crate) error: StoreError,
+}
+
+impl From<StoreError> for Box<Denied> {
+    fn from(error: StoreError) -> Self {
+        Self::new(Denied {
+            refusal: None,
+            error,
+        })
+    }
+}
+
+impl From<rusqlite::Error> for Box<Denied> {
+    fn from(error: rusqlite::Error) -> Self {
+        StoreError::from(error).into()
+    }
+}
+
+/// [`check`] that keeps the guard's typed refusal.
+fn check_typed(
+    conn: &Connection,
+    item: &BacklogItem,
+    request: &BacklogMove<'_>,
+) -> Result<ItemMove, Box<Denied>> {
     let waiting = waiting_dependencies(conn, item.id)?;
     let own_task = request
         .actor_task
@@ -1036,15 +1064,18 @@ pub(crate) fn check(
         } else {
             refusal.to_string()
         };
-        StoreError::BacklogRefused {
-            id: item.id,
-            reason,
-        }
+        Box::new(Denied {
+            error: StoreError::BacklogRefused {
+                id: item.id,
+                reason,
+            },
+            refusal: Some(refusal),
+        })
     })?;
     if let (Some(cap), Target::InProgress) = (request.epic_cap, &request.target)
         && let Some(reason) = crate::epics::stage_cap_refusal(conn, item, cap)?
     {
-        return Err(refused(item.id, reason));
+        return Err(refused(item.id, reason).into());
     }
     Ok(step)
 }
@@ -2177,7 +2208,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let item = plan_in(&tx, id, desk)?;
+        let item = plan_in(&tx, id, desk).map_err(|denied| denied.error)?;
         tx.commit()?;
         Ok(item)
     }
@@ -2227,7 +2258,13 @@ impl Store {
                     idea_because: None,
                 })
             }
-            Err(StoreError::BacklogRefused { reason, .. }) if falls_back(&reason, desk) => {
+            Err(denied)
+                if denied.refusal.as_ref().is_some_and(leaves_an_idea)
+                    && matches!(denied.error, StoreError::BacklogRefused { .. }) =>
+            {
+                let StoreError::BacklogRefused { reason, .. } = denied.error else {
+                    return Err(denied.error);
+                };
                 drop(tx);
                 let tx = self
                     .conn
@@ -2239,7 +2276,7 @@ impl Store {
                     idea_because: Some(reason),
                 })
             }
-            Err(error) => Err(error),
+            Err(denied) => Err(denied.error),
         }
     }
 

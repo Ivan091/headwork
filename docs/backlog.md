@@ -721,7 +721,7 @@ below is a column that exists or an event the store already logs.
 | Dropped | `cancelled`, analyzed, done note `dropped at the grill`: a Drop at the grill, cancelled right after the analysis block (an epic with its open children) |
 | Started | `in_progress`, linked to the task spawned from the stored plan, or (an epic) run by the epic runner: after the user's start from Review, or a Go at the grill right after the analysis block (backlog #387) |
 
-A planned add skips the analyzer: the console tier's `backlog_add` with a `brief` stores the item, its plan and a move of kind
+A planned add skips the analyzer: the console tier's `backlog_add` (`start` `go` is the default; with no `brief` the item's own stands in) stores the item, its plan and a move of kind
 `analysis` (`MoveVia::DeskPlan`, reason `planned with the user at the desk`) in one transaction, so the item is analyzed
 from its first moment (`docs/decisions/2026-12-19-planned-add-tool.md`). A refused go leaves an idea with the brief as its
 `plan.brief`.

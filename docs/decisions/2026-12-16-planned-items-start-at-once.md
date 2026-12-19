@@ -39,7 +39,7 @@ or a blocked proposal from a lead.
 This makes the go settable over MCP for the first time, only through this add and only from these two roles, and it
 keeps refusing `go` in `backlog_edit` and every worker tool.
 
-**(c) What keeps the analysis.** The planned go is taken only for a plain top-level item of an agent whose planned kind is
+**(c) What keeps the analysis.** (Amended by `2026-12-19-planned-add-tool.md`: a refused go keeps the brief as `plan.brief`, not as notes.) The planned go is taken only for a plain top-level item of an agent whose planned kind is
 in `[dispatch] start_now_kinds` and is not a `main_only` kind (checked in core, whatever the config lists, so car-training
 or publish never skip the analyzer's allowed-command plan). Otherwise the add stores the item as an idea with the desk's
 brief as its notes, the reply names why (`epic: its explorer splits it`, `kind car-training is main only`, `kind X is not

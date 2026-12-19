@@ -673,6 +673,37 @@ fn without(args: &Value, keys: &[&str]) -> Value {
     body
 }
 
+/// The add `body` parsed and checked as the dashboard's add is, as the request the ops take.
+fn add_request(body: &Value) -> Result<super::backlog::AddRequest> {
+    let action = WriteAction::parse(WritePath::Add, body.to_string().as_bytes())
+        .map_err(|refused| anyhow!("{}", refused.message))?;
+    let WriteAction::Add {
+        project,
+        text,
+        title,
+        notes,
+        section,
+        plan,
+    } = action
+    else {
+        bail!("`backlog_add` parsed as another write");
+    };
+    Ok(super::backlog::AddRequest {
+        project,
+        text,
+        title,
+        section,
+        owner: None,
+        not_before: None,
+        due: None,
+        notes,
+        shape: headwork_store::ItemShape {
+            plan,
+            ..headwork_store::ItemShape::default()
+        },
+    })
+}
+
 /// What `backlog_add` does with the item ([`Server::console_add`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddStart {
@@ -883,67 +914,28 @@ impl Server<'_> {
             Some(_) => bail!("`start` is `go`, `analyze` or `idea`"),
         };
         let body = without(args, &["start"]);
-        match start {
-            AddStart::Idea => self.console_write(WritePath::Add, &body),
-            AddStart::Analyze => {
-                let added = self.console_answer(WritePath::Add, &body)?;
-                let Some(id) = added["items"]
-                    .get(0)
-                    .and_then(Value::as_str)
-                    .and_then(|line| line.strip_prefix('#'))
-                    .and_then(|line| line.split(|c: char| !c.is_ascii_digit()).next())
-                    .and_then(|digits| digits.parse::<i64>().ok())
-                else {
-                    return to_text(&added);
-                };
-                let analyzed = match self.console_write(WritePath::Analyze, &json!({ "ids": [id] }))
-                {
-                    Ok(text) => text,
-                    Err(error) => format!("the analysis of #{id} did not start: {error:#}"),
-                };
-                Ok(format!("{}\n{analyzed}", to_text(&added)?))
-            }
-            AddStart::Go => {
-                let action = WriteAction::parse(WritePath::Add, body.to_string().as_bytes())
-                    .map_err(|refused| anyhow!("{}", refused.message))?;
-                let WriteAction::Add {
-                    project,
-                    text,
-                    title,
-                    notes,
-                    section,
-                    plan,
-                } = action
-                else {
-                    bail!("`backlog_add` parsed as another write");
-                };
-                let request = super::backlog::AddRequest {
-                    project,
-                    text,
-                    title,
-                    section,
-                    owner: None,
-                    not_before: None,
-                    due: None,
-                    notes,
-                    shape: headwork_store::ItemShape {
-                        plan,
-                        ..headwork_store::ItemShape::default()
-                    },
-                };
-                Ok(super::backlog::add_planned(self.store, &self.env, &request, session)?.reply)
-            }
+        if start == AddStart::Idea {
+            return self.console_write(WritePath::Add, &body);
         }
-    }
-
-    fn console_answer(&mut self, path: WritePath, body: &Value) -> Result<Value> {
-        let action = WriteAction::parse(path, body.to_string().as_bytes())
-            .map_err(|refused| anyhow!("{}", refused.message))?;
-        let answer = actions::run(self.store, &self.env, self.git, &action);
-        if answer.status >= 400 {
-            bail!("{}", to_text(&answer.body)?);
+        let request = add_request(&body)?;
+        if start == AddStart::Go {
+            return Ok(
+                super::backlog::add_planned(self.store, &self.env, &request, session)?.reply,
+            );
         }
-        Ok(answer.body)
+        let item = super::backlog::add_item_for(
+            self.store,
+            &self.env,
+            &request,
+            super::backlog::backlog_actor(self.env.actor),
+            None,
+        )?;
+        let id = item.id;
+        let analyzed = match self.console_write(WritePath::Analyze, &json!({ "ids": [id] })) {
+            Ok(text) => text,
+            Err(error) => format!("the analysis of #{id} did not start: {error:#}"),
+        };
+        Ok(format!("{}\n{analyzed}", item.line()))
     }
 
     fn console_write(&mut self, path: WritePath, body: &Value) -> Result<String> {

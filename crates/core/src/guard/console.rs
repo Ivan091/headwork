@@ -17,8 +17,8 @@ use crate::RuleId;
 pub fn admin_hint(sub: &str) -> &'static str {
     match sub {
         "spawn" => {
-            "the console starts tasks only from tickets: `backlog_add` with a `brief` starts what the user planned (`start` idea or \
-             analyze otherwise), or `backlog_start` an existing item"
+            "the console starts tasks only from tickets: `backlog_add` with a `brief` starts what the user planned (`start: \"idea\"` or \
+             `\"analyze\"` when they ask for that), or `backlog_start` an existing item"
         }
         "queue" => "use the `queue` tool",
         "drop" => "use the `task_drop` tool",
