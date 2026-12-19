@@ -156,3 +156,57 @@ fn a_merged_numbered_item_gets_its_for_you_check_at_30_days_and_only_once() {
     assert!(w.open(MERGED_S + 31 * DAY).is_empty(), "opened once");
     assert_eq!(w.checks().len(), 1);
 }
+
+fn real_now_s() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_check_gives_the_figure_in_the_week_of_the_merge_and_in_the_last_finished_week() {
+    let mut w = world();
+    let now = real_now_s();
+    let last_week = Day::of_epoch(now).monday().plus(-6);
+    let merged_s = (Day::of_epoch(now).plus(-45).monday().plus(2)).instant();
+    let numbered = w.add("Faster close", &["Number: untouched_pct from 40% to 60%"]);
+    let recent = w.add("Recent feature", &["Number: none (docs)"]);
+    w.merged(numbered, &merged_s);
+    w.merged(recent, &last_week.instant());
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "INSERT INTO events (at, actor, task_id, session_id, type, data)
+         VALUES (?1, 'user', ?2, '', 'transition', '{\"trigger\":\"resume\",\"to\":\"spawning\"}')",
+        rusqlite::params![Day::of_epoch(now).monday().plus(-7).instant(), recent],
+    )
+    .unwrap();
+    drop(db);
+    let at = w.store.epoch_of(&merged_s).unwrap().unwrap();
+    assert_eq!(w.open(at + 30 * DAY), vec![numbered]);
+    let notes = w.checks()[0].draft.notes.join("\n");
+    assert!(
+        notes.contains(
+            "untouched_pct: then 100 (the week it merged), now 0 (the last finished week)"
+        ),
+        "{notes}"
+    );
+}
+
+#[test]
+fn only_merges_inside_the_sixty_day_window_are_found() {
+    let mut w = world();
+    let now = MERGED_S + 100 * DAY;
+    let stale = w.add("Stale", &["Number: merged from 1 to 2"]);
+    let late = w.add("Late", &["Number: merged from 1 to 2"]);
+    w.merged(stale, &Day::of_epoch(now - 61 * DAY).instant());
+    w.merged(late, &Day::of_epoch(now - 59 * DAY).instant());
+    assert_eq!(
+        w.open(now),
+        vec![late],
+        "59 days old is found after downtime, 61 is not"
+    );
+}
