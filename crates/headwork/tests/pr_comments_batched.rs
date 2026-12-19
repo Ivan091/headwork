@@ -291,3 +291,123 @@ fn a_failed_batched_read_leaves_the_stamps_and_the_next_pass_reads_again() {
             .all(|pr| pr.comments_updated_at.as_deref() == Some(NEW))
     );
 }
+
+const DAY_OLD: &str = "2026-12-18T09:00:00Z";
+const NOON: &str = "2026-12-19T12:00:00Z";
+const NOON_LESS_OVERLAP: &str = "2026-12-19T11:50:00Z";
+const LATER: &str = "2026-12-19T12:30:00Z";
+
+fn stamp_with(w: &mut World, mark: &str) {
+    for pr in w.store.prs_to_poll(36500).unwrap() {
+        w.store.set_comments_stamp(&pr.url, mark).unwrap();
+    }
+}
+
+fn watermarked_world() -> World {
+    let mut w = world();
+    let owner = task(&mut w, "mark");
+    add_pr(&mut w, &owner, "a", 1, "open");
+    add_pr(&mut w, &owner, "a", 2, "open");
+    stamp_with(&mut w, DAY_OLD);
+    w.store.mark_pr_window_read().unwrap();
+    w.git.set_activity(
+        &repo_url("a"),
+        vec![activity(2, NOON), activity(1, DAY_OLD)],
+    );
+    w
+}
+
+#[test]
+fn the_watermark_advances_after_a_fully_successful_pass_and_the_next_listing_overlaps_it() {
+    let mut w = watermarked_world();
+    assert_eq!(w.store.listing_watermark(&repo_url("a")).unwrap(), None);
+    let polled = run(&mut w);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    assert_eq!(
+        w.store
+            .listing_watermark(&repo_url("a"))
+            .unwrap()
+            .as_deref(),
+        Some(NOON_LESS_OVERLAP)
+    );
+    run(&mut w);
+    let floors = w.git.listing_floors();
+    assert_eq!(
+        floors[0].1.as_deref(),
+        Some(DAY_OLD),
+        "first: the oldest stamp"
+    );
+    assert_eq!(
+        floors[1].1.as_deref(),
+        Some(NOON_LESS_OVERLAP),
+        "second: the watermark less ten minutes, not the oldest stamp"
+    );
+}
+
+#[test]
+fn a_failed_read_keeps_the_watermark_back_and_is_retried_by_the_next_pass() {
+    let mut w = watermarked_world();
+    w.git.set_batches_down(true);
+    let polled = run(&mut w);
+    assert!(!polled.failures.is_empty(), "the failed read is reported");
+    assert_eq!(w.store.listing_watermark(&repo_url("a")).unwrap(), None);
+    w.git.set_batches_down(false);
+    let polled = run(&mut w);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    let floors = w.git.listing_floors();
+    assert_eq!(
+        floors[1].1.as_deref(),
+        Some(DAY_OLD),
+        "listed as far back as before"
+    );
+    assert!(
+        w.git
+            .batches()
+            .iter()
+            .any(|(_, numbers)| numbers.contains(&2)),
+        "the pull request that failed is read again"
+    );
+    assert_eq!(
+        w.store
+            .listing_watermark(&repo_url("a"))
+            .unwrap()
+            .as_deref(),
+        Some(NOON_LESS_OVERLAP)
+    );
+}
+
+#[test]
+fn a_failed_listing_sets_no_watermark() {
+    let mut w = watermarked_world();
+    w.git.set_comments_down(true);
+    run(&mut w);
+    assert_eq!(w.store.listing_watermark(&repo_url("a")).unwrap(), None);
+}
+
+#[test]
+fn a_pull_request_never_read_still_lists_unbounded_whatever_the_watermark() {
+    let mut w = watermarked_world();
+    run(&mut w);
+    let owner = task(&mut w, "fresh");
+    add_pr(&mut w, &owner, "a", 3, "open");
+    w.git.set_activity(
+        &repo_url("a"),
+        vec![activity(3, LATER), activity(2, NOON), activity(1, DAY_OLD)],
+    );
+    run(&mut w);
+    let floors = w.git.listing_floors();
+    assert_eq!(floors.last().unwrap().1, None, "{floors:?}");
+}
+
+#[test]
+fn the_daily_window_pass_lists_back_to_the_oldest_stamp_whatever_the_watermark() {
+    let mut w = watermarked_world();
+    run(&mut w);
+    set_state(
+        &w,
+        &format!("UPDATE machine SET pr_window_read_at = '{}'", long_ago(1)),
+    );
+    run(&mut w);
+    let floors = w.git.listing_floors();
+    assert_eq!(floors.last().unwrap().1.as_deref(), Some(DAY_OLD));
+}

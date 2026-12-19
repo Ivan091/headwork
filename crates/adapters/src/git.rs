@@ -1366,6 +1366,7 @@ pub struct FakeGit {
     activity: RefCell<HashMap<String, Vec<PrActivity>>>,
     long_pulls: RefCell<Vec<String>>,
     listings: std::cell::Cell<usize>,
+    floors: RefCell<Vec<(String, Option<String>)>>,
     batches_down: std::cell::Cell<bool>,
     batches: RefCell<Vec<(String, Vec<i64>)>>,
 }
@@ -1456,6 +1457,12 @@ impl FakeGit {
     #[must_use]
     pub const fn listings(&self) -> usize {
         self.listings.get()
+    }
+
+    /// The listings asked for so far, oldest first: the repository and how far back each was to reach.
+    #[must_use]
+    pub fn listing_floors(&self) -> Vec<(String, Option<String>)> {
+        self.floors.borrow().clone()
     }
 
     /// The batched comment reads so far: the repository and the numbers of each.
@@ -1559,6 +1566,9 @@ impl GitHost for FakeGit {
         since: Option<&str>,
     ) -> Result<Vec<PrActivity>, GitHostError> {
         self.listings.set(self.listings.get() + 1);
+        self.floors
+            .borrow_mut()
+            .push((repo.to_owned(), since.map(str::to_owned)));
         if self.comments_down.get() {
             return Err(GitHostError::Failed {
                 command: "api graphql".to_owned(),

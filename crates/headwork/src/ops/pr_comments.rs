@@ -118,9 +118,10 @@ fn record_comments(
     Ok(counted)
 }
 
-/// The oldest time the listing of one repository has to reach: the oldest stamp of its window; none when a pull request was
-/// never read, so the whole history is listed until it has been.
-fn listing_floor(rows: &[&PolledPr]) -> Option<String> {
+/// The oldest time the listing of one repository has to reach: the oldest stamp of its window, or the repository's
+/// `watermark` (the newest time its last fully successful listing and reads saw, less the overlap) when that is newer; none
+/// when a pull request was never read, so the whole history is listed until it has been.
+fn listing_floor(rows: &[&PolledPr], watermark: Option<&str>) -> Option<String> {
     let mut floor: Option<&str> = None;
     for pr in rows {
         let mark = pr.comments_updated_at.as_deref()?;
@@ -128,7 +129,10 @@ fn listing_floor(rows: &[&PolledPr]) -> Option<String> {
             floor = Some(mark);
         }
     }
-    floor.map(str::to_owned)
+    match (floor, watermark) {
+        (Some(floor), Some(watermark)) if watermark > floor => Some(watermark.to_owned()),
+        (floor, _) => floor.map(str::to_owned),
+    }
 }
 
 /// Reads the comments of the pull requests in the window that need it and stores them (`docs/internals.md`, "PR comments").
@@ -202,6 +206,23 @@ pub fn poll(
             }
         }
     }
+    for (repo, newest) in &reads.listed {
+        let Some(repo) = repo else {
+            continue;
+        };
+        let rows = by_repo
+            .get(&Some(repo.clone()))
+            .map_or(&[][..], Vec::as_slice);
+        let failed = rows
+            .iter()
+            .any(|pr| matches!(reads.fetched.get(&pr.url), Some(Err(_))));
+        let read = rows
+            .iter()
+            .filter_map(|pr| reads.stamps.get(&pr.url).and_then(Option::as_deref));
+        if !failed && let Some(newest) = read.chain(newest.as_deref()).max() {
+            store.set_listing_watermark(repo, newest)?;
+        }
+    }
     if daily && clean {
         store.mark_pr_window_read()?;
     }
@@ -213,6 +234,7 @@ pub fn poll(
 struct Reads {
     fetched: BTreeMap<String, Result<Vec<PrComment>, String>>,
     stamps: BTreeMap<String, Option<String>>,
+    listed: BTreeMap<Option<String>, Option<String>>,
 }
 
 /// Settles, picks and reads the pull requests of one repository (`None`: URLs of no known repository, read one by one).
@@ -232,8 +254,15 @@ fn read_repo(
 ) -> Result<()> {
     let mut listed: BTreeMap<i64, PrActivity> = BTreeMap::new();
     if let Some(repo) = repo {
-        match git.pr_activity(repo, listing_floor(rows).as_deref()) {
+        let watermark = if daily {
+            None
+        } else {
+            store.listing_watermark(repo)?
+        };
+        match git.pr_activity(repo, listing_floor(rows, watermark.as_deref()).as_deref()) {
             Ok(list) => {
+                let newest = list.iter().map(|a| a.updated_at.clone()).max();
+                reads.listed.insert(Some(repo.to_owned()), newest);
                 listed.extend(list.into_iter().map(|activity| (activity.number, activity)));
             }
             Err(error) => polled.failures.push(Failure {
