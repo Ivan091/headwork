@@ -271,3 +271,36 @@ fn migration_0070_rewrites_the_retired_spellings_and_drops_the_backlog_file_tabl
         "the table is gone"
     );
 }
+
+#[test]
+fn migration_0072_gives_each_edge_a_merged_need_and_refuses_other_words() {
+    use headwork_store::MIGRATIONS;
+    use rusqlite::Connection;
+
+    let conn = Connection::open_in_memory().unwrap();
+    for sql in &MIGRATIONS[..71] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO backlog_items (id, project, text, status, owner, created_at, updated_at, position)
+         VALUES (1, 'p', 'a', 'backlog', 'agent', 't', 't', 1), (2, 'p', 'b', 'backlog', 'agent', 't', 't', 2);
+         INSERT INTO backlog_deps (item_id, depends_on_id, created_at) VALUES (2, 1, 't');",
+    )
+    .unwrap();
+    conn.execute_batch(MIGRATIONS[71]).unwrap();
+    let (needs, installed_at): (String, Option<String>) = conn
+        .query_row(
+            "SELECT needs, installed_at FROM backlog_deps WHERE item_id = 2",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((needs.as_str(), installed_at), ("merged", None));
+    assert!(
+        conn.execute("UPDATE backlog_deps SET needs = 'bogus'", [])
+            .is_err(),
+        "only merged and installed are words"
+    );
+    conn.execute("UPDATE backlog_deps SET needs = 'installed'", [])
+        .unwrap();
+}

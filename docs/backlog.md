@@ -375,6 +375,29 @@ guard's facts and the refusal text. A dependency is added only to an item in `ba
 or blocked with `backlog` as the status to return to: a block out of `in_progress` (`task_lost`, `partial`, or a worker's
 `decision`) takes none.
 
+#### Edges that wait for the install
+
+An edge waits for `merged` (the default: the dependency is done) or for `installed`: the dependency is done **and** its merge
+commit is in the headwork binary that is installed. `backlog_deps.needs` holds the word (migration 0072; the CHECK allows
+only these two). An `installed` edge is allowed only on a dependency of the project `[update] project` names, the project
+headwork installs itself from (`ops::installs::check_installable`); any other project is refused when the edge is set.
+It is set with `backlog depend <id> --on <ids> --installed`, the MCP `backlog_add` list `installed` (next to `after`, which stays
+`merged`) and `plan_depend` with `installed: true`; an edge that exists takes the new need and loses its install mark.
+
+A done dependency that the install has not reached is a fifth set in `WaitingDependencies` (`uninstalled`, after `open` in the
+order above): the dependant is blocked `depends` with the note `#<dep> (merged, not installed)`, `BacklogItem.uninstalled_deps`
+lists such ids, the dependency's `dep_action` label is `merged, not installed` with no action, and `dep_frontier` keeps it as a
+leaf: it is done but still holds the item. The store keeps no git; the tick stage `installs` (before `epics`) asks
+`installs_pending` for the done dependencies of `installed` edges, reads each one's merge commit from the git host
+(`GitHost::pr_merge_commit` of its newest merged pull request) and runs `git merge-base --is-ancestor <merge> <installed>` in the
+headwork project's main checkout, then `mark_dependency_installed` stamps the edges (`installed_at`) and settles the dependants.
+The installed commit is the `commit` of the newest `update-installed` event (else the commit in its `to` line), else the
+running build's `HEADWORK_COMMIT`. The merge commit is kept on the edge (`merge_commit`) and a dependency found not installed is
+not read again until the installed commit changes (`checked_for`). A read that fails (no merged pull request, the host or git
+fails, no installed commit is known) leaves the item blocked and raises a `tick-error` naming the dependency; it never stops the
+tick. A task whose item still has such an edge is also refused at the start (`Dependency::MergedNotInstalled`,
+`Refusal::DependencyNotInstalled`, `dependency-not-installed`).
+
 A block that is not `depends`, `dep_cancelled` or `dep_paused` is never lifted by a dependency: a `decision` or `event` block stays until it is lifted by hand, and then the dependencies are settled.
 The user change dependencies (`backlog depend`, `backlog undepend`, `backlog add --after`, and the
 tools `backlog_depend`, `backlog_undepend`, `backlog_add` with `after`); an epic explorer orders its own epic's children

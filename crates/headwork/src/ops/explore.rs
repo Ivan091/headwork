@@ -212,7 +212,10 @@ pub fn add(
     }
     let makes_epic = request.shape.kind == Some(ItemKind::Epic);
     let epic = store.explorer_epic(task.id)?;
-    if !request.shape.after.is_empty() || (makes_epic && request.shape.parent.is_some()) {
+    if !request.shape.after.is_empty()
+        || !request.shape.installed.is_empty()
+        || (makes_epic && request.shape.parent.is_some())
+    {
         bail!(
             "an exploration adds plain items and one epic for its picks: a dependency and an epic's parent are \
              the user's"

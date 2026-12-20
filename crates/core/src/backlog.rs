@@ -32,10 +32,13 @@ pub use analysis::{
     VerdictRefusal, check_verdict, meta_digest, plan_meta, previous_digest, ready_note,
     render_answers, render_answers_decided, render_answers_how, render_plan, verdict_line,
 };
-pub use dep_action::{DepAction, DepFacts, DepParent, DepState, DepWork, dep_action, dep_frontier};
+pub use dep_action::{
+    AWAITING_INSTALL, DepAction, DepFacts, DepParent, DepState, DepWork, dep_action, dep_frontier,
+};
 pub use deps::{
-    DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,
-    check_dependency, check_make_epic, check_parent, dependency_block, would_cycle,
+    DepNeeds, DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts,
+    WaitingDependencies, check_dependency, check_make_epic, check_parent, dependency_block,
+    would_cycle,
 };
 pub use epic::{
     AnalysisBrief, BLOCK_NOTE_CHARS, ChildBrief, DEFAULT_CHILD_KIND, EpicChild, EpicFacts,
@@ -404,6 +407,9 @@ pub struct BacklogItem {
     pub parent: Option<i64>,
     /// The ids of the items it depends on, in ascending order.
     pub deps: Vec<i64>,
+    /// The ids among `deps` that are done on an edge that needs the install and have not got it, in ascending order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uninstalled_deps: Vec<i64>,
     /// The short title, at most [`MAX_TITLE`] characters; `text` stays the description.
     pub title: String,
     /// When the user said go: the item runner starts it once it is ready, at any hour (`docs/backlog.md`, section 17); none

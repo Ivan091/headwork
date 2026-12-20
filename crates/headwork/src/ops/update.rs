@@ -1450,7 +1450,7 @@ pub fn after(env: &UpdateEnv<'_>, from: &str, this: ThisBuild<'_>) -> Result<Aft
         None,
         None,
         "update-installed",
-        &serde_json::json!({ "tag": tag, "from": from, "to": this.text, "checkout": checkout }),
+        &serde_json::json!({ "tag": tag, "from": from, "to": this.text, "commit": this.commit, "checkout": checkout }),
     )?;
     store.resolve_findings(FindingId::UpdateFailed, &[], env.actor)?;
     drop(store);

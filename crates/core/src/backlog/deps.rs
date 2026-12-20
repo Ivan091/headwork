@@ -22,6 +22,16 @@ text_enum!(
     }
 );
 
+text_enum!(
+    /// What a dependency edge waits for.
+    DepNeeds, "dependency need" {
+        /// The dependency is done: its pull request merged.
+        Merged => "merged",
+        /// The dependency is done and its merge commit is in the installed headwork.
+        Installed => "installed",
+    }
+);
+
 /// What the dependency guards know about one item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DepNode {
@@ -167,6 +177,9 @@ pub struct WaitingDependencies {
     pub cancelled: Vec<i64>,
     /// The dependencies blocked as `paused`, in the order given ([`WaitingDependencies::with_paused`]).
     pub paused: Vec<i64>,
+    /// The dependencies done but not yet in the installed headwork, on an edge that needs it
+    /// ([`WaitingDependencies::with_uninstalled`]).
+    pub uninstalled: Vec<i64>,
 }
 
 impl WaitingDependencies {
@@ -195,16 +208,26 @@ impl WaitingDependencies {
         self
     }
 
+    /// Adds the done dependencies whose edge needs the install and has not got it.
+    #[must_use]
+    pub fn with_uninstalled(mut self, uninstalled: &[i64]) -> Self {
+        self.uninstalled = uninstalled.to_vec();
+        self
+    }
+
     /// Whether any dependency holds the item back.
     #[must_use]
     pub const fn any(&self) -> bool {
-        !self.open.is_empty() || !self.cancelled.is_empty() || !self.paused.is_empty()
+        !self.open.is_empty()
+            || !self.cancelled.is_empty()
+            || !self.paused.is_empty()
+            || !self.uninstalled.is_empty()
     }
 
-    /// How many dependencies are not done and not cancelled: the open ones and the paused ones.
+    /// How many dependencies still hold the item and are not cancelled: the open, paused and uninstalled ones.
     #[must_use]
     pub const fn not_done(&self) -> usize {
-        self.open.len() + self.paused.len()
+        self.open.len() + self.paused.len() + self.uninstalled.len()
     }
 
     /// The ids with what holds them back, as `#4 (open), #5 (paused), #3 (cancelled)`.
@@ -214,6 +237,11 @@ impl WaitingDependencies {
             .iter()
             .map(|id| format!("#{id} (open)"))
             .chain(self.paused.iter().map(|id| format!("#{id} (paused)")))
+            .chain(
+                self.uninstalled
+                    .iter()
+                    .map(|id| format!("#{id} (merged, not installed)")),
+            )
             .chain(self.cancelled.iter().map(|id| format!("#{id} (cancelled)")))
             .collect::<Vec<_>>()
             .join(", ")
@@ -254,6 +282,14 @@ pub fn dependency_block(status: &BacklogStatus, waiting: &WaitingDependencies) -
                 .open
                 .first()
                 .map(|dep| (BlockReason::Depends, format!("#{dep}")))
+        })
+        .or_else(|| {
+            waiting.uninstalled.first().map(|dep| {
+                (
+                    BlockReason::Depends,
+                    format!("#{dep} (merged, not installed)"),
+                )
+            })
         });
     match (wanted, held) {
         (Some((reason, note)), current) if current != Some((reason, Some(note.as_str()))) => {
@@ -441,6 +477,41 @@ mod tests {
                 "{status} {dependencies:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_uninstalled_dependency_holds_the_item_below_an_open_one() {
+        let done = [(1, ItemStatus::Done)];
+        let waiting = WaitingDependencies::of(&done).with_uninstalled(&[1]);
+        assert!(waiting.any());
+        assert_eq!(waiting.not_done(), 1);
+        assert_eq!(waiting.describe(), "#1 (merged, not installed)");
+        let held = block_to(BlockReason::Depends, "#1 (merged, not installed)");
+        let table = [
+            (BacklogStatus::Backlog, waiting.clone(), Some(held.clone())),
+            (blocked(BlockReason::Depends), waiting, Some(held)),
+            (
+                BacklogStatus::Backlog,
+                WaitingDependencies::of(&[(1, ItemStatus::Done), (2, ItemStatus::Backlog)])
+                    .with_uninstalled(&[1]),
+                Some(block_to(BlockReason::Depends, "#2")),
+            ),
+            (BacklogStatus::Backlog, WaitingDependencies::of(&done), None),
+        ];
+        for (status, waiting, want) in table {
+            assert_eq!(
+                dependency_block(&status, &waiting),
+                want,
+                "{status} {waiting:?}"
+            );
+        }
+        assert_eq!(
+            dependency_block(
+                &blocked(BlockReason::Depends),
+                &WaitingDependencies::of(&done)
+            ),
+            Some(Target::Unblock)
+        );
     }
 
     #[test]

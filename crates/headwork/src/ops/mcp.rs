@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
-use headwork_core::backlog::{BacklogOwner, TaskHolds};
+use headwork_core::backlog::{BacklogOwner, DepNeeds, TaskHolds};
 use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
@@ -272,6 +272,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "items": { "type": "integer" },
                         "description": "Items this one waits for: it is blocked until each is done.",
                     },
+                    "installed": { "type": "array", "items": { "type": "integer" }, "description": "As `after`, until installed." },
                     "epic": { "type": "boolean", "description": "An epic (a group of items). An exploration adds one for its picks." },
                     "parent": { "type": "integer", "description": "The epic this item belongs to; an exploration's own epic only." },
                 }),
@@ -375,6 +376,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                 json!({
                     "id": { "type": "integer", "description": "The child that waits." },
                     "on": { "type": "array", "items": { "type": "integer" }, "description": "The items it waits for." },
+                    "installed": { "type": "boolean", "description": "Wait for the install, not only the merge." },
                 }),
                 &["id", "on"],
             )
@@ -1399,12 +1401,18 @@ impl<'a> Server<'a> {
                 if on.is_empty() {
                     bail!("`on` must name at least one item id");
                 }
+                let needs = if optional_bool(args, "installed")? {
+                    DepNeeds::Installed
+                } else {
+                    DepNeeds::Merged
+                };
                 to_text(&epic::depend(
                     self.store,
                     &self.env,
                     &explorer,
                     backlog_id(args)?,
                     &on,
+                    needs,
                 )?)
             }
             "plan_undepend" => {
@@ -1636,6 +1644,7 @@ impl<'a> Server<'a> {
                         .collect::<Result<_>>()?,
                     Some(_) => bail!("`after` is a list of item ids"),
                 },
+                installed: ids(args, "installed")?,
                 plan: headwork_store::ItemPlan {
                     brief: optional("brief").map(str::to_owned),
                     ..headwork_store::ItemPlan::default()

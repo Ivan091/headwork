@@ -2172,3 +2172,86 @@ fn the_runner_finds_a_live_task_by_its_id_prefix_after_a_title_edit() {
         "the newest live task wins"
     );
 }
+
+#[test]
+fn an_installed_edge_holds_its_item_after_the_dependency_is_done_until_it_is_marked() {
+    use headwork_core::backlog::DepNeeds;
+    let (mut store, _) = store();
+    let (a, b) = (add(&mut store, "a"), add(&mut store, "b"));
+    let item = store
+        .add_backlog_dependencies_needing(b, &[a], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    assert_eq!(
+        item.draft.status,
+        blocked_for(BlockReason::Depends, &format!("#{a}"), ReturnTo::Backlog)
+    );
+    assert_eq!(
+        item.uninstalled_deps,
+        Vec::<i64>::new(),
+        "not done yet: it is open"
+    );
+    assert_eq!(store.installs_pending().unwrap(), Vec::new());
+    by_user(&mut store, a, Target::Done, None).unwrap();
+    let held = store.backlog_item(b).unwrap();
+    assert_eq!(held.uninstalled_deps, [a]);
+    assert_eq!(
+        held.draft.status,
+        blocked_for(
+            BlockReason::Depends,
+            &format!("#{a} (merged, not installed)"),
+            ReturnTo::Backlog
+        )
+    );
+    let pending = store.installs_pending().unwrap();
+    assert_eq!(pending.iter().map(|p| p.item).collect::<Vec<_>>(), [a]);
+    assert_eq!(
+        store.mark_dependency_installed(a, Actor::Tick).unwrap(),
+        [b]
+    );
+    assert_eq!(status_of(&store, b), BacklogStatus::Backlog);
+    assert_eq!(
+        store.backlog_item(b).unwrap().uninstalled_deps,
+        Vec::<i64>::new()
+    );
+    assert_eq!(store.installs_pending().unwrap(), Vec::new());
+}
+
+#[test]
+fn a_merged_edge_is_met_by_done_alone_and_can_be_made_to_need_the_install() {
+    use headwork_core::backlog::DepNeeds;
+    let (mut store, _) = store();
+    let (a, b) = (add(&mut store, "a"), add(&mut store, "b"));
+    depend(&mut store, b, a).unwrap();
+    store
+        .add_backlog_dependencies_needing(b, &[a], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    by_user(&mut store, a, Target::Done, None).unwrap();
+    assert_eq!(
+        store.backlog_item(b).unwrap().uninstalled_deps,
+        [a],
+        "the edge now needs the install"
+    );
+    let (c, d) = (add(&mut store, "c"), add(&mut store, "d"));
+    depend(&mut store, d, c).unwrap();
+    by_user(&mut store, c, Target::Done, None).unwrap();
+    assert_eq!(status_of(&store, d), BacklogStatus::Backlog);
+    assert_eq!(
+        store.backlog_item(d).unwrap().uninstalled_deps,
+        Vec::<i64>::new()
+    );
+}
+
+#[test]
+fn a_shaped_add_records_its_installed_dependencies() {
+    let (mut store, _) = store();
+    let a = add(&mut store, "a");
+    let shape = ItemShape {
+        installed: vec![a],
+        ..ItemShape::default()
+    };
+    let item = shaped_add(&mut store, "b", &shape).unwrap();
+    assert_eq!(item.deps, [a]);
+    assert_eq!(item.draft.status.kind(), ItemStatus::Blocked);
+    by_user(&mut store, a, Target::Done, None).unwrap();
+    assert_eq!(store.backlog_item(item.id).unwrap().uninstalled_deps, [a]);
+}

@@ -543,6 +543,7 @@ Make an item wait for others: it is blocked until each is done. Refused for itse
 
 - `<id>`: The item that waits
 - `--on`: The items it waits for; repeatable
+- `--installed`: Wait until each is merged and installed in headwork, not only merged; allowed only on items of the headwork project
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

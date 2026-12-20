@@ -408,6 +408,7 @@ pub fn tick_pass(
     run.stage("desk_reload", Run::desk_reload)?;
     run.stage("config", Run::retired_config_findings)?;
     run.stage("migrations", Run::migrations)?;
+    run.stage("installs", Run::installs)?;
     run.stage("epics", Run::epics)?;
     run.stage("dispatch", Run::dispatch_pause)?;
     run.stage("items", Run::items)?;
@@ -681,6 +682,24 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Keeps the standing finding `epic-runner-error` for each epic in progress whose runner step failed last, and
+    /// Tells the store which done dependencies of an `installed` edge the installed headwork now contains, so the items that
+    /// wait for them start. A dependency that cannot be read stays not installed and is named in a `tick-error`.
+    fn installs(&mut self) -> Result<()> {
+        if self.over_sandbox() {
+            return Ok(());
+        }
+        let settled = super::installs::settle(self.store, self.env(), self.t.git)?;
+        for (dep, message) in settled.errors {
+            let what = if dep == 0 {
+                message
+            } else {
+                format!("#{dep} is merged but not known to be installed: {message}")
+            };
+            self.error(&format!("installs:{dep}"), None, &what)?;
+        }
+        Ok(())
+    }
+
     /// `epic-churn` for each epic the runner blocked after `[epics] max_replans` re-plans, while
     /// that churn block stands (`Store::epic_churn_blocked`, `docs/backlog.md`, section 13).
     fn epics(&mut self) -> Result<()> {

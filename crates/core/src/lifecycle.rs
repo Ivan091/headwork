@@ -28,6 +28,8 @@ pub enum Dependency {
     Waiting,
     /// The dependency was dropped, failed, or ended with no pull request left to merge: it will never be merged.
     Gone,
+    /// The task's backlog item waits for a dependency that is merged but not yet in the installed headwork.
+    MergedNotInstalled,
 }
 
 /// Whether a Fable task may start.
@@ -377,6 +379,11 @@ pub enum Refusal {
     /// The dependency is not merged.
     #[error("the task it depends on is not merged yet")]
     DependencyNotMerged,
+    /// The task's item waits for a dependency that is merged but not installed yet (`dependency-not-installed`).
+    #[error(
+        "dependency-not-installed: a dependency of the task's item is merged but the installed headwork does not contain it yet"
+    )]
+    DependencyNotInstalled,
     /// The dependency will never be merged.
     #[error(
         "the task it depends on is gone (dropped, failed or closed without a merged pull request): drop this task or re-point it"
@@ -456,6 +463,7 @@ impl Refusal {
             | Self::LeadCloseUnasked
             | Self::AnalysisUnfinished
             | Self::DependencyNotMerged
+            | Self::DependencyNotInstalled
             | Self::DependencyGone
             | Self::Held(_)
             | Self::FableNotAllowed
@@ -666,6 +674,7 @@ pub const fn check_start(facts: &StartFacts) -> Result<(), Refusal> {
     match facts.dependency {
         Dependency::Waiting => return Err(Refusal::DependencyNotMerged),
         Dependency::Gone => return Err(Refusal::DependencyGone),
+        Dependency::MergedNotInstalled => return Err(Refusal::DependencyNotInstalled),
         Dependency::None | Dependency::Merged => {}
     }
     if matches!(facts.fable, FableGate::Waiting) {

@@ -12,8 +12,8 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
-    BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, ItemKind, ItemStatus, LinkedTask,
-    MoveVia, Target, TaskHolds, child_refusal, holds_writes_line, plan_file_name,
+    BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, DepNeeds, ItemKind, ItemStatus,
+    LinkedTask, MoveVia, Target, TaskHolds, child_refusal, holds_writes_line, plan_file_name,
 };
 use headwork_core::user_go::{self, GoFacts, GoRefusal};
 use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
@@ -606,6 +606,7 @@ pub fn add(
             kind: None,
             parent: Some(explorer.epic),
             after: request.after,
+            installed: Vec::new(),
             plan,
         },
     };
@@ -687,11 +688,16 @@ pub fn depend(
     explorer: &Explorer<'_>,
     id: i64,
     on: &[i64],
+    needs: DepNeeds,
 ) -> Result<Change> {
     explorer.in_progress(store)?;
     explorer.child(store, id)?;
     explorer.not_on_itself(on)?;
-    let item = store.add_backlog_dependencies(id, on, env.actor, Some(explorer.task.id))?;
+    if needs == DepNeeds::Installed {
+        super::backlog::check_installable(store, env, on)?;
+    }
+    let item =
+        store.add_backlog_dependencies_needing(id, on, needs, env.actor, Some(explorer.task.id))?;
     Ok(changed(&[item]))
 }
 

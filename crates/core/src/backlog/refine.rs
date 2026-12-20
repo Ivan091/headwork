@@ -692,6 +692,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: Vec::new(),
+            uninstalled_deps: Vec::new(),
             go_at: None,
             results_read_at: None,
             title: String::new(),
