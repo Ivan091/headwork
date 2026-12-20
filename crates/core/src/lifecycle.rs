@@ -174,6 +174,8 @@ pub enum PrEnd {
     Merged,
     /// The pull request was closed without a merge.
     Closed,
+    /// The pull request is open and stays open: the task ends without it, by the user's go or an event wait.
+    LeftOpen,
 }
 
 /// Facts for `working` → `closing` when the worker finishes without a merged pull request.
@@ -268,7 +270,7 @@ pub enum Trigger {
     },
     /// `merged` → `closing`.
     Close(CloseFacts),
-    /// The worker finishes a task that has no merged pull request to close through: `working` → `closing`.
+    /// The worker finishes a task that has no merged pull request to close through: `working` or `in_review` → `closing`.
     Finish(FinishFacts),
     /// The user drops the task: any state that is not closing or over → `dropped`.
     Drop,
@@ -420,8 +422,9 @@ pub enum Refusal {
     ReportMissing,
     /// The task's pull request is still open.
     #[error(
-        "the task's pull request is still open: merge it, or have it closed, before finishing; to leave it open, park instead \
-         (`item_block` reason event, then `done` outcome partial) or ask the user to close (AskUserQuestion headed Close)"
+        "the task's pull request is still open: merge it, or have it closed, before finishing; to leave it open, \
+         block your item with reason event and `done` outcome partial, \
+         or ask the user to close (AskUserQuestion headed Close)"
     )]
     PrOpen,
     /// The task's pull request is merged, so it finishes through `in_review` and `merged`.
@@ -487,7 +490,7 @@ impl Trigger {
                 matches!(state, S::Spawning)
             }
             Self::RetryLaunch => matches!(state, S::Failed),
-            Self::Finish(_) => matches!(state, S::Working),
+            Self::Finish(_) => matches!(state, S::Working | S::InReview),
             Self::ReviewOpened { .. } => matches!(state, S::Working | S::Merged),
             Self::AskOpened => matches!(state, S::Working | S::InReview | S::Merged),
             Self::AskAnswered => matches!(state, S::NeedsUser | S::InReview | S::Merged),
@@ -725,7 +728,7 @@ const fn check_finish(keep: bool, facts: FinishFacts) -> Result<(), Refusal> {
     match facts.pr {
         PrEnd::Open => Err(Refusal::PrOpen),
         PrEnd::Merged => Err(Refusal::PrMerged),
-        PrEnd::None | PrEnd::Closed => Ok(()),
+        PrEnd::None | PrEnd::Closed | PrEnd::LeftOpen => Ok(()),
     }
 }
 
