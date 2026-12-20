@@ -663,4 +663,22 @@ mod tests {
             "a plain explorer gets no epic section: {plain}"
         );
     }
+
+    #[test]
+    fn console_and_desk_rules_add_requested_work_as_go_and_park_only_on_the_users_word() {
+        for (name, rules) in [("console", CONSOLE_RULES), ("desk", DESK_RULES)] {
+            for needle in [
+                "`start: \"go\"` at\n  once",
+                "need not say",
+                "Park is the only way to hold work for later",
+                "`start: \"idea\"` only",
+                "\"park\", \"later\"",
+                "Quick questions and lookups",
+            ] {
+                let flat = rules.replace("\n  ", " ").replace('\n', " ");
+                let wanted = needle.replace("\n  ", " ");
+                assert!(flat.contains(&wanted), "{name} rules lack {needle:?}");
+            }
+        }
+    }
 }
