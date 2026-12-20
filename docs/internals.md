@@ -322,14 +322,17 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   for the console. Input: `proposals: [{statement, background, alternatives: [string]}]` and `keep_open` (default true, carry
   the previous round's open proposals with their numbers kept). It is refused while the previous round's ask is still
   unanswered, when the round would hold fewer than 2 or more than 10 proposals, and on the core constructor's refusals (an
-  empty background, a `## ` line, more than 4 alternatives). It stores the round, writes `<home>/proposals/<task>-r<N>.md`
+  empty background, a `## ` line, more than 4 alternatives); on new drafts only, also a proposal with one or two alternatives
+  and a round 1 in which no proposal has three or more (stored rounds still read; a leading `A:` or `A.` matching the
+  alternative's own letter is stripped). It stores the round, writes `<home>/proposals/<task>-r<N>.md`
   (the Markdown with folded backgrounds; the desk, which has no task, uses `desk-<session>`) and returns
   `{round, path, header, ask_question, ask_options, open, next}`. The agent sends `path` with `SendUserFile`, pushes, then asks
   one `AskUserQuestion` headed `Proposals` whose question is `ask_question` and whose options are `ask_options`
   (`core::proposals::ask_options()`: `Accept all and implement (Recommended)`, `Park`, `Drop`). The ask text puts each
-  proposal's alternatives inline and untruncated, `3. statement (A: alt · B: alt)`, nothing in brackets without any, under the
-  hint `N open. Pick an option, or type 3b, up to 4, or your own words.`; the tool description asks for real alternatives
-  (short, lettered A, B, C by position), core does not require them.
+  proposal's alternatives on their own lines under the statement, untruncated, each indented with one tab (`\tA: alt`), under the
+  hint `N open. Pick an option, or type 3b, up to 4, or your own words.`; the Markdown file and the plan's `## Answers` list them the same way
+  (the taken one marked). Each alternative carries its trade-off in its text (`B: refuse thin drafts — 250 lines, enforced`);
+  no field (`docs/decisions/2026-12-20-proposals-variants.md`).
 - **Events.** No store migration. `proposals-round` `{task, item?, round, proposals}` and `proposals-decided` `{task, item?,
   round, reply, decisions, go, pick, unread}` (`item` is set when the task is linked to one). A reading is stored with its
   reply and read back by reading the reply against the stored round again, so `core::proposals::read_reply` is the only

@@ -285,7 +285,7 @@ fn the_desk_puts_a_round_of_proposals_without_a_task() {
     let mut w = world();
     let two = json!({ "proposals": [
         { "statement": "One", "background": "Because." },
-        { "statement": "Two", "background": "Because.", "alternatives": ["Else"] },
+        { "statement": "Two", "background": "Because.", "alternatives": ["Else", "Other", "Third"] },
     ] });
     let (is_error, text) = w.desk("proposals", &two);
     assert!(!is_error, "{text}");

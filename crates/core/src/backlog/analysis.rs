@@ -54,7 +54,7 @@ pub fn plan_meta(
         "estimate": report.estimate,
         "questions": report.questions,
         "answers": answers,
-        "decisions": report.decisions.lines().filter(|line| !line.trim().is_empty()).collect::<Vec<_>>(),
+        "decisions": decision_entries(&report.decisions),
         "pick": report.pick.map(|pick| pick.to_string()),
         "pick_how": report.pick_how,
         "children": children,
@@ -685,4 +685,18 @@ pub fn previous_digest(text: &str) -> Option<String> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+/// The decision lines grouped per proposal: tab-indented alternative lines join the line above them.
+fn decision_entries(decisions: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for line in decisions.lines().filter(|line| !line.trim().is_empty()) {
+        match entries.last_mut() {
+            Some(last) if line.starts_with('\t') => {
+                last.push('\n');
+                last.push_str(line);
+            }
+            _ => entries.push(line.to_owned()),
+        }
+    }
+    entries
 }
