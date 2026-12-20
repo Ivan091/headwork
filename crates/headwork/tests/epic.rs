@@ -3947,7 +3947,7 @@ fn analysis_finish_waits_for_open_proposals_until_implement_or_a_park() {
     let plan = std::fs::read_to_string(finished["plan_file"].as_str().unwrap()).unwrap();
     assert!(
         plan.contains(
-            "## Answers\n\n1. Statement 1 \u{2014} accepted\n\tA: Instead 1a\n\tB: Instead 1b\n\tC: Instead 1c\n\
+            "## Answers\n\n1. Statement 1 \u{2014} accepted\n\tA: Instead 1a  \n\tB: Instead 1b  \n\tC: Instead 1c  \n\
              2. Statement 2 \u{2014} accepted\n"
         ),
         "{plan}"

@@ -287,6 +287,24 @@ fn the_desk_puts_a_round_of_proposals_without_a_task() {
         { "statement": "One", "background": "Because." },
         { "statement": "Two", "background": "Because.", "alternatives": ["Else", "Other", "Third"] },
     ] });
+    let thin = json!({ "proposals": [
+        { "statement": "One", "background": "Because." },
+        { "statement": "Two", "background": "Because.", "alternatives": ["Else", "Other"] },
+    ] });
+    let (is_error, text) = w.desk("proposals", &thin);
+    assert!(
+        is_error && text.contains("at least 3 alternatives"),
+        "{text}"
+    );
+    let plain = json!({ "proposals": [
+        { "statement": "One", "background": "Because." },
+        { "statement": "Two", "background": "Because." },
+    ] });
+    let (is_error, text) = w.desk("proposals", &plain);
+    assert!(
+        is_error && text.contains("round 1 must offer the variants"),
+        "{text}"
+    );
     let (is_error, text) = w.desk("proposals", &two);
     assert!(!is_error, "{text}");
     let round: Value = serde_json::from_str(&text).unwrap();

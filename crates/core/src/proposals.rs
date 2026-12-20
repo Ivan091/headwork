@@ -55,6 +55,8 @@ pub fn is_ask_options(options: &[&str]) -> bool {
         })
 }
 
+const MARKDOWN_BREAK: &str = "  ";
+
 const LETTERS: [char; MAX_ALTERNATIVES] = ['A', 'B', 'C', 'D'];
 
 /// Whether `header` is the header of a proposals ask: [`PROPOSALS_HEADER`], trimmed, in any case.
@@ -200,8 +202,10 @@ impl Proposal {
 fn strip_letter_prefix(text: &str, letter: char) -> String {
     let trimmed = text.trim();
     let mut chars = trimmed.chars();
-    match (chars.next(), chars.next()) {
-        (Some(first), Some(':' | '.')) if first.eq_ignore_ascii_case(&letter) => {
+    match (chars.next(), chars.next(), chars.clone().next()) {
+        (Some(first), Some(':' | '.'), after)
+            if first.eq_ignore_ascii_case(&letter) && after.is_none_or(char::is_whitespace) =>
+        {
             chars.as_str().trim().to_owned()
         }
         _ => trimmed.to_owned(),
@@ -709,7 +713,7 @@ pub fn render_markdown(round: &Round, previous: Option<&Reading>) -> String {
             proposal.statement.trim()
         ));
         if !proposal.alternatives.is_empty() {
-            blocks.push(tab_lines(&proposal.alternatives, None));
+            blocks.push(tab_lines(&proposal.alternatives, None, MARKDOWN_BREAK));
         }
         blocks.push(format!(
             "<details><summary>Why this</summary>\n\n{}\n\n</details>",
@@ -738,13 +742,13 @@ pub fn render_ask_text(round: &Round, previous: Option<&Reading>) -> String {
             proposal.statement.trim()
         ));
         if !proposal.alternatives.is_empty() {
-            lines.push(tab_lines(&proposal.alternatives, None));
+            lines.push(tab_lines(&proposal.alternatives, None, ""));
         }
     }
     lines.join("\n")
 }
 
-fn tab_lines(alternatives: &[Alternative], taken: Option<char>) -> String {
+fn tab_lines(alternatives: &[Alternative], taken: Option<char>, line_end: &str) -> String {
     alternatives
         .iter()
         .map(|alt| {
@@ -753,14 +757,35 @@ fn tab_lines(alternatives: &[Alternative], taken: Option<char>) -> String {
             } else {
                 ""
             };
-            format!("\t{}: {}{mark}", alt.letter, alt.text.trim())
+            let text = alt.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("\t{}: {text}{mark}{line_end}", alt.letter)
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// The decided proposals as a numbered list: `N. <statement> — accepted` or `N. <statement> — took B: <alternative>`, or
-/// `none`. Open proposals are skipped.
+/// The lines [`render_decisions`] writes, grouped per decided proposal: the tab-indented alternative lines join the line above
+/// them, and the Markdown hard break at their end is dropped.
+#[must_use]
+pub fn decision_entries(decisions: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for line in decisions.lines().filter(|line| !line.trim().is_empty()) {
+        match entries.last_mut() {
+            Some(last) if line.starts_with('\t') => {
+                last.push('\n');
+                last.push_str(line.trim_end());
+            }
+            _ => entries.push(line.to_owned()),
+        }
+    }
+    entries
+}
+
+/// The decided proposals as a numbered list.
+///
+/// Each reads `N. <statement> — accepted` or `N. <statement> — took B: <alternative>`, followed by its alternatives on
+/// one-tab-indented lines (the taken one marked `← taken`); `none` when nothing is decided. Open proposals are skipped.
+/// [`decision_entries`] groups the lines back per proposal.
 #[must_use]
 pub fn render_decisions(decided: &[(Proposal, Decision)]) -> String {
     let lines: Vec<String> = decided
@@ -771,7 +796,10 @@ pub fn render_decisions(decided: &[(Proposal, Decision)]) -> String {
                 if proposal.alternatives.is_empty() {
                     head
                 } else {
-                    format!("{head}\n{}", tab_lines(&proposal.alternatives, taken))
+                    format!(
+                        "{head}\n{}",
+                        tab_lines(&proposal.alternatives, taken, MARKDOWN_BREAK)
+                    )
                 }
             };
             match decision {
@@ -1190,7 +1218,7 @@ mod tests {
     #[test]
     fn a_matching_letter_prefix_is_stripped() {
         let mut made = with_alternatives(3);
-        made.alternatives = ["A: one", "b. two", "C:three"].map(String::from).to_vec();
+        made.alternatives = ["A: one", "b. two", "C: three"].map(String::from).to_vec();
         let round = Round::next(2, vec![proposal(1, 0)], 1, vec![made]).expect("round");
         let texts: Vec<&str> = round.proposals()[1]
             .alternatives
@@ -1201,6 +1229,64 @@ mod tests {
         assert_eq!(strip_letter_prefix("B: A: x", 'B'), "A: x");
         assert_eq!(strip_letter_prefix("A: x", 'B'), "A: x");
         assert_eq!(strip_letter_prefix("Auth: x", 'A'), "Auth: x");
+    }
+
+    #[test]
+    fn decision_entries_group_the_tab_lines_per_proposal_and_flatten_newlines() {
+        let mut taken = proposal(3, 2);
+        taken.alternatives[0].text = String::from("keep it\nbut log");
+        let text = render_decisions(&[
+            (proposal(1, 0), Decision::Accepted),
+            (taken, Decision::Alternative('B')),
+        ]);
+        let entries = decision_entries(&text);
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(
+            entries[1],
+            "3. statement 3 \u{2014} took B: option B\n\tA: keep it but log\n\tB: option B \u{2190} taken"
+        );
+        assert_eq!(decision_entries("none").len(), 1);
+    }
+
+    #[test]
+    fn markdown_and_decisions_end_alternative_lines_with_a_hard_break() {
+        let round = round_of(&[1, 2], 2);
+        assert!(render_markdown(&round, None).contains("\tA: option A  \n\tB: option B  \n"));
+        assert!(!render_ask_text(&round, None).contains("  \n"));
+    }
+
+    #[test]
+    fn the_letter_prefix_needs_a_space_and_an_empty_remainder_fails() {
+        assert_eq!(strip_letter_prefix("A.I. triage", 'A'), "A.I. triage");
+        assert_eq!(strip_letter_prefix("a: x", 'A'), "x");
+        let mut made = with_alternatives(3);
+        made.alternatives[0] = String::from("A: ");
+        assert!(Round::next(2, vec![proposal(1, 0)], 1, vec![made]).is_err());
+    }
+
+    #[test]
+    fn round_one_variants_boundaries_and_error_order() {
+        assert!(
+            Round::next(
+                1,
+                vec![],
+                0,
+                vec![with_alternatives(0), with_alternatives(4)]
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            Round::next(
+                1,
+                vec![],
+                0,
+                vec![with_alternatives(1), with_alternatives(0)]
+            ),
+            Err(ProposalError::TooFewAlternatives {
+                number: 1,
+                count: 1
+            })
+        );
     }
 
     #[test]
@@ -1251,7 +1337,7 @@ mod tests {
         );
         assert!(text.contains("because 4"), "{text}");
         assert!(
-            text.contains("4. **statement 4**\n\n\tA: option A\n\tB: option B\n\n<details>"),
+            text.contains("4. **statement 4**\n\n\tA: option A  \n\tB: option B  \n\n<details>"),
             "{text}"
         );
         assert!(!text.contains("Alternatives:"), "{text}");
@@ -1361,7 +1447,7 @@ mod tests {
         ];
         assert_eq!(
             render_decisions(&decided),
-            "1. statement 1 \u{2014} accepted\n3. use X \u{2014} took B: option B\n\tA: option A\n\tB: option B \u{2190} taken"
+            "1. statement 1 \u{2014} accepted\n3. use X \u{2014} took B: option B\n\tA: option A  \n\tB: option B \u{2190} taken  "
         );
         assert_eq!(render_decisions(&[]), "none");
     }
