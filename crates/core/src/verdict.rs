@@ -113,7 +113,8 @@ impl RuleId {
             | Self::AskPush
             | Self::ReviewUnfinished
             | Self::SubagentOpus
-            | Self::PrCommentRaw => None,
+            | Self::PrCommentRaw
+            | Self::SessionLinkAttribution => None,
         }
     }
 

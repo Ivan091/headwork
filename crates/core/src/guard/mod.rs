@@ -16,6 +16,7 @@ mod merge_ask;
 pub mod paths;
 mod pr_comment;
 mod reset_soft;
+mod session_link;
 pub mod shell;
 pub mod stop;
 mod worktree_add;
@@ -515,6 +516,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             denies.push(decision);
         }
     }
+    denies.extend(session_link::check_session_link(&parsed, line));
     if role == Role::Worker && scope.enforced.contains(&RuleId::HeavyUngated) {
         let is_heavy = |decision: &Decision| {
             decision
