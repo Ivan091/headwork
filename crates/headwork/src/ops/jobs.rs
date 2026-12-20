@@ -388,7 +388,7 @@ pub fn restart_lost(
 ///
 /// # Errors
 ///
-/// Fails when the store fails to list or sort; none of the jobs is touched then.
+/// Never fails today: a store error while recording a failed start is part of that job's outcome.
 pub fn restart_parked(
     store: &mut Store,
     mut jobs: Vec<JobRow>,
