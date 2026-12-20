@@ -692,7 +692,8 @@ impl Store {
     }
 
     /// Whether a `host-down` or `machine-loss` event was logged after the job was registered,
-    /// last started or last seen alive after a loss, so a process of it that has vanished since was most likely killed with the host and did not finish.
+    /// last started or last seen alive after a loss, so a process of it
+    /// that has vanished since was most likely killed with the host and did not finish.
     ///
     /// # Errors
     ///
