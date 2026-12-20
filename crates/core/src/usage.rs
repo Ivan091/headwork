@@ -481,7 +481,7 @@ impl UsageConfig {
 
     /// The built-in prices of exactly the model named `name`, when the table has it.
     #[must_use]
-    pub fn builtin_price(&self, name: &str) -> Option<&'static ModelPrices> {
+    pub fn builtin_price(name: &str) -> Option<&'static ModelPrices> {
         BUILTIN_PRICES
             .iter()
             .find(|(model, _)| *model == name)

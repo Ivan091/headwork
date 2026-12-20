@@ -382,6 +382,27 @@ fn an_unknown_project_is_an_error_naming_the_known_ones() {
 }
 
 #[test]
+fn a_named_project_with_no_projects_configured_says_to_add_one() {
+    let mut w = world();
+    let error = open(
+        &w.home,
+        &mut w.store,
+        &w.host,
+        Path::new(EXE),
+        &ConsoleStart {
+            project: Some("demo".to_owned()),
+            ..ConsoleStart::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("no projects: register one with `headwork project add [path]`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn focus_session_focuses_the_named_console_not_the_newest_and_refuses_a_stale_id() {
     let mut w = world();
     w.console_row_named("console-1", "console", Some("surf-1"));

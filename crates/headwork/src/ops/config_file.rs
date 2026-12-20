@@ -51,12 +51,7 @@ pub fn check(home: &Home) -> CheckReport {
 ///
 /// Fails when the file cannot be read.
 pub fn read_text(home: &Home) -> Result<String> {
-    let path = home.config_path();
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
-    }
+    home.config_text()
 }
 
 /// Replaces `old_text` with `new_text` in `config.toml`, which must hold it exactly once.
