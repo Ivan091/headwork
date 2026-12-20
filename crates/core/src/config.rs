@@ -1,5 +1,4 @@
-//! The configuration model (design section 5): the machine's `config.toml` with its projects, and the project-local
-//! `.headwork.toml` that may add to a project but never widen it.
+//! The configuration model (design section 5): the machine's `config.toml` with its projects.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,12 +13,6 @@ use crate::vocabulary::{CloseMode, Effort, FindingId, Model, RuleId, RuleMode, S
 
 /// Placeholders a command template may use.
 pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "out", "temp"];
-
-/// Keys a project-local file may set.
-pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only"];
-
-/// Keys a project-local file may still hold: they are ignored, as retired config keys are.
-pub const RETIRED_OVERLAY_KEYS: &[&str] = &["epic_max_parallel", "epic_integration", "migrations"];
 
 /// Why a configuration is not valid.
 #[derive(Debug, thiserror::Error)]
@@ -55,14 +48,6 @@ pub enum ConfigError {
         project: ProjectName,
         /// The entry.
         repo: String,
-    },
-    /// A project-local file sets a key it may not.
-    #[error("{origin}: `{key}` may not be set in a project-local file; only {allowed} may", allowed = OVERLAY_KEYS.join(", "))]
-    OverlayKey {
-        /// Which file.
-        origin: String,
-        /// The key.
-        key: String,
     },
     /// `[update]` is on but names a project that is not configured.
     #[error("update.project `{0}` is not a configured project")]
@@ -1429,18 +1414,6 @@ pub struct JobConfig {
     pub checkpoint: Option<String>,
 }
 
-/// A project-local `.headwork.toml`: it may add commands, never widen what the machine config allows.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectOverlay {
-    /// More commands that must run as registered jobs.
-    #[serde(default)]
-    pub long_jobs: Vec<String>,
-    /// More commands only the user runs.
-    #[serde(default)]
-    pub user_only: Vec<String>,
-}
-
 /// The default `[leads] part_title`.
 pub const DEFAULT_PART_TITLE: &str = "{part}";
 
@@ -2192,43 +2165,6 @@ impl ProjectConfig {
     #[must_use]
     pub fn is_main_only(&self, kind: &str) -> bool {
         self.main_only.iter().any(|main_only| main_only == kind)
-    }
-
-    /// Adds a project-local overlay's commands.
-    #[must_use]
-    pub fn with_overlay(mut self, overlay: ProjectOverlay) -> Self {
-        self.long_jobs.extend(overlay.long_jobs);
-        self.user_only.extend(overlay.user_only);
-        self
-    }
-}
-
-impl ProjectOverlay {
-    /// Parses a project-local `.headwork.toml`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigError::OverlayKey`] for any key other than [`OVERLAY_KEYS`], such as `allowed_repos` or
-    /// `models`, and [`ConfigError::Parse`] when the text does not parse.
-    pub fn parse(text: &str, origin: &str) -> Result<Self, ConfigError> {
-        let parse_error = |source| ConfigError::Parse {
-            origin: origin.to_owned(),
-            detail: Box::new(source),
-        };
-        let mut table: toml::Table = toml::from_str(text).map_err(parse_error)?;
-        for key in RETIRED_OVERLAY_KEYS {
-            table.remove(*key);
-        }
-        if let Some(key) = table
-            .keys()
-            .find(|key| !OVERLAY_KEYS.contains(&key.as_str()))
-        {
-            return Err(ConfigError::OverlayKey {
-                origin: origin.to_owned(),
-                key: key.clone(),
-            });
-        }
-        table.try_into().map_err(parse_error)
     }
 }
 

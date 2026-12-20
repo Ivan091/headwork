@@ -31,7 +31,7 @@ impl fmt::Display for CheckReport {
     }
 }
 
-/// Parses `config.toml` with the project overlays and detection.
+/// Parses `config.toml` with detection.
 #[must_use]
 pub fn check(home: &Home) -> CheckReport {
     let mut problems = Vec::new();

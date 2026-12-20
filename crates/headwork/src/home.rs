@@ -1,4 +1,4 @@
-//! The headwork home folder: `config.toml`, `state.db`, briefs and the project-local overlays.
+//! The headwork home folder: `config.toml`, `state.db`, briefs and the machine's projects.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use headwork_core::config::RetiredHit;
 use headwork_core::config::expand_home;
 use headwork_core::sandbox::is_sandbox_home;
-use headwork_core::{Actor, Config, ProjectOverlay, TaskName};
+use headwork_core::{Actor, Config, TaskName};
 use headwork_store::{Migrate, Store, StoreError};
 use sha2::{Digest, Sha256};
 
@@ -23,7 +23,7 @@ pub const CLAUDE_JSON_VAR: &str = "HEADWORK_CLAUDE_JSON";
 /// point it at a temporary folder.
 pub const CLAUDE_DIR_VAR: &str = "HEADWORK_CLAUDE_DIR";
 
-/// The name of a project-local overlay in a project's main checkout.
+/// The name of the retired project-local file: a checkout that still holds one is reported and the file ignored.
 pub const OVERLAY_FILE: &str = ".headwork.toml";
 
 /// A located home folder.
@@ -182,7 +182,7 @@ impl Home {
         self.root.join("config.toml")
     }
 
-    /// Reads `config.toml` and adds each project's `.headwork.toml` where the main checkout has one.
+    /// Reads `config.toml` and fills the project keys the repository shows.
     ///
     /// # Errors
     ///
@@ -199,6 +199,7 @@ impl Home {
         let (config, retired) = Config::parse_reporting(&text, &path.display().to_string())?;
         self.report_retired(&text, &retired);
         let (config, mut droppable) = self.detect_projects(config)?;
+        self.report_ignored_overlays(&text, &config);
         droppable.extend(machine_droppable(&text, &config));
         droppable.extend(price_droppable(&config));
         self.report_droppable(&text, &droppable);
@@ -233,6 +234,37 @@ impl Home {
 "
             ),
         );
+    }
+
+    /// Warns once per config hash about each project whose main checkout still holds the retired `.headwork.toml`,
+    /// which is ignored. Best effort.
+    fn report_ignored_overlays(&self, text: &str, config: &Config) {
+        let found: Vec<String> = config
+            .projects
+            .iter()
+            .map(|(name, project)| (name, self.expand(&project.main).join(OVERLAY_FILE)))
+            .filter(|(_, file)| file.is_file())
+            .map(|(name, file)| format!("{name}: {}", file.display()))
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        let mut digest = Sha256::new();
+        digest.update(text.as_bytes());
+        let mut hash = String::new();
+        for byte in digest.finalize() {
+            let _infallible: std::fmt::Result = write!(hash, "{byte:02x}");
+        }
+        let marker = self.root.join("config-overlay.seen");
+        if std::fs::read_to_string(&marker).is_ok_and(|seen| seen.trim() == hash) {
+            return;
+        }
+        let _ignored = writeln!(
+            std::io::stderr(),
+            "headwork: ignored; move its keys to [project.<name>] in config.toml: {}",
+            found.join(", ")
+        );
+        let _ignored = std::fs::write(&marker, format!("{hash}\n"));
     }
 
     /// Reports the retired keys of a config once per config hash: one `config-retired-key` event per key and one line
@@ -279,16 +311,11 @@ impl Home {
         );
     }
 
-    /// Adds each project's `.headwork.toml` where the main checkout has one, fills the project keys the repository shows and
-    /// returns the ones the config sets to the same value, as `project.<name>.<key>`.
+    /// Fills the project keys the repository shows and returns the ones the config sets to the same value, as `project.<name>.<key>`.
     fn detect_projects(&self, mut config: Config) -> Result<(Config, Vec<String>)> {
         let mut droppable = Vec::new();
         for (name, project) in &mut config.projects {
             let main = self.expand(&project.main);
-            let overlay = main.join(OVERLAY_FILE);
-            if let Some(overlay) = read_overlay(&overlay)? {
-                *project = project.clone().with_overlay(overlay);
-            }
             droppable.extend(
                 project
                     .apply_detected(&crate::detect::detect(&main))
@@ -644,17 +671,6 @@ fn price_droppable(config: &Config) -> Vec<String> {
         .filter(|(name, prices)| config.usage.builtin_price(name) == Some(*prices))
         .map(|(name, _)| format!("usage.prices.{name}"))
         .collect()
-}
-
-fn read_overlay(path: &Path) -> Result<Option<ProjectOverlay>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(ProjectOverlay::parse(
-            &text,
-            &path.display().to_string(),
-        )?)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
-    }
 }
 
 #[cfg(test)]

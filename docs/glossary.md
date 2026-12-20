@@ -109,7 +109,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | hard rule | Code with an id such as `desk-edit`. Each rule's mode is fixed in code: enforce (refused) or log (shadow, allowed and logged; listed by `headwork shadow-report`). |
 | guard | The code that applies the hard rules. |
 | soft rule | Prose in `rules/<role>.md`. |
-| config | One hand-written `~/.headwork/config.toml`. A project's `.headwork.toml` overlay may add only `long_jobs` and `user_only`. `config show --origin` shows each key as `file`, `detected` or `default`. |
+| config | One hand-written `~/.headwork/config.toml`. A `.headwork.toml` in a checkout is ignored (one warning per config hash). `config show --origin` shows each key as `file`, `detected` or `default`. |
 
 ## Retired words
 
