@@ -512,6 +512,23 @@ fn an_item_held_by_a_live_task_is_not_claimed_and_logs_item_held_once() {
 }
 
 #[test]
+fn the_runner_reads_the_per_project_limit_from_the_config() {
+    let mut w = world(ITEMS);
+    w.config.dispatch.max_in_progress_per_project = 1;
+    let first = w.flagged("First", true);
+    let second = w.flagged("Second", true);
+    for _ in 0..2 {
+        w.pump();
+    }
+    assert_eq!(w.status(first), BacklogStatus::InProgress);
+    assert_eq!(
+        w.status(second),
+        BacklogStatus::Backlog,
+        "the project holds its one place; the total limit of 2 has room"
+    );
+}
+
+#[test]
 fn the_claim_refuses_a_second_claim_and_one_past_the_in_progress_limit() {
     let mut w = world(ITEMS);
     w.store
