@@ -3335,6 +3335,73 @@ fn an_unclean_auto_lead_still_waits_for_the_users_go() {
     );
 }
 
+fn assert_report_missing_then_closes(w: &mut World, done_args: &Value) {
+    let identity = worker_identity(w);
+    let (is_error, text) = w.tool(identity.clone(), "done", done_args);
+    assert!(
+        is_error && text.contains("has not sent its report"),
+        "{text}"
+    );
+    assert!(!text.contains("lead-close-unasked"), "{text}");
+    assert_eq!(w.state(), TaskState::Working, "still working");
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "report",
+        &json!({ "status": "done", "summary": "finished" }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(identity, "done", done_args);
+    assert!(!is_error, "the report was the only thing missing: {text}");
+    assert_eq!(w.state(), TaskState::Closing, "closing");
+    assert_eq!(
+        w.events()
+            .iter()
+            .filter(|event| event.kind == "auto-closed")
+            .count(),
+        1,
+        "closed on its own"
+    );
+}
+
+#[test]
+fn a_lead_without_a_report_is_told_to_report_and_then_closes_on_its_own() {
+    let mut w = world(LEADS, false);
+    w.start();
+    assert_report_missing_then_closes(&mut w, &json!({ "summary": "finished" }));
+}
+
+#[test]
+fn a_lead_blocked_on_an_event_reports_and_closes_partial_without_a_close_ask() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let item = w
+        .store
+        .add_backlog_item(&digest_backlog_item("Wait for the release"), Actor::User)
+        .unwrap()
+        .id;
+    let start = headwork_store::BacklogMove {
+        link: Some(w.task.id),
+        ..headwork_store::BacklogMove::new(
+            headwork_core::backlog::Target::InProgress,
+            headwork_core::backlog::BacklogActor::User,
+            Actor::User,
+            true,
+        )
+        .with_via(headwork_core::backlog::MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(item, &start).unwrap();
+    let (is_error, text) = w.tool(
+        worker_identity(&w),
+        "item_block",
+        &json!({ "reason": "event", "note": "the release is out Friday" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_report_missing_then_closes(
+        &mut w,
+        &json!({ "summary": "waiting for the release", "outcome": "partial" }),
+    );
+}
+
 fn clean_now(w: &World) -> bool {
     let task = w.store.task(w.task.id).unwrap();
     headwork::ops::close::is_clean(&w.store, &task, true).unwrap()

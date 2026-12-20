@@ -143,6 +143,8 @@ pub fn merged_idle_line(age_s: u64, refusal: &str) -> String {
         "answer the ask"
     } else if refusal.contains("job of the task") {
         "stop the job or wait for it to end"
+    } else if refusal.contains("has not sent its report") {
+        "the task sends its `report`"
     } else if refusal.contains("lead-close-unasked") {
         "give the close go"
     } else if refusal.contains("lead-parts-live") {

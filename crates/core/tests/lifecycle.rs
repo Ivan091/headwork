@@ -413,6 +413,14 @@ fn close_guards() {
             },
             Refusal::LeadCloseUnasked,
         ),
+        (
+            CloseFacts {
+                report_sent: false,
+                go: CloseGo::Awaiting,
+                ..READY
+            },
+            Refusal::ReportMissing,
+        ),
     ];
     for (facts, refusal) in cases {
         assert_eq!(
@@ -485,6 +493,14 @@ fn finish_guards() {
                 ..FINISHED
             },
             Refusal::LeadCloseUnasked,
+        ),
+        (
+            FinishFacts {
+                report_sent: false,
+                go: CloseGo::Awaiting,
+                ..FINISHED
+            },
+            Refusal::ReportMissing,
         ),
         (
             FinishFacts {

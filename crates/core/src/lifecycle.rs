@@ -686,11 +686,11 @@ const fn check_close(keep: bool, facts: CloseFacts) -> Result<(), Refusal> {
     if facts.analysis_unfinished {
         return Err(Refusal::AnalysisUnfinished);
     }
-    if matches!(facts.go, CloseGo::Awaiting) {
-        return Err(Refusal::LeadCloseUnasked);
-    }
     if !facts.report_sent {
         return Err(Refusal::ReportMissing);
+    }
+    if matches!(facts.go, CloseGo::Awaiting) {
+        return Err(Refusal::LeadCloseUnasked);
     }
     Ok(())
 }
@@ -713,11 +713,11 @@ const fn check_finish(keep: bool, facts: FinishFacts) -> Result<(), Refusal> {
     if facts.analysis_unfinished {
         return Err(Refusal::AnalysisUnfinished);
     }
-    if matches!(facts.go, CloseGo::Awaiting) {
-        return Err(Refusal::LeadCloseUnasked);
-    }
     if !facts.report_sent {
         return Err(Refusal::ReportMissing);
+    }
+    if matches!(facts.go, CloseGo::Awaiting) {
+        return Err(Refusal::LeadCloseUnasked);
     }
     match facts.pr {
         PrEnd::Open => Err(Refusal::PrOpen),

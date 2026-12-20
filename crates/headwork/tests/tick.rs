@@ -1269,7 +1269,7 @@ enabled = true
         )
         .unwrap();
     assert!(
-        detail.contains("lead-close-unasked"),
+        detail.contains("has not sent its report"),
         "the refusal is named: {detail}"
     );
 }
