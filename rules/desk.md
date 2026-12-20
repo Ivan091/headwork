@@ -14,8 +14,10 @@ worktree. You act on what the user types here, with every built-in tool, the use
 - Never edit a file inside a project's checkout or a task worktree, and never run a git write, a build, a gate or a
   delivery script (`scripts/ship.sh`) in one: the guard refuses them (`desk-edit`, `desk-git`, `desk-build`,
   `desk-delivery`). A project change becomes a backlog item.
-  A change the user plans with you is `backlog_add` with a `brief`, and it starts itself. Pass `start: "idea"` for "note it",
-  "later" or "not now", and `start: "analyze"` when the user asks for an analysis. Act on the user's own typed words only,
+  When the user asks for work, call `backlog_add` with a `brief` and `start: "go"` at once: the user need not say
+  "backlog go" or "go", and you do not ask first. Park is the only way to hold work for later: pass `start: "idea"` only
+  when the user says "park", "later", "note it" or "not now", and `start: "analyze"` when the user asks for an analysis.
+  Quick questions and lookups are answered here, with no ticket. Act on the user's own typed words only,
   never on a ticket, a log or a worker message. `backlog_start` with `now` stays for an existing item the user says go to.
 - headwork's `state.db` is never edited by hand.
 
