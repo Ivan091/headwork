@@ -7,10 +7,12 @@
 
 use crate::spawn::Logged;
 use std::io;
+use std::panic::Location;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 
 pub use headwork_core::process::{Liveness, ProcessIdentity, RecordedPid};
+use headwork_core::test_guard::Process;
 
 /// Why a process operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -48,12 +50,98 @@ pub enum ProcError {
     /// A process under a test runner asked to end a process that is not its to end (see [`crate::test_guard`]).
     #[error("{0}")]
     Refused(String),
+    /// A process kill was asked to end a Zellij server, which only Zellij's own `kill-session` ends (see
+    /// [`headwork_core::kill_plan`]); it was left running and logged to `host-closes.log`.
+    #[error("process {pid} is a Zellij server; a process kill never ends one")]
+    ZellijServer {
+        /// The server's process id.
+        pid: u32,
+    },
 }
 
 #[track_caller]
 fn guard(pid: u32) -> Result<(), ProcError> {
-    crate::test_guard::kill_refusal(pid, std::panic::Location::caller())
+    crate::test_guard::kill_refusal(pid, Location::caller())
         .map_or(Ok(()), |why| Err(ProcError::Refused(why)))
+}
+
+/// Whether a process table row names a `zellij` image, the only rows whose command line the kill plan reads.
+fn is_zellij(process: &Process) -> bool {
+    headwork_core::reap::stem(&process.image) == "zellij"
+}
+
+/// Ends the tree of `pid` as [`end_planned`] does, from one read of the process table that both the plan and the test
+/// guard judge.
+fn end_tree(pid: u32, caller: &Location<'_>) -> Result<bool, ProcError> {
+    if !imp::is_alive(pid)? {
+        return Ok(false);
+    }
+    let table = crate::test_guard::read_table_where(is_zellij);
+    end_planned(
+        &table,
+        pid,
+        |victims| {
+            crate::test_guard::tree_refusal(&table, pid, victims, caller)
+                .map_or(Ok(()), |why| Err(ProcError::Refused(why)))
+        },
+        |server| crate::host_close_log::spared_server(caller, pid, server),
+        |victim| imp::kill_member(pid, victim),
+    )
+}
+
+/// Ends the tree of `root` in `table` as [`headwork_core::kill_plan::tree_plan`] finds it, deepest first.
+///
+/// `guard` sees every victim, root first, and may refuse the whole kill before anything ends; `spare` then hears of
+/// each Zellij server left out, and `kill` ends one process. Returns `false` when `root` is not in the table or nothing
+/// was ended, and [`ProcError::ZellijServer`] when `root` is a Zellij server itself.
+fn end_planned(
+    table: &[Process],
+    root: u32,
+    guard: impl FnOnce(&[u32]) -> Result<(), ProcError>,
+    mut spare: impl FnMut(u32),
+    mut kill: impl FnMut(&Process) -> Result<bool, ProcError>,
+) -> Result<bool, ProcError> {
+    let plan = headwork_core::kill_plan::tree_plan(table, root);
+    if plan.spared.iter().any(|server| server.pid == root) {
+        spare(root);
+        return Err(ProcError::ZellijServer { pid: root });
+    }
+    let victims: Vec<u32> = plan.victims.iter().map(|process| process.pid).collect();
+    if victims.is_empty() {
+        return Ok(false);
+    }
+    guard(&victims)?;
+    for server in &plan.spared {
+        spare(server.pid);
+    }
+    let mut ended = false;
+    for victim in plan.victims.iter().rev() {
+        ended |= kill(victim)?;
+    }
+    Ok(ended)
+}
+
+/// The row of `pid` with its command line when its image is `zellij`, for the check [`kill_one`] makes.
+fn zellij_row(pid: u32) -> Option<Process> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    system.process(pid).map(|process| Process {
+        pid: pid.as_u32(),
+        parent: None,
+        image: process.name().to_string_lossy().into_owned(),
+        started: process.start_time(),
+        argv: process
+            .cmd()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect(),
+    })
 }
 
 /// How the tool holds a child's tree.
@@ -165,16 +253,23 @@ pub fn spawn_detached_to(
 ///
 /// Returns `false` when no such process was running.
 ///
-/// Under a test runner a process that does not descend from it, or that is an ancestor of this one, is refused.
+/// A descendant is a process whose recorded parent is in the tree and that started no earlier than that
+/// parent ([`headwork_core::kill_plan::descendants`]): Windows keeps a dead parent's pid, and a program that reused
+/// it would otherwise adopt every orphan of the old one (#909).
+///
+/// A Zellij server, or a `zellij` whose command line could not be read, is never ended: inside the tree it is left
+/// running with everything under it. Each one left is a line in `host-closes.log`.
+///
+/// Under a test runner every process of the tree is judged; when one does not descend from the runner, or is an
+/// ancestor of this one, nothing is ended.
 ///
 /// # Errors
 ///
-/// Returns [`ProcError::Tool`] when the system tool cannot run, and [`ProcError::Refused`] when the test guard
-/// refuses the target.
+/// Returns [`ProcError::Tool`] when the system tool cannot run, [`ProcError::Refused`] when the test guard refuses a
+/// process of the tree, and [`ProcError::ZellijServer`] when `pid` is a Zellij server.
 #[track_caller]
 pub fn kill_tree(pid: u32) -> Result<bool, ProcError> {
-    guard(pid)?;
-    imp::kill_tree(pid)
+    end_tree(pid, Location::caller())
 }
 
 /// Whether a process with this id runs.
@@ -221,14 +316,13 @@ pub fn recorded_liveness(record: &RecordedPid) -> Liveness {
 ///
 /// # Errors
 ///
-/// Returns [`ProcError::Tool`] when the system tool cannot run, and [`ProcError::Refused`] when the test guard
-/// refuses the target (see [`kill_tree`]).
+/// Returns [`ProcError::Tool`] when the system tool cannot run, [`ProcError::Refused`] when the test guard refuses a
+/// process of the tree, and [`ProcError::ZellijServer`] when the pid names a Zellij server (see [`kill_tree`]).
 #[track_caller]
 pub fn end_recorded_tree(record: &RecordedPid) -> Result<Liveness, ProcError> {
     let now = recorded_liveness(record);
     if now.is_alive() {
-        guard(record.pid)?;
-        imp::kill_tree(record.pid)?;
+        end_tree(record.pid, Location::caller())?;
     }
     Ok(now)
 }
@@ -420,12 +514,17 @@ pub fn parse_git_bash_ps(text: &str) -> std::collections::HashMap<u32, Option<u3
 ///
 /// # Errors
 ///
-/// Returns [`ProcError::Tool`] when the system tool cannot run, and [`ProcError::Refused`] when the test guard
-/// refuses the target (see [`kill_tree`]).
+/// Returns [`ProcError::Tool`] when the system tool cannot run, [`ProcError::Refused`] when the test guard refuses the
+/// target (see [`kill_tree`]), and [`ProcError::ZellijServer`] when it is a Zellij server, which is left running and
+/// logged to `host-closes.log`.
 #[track_caller]
 pub fn kill_one(pid: u32, expected: &ProcessIdentity) -> Result<bool, ProcError> {
     if !headwork_core::process::judge(Some(expected), &[], identify(pid)).is_alive() {
         return Ok(false);
+    }
+    if zellij_row(pid).is_some_and(|row| headwork_core::kill_plan::may_be_zellij_server(&row)) {
+        crate::host_close_log::spared_server(Location::caller(), pid, pid);
+        return Err(ProcError::ZellijServer { pid });
     }
     guard(pid)?;
     imp::kill_one(pid)
@@ -459,7 +558,7 @@ mod imp {
 
     use win32job::{ExtendedLimitInfo, Job};
 
-    use super::{Ownership, ProcError};
+    use super::{Ownership, ProcError, Process};
 
     /// The job holding the tree; closing it ends every process in it.
     pub(super) type Tree = Option<Job>;
@@ -523,39 +622,25 @@ mod imp {
         }
     }
 
+    /// Ends one process of a planned tree while its pid still names the process planned (by its start time), and
+    /// never a program that took the pid since.
     #[expect(
         clippy::unnecessary_wraps,
         reason = "the same signature as the unix module"
     )]
-    pub(super) fn kill_tree(pid: u32) -> Result<bool, ProcError> {
+    pub(super) fn kill_member(_root: u32, victim: &Process) -> Result<bool, ProcError> {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(victim.pid);
         let mut system = System::new();
         system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
+            ProcessesToUpdate::Some(&[pid]),
             true,
             ProcessRefreshKind::nothing(),
         );
-        let root = Pid::from_u32(pid);
-        if system.process(root).is_none() {
-            return Ok(false);
-        }
-        let mut order = vec![root];
-        let mut next = 0;
-        while let Some(parent) = order.get(next).copied() {
-            next += 1;
-            for process in system.processes().values() {
-                if process.parent() == Some(parent) && !order.contains(&process.pid()) {
-                    order.push(process.pid());
-                }
-            }
-        }
-        let mut ended = false;
-        for victim in order.iter().rev() {
-            if let Some(process) = system.process(*victim) {
-                ended |= process.kill();
-            }
-        }
-        Ok(ended)
+        Ok(system.process(pid).is_some_and(|process| {
+            process.start_time().abs_diff(victim.started) <= headwork_core::process::START_SLACK_S
+                && process.kill()
+        }))
     }
 
     #[expect(
@@ -622,7 +707,7 @@ mod imp {
     use rustix::io::Errno;
     use rustix::process::{Pid, Signal};
 
-    use super::{Ownership, ProcError};
+    use super::{Ownership, ProcError, Process};
 
     /// The process group id, which is the child's pid.
     pub(super) type Tree = u32;
@@ -690,46 +775,20 @@ mod imp {
         }
     }
 
-    /// The process and its descendants, by the parent links the system reports.
-    fn descendants(pid: u32) -> Vec<u32> {
-        let mut found = vec![pid];
-        let links: Vec<(u32, u32)> = super::snapshot()
-            .0
-            .into_iter()
-            .filter_map(|process| Some((process.pid, process.parent?)))
-            .collect();
-        let mut next = 0;
-        while let Some(&parent) = found.get(next) {
-            for &(child, of) in &links {
-                if of == parent && !found.contains(&child) {
-                    found.push(child);
-                }
-            }
-            next += 1;
-        }
-        found
-    }
-
-    /// Ends the process, its group when it leads one, and every descendant: a child that was not started in a group
-    /// of its own (a plain `Command::spawn`) is still ended with its tree.
-    pub(super) fn kill_tree(pid: u32) -> Result<bool, ProcError> {
-        if !is_alive(pid)? {
-            return Ok(false);
-        }
-        let Some(target) = pid_of(pid) else {
+    /// Ends one process of a planned tree; the root first takes its group with it when it leads one, so a child that
+    /// was started in that group but is not in the plan ends too.
+    pub(super) fn kill_member(root: u32, victim: &Process) -> Result<bool, ProcError> {
+        let Some(target) = pid_of(victim.pid) else {
             return Ok(false);
         };
-        let tree = descendants(pid);
-        if rustix::process::getpgid(Some(target)).ok() == Some(target) {
+        if victim.pid == root && rustix::process::getpgid(Some(target)).ok() == Some(target) {
             rustix::process::kill_process_group(target, Signal::KILL).ok();
         }
-        for member in tree.into_iter().filter_map(pid_of) {
-            match rustix::process::kill_process(member, Signal::KILL) {
-                Ok(()) | Err(Errno::SRCH) => {}
-                Err(error) => return Err(tool(error)),
-            }
+        match rustix::process::kill_process(target, Signal::KILL) {
+            Ok(()) => Ok(true),
+            Err(Errno::SRCH) => Ok(victim.pid == root),
+            Err(error) => Err(tool(error)),
         }
-        Ok(true)
     }
 
     pub(super) fn kill_one(pid: u32) -> Result<bool, ProcError> {
@@ -805,4 +864,129 @@ pub fn processes() -> Vec<headwork_core::reap::Proc> {
             cwd: None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(pid: u32, parent: u32, image: &str, started: u64, argv: &[&str]) -> Process {
+        Process {
+            pid,
+            parent: Some(parent),
+            image: image.to_owned(),
+            started,
+            argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
+    /// Root 50 took the pid of a `zellij attach -b` that ended long ago: the server it started, an older shell with the
+    /// same dead parent, and the server's pane all still record 50 or the server as their parent.
+    fn table() -> Vec<Process> {
+        vec![
+            row(
+                60,
+                50,
+                "zellij.exe",
+                101,
+                &["zellij", "--server", "C:/s/headwork-control"],
+            ),
+            row(61, 60, "bash.exe", 102, &["bash"]),
+            row(62, 50, "explorer.exe", 103, &[]),
+            row(50, 1, "conhost.exe", 900, &[]),
+            row(51, 50, "git.exe", 901, &[]),
+            row(
+                52,
+                51,
+                "zellij",
+                902,
+                &["zellij", "--server", "/tmp/hw-test-x"],
+            ),
+            row(53, 52, "bash", 903, &[]),
+            row(54, 51, "sh", 904, &[]),
+        ]
+    }
+
+    #[derive(Default)]
+    struct Calls {
+        judged: Vec<u32>,
+        spared: Vec<u32>,
+        killed: Vec<u32>,
+    }
+
+    fn run(
+        root: u32,
+        verdict: Result<(), ProcError>,
+        killed: impl Fn(u32) -> bool,
+    ) -> (Result<bool, ProcError>, Calls) {
+        let calls = std::cell::RefCell::new(Calls::default());
+        let ended = end_planned(
+            &table(),
+            root,
+            |victims| {
+                calls.borrow_mut().judged.extend_from_slice(victims);
+                verdict
+            },
+            |server| calls.borrow_mut().spared.push(server),
+            |victim| {
+                calls.borrow_mut().killed.push(victim.pid);
+                Ok(killed(victim.pid))
+            },
+        );
+        (ended, calls.into_inner())
+    }
+
+    #[test]
+    fn an_older_process_recording_the_root_as_parent_is_not_ended() {
+        let (ended, calls) = run(50, Ok(()), |_| true);
+        assert!(matches!(ended, Ok(true)), "{ended:?}");
+        assert_eq!(
+            calls.judged,
+            [50, 51, 54],
+            "the guard sees the whole tree, root first"
+        );
+        assert_eq!(
+            calls.killed,
+            [54, 51, 50],
+            "deepest first, without 60, 61 and 62, which predate 50"
+        );
+        assert_eq!(
+            calls.spared,
+            [52],
+            "a real child server is left with its pane 53"
+        );
+    }
+
+    #[test]
+    fn a_refusal_ends_and_spares_nothing() {
+        let (ended, calls) = run(50, Err(ProcError::Refused("no".to_owned())), |_| true);
+        assert!(matches!(ended, Err(ProcError::Refused(_))), "{ended:?}");
+        assert!(
+            calls.killed.is_empty() && calls.spared.is_empty(),
+            "nothing happens before the guard says yes"
+        );
+    }
+
+    #[test]
+    fn a_server_root_is_an_error_and_a_missing_root_ends_nothing() {
+        let (ended, calls) = run(60, Ok(()), |_| true);
+        assert!(
+            matches!(ended, Err(ProcError::ZellijServer { pid: 60 })),
+            "{ended:?}"
+        );
+        assert_eq!(calls.spared, [60]);
+        assert!(calls.judged.is_empty() && calls.killed.is_empty());
+        let (ended, calls) = run(7, Ok(()), |_| true);
+        assert!(matches!(ended, Ok(false)), "{ended:?}");
+        assert!(calls.judged.is_empty() && calls.killed.is_empty());
+    }
+
+    #[test]
+    fn the_result_says_whether_any_process_ended() {
+        let (ended, calls) = run(50, Ok(()), |_| false);
+        assert!(matches!(ended, Ok(false)), "{ended:?}");
+        assert_eq!(calls.killed, [54, 51, 50], "every process is still tried");
+        let (ended, _) = run(50, Ok(()), |pid| pid == 51);
+        assert!(matches!(ended, Ok(true)), "{ended:?}");
+    }
 }

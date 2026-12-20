@@ -30,6 +30,8 @@ use headwork_adapters::test_guard::REFUSED_LOG;
 const ROLE: &str = "HEADWORK_GUARD_ROLE";
 const PARENT: &str = "HEADWORK_GUARD_PARENT";
 const PID_FILE: &str = "HEADWORK_GUARD_PID_FILE";
+/// A session no one has, so a guard that let a command through could never close a real session (#909).
+const PROBE: &str = "headwork-guard-probe-909";
 
 fn helper(name: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -125,18 +127,16 @@ fn helper_guarded() {
 
     let zellij = ZellijCli::locate(Some(&missing));
     refused(
-        zellij.run(None, &["kill-session", "headwork"]),
-        "kill-session headwork",
+        zellij.run(None, &["kill-session", PROBE]),
+        "kill-session of the probe session",
     );
     refused(
-        zellij.run(None, &["-s", "headwork", "action", "close-tab-by-id", "1"]),
-        "close-tab-by-id in headwork",
+        zellij.run(None, &["-s", PROBE, "action", "close-tab-by-id", "1"]),
+        "close-tab-by-id in the probe session",
     );
     refused(
-        zellij
-            .attach("headwork", Path::new("."))
-            .map(|()| String::new()),
-        "attach headwork",
+        zellij.attach(PROBE, Path::new(".")).map(|()| String::new()),
+        "attach the probe session",
     );
     assert!(
         matches!(
@@ -174,8 +174,8 @@ fn refusals_are_errors_and_each_is_logged() {
     assert_eq!(
         commands,
         [
-            "kill-session headwork",
-            "-s headwork action close-tab-by-id 1",
+            "kill-session headwork-guard-probe-909",
+            "-s headwork-guard-probe-909 action close-tab-by-id 1",
             "kill-session hw-test-guard"
         ],
         "every closing command is logged, attach is not: {closes}"
@@ -215,9 +215,9 @@ fn refusals_are_errors_and_each_is_logged() {
         format!("refused=process {}", std::process::id()),
         format!("refused=process {}", std::process::id()),
         format!("refused=process {}", std::process::id()),
-        "refused=zellij kill-session headwork".to_owned(),
-        "refused=zellij -s headwork action close-tab-by-id 1".to_owned(),
-        "refused=zellij attach -b headwork".to_owned(),
+        "refused=zellij kill-session headwork-guard-probe-909".to_owned(),
+        "refused=zellij -s headwork-guard-probe-909 action close-tab-by-id 1".to_owned(),
+        "refused=zellij attach -b headwork-guard-probe-909".to_owned(),
     ];
     assert_eq!(lines.len(), expected.len(), "one line per refusal: {log}");
     for (line, wanted) in lines.iter().zip(&expected) {
@@ -231,6 +231,80 @@ fn refusals_are_errors_and_each_is_logged() {
     assert!(
         !log.contains("hw-test-guard"),
         "a test session is not refused"
+    );
+}
+
+#[test]
+#[ignore = "a helper the guard tests start"]
+fn helper_spares() {
+    if !role_is("spares") {
+        return;
+    }
+    let root = PathBuf::from(std::env::var_os("HEADWORK_TEST_TMP").expect("own tmp"));
+    let server_exe = root.join(format!("zellij{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(std::env::current_exe().unwrap(), &server_exe).unwrap();
+    let mut server = Command::new(&server_exe)
+        .args(["--exact", "helper_sleeper", "--ignored", "--", "--server"])
+        .env(ROLE, "sleeper")
+        .spawn()
+        .unwrap();
+    let pid = server.id();
+    assert!(
+        wait_until(Duration::from_secs(10), || identify(pid).is_some()),
+        "the fake server runs"
+    );
+    let identity = identify(pid).unwrap();
+    let tree = kill_tree(pid);
+    let one = kill_one(pid, &identity);
+    let alive = is_alive(pid).unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(
+        matches!(tree, Err(ProcError::ZellijServer { .. })),
+        "kill_tree: {tree:?}"
+    );
+    assert!(
+        matches!(one, Err(ProcError::ZellijServer { .. })),
+        "kill_one: {one:?}"
+    );
+    assert!(alive, "the server outlived both kills");
+    std::fs::write(
+        std::env::var_os(PID_FILE).expect("pid file"),
+        pid.to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_zellij_server_is_never_ended_by_a_process_kill() {
+    let dir = common::tempdir();
+    let pid_file = dir.path().join("server.pid");
+    let status = helper("helper_spares")
+        .env(ROLE, "spares")
+        .env(PID_FILE, &pid_file)
+        .env("HEADWORK_TEST_TMP", dir.path())
+        .env("HEADWORK_HOST_CLOSE_LOG", dir.path().join("closes.log"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "the sparing helper passed");
+    let server = std::fs::read_to_string(&pid_file).unwrap();
+    let closes = std::fs::read_to_string(dir.path().join("closes.log")).unwrap();
+    let spares: Vec<&str> = closes
+        .lines()
+        .filter(|line| line.contains("\tspare\t"))
+        .collect();
+    assert_eq!(spares.len(), 2, "one line per spared kill: {closes}");
+    for line in spares {
+        assert!(line.contains(&format!("server={server}")), "{line}");
+        assert!(line.contains(&format!("root={server}")), "{line}");
+        assert!(
+            line.contains("caller=") && line.contains("test_guard.rs"),
+            "{line}"
+        );
+    }
+    assert!(
+        !dir.path().join(REFUSED_LOG).exists(),
+        "sparing is not a guard refusal"
     );
 }
 

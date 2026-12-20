@@ -21,6 +21,17 @@ pub struct ProcessIdentity {
 /// Start times this far apart, in seconds, still name the same process: they come from one clock, rounded.
 pub const START_SLACK_S: u64 = 1;
 
+/// Whether a recorded parent link from a child to a parent is real: the parent started no later than the child, plus
+/// the start slack.
+///
+/// Windows keeps a child's recorded parent pid after the parent ends, and pids are reused, so a link to a process that
+/// started after the child names a program that took the pid over, not the parent. Every walk of parent links
+/// (`reap`, the test guard's ancestry, the kill plan) uses this one rule.
+#[must_use]
+pub const fn started_in_order(parent_started: u64, child_started: u64) -> bool {
+    parent_started <= child_started.saturating_add(START_SLACK_S)
+}
+
 /// Programs a registered job may run under when its own program is not the one holding the pid: the shells and
 /// launchers that wrap the real work.
 pub const JOB_HOSTS: [&str; 7] = ["bash", "sh", "cargo", "python", "python3", "py", "uv"];

@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 
-use crate::process::START_SLACK_S;
+use crate::process::{START_SLACK_S, started_in_order};
 
 /// How long an orphaned shell must have run, in seconds, before it counts as idle.
 pub const IDLE_AFTER_S: u64 = 600;
@@ -207,7 +207,7 @@ impl<'a> Tree<'a> {
     /// over the id.
     fn parent(&self, proc: &Proc) -> Option<&'a Proc> {
         let parent = self.by_pid.get(&proc.parent?)?;
-        (parent.pid != proc.pid && parent.started <= proc.started.saturating_add(START_SLACK_S))
+        (parent.pid != proc.pid && started_in_order(parent.started, proc.started))
             .then_some(*parent)
     }
 

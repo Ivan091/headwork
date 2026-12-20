@@ -391,8 +391,8 @@ but the reading ones (`list-*`, `dump-*`, `query-*`; typing with `write-chars` o
 named `hw-test-*`. A process that descends from a recorded
 detached start runs under test too, though its link to the runner is gone. The scan runs only while `HEADWORK_TEST_TMP`
 is set (cargo and nextest set it for tests; an installed headwork never scans). A refusal is an error and one line in
-`target/tmp/refused-kills.log` (test binary, thread, program, target, reason, caller; stderr when the file cannot be
-written). The logs are kept between runs: `scripts/check.sh` trims each to its last 2000 lines, appends a header
+`target/tmp/refused-kills.log` (test binary, thread, program, target with its image and, for a tree, its root, reason,
+caller; stderr when the file cannot be written). The logs are kept between runs: `scripts/check.sh` trims each to its last 2000 lines, appends a header
 `# run <UTC> pid=<pid> <args>` to both, and after the tests fails only when a refusal follows its own header; the
 spawn-record parser skips lines that are not records. A process whose chain stops at a parent that no longer runs counts as
 under test when that pid is in the spawn record with a start time no later than its own (orphan rule, in `under_test` and
@@ -400,6 +400,17 @@ for the target of `judge_kill`). The refusal's caller is the real one: `#[track_
 `attach`, `run_as` and the host operations that close. Every closing command sent to a host (not only under test) is also
 one line in the machine-wide `host-closes.log` (`host_close_log.rs`, `docs/decisions/2026-12-19-host-close-log.md`,
 `docs/zellij.md`). Decisions: `docs/decisions/2026-12-17-tests-never-end-real-processes.md`.
+
+`kill_tree` and `end_recorded_tree` read the process table once, plan the tree from it (`headwork_core::kill_plan`) and
+let the guard judge every process of it against that same table, root first; one refusal ends nothing and logs the
+root, the process, its image and the caller. A parent link counts only when the child started no earlier than its
+parent (`process::started_in_order`, the rule `reap` and the guard's ancestry share), since Windows keeps a dead
+parent's pid and a program that reuses it must not adopt the old orphans (#909). Windows ends the plan deepest first,
+each process only while its pid still has the planned start time; unix does the same and also ends the root's process
+group. In production and under test no kill ends a Zellij server (a `zellij` image with `--server` on its command line,
+or whose command line could not be read): inside a tree it is left with its panes, as the root `kill_tree`, `kill_one`
+and `end_recorded_tree` fail with `ProcError::ZellijServer`, and each one left is a `spare` line in `host-closes.log`
+(`docs/decisions/2026-12-20-stale-parent-kill-tree.md`).
 
 ## The tick loop
 

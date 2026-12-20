@@ -315,8 +315,11 @@ Every closing command (`kill-session`, `delete-session`, `kill-all-sessions`, `d
 `~/.local/share`) before it runs and an `outcome` line after: time, host, command, Rust caller, pid, argv, ancestry (pid and
 image), `HEADWORK_HOME`, whether `HEADWORK_TEST_TMP` is set, the guard's under-test verdict and any refusal. It rotates at
 1 MiB to `host-closes.log.1`; `HEADWORK_HOST_CLOSE_LOG` overrides the path. Under a test runner the lines go to
-`target/tmp/host-closes.log`. A session that ended with no line there was not closed by headwork (the likeliest other cause
-is `Ctrl+q` on an attached client). `kill-session` and `delete-session` from `close_workspace` and `end_control_sessions`
+`target/tmp/host-closes.log`. A process kill (`proc::kill_tree`, `kill_one`, `end_recorded_tree`) never ends a Zellij
+server: each server it leaves is a `spare` line (time, `spare`, `process`, `kill of <root> leaves zellij server <server>`,
+Rust caller, pid, `root=`, `server=`), with no `outcome` line, since nothing was closed
+(`docs/decisions/2026-12-20-stale-parent-kill-tree.md`). A session that ended with no `close` line there was not closed
+by headwork (the likeliest other cause is `Ctrl+q` on an attached client). `kill-session` and `delete-session` from `close_workspace` and `end_control_sessions`
 also record the store event `host-session-closed` (`<session>: <operation>`). The doctor check `zellij-quit-key` warns
 while `Ctrl q` is still bound to `Quit` in the Zellij config. The top-level `on_quit` option decides the verdict: `"detach"`
 passes (`Ctrl q` detaches), `"ask_detach"` warns more softly (Enter detaches, a deliberate quit still ends the session),

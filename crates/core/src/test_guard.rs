@@ -10,7 +10,7 @@
 //! A parent link counts only while the parent started no later than its child, so a pid that a new program took over
 //! after the real parent ended does not make an unrelated process look like an ancestor.
 
-use crate::process::START_SLACK_S;
+use crate::process::{START_SLACK_S, started_in_order};
 use crate::reap::stem;
 
 /// One row of the process table the guard reads.
@@ -101,7 +101,7 @@ pub fn ancestry(table: &[Process], pid: u32) -> Vec<&Process> {
     };
     chain.push(current);
     while let Some(parent) = current.parent.and_then(|parent| find(table, parent)) {
-        if parent.started > current.started.saturating_add(START_SLACK_S)
+        if !started_in_order(parent.started, current.started)
             || chain.iter().any(|seen| seen.pid == parent.pid)
         {
             break;
@@ -191,6 +191,23 @@ pub fn judge_kill(table: &[Process], me: u32, target: u32, spawned: &[Spawned]) 
     } else {
         KillVerdict::Refused(Refusal::Outside)
     }
+}
+
+/// The first process of `victims` (a tree, root first) that `me` may not end, with the reason; `None` lets the whole
+/// tree be ended. Not under test, nothing is refused.
+#[must_use]
+pub fn judge_tree(
+    table: &[Process],
+    me: u32,
+    victims: &[u32],
+    spawned: &[Spawned],
+) -> Option<(u32, Refusal)> {
+    victims
+        .iter()
+        .find_map(|&victim| match judge_kill(table, me, victim, spawned) {
+            KillVerdict::Refused(refusal) => Some((victim, refusal)),
+            KillVerdict::NotUnderTest | KillVerdict::Allowed => None,
+        })
 }
 
 /// The prefix of a Zellij session a test may close.
@@ -736,5 +753,30 @@ mod tests {
         for (target, expected) in cases {
             assert_eq!(zellij_allowed(&target), expected, "{target:?}");
         }
+    }
+
+    #[test]
+    fn a_tree_is_refused_at_its_first_foreign_process() {
+        let mut table = machine();
+        table.push(proc(27, Some(26), "sleep.exe", 507, &["sleep"]));
+        assert_eq!(
+            judge_tree(&table, 24, &[23], &[]),
+            Some((23, Refusal::Ancestor))
+        );
+        assert_eq!(
+            judge_tree(&table, 24, &[25, 26, 27], &[]),
+            None,
+            "a tree under the runner is allowed"
+        );
+        assert_eq!(
+            judge_tree(&table, 24, &[25, 26, 27, 12], &[]),
+            Some((12, Refusal::Outside)),
+            "a foreign process deep in the tree refuses the whole tree"
+        );
+        assert_eq!(
+            judge_tree(&table, 12, &[11, 12], &[]),
+            None,
+            "not under test, nothing is refused"
+        );
     }
 }

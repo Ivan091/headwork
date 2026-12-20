@@ -16,6 +16,7 @@ pub mod gate;
 pub mod graph;
 pub mod guard;
 pub mod kanban;
+pub mod kill_plan;
 pub mod ladder;
 pub mod layout;
 pub mod lead;
