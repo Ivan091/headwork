@@ -43,7 +43,8 @@
 
 ## Close when clean
 
-- When the task is finished (every pull request merged, every part closed), send the `report` and call
+- When finished (pull requests merged, parts closed), send the `report` and call
   `done`: it closes without a question while the task is clean (merged, review passed, no ask, job or part open).
-- When the task is not clean (partial outcome, open ask, job or part), ask `Close` (an `AskUserQuestion` with "Close it
-  (Recommended)" and "Keep it open") before the first `done`; call `done` after "Close it". Never call `done` to find out.
+- Waiting on an outside event (`item_block` reason `event`): `report`, then `done` with outcome `partial`; no `Close` ask.
+- Otherwise, when not clean (open ask, job or part) or `close: confirm`, ask `Close` before the first `done`. Never call
+  `done` to find out.
