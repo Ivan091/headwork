@@ -2196,3 +2196,95 @@ fn a_lost_job_starts_again_but_one_a_park_stopped_does_not() {
         "left for resume"
     );
 }
+
+fn loss_event(w: &World, kind: &str) {
+    w.store
+        .append_event(Actor::Tick, None, None, kind, &serde_json::json!({}))
+        .unwrap();
+}
+
+#[test]
+fn a_machine_loss_event_counts_like_a_host_down_and_a_later_start_ends_its_reach() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let job = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    assert!(
+        !w.store.host_lost_since_job_start(job).unwrap(),
+        "no event yet"
+    );
+    loss_event(&w, "machine-loss");
+    assert!(
+        w.store.host_lost_since_job_start(job).unwrap(),
+        "machine-loss counts"
+    );
+    let other = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    assert!(
+        !w.store.host_lost_since_job_start(other).unwrap(),
+        "registered after the loss"
+    );
+    w.store
+        .set_job_pid(job, std::process::id(), None, Actor::Tick)
+        .unwrap();
+    assert!(
+        !w.store.host_lost_since_job_start(job).unwrap(),
+        "started again after the loss"
+    );
+    loss_event(&w, "host-down");
+    assert!(
+        w.store.host_lost_since_job_start(job).unwrap(),
+        "a newer loss counts"
+    );
+}
+
+#[test]
+fn a_job_that_lived_through_a_loss_and_ends_normally_later_is_done() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let argv = exit_now();
+    let job = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &argv);
+    let mut child = sleeper();
+    w.store
+        .set_job_pid(
+            job,
+            child.id(),
+            headwork_adapters::proc::identify(child.id()).as_ref(),
+            Actor::Tick,
+        )
+        .unwrap();
+    loss_event(&w, "machine-loss");
+    headwork::ops::jobs::note_survivors(&mut w.store, Actor::Tick).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let row = w.store.job(job).unwrap().unwrap();
+    assert_eq!(
+        row.state,
+        JobState::Done,
+        "survived the loss, then ended: {row:?}"
+    );
+}
+
+#[test]
+fn lost_jobs_start_checkpoint_first_and_one_that_cannot_start_fails_without_hiding_the_rest() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let rerun = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    let checkpoint = plain_job(&mut w, &task, ParkPolicy::Checkpoint, true, &exit_now());
+    let broken = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &[]);
+    host_down(&w);
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let shell = headwork_adapters::shell::default_shell();
+    let started = headwork::ops::jobs::restart_lost(&mut w.store, &shell, Actor::Tick).unwrap();
+    let ids: Vec<i64> = started.iter().map(|(job, _)| job.id).collect();
+    assert_eq!(
+        ids,
+        [checkpoint, rerun, broken],
+        "checkpoint first: {started:?}"
+    );
+    assert!(
+        started[2].1.starts_with("could not start again"),
+        "{started:?}"
+    );
+    let row = w.store.job(broken).unwrap().unwrap();
+    assert_eq!(row.state, JobState::Failed, "{row:?}");
+}

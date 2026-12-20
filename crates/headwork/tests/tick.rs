@@ -11398,3 +11398,57 @@ fn a_host_loss_that_kills_a_job_has_the_tick_start_it_again_but_a_job_that_finis
     );
     assert_eq!(count(&w, "job-lost-restart"), 1, "one restart logged");
 }
+
+#[test]
+fn the_lost_jobs_stage_holds_off_while_dispatch_is_paused_or_the_machine_is_not_normal() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let job = lost_candidate(&mut w, &task, &session, "killed", true);
+    w.store
+        .append_event(Actor::Tick, None, None, "host-down", &serde_json::json!({}))
+        .unwrap();
+    w.store
+        .set_machine_mode(MachineMode::Parked, Actor::User)
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.job(job).unwrap().unwrap().state,
+        headwork_core::JobState::Running,
+        "not judged while the machine is parked"
+    );
+    w.store
+        .set_machine_mode(MachineMode::Normal, Actor::User)
+        .unwrap();
+    w.store.pause_dispatch(Some("test"), Actor::User).unwrap();
+    run_tick(&mut w);
+    let row = w.store.job(job).unwrap().unwrap();
+    assert!(
+        row.is_lost(),
+        "settled as lost, not started while paused: {row:?}"
+    );
+    assert_eq!(count(&w, "job-lost-restart"), 0, "no restart while paused");
+}
+
+#[test]
+fn a_lost_job_of_an_interrupted_task_waits_for_the_task() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let job = lost_candidate(&mut w, &task, &session, "killed", true);
+    w.store
+        .append_event(Actor::Tick, None, None, "host-down", &serde_json::json!({}))
+        .unwrap();
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    let shell = headwork_adapters::shell::default_shell();
+    let started = headwork::ops::jobs::restart_lost(&mut w.store, &shell, Actor::Tick).unwrap();
+    assert!(started.is_empty(), "{started:?}");
+    assert!(w.store.job(job).unwrap().unwrap().is_lost());
+}

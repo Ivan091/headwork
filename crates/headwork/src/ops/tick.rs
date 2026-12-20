@@ -1299,6 +1299,7 @@ impl<'b> Run<'_, 'b> {
         {
             return Ok(());
         }
+        super::jobs::note_survivors(self.store, self.actor())?;
         super::jobs::refresh(self.store, self.actor())?;
         if !super::dispatch::may_dispatch(self.store)? {
             return Ok(());
@@ -1313,7 +1314,7 @@ impl<'b> Run<'_, 'b> {
             self.tell_user(
                 FindingId::AutoResume,
                 &format!(
-                    "the tick started job `{}` again after the host loss: {outcome}.",
+                    "the tick tried to start job `{}` again after the host loss: {outcome}.",
                     job.label
                 ),
             )?;

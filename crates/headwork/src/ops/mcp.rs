@@ -1528,10 +1528,7 @@ impl<'a> Server<'a> {
         to_text(&value)
     }
 
-    pub(super) fn job_status(&mut self, session: &str, role: Role) -> Result<String> {
-        if !self.env.home.is_sandbox() {
-            jobs::refresh(self.store, self.env.actor)?;
-        }
+    pub(super) fn job_status(&self, session: &str, role: Role) -> Result<String> {
         let task = if role == Role::Worker {
             Some(self.own_task(session)?.id)
         } else {

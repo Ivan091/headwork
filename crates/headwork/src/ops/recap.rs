@@ -67,10 +67,7 @@ fn cut(text: &str) -> String {
 fn event_lines(events: &[EventRecord]) -> String {
     let mut text = String::new();
     for event in events {
-        let mut detail = event.data.to_string();
-        if detail.chars().count() > DETAIL_LIMIT {
-            detail = detail.chars().take(DETAIL_LIMIT).collect::<String>() + "...";
-        }
+        let detail = cut(&event.data.to_string());
         let detail = if detail == "null" || detail == "{}" {
             String::new()
         } else {

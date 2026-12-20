@@ -366,25 +366,78 @@ pub fn restart_lost(
     shell: &Path,
     actor: Actor,
 ) -> Result<Vec<(JobRow, String)>> {
-    let mut lost: Vec<JobRow> = store
+    let lost = store
         .jobs_in(JobState::Parked, None)?
         .into_iter()
         .filter(JobRow::is_lost)
+        .filter(|job| {
+            job.task_id.is_none_or(|task| {
+                store
+                    .task(task)
+                    .is_ok_and(|task| task.state != headwork_core::TaskState::Interrupted)
+            })
+        })
         .collect();
-    lost.sort_by_key(|job| (job.park_policy != ParkPolicy::Checkpoint, job.id));
+    restart_parked(store, lost, shell, actor)
+}
+
+/// Starts the given parked jobs again, `checkpoint` jobs first.
+///
+/// Returns each with what happened. A job that cannot
+/// start is recorded `failed`; a failure to record that is part of its outcome, so the other jobs are still reported.
+///
+/// # Errors
+///
+/// Fails when the store fails to list or sort; none of the jobs is touched then.
+pub fn restart_parked(
+    store: &mut Store,
+    mut jobs: Vec<JobRow>,
+    shell: &Path,
+    actor: Actor,
+) -> Result<Vec<(JobRow, String)>> {
+    jobs.sort_by_key(|job| (job.park_policy != ParkPolicy::Checkpoint, job.id));
     let mut out = Vec::new();
-    for job in lost {
+    for job in jobs {
         let outcome = match restart(store, &job, shell, actor) {
             Ok(pid) => format!("started again as process {pid}"),
             Err(error) => {
-                let error = format!("{error:#}");
-                store.set_job_state(job.id, JobState::Failed, Some(&error), actor)?;
-                format!("could not start again: {error}")
+                let mut text = format!("could not start again: {error:#}");
+                if let Err(recorded) =
+                    store.set_job_state(job.id, JobState::Failed, Some(&text), actor)
+                {
+                    text = format!("{text}; and could not record it: {recorded}");
+                }
+                text
             }
         };
         out.push((job, outcome));
     }
     Ok(out)
+}
+
+/// Records that running jobs survived a loss.
+///
+/// Every running job whose process still lives and for which a `host-down` or `machine-loss` event was
+/// logged since it started gets `job-survived`: it survived that loss (event `job-survived`), so its later normal end is `done`.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn note_survivors(store: &mut Store, actor: Actor) -> Result<()> {
+    for job in store.jobs_in(JobState::Running, None)? {
+        if liveness(&job).is_some_and(|now| now.is_alive())
+            && store.host_lost_since_job_start(job.id)?
+        {
+            store.append_event(
+                actor,
+                job.task_id,
+                None,
+                "job-survived",
+                &serde_json::json!({ "job": job.id }),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Ends a job's process tree when the pid still names the job's process, and never a program that took its pid over.

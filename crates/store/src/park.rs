@@ -691,8 +691,8 @@ impl Store {
             .transpose()
     }
 
-    /// Whether a `host-down` or `machine-loss` event was logged after the job was registered or last started, so a
-    /// process of it that has vanished since was most likely killed with the host and did not finish.
+    /// Whether a `host-down` or `machine-loss` event was logged after the job was registered,
+    /// last started or last seen alive after a loss, so a process of it that has vanished since was most likely killed with the host and did not finish.
     ///
     /// # Errors
     ///
@@ -700,7 +700,7 @@ impl Store {
     pub fn host_lost_since_job_start(&self, id: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM events WHERE type IN ('host-down', 'machine-loss') AND id >
-                 COALESCE((SELECT MAX(id) FROM events WHERE type IN ('job-registered', 'job-started')
+                 COALESCE((SELECT MAX(id) FROM events WHERE type IN ('job-registered', 'job-started', 'job-survived')
                            AND json_valid(data) AND json_extract(data, '$.job') = ?1), 0))",
             params![id],
             |row| row.get(0),

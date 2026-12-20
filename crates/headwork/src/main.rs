@@ -2142,7 +2142,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             &mut TickCache::default(),
             out,
         ),
-        Command::Jobs { json } => jobs_command(&mut store, &ctx, json, out),
+        Command::Jobs { json } => jobs_command(&store, &ctx, json, out),
         Command::Job {
             action: JobAction::Forget { id, reason },
         } => {
@@ -2509,14 +2509,11 @@ fn resume_command(
 }
 
 fn jobs_command(
-    store: &mut Store,
+    store: &Store,
     ctx: &Ctx<'_>,
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    if !ctx.home.is_sandbox() {
-        headwork::ops::jobs::refresh(store, Actor::User)?;
-    }
     let jobs = headwork::ops::jobs::statuses(ctx.home, ctx.config, store.open_jobs(None)?);
     if json {
         json_out(out, &jobs)?;

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_core::backlog::{BacklogSection, render_backlog_section};
-use headwork_core::config::{ParkPolicy, ResumeOccasion, own_surface as surface_from_env};
+use headwork_core::config::{ResumeOccasion, own_surface as surface_from_env};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{JobState, MachineMode, PermissionMode, RecapKind, Role, TaskState};
@@ -694,27 +694,20 @@ fn open_pane(
 }
 
 fn restart_jobs(store: &mut Store, env: &Env<'_>) -> Result<Vec<RestartedJob>> {
-    let mut parked = store.jobs_in(JobState::Parked, None)?;
-    parked.sort_by_key(|job| (job.park_policy != ParkPolicy::Checkpoint, job.id));
-    let mut out = Vec::new();
-    for job in parked {
-        if !job.restart {
-            continue;
-        }
-        let outcome = match jobs::restart(store, &job, &env.shell(), env.actor) {
-            Ok(pid) => format!("started again as process {pid}"),
-            Err(error) => {
-                let error = format!("{error:#}");
-                store.set_job_state(job.id, JobState::Failed, Some(&error), env.actor)?;
-                format!("could not start again: {error}")
-            }
-        };
-        out.push(RestartedJob {
-            label: job.label.clone(),
-            outcome,
-        });
-    }
-    Ok(out)
+    let parked = store
+        .jobs_in(JobState::Parked, None)?
+        .into_iter()
+        .filter(|job| job.restart)
+        .collect();
+    Ok(
+        jobs::restart_parked(store, parked, &env.shell(), env.actor)?
+            .into_iter()
+            .map(|(job, outcome)| RestartedJob {
+                label: job.label,
+                outcome,
+            })
+            .collect(),
+    )
 }
 
 fn write_summary(
