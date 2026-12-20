@@ -217,12 +217,12 @@ fn prices_equal_to_the_builtins_are_reported_droppable() {
 }
 
 #[test]
-fn a_widening_overlay_is_refused() {
+fn a_leftover_overlay_is_ignored_with_one_warning() {
     let home = common::tempdir();
     let project = common::tempdir();
     std::fs::write(
         project.path().join(".headwork.toml"),
-        fixture("widening.headwork.toml"),
+        "user_only = [\"scripts/x.sh\"]\n",
     )
     .unwrap();
     let main = project.path().display().to_string().replace('\\', "/");
@@ -231,12 +231,18 @@ fn a_widening_overlay_is_refused() {
          worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"human\"\n"
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
-    let output = headwork(home.path(), &["board"]);
-    assert!(!output.status.success(), "a widening overlay must fail");
+    let first = headwork(home.path(), &["board"]);
+    assert!(first.status.success(), "{}", stderr(&first));
     assert!(
-        stderr(&output).contains("`allowed_repos` may not be set"),
+        stderr(&first).contains("ignored; move its keys to [project.<name>]"),
         "{}",
-        stderr(&output)
+        stderr(&first)
+    );
+    let second = headwork(home.path(), &["board"]);
+    assert!(
+        !stderr(&second).contains("ignored; move its keys"),
+        "{}",
+        stderr(&second)
     );
 }
 

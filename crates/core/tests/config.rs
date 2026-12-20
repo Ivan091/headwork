@@ -10,7 +10,7 @@ use headwork_core::config::{
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
-use headwork_core::{Config, LayoutMode, Model, ProjectName, ProjectOverlay};
+use headwork_core::{Config, LayoutMode, Model, ProjectName};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -320,37 +320,6 @@ fn repositories_must_be_owner_slash_name() {
 }
 
 #[test]
-fn overlay_adds_commands() {
-    let overlay = ProjectOverlay::parse(&fixture("me-sim.headwork.toml"), "overlay").unwrap();
-    let me_sim = machine()
-        .project(&project("me-sim"))
-        .unwrap()
-        .clone()
-        .with_overlay(overlay);
-    assert!(
-        me_sim
-            .long_jobs
-            .iter()
-            .any(|job| job == "scripts/night-render.sh"),
-        "long job added"
-    );
-    assert!(
-        me_sim
-            .user_only
-            .iter()
-            .any(|command| command == "scripts/upload-short.sh"),
-        "user-only added"
-    );
-    assert!(
-        me_sim
-            .user_only
-            .iter()
-            .any(|command| command == "scripts/publish.sh"),
-        "machine entries stay"
-    );
-}
-
-#[test]
 fn user_only_is_the_union_of_every_project() {
     assert_eq!(
         machine().all_user_only(),
@@ -363,15 +332,6 @@ fn user_only_is_the_union_of_every_project() {
             "scripts/studio-publish.sh",
         ],
         "sorted, each once"
-    );
-}
-
-#[test]
-fn overlay_may_not_widen() {
-    let error = ProjectOverlay::parse(&fixture("widening.headwork.toml"), "overlay").unwrap_err();
-    assert!(
-        matches!(&error, ConfigError::OverlayKey { key, .. } if key == "allowed_repos"),
-        "{error}"
     );
 }
 

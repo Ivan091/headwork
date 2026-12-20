@@ -704,7 +704,7 @@ The hand-written `~/.headwork/config.toml`: validate it, show it with where each
 
 ### `headwork config check`
 
-Parse `config.toml` with the project overlays and detection. Exits 1 on a problem
+Parse `config.toml` with detection. Exits 1 on a problem
 
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused

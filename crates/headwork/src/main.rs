@@ -1405,7 +1405,7 @@ enum MigrateAction {
 /// What `config` does.
 #[derive(Debug, Subcommand)]
 enum ConfigAction {
-    /// Parse `config.toml` with the project overlays and detection. Exits 1 on a problem.
+    /// Parse `config.toml` with detection. Exits 1 on a problem.
     Check {
         /// Print JSON instead of text.
         #[arg(long)]
