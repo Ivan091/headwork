@@ -60,8 +60,8 @@ pub use backlog::{
     EVENT_BACKLOG_DROPPED, EVENT_BACKLOG_EDITED, EVENT_BACKLOG_KIND, EVENT_BACKLOG_MOVE_REFUSED,
     EVENT_BACKLOG_MOVED, EVENT_BACKLOG_ORDERED, EVENT_BACKLOG_PICKED, EVENT_BACKLOG_REPARENTED,
     EVENT_BACKLOG_RESPAWNED, EVENT_BACKLOG_UNDEPENDED, EVENT_ITEM_ALLOW_ASK, EVENT_ITEM_PROPOSED,
-    EVENT_TASK_EPIC, FinishedAnalysis, ItemPlan, ItemShape, LostItem, PlannedAdd, PlannedItem,
-    Proposal,
+    EVENT_TASK_EPIC, FinishedAnalysis, ItemPlan, ItemShape, LostItem, PendingInstall, PlannedAdd,
+    PlannedItem, Proposal,
 };
 pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup, migration_copies, migration_copy_made_at};
 pub use column_limits::{

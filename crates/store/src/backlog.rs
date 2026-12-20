@@ -4,10 +4,10 @@
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
-    BlockReason, DESK_PLAN_REASON, DateEffect, DepNode, DeskPlanFacts, EndedBy, GrillPick,
-    ItemBrief, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts,
-    MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP, ParentFacts, Relation, Target,
-    TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
+    BlockReason, DESK_PLAN_REASON, DateEffect, DepNeeds, DepNode, DeskPlanFacts, EndedBy,
+    GrillPick, ItemBrief, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask,
+    MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP, ParentFacts, Relation,
+    Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
     check_parent, check_title, dependency_block, derive_title, drop_cancels_child, item_brief,
     on_analyzer_end, on_linked_end, on_task_end, proposals_left, transition, with_relation_note,
 };
@@ -127,6 +127,21 @@ pub struct LostItem {
     pub old_task: Option<TaskId>,
 }
 
+/// A done item that an edge waiting for the install holds back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingInstall {
+    /// The item.
+    pub item: i64,
+    /// Its project.
+    pub project: String,
+    /// The task that did it, if one is linked.
+    pub task: Option<TaskId>,
+    /// The merge commit read for it before, if any.
+    pub merge_commit: Option<String>,
+    /// The installed commit it was last checked against, if any.
+    pub checked_for: Option<String>,
+}
+
 /// Where a new item sits: its kind, its epic, the items it waits for, and what its explorer planned for its spawn.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemShape {
@@ -134,8 +149,10 @@ pub struct ItemShape {
     pub kind: Option<ItemKind>,
     /// The epic it belongs to.
     pub parent: Option<i64>,
-    /// The items it depends on.
+    /// The items it depends on, each until it is merged.
     pub after: Vec<i64>,
+    /// The items it depends on, each until it is merged and installed in headwork (`headwork_core::backlog::DepNeeds`).
+    pub installed: Vec<i64>,
     /// The brief, task kind, model and review level of an epic's child.
     pub plan: ItemPlan,
 }
@@ -403,6 +420,7 @@ impl RawBacklogItem {
             source: Box::new(source),
         })?;
         item.deps = dependencies(conn, id)?;
+        item.uninstalled_deps = uninstalled_dependencies(conn, id)?;
         Ok(item)
     }
 
@@ -426,6 +444,7 @@ impl RawBacklogItem {
             kind: self.kind.parse()?,
             parent: self.parent,
             deps: Vec::new(),
+            uninstalled_deps: Vec::new(),
             title: if self.title.trim().is_empty() {
                 derive_title(&self.text)
             } else {
@@ -492,6 +511,17 @@ fn dependencies(conn: &Connection, id: i64) -> Result<Vec<i64>, StoreError> {
         .collect::<Result<_, _>>()?)
 }
 
+fn uninstalled_dependencies(conn: &Connection, id: i64) -> Result<Vec<i64>, StoreError> {
+    Ok(conn
+        .prepare(
+            "SELECT d.depends_on_id FROM backlog_deps d JOIN backlog_items t ON t.id = d.depends_on_id
+             WHERE d.item_id = ?1 AND d.needs = 'installed' AND d.installed_at IS NULL AND t.status = 'done'
+             ORDER BY d.depends_on_id",
+        )?
+        .query_map(params![id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
 fn dependants(conn: &Connection, id: i64) -> Result<Vec<i64>, StoreError> {
     Ok(conn
         .prepare("SELECT item_id FROM backlog_deps WHERE depends_on_id = ?1 ORDER BY item_id")?
@@ -539,7 +569,9 @@ fn waiting_dependencies(conn: &Connection, id: i64) -> Result<WaitingDependencie
         }
         statuses.push((dep, parsed));
     }
-    Ok(WaitingDependencies::of(&statuses).with_paused(&paused_ids))
+    Ok(WaitingDependencies::of(&statuses)
+        .with_paused(&paused_ids)
+        .with_uninstalled(&uninstalled_dependencies(conn, id)?))
 }
 
 pub(crate) fn open_children(conn: &Connection, epic: i64) -> Result<Vec<i64>, StoreError> {
@@ -1416,11 +1448,25 @@ pub(crate) fn add_dependency(
     tx: &Transaction<'_>,
     item: i64,
     dep: i64,
+    needs: DepNeeds,
     by: Actor,
     task: Option<TaskId>,
 ) -> Result<(), StoreError> {
     let (from, to) = (load(tx, item)?, load(tx, dep)?);
     if from.deps.contains(&dep) {
+        let stored: String = tx.query_row(
+            "SELECT needs FROM backlog_deps WHERE item_id = ?1 AND depends_on_id = ?2",
+            params![item, dep],
+            |row| row.get(0),
+        )?;
+        if stored.parse::<DepNeeds>()? != needs {
+            tx.execute(
+                "UPDATE backlog_deps SET needs = ?3, installed_at = NULL WHERE item_id = ?1 AND depends_on_id = ?2",
+                params![item, dep, needs.as_str()],
+            )?;
+            dep_event(tx, by, task, EVENT_BACKLOG_DEPENDED, item, dep)?;
+            settle_dependency_block(tx, item, by)?;
+        }
         return Ok(());
     }
     check_dependency(
@@ -1439,9 +1485,9 @@ pub(crate) fn add_dependency(
     .map_err(|refusal| refused(item, refusal.to_string()))?;
     tx.execute(
         &format!(
-            "INSERT INTO backlog_deps (item_id, depends_on_id, added_by_task, created_at) VALUES (?1, ?2, ?3, {NOW})"
+            "INSERT INTO backlog_deps (item_id, depends_on_id, added_by_task, created_at, needs) VALUES (?1, ?2, ?3, {NOW}, ?4)"
         ),
-        params![item, dep, task.map(|task| task.0)],
+        params![item, dep, task.map(|task| task.0), needs.as_str()],
     )?;
     dep_event(tx, by, task, EVENT_BACKLOG_DEPENDED, item, dep)?;
     settle_dependency_block(tx, item, by)?;
@@ -1740,7 +1786,10 @@ pub(crate) fn add_shaped(
         .map_err(|refusal| StoreError::BacklogAddRefused(refusal.to_string()))?;
     let id = insert(tx, draft, kind, shape.parent, &shape.plan)?;
     for dep in &shape.after {
-        add_dependency(tx, id, *dep, by, task)?;
+        add_dependency(tx, id, *dep, DepNeeds::Merged, by, task)?;
+    }
+    for dep in &shape.installed {
+        add_dependency(tx, id, *dep, DepNeeds::Installed, by, task)?;
     }
     let item = load(tx, id)?;
     event(tx, by, task, EVENT_BACKLOG_ADDED, &item)?;
@@ -2383,7 +2432,7 @@ impl Store {
         task: Option<TaskId>,
     ) -> Result<BacklogItem, StoreError> {
         let tx = self.conn.transaction()?;
-        add_dependency(&tx, item, dep, by, task)?;
+        add_dependency(&tx, item, dep, DepNeeds::Merged, by, task)?;
         let item = load(&tx, item)?;
         tx.commit()?;
         Ok(item)
@@ -2401,13 +2450,108 @@ impl Store {
         by: Actor,
         task: Option<TaskId>,
     ) -> Result<BacklogItem, StoreError> {
+        self.add_backlog_dependencies_needing(item, deps, DepNeeds::Merged, by, task)
+    }
+
+    /// As [`Store::add_backlog_dependencies`], each edge waiting for `needs`. An edge that exists with another need takes the
+    /// new one and loses its install mark.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::add_backlog_dependency`].
+    pub fn add_backlog_dependencies_needing(
+        &mut self,
+        item: i64,
+        deps: &[i64],
+        needs: DepNeeds,
+        by: Actor,
+        task: Option<TaskId>,
+    ) -> Result<BacklogItem, StoreError> {
         let tx = self.conn.transaction()?;
         for dep in deps {
-            add_dependency(&tx, item, *dep, by, task)?;
+            add_dependency(&tx, item, *dep, needs, by, task)?;
         }
         let item = load(&tx, item)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// The done items that an edge waiting for the install holds back, with their project and task, each once, in ascending
+    /// order: the ones whose merge commit [`Store::mark_dependency_installed`] is waiting to be told is installed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn installs_pending(&self) -> Result<Vec<PendingInstall>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT t.id, t.project, t.task_id, max(d.merge_commit), max(d.checked_for)
+                 FROM backlog_deps d JOIN backlog_items t ON t.id = d.depends_on_id
+                 WHERE d.needs = 'installed' AND d.installed_at IS NULL AND t.status = 'done' GROUP BY t.id ORDER BY t.id",
+            )?
+            .query_map([], |row| {
+                Ok(PendingInstall {
+                    item: row.get(0)?,
+                    project: row.get(1)?,
+                    task: row.get::<_, Option<i64>>(2)?.map(TaskId),
+                    merge_commit: row.get(3)?,
+                    checked_for: row.get(4)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Records what was read for item `dep`: its merge commit when known, and the installed commit its merge was found not to
+    /// be in, so the tick reads it again only when the installed commit changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn note_install_check(
+        &mut self,
+        dep: i64,
+        merge_commit: Option<&str>,
+        checked_for: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE backlog_deps SET merge_commit = coalesce(?2, merge_commit), checked_for = ?3
+             WHERE depends_on_id = ?1 AND needs = 'installed' AND installed_at IS NULL",
+            params![dep, merge_commit, checked_for],
+        )?;
+        Ok(())
+    }
+
+    /// Records that the installed headwork contains the merge of item `dep`: its edges waiting for the install are met, and the
+    /// dependency block of each dependent is settled in the same transaction. Returns the dependents.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn mark_dependency_installed(
+        &mut self,
+        dep: i64,
+        by: Actor,
+    ) -> Result<Vec<i64>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let dependants: Vec<i64> = tx
+            .prepare(
+                "SELECT item_id FROM backlog_deps WHERE depends_on_id = ?1 AND needs = 'installed' AND installed_at IS NULL
+                 ORDER BY item_id",
+            )?
+            .query_map(params![dep], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        tx.execute(
+            &format!(
+                "UPDATE backlog_deps SET installed_at = {NOW} WHERE depends_on_id = ?1 AND needs = 'installed' AND installed_at IS NULL"
+            ),
+            params![dep],
+        )?;
+        for dependant in &dependants {
+            settle_dependency_block(&tx, *dependant, by)?;
+        }
+        tx.commit()?;
+        Ok(dependants)
     }
 
     /// Removes the dependency and logs `backlog-undepended`; the dependency block of the item is settled again in the same

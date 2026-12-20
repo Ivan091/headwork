@@ -292,6 +292,7 @@ fn add_replan(
         kind: None,
         parent: Some(epic.id),
         after: Vec::new(),
+        installed: Vec::new(),
         plan: ItemPlan {
             brief: Some(brief),
             task_kind: Some(EXPLORE_KIND.to_owned()),

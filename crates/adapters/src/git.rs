@@ -204,6 +204,17 @@ pub trait GitHost: fmt::Debug {
     /// Returns [`GitHostError`] when the host cannot answer.
     fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError>;
 
+    /// The commit a merged pull request left on its base branch, `None` while the host names none (not merged, or not
+    /// told). The default names none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer.
+    fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
+        let _ = url;
+        Ok(None)
+    }
+
     /// Every comment on the pull request at `url` that a person could have left: its conversation comments, the
     /// bodies of its reviews (reviews without a body left out) and the comments of its review threads, in one request.
     /// Each carries the id of its thread when it sits in one. At most the first 100 of each list are read.
@@ -554,6 +565,30 @@ impl GitHost for Gh {
             });
         }
         parse_pr_text(&ran.stdout).map_err(|source| GitHostError::Parse {
+            command: shown,
+            source,
+        })
+    }
+
+    fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
+        let args = ["pr", "view", url, "--json", "mergeCommit"];
+        let shown = args.join(" ");
+        let mut command = Command::new(&self.program);
+        command.args(args);
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.clone(),
+                message: error.to_string(),
+            },
+        })?;
+        if !ran.success() {
+            return Err(GitHostError::Failed {
+                command: shown,
+                message: ran.stderr.trim().to_owned(),
+            });
+        }
+        parse_merge_commit(&ran.stdout).map_err(|source| GitHostError::Parse {
             command: shown,
             source,
         })
@@ -1459,6 +1494,28 @@ pub fn means_no_pr(stderr: &str) -> bool {
     stderr.contains("no pull requests found")
 }
 
+/// Parses the JSON of `gh pr view --json mergeCommit`: the commit's id, `None` for a pull request that is not merged.
+///
+/// # Errors
+///
+/// Returns the JSON error when the text is not the expected object.
+pub fn parse_merge_commit(text: &str) -> Result<Option<String>, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Commit {
+        oid: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct View {
+        merge_commit: Option<Commit>,
+    }
+    let view: View = serde_json::from_str(text)?;
+    Ok(view
+        .merge_commit
+        .and_then(|commit| commit.oid)
+        .filter(|oid| !oid.is_empty()))
+}
+
 /// Parses the JSON of `gh pr view --json number,state,url,createdAt,title,headRefName,headRefOid,
 /// statusCheckRollup,reviewDecision,mergeable,mergedAt`.
 ///
@@ -1656,6 +1713,7 @@ pub struct PostedReply {
 pub struct FakeGit {
     prs: RefCell<HashMap<String, PrInfo>>,
     texts: RefCell<HashMap<String, String>>,
+    merge_commits: RefCell<HashMap<String, String>>,
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
@@ -1701,6 +1759,13 @@ impl FakeGit {
         self.texts
             .borrow_mut()
             .insert(url.to_owned(), text.to_owned());
+    }
+
+    /// Sets the commit the pull request at `url` left on its base branch.
+    pub fn set_merge_commit(&self, url: &str, commit: &str) {
+        self.merge_commits
+            .borrow_mut()
+            .insert(url.to_owned(), commit.to_owned());
     }
 
     /// Makes every read of a pull request's text fail (`down`) or work again.
@@ -1878,6 +1943,17 @@ impl GitHost for FakeGit {
         Ok(self.texts.borrow().get(url).cloned().unwrap_or_default())
     }
 
+    fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
+        if self.lookups_down.get() {
+            return Err(GitHostError::Failed {
+                command: "pr view".to_owned(),
+                message: "host unavailable".to_owned(),
+            });
+        }
+        Ok(self.merge_commits.borrow().get(url).cloned())
+    }
+
     fn pr_comments(&self, url: &str) -> Result<Vec<PrComment>, GitHostError> {
         self.reads.borrow_mut().push(url.to_owned());
         if self.comments_down.get() {
@@ -2023,6 +2099,24 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
+
+    #[test]
+    fn the_merge_commit_is_read_from_the_view() {
+        let merged = r#"{"mergeCommit":{"oid":"abc123"}}"#;
+        assert_eq!(
+            parse_merge_commit(merged).ok().flatten().as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            parse_merge_commit(r#"{"mergeCommit":null}"#).ok(),
+            Some(None)
+        );
+        assert_eq!(
+            parse_merge_commit(r#"{"mergeCommit":{"oid":""}}"#).ok(),
+            Some(None)
+        );
+        assert!(parse_merge_commit("nope").is_err());
+    }
 
     #[test]
     fn the_activity_listing_reads_state_stamps_and_the_next_cursor() {

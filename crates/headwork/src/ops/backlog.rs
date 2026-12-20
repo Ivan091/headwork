@@ -5,9 +5,10 @@ use std::fmt::Write as _;
 use anyhow::Result;
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
-    BacklogStatus, BlockReason, ItemBrief, ItemKind, ItemStatus, LimitedField, MoveVia, OutputKind,
-    Relation, Target, TaskHolds, TooLong, analysis_brief, analysis_slug, block_note_from_error,
-    check_length, child_refusal, clean_note, item_brief, item_slug, runner_brief,
+    BacklogStatus, BlockReason, DepNeeds, ItemBrief, ItemKind, ItemStatus, LimitedField, MoveVia,
+    OutputKind, Relation, Target, TaskHolds, TooLong, analysis_brief, analysis_slug,
+    block_note_from_error, check_length, child_refusal, clean_note, item_brief, item_slug,
+    runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::wip::ColumnKey;
@@ -225,6 +226,7 @@ pub fn add_item_for(
     task: Option<TaskId>,
 ) -> Result<BacklogItem> {
     check_request_lengths(request)?;
+    check_installable(store, env, &request.shape.installed)?;
     let title = request
         .title
         .as_deref()
@@ -331,11 +333,42 @@ pub(super) fn draft_of(store: &Store, request: &AddRequest) -> Result<BacklogDra
 /// item not in the backlog or blocked, a blocked item that does not return to the backlog, a cancelled dependency, a
 /// cycle) or the store fails; nothing changes then.
 pub fn depend(store: &mut Store, env: &Env<'_>, id: i64, deps: &[i64]) -> Result<Change> {
+    depend_needing(store, env, id, deps, DepNeeds::Merged)
+}
+
+/// As [`depend`], each dependency waited for until `needs`: merged, or merged and installed in headwork.
+///
+/// # Errors
+///
+/// As [`depend`]; an `installed` edge is also refused on an item outside the project headwork installs from.
+pub fn depend_needing(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    deps: &[i64],
+    needs: DepNeeds,
+) -> Result<Change> {
     if backlog_actor(env.actor) == BacklogActor::Worker {
         return Err(Refusal::guard("a worker does not change dependencies: ask the user").into());
     }
-    let item = store.add_backlog_dependencies(id, deps, env.actor, None)?;
+    if needs == DepNeeds::Installed {
+        check_installable(store, env, deps)?;
+    }
+    let item = store.add_backlog_dependencies_needing(id, deps, needs, env.actor, None)?;
     Ok(changed(&[item]))
+}
+
+/// Refuses an `installed` edge on any of `deps` that is not an item of the project headwork installs from.
+///
+/// # Errors
+///
+/// Fails naming the dependency and its project, or when an item is unknown.
+pub fn check_installable(store: &Store, env: &Env<'_>, deps: &[i64]) -> Result<()> {
+    for dep in deps {
+        let item = store.backlog_item(*dep)?;
+        super::installs::check_installable(env, *dep, &item.draft.project)?;
+    }
+    Ok(())
 }
 
 /// Removes the dependency of `id` on `dep` and exports; the item's dependency block is settled again: unblocked when nothing

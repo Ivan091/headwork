@@ -117,6 +117,8 @@ pub struct DepFacts {
     pub parent: Option<DepParent>,
     /// The first day it may start, when that is still ahead.
     pub held_until: Option<String>,
+    /// Whether it is done but not yet in the installed headwork, for the dependent whose edge needs the install.
+    pub awaiting_install: bool,
 }
 
 /// One dependency: how it stands, what starts it, and why it stays out of "start all".
@@ -130,12 +132,16 @@ pub struct DepState {
     pub skip: Option<String>,
 }
 
+/// The label of a dependency that is done but not yet in the installed headwork.
+pub const AWAITING_INSTALL: &str = "merged, not installed";
+
 fn state(label: &str, action: Option<DepAction>) -> (String, Option<DepAction>) {
     (label.to_owned(), action)
 }
 
 fn standing(facts: &DepFacts) -> (String, Option<DepAction>) {
     match (facts.status, facts.reason) {
+        (ItemStatus::Done, _) if facts.awaiting_install => state(AWAITING_INSTALL, None),
         (ItemStatus::Done, _) => state("done", None),
         (ItemStatus::Cancelled, _) => state("cancelled", None),
         _ if facts.owner == BacklogOwner::User => state("for you", None),
@@ -199,6 +205,7 @@ fn waits(item: &BacklogItem, items: &[BacklogItem]) -> bool {
             .iter()
             .find(|other| other.id == *dep)
             .is_some_and(|other| other.draft.status.kind() != ItemStatus::Done)
+            || item.uninstalled_deps.contains(dep)
     })
 }
 
@@ -218,6 +225,9 @@ pub fn dep_frontier(item: i64, items: &[BacklogItem]) -> Vec<i64> {
                 continue;
             };
             if found.draft.status.kind() == ItemStatus::Done {
+                if current.uninstalled_deps.contains(&dep) && seen.insert(dep) {
+                    frontier.insert(dep);
+                }
                 continue;
             }
             if !seen.insert(dep) {
@@ -251,6 +261,7 @@ mod tests {
             work: None,
             parent: None,
             held_until: None,
+            awaiting_install: false,
         }
     }
 
@@ -396,6 +407,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: deps.to_vec(),
+            uninstalled_deps: Vec::new(),
             go_at: None,
             results_read_at: None,
             title: String::new(),
@@ -491,5 +503,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_done_dependency_awaiting_the_install_waits_with_no_action_and_holds_the_frontier() {
+        let waiting = DepFacts {
+            awaiting_install: true,
+            ..facts(ItemStatus::Done)
+        };
+        let state = dep_action(&waiting);
+        assert_eq!(
+            (state.label.as_str(), state.action, state.skip),
+            (AWAITING_INSTALL, None, None)
+        );
+        assert_eq!(dep_action(&facts(ItemStatus::Done)).label, "done");
+        let mut next = node(2, BacklogStatus::Backlog, &[1]);
+        let done = node(1, BacklogStatus::Done, &[]);
+        assert!(
+            dep_frontier(2, &[next.clone(), done.clone()]).is_empty(),
+            "met"
+        );
+        next.uninstalled_deps = vec![1];
+        assert_eq!(
+            dep_frontier(2, &[next, done]),
+            vec![1],
+            "done but not installed: it still holds the item"
+        );
     }
 }

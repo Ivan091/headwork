@@ -982,11 +982,64 @@ impl Store {
                     })
                     .count()
                     > 0,
-            dependency: self.dependency(task.depends_on)?,
+            dependency: self.start_dependency(&task)?,
             fable: self.fable_gate(&task)?,
             machine: machine_mode(&self.conn)?,
             dispatch: crate::dispatch::gate_in(&self.conn, id)?,
         })
+    }
+
+    fn start_dependency(&self, task: &Task) -> Result<Dependency, StoreError> {
+        let dependency = self.dependency(task.depends_on)?;
+        if !matches!(dependency, Dependency::None | Dependency::Merged) {
+            return Ok(dependency);
+        }
+        let held: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM backlog_items i JOIN backlog_deps d ON d.item_id = i.id
+                            WHERE i.task_id = ?1 AND d.needs = 'installed' AND d.installed_at IS NULL)",
+            params![task.id.0],
+            |row| row.get(0),
+        )?;
+        Ok(if held {
+            Dependency::MergedNotInstalled
+        } else {
+            dependency
+        })
+    }
+
+    /// The commit of the headwork the newest `update-installed` event names: its `commit` when the event has one, else the
+    /// commit inside its `to` version line (`<version> (<commit>, schema <n>)`). `None` before any update was installed, or
+    /// when the build had no commit (`dev`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn installed_commit(&self) -> Result<Option<String>, StoreError> {
+        let data: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT data FROM events WHERE type = 'update-installed' ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(data) = data else {
+            return Ok(None);
+        };
+        let value: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
+        let named = value
+            .get("commit")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let from_line = || {
+            let line = value.get("to")?.as_str()?;
+            let (_, rest) = line.split_once('(')?;
+            let (commit, _) = rest.split_once(',')?;
+            Some(commit.trim().to_owned())
+        };
+        Ok(named
+            .or_else(from_line)
+            .filter(|commit| !commit.is_empty() && commit.bytes().all(|b| b.is_ascii_hexdigit())))
     }
 
     fn dependency(&self, depends_on: Option<TaskId>) -> Result<Dependency, StoreError> {

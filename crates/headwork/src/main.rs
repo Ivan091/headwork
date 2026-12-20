@@ -1098,6 +1098,9 @@ enum BacklogAction {
         /// The items it waits for; repeatable.
         #[arg(long = "on", value_name = "ID", required = true)]
         on: Vec<i64>,
+        /// Wait until each is merged and installed in headwork, not only merged; allowed only on items of the headwork project.
+        #[arg(long)]
+        installed: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -3330,6 +3333,7 @@ fn backlog_change_command(
                     kind: epic.then_some(headwork_core::backlog::ItemKind::Epic),
                     parent,
                     after,
+                    installed: Vec::new(),
                     plan: headwork_store::ItemPlan {
                         brief,
                         ..headwork_store::ItemPlan::default()
@@ -3461,8 +3465,21 @@ fn backlog_order_command(
     let actor = Identity::resolve(ctx.home, store)?.actor();
     let act = |act: &mut dyn FnMut(&Env<'_>) -> Result<list::Change>| ctx.with_actor(actor, act);
     let (done, json) = match action {
-        BacklogAction::Depend { id, on, json } => {
-            (act(&mut |env| list::depend(store, env, id, &on))?, json)
+        BacklogAction::Depend {
+            id,
+            on,
+            installed,
+            json,
+        } => {
+            let needs = if installed {
+                headwork_core::backlog::DepNeeds::Installed
+            } else {
+                headwork_core::backlog::DepNeeds::Merged
+            };
+            (
+                act(&mut |env| list::depend_needing(store, env, id, &on, needs))?,
+                json,
+            )
         }
         BacklogAction::Undepend { id, on, json } => {
             (act(&mut |env| list::undepend(store, env, id, on))?, json)

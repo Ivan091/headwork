@@ -203,6 +203,25 @@ fn refused_start(facts: StartFacts) -> Refusal {
 }
 
 #[test]
+fn a_merged_but_uninstalled_dependency_has_its_own_refusal() {
+    assert_eq!(
+        refused_start(StartFacts {
+            dependency: Dependency::MergedNotInstalled,
+            ..FREE
+        }),
+        Refusal::DependencyNotInstalled,
+        "merged, not installed"
+    );
+    for dependency in [Dependency::None, Dependency::Merged] {
+        assert_eq!(
+            headwork_core::lifecycle::check_start(&StartFacts { dependency, ..FREE }),
+            Ok(()),
+            "{dependency:?}"
+        );
+    }
+}
+
+#[test]
 fn a_gone_dependency_has_its_own_refusal() {
     assert_eq!(
         refused_start(StartFacts {
@@ -774,7 +793,8 @@ fn start_facts() -> impl Strategy<Value = StartFacts> {
         Just(Dependency::None),
         Just(Dependency::Merged),
         Just(Dependency::Waiting),
-        Just(Dependency::Gone)
+        Just(Dependency::Gone),
+        Just(Dependency::MergedNotInstalled)
     ];
     let fable = prop_oneof![
         Just(FableGate::NotNeeded),
@@ -925,7 +945,10 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
             matches!(f.machine, MachineMode::Normal | MachineMode::Resuming)
                 && f.dispatch.lets_start()
                 && !f.main_only_kind_busy
-                && !matches!(f.dependency, Dependency::Waiting | Dependency::Gone)
+                && !matches!(
+                    f.dependency,
+                    Dependency::Waiting | Dependency::Gone | Dependency::MergedNotInstalled
+                )
                 && f.fable != FableGate::Waiting
         }
         Trigger::SessionStarted(f) => f.session_matches && f.launcher_alive,

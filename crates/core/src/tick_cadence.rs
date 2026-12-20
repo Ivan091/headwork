@@ -69,6 +69,7 @@ pub const STAGES: [(&str, Cadence); 44] = [
     ("desk_reload", Cadence::Slow),
     ("config", Cadence::Slow),
     ("migrations", Cadence::Slow),
+    ("installs", Cadence::Slow),
     ("epics", Cadence::Slow),
     ("items", Cadence::Slow),
     ("store_backup", Cadence::Slow),

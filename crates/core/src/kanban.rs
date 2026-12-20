@@ -19,8 +19,8 @@ use serde::Serialize;
 use crate::TaskState;
 use crate::TaskStatus;
 use crate::backlog::{
-    BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, DepAction, DepFacts, DepParent,
-    DepWork, ItemKind, ItemStatus, ReturnTo, UnreadResult, dep_action,
+    AWAITING_INSTALL, BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, DepAction,
+    DepFacts, DepParent, DepWork, ItemKind, ItemStatus, ReturnTo, UnreadResult, dep_action,
 };
 use crate::wip::{ColumnKey, Wip};
 use crate::{ChecksState, Mergeable};
@@ -204,6 +204,9 @@ pub fn dep_facts(
     marks: &Marks,
     today: &BacklogDate,
 ) -> DepFacts {
+    let awaiting_install = all
+        .iter()
+        .any(|item| item.uninstalled_deps.contains(&dep.id));
     let epics: BTreeMap<i64, &BacklogItem> = all
         .iter()
         .filter(|item| item.kind == ItemKind::Epic)
@@ -238,6 +241,7 @@ pub fn dep_facts(
             .as_ref()
             .filter(|date| *date > today)
             .map(ToString::to_string),
+        awaiting_install,
     }
 }
 
@@ -591,8 +595,15 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
             let open: Vec<String> = card
                 .deps
                 .iter()
-                .filter(|dep| dep.status.is_open())
-                .map(|dep| format!("#{}", dep.id))
+                .filter_map(|dep| {
+                    if dep.status.is_open() {
+                        Some(format!("#{}", dep.id))
+                    } else if dep.label == AWAITING_INSTALL {
+                        Some(format!("#{} ({AWAITING_INSTALL})", dep.id))
+                    } else {
+                        None
+                    }
+                })
                 .collect();
             Some(if open.is_empty() {
                 "planned".to_owned()
@@ -1035,6 +1046,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: Vec::new(),
+            uninstalled_deps: Vec::new(),
             go_at: None,
             results_read_at: None,
             title: String::new(),

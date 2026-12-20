@@ -242,6 +242,7 @@ impl World {
                             .and_then(Value::as_array)
                             .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
                             .unwrap_or_default(),
+                        installed: Vec::new(),
                         plan: headwork_store::ItemPlan::default(),
                     },
                 };
@@ -3442,7 +3443,7 @@ impl World {
 fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Visible plan");
-    let mut measured = vec![("epic explorer", 19_700, w.listed_bytes(&explorer))];
+    let mut measured = vec![("epic explorer", 19_900, w.listed_bytes(&explorer))];
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Weigh the idea");
     measured.push(("analyzer", 15_000, w.listed_bytes(&analyzer)));
