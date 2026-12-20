@@ -61,6 +61,7 @@ fn world_with(items: &str, plan_folder: bool) -> World {
     );
     let mut config = Config::parse_tuned(&text, "test").unwrap();
     config.dispatch.max_analyzers = 0;
+    config.dispatch.max_in_progress_per_project = 0;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))

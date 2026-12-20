@@ -31,7 +31,19 @@ pub fn board_value(
             );
         }
         if let Ok(wip) = super::kanban::wip(store) {
-            object.insert("limits".to_owned(), super::limits::value(&wip));
+            let mut limits = super::limits::value(&wip);
+            if let Some(map) = limits.as_object_mut()
+                && let Ok(held) = store.in_progress_held_by_project()
+            {
+                map.insert(
+                    "per_project".to_owned(),
+                    super::limits::per_project_value(
+                        config.dispatch.max_in_progress_per_project,
+                        &held,
+                    ),
+                );
+            }
+            object.insert("limits".to_owned(), limits);
         }
         if let Ok(count) = super::leftovers::count(store, config) {
             object.insert("rc_leftovers".to_owned(), Value::from(count));

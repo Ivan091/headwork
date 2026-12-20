@@ -112,6 +112,21 @@ impl Store {
     ///
     /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, or a read or write error.
     pub fn claim_item(&mut self, id: i64, by: Actor) -> Result<ItemClaim, StoreError> {
+        self.claim_item_within(id, by, 0)
+    }
+
+    /// [`Store::claim_item`] that also skips when the item's project already holds `per_project` In progress cards (0: no
+    /// per-project limit).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, or a read or write error.
+    pub fn claim_item_within(
+        &mut self,
+        id: i64,
+        by: Actor,
+        per_project: u32,
+    ) -> Result<ItemClaim, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -139,7 +154,8 @@ impl Store {
             )));
         }
         if item.kind != ItemKind::Epic
-            && let Some(why) = crate::column_limits::in_progress_refusal(&tx, by, "item", id)?
+            && let Some(why) =
+                crate::column_limits::in_progress_refusal(&tx, by, "item", id, per_project)?
         {
             tx.commit()?;
             return Ok(ItemClaim::Skipped(why));

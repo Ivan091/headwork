@@ -177,7 +177,7 @@ impl Store {
                 "{now} analyzers hold a slot, max_analyzers {max}"
             )));
         }
-        if let Some(why) = crate::column_limits::in_progress_refusal(&tx, by, "analysis", id)? {
+        if let Some(why) = crate::column_limits::in_progress_refusal(&tx, by, "analysis", id, 0)? {
             tx.commit()?;
             return Ok(AnalysisClaim::Skipped(why));
         }

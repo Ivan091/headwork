@@ -1733,6 +1733,10 @@ pub struct DispatchConfig {
     /// Analyzers alive at once before the analysis runner starts another for an idea never analyzed, counted inside
     /// `[watch] many_sessions`; 0 turns the runner off.
     pub max_analyzers: u32,
+    /// In progress cards one project may hold; the runners skip a project's candidates at the limit while other projects keep
+    /// their own places, and the In progress column limit (`headwork limit set in_progress <n>`) stays the cap of the whole
+    /// machine; 0 sets no per-project limit.
+    pub max_in_progress_per_project: u32,
     /// What a console or desk `backlog_add` does with an item the user planned, when the call names no `start`.
     pub planned_start: PlannedStart,
 }
@@ -1762,6 +1766,7 @@ impl Default for DispatchConfig {
         Self {
             start_now_kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
             max_analyzers: 1,
+            max_in_progress_per_project: 3,
             planned_start: PlannedStart::default(),
         }
     }

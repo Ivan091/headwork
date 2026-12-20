@@ -365,7 +365,12 @@ fn start_child(
             .ok()
             .and_then(|name| env.config.project(&name)),
     );
-    let claim = store.claim_epic_child(id, max_parallel, env.actor)?;
+    let claim = store.claim_epic_child_within(
+        id,
+        max_parallel,
+        env.actor,
+        env.config.dispatch.max_in_progress_per_project,
+    )?;
     let EpicClaim::Claimed(child) = claim else {
         return Ok(false);
     };

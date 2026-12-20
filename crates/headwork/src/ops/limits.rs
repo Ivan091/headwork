@@ -59,6 +59,32 @@ pub fn value(wip: &Wip) -> Value {
         .into()
 }
 
+/// The per-project In progress limit (`null` for none) and the cards each project holds, as the board's `limits.per_project`.
+#[must_use]
+pub fn per_project_value(limit: u32, held: &[(String, u32)]) -> Value {
+    json!({
+        "limit": (limit > 0).then_some(limit),
+        "projects": held.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
+    })
+}
+
+/// The per-project part of the limits line: `per project 3 (headwork 2, me-sim 1)`, or `None` with no limit.
+#[must_use]
+pub fn per_project_line(limit: u32, held: &[(String, u32)]) -> Option<String> {
+    if limit == 0 {
+        return None;
+    }
+    let projects: Vec<String> = held
+        .iter()
+        .map(|(name, count)| format!("{name} {count}"))
+        .collect();
+    Some(if projects.is_empty() {
+        format!("per project {limit}")
+    } else {
+        format!("per project {limit} ({})", projects.join(", "))
+    })
+}
+
 /// What `headwork limit show` prints: every column with its count and limit.
 ///
 /// # Errors
