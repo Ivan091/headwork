@@ -30,6 +30,8 @@ use headwork_adapters::test_guard::REFUSED_LOG;
 const ROLE: &str = "HEADWORK_GUARD_ROLE";
 const PARENT: &str = "HEADWORK_GUARD_PARENT";
 const PID_FILE: &str = "HEADWORK_GUARD_PID_FILE";
+/// A session no one has, so a guard that let a command through could never close a real session (#909).
+const PROBE: &str = "headwork-guard-probe-909";
 
 fn helper(name: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -125,18 +127,16 @@ fn helper_guarded() {
 
     let zellij = ZellijCli::locate(Some(&missing));
     refused(
-        zellij.run(None, &["kill-session", "headwork"]),
-        "kill-session headwork",
+        zellij.run(None, &["kill-session", PROBE]),
+        "kill-session of the probe session",
     );
     refused(
-        zellij.run(None, &["-s", "headwork", "action", "close-tab-by-id", "1"]),
-        "close-tab-by-id in headwork",
+        zellij.run(None, &["-s", PROBE, "action", "close-tab-by-id", "1"]),
+        "close-tab-by-id in the probe session",
     );
     refused(
-        zellij
-            .attach("headwork", Path::new("."))
-            .map(|()| String::new()),
-        "attach headwork",
+        zellij.attach(PROBE, Path::new(".")).map(|()| String::new()),
+        "attach the probe session",
     );
     assert!(
         matches!(
@@ -174,8 +174,8 @@ fn refusals_are_errors_and_each_is_logged() {
     assert_eq!(
         commands,
         [
-            "kill-session headwork",
-            "-s headwork action close-tab-by-id 1",
+            "kill-session headwork-guard-probe-909",
+            "-s headwork-guard-probe-909 action close-tab-by-id 1",
             "kill-session hw-test-guard"
         ],
         "every closing command is logged, attach is not: {closes}"
@@ -215,9 +215,9 @@ fn refusals_are_errors_and_each_is_logged() {
         format!("refused=process {}", std::process::id()),
         format!("refused=process {}", std::process::id()),
         format!("refused=process {}", std::process::id()),
-        "refused=zellij kill-session headwork".to_owned(),
-        "refused=zellij -s headwork action close-tab-by-id 1".to_owned(),
-        "refused=zellij attach -b headwork".to_owned(),
+        "refused=zellij kill-session headwork-guard-probe-909".to_owned(),
+        "refused=zellij -s headwork-guard-probe-909 action close-tab-by-id 1".to_owned(),
+        "refused=zellij attach -b headwork-guard-probe-909".to_owned(),
     ];
     assert_eq!(lines.len(), expected.len(), "one line per refusal: {log}");
     for (line, wanted) in lines.iter().zip(&expected) {

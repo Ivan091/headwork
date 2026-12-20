@@ -193,6 +193,70 @@ pub fn judge_kill(table: &[Process], me: u32, target: u32, spawned: &[Spawned]) 
     }
 }
 
+/// Whether a parent link from `child` to `parent` is real: the child started no earlier than its parent, less the
+/// start slack. Windows keeps a child's recorded parent pid after the parent ends, and pids are reused, so a link to
+/// a process that started later names a program that took the pid over, not the parent.
+const fn linked(parent: &Process, child: &Process) -> bool {
+    child.started.saturating_add(START_SLACK_S) >= parent.started
+}
+
+/// The process `root` followed by its descendants, breadth first, so each process comes after the one it descends
+/// from; empty when `root` does not run.
+///
+/// A link counts only where [`ancestry`] would follow it upward: a process that started before the process its
+/// recorded parent pid names now is not that process's child (#909).
+#[must_use]
+pub fn descendants(table: &[Process], root: u32) -> Vec<&Process> {
+    descend(table, root, |_| true)
+}
+
+fn descend(table: &[Process], root: u32, enter: impl Fn(&Process) -> bool) -> Vec<&Process> {
+    let mut found: Vec<&Process> = find(table, root).into_iter().collect();
+    let mut next = 0;
+    while let Some(parent) = found.get(next).copied() {
+        next += 1;
+        if !enter(parent) {
+            continue;
+        }
+        for child in table {
+            if child.parent == Some(parent.pid)
+                && linked(parent, child)
+                && !found.iter().any(|seen| seen.pid == child.pid)
+            {
+                found.push(child);
+            }
+        }
+    }
+    found
+}
+
+/// Whether a process is a Zellij server: a `zellij` image whose command line holds `--server`. Its command line must
+/// have been read; an empty one is not a server.
+#[must_use]
+pub fn is_zellij_server(process: &Process) -> bool {
+    stem(&process.image) == "zellij" && process.argv.iter().skip(1).any(|arg| arg == "--server")
+}
+
+/// What ending the tree of one process ends, and what it leaves alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreePlan<'a> {
+    /// The processes to end, breadth first from the root: end them in reverse, deepest first.
+    pub victims: Vec<&'a Process>,
+    /// The Zellij servers in the tree (or the root itself), left running with everything under them: ending one ends
+    /// a whole session with all its panes.
+    pub spared: Vec<&'a Process>,
+}
+
+/// The tree of `root` as [`descendants`] finds it, with every Zellij server ([`is_zellij_server`]) and its own
+/// subtree left out and named in [`TreePlan::spared`].
+#[must_use]
+pub fn tree_plan(table: &[Process], root: u32) -> TreePlan<'_> {
+    let (spared, victims) = descend(table, root, |process| !is_zellij_server(process))
+        .into_iter()
+        .partition(|process| is_zellij_server(process));
+    TreePlan { victims, spared }
+}
+
 /// The prefix of a Zellij session a test may close.
 pub const TEST_SESSION_PREFIX: &str = "hw-test-";
 
@@ -735,6 +799,127 @@ mod tests {
         ];
         for (target, expected) in cases {
             assert_eq!(zellij_allowed(&target), expected, "{target:?}");
+        }
+    }
+
+    fn pids(processes: &[&Process]) -> Vec<u32> {
+        processes.iter().map(|process| process.pid).collect()
+    }
+
+    #[test]
+    fn descendants_follow_live_links_breadth_first() {
+        let table = machine();
+        let cases: [(u32, &[u32]); 5] = [
+            (23, &[23, 24, 25, 26]),
+            (25, &[25, 26]),
+            (10, &[10, 11, 12]),
+            (26, &[26]),
+            (4_000_000_000, &[]),
+        ];
+        for (root, expected) in cases {
+            assert_eq!(
+                pids(&descendants(&table, root)),
+                expected,
+                "the tree of {root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stale_parent_link_does_not_adopt_an_older_process() {
+        let mut table = machine();
+        table.push(proc(
+            60,
+            Some(50),
+            "zellij.exe",
+            101,
+            &["zellij", "--server", "s"],
+        ));
+        table.push(proc(61, Some(60), "bash.exe", 102, &["bash"]));
+        table.push(proc(50, Some(1), "conhost.exe", 900, &["conhost"]));
+        table.push(proc(51, Some(50), "git.exe", 901, &["git"]));
+        table.push(proc(52, Some(50), "same-second.exe", 899, &["x"]));
+        assert_eq!(
+            pids(&descendants(&table, 50)),
+            [50, 51, 52],
+            "server 60 started before process 50 took its dead parent's pid, so it is not 50's child"
+        );
+    }
+
+    #[test]
+    fn the_tree_plan_spares_a_zellij_server_and_its_panes() {
+        let mut table = machine();
+        table.push(proc(
+            70,
+            Some(20),
+            "zellij.exe",
+            600,
+            &["zellij", "attach", "-b", "hw-test-x"],
+        ));
+        table.push(proc(
+            71,
+            Some(70),
+            "zellij.exe",
+            601,
+            &["zellij", "--server", "C:/s/hw-test-x"],
+        ));
+        table.push(proc(72, Some(71), "bash.exe", 602, &["bash"]));
+        table.push(proc(73, Some(70), "zellij.exe", 601, &["zellij", "web"]));
+        let plan = tree_plan(&table, 70);
+        assert_eq!(
+            pids(&plan.victims),
+            [70, 73],
+            "the client and a non-server zellij are ended"
+        );
+        assert_eq!(
+            pids(&plan.spared),
+            [71],
+            "the server is spared, and its pane 72 with it"
+        );
+        let root = tree_plan(&table, 71);
+        assert!(
+            root.victims.is_empty(),
+            "a server named as the root is not ended"
+        );
+        assert_eq!(pids(&root.spared), [71]);
+        let unread = vec![proc(80, None, "zellij.exe", 1, &[])];
+        assert_eq!(
+            pids(&tree_plan(&unread, 80).victims),
+            [80],
+            "an unread command line is not a server"
+        );
+    }
+
+    mod random {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn no_descendant_started_before_its_parent(
+                rows in proptest::collection::vec((0u32..30, proptest::option::of(0u32..30), 0u64..20), 0..40),
+                root in 0u32..30,
+            ) {
+                let mut table: Vec<Process> = Vec::new();
+                for (pid, parent, started) in rows {
+                    if table.iter().all(|process| process.pid != pid) {
+                        table.push(proc(pid, parent, "p.exe", started, &[]));
+                    }
+                }
+                let tree = descendants(&table, root);
+                for (at, child) in tree.iter().enumerate().skip(1) {
+                    let parent = tree.iter().take(at).find(|process| Some(process.pid) == child.parent);
+                    prop_assert!(parent.is_some(), "{} follows its parent", child.pid);
+                    prop_assert!(
+                        parent.is_some_and(|parent| child.started + START_SLACK_S >= parent.started),
+                        "{} started before its parent", child.pid
+                    );
+                }
+                let mut seen: Vec<u32> = pids(&tree);
+                seen.sort_unstable();
+                seen.dedup();
+                prop_assert_eq!(seen.len(), tree.len(), "each process once");
+            }
         }
     }
 }

@@ -187,6 +187,34 @@ pub fn kill_refusal(target: u32, caller: &Location<'_>) -> Option<String> {
     }
 }
 
+/// Why ending the tree of `root` is refused: this process runs under a test runner and one of `victims` is not its to end.
+///
+/// `victims` is the tree, root first. The first refusal is logged, naming the root, the process and its image, and the
+/// caller. `None` lets the whole kill through.
+#[must_use]
+pub fn tree_refusal(root: u32, victims: &[u32], caller: &Location<'_>) -> Option<String> {
+    tmp_root()?;
+    let table = read_table();
+    let spawned = read_spawned();
+    let me = std::process::id();
+    victims.iter().find_map(|&victim| {
+        let KillVerdict::Refused(refusal) = test_guard::judge_kill(&table, me, victim, &spawned)
+        else {
+            return None;
+        };
+        let image = table
+            .iter()
+            .find(|process| process.pid == victim)
+            .map_or("?", |process| process.image.as_str());
+        let what = format!("process {victim} ({image}) in the tree of {root}");
+        log_refusal(&table, &what, refusal.describe(), caller);
+        Some(format!(
+            "refused under test to end {what}: {}",
+            refusal.describe()
+        ))
+    })
+}
+
 /// Why a destructive host command is refused, when this process runs under a test runner; the refusal is logged.
 /// Call it only for a command the host's guard watches. `None` lets it through.
 #[must_use]

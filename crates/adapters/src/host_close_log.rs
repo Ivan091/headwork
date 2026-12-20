@@ -198,6 +198,43 @@ impl Closing {
     }
 }
 
+/// Appends the line for a Zellij server a process kill left alone (see [`headwork_core::test_guard::tree_plan`]).
+///
+/// The line holds the time, the Rust caller, this process's pid, the root of the kill and the server's pid. Under a test runner it goes
+/// to the tests' temporary root, as [`Closing::begin`] does, unless [`LOG_PATH_VAR`] is set.
+pub fn spared_server(caller: &Location<'_>, root: u32, server: u32) {
+    let redirect = std::env::var_os(LOG_PATH_VAR).is_none()
+        && crate::test_guard::tmp_root().is_some()
+        && test_guard::under_test(
+            &crate::test_guard::read_table(),
+            std::process::id(),
+            &crate::test_guard::read_spawned(),
+        );
+    let path = if redirect {
+        crate::test_guard::tmp_root().map(|root| root.join(LOG_NAME))
+    } else {
+        log_path()
+    };
+    spared_server_at(path.as_deref(), caller, root, server);
+}
+
+/// [`spared_server`] writing to `path` (none writes nothing).
+pub fn spared_server_at(path: Option<&Path>, caller: &Location<'_>, root: u32, server: u32) {
+    let line = [
+        now(),
+        "spare".to_owned(),
+        "process".to_owned(),
+        format!("kill of {root} leaves zellij server {server}"),
+        format!("caller={caller}"),
+        format!("pid={}", std::process::id()),
+        format!("root={root}"),
+        format!("server={server}"),
+    ]
+    .join("\t")
+        + "\n";
+    append(path, &line);
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -295,6 +332,24 @@ mod tests {
             log_path().is_none_or(|machine| !machine.exists()
                 || !std::fs::read_to_string(machine).unwrap().contains(&marker)),
             "and not in the machine's log"
+        );
+    }
+
+    #[test]
+    fn a_spared_server_names_the_caller_the_root_and_the_server() {
+        let dir = crate::test_tmp::tempdir();
+        let path = dir.path().join(LOG_NAME);
+        spared_server_at(Some(&path), Location::caller(), 40, 41);
+        let written = lines(&path);
+        let fields: Vec<&str> = written[0].split('\t').collect();
+        assert_eq!(&fields[1..3], ["spare", "process"], "{fields:?}");
+        assert!(
+            fields[4].starts_with("caller=") && fields[4].contains("host_close_log.rs"),
+            "{fields:?}"
+        );
+        assert!(
+            fields.contains(&"root=40") && fields.contains(&"server=41"),
+            "{fields:?}"
         );
     }
 

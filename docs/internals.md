@@ -401,6 +401,14 @@ for the target of `judge_kill`). The refusal's caller is the real one: `#[track_
 one line in the machine-wide `host-closes.log` (`host_close_log.rs`, `docs/decisions/2026-12-19-host-close-log.md`,
 `docs/zellij.md`). Decisions: `docs/decisions/2026-12-17-tests-never-end-real-processes.md`.
 
+`kill_tree` and `end_recorded_tree` plan the tree first and the guard judges every process of it, root first; one
+refusal ends nothing and logs the root, the process, its image and the caller. On Windows the tree is
+`test_guard::tree_plan`: a parent link counts only when the child started no earlier than its parent, since Windows keeps
+a dead parent's pid and a program that reuses it must not adopt the old orphans (#909). In production and under test no
+kill ends a Zellij server (a `zellij` image with `--server` on its command line): `kill_tree` and `kill_one` leave it, the
+Windows tree leaves it with its panes, and each one left is a `spare` line in `host-closes.log`
+(`docs/decisions/2026-12-20-stale-parent-kill-tree.md`).
+
 ## The tick loop
 
 `headwork tick --loop` (`ops/tick_loop.rs`) runs `tick_command` repeatedly. The pure decisions are in `core/src/tick_loop.rs`:
