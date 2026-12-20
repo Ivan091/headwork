@@ -4776,3 +4776,35 @@ fn the_claude_plugin_rule_covers_every_role_shell_and_spelling() {
         "the machine-wide plugin loads without the flag"
     );
 }
+
+#[test]
+fn a_session_link_in_a_commit_or_pull_request_text_is_refused() {
+    let scope = worker("sand");
+    let rule = |command: &str| {
+        check_tool(&scope, &bash(command))
+            .verdict()
+            .map(|verdict| verdict.rule)
+    };
+    let refused = Some(RuleId::SessionLinkAttribution);
+    for command in [
+        "git commit -m 'fix: x' -m 'Claude-Session: https://claude.ai/code/session_01ABC'",
+        "git add -A && git commit -m \"fix: x\n\nclaude-session: abc\"",
+        "git commit -F - <<'EOF'\nfix: x\n\nClaude-Session: https://claude.ai/code/session_01ABC\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nfix: x\n\nhttps://claude.ai/code/session_01ABC\nEOF\n)\"",
+        "gh pr create --title t --body 'https://claude.ai/code/session_01ABC'",
+        "gh pr edit 5 --body \"see https://claude.ai/code/session_01ABC\"",
+        "git commit -m x && git push && gh pr create --title t --body-file - <<'EOF'\nhttps://claude.ai/code/session_01\nEOF",
+    ] {
+        assert_eq!(rule(command), refused, "{command}");
+    }
+    for command in [
+        "git commit -m 'fix: x'",
+        "gh pr create --title t --body 'one sentence'",
+        "gh pr view 5",
+        "echo 'Claude-Session: https://claude.ai/code/session_01ABC'",
+        "git log --grep 'claude.ai/code/session_'",
+        "cat > notes.md <<'EOF'\nClaude-Session: x\nEOF",
+    ] {
+        assert_ne!(rule(command), refused, "{command}");
+    }
+}

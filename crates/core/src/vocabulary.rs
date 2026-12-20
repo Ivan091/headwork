@@ -691,6 +691,8 @@ text_enum!(
         WorkerLongJob => "worker-long-job",
         /// A worker runs cargo build, test, clippy or bench, or `check.sh`, outside `headwork gate run` or `heavy.sh`.
         HeavyUngated => "heavy-ungated",
+        /// A commit or pull request text carries a `Claude-Session:` trailer or a claude.ai session link.
+        SessionLinkAttribution => "session-link-attribution",
         /// A worker runs `git reset --soft` onto a remote-tracking ref (`origin/...`, `@{u}`), which a fetch moves under it.
         ResetSoftMoving => "reset-soft-moving",
         /// A worker or an explorer runs a writing `headwork backlog` subcommand (add, done, start, cancel, ...).
@@ -840,7 +842,8 @@ impl RuleId {
             | Self::AskPush
             | Self::ReviewUnfinished
             | Self::SubagentOpus
-            | Self::PrCommentRaw => RuleMode::Enforce,
+            | Self::PrCommentRaw
+            | Self::SessionLinkAttribution => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
