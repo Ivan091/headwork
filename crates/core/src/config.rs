@@ -26,7 +26,7 @@ pub enum ConfigError {
         detail: Box<toml::de::Error>,
     },
     /// A command needs a project and the config names none.
-    #[error("no projects: add a [project.<name>] table to ~/.headwork/config.toml")]
+    #[error("no projects: register one with `headwork project add [path]`")]
     NoProjects,
     /// A project's `done_check` names no task kind or has no command, which would switch the gate off silently.
     #[error("project `{0}`: done_check needs at least one kind and a command")]

@@ -431,7 +431,16 @@ claude processes) and exits 1 on a problem; `headwork shadow-report` lists the w
 
 First run: a machine with no `~/.headwork/config.toml` runs on the defaults with no projects. `board`, `doctor`
 (which warns `no config file, using defaults`), `config check`, `config show` and `tick` all work; a command that needs a
-project says `no projects: add a [project.<name>] table to ~/.headwork/config.toml`. An empty file parses the same way.
+project says `no projects: register one with `headwork project add [path]``. An empty file parses the same way.
+
+Registering a project is one command: `headwork project add [path] [--name N]` writes `[project.N]` with `main` (the git toplevel of
+`path`, default the current folder) and nothing else, since every other key is detected; it creates `config.toml` when missing. The
+name is `--name`, else the `origin` repository name, else the folder name. It refuses a duplicate name, a path already
+registered, a worktree of a known project and a folder that is not a git repository. `headwork project remove N` drops the table
+and refuses while a task of the project is live; `headwork project list [--json]` shows each project's name, main and detected keys.
+Both edits go through `config_file::rewrite` (backup `config.toml.console-backup`, check, rollback). Each prints a reminder that a
+config versioned elsewhere must be updated (here: claude-config's `sync-config`). There is no MCP tool: this is the user's step
+(`docs/decisions/2026-12-20-project-add-remove-list.md`).
 
 What changed in the live setup:
 

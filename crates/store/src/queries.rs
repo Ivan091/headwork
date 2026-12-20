@@ -886,6 +886,19 @@ impl Store {
         Ok(None)
     }
 
+    /// How many tasks of `project` are neither closed, dropped nor failed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn live_task_count(&self, project: &str) -> Result<u32, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE project = ?1 AND state NOT IN ('closed', 'dropped', 'failed')",
+            params![project],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The projects of the live tasks whose slug is `slug`, one entry per task.
     ///
     /// # Errors

@@ -94,6 +94,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Migrate { .. }
         | Command::Backlog(_)
         | Command::Config { .. }
+        | Command::Project { .. }
         | Command::Gate { .. }
         | Command::Wait(_)
         | Command::ReleaseNotes { .. }
@@ -174,6 +175,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
             ConfigAction::Show { .. } | ConfigAction::Reference => None,
             ConfigAction::Check { .. } => Some("config check"),
         },
+        Command::Project { .. } => Some("project"),
         Command::Usage { backfill: true, .. } => Some("usage --backfill"),
         Command::Restore { copy: Some(_), .. } => Some("restore <copy>"),
         Command::Job {

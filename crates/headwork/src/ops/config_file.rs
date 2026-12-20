@@ -69,29 +69,54 @@ pub fn read_text(home: &Home) -> Result<String> {
 /// Fails when `old_text` is empty, missing or found more than once, the file cannot be read or written, or the check of
 /// the edited file fails (the message holds the check's problems and says the edit was rolled back).
 pub fn edit(home: &Home, old_text: &str, new_text: &str) -> Result<String> {
-    let before = read_text(home)?;
     if old_text.is_empty() {
         anyhow::bail!("`old_text` is empty; name the text to replace");
     }
-    match before.matches(old_text).count() {
-        0 => anyhow::bail!(
-            "`old_text` is not in config.toml; read it with `config_show` and copy it exactly"
-        ),
-        1 => {}
-        many => anyhow::bail!(
-            "`old_text` occurs {many} times in config.toml; add surrounding lines so it occurs once"
-        ),
-    }
+    rewrite(home, |before| {
+        match before.matches(old_text).count() {
+            0 => anyhow::bail!(
+                "`old_text` is not in config.toml; read it with `config_show` and copy it exactly"
+            ),
+            1 => {}
+            many => anyhow::bail!(
+                "`old_text` occurs {many} times in config.toml; add surrounding lines so it occurs once"
+            ),
+        }
+        Ok(before.replacen(old_text, new_text, 1))
+    })
+}
+
+/// Replaces `config.toml` with what `change` makes of its text (empty when the file is missing), keeping the backup and
+/// the rollback of [`edit`]. A missing file is created.
+///
+/// # Errors
+///
+/// Fails when `change` does, the file cannot be read or written, or the check of the new file fails (the message holds
+/// the check's problems and says the edit was rolled back).
+pub fn rewrite(home: &Home, change: impl FnOnce(&str) -> Result<String>) -> Result<String> {
+    let before = read_text(home)?;
+    let after = change(&before)?;
     let path = home.config_path();
+    let existed = path.exists();
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("creating {}", folder.display()))?;
+    }
     let backup = path.with_file_name(crate::ops::hook::CONSOLE_CONFIG_BACKUP);
-    std::fs::write(&backup, &before).with_context(|| format!("writing {}", backup.display()))?;
-    std::fs::write(&path, before.replacen(old_text, new_text, 1))
-        .with_context(|| format!("writing {}", path.display()))?;
+    if existed {
+        std::fs::write(&backup, &before)
+            .with_context(|| format!("writing {}", backup.display()))?;
+    }
+    std::fs::write(&path, after).with_context(|| format!("writing {}", path.display()))?;
     let report = check(home);
     if report.ok {
         return Ok(report.to_string());
     }
-    std::fs::write(&path, &before).with_context(|| format!("restoring {}", path.display()))?;
+    if existed {
+        std::fs::write(&path, &before).with_context(|| format!("restoring {}", path.display()))?;
+    } else {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    }
     anyhow::bail!("config.toml was put back as it was; the check said:\n{report}")
 }
 

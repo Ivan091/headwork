@@ -58,6 +58,7 @@ pub mod place;
 pub mod plugin_files;
 pub mod pr_comments;
 pub mod pr_items;
+pub mod project;
 pub mod proposals;
 pub mod propose;
 pub mod prs;
