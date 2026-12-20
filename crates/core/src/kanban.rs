@@ -204,9 +204,6 @@ pub fn dep_facts(
     marks: &Marks,
     today: &BacklogDate,
 ) -> DepFacts {
-    let awaiting_install = all
-        .iter()
-        .any(|item| item.uninstalled_deps.contains(&dep.id));
     let epics: BTreeMap<i64, &BacklogItem> = all
         .iter()
         .filter(|item| item.kind == ItemKind::Epic)
@@ -241,7 +238,7 @@ pub fn dep_facts(
             .as_ref()
             .filter(|date| *date > today)
             .map(ToString::to_string),
-        awaiting_install,
+        awaiting_install: false,
     }
 }
 
@@ -935,7 +932,15 @@ fn card(
             .deps
             .iter()
             .filter_map(|id| all.iter().find(|other| other.id == *id))
-            .map(|other| DepLabel::of(other, &dep_facts(other, all, marks, today)))
+            .map(|other| {
+                DepLabel::of(
+                    other,
+                    &DepFacts {
+                        awaiting_install: item.uninstalled_deps.contains(&other.id),
+                        ..dep_facts(other, all, marks, today)
+                    },
+                )
+            })
             .collect(),
         waiting: waiting.contains(&item.id),
         held: item

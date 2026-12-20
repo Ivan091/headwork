@@ -78,6 +78,10 @@ pub fn settle(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Set
         return Ok(settled);
     };
     for dep in pending {
+        if let Some(error) = &dep.recent_error {
+            settled.errors.push((dep.item, error.clone()));
+            continue;
+        }
         if dep.checked_for.as_deref() == Some(installed.as_str()) {
             settled.waiting.push(dep.item);
             continue;
@@ -98,7 +102,11 @@ pub fn settle(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Set
                 store.note_install_check(dep.item, None, Some(&installed))?;
                 settled.waiting.push(dep.item);
             }
-            Err(error) => settled.errors.push((dep.item, format!("{error:#}"))),
+            Err(error) => {
+                let message = format!("{error:#}");
+                store.note_install_failure(dep.item, &message)?;
+                settled.errors.push((dep.item, message));
+            }
         }
     }
     Ok(settled)

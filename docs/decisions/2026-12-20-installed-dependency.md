@@ -23,3 +23,11 @@ Choices taken:
   (a flag), the chip label `merged, not installed`, and `dep_frontier` keeps such a dependency as a leaf.
 
 Migration: none beyond the store migration, which headwork applies itself.
+
+Review round 1 (PR #607), settled in a follow-up:
+
+- The install marks of an edge (`installed_at`, `merge_commit`, `checked_for`, and the read failure below) are cleared when the dependency leaves `done` or becomes `done` again, so a second merge is never judged by the first one's facts.
+- A failed read is remembered (`read_failed_at`, `read_error`, migration 0073) and tried again after ten minutes; meanwhile the stored error keeps the `tick-error` standing.
+- The chip, the stage label and `dep_view` take "merged, not installed" from the rendered dependent's own `uninstalled_deps`, not from any dependent.
+- The start refusal uses the same predicate as the item block: the dependency is done and its edge is not marked.
+- The newest `update-installed` event wins over the running build's commit on purpose: the running process may be older than the installed binary, and only `update` writes the event after an install. A binary installed by hand is not seen until the next update; the user then runs `headwork update`.

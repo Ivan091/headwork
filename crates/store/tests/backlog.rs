@@ -2255,3 +2255,53 @@ fn a_shaped_add_records_its_installed_dependencies() {
     by_user(&mut store, a, Target::Done, None).unwrap();
     assert_eq!(store.backlog_item(item.id).unwrap().uninstalled_deps, [a]);
 }
+
+#[test]
+fn a_reopened_dependency_loses_its_install_marks() {
+    use headwork_core::backlog::DepNeeds;
+    let (mut store, _) = store();
+    let (a, b) = (add(&mut store, "a"), add(&mut store, "b"));
+    store
+        .add_backlog_dependencies_needing(b, &[a], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    by_user(&mut store, a, Target::Done, None).unwrap();
+    store.note_install_check(a, Some("m1"), Some("i1")).unwrap();
+    store.mark_dependency_installed(a, Actor::Tick).unwrap();
+    assert_eq!(status_of(&store, b), BacklogStatus::Backlog);
+    by_user(&mut store, a, Target::Backlog, None).unwrap();
+    assert_eq!(status_of(&store, b).kind(), ItemStatus::Blocked, "reopened");
+    by_user(&mut store, a, Target::Done, None).unwrap();
+    let again = store.backlog_item(b).unwrap();
+    assert_eq!(
+        again.uninstalled_deps,
+        [a],
+        "the second merge is not installed"
+    );
+    let pending = store.installs_pending().unwrap();
+    assert_eq!(
+        (
+            pending[0].merge_commit.clone(),
+            pending[0].checked_for.clone()
+        ),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_failed_read_waits_and_is_remembered_with_its_error() {
+    use headwork_core::backlog::DepNeeds;
+    let (mut store, _) = store();
+    let (a, b) = (add(&mut store, "a"), add(&mut store, "b"));
+    store
+        .add_backlog_dependencies_needing(b, &[a], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    by_user(&mut store, a, Target::Done, None).unwrap();
+    assert_eq!(store.installs_pending().unwrap()[0].recent_error, None);
+    store.note_install_failure(a, "host down").unwrap();
+    assert_eq!(
+        store.installs_pending().unwrap()[0].recent_error.as_deref(),
+        Some("host down")
+    );
+    store.note_install_check(a, None, Some("i1")).unwrap();
+    assert_eq!(store.installs_pending().unwrap()[0].recent_error, None);
+}

@@ -996,7 +996,8 @@ impl Store {
         }
         let held: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM backlog_items i JOIN backlog_deps d ON d.item_id = i.id
-                            WHERE i.task_id = ?1 AND d.needs = 'installed' AND d.installed_at IS NULL)",
+                            JOIN backlog_items t ON t.id = d.depends_on_id
+                            WHERE i.task_id = ?1 AND d.needs = 'installed' AND d.installed_at IS NULL AND t.status = 'done')",
             params![task.id.0],
             |row| row.get(0),
         )?;

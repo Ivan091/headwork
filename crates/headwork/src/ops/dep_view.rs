@@ -2,7 +2,9 @@
 //! turns into a label and an action.
 
 use anyhow::Result;
-use headwork_core::backlog::{BacklogItem, DepState, ItemStatus, dep_action, dep_frontier};
+use headwork_core::backlog::{
+    BacklogItem, DepFacts, DepState, ItemStatus, dep_action, dep_frontier,
+};
 use headwork_core::kanban::dep_facts;
 use headwork_store::{BacklogFilter, ItemRef, ItemView, Store};
 
@@ -35,7 +37,10 @@ pub fn frontier(store: &Store, id: i64) -> Result<Vec<FrontierDep>> {
         .into_iter()
         .filter_map(|dep| items.iter().find(|item| item.id == dep))
         .map(|item| FrontierDep {
-            state: dep_action(&dep_facts(item, &items, &marks, &today)),
+            state: dep_action(&DepFacts {
+                awaiting_install: item.draft.status.kind() == ItemStatus::Done,
+                ..dep_facts(item, &items, &marks, &today)
+            }),
             item: item.clone(),
         })
         .collect())
@@ -73,9 +78,18 @@ pub fn annotate(store: &Store, view: &mut ItemView) -> Result<()> {
         .collect();
     let marks = marks(store, &open)?;
     let today = store.backlog_today()?;
+    let uninstalled = items
+        .iter()
+        .find(|item| item.id == view.id)
+        .map(|item| item.uninstalled_deps.clone())
+        .unwrap_or_default();
     for dep in &mut view.deps {
         if let Some(item) = items.iter().find(|item| item.id == dep.id) {
-            let state = dep_action(&dep_facts(item, &items, &marks, &today));
+            let awaiting_install = uninstalled.contains(&dep.id);
+            let state = dep_action(&DepFacts {
+                awaiting_install,
+                ..dep_facts(item, &items, &marks, &today)
+            });
             dep.label = Some(state.label);
             dep.action = state.action;
             dep.skip = state.skip;

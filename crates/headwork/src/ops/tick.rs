@@ -681,7 +681,6 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::DispatchPausedLong)
     }
 
-    /// Keeps the standing finding `epic-runner-error` for each epic in progress whose runner step failed last, and
     /// Tells the store which done dependencies of an `installed` edge the installed headwork now contains, so the items that
     /// wait for them start. A dependency that cannot be read stays not installed and is named in a `tick-error`.
     fn installs(&mut self) -> Result<()> {
@@ -700,6 +699,7 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
+    /// Keeps the standing finding `epic-runner-error` for each epic in progress whose runner step failed last, and
     /// `epic-churn` for each epic the runner blocked after `[epics] max_replans` re-plans, while
     /// that churn block stands (`Store::epic_churn_blocked`, `docs/backlog.md`, section 13).
     fn epics(&mut self) -> Result<()> {

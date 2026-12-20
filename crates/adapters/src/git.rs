@@ -1714,6 +1714,7 @@ pub struct FakeGit {
     prs: RefCell<HashMap<String, PrInfo>>,
     texts: RefCell<HashMap<String, String>>,
     merge_commits: RefCell<HashMap<String, String>>,
+    merge_commit_reads: std::cell::Cell<u64>,
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
@@ -1759,6 +1760,12 @@ impl FakeGit {
         self.texts
             .borrow_mut()
             .insert(url.to_owned(), text.to_owned());
+    }
+
+    /// How many times a merge commit was asked for.
+    #[must_use]
+    pub const fn merge_commit_reads(&self) -> u64 {
+        self.merge_commit_reads.get()
     }
 
     /// Sets the commit the pull request at `url` left on its base branch.
@@ -1944,6 +1951,8 @@ impl GitHost for FakeGit {
     }
 
     fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
+        self.merge_commit_reads
+            .set(self.merge_commit_reads.get() + 1);
         self.lookups.set(self.lookups.get() + 1);
         if self.lookups_down.get() {
             return Err(GitHostError::Failed {

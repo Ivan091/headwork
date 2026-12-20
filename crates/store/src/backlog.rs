@@ -140,6 +140,8 @@ pub struct PendingInstall {
     pub merge_commit: Option<String>,
     /// The installed commit it was last checked against, if any.
     pub checked_for: Option<String>,
+    /// The error of a read that failed in the last ten minutes, if any: the read waits.
+    pub recent_error: Option<String>,
 }
 
 /// Where a new item sits: its kind, its epic, the items it waits for, and what its explorer planned for its spawn.
@@ -1247,6 +1249,13 @@ pub(crate) fn write_move_logged(
     )?;
     if let Some(task) = task {
         link_item_task(tx, id, TaskId(task), Some(step.kind))?;
+    }
+    if before.draft.status.kind() == ItemStatus::Done || step.to.kind() == ItemStatus::Done {
+        tx.execute(
+            "UPDATE backlog_deps SET installed_at = NULL, merge_commit = NULL, checked_for = NULL, read_failed_at = NULL,
+             read_error = NULL WHERE depends_on_id = ?1",
+            params![id],
+        )?;
     }
     let go_cleared = before.go_at.is_some() && step.kind.ends_go();
     if go_cleared {
@@ -2486,7 +2495,8 @@ impl Store {
         Ok(self
             .conn
             .prepare(
-                "SELECT t.id, t.project, t.task_id, max(d.merge_commit), max(d.checked_for)
+                "SELECT t.id, t.project, t.task_id, max(d.merge_commit), max(d.checked_for), max(d.read_error),
+                        max(d.read_failed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes'))
                  FROM backlog_deps d JOIN backlog_items t ON t.id = d.depends_on_id
                  WHERE d.needs = 'installed' AND d.installed_at IS NULL AND t.status = 'done' GROUP BY t.id ORDER BY t.id",
             )?
@@ -2497,6 +2507,12 @@ impl Store {
                     task: row.get::<_, Option<i64>>(2)?.map(TaskId),
                     merge_commit: row.get(3)?,
                     checked_for: row.get(4)?,
+                    recent_error: row
+                        .get::<_, Option<bool>>(6)?
+                        .unwrap_or(false)
+                        .then(|| row.get::<_, Option<String>>(5))
+                        .transpose()?
+                        .flatten(),
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -2515,9 +2531,25 @@ impl Store {
         checked_for: Option<&str>,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE backlog_deps SET merge_commit = coalesce(?2, merge_commit), checked_for = ?3
-             WHERE depends_on_id = ?1 AND needs = 'installed' AND installed_at IS NULL",
+            "UPDATE backlog_deps SET merge_commit = coalesce(?2, merge_commit), checked_for = ?3, read_failed_at = NULL,
+             read_error = NULL WHERE depends_on_id = ?1 AND needs = 'installed' AND installed_at IS NULL",
             params![dep, merge_commit, checked_for],
+        )?;
+        Ok(())
+    }
+
+    /// Records that reading the install fact of item `dep` failed with `error`, so the tick tries again only after a pause.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn note_install_failure(&mut self, dep: i64, error: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            &format!(
+                "UPDATE backlog_deps SET read_failed_at = {NOW}, read_error = ?2
+                 WHERE depends_on_id = ?1 AND needs = 'installed' AND installed_at IS NULL"
+            ),
+            params![dep, error],
         )?;
         Ok(())
     }

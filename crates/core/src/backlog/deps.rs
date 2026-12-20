@@ -9,7 +9,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::UnknownWord;
-use crate::backlog::{BacklogStatus, BlockReason, ItemStatus, ReturnTo, Target};
+use crate::backlog::{AWAITING_INSTALL, BacklogStatus, BlockReason, ItemStatus, ReturnTo, Target};
 use crate::vocabulary::text_enum;
 
 text_enum!(
@@ -240,7 +240,7 @@ impl WaitingDependencies {
             .chain(
                 self.uninstalled
                     .iter()
-                    .map(|id| format!("#{id} (merged, not installed)")),
+                    .map(|id| format!("#{id} ({AWAITING_INSTALL})")),
             )
             .chain(self.cancelled.iter().map(|id| format!("#{id} (cancelled)")))
             .collect::<Vec<_>>()
@@ -284,12 +284,10 @@ pub fn dependency_block(status: &BacklogStatus, waiting: &WaitingDependencies) -
                 .map(|dep| (BlockReason::Depends, format!("#{dep}")))
         })
         .or_else(|| {
-            waiting.uninstalled.first().map(|dep| {
-                (
-                    BlockReason::Depends,
-                    format!("#{dep} (merged, not installed)"),
-                )
-            })
+            waiting
+                .uninstalled
+                .first()
+                .map(|dep| (BlockReason::Depends, format!("#{dep} ({AWAITING_INSTALL})")))
         });
     match (wanted, held) {
         (Some((reason, note)), current) if current != Some((reason, Some(note.as_str()))) => {
