@@ -422,7 +422,8 @@ pub enum Refusal {
     ReportMissing,
     /// The task's pull request is still open.
     #[error(
-        "the task's pull request is still open: merge it, or have it closed, before finishing; to leave it open, block your item with reason event and `done` outcome partial, \
+        "the task's pull request is still open: merge it, or have it closed, before finishing; to leave it open, \
+         block your item with reason event and `done` outcome partial, \
          or ask the user to close (AskUserQuestion headed Close)"
     )]
     PrOpen,

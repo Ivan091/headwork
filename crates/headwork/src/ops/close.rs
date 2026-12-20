@@ -411,8 +411,9 @@ pub fn begin_own_close(
     begin_checked_close(store, env, git, id, CloseGoBy::Task, false)
 }
 
-/// Like [`begin_own_close`] for a `done` with outcome `partial`: when the task's item is blocked with reason `event`, the
-/// close is a wait for an event that leaves an open pull request stays open and does not refuse it.
+/// Like [`begin_own_close`] for a `done` with outcome `partial`.
+///
+/// When an item of the task is blocked with reason `event`, an open pull request stays open and does not refuse the close.
 ///
 /// # Errors
 ///
