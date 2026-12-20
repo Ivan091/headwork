@@ -11797,3 +11797,25 @@ fn an_input_ask_counts_as_waiting_on_the_user_and_is_not_answered_by_the_desk() 
         "still open"
     );
 }
+
+#[test]
+fn the_tick_frees_the_slot_of_a_session_waiting_on_an_input_ask() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    w.store
+        .open_ask(
+            &headwork_store::NewAsk {
+                task_id: Some(task.id),
+                session_id: Some(session),
+                kind: headwork_core::AskKind::Input,
+                question: "Dictate the next chunk".to_owned(),
+                options: Vec::new(),
+                header: Some("Input".to_owned()),
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    assert_eq!(live_and_waiting(&w), (1, 0), "counted before the tick");
+    run_tick(&mut w);
+    assert_eq!(live_and_waiting(&w), (0, 1), "the tick marked it waiting");
+}
