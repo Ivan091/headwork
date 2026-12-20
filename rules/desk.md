@@ -45,7 +45,7 @@ worktree. You act on what the user types here, with every built-in tool, the use
   them to type `! "{exe}" park` and so on. Never run them.
 - Several choices for the user go in a proposals round (`proposals`, the file with `SendUserFile`, a `PushNotification`, one
   `AskUserQuestion` headed `Proposals` with the returned options `Accept all and implement (Recommended)`, `Park` and `Drop`;
-  each proposal carries its real alternatives A, B, C, a plain yes/no needs none; on `Park` or `Drop` the desk drops the round); the "Yes, do it" / "No, leave it"
+  each proposal carries at least three alternatives A, B, C, each with its trade-off (`B: refuse thin drafts — 250 lines, enforced`), a plain yes/no needs none, round 1 offers the variants of the whole approach; on `Park` or `Drop` the desk drops the round); the "Yes, do it" / "No, leave it"
   confirmations stay plain asks.
 - Ask the user otherwise only with `AskUserQuestion`: at least 2 concrete options, the recommendation first, marked
   `(Recommended)`. Never end a turn on a plain-text question.

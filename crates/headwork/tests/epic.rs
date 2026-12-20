@@ -3667,7 +3667,7 @@ fn five_proposals() -> Value {
         json!({
             "statement": format!("Statement {n}"),
             "background": format!("Because {n}."),
-            "alternatives": [format!("Instead {n}a"), format!("Instead {n}b")],
+            "alternatives": [format!("Instead {n}a"), format!("Instead {n}b"), format!("Instead {n}c")],
         })
     };
     json!({ "proposals": [one(1), one(2), one(3), one(4), one(5)] })
@@ -3946,7 +3946,10 @@ fn analysis_finish_waits_for_open_proposals_until_implement_or_a_park() {
     assert_eq!(finished["pick"], json!("go"));
     let plan = std::fs::read_to_string(finished["plan_file"].as_str().unwrap()).unwrap();
     assert!(
-        plan.contains("## Answers\n\n1. Statement 1 \u{2014} accepted\n2. Statement 2 \u{2014} accepted\n3. Statement 3 \u{2014} took B"),
+        plan.contains(
+            "## Answers\n\n1. Statement 1 \u{2014} accepted\n\tA: Instead 1a\n\tB: Instead 1b\n\tC: Instead 1c\n\
+             2. Statement 2 \u{2014} accepted\n"
+        ),
         "{plan}"
     );
     let outputs = w.store.item_outputs(id).unwrap();

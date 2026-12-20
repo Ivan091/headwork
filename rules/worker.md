@@ -16,9 +16,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - On a backlog item, start with `item_show` (it and its epic); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
 - Proceed without asking where the brief or defaults decide; record open choices in the decisions.
 - Two or more open choices: a proposals round (`proposals`, `SendUserFile`, `PushNotification`, one `AskUserQuestion`
-  headed `Proposals` with the returned options; real alternatives A, B, C each). `Park`: stop, `item_block` `decision`
+  headed `Proposals` with the returned options; 3+ variants A, B, C with trade-offs). `Park`: stop, `item_block` `decision`
   (`parked at proposals round N`), `done` `partial`. `Drop`: report `dropped by the user`, stop, `done` `partial`.
-- One choice: ask with `AskUserQuestion`: concrete options (at least 2), never "needs changes" or
+- One choice: ask with `AskUserQuestion`: concrete options (2+), never "needs changes" or
   "other", recommendation first, marked `(Recommended)`; send a `PushNotification` just before. headwork shows the
   blocked state itself; never set one yourself.
 - Merge, on `merge: ask` only: stage first (PR open, checks green, preview sent), then ask, header `Merge`, the action in

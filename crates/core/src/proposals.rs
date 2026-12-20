@@ -14,6 +14,8 @@ pub const MIN_PROPOSALS: usize = 2;
 pub const MAX_PROPOSALS: usize = 10;
 /// The most alternatives one proposal offers.
 pub const MAX_ALTERNATIVES: usize = 4;
+/// The fewest alternatives a new proposal offers when it offers any, and the fewest one proposal of a first round offers.
+pub const MIN_VARIANTS: usize = 3;
 
 /// The header of the `AskUserQuestion` that puts a round to the user.
 pub const PROPOSALS_HEADER: &str = "Proposals";
@@ -104,6 +106,23 @@ pub enum ProposalError {
         /// How many were given.
         count: usize,
     },
+    /// A new proposal offers one or two alternatives.
+    #[error(
+        "proposal {number}: offer at least {MIN_VARIANTS} alternatives A, B, C, each with its trade-off, or none for a plain yes/no; \
+         not {count}"
+    )]
+    TooFewAlternatives {
+        /// The proposal.
+        number: u8,
+        /// How many were given.
+        count: usize,
+    },
+    /// The first round has no proposal with the variants of the whole approach.
+    #[error(
+        "round 1 must offer the variants of the whole approach: give at least one proposal {MIN_VARIANTS} or more alternatives A, B, C, \
+         each with its trade-off"
+    )]
+    FirstRoundWithoutVariants,
     /// An alternative has the wrong letter or an empty text.
     #[error(
         "proposal {number}: alternatives are lettered A, B, C, D in order with a non-empty text; `{letter}` is wrong here"
@@ -178,6 +197,17 @@ impl Proposal {
     }
 }
 
+fn strip_letter_prefix(text: &str, letter: char) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(':' | '.')) if first.eq_ignore_ascii_case(&letter) => {
+            chars.as_str().trim().to_owned()
+        }
+        _ => trimmed.to_owned(),
+    }
+}
+
 fn clean_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.lines().any(|line| line.starts_with("## "))
 }
@@ -244,15 +274,27 @@ impl Round {
             .map(|proposal| proposal.number)
             .fold(highest_used, u8::max);
         let mut proposals = carried;
+        let mut has_variants = false;
         for draft in drafts {
             highest = highest
                 .checked_add(1)
                 .ok_or(ProposalError::NumbersExhausted)?;
+            let count = draft.alternatives.len();
+            if (1..MIN_VARIANTS).contains(&count) {
+                return Err(ProposalError::TooFewAlternatives {
+                    number: highest,
+                    count,
+                });
+            }
+            has_variants |= count >= MIN_VARIANTS;
             let alternatives = draft
                 .alternatives
                 .into_iter()
                 .zip(LETTERS.into_iter().chain(std::iter::repeat('?')))
-                .map(|(text, letter)| Alternative { letter, text })
+                .map(|(text, letter)| Alternative {
+                    letter,
+                    text: strip_letter_prefix(&text, letter),
+                })
                 .collect();
             proposals.push(Proposal {
                 number: highest,
@@ -261,7 +303,11 @@ impl Round {
                 alternatives,
             });
         }
-        Self::new(number, proposals)
+        let round = Self::new(number, proposals)?;
+        if number == 1 && !has_variants {
+            return Err(ProposalError::FirstRoundWithoutVariants);
+        }
+        Ok(round)
     }
 
     /// The round's number.
@@ -645,8 +691,10 @@ fn parse_single_number(text: &str) -> Option<u32> {
     found
 }
 
-/// The Markdown of a round: the read-as line when there is a previous reading, the open count, then each proposal as a bold
-/// statement with its background and alternatives folded under a `<details>` block.
+/// The Markdown of a round.
+///
+/// The read-as line when there is a previous reading, the open count, then each proposal as a bold statement with its
+/// alternatives on tab-indented lines and its background folded under a `<details>` block.
 #[must_use]
 pub fn render_markdown(round: &Round, previous: Option<&Reading>) -> String {
     let mut blocks: Vec<String> = Vec::new();
@@ -660,22 +708,13 @@ pub fn render_markdown(round: &Round, previous: Option<&Reading>) -> String {
             proposal.number,
             proposal.statement.trim()
         ));
-        let mut folded = format!(
-            "<details><summary>Why this</summary>\n\n{}\n\n",
-            proposal.background.trim()
-        );
         if !proposal.alternatives.is_empty() {
-            let items: Vec<String> = proposal
-                .alternatives
-                .iter()
-                .map(|alt| format!("- {}. {}", alt.letter, alt.text.trim()))
-                .collect();
-            folded.push_str("Alternatives:\n\n");
-            folded.push_str(&items.join("\n"));
-            folded.push_str("\n\n");
+            blocks.push(tab_lines(&proposal.alternatives, None));
         }
-        folded.push_str("</details>");
-        blocks.push(folded);
+        blocks.push(format!(
+            "<details><summary>Why this</summary>\n\n{}\n\n</details>",
+            proposal.background.trim()
+        ));
     }
     blocks.join("\n\n") + "\n"
 }
@@ -693,23 +732,31 @@ pub fn render_ask_text(round: &Round, previous: Option<&Reading>) -> String {
         round.proposals().len()
     ));
     for proposal in round.proposals() {
-        let alternatives: Vec<String> = proposal
-            .alternatives
-            .iter()
-            .map(|alt| format!("{}: {}", alt.letter, alt.text.trim()))
-            .collect();
-        let shown = if alternatives.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", alternatives.join(" · "))
-        };
         lines.push(format!(
-            "{}. {}{shown}",
+            "{}. {}",
             proposal.number,
             proposal.statement.trim()
         ));
+        if !proposal.alternatives.is_empty() {
+            lines.push(tab_lines(&proposal.alternatives, None));
+        }
     }
     lines.join("\n")
+}
+
+fn tab_lines(alternatives: &[Alternative], taken: Option<char>) -> String {
+    alternatives
+        .iter()
+        .map(|alt| {
+            let mark = if taken == Some(alt.letter) {
+                " \u{2190} taken"
+            } else {
+                ""
+            };
+            format!("\t{}: {}{mark}", alt.letter, alt.text.trim())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The decided proposals as a numbered list: `N. <statement> — accepted` or `N. <statement> — took B: <alternative>`, or
@@ -720,20 +767,30 @@ pub fn render_decisions(decided: &[(Proposal, Decision)]) -> String {
         .iter()
         .filter_map(|(proposal, decision)| {
             let statement = proposal.statement.trim();
+            let listed = |head: String, taken: Option<char>| {
+                if proposal.alternatives.is_empty() {
+                    head
+                } else {
+                    format!("{head}\n{}", tab_lines(&proposal.alternatives, taken))
+                }
+            };
             match decision {
                 Decision::Open => None,
-                Decision::Accepted => Some(format!(
-                    "{}. {statement}{ANSWER_SEPARATOR}accepted",
-                    proposal.number
+                Decision::Accepted => Some(listed(
+                    format!("{}. {statement}{ANSWER_SEPARATOR}accepted", proposal.number),
+                    None,
                 )),
                 Decision::Alternative(letter) => {
                     let text = proposal
                         .alternative(*letter)
                         .map(|alt| format!(": {}", alt.text.trim()))
                         .unwrap_or_default();
-                    Some(format!(
-                        "{}. {statement}{ANSWER_SEPARATOR}took {letter}{text}",
-                        proposal.number
+                    Some(listed(
+                        format!(
+                            "{}. {statement}{ANSWER_SEPARATOR}took {letter}{text}",
+                            proposal.number
+                        ),
+                        Some(*letter),
                     ))
                 }
             }
@@ -1043,7 +1100,7 @@ mod tests {
         Draft {
             statement: format!("new {tag}"),
             background: String::from("why"),
-            alternatives: vec![String::from("x"), String::from("y")],
+            alternatives: vec![String::from("x"), String::from("y"), String::from("z")],
         }
     }
 
@@ -1060,7 +1117,7 @@ mod tests {
             .iter()
             .map(|a| a.letter)
             .collect();
-        assert_eq!(letters, ['A', 'B']);
+        assert_eq!(letters, ['A', 'B', 'C']);
     }
 
     #[test]
@@ -1075,6 +1132,81 @@ mod tests {
             Round::next(2, vec![proposal(1, 0)], 255, vec![draft("a")]),
             Err(ProposalError::NumbersExhausted)
         );
+    }
+
+    fn with_alternatives(count: usize) -> Draft {
+        let mut made = draft("v");
+        made.alternatives = (0..count).map(|n| format!("alt {n}")).collect();
+        made
+    }
+
+    #[test]
+    fn a_new_proposal_with_one_or_two_alternatives_is_refused() {
+        for count in [1, 2] {
+            assert_eq!(
+                Round::next(2, vec![proposal(1, 0)], 1, vec![with_alternatives(count)]),
+                Err(ProposalError::TooFewAlternatives { number: 2, count })
+            );
+        }
+        for count in [0, 3, 4] {
+            assert!(
+                Round::next(2, vec![proposal(1, 0)], 1, vec![with_alternatives(count)]).is_ok(),
+                "{count}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_round_needs_a_proposal_with_three_alternatives() {
+        assert_eq!(
+            Round::next(
+                1,
+                vec![],
+                0,
+                vec![with_alternatives(0), with_alternatives(0)]
+            ),
+            Err(ProposalError::FirstRoundWithoutVariants)
+        );
+        assert!(
+            Round::next(
+                1,
+                vec![],
+                0,
+                vec![with_alternatives(0), with_alternatives(3)]
+            )
+            .is_ok()
+        );
+        assert!(
+            Round::next(
+                2,
+                vec![],
+                0,
+                vec![with_alternatives(0), with_alternatives(0)]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_matching_letter_prefix_is_stripped() {
+        let mut made = with_alternatives(3);
+        made.alternatives = ["A: one", "b. two", "C:three"].map(String::from).to_vec();
+        let round = Round::next(2, vec![proposal(1, 0)], 1, vec![made]).expect("round");
+        let texts: Vec<&str> = round.proposals()[1]
+            .alternatives
+            .iter()
+            .map(|a| a.text.as_str())
+            .collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+        assert_eq!(strip_letter_prefix("B: A: x", 'B'), "A: x");
+        assert_eq!(strip_letter_prefix("A: x", 'B'), "A: x");
+        assert_eq!(strip_letter_prefix("Auth: x", 'A'), "Auth: x");
+    }
+
+    #[test]
+    fn stored_rounds_with_zero_or_two_alternatives_still_read() {
+        let round = Round::new(1, vec![proposal(1, 0), proposal(2, 2)]).expect("stored round");
+        assert_eq!(round.proposals().len(), 2);
     }
 
     #[test]
@@ -1119,9 +1251,10 @@ mod tests {
         );
         assert!(text.contains("because 4"), "{text}");
         assert!(
-            text.contains("Alternatives:\n\n- A. option A\n- B. option B\n"),
+            text.contains("4. **statement 4**\n\n\tA: option A\n\tB: option B\n\n<details>"),
             "{text}"
         );
+        assert!(!text.contains("Alternatives:"), "{text}");
         assert!(text.contains("</details>"), "{text}");
         let first = render_markdown(&round, None);
         assert!(first.starts_with("2 open\n"), "{first}");
@@ -1142,8 +1275,12 @@ mod tests {
         assert_eq!(
             lines[2..],
             [
-                "4. statement 4 (A: option A · B: option B)",
-                "5. statement 5 (A: option A · B: option B)"
+                "4. statement 4",
+                "\tA: option A",
+                "\tB: option B",
+                "5. statement 5",
+                "\tA: option A",
+                "\tB: option B"
             ]
         );
         assert!(!text.contains("because"), "{text}");
@@ -1210,7 +1347,7 @@ mod tests {
         let mut long = proposal(1, 1);
         long.alternatives[0].text = "x".repeat(300);
         let round = Round::new(1, vec![long, proposal(2, 0)]).expect("valid round");
-        assert!(render_ask_text(&round, None).contains(&format!("(A: {})", "x".repeat(300))));
+        assert!(render_ask_text(&round, None).contains(&format!("\tA: {}", "x".repeat(300))));
     }
 
     #[test]
@@ -1224,7 +1361,7 @@ mod tests {
         ];
         assert_eq!(
             render_decisions(&decided),
-            "1. statement 1 \u{2014} accepted\n3. use X \u{2014} took B: option B"
+            "1. statement 1 \u{2014} accepted\n3. use X \u{2014} took B: option B\n\tA: option A\n\tB: option B \u{2190} taken"
         );
         assert_eq!(render_decisions(&[]), "none");
     }
