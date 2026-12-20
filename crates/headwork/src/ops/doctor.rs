@@ -194,7 +194,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         Ok(_) if !d.home.config_path().exists() => checks.push(Check::warn(
             "config",
             "no config file, using defaults",
-            "add a [project.<name>] table to ~/.headwork/config.toml to manage a project",
+            "run `headwork project add [path]` to manage a project",
         )),
         Ok(config) => checks.push(Check::ok(
             "config",

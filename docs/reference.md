@@ -724,6 +724,34 @@ Print `docs/reference.md`: every config key with its default and allowed values,
 
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork project`
+
+Register, unregister and list the projects in `~/.headwork/config.toml` (`docs/operations.md`)
+
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork project add`
+
+Register the git repository holding PATH (default: the current folder) as `[project.<name>]` with its `main`; every other key is detected. Creates `config.toml` when it is missing
+
+- `<path>`: A folder inside the repository
+- `--name`: The project name: else the repository name of `origin`, else the folder name
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork project remove`
+
+Remove a project's table from `config.toml`. Refused while a live task of the project runs
+
+- `<name>`: The project name
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork project list`
+
+List the projects: name, main checkout and the keys detected from the repository
+
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork gate`
 
 Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots (`docs/decisions/2026-11-26-gates-in-headwork.md`)

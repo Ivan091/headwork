@@ -457,6 +457,11 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Register, unregister and list the projects in `~/.headwork/config.toml` (`docs/operations.md`).
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
     /// Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots
     /// (`docs/decisions/2026-11-26-gates-in-headwork.md`).
     Gate {
@@ -1402,6 +1407,31 @@ enum MigrateAction {
     },
 }
 
+/// What `project` does.
+#[derive(Debug, Subcommand)]
+enum ProjectAction {
+    /// Register the git repository holding PATH (default: the current folder) as `[project.<name>]` with its `main`; every
+    /// other key is detected. Creates `config.toml` when it is missing.
+    Add {
+        /// A folder inside the repository.
+        path: Option<PathBuf>,
+        /// The project name: else the repository name of `origin`, else the folder name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Remove a project's table from `config.toml`. Refused while a live task of the project runs.
+    Remove {
+        /// The project name.
+        name: String,
+    },
+    /// List the projects: name, main checkout and the keys detected from the repository.
+    List {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// What `config` does.
 #[derive(Debug, Subcommand)]
 enum ConfigAction {
@@ -1985,6 +2015,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             return release_notes_command(&from_tag, &to, no_store, out);
         }
         Command::Config { action } => return config_command(&action, out),
+        Command::Project { action } => return project_command(action, out),
         Command::Launch {
             task,
             resume,
@@ -2285,6 +2316,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Wait(_)
         | Command::Flow { .. }
         | Command::Config { .. }
+        | Command::Project { .. }
         | Command::Migrate { .. }
         | Command::ReleaseNotes { .. }
         | Command::Hook { .. }
@@ -4480,6 +4512,37 @@ fn config_command(action: &ConfigAction, out: &mut impl Write) -> Result<ExitCod
         } => config_show(&home, (*origin, *defaults, *json), out),
         ConfigAction::Reference => reference_command(out),
     }
+}
+
+fn project_command(action: ProjectAction, out: &mut impl Write) -> Result<ExitCode> {
+    let home = Home::locate()?;
+    match action {
+        ProjectAction::Add { path, name } => {
+            let line = headwork::ops::project::add(&home, path.as_deref(), name.as_deref())?;
+            out.write_all(line.as_bytes())?;
+        }
+        ProjectAction::Remove { name } => {
+            let line = headwork::ops::project::remove(&home, &name)?;
+            out.write_all(line.as_bytes())?;
+        }
+        ProjectAction::List { json } => {
+            let projects = headwork::ops::project::list(&home)?;
+            if json {
+                json_out(out, &projects)?;
+            } else {
+                for project in projects {
+                    writeln!(
+                        out,
+                        "{}	{}	{}",
+                        project.name,
+                        project.main,
+                        project.detected.join("; ")
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn reference_command(out: &mut impl Write) -> Result<ExitCode> {
