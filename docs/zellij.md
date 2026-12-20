@@ -58,6 +58,10 @@ leak into every later pane: `ensure_workspace` removes every variable starting w
 `ZELLIJ_SESSION_NAME` and `ZELLIJ_PANE_ID` from the child's environment (headwork may itself run in a Zellij pane) and sets
 `ZELLIJ_PANE_ID` only to aim `run` and `prompt notify` at one pane.
 
+Every Zellij CLI call sets `MSYS2_ARG_CONV_EXCL=*` so Git Bash passes its arguments (`run -- /s/...`) unconverted, but a call that
+may start the server (`attach -b`, the hidden client) removes it, so no pane inherits it and native tools keep MSYS path
+conversion. The launcher (`headwork launch`) and the job runner remove it as well, which covers servers that already carry it.
+
 Panes get `ZELLIJ=0`, `ZELLIJ_SESSION_NAME` and `ZELLIJ_PANE_ID` (a bare number). The surface a program runs in is
 therefore `<ZELLIJ_SESSION_NAME>:<ZELLIJ_PANE_ID>` (`HostKind::surface_from_env`); the three variables are in
 `resume::SURFACE_VARS`, so detached children (park, restart, resume, close) do not inherit a surface.

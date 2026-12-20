@@ -441,7 +441,15 @@ pub fn program_for(program: &str, shell: &Path) -> PathBuf {
 }
 
 /// The process that runs a job: the program itself, or `headwork gate run <class> -- <program>` for a gated job.
+///
+/// Either way the job does not see `MSYS2_ARG_CONV_EXCL`, which a pane of an older Zellij server may carry.
 fn job_command(job: &JobRow, program: &str, args: &[String], shell: &Path) -> Command {
+    let mut command = job_process(job, program, args, shell);
+    command.env_remove(headwork_adapters::host::zellij::MSYS2_ARG_CONV_VAR);
+    command
+}
+
+fn job_process(job: &JobRow, program: &str, args: &[String], shell: &Path) -> Command {
     let Some(class) = job.gate else {
         let mut command = Command::new(program_for(program, shell));
         command.args(args);
@@ -543,6 +551,21 @@ mod tests {
         let plain = job_command(&row(None), "cargo", &args, shell);
         assert_eq!(plain.get_program(), "cargo");
         assert_eq!(line(&plain), ["test"]);
+    }
+
+    #[test]
+    fn a_job_does_not_see_the_msys2_switch() {
+        let shell = Path::new("bash");
+        for gate in [None, Some(GateClass::Gpu)] {
+            let command = job_command(&row(gate), "cargo", &[], shell);
+            let setting = command
+                .get_envs()
+                .find(|(key, _)| *key == "MSYS2_ARG_CONV_EXCL");
+            assert_eq!(
+                setting,
+                Some((std::ffi::OsStr::new("MSYS2_ARG_CONV_EXCL"), None))
+            );
+        }
     }
 
     #[test]

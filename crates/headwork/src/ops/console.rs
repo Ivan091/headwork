@@ -644,6 +644,7 @@ pub fn session_command(
     command
         .args(rest)
         .current_dir(dir)
+        .env_remove(headwork_adapters::host::zellij::MSYS2_ARG_CONV_VAR)
         .env(ENV_SESSION, id)
         .env(ENV_ROLE, profile.role.as_str())
         .env(ENV_HOME, home.root())
