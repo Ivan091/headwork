@@ -284,6 +284,40 @@ fn an_epic_child_claim_stops_at_the_in_progress_limit() {
 }
 
 #[test]
+fn an_epic_child_claim_stops_at_the_per_project_limit() {
+    let mut store = Store::open_in_memory().unwrap();
+    let epic = add(
+        &mut store,
+        "The epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    )
+    .id;
+    start(&mut store, epic);
+    let shape = ItemShape {
+        parent: Some(epic),
+        ..ItemShape::default()
+    };
+    let a = add(&mut store, "A", &shape).id;
+    let b = add(&mut store, "B", &shape).id;
+    assert!(matches!(
+        store.claim_epic_child_within(a, 0, Actor::Tick, 1).unwrap(),
+        EpicClaim::Claimed(_)
+    ));
+    let refused = store.claim_epic_child_within(b, 0, Actor::Tick, 1).unwrap();
+    let EpicClaim::Skipped(why) = refused else {
+        unreachable!("{refused:?}")
+    };
+    assert!(why.contains("per-project limit is 1"), "{why}");
+    assert!(matches!(
+        store.claim_epic_child_within(b, 0, Actor::Tick, 2).unwrap(),
+        EpicClaim::Claimed(_)
+    ));
+}
+
+#[test]
 fn an_analysis_claim_counts_the_cards_in_progress_and_not_the_claims_not_started() {
     let mut store = Store::open_in_memory().unwrap();
     store

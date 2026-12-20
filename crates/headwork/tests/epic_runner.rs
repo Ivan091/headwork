@@ -751,6 +751,36 @@ fn the_session_room_is_shared_by_every_epic_of_a_pass_and_held_is_logged_once() 
     assert_eq!(held[0]["limit"], serde_json::json!(1));
 }
 
+const SECOND_PROJECT: &str = "[project.second]\nmain = \"@DIR@/demo\"\nworktree_new = \"builtin\"\n\
+    worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
+    allowed_repos = [\"acme/second\"]\n";
+
+#[test]
+fn the_per_project_limit_holds_one_project_back_while_another_starts_in_the_same_pass() {
+    let mut rig = world_with("max_parallel = 0\n", SECOND_PROJECT);
+    rig.config.dispatch.max_in_progress_per_project = 1;
+    let home_epic = rig.epic("Home epic");
+    let first = rig.child(home_epic, "Home first", &[]);
+    let held_back = rig.child(home_epic, "Home second", &[]);
+    let other_epic = rig.epic_in("second", "Second epic");
+    let second = rig.child(other_epic, "Second piece", &[]);
+    rig.move_to(second, "second");
+    for _ in 0..2 {
+        rig.pump();
+    }
+    assert_eq!(rig.status(first), BacklogStatus::InProgress);
+    assert_eq!(
+        rig.status(held_back),
+        BacklogStatus::Backlog,
+        "demo holds its one place"
+    );
+    assert_eq!(
+        rig.status(second),
+        BacklogStatus::InProgress,
+        "another project keeps its own"
+    );
+}
+
 #[test]
 fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reach_the_task() {
     let mut rig = world_with(
