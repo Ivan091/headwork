@@ -11453,3 +11453,112 @@ fn a_lost_job_of_an_interrupted_task_waits_for_the_task() {
     assert!(started.is_empty(), "{started:?}");
     assert!(w.store.job(job).unwrap().unwrap().is_lost());
 }
+
+fn installed_event(w: &World, commit: &str) {
+    w.store
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            "update-installed",
+            &serde_json::json!({
+                "tag": null, "from": "old", "to": format!("dev ({commit}, schema 1)"), "commit": commit, "checkout": null,
+            }),
+        )
+        .unwrap();
+}
+
+#[test]
+fn an_installed_edge_holds_its_item_until_the_installed_commit_holds_the_merge() {
+    use headwork_core::backlog::{BacklogActor, DepNeeds, ItemStatus, Target};
+    let mut w = world();
+    w.config.update.project = ProjectName::new("demo").unwrap();
+    let main = w.dir.path().join("demo");
+    let base = git(&main, &["rev-parse", "HEAD"]);
+    std::fs::write(main.join("merged.txt"), "one").unwrap();
+    git(&main, &["add", "merged.txt"]);
+    git(&main, &["commit", "-m", "feat: merged"]);
+    let merge = git(&main, &["rev-parse", "HEAD"]);
+    let task = spawn_task(&mut w, "sand");
+    let ids = add_demo_items(&mut w, &["Dependency", "Dependent"]);
+    let (dep, next) = (ids[0], ids[1]);
+    w.store
+        .add_backlog_dependencies_needing(next, &[dep], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    let done =
+        headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(dep, &done).unwrap();
+    assert_eq!(item_status(&w, next).kind(), ItemStatus::Blocked);
+    assert_eq!(w.store.backlog_item(next).unwrap().uninstalled_deps, [dep]);
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE backlog_items SET task_id = ?1 WHERE id = ?2",
+            rusqlite::params![task.id.0, dep],
+        )
+        .unwrap();
+    let url = "https://github.com/acme/demo/pull/7";
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: "acme/demo",
+                number: 7,
+                url,
+                state: "merged",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.git.set_merge_commit(url, &merge);
+    installed_event(&w, &base);
+    let report = run_tick(&mut w);
+    assert_eq!(
+        item_status(&w, next).kind(),
+        ItemStatus::Blocked,
+        "the installed commit predates the merge"
+    );
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::TickError),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(count(&w, "dependency-installed"), 0);
+    installed_event(&w, &merge);
+    run_tick(&mut w);
+    assert_eq!(
+        item_status(&w, next),
+        headwork_core::backlog::BacklogStatus::Backlog
+    );
+    assert_eq!(count(&w, "dependency-installed"), 1);
+    assert_eq!(
+        w.store.backlog_item(next).unwrap().uninstalled_deps,
+        Vec::<i64>::new()
+    );
+}
+
+#[test]
+fn an_unreadable_merge_commit_keeps_the_item_blocked_and_names_the_dependency() {
+    use headwork_core::backlog::{BacklogActor, DepNeeds, ItemStatus, Target};
+    let mut w = world();
+    w.config.update.project = ProjectName::new("demo").unwrap();
+    let main = w.dir.path().join("demo");
+    let base = git(&main, &["rev-parse", "HEAD"]);
+    let ids = add_demo_items(&mut w, &["Dependency", "Dependent"]);
+    w.store
+        .add_backlog_dependencies_needing(ids[1], &[ids[0]], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    let done =
+        headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(ids[0], &done).unwrap();
+    installed_event(&w, &base);
+    let report = run_tick(&mut w);
+    assert_eq!(item_status(&w, ids[1]).kind(), ItemStatus::Blocked);
+    assert!(
+        rules(&report).contains(&(FindingId::TickError, Status::Standing)),
+        "{:?}",
+        rules(&report)
+    );
+}
