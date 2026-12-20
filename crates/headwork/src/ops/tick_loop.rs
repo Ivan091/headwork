@@ -290,7 +290,7 @@ pub fn run<W: Write>(
         if let Err(error) = start_log_afresh(home.root()) {
             writeln!(out, "tick-loop: {error:#}")?;
         }
-        match home.load_config() {
+        match home.reload_config() {
             Ok(config) => {
                 table.set_every(every_of(&config));
                 fast_s = fast_of(&config);

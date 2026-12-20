@@ -3907,7 +3907,7 @@ fn mcp_command() -> Result<ExitCode> {
     let git = git_host(&home);
     let identity = Identity::resolve_serving(&store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
-        if let Ok(fresh) = home.load_config()
+        if let Ok(fresh) = home.reload_config()
             && fresh != config
         {
             store

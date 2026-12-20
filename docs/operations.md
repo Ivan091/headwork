@@ -429,9 +429,11 @@ Milestone 7 installed headwork for real, with every rule and tick stage at its m
 (binary, PATH, config, store, the terminal host and, on Zellij, its version, exited sessions and attached client, gh, claude, plugin entry, hooks file, rule modes, disk, deprecated config keys,
 claude processes) and exits 1 on a problem; `headwork shadow-report` lists the would-deny events by rule id.
 
-First run: a machine with no `~/.headwork/config.toml` runs on the defaults with no projects. `board`, `doctor`
-(which warns `no config file, using defaults`), `config check`, `config show` and `tick` all work; a command that needs a
-project says `no projects: register one with `headwork project add [path]``. An empty file parses the same way.
+First run: a machine with no `~/.headwork/config.toml` runs on the defaults with no projects. `board`, `doctor` (which
+warns `no config file, using defaults`), `config check`, `config show` and `tick` (which finds no project to watch) all work.
+`console --project` and `backlog groom` say `no projects: register one with `headwork project add [path]``;
+`spawn` and `queue` still report an unknown project. An empty file parses the same way. A long-running process (the MCP
+server, `tick --loop`) keeps its last config when the file goes missing under it.
 
 Registering a project is one command: `headwork project add [path] [--name N]` writes `[project.N]` with `main` (the git toplevel of
 `path`, default the current folder) and nothing else, since every other key is detected; it creates `config.toml` when missing. The

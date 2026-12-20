@@ -1249,3 +1249,20 @@ fn planned_start_defaults_to_go_parses_idea_and_refuses_another_word() {
     assert_eq!(config.dispatch.planned_start, PlannedStart::Idea);
     assert!(Config::parse(&text("now"), "config.toml").is_err());
 }
+
+#[test]
+fn the_default_config_is_what_an_empty_file_parses_to() {
+    assert_eq!(Config::default(), Config::parse("", "empty").unwrap());
+}
+
+#[test]
+fn require_projects_refuses_a_config_with_none_and_passes_one_with_some() {
+    let error = Config::default().require_projects().unwrap_err();
+    assert!(matches!(error, ConfigError::NoProjects), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("no projects: register one with `headwork project add")
+    );
+    machine().require_projects().unwrap();
+}

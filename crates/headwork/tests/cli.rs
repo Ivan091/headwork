@@ -147,28 +147,43 @@ fn log_of_an_unknown_task_fails() {
 #[test]
 fn a_missing_config_runs_on_defaults() {
     let home = common::tempdir();
-    for args in [
-        &["board"][..],
-        &["config", "check"],
-        &["config", "show", "--origin"],
-        &["config", "show"],
-        &["doctor", "--json"],
-    ] {
+    for args in [&["board"][..], &["config", "check"]] {
         let output = headwork(home.path(), args);
-        assert!(
-            !stderr(&output).contains("no config at"),
-            "{args:?}: {}",
-            stderr(&output)
-        );
-        if args[0] != "doctor" {
-            assert!(output.status.success(), "{args:?}: {}", stderr(&output));
-        }
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
     }
+    let shown = headwork(home.path(), &["config", "show"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert_eq!(stdout(&shown), "", "no file, no text");
+    let origin = headwork(home.path(), &["config", "show", "--origin"]);
+    assert!(origin.status.success(), "{}", stderr(&origin));
+    assert!(
+        !stdout(&origin)
+            .lines()
+            .any(|line| line.contains("\tfile\t")),
+        "{}",
+        stdout(&origin)
+    );
     let doctor = headwork(home.path(), &["doctor", "--json"]);
     assert!(
         stdout(&doctor).contains("no config file, using defaults"),
         "{}",
         stdout(&doctor)
+    );
+    assert!(
+        !home.path().join("config.toml").exists(),
+        "no command writes a config"
+    );
+}
+
+#[test]
+fn a_command_that_needs_a_project_says_to_add_one_when_there_is_no_config() {
+    let home = common::tempdir();
+    let output = headwork(home.path(), &["backlog", "groom"]);
+    assert!(!output.status.success(), "no project to groom");
+    assert!(
+        stderr(&output).contains("no projects: register one with `headwork project add [path]`"),
+        "{}",
+        stderr(&output)
     );
 }
 

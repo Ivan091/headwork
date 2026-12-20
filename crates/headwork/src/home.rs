@@ -182,6 +182,34 @@ impl Home {
         self.root.join("config.toml")
     }
 
+    /// The text of `config.toml`; a missing file is an empty text, which is the defaults.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file exists and cannot be read.
+    pub fn config_text(&self) -> Result<String> {
+        let path = self.config_path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Like [`Home::load_config`], for a long-running process that already holds a config: a file that has gone missing
+    /// (an editor replacing it) is an error, so the caller keeps the last good config.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file is missing, unreadable or invalid.
+    pub fn reload_config(&self) -> Result<Config> {
+        let path = self.config_path();
+        if !path.exists() {
+            anyhow::bail!("{} is missing; keeping the last config", path.display());
+        }
+        self.load_config()
+    }
+
     /// Reads `config.toml` and fills the project keys the repository shows.
     ///
     /// # Errors
@@ -189,13 +217,7 @@ impl Home {
     /// Fails when the file is unreadable or invalid. A missing file gives the defaults with no projects.
     pub fn load_config(&self) -> Result<Config> {
         let path = self.config_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Config::default());
-            }
-            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-        };
+        let text = self.config_text()?;
         let (config, retired) = Config::parse_reporting(&text, &path.display().to_string())?;
         self.report_retired(&text, &retired);
         let (config, mut droppable) = self.detect_projects(config)?;
@@ -224,7 +246,7 @@ impl Home {
         }
         let _ignored = writeln!(
             std::io::stderr(),
-            "headwork: config.toml sets keys the repository shows anyway, remove them: {}",
+            "headwork: config.toml sets keys that change nothing, remove them: {}",
             droppable.join(", ")
         );
         let _ignored = std::fs::write(
@@ -664,11 +686,15 @@ fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
 }
 
 fn price_droppable(config: &Config) -> Vec<String> {
-    config
-        .usage
-        .prices
+    let prices = &config.usage.prices;
+    prices
         .iter()
-        .filter(|(name, prices)| config.usage.builtin_price(name) == Some(*prices))
+        .filter(|(name, entry)| {
+            headwork_core::usage::UsageConfig::builtin_price(name) == Some(*entry)
+                && !prices
+                    .keys()
+                    .any(|other| other != *name && name.starts_with(other.as_str()))
+        })
         .map(|(name, _)| format!("usage.prices.{name}"))
         .collect()
 }
@@ -701,6 +727,105 @@ mod tests {
                 "default {default_home}, sandbox {sandbox}, scratch {scratch}, installed {installed}"
             );
         }
+    }
+
+    fn sandbox_home() -> (tempfile::TempDir, Home) {
+        let dir = folder();
+        let root = dir.path().join("target").join("headwork-dev").join("demo");
+        std::fs::create_dir_all(&root).unwrap();
+        let home = Home::at(Some(root)).unwrap();
+        (dir, home)
+    }
+
+    #[test]
+    fn a_sandbox_home_without_a_config_is_confined_like_an_empty_one() {
+        let (_dir, home) = sandbox_home();
+        let missing = home.load_config().unwrap();
+        std::fs::write(home.config_path(), "").unwrap();
+        assert_eq!(home.load_config().unwrap(), missing);
+        assert!(
+            missing.gates.dir.is_some(),
+            "the gate slots are inside the sandbox"
+        );
+        assert!(
+            missing.machine.backup_dir.is_some(),
+            "the backups are inside the sandbox"
+        );
+        assert!(
+            !missing.hooks.brief_writable.is_empty(),
+            "the notes folder is inside the sandbox"
+        );
+    }
+
+    #[test]
+    fn a_reload_of_a_missing_config_fails_so_a_running_process_keeps_its_own() {
+        let (_dir, home) = sandbox_home();
+        assert!(
+            home.load_config().is_ok(),
+            "a first load takes the defaults"
+        );
+        let error = home.reload_config().unwrap_err().to_string();
+        assert!(error.contains("is missing"), "{error}");
+        std::fs::write(home.config_path(), "").unwrap();
+        assert!(home.reload_config().is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_config_is_an_error_not_the_defaults() {
+        let (_dir, home) = sandbox_home();
+        std::fs::create_dir(home.config_path()).unwrap();
+        let error = format!("{:#}", home.load_config().unwrap_err());
+        assert!(error.contains("reading"), "{error}");
+    }
+
+    fn priced(names: &[(&str, &str)]) -> Config {
+        let mut text = String::new();
+        for (name, input) in names {
+            writeln!(text, "[usage.prices.\"{name}\"]\ninput = {input}").unwrap();
+        }
+        Config::parse(&text, "test").unwrap()
+    }
+
+    #[test]
+    fn only_a_price_equal_to_its_builtin_row_is_droppable() {
+        let builtin = priced(&[("claude-opus-5-5", "4.0"), ("claude-sonnet-5-5", "9.0")]);
+        assert_eq!(
+            price_droppable(&builtin),
+            Vec::<String>::new(),
+            "a partial entry differs from the full row"
+        );
+        let mut config = Config::default();
+        config.usage.prices.insert(
+            "claude-opus-5-5".to_owned(),
+            headwork_core::usage::UsageConfig::builtin_price("claude-opus-5-5")
+                .unwrap()
+                .clone(),
+        );
+        config.usage.prices.insert(
+            "claude-sonnet-5-5".to_owned(),
+            headwork_core::usage::ModelPrices::default(),
+        );
+        assert_eq!(
+            price_droppable(&config),
+            vec!["usage.prices.claude-opus-5-5".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_price_a_shorter_configured_prefix_would_cover_is_kept() {
+        let mut config = Config::default();
+        let builtin = headwork_core::usage::UsageConfig::builtin_price("claude-opus-5-5")
+            .unwrap()
+            .clone();
+        config.usage.prices.insert(
+            "claude-opus".to_owned(),
+            headwork_core::usage::ModelPrices::default(),
+        );
+        config
+            .usage
+            .prices
+            .insert("claude-opus-5-5".to_owned(), builtin);
+        assert_eq!(price_droppable(&config), Vec::<String>::new());
     }
 
     fn folder() -> tempfile::TempDir {
