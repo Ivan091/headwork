@@ -1046,6 +1046,14 @@ fn a_console_and_a_desk_start_load_the_plugin_written_to_the_home() {
             .find(|(name, _)| name.to_string_lossy() == "HEADWORK_PLUGIN_DIR")
             .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()));
         assert_eq!(env, Some(plugin.clone()));
+        let hyperlink = command
+            .get_envs()
+            .find(|(name, _)| name.to_string_lossy() == "FORCE_HYPERLINK")
+            .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()));
+        assert!(
+            std::env::var_os("FORCE_HYPERLINK").is_some() || hyperlink.as_deref() == Some("1"),
+            "{hyperlink:?}"
+        );
     }
     let hooks = std::fs::read_to_string(w.home.root().join("plugin/hooks/hooks.json")).unwrap();
     assert!(

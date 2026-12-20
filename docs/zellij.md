@@ -70,6 +70,18 @@ therefore `<ZELLIJ_SESSION_NAME>:<ZELLIJ_PANE_ID>` (`HostKind::surface_from_env`
 focus-pane-id` nor the variable aims `action new-pane` (it splits the pane the session considers focused) **[V]**, which is
 why `split` uses `run` rather than `new-pane`.
 
+## Links
+
+Zellij's own terminal opens a link on click only when it is an OSC 8 hyperlink (`terminal { open_links true }`, `file:` URLs
+allowed); it does not detect URLs in plain text, so bare `file:///...` text and plain Windows paths do not open. Claude Code
+does not know that terminal and prints plain text, unless `FORCE_HYPERLINK=1` is in its environment: then it wraps
+`<file:///...>` autolinks and `[name](file:///...)` links in OSC 8. Bare `file:///...` text is never linked.
+
+headwork sets `FORCE_HYPERLINK=1` on every `claude` it starts (workers, leads, parts, desk, console, explorer), unless its own
+environment already sets the variable (`headwork_adapters::runtime::force_hyperlink`). The worker rules ask workers to name
+files in the two linking forms. A running session gets links after its next park and resume or restart. Whether a click
+inside a Claude pane needs Shift is not yet observed; this page says so once it is.
+
 ## Screen
 
 `dump-screen` prints a soft-wrapped line as one line, and Claude Code fills its rows to the last column, so the rule above

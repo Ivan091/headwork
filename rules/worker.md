@@ -15,6 +15,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   in an `AskUserQuestion` headed `Allow` naming it in backticks. A brief ending "First action: the user's go" raises
   that ask first, as written; run each command only after its `Allow it` pick.
 - On a backlog item, start with `item_show` (it and its epic); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
+- Name a file the user should open as a Markdown autolink `<file:///...>` or a link `[name](file:///...)`, never as bare
+  text, so it is clickable in the Zellij terminal.
 - Proceed without asking where the brief or defaults decide; record open choices in the decisions.
 - Two or more open choices: a proposals round (`proposals`, `SendUserFile`, `PushNotification`, one `AskUserQuestion`
   headed `Proposals` with the returned options; 3+ variants A, B, C with trade-offs). `Park`: stop, `item_block` `decision`

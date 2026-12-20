@@ -458,6 +458,11 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
     ] {
         assert!(envs.contains(&(key.to_owned(), value)), "{key} in {envs:?}");
     }
+    assert!(
+        std::env::var_os("FORCE_HYPERLINK").is_some()
+            || envs.contains(&("FORCE_HYPERLINK".to_owned(), "1".to_owned())),
+        "FORCE_HYPERLINK in {envs:?}"
+    );
     assert_eq!(command.get_current_dir(), Some(dir.as_path()), "cwd");
 }
 
