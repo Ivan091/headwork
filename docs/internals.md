@@ -264,6 +264,7 @@ runs directly, so does everything in CI or with `HEADWORK_GATE_OFF=1`), gives th
 code; it logs `gate-wait`, `gate-acquired` and `gate-released` into an existing `state.db` only. `headwork gate status`
 lists holders and waiters. `[gates] dir` (a path override) is the slot folder, default `%LOCALAPPDATA%/heavy-slots`, else `~/.heavy-slots`
 (`HEADWORK_GATE_DIR` overrides it); `held_long_min` (45) and `starved_min` (30) are constants.
+A job a host loss killed (`jobs::refresh`: a `host-down` or `machine-loss` event after its last start) is `parked` with a `lost: ` note (`JobRow::is_lost`) or, when it may not restart, `failed`; the tick stage `lost_jobs` starts lost jobs again (`jobs::restart_lost`, event `job-lost-restart`); see `docs/operations.md` and `docs/decisions/2026-12-20-host-loss-restarts-jobs.md`. A mechanical recap lists the user's newest answered questions as `the user already decided, do not ask again: ...` (`Store::answered_questions`).
 Jobs take `gate: "cpu" | "gpu"` (`jobs.heavy` holds 0, 1 or 2, `JobRow.gate`): a gated job
 starts as `<HEADWORK_EXE or this program> gate run <class> -- <argv>`, the stored argv stays the original so a resume wraps it
 again, and `job_status` / `headwork jobs` say `waiting_for` / `waiting for cpu` while a waiter file of its pid is live;

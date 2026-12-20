@@ -324,6 +324,19 @@ later tick. Launch retry: a task that failed at its first start on a host timeou
 
 Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when the host was found down (event `host-down`, once) and answers again, or when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
 
+Jobs and a host loss: a running job whose process vanished after a `host-down` or `machine-loss` event logged since the job was registered, last started or last seen
+alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox, while the host does not answer, so `host_loss` has
+logged the loss before any job is judged, and while the machine is not normal) first logs `job-survived` for every running job that still lives after a loss, so
+its later normal end is `done`, then settles the gone ones: `parked` with a `lost: ` note when it has `restart` and policy `rerun` or `checkpoint`, otherwise `failed`
+with the same note. Only the tick and a park settle gone jobs; `job_status` and `headwork jobs` show the stored state, at most a minute behind. While dispatch is
+paused lost jobs wait. The stage then starts every lost job again from its stored command line, `checkpoint` jobs first (`jobs::restart_parked`, shared with `resume`),
+and logs `job-lost-restart` with a notice; a job of an interrupted task waits for the task. A job that cannot start becomes `failed`. A job a park or `job_stop` parked is
+not lost and waits for `resume`. A job that ends with no such event is `done`, and a job that died after it was started again is judged by the events after that
+start, so a job that keeps dying does not loop. The command line runs unchanged: a delayed job
+(`sleep 14400; ...`) sleeps its whole delay again. To keep the original due time, write an absolute time into the command line (`d=$(( DUE_EPOCH - $(date +%s) )); [ $d -gt 0 ] && sleep $d`,
+the epoch computed when the job is registered). A stored `not_before` field is the proper
+fix and is not built (`docs/decisions/2026-12-20-host-loss-restarts-jobs.md`).
+
 The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/history/decisions.md` (2026-11-14, the root
 parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`
 for how it once worked. A `headwork resume` started inside a pane it is about to close goes on as a detached process.

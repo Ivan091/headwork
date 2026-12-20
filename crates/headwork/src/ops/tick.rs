@@ -124,6 +124,9 @@ pub(super) fn lost_not_ended(store: &Store, id: TaskId) -> Result<bool> {
             .is_some_and(|session| session.state == SessionState::Gone))
 }
 
+/// The event of a job a host loss killed that the tick started again, with the `job`, its `label` and the `outcome`.
+const EVENT_JOB_LOST_RESTART: &str = "job-lost-restart";
+
 /// The event of an automatic resume of an interrupted task, with its `outcome`.
 pub(super) const EVENT_AUTO_RESUME: &str = "auto-resume";
 
@@ -377,6 +380,7 @@ pub fn tick_pass(
     run.stage("launch_retries", Run::launch_retries)?;
     run.stage("lost_sessions", Run::lost_sessions)?;
     run.stage("auto_resumes", Run::auto_resumes)?;
+    run.stage("lost_jobs", Run::lost_jobs)?;
     run.stage("orphan_panes", Run::orphan_panes)?;
     run.stage("session_touches", Run::session_touches)?;
     run.stage("titles", |run| run.titles())?;
@@ -1278,6 +1282,40 @@ impl<'b> Run<'_, 'b> {
                 &format!(
                     "the tick {word} {} after its session was lost.",
                     resumed.name
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Settles running jobs whose process is gone and starts again the ones a host loss killed.
+    ///
+    /// Waits while the host does not answer, so a job is never judged before the loss that killed it is logged by
+    /// `host_loss`, and while the machine is not in normal mode, which a park or resume owns. See `jobs::refresh`.
+    fn lost_jobs(&mut self) -> Result<()> {
+        if self.over_sandbox()
+            || !self.report.host_up
+            || self.store.machine_mode()? != MachineMode::Normal
+        {
+            return Ok(());
+        }
+        super::jobs::note_survivors(self.store, self.actor())?;
+        super::jobs::refresh(self.store, self.actor())?;
+        if !super::dispatch::may_dispatch(self.store)? {
+            return Ok(());
+        }
+        let shell = self.env().shell();
+        for (job, outcome) in super::jobs::restart_lost(self.store, &shell, self.actor())? {
+            let task = job.task_id;
+            let detail =
+                serde_json::json!({ "job": job.id, "label": job.label, "outcome": outcome });
+            self.store
+                .append_event(self.actor(), task, None, EVENT_JOB_LOST_RESTART, &detail)?;
+            self.tell_user(
+                FindingId::AutoResume,
+                &format!(
+                    "the tick tried to start job `{}` again after the host loss: {outcome}.",
+                    job.label
                 ),
             )?;
         }

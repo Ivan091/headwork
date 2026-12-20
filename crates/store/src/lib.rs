@@ -99,7 +99,7 @@ pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use numbers::{Loss, MergedItem};
 pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
-pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
+pub use park::{JobRow, LOST_NOTE_PREFIX, NewJob, NewRecap, ParkRow, RecapRow};
 pub use pr_comments::{
     CommentCounts, EVENT_PR_STATE_SETTLED, PolledPr, PrCommentRow, SeenComment, Settled,
 };

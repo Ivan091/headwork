@@ -3434,3 +3434,55 @@ fn a_resume_by_hand_under_a_pause_brings_an_interrupted_task_back_only_with_the_
         headwork_store::Dispatch::Paused { .. }
     ));
 }
+
+#[test]
+fn the_mechanical_recap_carries_the_answers_the_user_gave_so_a_fresh_session_does_not_ask_again() {
+    let mut w = world();
+    let task = plain_task(&mut w, "sand");
+    let ask = w
+        .store
+        .open_ask(
+            &NewAsk {
+                task_id: Some(task.id),
+                session_id: None,
+                kind: AskKind::Question,
+                question: "Close the task or keep it open?".to_owned(),
+                options: vec![
+                    "Keep open, resume in 4 h (Recommended)".to_owned(),
+                    "Close".to_owned(),
+                ],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store
+        .open_ask(
+            &NewAsk {
+                task_id: Some(task.id),
+                session_id: None,
+                kind: AskKind::Question,
+                question: "Which seed?".to_owned(),
+                options: vec!["1".to_owned(), "2".to_owned()],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store
+        .answer_ask(ask, "Keep open, resume in 4 h (Recommended)", Actor::User)
+        .unwrap();
+    let env = env!(w);
+    let text = mechanical(&w.store, &env, &w.store.task(task.id).unwrap(), "crash").unwrap();
+    assert!(
+        text.contains(
+            "- the user already decided, do not ask again: Close the task or keep it open? -> Keep open, resume in 4 h (Recommended)"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("do not ask again: Which seed?"), "{text}");
+    assert!(
+        text.contains("open question to the user: Which seed?"),
+        "{text}"
+    );
+}

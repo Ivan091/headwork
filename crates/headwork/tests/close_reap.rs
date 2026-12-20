@@ -2060,3 +2060,231 @@ fn a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged() {
         child.wait().unwrap();
     }
 }
+
+fn gone_pid() -> u32 {
+    let mut child = short_lived(1);
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+fn plain_job(
+    w: &mut World,
+    task: &Task,
+    policy: ParkPolicy,
+    restart: bool,
+    argv: &[String],
+) -> i64 {
+    let log = w.dir.path().join("lost-job.log");
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: None,
+                project: "demo",
+                label: "sac64-resume-in-4h",
+                park_policy: policy,
+                argv,
+                cwd: w.dir.path().to_str().unwrap(),
+                pid: Some(gone_pid()),
+                identity: None,
+                checkpoint_path: Some("out/checkpoint.json"),
+                gate: None,
+                restart,
+                log_path: log.to_str().unwrap(),
+            },
+            Actor::Worker,
+        )
+        .unwrap()
+}
+
+fn host_down(w: &World) {
+    w.store
+        .append_event(Actor::Tick, None, None, "host-down", &serde_json::json!({}))
+        .unwrap();
+}
+
+fn exit_now() -> Vec<String> {
+    vec!["bash".to_owned(), "-c".to_owned(), "exit 0".to_owned()]
+}
+
+#[test]
+fn a_job_that_ended_with_no_host_loss_is_done() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let job = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let row = w.store.job(job).unwrap().unwrap();
+    assert_eq!(row.state, JobState::Done, "{row:?}");
+    assert!(!row.is_lost(), "{row:?}");
+}
+
+#[test]
+fn a_job_a_host_loss_killed_is_parked_as_lost_when_it_may_restart_and_failed_when_it_may_not() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let rerun = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    let checkpoint = plain_job(&mut w, &task, ParkPolicy::Checkpoint, true, &exit_now());
+    let finish = plain_job(&mut w, &task, ParkPolicy::Finish, true, &exit_now());
+    let once = plain_job(&mut w, &task, ParkPolicy::Rerun, false, &exit_now());
+    host_down(&w);
+    let open = headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    assert!(open.is_empty(), "none still runs: {open:?}");
+    for id in [rerun, checkpoint] {
+        let row = w.store.job(id).unwrap().unwrap();
+        assert!(row.is_lost(), "{row:?}");
+    }
+    for id in [finish, once] {
+        let row = w.store.job(id).unwrap().unwrap();
+        assert_eq!(row.state, JobState::Failed, "{row:?}");
+        assert!(
+            row.note
+                .as_deref()
+                .is_some_and(|n| n.starts_with(headwork_store::LOST_NOTE_PREFIX)),
+            "{row:?}"
+        );
+    }
+}
+
+#[test]
+fn a_job_started_after_the_host_loss_is_not_lost_with_it() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    host_down(&w);
+    let job = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    assert_eq!(w.store.job(job).unwrap().unwrap().state, JobState::Done);
+}
+
+#[test]
+fn a_lost_job_starts_again_but_one_a_park_stopped_does_not() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let lost = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    let stopped = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    w.store
+        .set_job_state(
+            stopped,
+            JobState::Parked,
+            Some("stopped for the park"),
+            Actor::Tick,
+        )
+        .unwrap();
+    host_down(&w);
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    assert_eq!(
+        w.store.job(stopped).unwrap().unwrap().state,
+        JobState::Parked,
+        "park-stopped waits"
+    );
+    let shell = headwork_adapters::shell::default_shell();
+    let started = headwork::ops::jobs::restart_lost(&mut w.store, &shell, Actor::Tick).unwrap();
+    let ids: Vec<i64> = started.iter().map(|(job, _)| job.id).collect();
+    assert_eq!(ids, [lost], "only the lost one: {started:?}");
+    let row = w.store.job(lost).unwrap().unwrap();
+    assert_eq!(row.state, JobState::Running, "{row:?}");
+    assert!(row.pid.is_some_and(|pid| pid != 0), "{row:?}");
+    assert!(!row.is_lost(), "running again: {row:?}");
+    assert!(
+        started
+            .iter()
+            .all(|(_, outcome)| outcome.starts_with("started again")),
+        "{started:?}"
+    );
+    assert!(
+        w.store.job(stopped).unwrap().unwrap().state == JobState::Parked,
+        "left for resume"
+    );
+}
+
+fn loss_event(w: &World, kind: &str) {
+    w.store
+        .append_event(Actor::Tick, None, None, kind, &serde_json::json!({}))
+        .unwrap();
+}
+
+#[test]
+fn a_machine_loss_event_counts_like_a_host_down_and_a_later_start_ends_its_reach() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let job = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    assert!(
+        !w.store.host_lost_since_job_start(job).unwrap(),
+        "no event yet"
+    );
+    loss_event(&w, "machine-loss");
+    assert!(
+        w.store.host_lost_since_job_start(job).unwrap(),
+        "machine-loss counts"
+    );
+    let other = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    assert!(
+        !w.store.host_lost_since_job_start(other).unwrap(),
+        "registered after the loss"
+    );
+    w.store
+        .set_job_pid(job, std::process::id(), None, Actor::Tick)
+        .unwrap();
+    assert!(
+        !w.store.host_lost_since_job_start(job).unwrap(),
+        "started again after the loss"
+    );
+    loss_event(&w, "host-down");
+    assert!(
+        w.store.host_lost_since_job_start(job).unwrap(),
+        "a newer loss counts"
+    );
+}
+
+#[test]
+fn a_job_that_lived_through_a_loss_and_ends_normally_later_is_done() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let argv = exit_now();
+    let job = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &argv);
+    let mut child = sleeper();
+    w.store
+        .set_job_pid(
+            job,
+            child.id(),
+            headwork_adapters::proc::identify(child.id()).as_ref(),
+            Actor::Tick,
+        )
+        .unwrap();
+    loss_event(&w, "machine-loss");
+    headwork::ops::jobs::note_survivors(&mut w.store, Actor::Tick).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let row = w.store.job(job).unwrap().unwrap();
+    assert_eq!(
+        row.state,
+        JobState::Done,
+        "survived the loss, then ended: {row:?}"
+    );
+}
+
+#[test]
+fn lost_jobs_start_checkpoint_first_and_one_that_cannot_start_fails_without_hiding_the_rest() {
+    let mut w = world();
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let rerun = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    let checkpoint = plain_job(&mut w, &task, ParkPolicy::Checkpoint, true, &exit_now());
+    let broken = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &[]);
+    host_down(&w);
+    headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
+    let shell = headwork_adapters::shell::default_shell();
+    let started = headwork::ops::jobs::restart_lost(&mut w.store, &shell, Actor::Tick).unwrap();
+    let ids: Vec<i64> = started.iter().map(|(job, _)| job.id).collect();
+    assert_eq!(
+        ids,
+        [checkpoint, rerun, broken],
+        "checkpoint first: {started:?}"
+    );
+    assert!(
+        started[2].1.starts_with("could not start again"),
+        "{started:?}"
+    );
+    let row = w.store.job(broken).unwrap().unwrap();
+    assert_eq!(row.state, JobState::Failed, "{row:?}");
+}
