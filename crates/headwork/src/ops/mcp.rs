@@ -1527,7 +1527,15 @@ impl<'a> Server<'a> {
                 &json!({ "blocked-state": error }),
             )?;
         }
-        drop(self.env.host.notify(&format!("{}: {prompt}", task.name)));
+        if let Err(error) = self.env.host.notify(&format!("{}: {prompt}", task.name)) {
+            self.store.append_event(
+                self.env.actor,
+                Some(task.id),
+                Some(session),
+                "note",
+                &json!({ "notify": error.to_string() }),
+            )?;
+        }
         Ok("Waiting on your text; end the turn now.".to_owned())
     }
 

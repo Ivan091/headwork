@@ -3343,3 +3343,39 @@ fn the_installed_commit_is_read_from_the_newest_update_event() {
         "not a commit"
     );
 }
+
+#[test]
+fn the_ask_kind_migration_keeps_every_ask_and_allows_input() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "INSERT INTO asks (kind, question, options, state, created_at, header)
+         VALUES ('question', 'Which?', '[\"A\"]', 'open', 'now', 'H');
+         PRAGMA user_version = 73;",
+    )
+    .unwrap();
+    drop(conn);
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let kept: (String, String, Option<String>) = conn
+        .query_row("SELECT kind, question, header FROM asks", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        kept,
+        (
+            "question".to_owned(),
+            "Which?".to_owned(),
+            Some("H".to_owned())
+        ),
+        "kept"
+    );
+    conn.execute(
+        "INSERT INTO asks (kind, question, options, state, created_at) VALUES ('input', 'Text?', '[]', 'open', 'now')",
+        [],
+    )
+    .unwrap();
+}
