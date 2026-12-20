@@ -151,6 +151,14 @@ const PANE_VAR: &str = "ZELLIJ_PANE_ID";
 
 const SESSION_VAR: &str = "ZELLIJ_SESSION_NAME";
 
+/// The MSYS2 switch that stops Git Bash from rewriting POSIX-looking arguments of native programs.
+///
+/// Only the Zellij CLI call needs it, so `zellij run -- ...` and `action write-chars -- ...` pass their arguments as
+/// written. It must never reach a pane: a server or a pane that carries it makes `git -C /s/Code/...` fail. Whatever
+/// starts a session's server drops it (`Cli::server_command`), and the launcher and the job runner drop it for the
+/// panes of servers that already carry it.
+pub const MSYS2_ARG_CONV_VAR: &str = "MSYS2_ARG_CONV_EXCL";
+
 const OWN_VARS: [&str; 3] = [PANE_VAR, SESSION_VAR, "ZELLIJ"];
 
 const BLOCKED_MARK: &str = " \u{b7} needs you: ";
@@ -329,15 +337,23 @@ impl Cli {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
-        command.args(args).env("MSYS2_ARG_CONV_EXCL", "*");
+        command.args(args).env(MSYS2_ARG_CONV_VAR, "*");
         for var in OWN_VARS {
             command.env_remove(var);
         }
         command
     }
 
-    fn attach_command(&self, args: &[&str], cwd: &Path) -> Command {
+    /// A Zellij call that may start the session's server, which every pane then inherits from: its environment must not
+    /// carry [`MSYS2_ARG_CONV_VAR`]. Its arguments hold no paths, so they need no protection from conversion.
+    fn server_command(&self, args: &[&str]) -> Command {
         let mut command = self.command(args);
+        command.env_remove(MSYS2_ARG_CONV_VAR);
+        command
+    }
+
+    fn attach_command(&self, args: &[&str], cwd: &Path) -> Command {
+        let mut command = self.server_command(args);
         command.current_dir(cwd);
         for name in inherited_variables_to_drop() {
             command.env_remove(name);
@@ -453,7 +469,7 @@ impl Runner for Cli {
     fn attach_foreground(&self, session: &str) -> Result<(), HostError> {
         let args = ["attach", session];
         guard(&args)?;
-        let mut command = self.command(&args);
+        let mut command = self.server_command(&args);
         for name in inherited_variables_to_drop() {
             command.env_remove(name);
         }
@@ -479,7 +495,7 @@ impl Runner for Cli {
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         guard(&["attach", session])?;
         let start = |flags: u32| {
-            let mut command = self.command(&["attach", session]);
+            let mut command = self.server_command(&["attach", session]);
             command
                 .creation_flags(flags)
                 .stdin(Stdio::null())
@@ -2325,5 +2341,44 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             command: "prompt notify".to_owned(),
             message: format!("{NO_CLIENT} to any session to answer the prompt"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{Cli, MSYS2_ARG_CONV_VAR};
+
+    fn value(command: &Command) -> Option<String> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(MSYS2_ARG_CONV_VAR))
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    fn removed(command: &Command) -> bool {
+        command
+            .get_envs()
+            .any(|(key, value)| key == OsStr::new(MSYS2_ARG_CONV_VAR) && value.is_none())
+    }
+
+    #[test]
+    fn the_cli_call_keeps_its_arguments_unconverted() {
+        let cli = Cli::locate(Some(Path::new("zellij")));
+        let command = cli.command(&["run", "--", "/s/Code/x"]);
+        assert_eq!(value(&command).as_deref(), Some("*"));
+    }
+
+    #[test]
+    fn a_call_that_may_start_the_server_does_not_pass_the_switch_on_to_the_panes() {
+        let cli = Cli::locate(Some(Path::new("zellij")));
+        assert!(removed(&cli.server_command(&["attach", "-b", "s"])));
+        assert!(removed(
+            &cli.attach_command(&["attach", "-b", "s"], Path::new("."))
+        ));
     }
 }
