@@ -216,7 +216,10 @@ fn reviews_from_before_the_record_are_backfilled_and_marked() {
     drop(store);
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE review_yield; DROP TABLE pr_listing_marks; ALTER TABLE backlog_deps DROP COLUMN needs; ALTER TABLE backlog_deps DROP COLUMN installed_at; ALTER TABLE backlog_deps DROP COLUMN merge_commit; ALTER TABLE backlog_deps DROP COLUMN checked_for; PRAGMA user_version = 68;",
+        "DROP TABLE review_yield; DROP TABLE pr_listing_marks; ALTER TABLE backlog_deps DROP COLUMN needs;
+     ALTER TABLE backlog_deps DROP COLUMN installed_at;
+     ALTER TABLE backlog_deps DROP COLUMN merge_commit;
+     ALTER TABLE backlog_deps DROP COLUMN checked_for; PRAGMA user_version = 68;",
     )
     .unwrap();
     drop(conn);

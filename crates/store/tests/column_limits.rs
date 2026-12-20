@@ -99,7 +99,10 @@ const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
      ALTER TABLE pr_comments DROP COLUMN dismissed;
      DROP TABLE review_yield;
      DROP TABLE pr_listing_marks;
-     ALTER TABLE backlog_deps DROP COLUMN needs; ALTER TABLE backlog_deps DROP COLUMN installed_at; ALTER TABLE backlog_deps DROP COLUMN merge_commit; ALTER TABLE backlog_deps DROP COLUMN checked_for;";
+     ALTER TABLE backlog_deps DROP COLUMN needs;
+     ALTER TABLE backlog_deps DROP COLUMN installed_at;
+     ALTER TABLE backlog_deps DROP COLUMN merge_commit;
+     ALTER TABLE backlog_deps DROP COLUMN checked_for;";
 
 #[test]
 fn the_migrations_seed_the_in_progress_and_needs_you_limits_at_five() {
