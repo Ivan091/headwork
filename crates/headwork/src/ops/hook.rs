@@ -1658,11 +1658,6 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
     } else {
         AskKind::Question
     };
-    store.supersede_session_asks(
-        &call.session.id,
-        Actor::Hook,
-        headwork_store::SupersedeReason::SessionAskedAgain,
-    )?;
     let question = match review_preview(store, call, kind) {
         Ok(Some(quote)) => format!("{question} {quote}"),
         Ok(None) => question.clone(),
@@ -1675,40 +1670,90 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
             question.clone()
         }
     };
-    let question = &question;
-    store.open_ask(
-        &NewAsk {
-            task_id: call.session.task_id,
-            session_id: Some(call.session.id.clone()),
-            kind,
-            question: question.clone(),
-            options: options.clone(),
-            header: Some(header.clone()),
-        },
-        Actor::Hook,
-    )?;
-    if let Some(task) = call.task {
-        lenient(store.transition(task.id, &Trigger::AskOpened, Actor::Hook))?;
-    }
-    if let Some(surface) = &call.session.host_surface {
-        let choices: Vec<Choice> = options
-            .iter()
-            .zip(1..)
-            .map(|(label, key)| Choice {
-                id: format!("option-{key}"),
-                label: label.clone(),
-                key: key.to_string(),
-            })
-            .collect();
-        let shown = call
-            .env
-            .host
-            .show_blocked(&SurfaceId(surface.clone()), question, &choices);
-        if let Err(error) = shown {
-            note(store, call, &json!({ "blocked-state": error.to_string() }))?;
-        }
+    let seat = AskSeat {
+        session: &call.session.id,
+        task: call.session.task_id,
+        surface: call.session.host_surface.as_deref(),
+    };
+    let draft = AskDraft {
+        kind,
+        question: &question,
+        options,
+        header,
+    };
+    if let Some(error) = raise_ask(store, call.env.host, Actor::Hook, &seat, &draft)? {
+        note(store, call, &json!({ "blocked-state": error }))?;
     }
     Ok(())
+}
+
+/// The session an ask is raised for: its id, its task and the pane that shows the blocked state.
+pub(super) struct AskSeat<'a> {
+    /// The asking session.
+    pub(super) session: &'a str,
+    /// Its task, none for a session without one.
+    pub(super) task: Option<headwork_store::TaskId>,
+    /// Its pane on the terminal host, none when it has none.
+    pub(super) surface: Option<&'a str>,
+}
+
+/// What an ask says.
+pub(super) struct AskDraft<'a> {
+    /// What it waits on.
+    pub(super) kind: AskKind,
+    /// The question or prompt.
+    pub(super) question: &'a str,
+    /// The options, none for a free-text ask.
+    pub(super) options: &'a [String],
+    /// The dialog header.
+    pub(super) header: &'a str,
+}
+
+/// Opens a session's ask: supersedes its own open asks, records the new one, fires `AskOpened` on the task (leniently) and
+/// shows the host's blocked state on its pane. Returns the host's error text when the blocked state could not be shown.
+pub(super) fn raise_ask(
+    store: &mut Store,
+    host: &dyn TerminalHost,
+    actor: Actor,
+    seat: &AskSeat<'_>,
+    draft: &AskDraft<'_>,
+) -> Result<Option<String>> {
+    store.supersede_session_asks(
+        seat.session,
+        actor,
+        headwork_store::SupersedeReason::SessionAskedAgain,
+    )?;
+    store.open_ask(
+        &NewAsk {
+            task_id: seat.task,
+            session_id: Some(seat.session.to_owned()),
+            kind: draft.kind,
+            question: draft.question.to_owned(),
+            options: draft.options.to_vec(),
+            header: Some(draft.header.to_owned()),
+        },
+        actor,
+    )?;
+    if let Some(task) = seat.task {
+        lenient(store.transition(task, &Trigger::AskOpened, actor))?;
+    }
+    let Some(surface) = seat.surface else {
+        return Ok(None);
+    };
+    let choices: Vec<Choice> = draft
+        .options
+        .iter()
+        .zip(1..)
+        .map(|(label, key)| Choice {
+            id: format!("option-{key}"),
+            label: label.clone(),
+            key: key.to_string(),
+        })
+        .collect();
+    Ok(host
+        .show_blocked(&SurfaceId(surface.to_owned()), draft.question, &choices)
+        .err()
+        .map(|error| error.to_string()))
 }
 
 /// The newest open pull request recorded for the task.

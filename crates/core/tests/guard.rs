@@ -4833,3 +4833,9 @@ fn a_session_link_in_a_commit_is_refused_for_every_role() {
         "git -C, --amend and a mixed-case trailer"
     );
 }
+
+#[test]
+fn the_stop_unfinished_refusal_names_await_input() {
+    let text = format!("{:?}", check_stop(&worker_facts()));
+    assert!(text.contains("`await_input`"), "names the way out: {text}");
+}

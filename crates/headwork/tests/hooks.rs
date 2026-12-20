@@ -1903,6 +1903,7 @@ fn mcp_tools_follow_the_role() {
             "item_output_list",
             "migrate_list",
             "item_block",
+            "await_input",
             "item_unblock",
             "report",
             "done",
@@ -1934,21 +1935,25 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    measured.push(("worker", 8_800, listed_bytes(&mut w, identity)));
+    measured.push(("worker", 9_050, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     w.start();
     let identity = worker_identity(&w);
-    measured.push(("lead", 15_100, listed_bytes(&mut w, identity)));
+    measured.push(("lead", 15_350, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let (_, identity) = planned_part(&mut w);
-    measured.push(("worker under review", 9_900, listed_bytes(&mut w, identity)));
+    measured.push((
+        "worker under review",
+        10_150,
+        listed_bytes(&mut w, identity),
+    ));
     let mut w = world(REVIEWS, false);
     let part = started_review(&mut w, 1);
     let identity = reviewer(&w, &part);
-    measured.push(("reviewer part", 11_600, listed_bytes(&mut w, identity)));
+    measured.push(("reviewer part", 11_850, listed_bytes(&mut w, identity)));
     let mut w = explore_world();
     let identity = worker_identity(&w);
-    measured.push(("explorer", 15_100, listed_bytes(&mut w, identity)));
+    measured.push(("explorer", 15_350, listed_bytes(&mut w, identity)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -10491,4 +10496,47 @@ fn a_typed_release_fills_the_closing_command_when_the_task_has_no_worktree() {
         "{text}"
     );
     assert!(!w.store.task(w.task.id).unwrap().keep, "released");
+}
+
+#[test]
+fn await_input_lets_the_stop_pass_until_the_next_typed_prompt() {
+    let mut w = world("", false);
+    w.start();
+    let stop = json!({ "last_assistant_message": "Send me the next chunk." });
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity,
+        "await_input",
+        &json!({ "prompt": "Dictate the next chunk" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("end the turn"),
+        "tells the worker to end the turn: {text}"
+    );
+    assert_eq!(w.state(), TaskState::NeedsUser, "waiting on the user");
+    w.hook(HookEvent::Stop, &stop);
+    assert!(w.denies().is_empty(), "the stop passes: {:?}", w.denies());
+    assert_eq!(open_asks(&w), 1, "one open ask");
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "here is my text" }),
+    );
+    assert_eq!(open_asks(&w), 0, "the typed prompt closes it");
+    assert_eq!(w.state(), TaskState::Working, "back to work");
+    w.hook(HookEvent::Stop, &stop);
+    assert!(
+        w.denies().iter().any(|(_, rule)| rule == "stop-unfinished"),
+        "a bare stop is refused again"
+    );
+}
+
+#[test]
+fn await_input_refuses_an_empty_prompt() {
+    let mut w = world("", false);
+    w.start();
+    let identity = worker_identity(&w);
+    let (is_error, _) = w.tool(identity, "await_input", &json!({ "prompt": "  " }));
+    assert!(is_error, "refused");
+    assert_eq!(w.state(), TaskState::Working, "nothing opened");
 }

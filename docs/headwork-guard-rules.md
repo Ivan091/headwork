@@ -16,7 +16,7 @@ stripped and warns once; every rule follows its mode in code (`docs/decisions/20
 These are the rules the user's machine already enforced.
 
 `stop-unfinished` lets a worker of an open task (working, in review or merged) end its turn by one of three ways out only:
-it is done (the `done` tool, or the close a `report done` runs at this stop), an ask of it or its task is open now, or
+it is done (the `done` tool, or the close a `report done` runs at this stop), an ask of it or its task is open now (an `AskUserQuestion`, or the headwork `await_input` tool, which opens a free-text ask of kind `input` and notifies the user), or
 something running will wake it (a live `headwork wait`, a running job, a live part, or background work: a start since
 the session began whose final notification has not come, or a shell `claude` runs for it). A turn-wide ask already
 answered, a `report blocked` and a user who typed lately are no ways out. Review parts, `keep` tasks, the desk and the

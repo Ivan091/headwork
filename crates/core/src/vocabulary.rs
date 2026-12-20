@@ -312,6 +312,8 @@ text_enum!(
         Permission => "permission",
         /// A decision the tool itself needs, such as a Fable approval.
         Tool => "tool",
+        /// A wait for the user's free text, with no options; the user answers it by typing in the worker's pane.
+        Input => "input",
     }
 );
 

@@ -118,6 +118,8 @@ pub struct StoredAsk {
     pub options: Vec<String>,
     /// Where it is.
     pub state: AskState,
+    /// What it waits on.
+    pub kind: AskKind,
 }
 
 /// SQL condition on an `asks a` row: its session ended or is gone and is not the newest session of its task.
@@ -171,16 +173,17 @@ impl Store {
             String,
             String,
             String,
+            String,
         );
         let raw: Option<Raw> = self
             .conn
             .query_row(
-                "SELECT task_id, session_id, topic, question, options, state FROM asks WHERE id = ?1",
+                "SELECT task_id, session_id, topic, question, options, state, kind FROM asks WHERE id = ?1",
                 params![id.0],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
             )
             .optional()?;
-        raw.map(|(task, session, topic, question, options, state)| {
+        raw.map(|(task, session, topic, question, options, state, kind)| {
             Ok(StoredAsk {
                 id,
                 task: task.map(TaskId),
@@ -189,6 +192,7 @@ impl Store {
                 question,
                 options: serde_json::from_str(&options)?,
                 state: state.parse()?,
+                kind: kind.parse()?,
             })
         })
         .transpose()

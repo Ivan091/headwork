@@ -16,8 +16,8 @@ use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
-    CloseMode, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind, Role, Slug,
-    TaskRequest, TaskShape, TaskState, Words, user_go,
+    AskKind, CloseMode, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind,
+    Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
@@ -141,7 +141,7 @@ const SANDBOX_REFUSED_TOOLS: &[&str] = &[
 
 /// The tools that open a pane through the terminal host, which over a sandbox home is a fake one that runs nothing.
 #[cfg(test)]
-const SANDBOX_HOST_TOOLS: &[&str] = &["helper_tab"];
+const SANDBOX_HOST_TOOLS: &[&str] = &["helper_tab", "await_input"];
 
 pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
@@ -294,6 +294,11 @@ pub(super) const TOOLS: &[ToolDef] = &[
                 &["reason", "note"],
             )
         },
+    },
+    ToolDef {
+        name: "await_input",
+        description: "Wait for the user's free text (dictation, chat): Needs you plus a notification. Then end the turn.",
+        schema: || object(json!({ "prompt": { "type": "string" } }), &["prompt"]),
     },
     ToolDef {
         name: "item_unblock",
@@ -1138,6 +1143,10 @@ impl<'a> Server<'a> {
                 )?)
             }
             "helper_tab" => self.helper_tab(&session, args),
+            "await_input" => {
+                let task = self.own_task(&session)?;
+                self.await_input(&session, &task, args)
+            }
             "worktree_add" => {
                 let task = self.own_task(&session)?;
                 let slug = text(args, "slug")?;
@@ -1484,6 +1493,42 @@ impl<'a> Server<'a> {
             "parking": parking,
             "next": next,
         }))
+    }
+
+    fn await_input(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
+        let prompt = text(args, "prompt")?;
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            bail!("`prompt` is empty: say in a short line what you wait for");
+        }
+        let surface = self
+            .store
+            .hook_session(session)?
+            .and_then(|row| row.host_surface);
+        let seat = super::hook::AskSeat {
+            session,
+            task: Some(task.id),
+            surface: surface.as_deref(),
+        };
+        let draft = super::hook::AskDraft {
+            kind: AskKind::Input,
+            question: prompt,
+            options: &[],
+            header: "Input",
+        };
+        let blocked =
+            super::hook::raise_ask(self.store, self.env.host, self.env.actor, &seat, &draft)?;
+        if let Some(error) = blocked {
+            self.store.append_event(
+                self.env.actor,
+                Some(task.id),
+                Some(session),
+                "note",
+                &json!({ "blocked-state": error }),
+            )?;
+        }
+        drop(self.env.host.notify(&format!("{}: {prompt}", task.name)));
+        Ok("Waiting on your text; end the turn now.".to_owned())
     }
 
     fn helper_tab(&self, session: &str, args: &Value) -> Result<String> {

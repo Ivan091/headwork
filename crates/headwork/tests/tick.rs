@@ -11764,3 +11764,36 @@ fn a_task_whose_item_waits_for_the_install_is_refused_until_it_is_marked() {
         .unwrap();
     x.w.store.start_task(task.id, Actor::Tick).unwrap();
 }
+
+#[test]
+fn an_input_ask_counts_as_waiting_on_the_user_and_is_not_answered_by_the_desk() {
+    use headwork::ops::answer::answer;
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let ask = w
+        .store
+        .open_ask(
+            &headwork_store::NewAsk {
+                task_id: Some(task.id),
+                session_id: Some(session),
+                kind: headwork_core::AskKind::Input,
+                question: "Dictate the next chunk".to_owned(),
+                options: Vec::new(),
+                header: Some("Input".to_owned()),
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    assert!(
+        w.store.open_ask_for_task(task.id).unwrap().is_some(),
+        "the task has an open ask"
+    );
+    let env = env_as!(w, Actor::User);
+    let refused = answer(&mut w.store, &env, ask, "1").unwrap_err();
+    let text = refused.to_string();
+    assert!(text.contains("typing in the worker's pane"), "{text}");
+    assert!(
+        w.store.open_ask_for_task(task.id).unwrap().is_some(),
+        "still open"
+    );
+}
