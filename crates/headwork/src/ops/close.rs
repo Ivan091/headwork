@@ -408,7 +408,28 @@ pub fn begin_own_close(
     git: &dyn GitHost,
     id: TaskId,
 ) -> Result<()> {
-    begin_checked_close(store, env, git, id, CloseGoBy::Task)
+    begin_checked_close(store, env, git, id, CloseGoBy::Task, false)
+}
+
+/// Like [`begin_own_close`] for a `done` with outcome `partial`: when the task's item is blocked with reason `event`, the
+/// close is a park, so an open pull request stays open and does not refuse it.
+///
+/// # Errors
+///
+/// Fails with the refusal when the task may not close yet, or when the store or the git host fails.
+pub fn begin_own_close_partial(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: TaskId,
+) -> Result<()> {
+    let parked = store.backlog_items_of_task(id)?.iter().any(|item| {
+        item.draft
+            .status
+            .block()
+            .is_some_and(|block| block.reason == headwork_core::backlog::BlockReason::Event)
+    });
+    begin_checked_close(store, env, git, id, CloseGoBy::Task, parked)
 }
 
 /// Where the go to close a lead comes from in a checked close.
@@ -433,6 +454,7 @@ pub fn begin_checked_close(
     git: &dyn GitHost,
     id: TaskId,
     go: CloseGoBy,
+    leave_pr_open: bool,
 ) -> Result<()> {
     let before = store.task(id)?;
     if matches!(before.state, TaskState::Closing | TaskState::Closed) {
@@ -443,7 +465,7 @@ pub fn begin_checked_close(
             headwork_core::Refusal::KeepTask.to_string(),
         )))
     } else {
-        own_steps(store, env, git, &before, go)
+        own_steps(store, env, git, &before, go, leave_pr_open)
     };
     let steps = match checked {
         Ok(steps) => steps,
@@ -583,6 +605,7 @@ fn own_steps(
     git: &dyn GitHost,
     task: &Task,
     go: CloseGoBy,
+    leave_pr_open: bool,
 ) -> Result<Vec<Trigger>> {
     let id = task.id;
     if task.state == TaskState::Dropped {
@@ -613,6 +636,11 @@ fn own_steps(
         (found.end(), found.deciding().cloned())
     } else {
         (PrEnd::None, None)
+    };
+    let pr = if pr == PrEnd::Open && (leave_pr_open || store.close_go_given(id)?) {
+        PrEnd::Closed
+    } else {
+        pr
     };
     let merged_pr = pr == PrEnd::Merged || task.state == TaskState::Merged;
     let facts = FinishFacts {
