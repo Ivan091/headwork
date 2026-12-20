@@ -31,7 +31,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Build output, caches and logs may go.
 - Name a side request in the report.
 - End a turn only done, asking, or with something running to wake you (a background `headwork wait`, a job, a part).
-- Waiting on an outside event: `item_block` your item with reason `event`, then `done`.
+- Waiting on an event or a teammate's merge: `item_block` reason `event`, then `done` outcome `partial`.
 - Keep your context small: read-heavy steps (code and log reading, builds, tests, the gate, routine
   edits) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests.
   Keep design yourself. Haiku for lookups and polling, Sonnet by default, Opus only

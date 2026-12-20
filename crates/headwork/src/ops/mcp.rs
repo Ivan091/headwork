@@ -22,7 +22,9 @@ use headwork_core::{
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
 
-use super::close::{OwnExit, begin_own_close, close_dropped_part, end_closing};
+use super::close::{
+    OwnExit, begin_own_close, begin_own_close_partial, close_dropped_part, end_closing,
+};
 use super::identity::Identity;
 use super::jobs::{self, Registration};
 use super::review_loop;
@@ -2352,12 +2354,26 @@ impl<'a> Server<'a> {
         let summary = said.unwrap_or("done").to_owned();
         let outcome = outcome_of(args)?;
         let report_warning = self.store_report(&task);
-        begin_own_close(self.store, &self.env, self.git, task.id)?;
+        begin_done_close(self.store, &self.env, self.git, task.id, outcome)?;
         self.store
             .record_report(task.id, session, "done", &summary, &[], None)?;
         let partial = self.record_outcome(&task, session, outcome, said)?;
         self.closing = Some(task);
         Ok(done_reply(partial, unsure, report_warning))
+    }
+}
+
+fn begin_done_close(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: TaskId,
+    outcome: TaskOutcome,
+) -> Result<()> {
+    if outcome == TaskOutcome::Partial {
+        begin_own_close_partial(store, env, git, id)
+    } else {
+        begin_own_close(store, env, git, id)
     }
 }
 

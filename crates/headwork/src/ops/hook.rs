@@ -2018,7 +2018,7 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
                     &json!({}),
                 )?;
             }
-            if task.shape.is_lead() && close_go(asked, &response) {
+            if close_go(asked, &response) {
                 store.append_event(
                     Actor::Hook,
                     Some(task.id),

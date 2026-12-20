@@ -190,8 +190,9 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
         RuleId::StopUnfinished,
         format!(
             "you are stopping with nothing running and no ask open, so nobody will hear of this task again: carry on, \
-             ask the user with AskUserQuestion, start `headwork wait ...` with run_in_background, or call the headwork \
-             `done` tool.{hint}"
+             ask the user with AskUserQuestion, start `headwork wait ...` with run_in_background, park (`item_block` reason \
+             event, then the headwork `done` tool with outcome partial; it leaves an open pull request open), or call the \
+             headwork `done` tool.{hint}"
         ),
     )
 }

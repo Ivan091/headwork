@@ -106,7 +106,7 @@ pub fn release_and_close(
     ) {
         return close_with_git(store, env, git, id, own_session);
     }
-    if let Err(error) = begin_checked_close(store, env, git, id, CloseGoBy::User) {
+    if let Err(error) = begin_checked_close(store, env, git, id, CloseGoBy::User, false) {
         if error
             .chain()
             .any(|cause| cause.is::<StoreError>() || cause.is::<GitHostError>())

@@ -419,7 +419,10 @@ pub enum Refusal {
     #[error("the task has not sent its report")]
     ReportMissing,
     /// The task's pull request is still open.
-    #[error("the task's pull request is still open: merge it, or have it closed, before finishing")]
+    #[error(
+        "the task's pull request is still open: merge it, or have it closed, before finishing; to leave it open, park instead \
+         (`item_block` reason event, then `done` outcome partial) or ask the user to close (AskUserQuestion headed Close)"
+    )]
     PrOpen,
     /// The task's pull request is merged, so it finishes through `in_review` and `merged`.
     #[error("the task's pull request is merged: the task closes through in_review and merged")]

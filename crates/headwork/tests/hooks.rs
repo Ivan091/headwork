@@ -2213,6 +2213,73 @@ fn done_refuses_a_missing_report_or_an_open_pull_request_and_leaves_the_task() {
 }
 
 #[test]
+fn done_partial_while_the_item_waits_on_an_event_parks_with_the_pull_request_open() {
+    let mut w = world("", false);
+    w.start();
+    link_item_to_task(&mut w);
+    w.reported();
+    w.prs.set("sand", pr(PrState::Open));
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "outcome": "partial" }));
+    assert!(
+        is_error && text.contains("park instead") && text.contains("ask the user to close"),
+        "the refusal names the way out: {text}"
+    );
+    assert_eq!(w.state(), TaskState::Working, "still working");
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "item_block",
+        &json!({ "reason": "event", "note": "a teammate must merge" }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(identity, "done", &json!({ "outcome": "partial" }));
+    assert!(!is_error && text.contains("partial"), "{text}");
+    assert!(
+        matches!(w.state(), TaskState::Closing | TaskState::Closed),
+        "parked: {}",
+        w.state()
+    );
+}
+
+#[test]
+fn done_without_partial_still_refuses_an_open_pull_request_for_a_blocked_item() {
+    let mut w = world("", false);
+    w.start();
+    link_item_to_task(&mut w);
+    w.reported();
+    w.prs.set("sand", pr(PrState::Open));
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "item_block",
+        &json!({ "reason": "event", "note": "a teammate must merge" }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(identity, "done", &json!({}));
+    assert!(is_error && text.contains("still open"), "{text}");
+    assert_eq!(w.state(), TaskState::Working, "still working");
+}
+
+#[test]
+fn a_close_ask_answered_close_ends_a_worker_with_its_pull_request_left_open() {
+    let mut w = world("", false);
+    w.start();
+    w.reported();
+    w.prs.set("sand", pr(PrState::Open));
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity.clone(), "done", &json!({}));
+    assert!(is_error && text.contains("still open"), "{text}");
+    give_close_go(&mut w, "Close it (Recommended)");
+    let (is_error, text) = w.tool(identity, "done", &json!({}));
+    assert!(!is_error, "{text}");
+    assert!(
+        matches!(w.state(), TaskState::Closing | TaskState::Closed),
+        "closed: {}",
+        w.state()
+    );
+}
+
+#[test]
 fn done_after_a_pull_request_closed_unmerged_returns_to_working_and_finishes() {
     let mut w = world("", false);
     w.start();
