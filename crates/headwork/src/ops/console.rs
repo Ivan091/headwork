@@ -285,6 +285,7 @@ pub fn run_dir_of(home: &Home, profile: &Profile, project: Option<&str>) -> Resu
         return profile_dir(home, profile);
     };
     let config = home.load_config()?;
+    config.require_projects()?;
     let known = || {
         config
             .projects

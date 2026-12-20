@@ -3075,6 +3075,7 @@ fn backlog_groom_command(
         project
     } else {
         let here = std::env::current_dir().context("reading the current folder")?;
+        ctx.home.load_config()?.require_projects()?;
         headwork::ops::console::project_of(ctx.home, &store.projects()?, &here.to_string_lossy())
             .context("the current folder is no project's main checkout: give --project")?
     };
@@ -4510,9 +4511,7 @@ fn config_show(
             }
         }
     } else {
-        let path = home.config_path();
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let text = headwork::ops::config_file::read_text(home)?;
         if json {
             json_out(out, &serde_json::json!({ "config": text }))?;
         } else {

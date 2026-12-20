@@ -191,6 +191,11 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     let mut checks = vec![binary(d), on_path(d)];
     let config = d.home.load_config();
     match &config {
+        Ok(_) if !d.home.config_path().exists() => checks.push(Check::warn(
+            "config",
+            "no config file, using defaults",
+            "add a [project.<name>] table to ~/.headwork/config.toml to manage a project",
+        )),
         Ok(config) => checks.push(Check::ok(
             "config",
             format!(
@@ -228,7 +233,6 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     checks.extend(plugin_checks(d));
     if let Ok(config) = &config {
         checks.push(enforce_check());
-        checks.push(plan_folder_check(config));
         checks.push(disk_check(d, config));
         checks.push(update_check(d, config, store.as_ref()));
     }
@@ -485,22 +489,6 @@ fn rules_folder_check(d: &Doctor<'_>, config: &Config) -> Check {
         ),
         "the next hook call writes them; or run `headwork board`",
     )
-}
-
-fn plan_folder_check(config: &Config) -> Check {
-    if config.hooks.brief_writable.is_empty() {
-        Check::warn(
-            "plan-folder",
-            "`[hooks] brief_writable` names no folder: an analysis or an epic's plan has nowhere to be written, \
-             so Re-analyze and `backlog analyze` are refused",
-            "set `brief_writable` under `[hooks]` in `~/.headwork/config.toml`, then run `headwork config check`",
-        )
-    } else {
-        Check::ok(
-            "plan-folder",
-            "analyses and plans have a folder to be written in",
-        )
-    }
 }
 
 fn deprecated_keys_check(d: &Doctor<'_>) -> Check {

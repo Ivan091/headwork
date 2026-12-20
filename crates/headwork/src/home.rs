@@ -186,19 +186,21 @@ impl Home {
     ///
     /// # Errors
     ///
-    /// Fails when the file is missing or invalid.
+    /// Fails when the file is unreadable or invalid. A missing file gives the defaults with no projects.
     pub fn load_config(&self) -> Result<Config> {
         let path = self.config_path();
-        let text = std::fs::read_to_string(&path).with_context(|| {
-            format!(
-                "no config at {}; write one as in docs/history/design.md, section 5",
-                path.display()
-            )
-        })?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Config::default());
+            }
+            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+        };
         let (config, retired) = Config::parse_reporting(&text, &path.display().to_string())?;
         self.report_retired(&text, &retired);
         let (config, mut droppable) = self.detect_projects(config)?;
         droppable.extend(machine_droppable(&text, &config));
+        droppable.extend(price_droppable(&config));
         self.report_droppable(&text, &droppable);
         Ok(config)
     }
@@ -632,6 +634,16 @@ fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
         droppable.push("machine.shell".to_owned());
     }
     droppable
+}
+
+fn price_droppable(config: &Config) -> Vec<String> {
+    config
+        .usage
+        .prices
+        .iter()
+        .filter(|(name, prices)| config.usage.builtin_price(name) == Some(*prices))
+        .map(|(name, _)| format!("usage.prices.{name}"))
+        .collect()
 }
 
 fn read_overlay(path: &Path) -> Result<Option<ProjectOverlay>> {
