@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{
     ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_ROLE, ENV_SESSION, ENV_TASK,
+    force_hyperlink,
 };
 use headwork_core::exit_verdict::ExitVerdict;
 use headwork_core::lifecycle::Trigger;
@@ -153,6 +154,7 @@ pub fn claude_command_with(
         .env(ENV_HOME, home.root())
         .env(ENV_EXE, exe)
         .env(ENV_PLUGIN_DIR, &plugin.dir);
+    force_hyperlink(&mut command);
     Ok(command)
 }
 

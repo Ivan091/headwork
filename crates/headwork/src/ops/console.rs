@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_adapters::proc::{self, OwnedChild, Ownership};
 use headwork_adapters::runtime::{
-    ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_ROLE, ENV_SESSION,
+    ClaudeLaunch, ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_ROLE, ENV_SESSION, force_hyperlink,
 };
 use headwork_core::process::Liveness;
 use headwork_core::{
@@ -658,6 +658,7 @@ pub fn session_command(
                 "false"
             },
         );
+    force_hyperlink(&mut command);
     Ok(command)
 }
 

@@ -18,6 +18,28 @@ pub const ENV_EXE: &str = "HEADWORK_EXE";
 /// The folder of the plugin headwork wrote for the sessions it starts, so a `claude` started from one can load it.
 pub const ENV_PLUGIN_DIR: &str = "HEADWORK_PLUGIN_DIR";
 
+/// Makes Claude Code print OSC 8 hyperlinks.
+///
+/// Claude Code wraps `<file:///...>` autolinks and Markdown links in them, the only links the Zellij terminal opens on
+/// click; it does not recognise that terminal and prints plain text without this variable.
+pub const ENV_FORCE_HYPERLINK: &str = "FORCE_HYPERLINK";
+
+/// Sets [`ENV_FORCE_HYPERLINK`] to `1` on a `claude` command unless headwork's own environment already sets it.
+pub fn force_hyperlink(command: &mut std::process::Command) -> &mut std::process::Command {
+    force_hyperlink_unless(command, std::env::var_os(ENV_FORCE_HYPERLINK).is_some())
+}
+
+/// [`force_hyperlink`] with the inherited state given: the variable is left to the environment when `inherited`.
+pub fn force_hyperlink_unless(
+    command: &mut std::process::Command,
+    inherited: bool,
+) -> &mut std::process::Command {
+    if !inherited {
+        command.env(ENV_FORCE_HYPERLINK, "1");
+    }
+    command
+}
+
 /// The program a pane starts.
 pub const CLAUDE: &str = "claude";
 
@@ -89,5 +111,32 @@ impl ClaudeLaunch<'_> {
         argv.extend(extra.iter().cloned());
         argv.extend(["--".to_owned(), self.prompt.to_owned()]);
         argv
+    }
+}
+
+#[cfg(test)]
+mod hyperlink_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn value(command: &Command) -> Option<String> {
+        command
+            .get_envs()
+            .find(|(name, _)| *name == ENV_FORCE_HYPERLINK)
+            .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn the_variable_is_set_to_one_when_the_environment_has_none() {
+        let mut command = Command::new(CLAUDE);
+        force_hyperlink_unless(&mut command, false);
+        assert_eq!(value(&command), Some("1".to_owned()), "FORCE_HYPERLINK");
+    }
+
+    #[test]
+    fn an_inherited_value_is_left_alone() {
+        let mut command = Command::new(CLAUDE);
+        force_hyperlink_unless(&mut command, true);
+        assert_eq!(value(&command), None, "FORCE_HYPERLINK");
     }
 }
