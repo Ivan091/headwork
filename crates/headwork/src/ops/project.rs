@@ -13,7 +13,8 @@ use crate::home::Home;
 use crate::ops::config_file;
 
 /// The line printed after a change: a config kept in another place must be updated there.
-pub const VERSIONED_COPY_NOTE: &str = "if this machine's config is versioned elsewhere, update that copy (on this machine claude-config's `sync-config`)";
+pub const VERSIONED_COPY_NOTE: &str = "if this machine's config is versioned elsewhere, update that copy \
+     (on this machine claude-config's `sync-config`)";
 
 /// A registered project as `project list` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
