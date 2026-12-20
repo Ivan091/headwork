@@ -4808,3 +4808,28 @@ fn a_session_link_in_a_commit_or_pull_request_text_is_refused() {
         assert_ne!(rule(command), refused, "{command}");
     }
 }
+
+#[test]
+fn a_session_link_in_a_commit_is_refused_for_every_role() {
+    let line = "git commit -m 'fix: x' -m 'Claude-Session: https://claude.ai/code/session_01ABC'";
+    for (role, scope) in [
+        ("worker", worker("sand")),
+        ("console", console()),
+        ("desk", desk()),
+    ] {
+        assert!(
+            matches!(check_tool(&scope, &bash(line)), Decision::Deny(_)),
+            "{role}"
+        );
+    }
+    assert_eq!(
+        check_tool(
+            &worker("sand"),
+            &bash("git -C . commit --amend -m 'x' -m 'CLAUDE-SESSION: y'")
+        )
+        .verdict()
+        .map(|verdict| verdict.rule),
+        Some(RuleId::SessionLinkAttribution),
+        "git -C, --amend and a mixed-case trailer"
+    );
+}
