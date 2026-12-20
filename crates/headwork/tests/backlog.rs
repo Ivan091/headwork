@@ -1194,3 +1194,19 @@ fn the_cli_edit_refuses_a_field_written_over_its_cap_by_the_shared_rule() {
         );
     }
 }
+
+#[test]
+fn an_installed_dependency_is_allowed_only_on_an_item_of_the_headwork_project() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "other project"]);
+    m.ok(&["backlog", "add", "headwork", "the binary"]);
+    m.ok(&["backlog", "add", "demo", "waits"]);
+    let refused = m.run(&["backlog", "depend", "3", "--on", "1", "--installed"]);
+    assert!(!refused.status.success());
+    let text = String::from_utf8_lossy(&refused.stderr);
+    assert!(text.contains("installed") && text.contains("#1"), "{text}");
+    m.ok(&["backlog", "depend", "3", "--on", "1"]);
+    m.ok(&["backlog", "depend", "3", "--on", "2", "--installed"]);
+    let all = json_items(&m, &[]);
+    assert_eq!(all[2]["deps"], serde_json::json!([1, 2]));
+}

@@ -11562,3 +11562,205 @@ fn an_unreadable_merge_commit_keeps_the_item_blocked_and_names_the_dependency() 
         rules(&report)
     );
 }
+
+struct InstalledWorld {
+    w: World,
+    dep: i64,
+    next: i64,
+    merge: String,
+    base: String,
+}
+
+fn installed_world(with_task: bool) -> InstalledWorld {
+    use headwork_core::backlog::{BacklogActor, DepNeeds, Target};
+    let mut w = world();
+    w.config.update.project = ProjectName::new("demo").unwrap();
+    let main = w.dir.path().join("demo");
+    let base = git(&main, &["rev-parse", "HEAD"]);
+    std::fs::write(main.join("merged.txt"), "one").unwrap();
+    git(&main, &["add", "merged.txt"]);
+    git(&main, &["commit", "-m", "feat: merged"]);
+    let merge = git(&main, &["rev-parse", "HEAD"]);
+    let ids = add_demo_items(&mut w, &["Dependency", "Dependent"]);
+    let (dep, next) = (ids[0], ids[1]);
+    w.store
+        .add_backlog_dependencies_needing(next, &[dep], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    let done =
+        headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(dep, &done).unwrap();
+    if with_task {
+        let task = spawn_task(&mut w, "sand");
+        rusqlite::Connection::open(w.home.store_path())
+            .unwrap()
+            .execute(
+                "UPDATE backlog_items SET task_id = ?1 WHERE id = ?2",
+                rusqlite::params![task.id.0, dep],
+            )
+            .unwrap();
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 7,
+                    url: "https://github.com/acme/demo/pull/7",
+                    state: "merged",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+    }
+    InstalledWorld {
+        w,
+        dep,
+        next,
+        merge,
+        base,
+    }
+}
+
+fn install_error_keys(w: &World) -> Vec<String> {
+    w.store.open_finding_keys(FindingId::TickError).unwrap()
+}
+
+#[test]
+fn a_dependency_with_no_task_is_named_in_a_tick_error_and_stays_blocked() {
+    let mut x = installed_world(false);
+    installed_event(&x.w, &x.base);
+    run_tick(&mut x.w);
+    assert_eq!(
+        install_error_keys(&x.w),
+        [format!("tick-error:installs:{}", x.dep)]
+    );
+    assert_eq!(
+        item_status(&x.w, x.next).kind(),
+        headwork_core::backlog::ItemStatus::Blocked
+    );
+}
+
+#[test]
+fn a_host_that_fails_or_names_no_merge_commit_blocks_the_item_and_names_the_dependency() {
+    let mut x = installed_world(true);
+    installed_event(&x.w, &x.base);
+    run_tick(&mut x.w);
+    let keys = install_error_keys(&x.w);
+    assert_eq!(
+        keys,
+        [format!("tick-error:installs:{}", x.dep)],
+        "no merge commit named"
+    );
+    assert_eq!(x.w.git.merge_commit_reads(), 1);
+    run_tick(&mut x.w);
+    assert_eq!(
+        x.w.git.merge_commit_reads(),
+        1,
+        "a failed read waits before it is tried again"
+    );
+    assert_eq!(
+        install_error_keys(&x.w),
+        keys,
+        "the finding stands while it waits"
+    );
+    assert_eq!(
+        item_status(&x.w, x.next).kind(),
+        headwork_core::backlog::ItemStatus::Blocked
+    );
+    let mut y = installed_world(true);
+    y.w.git.set_lookups_down(true);
+    installed_event(&y.w, &y.base);
+    run_tick(&mut y.w);
+    assert_eq!(
+        install_error_keys(&y.w),
+        [format!("tick-error:installs:{}", y.dep)]
+    );
+}
+
+#[test]
+fn a_dependency_found_not_installed_is_read_once_per_installed_commit() {
+    let mut x = installed_world(true);
+    x.w.git
+        .set_merge_commit("https://github.com/acme/demo/pull/7", &x.merge);
+    installed_event(&x.w, &x.base);
+    run_tick(&mut x.w);
+    run_tick(&mut x.w);
+    assert_eq!(x.w.git.merge_commit_reads(), 1, "the merge commit is kept");
+    run_tick(&mut x.w);
+    installed_event(&x.w, &x.merge);
+    run_tick(&mut x.w);
+    assert_eq!(
+        x.w.git.merge_commit_reads(),
+        1,
+        "still the kept merge commit"
+    );
+    assert_eq!(count(&x.w, "dependency-installed"), 1);
+}
+
+#[test]
+fn an_unknown_installed_commit_is_a_tick_error_and_the_item_stays_blocked() {
+    let mut x = installed_world(true);
+    x.w.git
+        .set_merge_commit("https://github.com/acme/demo/pull/7", &x.merge);
+    installed_event(&x.w, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    run_tick(&mut x.w);
+    assert_eq!(
+        install_error_keys(&x.w),
+        [format!("tick-error:installs:{}", x.dep)]
+    );
+    assert_eq!(
+        item_status(&x.w, x.next).kind(),
+        headwork_core::backlog::ItemStatus::Blocked
+    );
+}
+
+#[test]
+fn a_task_whose_item_waits_for_the_install_is_refused_until_it_is_marked() {
+    use headwork_core::lifecycle::Refusal;
+    let mut x = installed_world(false);
+    let new = headwork_store::NewTask {
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new("later").unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: headwork_core::MergeMode::Ask,
+        },
+        brief_path: "briefs/later.md".to_owned(),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape: TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    let task =
+        x.w.store
+            .create_task(&x.w.config, &new, Actor::User)
+            .unwrap();
+    rusqlite::Connection::open(x.w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE backlog_items SET task_id = ?1 WHERE id = ?2",
+            rusqlite::params![task.id.0, x.next],
+        )
+        .unwrap();
+    let refused = x.w.store.start_task(task.id, Actor::Tick).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            headwork_store::StoreError::Refused {
+                refusal: Refusal::DependencyNotInstalled,
+                ..
+            }
+        ),
+        "{refused}"
+    );
+    x.w.store
+        .mark_dependency_installed(x.dep, Actor::Tick)
+        .unwrap();
+    x.w.store.start_task(task.id, Actor::Tick).unwrap();
+}

@@ -77,7 +77,9 @@ const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
      ALTER TABLE backlog_deps DROP COLUMN needs;
      ALTER TABLE backlog_deps DROP COLUMN installed_at;
      ALTER TABLE backlog_deps DROP COLUMN merge_commit;
-     ALTER TABLE backlog_deps DROP COLUMN checked_for;";
+     ALTER TABLE backlog_deps DROP COLUMN checked_for;
+     ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
+     ALTER TABLE backlog_deps DROP COLUMN read_error;";
 
 #[test]
 fn migrations_bring_a_new_database_to_the_latest_version() {
@@ -3307,5 +3309,37 @@ fn find_task_falls_back_to_the_closed_task_of_the_one_project_that_has_the_slug(
             Err(StoreError::AmbiguousSlug { .. })
         ),
         "closed in two projects"
+    );
+}
+
+#[test]
+fn the_installed_commit_is_read_from_the_newest_update_event() {
+    let (store, _) = store();
+    let tell = |data: serde_json::Value| {
+        store
+            .append_event(Actor::Tick, None, None, "update-installed", &data)
+            .unwrap();
+        store.installed_commit().unwrap()
+    };
+    assert_eq!(store.installed_commit().unwrap(), None, "no event");
+    assert_eq!(
+        tell(serde_json::json!({ "to": "2026.12.1 (abc123, schema 9)" })).as_deref(),
+        Some("abc123"),
+        "the to line of an older event"
+    );
+    assert_eq!(
+        tell(serde_json::json!({ "to": "x (abc123, schema 9)", "commit": "def456" })).as_deref(),
+        Some("def456"),
+        "the commit field wins"
+    );
+    assert_eq!(
+        tell(serde_json::json!({ "to": "0.1.0 (dev, schema 9)", "commit": null })),
+        None,
+        "a dev build"
+    );
+    assert_eq!(
+        tell(serde_json::json!({ "commit": "not hex!" })),
+        None,
+        "not a commit"
     );
 }
