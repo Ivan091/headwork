@@ -776,6 +776,11 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         && task.state == TaskState::NeedsUser
     {
         lenient(store.transition(task.id, &Trigger::AskAnswered, Actor::Hook))?;
+        if let Some(surface) = &call.session.host_surface
+            && let Err(error) = call.env.host.clear_blocked(&SurfaceId(surface.clone()))
+        {
+            note(store, call, &json!({ "blocked-state": error.to_string() }))?;
+        }
     }
     let mut waiting = waiting_parts(store, call.task)?;
     if !text.starts_with("<cross-session-message") && !notification {

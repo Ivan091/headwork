@@ -677,7 +677,7 @@ a test that walks the tool table, so a new tool has to be placed:
 - Store tools run as usual: `board`, `status`, `usage`, `inbox`, `item_*` but `item_unblock`, `backlog_*` but the refused
   ones, `plan_*`, `analysis_*`, `report`, `done`, `recap`, and `job_status`,
   which does not refresh liveness by pid.
-- Host tools reach the fake terminal host, which runs nothing: `helper_tab`.
+- Host tools reach the fake terminal host, which runs nothing: `helper_tab` and `await_input`.
 - Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,
   `drop`, `answer`, `clean`, `reap`, `update`, `migrate_list`, `migrate_mark`, `park`, `resume`,
   `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,

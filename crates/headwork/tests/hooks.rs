@@ -10540,3 +10540,62 @@ fn await_input_refuses_an_empty_prompt() {
     assert!(is_error, "refused");
     assert_eq!(w.state(), TaskState::Working, "nothing opened");
 }
+
+#[test]
+fn await_input_notifies_blocks_the_pane_and_a_second_call_replaces_the_first() {
+    let mut w = world("", false);
+    w.start();
+    let surface = w
+        .store
+        .session_of(w.task.id)
+        .unwrap()
+        .unwrap()
+        .host_surface
+        .unwrap();
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "await_input",
+        &json!({ "prompt": "First" }),
+    );
+    assert!(!is_error, "{text}");
+    let calls = w.host.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("notify ") && call.ends_with(": First")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with(&format!("blocked {surface} First"))),
+        "{calls:?}"
+    );
+    let (is_error, text) = w.tool(identity, "await_input", &json!({ "prompt": "Second" }));
+    assert!(!is_error, "{text}");
+    assert_eq!(open_asks(&w), 1, "the second replaces the first");
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "text" }));
+    assert!(
+        w.host.calls().contains(&format!("unblocked {surface}")),
+        "typing clears the blocked state: {:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn a_failed_notify_of_await_input_is_logged_and_the_ask_stays_open() {
+    let mut w = world("", false);
+    w.start();
+    w.host.fail_notify();
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity, "await_input", &json!({ "prompt": "Dictate" }));
+    assert!(!is_error, "{text}");
+    assert_eq!(open_asks(&w), 1, "still open");
+    assert!(
+        w.events()
+            .iter()
+            .any(|event| event.kind == "note" && event.data.get("notify").is_some()),
+        "the failure is logged"
+    );
+}

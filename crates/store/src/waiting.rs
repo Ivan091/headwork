@@ -18,7 +18,7 @@ pub const EVENT_SESSION_WAITING: &str = "session-waiting";
 pub const EVENT_SESSION_IDLE: &str = "session-idle";
 
 /// The ask kinds the user answers in the session's own dialog, which holds the session still until answered.
-pub(crate) const DIALOG_ASK_KINDS: &str = "('question', 'review', 'permission')";
+pub(crate) const DIALOG_ASK_KINDS: &str = "('question', 'review', 'permission', 'input')";
 
 /// A running session with an ask waiting in its dialog, as the tick sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
