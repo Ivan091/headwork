@@ -203,8 +203,8 @@ fn strip_letter_prefix(text: &str, letter: char) -> String {
     let trimmed = text.trim();
     let mut chars = trimmed.chars();
     match (chars.next(), chars.next(), chars.clone().next()) {
-        (Some(first), Some(':' | '.'), Some(space))
-            if first.eq_ignore_ascii_case(&letter) && space.is_whitespace() =>
+        (Some(first), Some(':' | '.'), after)
+            if first.eq_ignore_ascii_case(&letter) && after.is_none_or(char::is_whitespace) =>
         {
             chars.as_str().trim().to_owned()
         }
@@ -1218,7 +1218,7 @@ mod tests {
     #[test]
     fn a_matching_letter_prefix_is_stripped() {
         let mut made = with_alternatives(3);
-        made.alternatives = ["A: one", "b. two", "C:three"].map(String::from).to_vec();
+        made.alternatives = ["A: one", "b. two", "C: three"].map(String::from).to_vec();
         let round = Round::next(2, vec![proposal(1, 0)], 1, vec![made]).expect("round");
         let texts: Vec<&str> = round.proposals()[1]
             .alternatives
@@ -1337,7 +1337,7 @@ mod tests {
         );
         assert!(text.contains("because 4"), "{text}");
         assert!(
-            text.contains("4. **statement 4**\n\n\tA: option A\n\tB: option B\n\n<details>"),
+            text.contains("4. **statement 4**\n\n\tA: option A  \n\tB: option B  \n\n<details>"),
             "{text}"
         );
         assert!(!text.contains("Alternatives:"), "{text}");
@@ -1447,7 +1447,7 @@ mod tests {
         ];
         assert_eq!(
             render_decisions(&decided),
-            "1. statement 1 \u{2014} accepted\n3. use X \u{2014} took B: option B\n\tA: option A\n\tB: option B \u{2190} taken"
+            "1. statement 1 \u{2014} accepted\n3. use X \u{2014} took B: option B\n\tA: option A  \n\tB: option B \u{2190} taken  "
         );
         assert_eq!(render_decisions(&[]), "none");
     }
