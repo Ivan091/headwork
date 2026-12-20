@@ -8,7 +8,7 @@
 //! recorded with who gave it, and is carried out at once.
 
 use anyhow::Result;
-use headwork_core::{Actor, SessionState, TaskState};
+use headwork_core::{Actor, AskKind, SessionState, TaskState};
 use headwork_store::{AskId, Store, StoreError, StoredAsk};
 use serde::Serialize;
 
@@ -52,6 +52,13 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
     let Some(ask) = store.ask(id)? else {
         return Err(Refusal::not_found(format!("no ask with id {}", id.0)).into());
     };
+    if ask.kind == AskKind::Input {
+        return Err(Refusal::wrong_state(format!(
+            "ask {} waits for the user's free text: it is answered by typing in the worker's pane, not with `answer`",
+            id.0
+        ))
+        .into());
+    }
     let gone_session = gone_session_of(store, &ask)?;
     let Some(option) = chosen(&ask, choice) else {
         return Err(Refusal::bad_input(format!(
@@ -152,6 +159,7 @@ mod tests {
                 "Delete it".to_owned(),
             ],
             state: AskState::Pending,
+            kind: AskKind::Question,
         }
     }
 

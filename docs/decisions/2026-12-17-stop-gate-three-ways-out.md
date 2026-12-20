@@ -58,5 +58,5 @@ A new index `events_session` (`session_id`, `id`, migration 0067) keeps the sess
 ## Risks taken
 
 - More refusals while the user chats: a worker answering in prose ends with an AskUserQuestion or is refused, at most
-  three times.
+  three times. A task whose every turn waits on free text pays that each turn; `2026-12-20-await-input.md` gives it a way out.
 - A start whose final notification never arrives keeps the session counted as busy; the tick's nudge is the backstop.
