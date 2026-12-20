@@ -120,6 +120,7 @@ const TABLE: &[(&str, TaskState, TaskState)] = &[
     ("merged", S::InReview, S::Merged),
     ("close", S::Merged, S::Closing),
     ("finish", S::Working, S::Closing),
+    ("finish", S::InReview, S::Closing),
     ("drop", S::Queued, S::Dropped),
     ("drop", S::Spawning, S::Dropped),
     ("drop", S::Working, S::Dropped),
@@ -516,13 +517,23 @@ fn finish_guards() {
         apply(&working, &Trigger::Finish(abandoned)).is_ok(),
         "a pull request closed unmerged finishes"
     );
-    for state in [S::NeedsUser, S::InReview, S::Merged, S::Parked] {
+    let left_open = FinishFacts {
+        pr: PrEnd::LeftOpen,
+        ..FINISHED
+    };
+    for state in [S::Working, S::InReview] {
+        assert!(
+            apply(&task(state), &Trigger::Finish(left_open)).is_ok(),
+            "a pull request left open finishes from {state}"
+        );
+    }
+    for state in [S::NeedsUser, S::Merged, S::Parked] {
         assert!(
             matches!(
                 apply(&task(state), &Trigger::Finish(FINISHED)),
                 Err(Refusal::WrongState { .. })
             ),
-            "finish applies only to working, not {state}"
+            "finish applies only to working and in_review, not {state}"
         );
     }
 }

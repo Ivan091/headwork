@@ -2212,17 +2212,35 @@ fn done_refuses_a_missing_report_or_an_open_pull_request_and_leaves_the_task() {
     );
 }
 
-#[test]
-fn done_partial_while_the_item_waits_on_an_event_parks_with_the_pull_request_open() {
+fn open_pr_world() -> World {
     let mut w = world("", false);
     w.start();
-    link_item_to_task(&mut w);
     w.reported();
     w.prs.set("sand", pr(PrState::Open));
+    w
+}
+
+fn closed_or_closing(w: &World) -> bool {
+    matches!(w.state(), TaskState::Closing | TaskState::Closed)
+}
+
+fn left_open_events(w: &World) -> usize {
+    w.events()
+        .iter()
+        .filter(|event| event.kind == "pr-left-open")
+        .count()
+}
+
+#[test]
+fn done_partial_while_the_item_waits_on_an_event_leaves_the_pull_request_open() {
+    let mut w = open_pr_world();
+    let item = link_item_to_task(&mut w);
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "outcome": "partial" }));
     assert!(
-        is_error && text.contains("park instead") && text.contains("ask the user to close"),
+        is_error
+            && text.contains("block your item with reason event")
+            && text.contains("ask the user to close"),
         "the refusal names the way out: {text}"
     );
     assert_eq!(w.state(), TaskState::Working, "still working");
@@ -2234,20 +2252,64 @@ fn done_partial_while_the_item_waits_on_an_event_parks_with_the_pull_request_ope
     assert!(!is_error, "{text}");
     let (is_error, text) = w.tool(identity, "done", &json!({ "outcome": "partial" }));
     assert!(!is_error && text.contains("partial"), "{text}");
+    assert!(closed_or_closing(&w), "closed: {}", w.state());
+    assert_eq!(
+        left_open_events(&w),
+        1,
+        "the left-open pull request is logged"
+    );
     assert!(
-        matches!(w.state(), TaskState::Closing | TaskState::Closed),
-        "parked: {}",
-        w.state()
+        w.store
+            .recorded_prs(w.task.id)
+            .unwrap()
+            .iter()
+            .all(|pr| pr.state == "open"),
+        "the pull request is still recorded open"
+    );
+    assert_eq!(
+        w.store.backlog_item(item).unwrap().draft.status.kind(),
+        headwork_core::backlog::ItemStatus::Blocked,
+        "the item stays blocked"
+    );
+    assert!(
+        !w.events()
+            .iter()
+            .any(|event| event.kind == "changes-requested"),
+        "no changes-requested transition"
     );
 }
 
 #[test]
-fn done_without_partial_still_refuses_an_open_pull_request_for_a_blocked_item() {
-    let mut w = world("", false);
-    w.start();
+fn done_partial_is_refused_without_an_event_block_or_for_another_reason() {
+    let mut w = open_pr_world();
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "outcome": "partial" }));
+    assert!(is_error && text.contains("still open"), "no item: {text}");
     link_item_to_task(&mut w);
-    w.reported();
-    w.prs.set("sand", pr(PrState::Open));
+    let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "outcome": "partial" }));
+    assert!(
+        is_error && text.contains("still open"),
+        "item in progress: {text}"
+    );
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "item_block",
+        &json!({ "reason": "decision", "note": "which engine" }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(identity, "done", &json!({ "outcome": "partial" }));
+    assert!(
+        is_error && text.contains("still open"),
+        "decision block: {text}"
+    );
+    assert_eq!(w.state(), TaskState::Working, "still working");
+    assert_eq!(left_open_events(&w), 0, "nothing left open");
+}
+
+#[test]
+fn done_without_partial_still_refuses_an_open_pull_request_for_a_blocked_item() {
+    let mut w = open_pr_world();
+    link_item_to_task(&mut w);
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(
         identity.clone(),
@@ -2261,22 +2323,59 @@ fn done_without_partial_still_refuses_an_open_pull_request_for_a_blocked_item() 
 }
 
 #[test]
-fn a_close_ask_answered_close_ends_a_worker_with_its_pull_request_left_open() {
-    let mut w = world("", false);
+fn a_close_ask_answered_close_leaves_the_pull_request_open_until_something_changes() {
+    let mut w = open_pr_world();
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity.clone(), "done", &json!({}));
+    assert!(is_error && text.contains("still open"), "{text}");
+    give_close_go(&mut w, "Close it (Recommended)");
+    assert!(
+        w.store.close_go_current(w.task.id).unwrap(),
+        "the go stands"
+    );
+    let (is_error, text) = w.tool(identity, "done", &json!({}));
+    assert!(!is_error, "{text}");
+    assert!(closed_or_closing(&w), "closed: {}", w.state());
+    assert_eq!(left_open_events(&w), 1, "logged");
+}
+
+#[test]
+fn a_keep_it_open_answer_or_a_later_pull_request_state_voids_the_go() {
+    let mut w = open_pr_world();
+    let identity = worker_identity(&w);
+    give_close_go(&mut w, "Close it (Recommended)");
+    give_close_go(&mut w, "Keep it open");
+    assert!(w.store.close_kept(w.task.id).unwrap(), "kept");
+    assert!(
+        !w.store.close_go_current(w.task.id).unwrap(),
+        "voided by keep"
+    );
+    give_close_go(&mut w, "Close it (Recommended)");
+    assert!(
+        w.store.close_go_current(w.task.id).unwrap(),
+        "a new go stands"
+    );
+    w.store
+        .append_event(Actor::Tick, Some(w.task.id), None, "pr-state", &json!({}))
+        .unwrap();
+    assert!(!w.store.close_go_current(w.task.id).unwrap(), "voided");
+    let (is_error, text) = w.tool(identity, "done", &json!({}));
+    assert!(is_error && text.contains("still open"), "{text}");
+}
+
+#[test]
+fn a_lead_with_the_users_go_leaves_its_open_pull_request_open() {
+    let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
     w.reported();
     w.prs.set("sand", pr(PrState::Open));
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({}));
-    assert!(is_error && text.contains("still open"), "{text}");
+    assert!(is_error, "{text}");
     give_close_go(&mut w, "Close it (Recommended)");
     let (is_error, text) = w.tool(identity, "done", &json!({}));
     assert!(!is_error, "{text}");
-    assert!(
-        matches!(w.state(), TaskState::Closing | TaskState::Closed),
-        "closed: {}",
-        w.state()
-    );
+    assert!(closed_or_closing(&w), "closed: {}", w.state());
 }
 
 #[test]

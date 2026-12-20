@@ -412,7 +412,7 @@ pub fn begin_own_close(
 }
 
 /// Like [`begin_own_close`] for a `done` with outcome `partial`: when the task's item is blocked with reason `event`, the
-/// close is a park, so an open pull request stays open and does not refuse it.
+/// close is a wait for an event that leaves an open pull request stays open and does not refuse it.
 ///
 /// # Errors
 ///
@@ -483,6 +483,23 @@ pub fn begin_checked_close(
     super::review_loop::cancel_open(store, &before, env.actor)?;
     for trigger in &steps {
         store.transition(id, trigger, env.actor)?;
+    }
+    if steps
+        .iter()
+        .any(|trigger| matches!(trigger, Trigger::Finish(facts) if facts.pr == PrEnd::LeftOpen))
+    {
+        let prs: Vec<String> = store
+            .recorded_prs(id)?
+            .into_iter()
+            .map(|pr| pr.url)
+            .collect();
+        store.append_event(
+            env.actor,
+            Some(id),
+            None,
+            "pr-left-open",
+            &serde_json::json!({ "prs": prs }),
+        )?;
     }
     drop(note_auto_close(store, env, &before));
     if steps
@@ -637,8 +654,11 @@ fn own_steps(
     } else {
         (PrEnd::None, None)
     };
-    let pr = if pr == PrEnd::Open && (leave_pr_open || store.close_go_given(id)?) {
-        PrEnd::Closed
+    let pr = if pr == PrEnd::Open
+        && matches!(task.state, TaskState::Working | TaskState::InReview)
+        && (leave_pr_open || store.close_go_current(id)?)
+    {
+        PrEnd::LeftOpen
     } else {
         pr
     };
