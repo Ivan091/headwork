@@ -1006,6 +1006,22 @@ fn start_pair_opens_the_desk_then_the_console_each_new_with_their_own_models() {
 }
 
 #[test]
+fn a_session_command_removes_the_msys2_switch() {
+    let w = world();
+    let command = headwork::ops::console::session_command(
+        &w.home,
+        Path::new(EXE),
+        ("s-1", "name", Path::new(".")),
+        &ConsoleStart::default(),
+    )
+    .unwrap();
+    let removed = command
+        .get_envs()
+        .any(|(name, value)| name.to_string_lossy() == "MSYS2_ARG_CONV_EXCL" && value.is_none());
+    assert!(removed, "the switch must not reach claude");
+}
+
+#[test]
 fn a_console_and_a_desk_start_load_the_plugin_written_to_the_home() {
     let w = world();
     let plugin = format!("{}/plugin", w.home.root().display()).replace('\\', "/");
