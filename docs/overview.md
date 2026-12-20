@@ -1,6 +1,6 @@
 # headwork overview
 
-The one current description of headwork. Read it first; each section points at the document that holds the detail. What headwork is for and may become is in `docs/charter.md`; the words are in `docs/glossary.md`. `docs/history/` holds the old design, the retired dashboard and the closed decisions log; they describe how headwork was, not how it is.
+The one current description of headwork. To install it and start the first task, see `docs/getting-started.md`. Read this first for the design; each section points at the document that holds the detail. What headwork is for and may become is in `docs/charter.md`; the words are in `docs/glossary.md`. `docs/history/` holds the old design, the retired dashboard and the closed decisions log; they describe how headwork was, not how it is.
 
 ## What it is
 
