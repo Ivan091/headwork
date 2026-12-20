@@ -10,16 +10,21 @@ live server's recorded parent pid names no running process or a later one.
 
 The choices:
 
-- `headwork_core::test_guard::descendants` follows a parent link only when the child started no earlier than the
-  parent, less `START_SLACK_S`: the rule `ancestry` and `reap` already use. Windows `kill_tree` reads the table with
-  start times, plans the tree with `tree_plan` and still ends it deepest first. Unix keeps its process groups, whose
-  parent links the system repairs by reparenting.
-- Under test the guard judges every process of the planned tree (`kill_tree` and `end_recorded_tree`), root first. One
-  refusal refuses the whole kill: nothing is ended, and one `refused-kills.log` line names the root, the process, its
-  image and the caller.
-- In production and under test, `kill_tree` and `kill_one` never end a `zellij` process whose command line holds
-  `--server`, and on Windows the tree leaves out such a server together with its subtree (its panes). The command line
-  is read only for `zellij` images. Each server left is one `spare` line in `host-closes.log` with the caller, the root
-  and the server pid. A server is ended only through Zellij's own `kill-session`.
+- `headwork_core::kill_plan` plans a tree: `descendants` follows a parent link only when the child started no earlier
+  than the parent, less `START_SLACK_S` (`process::started_in_order`, now the one rule `reap` and the test guard's
+  `ancestry` share), and a start time that could not be read links nothing. It lives beside the guard, not in it,
+  because production kills use it. Windows and unix both end the planned tree deepest first; Windows ends a process
+  only while its pid still has the planned start time, and unix still ends the root's process group as well, as
+  before.
+- The table is read once per kill; the plan and the guard judge the same rows. Under test the guard judges every process
+  of the tree (`test_guard::judge_tree`), root first. One refusal refuses the whole kill: nothing is ended, and one
+  `refused-kills.log` line names the root, the process, its image and the caller.
+- In production and under test no process kill ends a Zellij server: a `zellij` image whose command line holds
+  `--server`, or whose command line could not be read, so an unreadable one fails closed. The command line is read only
+  for `zellij` images. Inside a tree the server is left with its whole subtree (its panes); as the root, `kill_tree`,
+  `kill_one` and `end_recorded_tree` fail with `ProcError::ZellijServer` instead of reporting it ended or gone. Each
+  server left is one `spare` line in `host-closes.log` with the caller, the root and the server pid. Only Zellij's own
+  `kill-session` ends a server.
 - The guard test that checks a refused `kill-session` names `headwork-guard-probe-909`, a session no one has, so a guard
-  regression could never close the user's real `headwork` session.
+  regression could never close the user's real `headwork` session. A second test runs a copy of the test binary named
+  `zellij` with `--server` and shows both kills leave it running.

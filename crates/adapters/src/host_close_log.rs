@@ -141,13 +141,7 @@ impl Closing {
             .map(|process| format!("{}:{}", process.pid, process.image))
             .collect::<Vec<_>>()
             .join(",");
-        let path = if redirect_tests && under_test {
-            crate::test_guard::tmp_root()
-                .map(|root| root.join(LOG_NAME))
-                .or(path)
-        } else {
-            path
-        };
+        let path = redirected(path, redirect_tests && under_test);
         let home = std::env::var("HEADWORK_HOME").unwrap_or_default();
         let test_tmp = std::env::var_os("HEADWORK_TEST_TMP").is_some_and(|value| !value.is_empty());
         let line = [
@@ -198,7 +192,7 @@ impl Closing {
     }
 }
 
-/// Appends the line for a Zellij server a process kill left alone (see [`headwork_core::test_guard::tree_plan`]).
+/// Appends the line for a Zellij server a process kill left alone (see [`headwork_core::kill_plan::tree_plan`]).
 ///
 /// The line holds the time, the Rust caller, this process's pid, the root of the kill and the server's pid. Under a test runner it goes
 /// to the tests' temporary root, as [`Closing::begin`] does, unless [`LOG_PATH_VAR`] is set.
@@ -210,12 +204,23 @@ pub fn spared_server(caller: &Location<'_>, root: u32, server: u32) {
             std::process::id(),
             &crate::test_guard::read_spawned(),
         );
-    let path = if redirect {
-        crate::test_guard::tmp_root().map(|root| root.join(LOG_NAME))
+    spared_server_at(
+        redirected(log_path(), redirect).as_deref(),
+        caller,
+        root,
+        server,
+    );
+}
+
+/// The tests' own `host-closes.log` when `under_test` (and the tests' temporary root is known), else `path`.
+fn redirected(path: Option<PathBuf>, under_test: bool) -> Option<PathBuf> {
+    if under_test {
+        crate::test_guard::tmp_root()
+            .map(|root| root.join(LOG_NAME))
+            .or(path)
     } else {
-        log_path()
-    };
-    spared_server_at(path.as_deref(), caller, root, server);
+        path
+    }
 }
 
 /// [`spared_server`] writing to `path` (none writes nothing).

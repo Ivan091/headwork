@@ -235,6 +235,80 @@ fn refusals_are_errors_and_each_is_logged() {
 }
 
 #[test]
+#[ignore = "a helper the guard tests start"]
+fn helper_spares() {
+    if !role_is("spares") {
+        return;
+    }
+    let root = PathBuf::from(std::env::var_os("HEADWORK_TEST_TMP").expect("own tmp"));
+    let server_exe = root.join(format!("zellij{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(std::env::current_exe().unwrap(), &server_exe).unwrap();
+    let mut server = Command::new(&server_exe)
+        .args(["--exact", "helper_sleeper", "--ignored", "--", "--server"])
+        .env(ROLE, "sleeper")
+        .spawn()
+        .unwrap();
+    let pid = server.id();
+    assert!(
+        wait_until(Duration::from_secs(10), || identify(pid).is_some()),
+        "the fake server runs"
+    );
+    let identity = identify(pid).unwrap();
+    let tree = kill_tree(pid);
+    let one = kill_one(pid, &identity);
+    let alive = is_alive(pid).unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(
+        matches!(tree, Err(ProcError::ZellijServer { .. })),
+        "kill_tree: {tree:?}"
+    );
+    assert!(
+        matches!(one, Err(ProcError::ZellijServer { .. })),
+        "kill_one: {one:?}"
+    );
+    assert!(alive, "the server outlived both kills");
+    std::fs::write(
+        std::env::var_os(PID_FILE).expect("pid file"),
+        pid.to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_zellij_server_is_never_ended_by_a_process_kill() {
+    let dir = common::tempdir();
+    let pid_file = dir.path().join("server.pid");
+    let status = helper("helper_spares")
+        .env(ROLE, "spares")
+        .env(PID_FILE, &pid_file)
+        .env("HEADWORK_TEST_TMP", dir.path())
+        .env("HEADWORK_HOST_CLOSE_LOG", dir.path().join("closes.log"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "the sparing helper passed");
+    let server = std::fs::read_to_string(&pid_file).unwrap();
+    let closes = std::fs::read_to_string(dir.path().join("closes.log")).unwrap();
+    let spares: Vec<&str> = closes
+        .lines()
+        .filter(|line| line.contains("\tspare\t"))
+        .collect();
+    assert_eq!(spares.len(), 2, "one line per spared kill: {closes}");
+    for line in spares {
+        assert!(line.contains(&format!("server={server}")), "{line}");
+        assert!(line.contains(&format!("root={server}")), "{line}");
+        assert!(
+            line.contains("caller=") && line.contains("test_guard.rs"),
+            "{line}"
+        );
+    }
+    assert!(
+        !dir.path().join(REFUSED_LOG).exists(),
+        "sparing is not a guard refusal"
+    );
+}
+
+#[test]
 fn an_orphan_a_test_started_detached_may_still_be_ended() {
     let dir = common::tempdir();
     let pid_file = dir.path().join("orphan.pid");

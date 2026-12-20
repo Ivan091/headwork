@@ -31,6 +31,12 @@ pub(crate) fn tmp_root() -> Option<PathBuf> {
 
 /// Every process with its parent and start time; the command line only for this process and its ancestors.
 pub(crate) fn read_table() -> Vec<Process> {
+    read_table_where(|_| false)
+}
+
+/// Every process with its parent and start time; the command line for this process, its ancestors and the rows
+/// `argv_for` names.
+pub(crate) fn read_table_where(argv_for: impl Fn(&Process) -> bool) -> Vec<Process> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
@@ -46,7 +52,8 @@ pub(crate) fn read_table() -> Vec<Process> {
         })
         .collect();
     let chain: Vec<Pid> = test_guard::ancestry(&table, std::process::id())
-        .iter()
+        .into_iter()
+        .chain(table.iter().filter(|process| argv_for(process)))
         .map(|process| Pid::from_u32(process.pid))
         .collect();
     system.refresh_processes_specifics(
@@ -164,6 +171,26 @@ fn log_refusal(table: &[Process], what: &str, why: &str, caller: &Location<'_>) 
     append(REFUSED_LOG, &line);
 }
 
+/// Logs one refused kill and returns the error text: `what` names the process, its image and, for a tree, the root.
+fn refuse(
+    table: &[Process],
+    victim: u32,
+    root: Option<u32>,
+    refusal: test_guard::Refusal,
+    caller: &Location<'_>,
+) -> String {
+    let image = table
+        .iter()
+        .find(|process| process.pid == victim)
+        .map_or("?", |process| process.image.as_str());
+    let what = root.map_or_else(
+        || format!("process {victim} ({image})"),
+        |root| format!("process {victim} ({image}) in the tree of {root}"),
+    );
+    log_refusal(table, &what, refusal.describe(), caller);
+    format!("refused under test to end {what}: {}", refusal.describe())
+}
+
 /// Why ending process `target` is refused, when this process runs under a test runner and `target` is not its to end
 /// (see [`test_guard::judge_kill`]); the refusal is logged. `None` lets the kill through.
 #[must_use]
@@ -172,47 +199,26 @@ pub fn kill_refusal(target: u32, caller: &Location<'_>) -> Option<String> {
     let table = read_table();
     match test_guard::judge_kill(&table, std::process::id(), target, &read_spawned()) {
         KillVerdict::NotUnderTest | KillVerdict::Allowed => None,
-        KillVerdict::Refused(refusal) => {
-            let image = table
-                .iter()
-                .find(|process| process.pid == target)
-                .map_or("?", |process| process.image.as_str());
-            let what = format!("process {target} ({image})");
-            log_refusal(&table, &what, refusal.describe(), caller);
-            Some(format!(
-                "refused under test to end {what}: {}",
-                refusal.describe()
-            ))
-        }
+        KillVerdict::Refused(refusal) => Some(refuse(&table, target, None, refusal, caller)),
     }
 }
 
 /// Why ending the tree of `root` is refused: this process runs under a test runner and one of `victims` is not its to end.
 ///
-/// `victims` is the tree, root first. The first refusal is logged, naming the root, the process and its image, and the
-/// caller. `None` lets the whole kill through.
+/// `victims` is the tree, root first, planned from `table`, which the guard judges too, so a pid reused between two reads
+/// cannot slip through. The first refusal is logged, naming the root, the process and its image, and the caller (see
+/// [`test_guard::judge_tree`]). `None` lets the whole kill through.
 #[must_use]
-pub fn tree_refusal(root: u32, victims: &[u32], caller: &Location<'_>) -> Option<String> {
+pub fn tree_refusal(
+    table: &[Process],
+    root: u32,
+    victims: &[u32],
+    caller: &Location<'_>,
+) -> Option<String> {
     tmp_root()?;
-    let table = read_table();
-    let spawned = read_spawned();
-    let me = std::process::id();
-    victims.iter().find_map(|&victim| {
-        let KillVerdict::Refused(refusal) = test_guard::judge_kill(&table, me, victim, &spawned)
-        else {
-            return None;
-        };
-        let image = table
-            .iter()
-            .find(|process| process.pid == victim)
-            .map_or("?", |process| process.image.as_str());
-        let what = format!("process {victim} ({image}) in the tree of {root}");
-        log_refusal(&table, &what, refusal.describe(), caller);
-        Some(format!(
-            "refused under test to end {what}: {}",
-            refusal.describe()
-        ))
-    })
+    let (victim, refusal) =
+        test_guard::judge_tree(table, std::process::id(), victims, &read_spawned())?;
+    Some(refuse(table, victim, Some(root), refusal, caller))
 }
 
 /// Why a destructive host command is refused, when this process runs under a test runner; the refusal is logged.
