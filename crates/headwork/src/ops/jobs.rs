@@ -10,7 +10,7 @@ use headwork_adapters::proc::{self, Liveness};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::{GateClass, Owner};
 use headwork_core::{Actor, JobState};
-use headwork_store::{JobRow, NewJob, Store, Task, TaskId};
+use headwork_store::{JobRow, LOST_NOTE_PREFIX, NewJob, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::Env;
@@ -314,7 +314,12 @@ pub fn running_job_id(store: &Store, task: TaskId) -> Result<Option<i64>> {
         .map(|job| job.id))
 }
 
-/// Marks every running job whose process is gone, or whose pid another program now holds, as done.
+/// Settles every running job whose process is gone, or whose pid another program now holds.
+///
+/// A job whose process vanished after a `host-down` or `machine-loss` event logged since it started was killed with
+/// the host, not finished. A restartable one (`restart`, policy `rerun` or `checkpoint`) becomes `parked` with a
+/// `lost:` note, which [`restart_lost`] starts again; any other becomes `failed` with the same note. Without such an
+/// event the job is `done`.
 ///
 /// # Errors
 ///
@@ -328,13 +333,58 @@ pub fn refresh(store: &mut Store, actor: Actor) -> Result<Vec<JobRow>> {
         }
         match (job.pid, liveness(&job)) {
             (Some(pid), Some(now)) if !now.is_alive() => {
-                let note = now.ended_note(pid).unwrap_or_default();
-                store.set_job_state(job.id, JobState::Done, Some(&note), actor)?;
+                let ended = now.ended_note(pid).unwrap_or_default();
+                if store.host_lost_since_job_start(job.id)? {
+                    let note = format!("{LOST_NOTE_PREFIX}{ended}; the host was lost while it ran");
+                    let state = if job.restart && job.park_policy != ParkPolicy::Finish {
+                        JobState::Parked
+                    } else {
+                        JobState::Failed
+                    };
+                    store.set_job_state(job.id, state, Some(&note), actor)?;
+                } else {
+                    store.set_job_state(job.id, JobState::Done, Some(&ended), actor)?;
+                }
             }
             _ => alive.push(job),
         }
     }
     Ok(alive)
+}
+
+/// Starts again every job a host loss killed (see [`refresh`]), `checkpoint` jobs first, and returns each with what
+/// happened. A job that cannot start is recorded `failed`.
+///
+/// The stored command line runs unchanged, so a delayed job (`sleep 14400; ...`) sleeps its full delay again; a job that
+/// must keep its due time computes the sleep from an absolute time written into its command line.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn restart_lost(
+    store: &mut Store,
+    shell: &Path,
+    actor: Actor,
+) -> Result<Vec<(JobRow, String)>> {
+    let mut lost: Vec<JobRow> = store
+        .jobs_in(JobState::Parked, None)?
+        .into_iter()
+        .filter(JobRow::is_lost)
+        .collect();
+    lost.sort_by_key(|job| (job.park_policy != ParkPolicy::Checkpoint, job.id));
+    let mut out = Vec::new();
+    for job in lost {
+        let outcome = match restart(store, &job, shell, actor) {
+            Ok(pid) => format!("started again as process {pid}"),
+            Err(error) => {
+                let error = format!("{error:#}");
+                store.set_job_state(job.id, JobState::Failed, Some(&error), actor)?;
+                format!("could not start again: {error}")
+            }
+        };
+        out.push((job, outcome));
+    }
+    Ok(out)
 }
 
 /// Ends a job's process tree when the pid still names the job's process, and never a program that took its pid over.

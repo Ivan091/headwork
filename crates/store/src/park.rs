@@ -18,6 +18,9 @@ pub(crate) const EVENT_JOB_STARTED: &str = "job-started";
 /// The event of a job marked over without touching its process: it is done from then on.
 pub(crate) const EVENT_JOB_FORGOTTEN: &str = "job-forgotten";
 
+/// What the note of a job starts with when a host or machine loss killed it; see [`JobRow::is_lost`].
+pub const LOST_NOTE_PREFIX: &str = "lost: ";
+
 /// A park.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParkRow {
@@ -104,6 +107,19 @@ pub struct JobRow {
     pub started_at: String,
     /// What happened to it at the last park or resume.
     pub note: Option<String>,
+}
+
+impl JobRow {
+    /// Whether a host or machine loss killed the job and it waits to be started again: `parked` with a note that starts
+    /// with [`LOST_NOTE_PREFIX`]. A job a park or `job_stop` parked is not lost, and the tick leaves it to `resume`.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.state == JobState::Parked
+            && self
+                .note
+                .as_deref()
+                .is_some_and(|note| note.starts_with(LOST_NOTE_PREFIX))
+    }
 }
 
 /// A job to register.
@@ -675,6 +691,22 @@ impl Store {
             .transpose()
     }
 
+    /// Whether a `host-down` or `machine-loss` event was logged after the job was registered or last started, so a
+    /// process of it that has vanished since was most likely killed with the host and did not finish.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn host_lost_since_job_start(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE type IN ('host-down', 'machine-loss') AND id >
+                 COALESCE((SELECT MAX(id) FROM events WHERE type IN ('job-registered', 'job-started')
+                           AND json_valid(data) AND json_extract(data, '$.job') = ?1), 0))",
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Jobs in a state, oldest first; with a task, only that task's.
     ///
     /// # Errors
@@ -942,6 +974,28 @@ impl Store {
             "SELECT question, options FROM asks WHERE task_id = ?1 AND state IN ('pending', 'open') ORDER BY id",
         )?;
         let rows = stmt.query_map(params![task.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The newest `limit` questions of a task the user has answered, with the answer, oldest first: decisions a
+    /// fresh session must not ask again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn answered_questions(
+        &self,
+        task: TaskId,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare(
+            "SELECT question, answer FROM (
+                 SELECT id, question, answer FROM asks WHERE task_id = ?1 AND kind = 'question'
+                 AND state = 'answered' AND answer IS NOT NULL AND answer <> '' ORDER BY id DESC LIMIT ?2
+             ) ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![task.0, limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 }

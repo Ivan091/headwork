@@ -11324,3 +11324,77 @@ fn an_ungated_job_or_a_gated_job_with_other_work_keeps_the_place() {
     gated.kill().unwrap();
     gated.wait().unwrap();
 }
+
+fn lost_candidate(w: &mut World, task: &Task, session: &str, label: &str, restart: bool) -> i64 {
+    let mut child = sleeper();
+    let pid = child.id();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let argv = vec!["bash".to_owned(), "-c".to_owned(), "exit 0".to_owned()];
+    let log = w.dir.path().join(format!("{label}.log"));
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: Some(session),
+                project: "demo",
+                label,
+                park_policy: ParkPolicy::Rerun,
+                argv: &argv,
+                cwd: w.dir.path().to_str().unwrap(),
+                pid: Some(pid),
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart,
+                log_path: log.to_str().unwrap(),
+            },
+            Actor::Worker,
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_host_loss_that_kills_a_job_has_the_tick_start_it_again_but_a_job_that_finished_before_stays_done()
+ {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let finished = lost_candidate(&mut w, &task, &session, "finished", true);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.job(finished).unwrap().unwrap().state,
+        headwork_core::JobState::Done,
+        "ended with the host up: done"
+    );
+    let killed = lost_candidate(&mut w, &task, &session, "killed", true);
+    let once = lost_candidate(&mut w, &task, &session, "once", false);
+    w.host.set_down(true);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.job(killed).unwrap().unwrap().state,
+        headwork_core::JobState::Running,
+        "not judged while the host is down"
+    );
+    w.host.set_down(false);
+    run_tick(&mut w);
+    let row = w.store.job(killed).unwrap().unwrap();
+    assert_eq!(
+        row.state,
+        headwork_core::JobState::Running,
+        "started again: {row:?}"
+    );
+    assert!(row.pid.is_some(), "{row:?}");
+    let row = w.store.job(once).unwrap().unwrap();
+    assert_eq!(
+        row.state,
+        headwork_core::JobState::Failed,
+        "not restartable: {row:?}"
+    );
+    assert!(
+        row.note
+            .as_deref()
+            .is_some_and(|note| note.starts_with("lost: ")),
+        "{row:?}"
+    );
+    assert_eq!(count(&w, "job-lost-restart"), 1, "one restart logged");
+}

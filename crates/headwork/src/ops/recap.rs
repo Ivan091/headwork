@@ -50,6 +50,19 @@ const DETAIL_LIMIT: usize = 160;
 /// Event types too frequent to say anything about where a session stood, left out of the query itself.
 const NOISY_EVENTS: [&str; 1] = [EVENT_TOOL];
 
+/// How many answered questions a mechanical recap carries, newest last.
+const ANSWERED_LIMIT: usize = 5;
+
+/// A question or an answer on one line, cut short.
+fn cut(text: &str) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() > DETAIL_LIMIT {
+        one_line.chars().take(DETAIL_LIMIT).collect::<String>() + "..."
+    } else {
+        one_line
+    }
+}
+
 /// The log lines of `events`, newest last, noisy types left out and details cut short.
 fn event_lines(events: &[EventRecord]) -> String {
     let mut text = String::new();
@@ -141,6 +154,14 @@ pub fn mechanical(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Re
         let _ = writeln!(
             text,
             "- open question to the user: {question} (options: {options})"
+        );
+    }
+    for (question, answer) in store.answered_questions(task.id, ANSWERED_LIMIT)? {
+        let _ = writeln!(
+            text,
+            "- the user already decided, do not ask again: {} -> {}",
+            cut(&question),
+            cut(&answer)
         );
     }
     for pr in store.recorded_prs(task.id)? {
