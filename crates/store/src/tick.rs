@@ -578,7 +578,22 @@ impl Store {
         Ok((!prompted).then(|| seconds(age)))
     }
 
-    /// Whether the user gave the task's lead its go to close: an answered ask headed `Close`, recorded by the hook as a
+    /// Whether the user's newest `Close` go still stands: no `close-kept` and no pull request state change came after it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn close_go_current(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events g WHERE g.task_id = ?1 AND g.type = 'close-go'
+                 AND g.id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = 'close-kept'), 0)
+                 AND g.id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = 'pr-state'), 0))",
+            params![task.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether the user gave the task its go to close: an answered ask headed `Close`, recorded by the hook as a
     /// `close-go` event.
     ///
     /// # Errors

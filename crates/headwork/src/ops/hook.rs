@@ -2009,7 +2009,7 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
                     &response,
                 )?;
             }
-            if task.shape.is_lead() && close_kept(asked, &response) {
+            if close_kept(asked, &response) {
                 store.append_event(
                     Actor::Hook,
                     Some(task.id),
@@ -2092,7 +2092,8 @@ fn background_key(response: Option<&Value>) -> Option<&str> {
         .find(|id| !id.is_empty())
 }
 
-/// The event a lead's answered `Close` ask records: the user's go to close the task (`[leads] ask_before_close`).
+/// The event an answered `Close` ask records: the user's go to close the task (`[leads] ask_before_close`; for a worker it
+/// lets the close leave an open pull request open).
 pub const EVENT_CLOSE_GO: &str = "close-go";
 
 /// The event of a `Close` ask the user answered "keep it open".
