@@ -2306,6 +2306,74 @@ fn done_partial_is_refused_without_an_event_block_or_for_another_reason() {
     assert_eq!(left_open_events(&w), 0, "nothing left open");
 }
 
+fn other_plain_task(w: &mut World) -> headwork_store::TaskId {
+    let new = headwork_store::NewTask {
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new("elsewhere").unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: MergeMode::Ask,
+        },
+        brief_path: w.dir.path().join("brief.md").display().to_string(),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape: headwork_core::TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    w.store
+        .create_task(&w.config, &new, Actor::Worker)
+        .unwrap()
+        .id
+}
+
+fn block_item_on_event(w: &mut World, item: i64) {
+    use headwork_core::backlog::{BacklogActor, BlockReason, Target};
+    use headwork_store::BacklogMove;
+    let block = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::Event,
+            note: Some("the release".to_owned()),
+        },
+        BacklogActor::User,
+        Actor::User,
+        true,
+    );
+    w.store.move_backlog_item(item, &block).unwrap();
+}
+
+#[test]
+fn an_event_blocked_item_of_another_task_does_not_let_done_partial_leave_the_pull_request_open() {
+    let mut w = open_pr_world();
+    let other = other_plain_task(&mut w);
+    let foreign = link_item_to(&mut w, other);
+    block_item_on_event(&mut w, foreign);
+    link_item_to_task(&mut w);
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity, "done", &json!({ "outcome": "partial" }));
+    assert!(is_error && text.contains("still open"), "{text}");
+    assert_eq!(w.state(), TaskState::Working, "still working");
+}
+
+#[test]
+fn one_event_blocked_item_among_several_is_enough_to_leave_the_pull_request_open() {
+    let mut w = open_pr_world();
+    let first = link_item_to_task(&mut w);
+    link_item_to_task(&mut w);
+    block_item_on_event(&mut w, first);
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity, "done", &json!({ "outcome": "partial" }));
+    assert!(!is_error, "{text}");
+    assert!(closed_or_closing(&w), "closed: {}", w.state());
+    assert_eq!(left_open_events(&w), 1, "logged");
+}
+
 #[test]
 fn done_without_partial_still_refuses_an_open_pull_request_for_a_blocked_item() {
     let mut w = open_pr_world();
@@ -7702,6 +7770,11 @@ fn the_review_file_is_demanded_for_a_first_question_review_only() {
 }
 
 fn link_item_to_task(w: &mut World) -> i64 {
+    let task = w.task.id;
+    link_item_to(w, task)
+}
+
+fn link_item_to(w: &mut World, task: headwork_store::TaskId) -> i64 {
     use headwork_core::backlog::{
         BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, MoveVia, Target,
     };
@@ -7731,7 +7804,7 @@ fn link_item_to_task(w: &mut World) -> i64 {
         .unwrap()
         .id;
     let start = BacklogMove {
-        link: Some(w.task.id),
+        link: Some(task),
         ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
             .with_via(MoveVia::Spawn)
     };
