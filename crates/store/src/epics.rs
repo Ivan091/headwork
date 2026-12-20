@@ -299,6 +299,22 @@ impl Store {
         max_parallel: u32,
         by: Actor,
     ) -> Result<EpicClaim, StoreError> {
+        self.claim_epic_child_within(child, max_parallel, by, 0)
+    }
+
+    /// [`Store::claim_epic_child`] that also skips when the child's project already holds `per_project` In progress cards
+    /// (0: no per-project limit).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, or a read or write error.
+    pub fn claim_epic_child_within(
+        &mut self,
+        child: i64,
+        max_parallel: u32,
+        by: Actor,
+        per_project: u32,
+    ) -> Result<EpicClaim, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -332,7 +348,9 @@ impl Store {
                 "epic #{epic} has {others_running} children in progress, max_parallel {max_parallel}"
             )));
         }
-        if let Some(why) = crate::column_limits::in_progress_refusal(&tx, by, "epic", child)? {
+        if let Some(why) =
+            crate::column_limits::in_progress_refusal(&tx, by, "epic", child, per_project)?
+        {
             tx.commit()?;
             return Ok(EpicClaim::Skipped(why));
         }

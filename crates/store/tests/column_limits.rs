@@ -57,7 +57,22 @@ fn events(store: &Store, kind: &str) -> Vec<serde_json::Value> {
 }
 
 fn go_item(store: &mut Store, text: &str) -> i64 {
-    let id = add(store, text, &ItemShape::default()).id;
+    go_item_in(store, "demo", text)
+}
+
+fn go_item_in(store: &mut Store, project: &str, text: &str) -> i64 {
+    let mut draft = draft(text);
+    project.clone_into(&mut draft.project);
+    let id = store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape::default(),
+        )
+        .unwrap()
+        .id;
     store
         .edit_backlog_item(
             id,
@@ -179,6 +194,53 @@ fn an_item_claim_stops_at_the_in_progress_limit_and_goes_on_with_room() {
     assert!(matches!(
         store.claim_item(second, Actor::Tick).unwrap(),
         ItemClaim::Claimed(_)
+    ));
+}
+
+#[test]
+fn a_per_project_limit_stops_one_project_and_leaves_the_others_their_places() {
+    let mut store = Store::open_in_memory().unwrap();
+    let first = go_item_in(&mut store, "me-sim", "Train");
+    let second = go_item_in(&mut store, "me-sim", "Render");
+    let other = go_item_in(&mut store, "headwork", "Fix");
+    assert!(matches!(
+        store.claim_item_within(first, Actor::Tick, 1).unwrap(),
+        ItemClaim::Claimed(_)
+    ));
+    let refused = store.claim_item_within(second, Actor::Tick, 1).unwrap();
+    let ItemClaim::Skipped(why) = refused else {
+        unreachable!("{refused:?}")
+    };
+    assert!(why.contains("per-project limit is 1"), "{why}");
+    assert!(matches!(
+        store.claim_item_within(other, Actor::Tick, 1).unwrap(),
+        ItemClaim::Claimed(_)
+    ));
+    assert_eq!(
+        store.in_progress_held_by_project().unwrap(),
+        vec![("headwork".to_owned(), 1), ("me-sim".to_owned(), 1)]
+    );
+    assert!(matches!(
+        store.claim_item_within(second, Actor::Tick, 0).unwrap(),
+        ItemClaim::Claimed(_)
+    ));
+}
+
+#[test]
+fn the_total_limit_still_caps_all_projects_together() {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .set_column_limit(ColumnKey::InProgress, limit(1), Actor::User)
+        .unwrap();
+    let a = go_item_in(&mut store, "me-sim", "A");
+    let b = go_item_in(&mut store, "headwork", "B");
+    assert!(matches!(
+        store.claim_item_within(a, Actor::Tick, 3).unwrap(),
+        ItemClaim::Claimed(_)
+    ));
+    assert!(matches!(
+        store.claim_item_within(b, Actor::Tick, 3).unwrap(),
+        ItemClaim::Skipped(_)
     ));
 }
 

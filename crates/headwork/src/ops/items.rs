@@ -169,7 +169,12 @@ fn candidate(
     if super::holds::item_held(store, env, item)?.is_some() {
         return Ok(false);
     }
-    let ItemClaim::Claimed(claimed) = store.claim_item(item.id, env.actor)? else {
+    let ItemClaim::Claimed(claimed) = store.claim_item_within(
+        item.id,
+        env.actor,
+        env.config.dispatch.max_in_progress_per_project,
+    )?
+    else {
         return Ok(false);
     };
     match begin(store, env, &claimed) {

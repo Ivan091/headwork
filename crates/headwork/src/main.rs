@@ -2717,6 +2717,12 @@ fn board(
             "{}",
             headwork::ops::limits::line(&kanban.wip(store.column_limits()?))
         )?;
+        if let Some(line) = headwork::ops::limits::per_project_line(
+            ctx.config.dispatch.max_in_progress_per_project,
+            &store.in_progress_held_by_project()?,
+        ) {
+            writeln!(out, "{line}")?;
+        }
         if !kanban.unread.is_empty() {
             writeln!(
                 out,
