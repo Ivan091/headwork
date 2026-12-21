@@ -129,11 +129,14 @@ Windows:
 3. Else a tab whose name, less ` · needs you`, is `title` is reused.
 4. Else `new-tab --name title --cwd cwd --no-focus`, returned as fresh (a fresh session whose first tab cannot be renamed
    is closed first, so no stray session stays). With no client attached it runs under a hidden
-   client (`Runner::hidden_client`: `zellij attach <project>` with `CREATE_NO_WINDOW`, also outside the caller's Job
-   Object), waited for in `list-clients` for at most 5 s and ended right after. The printed id must then be in
+   client (`Runner::hidden_client`: on Windows `zellij attach <project>` with `CREATE_NO_WINDOW`, also outside the caller's
+   Job Object; elsewhere the same attach under a pty of 500 by 200, as the touch uses, whose output is read and cursor
+   queries answered), waited for in `list-clients` for at most 5 s and ended right after. The printed id must then be in
    `list-tabs`, else a tab of that title is looked for; one retry, then
 5. the fallback: a session of its own named after `title` (today's path), with a note (`take_notes`, stored as
-   `host-session-reset`). On macOS `hidden_client` refuses, so with no client attached every task falls back.
+   `host-session-reset`). The desk and the console take the same path through `ensure_control_tab` (session
+   `headwork-control`); `console::open` drains the note into the event log like a task's open does. On macOS the hidden
+   client runs under a pty, so a fallback happens only when the client does not attach.
 
 Live check (`zellij_probe ensure-in`, sessions `hw-proj`, killed and deleted afterwards) **[V]**: two task tabs made with no
 client attached (about one second each), the first tab of the fresh session renamed, the second ensure of a title reusing
@@ -248,8 +251,8 @@ difference to. `run --in-place --close-replaced-pane` ends the replaced pane's p
 
 - With project sessions a workspace is one tab: a pane the user moves to another tab leaves it, and the tick reports the
   worker's pane lost.
-- No tabs without a client: project sessions make each tab under a hidden client (Windows only); macOS falls back to a
-  session per task.
+- No tabs without a client: project sessions make each tab under a hidden client (a hidden console on Windows, a pty on
+  macOS); a client that never attaches falls back to a session per task.
 - No pid for a pane, no start time.
 - No clickable choices.
 - A session's size with no client is 50 columns by 50 rows, so geometry is only relative until a client attaches; a
@@ -309,7 +312,7 @@ it whole (`af6b718a`).
 
 | Change | What broke | What fixed it | Covered by |
 |---|---|---|---|
-| item 790, #488 | One session per task meant switching sessions for every task | Opt-in `[machine] zellij_sessions = "project"`: a project's tasks are tabs of one session, made under a hidden client when none is attached, with a fallback to a session of their own (see "Tabs"; `docs/decisions/2026-12-16-zellij-project-sessions.md`) | `a_fresh_project_session_renames_its_first_tab`, `a_new_tab_is_made_through_the_attached_client`, `a_hidden_client_is_started_when_none_is_attached`, `a_new_tab_that_never_appears_falls_back_to_a_session_of_its_own`, `a_tab_is_found_by_title_after_a_lying_id_without_a_second_new_tab`, `a_blocked_pane_marks_its_tab_only_with_project_sessions`, and the other tab tests |
+| item 790, #488 | One session per task meant switching sessions for every task | Opt-in `[machine] zellij_sessions = "project"`: a project's tasks are tabs of one session, made under a hidden client when none is attached, with a fallback to a session of their own (see "Tabs"; `docs/decisions/2026-12-16-zellij-project-sessions.md`) | `a_fresh_project_session_renames_its_first_tab`, `a_new_tab_is_made_through_the_attached_client`, `a_hidden_client_is_started_when_none_is_attached`, `a_control_tab_opened_with_no_client_goes_through_a_hidden_client_and_stays_a_tab`, `a_new_tab_that_never_appears_falls_back_to_a_session_of_its_own`, `a_tab_is_found_by_title_after_a_lying_id_without_a_second_new_tab`, `a_blocked_pane_marks_its_tab_only_with_project_sessions`, and the other tab tests |
 | item 796, #495 | The desk and every console made sessions of their own beside the project sessions | `ensure_control_tab`: with project sessions they are tabs of one session `headwork-control`, else their own workspace as before | `the_control_tab_is_a_session_of_its_own_while_project_sessions_are_off`, `control_tabs_share_one_session_with_a_tab_each`, `an_open_control_tab_is_found_again` |
 
 ### Doctor

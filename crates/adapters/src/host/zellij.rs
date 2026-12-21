@@ -63,8 +63,7 @@ pub trait Runner: std::fmt::Debug {
     ///
     /// # Errors
     ///
-    /// Returns [`HostError::Run`] when the program cannot start, and [`HostError::Missing`] where no hidden client can
-    /// be made (outside Windows).
+    /// Returns [`HostError::Run`] when the program cannot start, and [`HostError::Failed`] when the pty cannot open.
     fn hidden_client(&self, session: &str) -> Result<Client, HostError>;
 
     /// Gives `session` one Enter of client input: starts a client of it under a pty of `TOUCH_COLUMNS` by
@@ -119,13 +118,17 @@ pub const EVENT_SESSION_CLOSED: &str = "host-session-closed";
 #[derive(Debug)]
 pub struct Client {
     child: Option<std::process::Child>,
+    _pty: Option<PtyClient>,
 }
 
 impl Client {
     /// A client with no process of its own, for runners that start none.
     #[must_use]
     pub const fn none() -> Self {
-        Self { child: None }
+        Self {
+            child: None,
+            _pty: None,
+        }
     }
 }
 
@@ -135,6 +138,29 @@ impl Drop for Client {
             drop(child.kill());
             drop(child.wait());
         }
+    }
+}
+
+type PtyWriter = std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>>;
+
+/// A `zellij attach <session>` client under a pty of `TOUCH_COLUMNS` by `TOUCH_ROWS`: its output is read and its cursor
+/// queries answered on a thread, so Zellij never blocks on a full pty; dropping it ends the process and waits for it.
+struct PtyClient {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    writer: PtyWriter,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+}
+
+impl std::fmt::Debug for PtyClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtyClient").finish_non_exhaustive()
+    }
+}
+
+impl Drop for PtyClient {
+    fn drop(&mut self) {
+        drop(self.child.kill());
+        drop(self.child.wait());
     }
 }
 
@@ -442,6 +468,73 @@ fn installed() -> Option<PathBuf> {
     places.into_iter().find(|place| place.is_file())
 }
 
+impl Cli {
+    fn pty_client(&self, session: &str) -> Result<PtyClient, HostError> {
+        guard(&["attach", session])?;
+        let failed = |message: String| HostError::Failed {
+            command: format!("attach {session} (pty client)"),
+            message,
+        };
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: TOUCH_ROWS,
+                cols: TOUCH_COLUMNS,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| failed(error.to_string()))?;
+        let mut command = portable_pty::CommandBuilder::new(&self.program);
+        command.args(["attach", session]);
+        for name in inherited_variables_to_drop() {
+            command.env_remove(name);
+        }
+        for name in OWN_VARS {
+            command.env_remove(name);
+        }
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|error| HostError::Run {
+                program: self.program.display().to_string(),
+                source: std::io::Error::other(error.to_string()),
+            })?;
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|error| failed(error.to_string()))?;
+        let writer: PtyWriter = std::sync::Arc::new(std::sync::Mutex::new(
+            pair.master
+                .take_writer()
+                .map_err(|error| failed(error.to_string()))?,
+        ));
+        let answerer = std::sync::Arc::clone(&writer);
+        std::thread::spawn(move || {
+            let mut sink = [0_u8; 4096];
+            let mut queries = CursorQueries::default();
+            while let Ok(read) = reader.read(&mut sink) {
+                let Some(chunk) = sink.get(..read).filter(|chunk| !chunk.is_empty()) else {
+                    break;
+                };
+                for _ in 0..queries.feed(chunk) {
+                    if let Ok(mut answer) = answerer.lock() {
+                        drop(
+                            answer
+                                .write_all(CURSOR_ANSWER)
+                                .and_then(|()| answer.flush()),
+                        );
+                    }
+                }
+            }
+        });
+        Ok(PtyClient {
+            child,
+            writer,
+            _master: pair.master,
+        })
+    }
+}
+
 impl Runner for Cli {
     fn run(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
         logged(args, || {
@@ -509,14 +602,18 @@ impl Runner for Cli {
                 program: self.program.display().to_string(),
                 source,
             })?;
-        Ok(Client { child: Some(child) })
+        Ok(Client {
+            child: Some(child),
+            _pty: None,
+        })
     }
 
     #[cfg(not(windows))]
-    fn hidden_client(&self, _session: &str) -> Result<Client, HostError> {
-        Err(HostError::Missing(
-            "a hidden Zellij client is made only on Windows".to_owned(),
-        ))
+    fn hidden_client(&self, session: &str) -> Result<Client, HostError> {
+        Ok(Client {
+            child: None,
+            _pty: Some(self.pty_client(session)?),
+        })
     }
 
     fn touch_client(&self, session: &str, wait: Duration) -> Result<(), HostError> {
@@ -531,58 +628,8 @@ impl Runner for Cli {
             command: format!("attach {session} (touch)"),
             message,
         };
-        let pair = portable_pty::native_pty_system()
-            .openpty(portable_pty::PtySize {
-                rows: TOUCH_ROWS,
-                cols: TOUCH_COLUMNS,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|error| failed(error.to_string()))?;
-        let mut command = portable_pty::CommandBuilder::new(&self.program);
-        command.args(["attach", session]);
-        for name in inherited_variables_to_drop() {
-            command.env_remove(name);
-        }
-        for name in OWN_VARS {
-            command.env_remove(name);
-        }
-        let mut child = pair
-            .slave
-            .spawn_command(command)
-            .map_err(|error| HostError::Run {
-                program: self.program.display().to_string(),
-                source: std::io::Error::other(error.to_string()),
-            })?;
-        drop(pair.slave);
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|error| failed(error.to_string()))?;
-        let writer = std::sync::Arc::new(std::sync::Mutex::new(
-            pair.master
-                .take_writer()
-                .map_err(|error| failed(error.to_string()))?,
-        ));
-        let answerer = std::sync::Arc::clone(&writer);
-        std::thread::spawn(move || {
-            let mut sink = [0_u8; 4096];
-            let mut queries = CursorQueries::default();
-            while let Ok(read) = reader.read(&mut sink) {
-                let Some(chunk) = sink.get(..read).filter(|chunk| !chunk.is_empty()) else {
-                    break;
-                };
-                for _ in 0..queries.feed(chunk) {
-                    if let Ok(mut answer) = answerer.lock() {
-                        drop(
-                            answer
-                                .write_all(CURSOR_ANSWER)
-                                .and_then(|()| answer.flush()),
-                        );
-                    }
-                }
-            }
-        });
+        let client = self.pty_client(session)?;
+        let writer = std::sync::Arc::clone(&client.writer);
         let step = Duration::from_millis(100);
         let mut waited = Duration::ZERO;
         let mut seen = attached();
@@ -609,9 +656,7 @@ impl Runner for Cli {
             )))
         };
         std::thread::sleep(Duration::from_millis(300));
-        drop(child.kill());
-        drop(child.wait());
-        drop(writer);
+        drop(client);
         pressed
     }
 }

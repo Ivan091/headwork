@@ -408,6 +408,7 @@ pub fn open(
     let (workspace, fresh) = host
         .ensure_control_tab(profile.workspace, &title, &profile_dir(home, &profile)?)
         .with_context(|| format!("opening the {}'s workspace", profile.name))?;
+    super::place::record_host_notes(store, host, Actor::User, None)?;
     super::place::record_host_events(store, host, Actor::User, None)?;
     let mut argv = vec![
         super::slashed(exe),

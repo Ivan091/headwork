@@ -33,6 +33,7 @@ struct State {
     spawn_error: Option<&'static str>,
     ping_error: Option<&'static str>,
     events: Vec<HostEvent>,
+    notes: Vec<String>,
     deleted: Option<()>,
     resets: Vec<String>,
     control_session: Option<&'static str>,
@@ -137,6 +138,11 @@ impl FakeHost {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Queues `note` for the next [`TerminalHost::take_notes`], as a real host does when it falls back.
+    pub fn queue_note(&self, note: &str) {
+        self.state.borrow_mut().notes.push(note.to_owned());
     }
 
     /// The same host keeping the desk and the consoles in one shared session, `headwork-control`, as Zellij does with
@@ -396,6 +402,10 @@ impl TerminalHost for FakeHost {
 
     fn take_reset_sessions(&self) -> Vec<String> {
         std::mem::take(&mut self.state.borrow_mut().resets)
+    }
+
+    fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.borrow_mut().notes)
     }
 
     fn take_events(&self) -> Vec<HostEvent> {
