@@ -1008,7 +1008,8 @@ fn to_backlog(
 /// whose newest move in is of kind `analysis`, made by the acting worker's task: [`MoveFacts::made_analysis_block`], since
 /// the block ended the link and the generic `NotLinked` check is skipped for these rows) with no live task, Go unblocks it
 /// back to the status it had before (the start, unless the user parked it: [`MoveFacts::go_default`]), Park goes back to
-/// the backlog as a later and Drop is a cancel with a reason. A Drop of an epic first cancels, with a reason, each child
+/// the backlog as a later, Drop is a cancel with a reason and Done finishes an analysis whose accepted outcome is that
+/// there is nothing to build ([`MoveFacts::analysis_block`]). A Drop of an epic first cancels, with a reason, each child
 /// of it that [`drop_cancels_child`] takes ([`MoveFacts::in_grilled_epic`]). A worker that made neither block is
 /// `NotLinked`; everything else is refused, and so is any other actor.
 fn grill(
@@ -1038,7 +1039,9 @@ fn grill(
         return Err(refuse());
     }
     let (to, kind) = match (to, from) {
-        (Target::Unblock, _) if !facts.go_default => return Err(MoveRefusal::ParkRequested),
+        (Target::Unblock | Target::Done, _) if !facts.go_default => {
+            return Err(MoveRefusal::ParkRequested);
+        }
         (Target::Unblock, BacklogStatus::Blocked(block)) => {
             (block.before.backlog_status(), MoveKind::Unblock)
         }
@@ -1047,6 +1050,7 @@ fn grill(
             return Err(MoveRefusal::ReasonRequired);
         }
         (Target::Cancelled, _) => (BacklogStatus::Cancelled, MoveKind::Cancel),
+        (Target::Done, _) => (BacklogStatus::Done, MoveKind::Finish),
         (
             Target::Unblock,
             BacklogStatus::Backlog
@@ -1054,7 +1058,7 @@ fn grill(
             | BacklogStatus::Done
             | BacklogStatus::Cancelled,
         )
-        | (Target::InProgress | Target::Blocked { .. } | Target::Done | Target::Unlink, _) => {
+        | (Target::InProgress | Target::Blocked { .. } | Target::Unlink, _) => {
             return Err(refuse());
         }
     };

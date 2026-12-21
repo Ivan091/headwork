@@ -476,7 +476,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
             "starts it by default (a plain item's task spawned from its plan, an epic's runner). It parks it (back in the ",
             "backlog, analyzed) when the user asked to park it while you worked or you pass `park`. Drop is the user's ",
             "(`backlog cancel`). Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; a ",
-            "`reject` with no park stays in Review for the user. A `title` (3 to 6 words) renames the item's topic first, so ",
+            "`reject` with no park stays in Review for the user (done after an accepted round). A `title` (3 to 6 words) ",
+            "renames the item's topic first, so ",
             "the task or children spawned carry its words.",
         ),
         schema: || {
@@ -496,6 +497,15 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "maxLength": 70,
                         "description": "Optional: a 3 to 6 word topic for the item, set before its build task or its children are \
                                         spawned, whose names carry its words.",
+                    },
+                    "follow_ups": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": { "item": { "type": "integer" }, "note": { "type": "string" } },
+                            "required": ["item", "note"],
+                        },
+                        "description": "Accepted actions on other open items, each stored there as a decision output.",
                     },
                     "park": {
                         "type": "string",
@@ -1339,12 +1349,14 @@ impl<'a> Server<'a> {
                 )?;
                 let park = args.get("park").and_then(Value::as_str);
                 let title = args.get("title").and_then(Value::as_str);
+                let follow_ups = follow_ups_arg(args)?;
                 to_text(&analysis::finish(
                     self.store,
                     &self.env,
                     &analyzer,
                     &report,
                     (verdict, park, title),
+                    &follow_ups,
                 )?)
             }
             other => bail!("unknown tool `{other}`"),
@@ -2609,6 +2621,30 @@ fn scene_arg(args: &Value) -> Result<Option<String>> {
 }
 
 /// A list of item ids under `key`; empty when absent.
+fn follow_ups_arg(args: &Value) -> Result<Vec<super::analysis::FollowUp>> {
+    match args.get("follow_ups") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .map(|entry| {
+                let item = entry
+                    .get("item")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow!("each follow-up names an `item` id as an integer"))?;
+                let note = entry
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("each follow-up has a `note`"))?;
+                Ok(super::analysis::FollowUp {
+                    item,
+                    note: note.to_owned(),
+                })
+            })
+            .collect(),
+        Some(_) => bail!("`follow_ups` is a list of {{item, note}}"),
+    }
+}
+
 fn ids(args: &Value, key: &str) -> Result<Vec<i64>> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
