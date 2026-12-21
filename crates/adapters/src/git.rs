@@ -324,9 +324,9 @@ impl Gh {
     }
 
     /// Like [`Gh::default`], but answering [`GitHost::pr_for_branch`] and [`GitHost::pr_by_url`] from the pull requests
-    /// [`GitHost::prefetch_prs`] was told of, read by one aliased GraphQL request per github.com repository and kept as long
-    /// as this value lives: for a program that makes many lookups at one moment, such as a tick. A pull request the
-    /// snapshot does not hold (one it was not told of, a host other than github.com, a failed read) is asked for with
+    /// [`GitHost::prefetch_prs`] was told of, read by one aliased GraphQL request per repository (github.com or a GitHub
+    /// Enterprise host) and kept as long as this value lives: for a program that makes many lookups at one moment, such as a
+    /// tick. A pull request the snapshot does not hold (one it was not told of, a failed read) is asked for with
     /// `gh pr view` as before.
     #[must_use]
     pub fn snapshotting() -> Self {
@@ -345,10 +345,7 @@ impl Gh {
     fn listed_for_dir(&self, dir: &Path) -> Option<Listed> {
         self.snapshot.as_ref()?;
         let url = crate::gitfiles::dirs(dir)?.remote_url("origin").ok()??;
-        if !url.contains("github.com") {
-            return None;
-        }
-        self.listed(&headwork_core::guard::repo_from_url(&url)?)
+        self.listed(&remote_key(&url)?)
     }
 }
 
@@ -525,8 +522,8 @@ impl GitHost for Gh {
     }
 
     fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError> {
-        if url.contains("//github.com/")
-            && let Some(listed) = self.listed(&repo_of_url(url))
+        if let Some(key) = pr_key(url)
+            && let Some(listed) = self.listed(&key)
             && let Some(pr) = listed.prs.iter().find(|pr| pr.url == url)
         {
             return Ok(Some(pr.clone()));
@@ -862,7 +859,7 @@ fn threads_selection() -> String {
 pub const COMMENTS_BATCH: usize = 20;
 
 fn read_targets_via(run: Runner<'_>, repo: &str, numbers: &[i64]) -> Option<Listed> {
-    let (host, owner, name) = split_repo_url(&format!("https://github.com/{repo}"))?;
+    let (host, owner, name) = split_repo_url(&format!("https://{repo}"))?;
     let mut prs = Vec::new();
     for chunk in numbers.chunks(SNAPSHOT_BATCH) {
         let shown = format!("api graphql {owner}/{name} pull requests x{}", chunk.len());
@@ -874,16 +871,37 @@ fn read_targets_via(run: Runner<'_>, repo: &str, numbers: &[i64]) -> Option<List
     Some(Listed { prs })
 }
 
-/// The pull request numbers to read per repository (lowercase `owner/name`) for the github.com URLs among `urls`.
+/// The snapshot key of the repository a pull request URL names: lowercase `host/owner/name`, on any host.
+fn pr_key(url: &str) -> Option<String> {
+    let (host, owner, name, _) = split_pr_url(url)?;
+    Some(format!("{host}/{owner}/{name}").to_ascii_lowercase())
+}
+
+/// The snapshot key of a git remote URL (`git@host:owner/name.git`, `ssh://git@host/owner/name`,
+/// `https://host/owner/name.git`).
+fn remote_key(url: &str) -> Option<String> {
+    let host = if let Some((_, rest)) = url.split_once("://") {
+        rest.split('/')
+            .next()?
+            .rsplit('@')
+            .next()?
+            .split(':')
+            .next()?
+    } else {
+        url.split_once(':')?.0.rsplit('@').next()?
+    };
+    let repo = headwork_core::guard::repo_from_url(url)?;
+    (!host.is_empty()).then(|| format!("{host}/{repo}").to_ascii_lowercase())
+}
+
+/// The pull request numbers to read per repository (lowercase `host/owner/name`) for the URLs among `urls`, on any host.
 fn targets_by_repo(urls: &[String]) -> BTreeMap<String, Vec<i64>> {
     let mut wanted: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for url in urls {
-        if url.contains("//github.com/")
+        if let Some(key) = pr_key(url)
             && let Some((_, _, _, number)) = split_pr_url(url)
         {
-            let numbers = wanted
-                .entry(repo_of_url(url).to_ascii_lowercase())
-                .or_default();
+            let numbers = wanted.entry(key).or_default();
             if !numbers.contains(&number) {
                 numbers.push(number);
             }
@@ -2228,7 +2246,7 @@ mod tests {
     }
 
     #[test]
-    fn urls_are_grouped_by_repository_without_case_or_repeats_and_other_hosts_are_left_out() {
+    fn urls_are_grouped_by_host_and_repository_without_case_or_repeats() {
         let urls: Vec<String> = [
             "https://github.com/O/R/pull/2",
             "https://github.com/o/r/pull/2",
@@ -2239,9 +2257,61 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         let wanted = targets_by_repo(&urls);
-        assert_eq!(wanted["o/r"], [2, 5]);
-        assert_eq!(wanted["o/s"], [1]);
-        assert_eq!(wanted.len(), 2, "{wanted:?}");
+        assert_eq!(wanted["github.com/o/r"], [2, 5]);
+        assert_eq!(wanted["github.com/o/s"], [1]);
+        assert_eq!(wanted["ghe.example.com/o/r"], [9], "a GHE URL is batched");
+        assert_eq!(wanted.len(), 3, "{wanted:?}");
+    }
+
+    #[test]
+    fn remote_urls_of_every_form_give_the_key_of_their_pull_requests() {
+        for url in [
+            "git@ghe.example.com:O/R.git",
+            "ssh://git@ghe.example.com/o/r",
+            "https://ghe.example.com/o/r.git",
+        ] {
+            assert_eq!(
+                remote_key(url).as_deref(),
+                Some("ghe.example.com/o/r"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            pr_key("https://ghe.example.com/O/R/pull/3").as_deref(),
+            Some("ghe.example.com/o/r")
+        );
+        assert_eq!(remote_key("origin"), None);
+    }
+
+    #[test]
+    fn mixed_hosts_make_one_call_each_and_the_enterprise_one_names_its_host() {
+        let urls: Vec<String> = [
+            "https://github.com/o/r/pull/1",
+            "https://ghe.example.com/o/r/pull/1",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let calls = RefCell::new(Vec::new());
+        let run = |args: &[String], _: &str| {
+            calls.borrow_mut().push(args.join(" "));
+            Ok(
+                r#"{"data":{"repository":{"p1":{"number":1,"state":"OPEN","url":"u"}}}}"#
+                    .to_owned(),
+            )
+        };
+        for (key, numbers) in targets_by_repo(&urls) {
+            assert!(read_targets_via(&run, &key, &numbers).is_some(), "{key}");
+        }
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.contains("--hostname ghe.example.com"))
+                .count(),
+            1
+        );
+        assert_eq!(calls.iter().filter(|c| c.contains("--hostname")).count(), 1);
     }
 
     const LAST_NUMBER: i64 = 26;
@@ -2262,7 +2332,7 @@ mod tests {
                 pulls.join(",")
             ))
         };
-        let listed = read_targets_via(&run, "o/r", &numbers).unwrap();
+        let listed = read_targets_via(&run, "github.com/o/r", &numbers).unwrap();
         assert_eq!(calls.get(), 2, "25 and 1");
         assert_eq!(listed.prs.len(), numbers.len());
         let failing = |_: &[String], shown: &str| {
@@ -2271,7 +2341,7 @@ mod tests {
                 message: "down".to_owned(),
             })
         };
-        assert!(read_targets_via(&failing, "o/r", &numbers).is_none());
+        assert!(read_targets_via(&failing, "github.com/o/r", &numbers).is_none());
     }
 
     #[test]
