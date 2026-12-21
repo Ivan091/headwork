@@ -157,8 +157,9 @@ fn listing_floor(rows: &[&PolledPr], watermark: Option<&str>) -> Option<String> 
 ///
 /// The window is every open pull request and every merged or closed one within `after_merge_days`, whatever its task's
 /// state. Per repository one listing says which of them changed since their comments were last read (the host's
-/// `updatedAt` against the stored stamp); only those are read, up to 20 to a request. A pull request with no stamp is read, and the whole
-/// window once a day. A closed task's row the host contradicts is settled first
+/// `updatedAt` against the stored stamp); only those are read, up to 20 to a request. A pull request with no stamp is
+/// read, and so is a live task's one whose repository could not be listed; the whole window is read once a day. A closed
+/// task's row the host contradicts is settled first
 /// (`pr-state-settled`) and leaves the window when its pull request is over. Each new comment that counts is logged as
 /// `pr-comment-seen`.
 ///
@@ -194,16 +195,13 @@ pub fn poll(
     let mut reads = Reads::default();
     let mut listings = list_repos(store, git, &by_repo, daily, &mut reads, &mut polled)?;
     for (repo, rows) in &by_repo {
-        let listed = repo
-            .as_ref()
-            .and_then(|repo| listings.remove(repo))
-            .unwrap_or_default();
+        let listing = repo.as_ref().and_then(|repo| listings.remove(repo));
         read_repo(
             store,
             git,
             config,
             (repo.as_deref(), rows),
-            &listed,
+            listing.as_ref(),
             daily,
             &mut reads,
             actor,
@@ -346,7 +344,7 @@ fn read_repo(
     git: &dyn GitHost,
     config: &PrCommentsConfig,
     (repo, rows): (Option<&str>, &[&PolledPr]),
-    listed: &BTreeMap<i64, PrActivity>,
+    listing: Option<&BTreeMap<i64, PrActivity>>,
     daily: bool,
     reads: &mut Reads,
     actor: Actor,
@@ -354,7 +352,7 @@ fn read_repo(
     let mut wanted: Vec<Wanted> = Vec::new();
     for pr in rows {
         let number = number_of_url(&pr.url);
-        let activity = number.and_then(|number| listed.get(&number));
+        let activity = number.and_then(|number| listing?.get(&number));
         if pr.task_closed
             && let Some(activity) = activity
         {
@@ -382,7 +380,7 @@ fn read_repo(
         let changed = match (&pr.comments_updated_at, activity) {
             (None, _) => true,
             (Some(stamp), Some(activity)) => activity.updated_at.as_str() > stamp.as_str(),
-            (Some(_), None) => false,
+            (Some(_), None) => pr.task_live && listing.is_none(),
         };
         if changed || daily {
             wanted.push(Wanted {
@@ -392,7 +390,13 @@ fn read_repo(
         }
     }
     if let Some(repo) = repo {
-        read_batches(git, repo, &wanted, listed, reads);
+        read_batches(
+            git,
+            repo,
+            &wanted,
+            listing.unwrap_or(&BTreeMap::new()),
+            reads,
+        );
     }
     Ok(())
 }

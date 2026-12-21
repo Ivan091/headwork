@@ -1350,8 +1350,26 @@ impl Store {
                 params![path, size],
             )?;
         }
+        tx.execute(
+            &format!("UPDATE machine SET runaway_sampled_at = {NOW} WHERE id = 1"),
+            [],
+        )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Seconds since the remembered file sizes were taken, `None` when none were.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn file_samples_age_s(&self) -> Result<Option<u64>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM machine WHERE id = 1",
+            age_of("runaway_sampled_at")
+        );
+        let age: Option<i64> = self.conn.query_row(&sql, [], |row| row.get(0))?;
+        Ok(age.map(seconds))
     }
 
     /// Seconds since the last finished tick, `None` when no tick ever ran.

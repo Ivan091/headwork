@@ -551,6 +551,27 @@ fn a_live_pull_request_with_no_stamp_is_read() {
 }
 
 #[test]
+fn a_live_pull_request_of_a_repository_that_cannot_be_listed_is_read() {
+    let mut w = live_world();
+    w.git.set_listing_down(&repo_url("a"));
+    run(&mut w);
+    let batches = w.git.batches();
+    assert_eq!(
+        batches.iter().map(|b| b.1.len()).sum::<usize>(),
+        2,
+        "{batches:?}"
+    );
+}
+
+#[test]
+fn a_quiet_live_pull_request_below_the_listing_floor_is_not_read() {
+    let mut w = live_world();
+    w.git.set_activity(&repo_url("a"), vec![activity(1, OLD)]);
+    run(&mut w);
+    assert!(w.git.batches().is_empty(), "{:?}", w.git.batches());
+}
+
+#[test]
 fn the_daily_window_reads_every_live_pull_request() {
     let mut w = live_world();
     set_state(
