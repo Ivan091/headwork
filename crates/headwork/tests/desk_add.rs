@@ -284,6 +284,83 @@ fn keep_with_close_silent_is_refused_and_starts_nothing() {
 }
 
 #[test]
+fn backlog_start_with_keep_marks_the_plan_before_the_task_starts() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Long start");
+    arguments["start"] = json!("idea");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    let (error, reply) = w.call(
+        DESK,
+        Role::Desk,
+        "backlog_start",
+        &json!({ "id": id, "now": true, "keep": true }),
+    );
+    assert!(!error, "{reply}");
+    assert!(task_of(&w, id).keep, "the started task is standing");
+}
+
+#[test]
+fn backlog_start_with_keep_is_refused_for_a_silent_plan_and_leaves_the_plan_alone() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Silent start");
+    arguments["start"] = json!("idea");
+    arguments["close"] = json!("silent");
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    let (error, reply) = w.call(
+        DESK,
+        Role::Desk,
+        "backlog_start",
+        &json!({ "id": id, "now": true, "keep": true }),
+    );
+    assert!(
+        error && reply.contains("keep is refused with close"),
+        "{reply}"
+    );
+    assert!(
+        w.store.backlog_plan(id).unwrap().keep.is_none(),
+        "keep not stored"
+    );
+}
+
+#[test]
+fn a_worker_cannot_edit_keep_into_a_plan() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Plain");
+    arguments["start"] = json!("idea");
+    w.add(&arguments);
+    let id = w.ids()[0];
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Worker,
+    };
+    let error = headwork::ops::backlog::mark_keep(&mut w.store, &env, id).unwrap_err();
+    assert!(format!("{error:#}").contains("keep-not-user"), "{error:#}");
+    let edit = headwork_store::BacklogEdit {
+        plan: ItemPlan {
+            keep: Some(true),
+            ..ItemPlan::default()
+        },
+        ..headwork_store::BacklogEdit::default()
+    };
+    let error = headwork::ops::backlog::edit(&mut w.store, &env, id, &edit).unwrap_err();
+    assert!(format!("{error:#}").contains("keep-not-user"), "{error:#}");
+    assert!(
+        w.store.backlog_plan(id).unwrap().keep.is_none(),
+        "nothing stored"
+    );
+}
+
+#[test]
 fn a_worker_cannot_plan_keep() {
     let mut w = world("");
     let env = Env {
