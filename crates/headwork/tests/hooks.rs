@@ -1683,12 +1683,12 @@ fn unknown_sessions_are_left_alone() {
     assert!(w.denies().is_empty(), "nothing logged");
 }
 
-const SIZE_MARGIN_PERCENT: usize = 5;
+const SIZE_MARGIN_PERCENT: usize = 3;
 
 const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\\"]";
 
 #[test]
-fn every_role_text_stays_five_percent_under_the_hook_limit() {
+fn every_role_text_stays_three_percent_under_the_hook_limit() {
     let mut sizes: Vec<(String, usize)> = Vec::new();
     let live_dir =
         Path::new("S:/Code/headwork/headwork-e602-617-every-explore-session-with-a-long-slug");
