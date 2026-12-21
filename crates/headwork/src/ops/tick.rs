@@ -50,14 +50,6 @@ use headwork_core::removal::RemovalDecision;
 /// How long a held item waits before `item-held-long` stands.
 const HELD_LONG_HOURS: u32 = 24;
 
-/// The rules of findings an older build raised and this one no longer does.
-const RETIRED_FINDINGS: [&str; 4] = [
-    "config-stale",
-    "config-drift",
-    "epic-migration-second",
-    "epic-merged-early",
-];
-
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 
 /// Why a merged task is still open: the guard's `refusal`, or, when the guard passes, that the close has not run yet
@@ -325,6 +317,21 @@ pub fn slowest(stages: &[StageTime], n: usize) -> String {
         .join(", ")
 }
 
+/// Milliseconds from which a stage is listed by [`costly`] though it started no child process.
+pub const COSTLY_MS: u64 = 100;
+
+/// Every stage of `stages` that started a child process or ran [`COSTLY_MS`] or longer, in run order, as `name spawns/ms`
+/// joined by commas; empty when none did.
+#[must_use]
+pub fn costly(stages: &[StageTime]) -> String {
+    stages
+        .iter()
+        .filter(|s| s.spawns > 0 || s.ms >= COSTLY_MS)
+        .map(|s| format!("{} {}/{}", s.stage, s.spawns, s.ms))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The two stages that talk to GitHub, as `github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`; a stage
 /// the pass did not run shows `-`.
 #[must_use]
@@ -440,7 +447,6 @@ pub fn tick_pass(
     run.stage("dead_dependencies", Run::dead_dependencies)?;
     run.stage("update", Run::update)?;
     run.stage("desk_reload", Run::desk_reload)?;
-    run.stage("config", Run::retired_config_findings)?;
     run.stage("migration_check", Run::migration_check)?;
     run.stage("installs", Run::installs)?;
     run.stage("epics", Run::epics)?;
@@ -642,19 +648,6 @@ impl<'b> Run<'_, 'b> {
             None,
         )
         .map(drop)
-    }
-
-    /// Resolves the open `config-stale` and `config-drift` findings an older build raised; the rules are retired
-    /// (`docs/decisions/2026-12-07-retire-config-sync.md`).
-    fn retired_config_findings(&mut self) -> Result<()> {
-        if self.over_sandbox() {
-            return Ok(());
-        }
-        let actor = self.actor();
-        for rule in RETIRED_FINDINGS {
-            self.store.resolve_retired_findings(rule, actor)?;
-        }
-        Ok(())
     }
 
     /// Turns the hook journal into events, then keeps the standing finding `hook-failing` while a `hook-failed` event falls in

@@ -304,3 +304,52 @@ fn migration_0072_gives_each_edge_a_merged_need_and_refuses_other_words() {
     conn.execute("UPDATE backlog_deps SET needs = 'installed'", [])
         .unwrap();
 }
+
+#[test]
+fn the_migration_that_retires_four_finding_rules_resolves_their_open_findings_only() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let applying = headwork_store::MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("'epic-merged-early'"))
+        .unwrap();
+    for (number, sql) in headwork_store::MIGRATIONS.iter().take(applying).enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
+            .unwrap();
+    }
+    for (key, rule, resolved) in [
+        ("config-stale", "config-stale", None),
+        ("config-drift", "config-drift", None),
+        ("emm:1", "epic-merged-early", None),
+        ("ems:1", "epic-migration-second", None),
+        ("emm:0", "epic-merged-early", Some("earlier")),
+        ("other", "tick-error", None),
+    ] {
+        conn.execute(
+            "INSERT INTO findings (key, rule, task_id, detail, first_at, resolved_at)
+             VALUES (?1, ?2, NULL, '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                     CASE WHEN ?3 IS NULL THEN NULL ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END)",
+            rusqlite::params![key, rule, resolved],
+        )
+        .unwrap();
+    }
+    headwork_store::migrate(&mut conn).unwrap();
+    let open: Vec<String> = conn
+        .prepare("SELECT key FROM findings WHERE resolved_at IS NULL")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(open, ["other"], "only the unretired rule stays open");
+    let cleared: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM events WHERE type = 'finding-cleared' AND actor = 'tick'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cleared, 4, "one event per resolved finding");
+    let again = headwork_store::migrate(&mut conn).unwrap();
+    assert!(again >= 79, "a second run changes nothing: {again}");
+}
