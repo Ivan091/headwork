@@ -185,6 +185,40 @@ const SESSION_VAR: &str = "ZELLIJ_SESSION_NAME";
 /// panes of servers that already carry it.
 pub const MSYS2_ARG_CONV_VAR: &str = "MSYS2_ARG_CONV_EXCL";
 
+const UTF8_LOCALE: &str = if cfg!(target_os = "macos") {
+    "en_US.UTF-8"
+} else {
+    "C.UTF-8"
+};
+
+/// The terminal and locale variables a session's server gets when its creator lacks them.
+///
+/// A creator without a terminal, such as the tick under launchd, has none, and Zellij does not set `TERM` for its panes,
+/// so a pane would otherwise run without color. A variable that is already set and not empty is never in the result;
+/// `LANG` is skipped when `LC_ALL` is set.
+/// Only Unix machines get any, since Windows terminals set their own.
+#[must_use]
+pub fn terminal_defaults(is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    if !cfg!(unix) {
+        return Vec::new();
+    }
+    let mut defaults = Vec::new();
+    if !is_set("TERM") {
+        defaults.push(("TERM", "xterm-256color"));
+    }
+    if !is_set("COLORTERM") {
+        defaults.push(("COLORTERM", "truecolor"));
+    }
+    if !is_set("LANG") && !is_set("LC_ALL") {
+        defaults.push(("LANG", UTF8_LOCALE));
+    }
+    defaults
+}
+
+fn set_in_environment(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
 const OWN_VARS: [&str; 3] = [PANE_VAR, SESSION_VAR, "ZELLIJ"];
 
 const BLOCKED_MARK: &str = " \u{b7} needs you: ";
@@ -375,6 +409,9 @@ impl Cli {
     fn server_command(&self, args: &[&str]) -> Command {
         let mut command = self.command(args);
         command.env_remove(MSYS2_ARG_CONV_VAR);
+        for (name, value) in terminal_defaults(set_in_environment) {
+            command.env(name, value);
+        }
         command
     }
 
@@ -2395,7 +2432,62 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    use super::{Cli, MSYS2_ARG_CONV_VAR};
+    use super::{Cli, MSYS2_ARG_CONV_VAR, terminal_defaults};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_environment_gets_terminal_defaults() {
+        let defaults = terminal_defaults(|_| false);
+        let names: Vec<&str> = defaults.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            ["TERM", "COLORTERM", "LANG"],
+            "all three are missing"
+        );
+        assert!(
+            defaults
+                .iter()
+                .any(|(name, value)| *name == "TERM" && *value == "xterm-256color")
+        );
+        assert!(
+            defaults
+                .iter()
+                .any(|(name, value)| *name == "COLORTERM" && *value == "truecolor")
+        );
+        assert!(
+            defaults
+                .iter()
+                .any(|(name, value)| *name == "LANG" && value.ends_with("UTF-8"))
+        );
+    }
+
+    #[test]
+    fn variables_already_set_are_kept() {
+        assert!(terminal_defaults(|_| true).is_empty(), "nothing is missing");
+        let only_lc_all = terminal_defaults(|name| name == "LC_ALL");
+        assert!(
+            only_lc_all.iter().all(|(name, _)| *name != "LANG"),
+            "LC_ALL stands in for LANG"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_command_carries_the_defaults_only_for_missing_variables() {
+        let cli = Cli::locate(Some(Path::new("zellij")));
+        let command = cli.server_command(&["attach", "-b", "s"]);
+        let set: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_some())
+            .map(|(key, _)| key)
+            .collect();
+        for (name, _) in terminal_defaults(super::set_in_environment) {
+            assert!(
+                set.contains(&OsStr::new(name)),
+                "{name} is set on the command"
+            );
+        }
+    }
 
     fn value(command: &Command) -> Option<String> {
         command
