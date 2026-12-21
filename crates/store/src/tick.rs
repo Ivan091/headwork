@@ -991,6 +991,33 @@ impl Store {
         Ok(inserted > 0)
     }
 
+    /// Whether the migration-note check is due: it never ran, or last ran more than a day ago.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn migrations_check_due(&self) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT migrations_checked_at IS NULL OR julianday('now') - julianday(migrations_checked_at) >= 1
+             FROM machine WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Records that the migration-note check just ran.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn mark_migrations_checked(&mut self) -> Result<(), StoreError> {
+        self.conn.execute(
+            &format!("UPDATE machine SET migrations_checked_at = {NOW} WHERE id = 1"),
+            [],
+        )?;
+        Ok(())
+    }
+
     /// The detail of the open finding with this key.
     ///
     /// # Errors

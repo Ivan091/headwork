@@ -4181,6 +4181,13 @@ fn a_merged_grace_close_leaves_a_reused_pid_alone() {
     assert!(count(&w, "pid-reused") >= 1, "logged");
 }
 
+fn make_migration_check_due(w: &World) {
+    rusqlite::Connection::open(w.home.root().join("state.db"))
+        .unwrap()
+        .execute("UPDATE machine SET migrations_checked_at = NULL", [])
+        .unwrap();
+}
+
 fn origin_with_note(w: &World) {
     let origin = w.dir.path().join("origin");
     std::fs::create_dir_all(origin.join("migrations")).unwrap();
@@ -4229,6 +4236,16 @@ fn a_pending_migration_note_is_a_finding_until_it_is_applied() {
     .unwrap();
     assert_eq!(applied.exit_code(), 0, "{applied}");
 
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MigrationPending)
+            .unwrap()
+            .len()
+            == 1,
+        "the check is not due again, so the applied note stands until the daily check"
+    );
+    make_migration_check_due(&w);
     let report = run_tick(&mut w);
     assert!(
         !rules(&report).contains(&(FindingId::MigrationPending, Status::Standing)),
@@ -4252,6 +4269,17 @@ fn a_repository_that_cannot_be_read_keeps_its_findings_and_raises_a_tick_error()
     let main = w.dir.path().join("demo");
     git(&main, &["remote", "set-url", "origin", "/no/such/origin"]);
     git(&main, &["update-ref", "-d", "refs/remotes/origin/master"]);
+    let quiet = run_tick(&mut w);
+    assert!(
+        !rules(&quiet).contains(&(FindingId::TickError, Status::Standing)),
+        "a pass that finds no check due fetches nothing: {:?}",
+        rules(&quiet)
+    );
+    assert!(
+        quiet.stages.iter().all(|stage| stage.stage != "migrations"),
+        "no stage is called migrations"
+    );
+    make_migration_check_due(&w);
     let report = run_tick(&mut w);
     assert!(
         rules(&report).contains(&(FindingId::TickError, Status::Standing)),

@@ -1,0 +1,5 @@
+# 2026-12-21: migration notes are checked once a day and after an update, not every full pass
+
+The tick's `migrations` stage fetched every project's default branch on each full pass, about half its spawns and 80% of its time on a 20-project machine, and its SSH fetches were the source of the recurring `tick-error:migrations:<repo>` findings. The stage is now `migration_check`: it runs `ops::migrate::check_pending` only when `machine.migrations_checked_at` is null or older than a day, so an ordinary full pass fetches nothing for notes. `headwork update` runs the same check after a successful install, since headwork's own notes arrive with a release. `doctor`, `migrate list` and `migrate_list` still read on demand.
+
+A repository that cannot be fetched or read keeps the old behaviour (a `tick-error` finding with the reason, standing findings kept), only on those two checks. Migration note: none, code only; a store migration (0075) adds the stamp column and the next tick runs the first check.
