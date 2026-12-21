@@ -3443,10 +3443,10 @@ impl World {
 fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Visible plan");
-    let mut measured = vec![("epic explorer", 20_200, w.listed_bytes(&explorer))];
+    let mut measured = vec![("epic explorer", 20_450, w.listed_bytes(&explorer))];
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Weigh the idea");
-    measured.push(("analyzer", 15_200, w.listed_bytes(&analyzer)));
+    measured.push(("analyzer", 15_450, w.listed_bytes(&analyzer)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -4129,4 +4129,83 @@ fn an_analysis_of_a_headwork_epic_needs_a_number_on_every_child() {
     let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report);
     assert!(is_error, "refused: {text}");
     assert!(text.contains("carries no number"), "{text}");
+}
+
+fn accepted_reject(w: &mut World, analyzer: &str) {
+    let round = w.put_round(analyzer, &five_proposals());
+    w.reply(analyzer, &round, "Accept all and implement (Recommended)");
+}
+
+#[test]
+fn a_reject_after_accepted_proposals_ends_the_item_done_and_frees_its_dependent() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Nothing to build");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Waits" }),
+    );
+    let waiter = w.last_item();
+    w.store
+        .add_backlog_dependency(waiter, id, Actor::Hook, None)
+        .unwrap();
+    accepted_reject(&mut w, &analyzer);
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(finished["pick"], json!(null));
+    assert_eq!(w.status(id), BacklogStatus::Done);
+    assert_ne!(
+        w.status(waiter).block().map(|block| block.reason),
+        Some(BlockReason::Depends),
+        "the dependent no longer waits"
+    );
+}
+
+#[test]
+fn follow_ups_of_an_accepted_analysis_land_on_the_named_items() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Nothing to build");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Sibling" }),
+    );
+    let sibling = w.last_item();
+    accepted_reject(&mut w, &analyzer);
+    let mut args = small_reject();
+    args["follow_ups"] = json!([{ "item": id, "note": "x" }]);
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &args);
+    assert!(is_error && text.contains("another item"), "{text}");
+    args["follow_ups"] = json!([{ "item": sibling, "note": "Re-scope to a clip in motion." }]);
+    w.worker_ok(&analyzer, "analysis_finish", &args);
+    assert_eq!(w.status(id), BacklogStatus::Done);
+    let outputs = w.store.item_outputs(sibling).unwrap();
+    let found = outputs
+        .current
+        .iter()
+        .find(|output| {
+            output
+                .title
+                .starts_with("Follow-up from an accepted analysis")
+        })
+        .unwrap();
+    assert!(
+        found.body.contains("Re-scope to a clip in motion."),
+        "{}",
+        found.body
+    );
+}
+
+#[test]
+fn follow_ups_without_an_accepted_round_are_refused() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Nothing to build");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Sibling" }),
+    );
+    let sibling = w.last_item();
+    let mut args = small_reject();
+    args["follow_ups"] = json!([{ "item": sibling, "note": "Drop it." }]);
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &args);
+    assert!(is_error && text.contains("accepted"), "{text}");
+    assert!(w.store.analysis_blocked(id).is_ok());
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
 }

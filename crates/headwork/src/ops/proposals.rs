@@ -192,6 +192,16 @@ pub fn open_numbers(store: &Store, task: &Task, item: i64) -> Result<Vec<u8>> {
     Ok(flow.open().iter().map(|proposal| proposal.number).collect())
 }
 
+/// Whether the user's newest reading on analyzer `task`'s flow on `item` accepted the proposals and asked to go.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn accepted_go(store: &Store, task: &Task, item: i64) -> Result<bool> {
+    let flow = Flow::load(store, ProposalsOwner::Task(task.id, Some(item)))?;
+    Ok(flow.go() && flow.open().is_empty())
+}
+
 fn file_name(task: Option<&Task>, session: &str, round: u32) -> String {
     let stem = task.map_or_else(
         || format!("desk-{}", session.chars().take(8).collect::<String>()),

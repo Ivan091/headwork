@@ -880,7 +880,11 @@ analysis with its analyzer live (reply "parked when its analysis finishes") or b
 `backlog_analyze` with `park: true`) right after the analyze move links the analyzer. `park` is the user's words, quoted and
 not empty, from the item text, a note, the `analyze` note or what the user typed in the pane; the analyzer logs it as an
 `analysis-picked` Park with `by: analyzer` and the words. A `reject` with none of them stays in Review (blocked `decision`,
-note `analysis ready: reject`, nothing moved after the block; `digest` lists it); a recorded Go with `reject` is refused.
+note `analysis ready: reject`, nothing moved after the block; `digest` lists it), unless the user's newest proposals reading accepted
+all and asked to go: then the item ends `done` (note `analysis ready: reject, done`, a move `via grill`), so its `depends` dependents
+start. A recorded Go with `reject` is refused. `follow_ups` (`{item, note}`) on `analysis_finish` carry the accepted proposals that
+act on other open items: each is stored as a `decision` output `Follow-up from an accepted analysis (#<item>)` on that item, and is
+refused without an accepted round (`docs/decisions/2026-12-21-accepted-reject-done.md`).
 Drop is the user's alone (`backlog cancel`). `## Answers` and the plan output's `meta` (`pick`, `pick_how`) say how the
 outcome came about: `Pick: go (default)`, `Pick: park ("<words>", the analyzer)`, `Pick: park (requested by the user)`,
 `Pick: park` for an answered ask.

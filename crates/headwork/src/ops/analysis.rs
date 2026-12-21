@@ -307,6 +307,7 @@ pub fn finish(
     analyzer: &Analyzer<'_>,
     report: &AnalysisReport,
     (verdict, park, title): (Verdict, Option<&str>, Option<&str>),
+    follow_ups: &[FollowUp],
 ) -> Result<Finished> {
     let title = title.map(headwork_core::backlog::check_title).transpose()?;
     let item = analyzer.item(store)?;
@@ -321,6 +322,10 @@ pub fn finish(
     let item = retitled(store, item, title)?;
     let line = verdict_line(verdict, open_children);
     refuse_open_proposals(store, analyzer, pick, report)?;
+    let closes = pick.is_none()
+        && verdict == Verdict::Reject
+        && super::proposals::accepted_go(store, analyzer.task, item.id)?;
+    apply_follow_ups(store, env, analyzer, closes, follow_ups)?;
     let answers = store_answers(store, env, analyzer.task, item.id)?;
     let decisions = super::proposals::decisions_text(store, analyzer.task, item.id)?;
     let report = report
@@ -336,42 +341,17 @@ pub fn finish(
         &children,
         (&report, &line),
     )?;
-    let note = pick.map_or_else(
-        || ready_note(&line),
-        |pick| format!("{}, {pick}", ready_note(&line)),
-    );
-    let block = BacklogMove {
-        actor_task: Some(analyzer.task.id),
-        ..BacklogMove::new(
-            Target::Blocked {
-                reason: BlockReason::Decision,
-                note: Some(note),
-            },
-            BacklogActor::Worker,
-            env.actor,
-            true,
-        )
-        .with_via(MoveVia::Analysis)
-    };
-    let grill = |target: Target, actor: BacklogActor| BacklogMove {
-        actor_task: Some(analyzer.task.id),
-        ..BacklogMove::new(target, actor, env.actor, true).with_via(MoveVia::Grill)
-    };
     let paused = pick == Some(GrillPick::Go) && !store.dispatch()?.is_running();
-    let finish = AnalysisFinish {
-        block,
-        then: match pick {
-            None => None,
-            Some(GrillPick::Go) if paused => None,
-            Some(GrillPick::Go) => Some(grill(Target::Unblock, BacklogActor::Worker)),
-            Some(GrillPick::Park) => Some(grill(Target::Backlog, BacklogActor::Worker)),
-            Some(GrillPick::Drop) => {
-                Some(grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON)))
-            }
-        },
-        cancel_children: (pick == Some(GrillPick::Drop) && item.kind == ItemKind::Epic)
-            .then(|| grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON))),
+    let note = match pick {
+        _ if closes => format!("{}, done", ready_note(&line)),
+        None => ready_note(&line),
+        Some(pick) => format!("{}, {pick}", ready_note(&line)),
     };
+    let finish = finish_moves(
+        (analyzer, env),
+        (pick, closes, paused),
+        (note, item.kind == ItemKind::Epic),
+    );
     let finished = store.finish_analysis(item.id, &finish)?;
     let status = finished.item.draft.status.clone();
     let cancelled = finished.cancelled.len();
@@ -384,7 +364,11 @@ pub fn finish(
     } else if pick == Some(GrillPick::Go) {
         start_on_go(store, env, item.id, &mut change)?;
     }
-    let next = if paused {
+    let next = if closes {
+        format!(
+            "the item is done, the report is its outcome, and the items that depend on it start: {NEXT_AFTER_FINISH_HOME}"
+        )
+    } else if paused {
         paused_next(exported)
     } else {
         next_after(
@@ -405,6 +389,122 @@ pub fn finish(
         change,
         next,
     })
+}
+
+/// A note the analyzer leaves on another item, as an accepted proposal asks: a re-scope, a correction, a drop of a sibling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUp {
+    /// The item it is left on.
+    pub item: i64,
+    /// What the user accepted, for whoever works on that item.
+    pub note: String,
+}
+
+/// The title of the `decision` output a follow-up is stored under on the other item.
+pub const FOLLOW_UP_TITLE: &str = "Follow-up from an accepted analysis";
+
+/// Stores each follow-up as a `decision` output on its item, headed by the analyzed item, replacing an earlier one from the
+/// same analyzer (so a retry writes the same text again).
+///
+/// Refused unless the user accepted the proposals and the analysis closes the item (`closes`), so a follow-up always
+/// stands for a decision the user made; the item must be another open item.
+fn apply_follow_ups(
+    store: &mut Store,
+    env: &Env<'_>,
+    analyzer: &Analyzer<'_>,
+    closes: bool,
+    follow_ups: &[FollowUp],
+) -> Result<()> {
+    if follow_ups.is_empty() {
+        return Ok(());
+    }
+    if !closes && !super::proposals::accepted_go(store, analyzer.task, analyzer.item)? {
+        bail!(
+            "`follow_ups` carry out proposals the user accepted: no accepted round was found, so put them to the user first"
+        );
+    }
+    for follow_up in follow_ups {
+        if follow_up.item == analyzer.item {
+            bail!(
+                "a follow-up names another item than the analyzed #{}",
+                analyzer.item
+            );
+        }
+        if follow_up.note.trim().is_empty() {
+            bail!("the follow-up for #{} has no note", follow_up.item);
+        }
+        let target = store.backlog_item(follow_up.item)?;
+        if !target.draft.status.is_open() {
+            bail!(
+                "#{} is {}: a follow-up goes only to an open item",
+                follow_up.item,
+                target.draft.status
+            );
+        }
+    }
+    for follow_up in follow_ups {
+        let body = format!(
+            "From the accepted analysis of #{}:\n\n{}",
+            analyzer.item,
+            follow_up.note.trim()
+        );
+        let title = format!("{FOLLOW_UP_TITLE} (#{})", analyzer.item);
+        super::outputs::add(
+            store,
+            env,
+            &super::outputs::OutputRequest {
+                item_id: follow_up.item,
+                task_id: Some(analyzer.task.id.0),
+                kind: OutputKind::Decision,
+                title: &title,
+                body: Some(&body),
+                path: None,
+                url: None,
+                meta: None,
+                created_by: &analyzer.task.name.to_string(),
+                replaces: Replaces::SameTitle,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The block and the follow-up moves `analysis_finish` makes for its outcome.
+fn finish_moves<'a>(
+    (analyzer, env): (&Analyzer<'_>, &Env<'_>),
+    (pick, closes, paused): (Option<GrillPick>, bool, bool),
+    (note, is_epic): (String, bool),
+) -> AnalysisFinish<'a> {
+    let block = BacklogMove {
+        actor_task: Some(analyzer.task.id),
+        ..BacklogMove::new(
+            Target::Blocked {
+                reason: BlockReason::Decision,
+                note: Some(note),
+            },
+            BacklogActor::Worker,
+            env.actor,
+            true,
+        )
+        .with_via(MoveVia::Analysis)
+    };
+    let grill = |target: Target| BacklogMove {
+        actor_task: Some(analyzer.task.id),
+        ..BacklogMove::new(target, BacklogActor::Worker, env.actor, true).with_via(MoveVia::Grill)
+    };
+    AnalysisFinish {
+        block,
+        then: match pick {
+            None if closes => Some(grill(Target::Done)),
+            None => None,
+            Some(GrillPick::Go) if paused => None,
+            Some(GrillPick::Go) => Some(grill(Target::Unblock)),
+            Some(GrillPick::Park) => Some(grill(Target::Backlog)),
+            Some(GrillPick::Drop) => Some(grill(Target::Cancelled).with_reason(Some(DROP_REASON))),
+        },
+        cancel_children: (pick == Some(GrillPick::Drop) && is_epic)
+            .then(|| grill(Target::Cancelled).with_reason(Some(DROP_REASON))),
+    }
 }
 
 /// `item` with `title` as its title, written to the store when it differs.
