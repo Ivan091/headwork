@@ -221,7 +221,6 @@ fn the_analyzer_starts_its_own_analysis_block_only_after_the_user_s_go() {
         (BacklogStatus::InProgress, Target::Unblock, A::Worker, GO),
         (BacklogStatus::Backlog, Target::Unblock, A::Worker, GO),
         (review(), Target::InProgress, A::Worker, GO),
-        (review(), Target::Done, A::Worker, GO),
         (review(), Target::Unblock, A::User, GO),
         (review(), Target::Unblock, A::User, GO),
         (review(), Target::Unblock, A::Headwork, GO),
@@ -234,6 +233,13 @@ fn the_analyzer_starts_its_own_analysis_block_only_after_the_user_s_go() {
             "{from:?} -> {to:?} by {actor} with {facts:?}: {found:?}"
         );
     }
+}
+
+#[test]
+fn an_accepted_reject_finishes_the_analysis_block_unless_a_park_was_requested() {
+    let done = transition(Some(&review()), &Target::Done, A::Worker, &GO);
+    assert_eq!(done.map(|step| step.to), Ok(BacklogStatus::Done));
+    assert!(transition(Some(&review()), &Target::Done, A::Worker, &DROPPED).is_err());
 }
 
 #[test]
@@ -398,9 +404,10 @@ proptest! {
         if let Ok(step) = transition(Some(&from), &to, actor, &facts) {
             prop_assert_eq!(actor, A::Worker);
             prop_assert!(linked && block && !live && from_review);
-            prop_assert!(matches!(step.kind, MoveKind::Later | MoveKind::Cancel | MoveKind::Unblock), "{:?}", step.kind);
+            prop_assert!(matches!(step.kind, MoveKind::Later | MoveKind::Cancel | MoveKind::Unblock | MoveKind::Finish), "{:?}", step.kind);
             prop_assert!(step.kind != MoveKind::Cancel || reason);
             prop_assert!(step.kind != MoveKind::Unblock || go);
+            prop_assert!(step.kind != MoveKind::Finish || go);
         }
     }
 }

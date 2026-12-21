@@ -1048,6 +1048,7 @@ fn grill(
             return Err(MoveRefusal::ReasonRequired);
         }
         (Target::Cancelled, _) => (BacklogStatus::Cancelled, MoveKind::Cancel),
+        (Target::Done, _) if !facts.go_default => return Err(MoveRefusal::ParkRequested),
         (Target::Done, _) => (BacklogStatus::Done, MoveKind::Finish),
         (
             Target::Unblock,
