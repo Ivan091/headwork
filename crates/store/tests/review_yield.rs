@@ -222,7 +222,7 @@ fn reviews_from_before_the_record_are_backfilled_and_marked() {
      ALTER TABLE backlog_deps DROP COLUMN checked_for;
      ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
      ALTER TABLE backlog_deps DROP COLUMN read_error;
-     ALTER TABLE machine DROP COLUMN migrations_checked_at; PRAGMA user_version = 68;",
+     ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes; PRAGMA user_version = 68;",
     )
     .unwrap();
     drop(conn);
