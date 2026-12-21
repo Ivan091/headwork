@@ -359,6 +359,14 @@ pub trait TerminalHost: fmt::Debug {
         Ok(Vec::new())
     }
 
+    /// Starts a pass: the host may answer its read-only listings (sessions, the panes of a session) from what it read
+    /// first until [`TerminalHost::end_pass`], and forgets what it read whenever a call changes panes or sessions. No
+    /// state outlives the pass. A host with nothing to save does nothing.
+    fn begin_pass(&self) {}
+
+    /// Ends the pass [`TerminalHost::begin_pass`] started and forgets what it read.
+    fn end_pass(&self) {}
+
     /// Whether `workspace` is open. Zellij answers for a tab id (`<session>#<tab_id>`) whatever `zellij_sessions` says,
     /// so workspaces recorded under one setting are still found under the other.
     ///

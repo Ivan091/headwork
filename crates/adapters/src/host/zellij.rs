@@ -1284,6 +1284,31 @@ pub struct Zellij<R> {
     events: std::sync::Mutex<Vec<HostEvent>>,
     touched_at: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     touch_wait: Duration,
+    pass: std::sync::Mutex<Option<PassSnapshot>>,
+}
+
+/// What one pass learned from the read-only listings: the session list and each session's panes, valid until a command
+/// that changes panes or sessions runs.
+#[derive(Debug, Default)]
+struct PassSnapshot {
+    sessions: Option<SessionList>,
+    panes: std::collections::HashMap<String, Vec<ListedPane>>,
+}
+
+/// Whether a Zellij command only reads: it leaves the pass snapshot as it is.
+fn reads_only(args: &[&str]) -> bool {
+    args.iter().any(|word| {
+        matches!(
+            *word,
+            "--version"
+                | "list-sessions"
+                | "list-panes"
+                | "list-clients"
+                | "list-tabs"
+                | "dump-screen"
+                | "send-keys"
+        )
+    })
 }
 
 impl<R: Runner> Zellij<R> {
@@ -1302,7 +1327,24 @@ impl<R: Runner> Zellij<R> {
             events: std::sync::Mutex::new(Vec::new()),
             touched_at: std::sync::Mutex::new(std::collections::HashMap::new()),
             touch_wait: TOUCH_WAIT,
+            pass: std::sync::Mutex::new(None),
         }
+    }
+
+    fn with_pass<T>(&self, apply: impl FnOnce(&mut PassSnapshot) -> T) -> Option<T> {
+        let mut held = self.pass.lock().ok()?;
+        held.as_mut().map(apply)
+    }
+
+    fn forget_snapshot(&self) {
+        self.with_pass(|snapshot| *snapshot = PassSnapshot::default());
+    }
+
+    fn exec(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
+        if !reads_only(args) {
+            self.forget_snapshot();
+        }
+        self.runner.run(pane, args)
     }
 
     /// The same host waiting at most `touch_wait` for a touch ([`TOUCH_WAIT`] by default).
@@ -1414,13 +1456,18 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn session_list(&self) -> Result<SessionList, HostError> {
-        match self.runner.run(None, &["list-sessions", "-n"]) {
-            Ok(text) => Ok(parse_session_list(&text)),
-            Err(HostError::Failed { message, .. }) if message.contains("No active") => {
-                Ok(SessionList::default())
-            }
-            Err(error) => Err(error),
+        if let Some(Some(list)) = self.with_pass(|snapshot| snapshot.sessions.clone()) {
+            return Ok(list);
         }
+        let list = match self.exec(None, &["list-sessions", "-n"]) {
+            Ok(text) => parse_session_list(&text),
+            Err(HostError::Failed { message, .. }) if message.contains("No active") => {
+                SessionList::default()
+            }
+            Err(error) => return Err(error),
+        };
+        self.with_pass(|snapshot| snapshot.sessions = Some(list.clone()));
+        Ok(list)
     }
 
     fn sessions(&self) -> Result<Vec<String>, HostError> {
@@ -1457,7 +1504,7 @@ impl<R: Runner> Zellij<R> {
     /// is not logged as closed by headwork.
     #[track_caller]
     fn send_session_verb(&self, verb: &str, session: &str) -> Result<(), HostError> {
-        let ran = self.runner.run(None, &[verb, session]).map(drop);
+        let ran = self.exec(None, &[verb, session]).map(drop);
         if ran.is_ok() {
             self.record_event(EVENT_SESSION_CLOSED, format!("{session}: {verb}"));
         }
@@ -1499,6 +1546,7 @@ impl<R: Runner> Zellij<R> {
         if self.touched_marker(session).is_file() || self.touched_recently(session) {
             return;
         }
+        self.forget_snapshot();
         match self.runner.touch_client(session, self.touch_wait) {
             Ok(()) => {
                 let marked = std::fs::create_dir_all(self.labels.join(session))
@@ -1539,9 +1587,13 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn list_panes(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
+        if let Some(Some(listed)) = self.with_pass(|snapshot| snapshot.panes.get(session).cloned())
+        {
+            return Ok(listed);
+        }
         let args = ["-s", session, "action", "list-panes", "--json", "--all"];
-        let text = self.runner.run(None, &args)?;
-        parse_panes(&text).map_err(|source| {
+        let text = self.exec(None, &args)?;
+        let listed = parse_panes(&text).map_err(|source| {
             if self
                 .sessions()
                 .is_ok_and(|live| !live.iter().any(|name| name == session))
@@ -1557,7 +1609,9 @@ impl<R: Runner> Zellij<R> {
                 command: args.join(" "),
                 source,
             }
-        })
+        })?;
+        self.with_pass(|snapshot| snapshot.panes.insert(session.to_owned(), listed.clone()));
+        Ok(listed)
     }
 
     fn list_terminal_panes(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
@@ -1578,7 +1632,7 @@ impl<R: Runner> Zellij<R> {
         let mut args = vec!["-s", session];
         args.extend_from_slice(rest);
         let pane = pane.map(|number| number.to_string());
-        self.runner.run(pane.as_deref(), &args)
+        self.exec(pane.as_deref(), &args)
     }
 
     #[track_caller]
@@ -1699,7 +1753,7 @@ impl<R: Runner> Zellij<R> {
 
     fn tabs(&self, session: &str) -> Result<Vec<ListedTab>, HostError> {
         let args = ["-s", session, "action", "list-tabs", "-j"];
-        let text = self.runner.run(None, &args)?;
+        let text = self.exec(None, &args)?;
         parse_tabs(&text).map_err(|source| HostError::Parse {
             command: args.join(" "),
             source,
@@ -1751,6 +1805,7 @@ impl<R: Runner> Zellij<R> {
         let printed = if self.has_client(session)? {
             self.run_in_session(session, None, &words)?
         } else {
+            self.forget_snapshot();
             let client = self.runner.hidden_client(session)?;
             self.wait_for_client(session)?;
             let printed = self.run_in_session(session, None, &words);
@@ -1932,8 +1987,20 @@ impl<R: Runner> Zellij<R> {
 }
 
 impl<R: Runner> TerminalHost for Zellij<R> {
+    fn begin_pass(&self) {
+        if let Ok(mut held) = self.pass.lock() {
+            *held = Some(PassSnapshot::default());
+        }
+    }
+
+    fn end_pass(&self) {
+        if let Ok(mut held) = self.pass.lock() {
+            *held = None;
+        }
+    }
+
     fn ping(&self) -> Result<(), HostError> {
-        match self.runner.run(None, &["--version"]) {
+        match self.exec(None, &["--version"]) {
             Ok(_) => Ok(()),
             Err(HostError::Run { .. } | HostError::Failed { .. }) => Err(HostError::NotRunning),
             Err(error) => Err(error),
@@ -1996,6 +2063,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     }
 
     fn attach_terminal(&self, session: &str) -> Result<(), HostError> {
+        self.forget_snapshot();
         self.runner.attach_foreground(session)
     }
 
@@ -2045,6 +2113,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             ));
         }
         drop(std::fs::remove_file(self.touched_marker(&name)));
+        self.forget_snapshot();
         self.runner.attach(&name, cwd)?;
         self.wait_for_session(&name)?;
         self.close_floating_plugins(&name, &self.list_panes(&name)?);

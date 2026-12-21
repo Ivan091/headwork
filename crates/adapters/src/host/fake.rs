@@ -12,6 +12,14 @@ use super::{
     SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
 };
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Snapshot {
+    #[default]
+    Off,
+    Stale,
+    Fresh,
+}
+
 #[derive(Debug, Default)]
 struct State {
     next: u32,
@@ -37,6 +45,8 @@ struct State {
     deleted: Option<()>,
     resets: Vec<String>,
     control_session: Option<&'static str>,
+    snapshot: Snapshot,
+    reads: u32,
 }
 
 impl State {
@@ -340,12 +350,47 @@ impl FakeHost {
         self.state.borrow_mut().states_fail_once_typed = true;
     }
 
+    /// How many times a read-only listing (workspaces, panes, surfaces, surface states) reached the host so far: inside
+    /// a pass, one read serves every later listing until a call that changes panes or sessions.
+    #[must_use]
+    pub fn host_reads(&self) -> u32 {
+        self.state.borrow().reads
+    }
+
+    fn read(&self) {
+        let mut state = self.state.borrow_mut();
+        if state.snapshot == Snapshot::Fresh {
+            return;
+        }
+        state.reads += 1;
+        if state.snapshot == Snapshot::Stale {
+            state.snapshot = Snapshot::Fresh;
+        }
+    }
+
+    fn forget(&self) {
+        let mut state = self.state.borrow_mut();
+        if state.snapshot == Snapshot::Fresh {
+            state.snapshot = Snapshot::Stale;
+        }
+    }
+
     fn record(&self, call: String) {
         self.state.borrow_mut().calls.push(call);
     }
 }
 
 impl TerminalHost for FakeHost {
+    fn begin_pass(&self) {
+        let mut state = self.state.borrow_mut();
+        state.snapshot = Snapshot::Stale;
+    }
+
+    fn end_pass(&self) {
+        let mut state = self.state.borrow_mut();
+        state.snapshot = Snapshot::Off;
+    }
+
     fn ping(&self) -> Result<(), HostError> {
         self.record("ping".to_owned());
         if let Some(message) = self.state.borrow().ping_error {
@@ -358,6 +403,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError> {
+        self.read();
         Ok(self.state.borrow().workspaces.clone())
     }
 
@@ -375,6 +421,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn ensure_workspace(&self, title: &str, _cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         if let Some(found) = state.workspaces.iter().find(|w| w.title == title) {
             return Ok((found.id.clone(), false));
@@ -413,6 +460,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn touch_untouched(&self) -> Result<(), HostError> {
+        self.forget();
         self.record("touch-untouched".to_owned());
         Ok(())
     }
@@ -429,6 +477,7 @@ impl TerminalHost for FakeHost {
         argv: &[String],
         target: &Target,
     ) -> Result<Pane, HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         if let Some(message) = state.spawn_error {
             return Err(HostError::Missing(message.to_owned()));
@@ -488,6 +537,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn split(&self, beside: &SurfaceId, down: bool) -> Result<(PaneId, SurfaceId), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         let pane = PaneId(state.id("pane"));
         let shell = SurfaceId(state.id("surf"));
@@ -538,6 +588,7 @@ impl TerminalHost for FakeHost {
         workspace: &WorkspaceId,
         pane: &PaneId,
     ) -> Result<(PaneId, SurfaceId), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         let new = PaneId(state.id("pane"));
         let shell = SurfaceId(state.id("surf"));
@@ -572,6 +623,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn close_pane(&self, pane: &PaneId) -> Result<(), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         let doomed: Vec<SurfaceId> = state
             .trees
@@ -588,10 +640,12 @@ impl TerminalHost for FakeHost {
     }
 
     fn panes(&self) -> Result<Vec<Pane>, HostError> {
+        self.read();
         Ok(self.state.borrow().panes.clone())
     }
 
     fn surfaces(&self, workspace: &WorkspaceId) -> Result<Vec<SurfaceId>, HostError> {
+        self.read();
         Ok(self
             .state
             .borrow()
@@ -603,6 +657,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn surface_states(&self) -> Result<Vec<SurfaceState>, HostError> {
+        self.read();
         let state = self.state.borrow();
         if state.states_fail_once_typed && state.typed {
             return Err(HostError::Failed {
@@ -660,6 +715,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn rename_surface(&self, surface: &SurfaceId, title: &str) -> Result<(), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         state
             .calls
@@ -668,6 +724,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn close_surface(&self, surface: &SurfaceId) -> Result<(), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         state.remove_surface(surface);
         state
@@ -689,6 +746,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         state
             .calls
@@ -697,6 +755,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         state.workspaces.retain(|w| &w.id != workspace);
         state.trees.retain(|(ws, _)| ws != workspace);
@@ -710,6 +769,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn kill_agent(&self, agent: &AgentId) -> Result<(), HostError> {
+        self.forget();
         let mut state = self.state.borrow_mut();
         state
             .panes
