@@ -384,7 +384,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         name: "task_keep",
         description: "Make a live task a standing session (`keep`): it stays open until the user releases it, and its rules \
                       change at its next prompt. Call it only after the user asked for a \"long\", \"standing\" or \"keep it open\" \
-                      session and said go. Refused for a queued, closing or closed task and one that closes `silent`.",
+                      session and said go. Refused for a closing, closed or dropped task and one that closes `silent`.",
         schema: || {
             object(
                 json!({ "task": id_schema("The task's row id.") }),

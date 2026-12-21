@@ -264,6 +264,13 @@ pub(super) fn check_keep_plan(env: &Env<'_>, plan: &ItemPlan) -> Result<()> {
 ///
 /// A guard refusal (`keep-not-user`), or as [`edit`].
 pub fn mark_keep(store: &mut Store, env: &Env<'_>, id: i64) -> Result<()> {
+    super::standing::check_may_keep(env.actor)?;
+    if store.backlog_plan(id)?.close == Some(headwork_core::CloseMode::Silent) {
+        return Err(Refusal::bad_input(
+            "keep is refused with close `silent`: a standing session never closes silently; plan `close` confirm or auto",
+        )
+        .into());
+    }
     let keep = BacklogEdit {
         plan: ItemPlan {
             keep: Some(true),

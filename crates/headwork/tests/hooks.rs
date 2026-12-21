@@ -10506,6 +10506,24 @@ fn the_users_typed_keep_makes_a_live_task_standing_and_release_clears_it_again()
 }
 
 #[test]
+fn a_typed_keep_on_a_silent_or_dropped_task_changes_nothing() {
+    let mut w = world("", false);
+    w.start();
+    w.store
+        .set_task_close(
+            w.task.id,
+            CloseMode::Silent,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(text.contains("closes `silent`"), "{text}");
+    assert!(!w.store.task(w.task.id).unwrap().keep, "not standing");
+    assert!(keep_set(&w).is_empty(), "nothing logged");
+}
+
+#[test]
 fn a_worker_cannot_set_keep_on_itself() {
     let mut w = world("", false);
     w.start();

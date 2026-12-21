@@ -508,6 +508,27 @@ fn task_keep_makes_a_task_standing_as_the_console_and_task_close_releases_it() {
 }
 
 #[test]
+fn task_keep_refuses_a_dropped_task_and_an_unknown_one() {
+    let mut w = world();
+    let task = plain_task(&mut w, "gone");
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let (is_error, text) = w.console("task_drop", &json!({ "task": task.id.0, "reason": "x" }));
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": task.id.0 }));
+    assert!(is_error, "{text}");
+    assert!(!w.store.task(task.id).unwrap().keep, "not standing");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": 999 }));
+    assert!(is_error, "{text}");
+}
+
+#[test]
 fn task_close_of_a_queued_standing_session_releases_and_closes_it() {
     let mut w = world();
     let task = task_kept(&mut w, "workshop", "task", true);
