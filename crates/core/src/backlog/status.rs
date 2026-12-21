@@ -1039,7 +1039,9 @@ fn grill(
         return Err(refuse());
     }
     let (to, kind) = match (to, from) {
-        (Target::Unblock, _) if !facts.go_default => return Err(MoveRefusal::ParkRequested),
+        (Target::Unblock | Target::Done, _) if !facts.go_default => {
+            return Err(MoveRefusal::ParkRequested);
+        }
         (Target::Unblock, BacklogStatus::Blocked(block)) => {
             (block.before.backlog_status(), MoveKind::Unblock)
         }
@@ -1048,7 +1050,6 @@ fn grill(
             return Err(MoveRefusal::ReasonRequired);
         }
         (Target::Cancelled, _) => (BacklogStatus::Cancelled, MoveKind::Cancel),
-        (Target::Done, _) if !facts.go_default => return Err(MoveRefusal::ParkRequested),
         (Target::Done, _) => (BacklogStatus::Done, MoveKind::Finish),
         (
             Target::Unblock,
