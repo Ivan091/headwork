@@ -62,6 +62,13 @@ Every Zellij CLI call sets `MSYS2_ARG_CONV_EXCL=*` so Git Bash passes its argume
 may start the server (`attach -b`, the hidden client) removes it, so no pane inherits it and native tools keep MSYS path
 conversion. The launcher (`headwork launch`) and the job runner remove it as well, which covers servers that already carry it.
 
+A server started by a process without a terminal (the tick under launchd) would give its panes no `TERM`, and Zellij does not
+set one, so Claude would render without color. The calls that may start the server (`Cli::server_command`) therefore set
+`TERM=xterm-256color`, `COLORTERM=truecolor` and, when neither `LANG` nor `LC_ALL` is set, `LANG` (`en_US.UTF-8` on macOS,
+`C.UTF-8` elsewhere) on Unix machines, each only when the creating process has no non-empty value of its own
+(`zellij::terminal_defaults`); a value that is present is never overridden, and Windows is left alone. Servers that are
+already running keep their old environment until their session restarts.
+
 Panes get `ZELLIJ=0`, `ZELLIJ_SESSION_NAME` and `ZELLIJ_PANE_ID` (a bare number). The surface a program runs in is
 therefore `<ZELLIJ_SESSION_NAME>:<ZELLIJ_PANE_ID>` (`HostKind::surface_from_env`); the three variables are in
 `resume::SURFACE_VARS`, so detached children (park, restart, resume, close) do not inherit a surface.
