@@ -61,6 +61,9 @@ pub enum ConfigError {
     /// `[tick] fast_s` is outside the range a loop can keep.
     #[error("tick.fast_s {0} is not between {min} and {max} seconds", min = TickConfig::MIN_EVERY_S, max = TickConfig::MAX_EVERY_S)]
     TickFast(u32),
+    /// `[pr_comments] agent_prefixes` holds an empty string.
+    #[error("`[pr_comments] agent_prefixes` must not hold an empty string")]
+    EmptyAgentPrefix,
 }
 
 /// What is wrong with a template.
@@ -1617,6 +1620,9 @@ pub struct PrCommentsConfig {
     pub after_merge_days: u32,
     /// The most times a day the tick relaunches the session of one in-review task for its undelivered comments.
     pub relaunch_per_day: u32,
+    /// The words a comment of the user's starts with (without regard to case, after leading whitespace) to be addressed to
+    /// the task's agent. Empty leaves only the `<!-- headwork:for-agent -->` marker. An empty entry is refused.
+    pub agent_prefixes: Vec<String>,
 }
 
 impl Default for PrCommentsConfig {
@@ -1625,6 +1631,7 @@ impl Default for PrCommentsConfig {
             users: Vec::new(),
             after_merge_days: 14,
             relaunch_per_day: 3,
+            agent_prefixes: vec!["agent:".to_owned()],
         }
     }
 }
@@ -1977,6 +1984,9 @@ impl Config {
         }
         if !(TickConfig::MIN_EVERY_S..=TickConfig::MAX_EVERY_S).contains(&self.tick.fast_s) {
             return Err(ConfigError::TickFast(self.tick.fast_s));
+        }
+        if self.pr_comments.agent_prefixes.iter().any(String::is_empty) {
+            return Err(ConfigError::EmptyAgentPrefix);
         }
         if self.update.enabled {
             let project = &self.update.project;

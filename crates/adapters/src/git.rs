@@ -92,6 +92,10 @@ pub struct PrComment {
     pub line: Option<i64>,
     /// When it was written (RFC 3339).
     pub created_at: String,
+    /// When its author last edited it (RFC 3339); none while it was never edited.
+    pub edited_at: Option<String>,
+    /// The id of the review a thread comment belongs to; only a [`CommentKind::Thread`] comment has one.
+    pub review_id: Option<String>,
 }
 
 /// One pull request of a repository's activity listing: what the host says about it without its comments.
@@ -832,7 +836,9 @@ pub fn parse_reply_id(text: &str, thread: bool) -> Result<String, serde_json::Er
 }
 
 const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
-const COMMENT_FIELDS: &str = "id databaseId author { login } body createdAt";
+const COMMENT_FIELDS: &str = "id databaseId author { login } body createdAt lastEditedAt";
+const THREAD_COMMENT_FIELDS: &str =
+    "id databaseId author { login } body createdAt lastEditedAt pullRequestReview { id }";
 
 fn pull_connection_query(connection: &str, selection: &str) -> String {
     format!(
@@ -845,13 +851,13 @@ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ \
 fn thread_comments_query() -> String {
     format!(
         "query($thread: ID!, $after: String) {{ node(id: $thread) {{ ... on PullRequestReviewThread {{ \
-comments(first: 100, after: $after) {{ {PAGE_INFO} nodes {{ {COMMENT_FIELDS} }} }} }} }} }}"
+comments(first: 100, after: $after) {{ {PAGE_INFO} nodes {{ {THREAD_COMMENT_FIELDS} }} }} }} }} }}"
     )
 }
 
 fn threads_selection() -> String {
     format!(
-        "id isResolved path line originalLine comments(first: 100) {{ {PAGE_INFO} nodes {{ {COMMENT_FIELDS} }} }}"
+        "id isResolved path line originalLine comments(first: 100) {{ {PAGE_INFO} nodes {{ {THREAD_COMMENT_FIELDS} }} }}"
     )
 }
 
@@ -1105,13 +1111,14 @@ fn activity_page(
 
 fn batch_query(numbers: &[i64]) -> String {
     let comment = format!("{PAGE_INFO} nodes {{ {COMMENT_FIELDS} }}");
+    let thread_comment = format!("{PAGE_INFO} nodes {{ {THREAD_COMMENT_FIELDS} }}");
     let pulls = numbers
         .iter()
         .map(|number| {
             format!(
                 "p{number}: pullRequest(number: {number}) {{ updatedAt comments(first: 100) {{ {comment} }} \
 reviews(first: 100) {{ {comment} }} reviewThreads(first: 100) {{ {PAGE_INFO} nodes {{ id isResolved path line \
-originalLine comments(first: 100) {{ {comment} }} }} }} }} "
+originalLine comments(first: 100) {{ {thread_comment} }} }} }} }} "
             )
         })
         .collect::<Vec<_>>()
@@ -1250,6 +1257,13 @@ struct RawComment {
     body: String,
     #[serde(default)]
     created_at: String,
+    last_edited_at: Option<String>,
+    pull_request_review: Option<RawReview>,
+}
+
+#[derive(Deserialize)]
+struct RawReview {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -1399,6 +1413,8 @@ fn plain_comment(raw: RawComment, kind: CommentKind) -> PrComment {
         path: None,
         line: None,
         created_at: raw.created_at,
+        edited_at: raw.last_edited_at,
+        review_id: raw.pull_request_review.map(|review| review.id),
     }
 }
 
@@ -2418,9 +2434,12 @@ mod tests {
     fn a_batched_read_gives_each_pull_request_its_comments_and_marks_the_ones_to_page() {
         let page = r#"{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":"#;
         let more = r#"{"pageInfo":{"hasNextPage":true,"endCursor":"c"},"nodes":[]}"#;
-        let comment = r#"{"id":"IC_1","databaseId":1,"author":{"login":"me"},"body":"hi","createdAt":"2026-12-01T00:00:00Z"}"#;
+        let comment = r#"{"id":"IC_1","databaseId":1,"author":{"login":"me"},"body":"hi",
+            "createdAt":"2026-12-01T00:00:00Z","lastEditedAt":null}"#;
+        let edited = r#"{"id":"RC_1","databaseId":2,"author":{"login":"me"},"body":"agent: hi",
+            "createdAt":"2026-12-01T00:00:00Z","lastEditedAt":"2026-12-02T00:00:00Z","pullRequestReview":{"id":"PRR_1"}}"#;
         let thread = format!(
-            r#"{{"id":"T1","isResolved":true,"path":"a.rs","line":3,"originalLine":null,"comments":{page}[{comment}]}}}}"#
+            r#"{{"id":"T1","isResolved":true,"path":"a.rs","line":3,"originalLine":null,"comments":{page}[{edited}]}}}}"#
         );
         let text = format!(
             r#"{{"data":{{"repository":{{
@@ -2435,6 +2454,12 @@ mod tests {
         assert_eq!(first[1].thread_id.as_deref(), Some("T1"));
         assert!(first[1].resolved);
         assert_eq!(first[1].line, Some(3));
+        assert_eq!(first[1].edited_at.as_deref(), Some("2026-12-02T00:00:00Z"));
+        assert_eq!(first[1].review_id.as_deref(), Some("PRR_1"));
+        assert_eq!(
+            (first[0].edited_at.as_deref(), first[0].review_id.as_deref()),
+            (None, None)
+        );
         assert!(reads[1].comments.is_none(), "longer than a page");
         assert_eq!(reads[1].updated_at.as_deref(), Some("U2"));
         assert!(

@@ -11,7 +11,7 @@ use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, MoveVia};
 use headwork_core::config::PrCommentsConfig;
 use headwork_core::pr_comments::{
-    Delivered, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_HELD, counting,
+    CommentFacts, Delivered, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_HELD, decide,
 };
 use headwork_core::pr_comments::{DeliveredVia, EVENT_PR_COMMENT_RELAUNCH, takes_comments};
 use headwork_core::watch;
@@ -91,13 +91,29 @@ fn record_comments(
     store: &mut Store,
     pr: &PolledPr,
     comments: &[PrComment],
-    users: &[String],
+    (users, prefixes): (&[String], &[String]),
     actor: Actor,
 ) -> Result<usize> {
-    let mut counted = 0;
+    let mut own = Vec::with_capacity(comments.len());
     for comment in comments {
-        let own = store.comment_is_own(pr.pr_id, &comment.id)?;
-        let verdict = counting(&comment.author, &comment.body, users, own);
+        own.push(store.comment_is_own(pr.pr_id, &comment.id)?);
+    }
+    let facts: Vec<CommentFacts<'_>> = comments
+        .iter()
+        .zip(&own)
+        .map(|(comment, own)| CommentFacts {
+            id: &comment.id,
+            author: &comment.author,
+            body: &comment.body,
+            kind: comment.kind,
+            thread_id: comment.thread_id.as_deref(),
+            review_id: comment.review_id.as_deref(),
+            own: *own,
+        })
+        .collect();
+    let verdicts = decide(&facts, users, prefixes);
+    let mut counted = 0;
+    for (comment, verdict) in comments.iter().zip(verdicts) {
         let seen = SeenComment {
             gh_id: &comment.id,
             database_id: comment.database_id,
@@ -109,6 +125,8 @@ fn record_comments(
             path: comment.path.as_deref(),
             line: comment.line,
             created_at: &comment.created_at,
+            edited_at: comment.edited_at.as_deref(),
+            review_id: comment.review_id.as_deref(),
             counting: verdict,
         };
         if store.record_pr_comment(pr.pr_id, &seen, actor)? {
@@ -198,7 +216,8 @@ pub fn poll(
         };
         match read {
             Ok(comments) => {
-                polled.counted += record_comments(store, pr, comments, &users, actor)?;
+                polled.counted +=
+                    record_comments(store, pr, comments, (&users, &config.agent_prefixes), actor)?;
                 let seen: Vec<&str> = comments.iter().map(|comment| comment.id.as_str()).collect();
                 store.reconcile_pr_comments(pr.pr_id, &seen, actor)?;
                 if let Some(Some(mark)) = reads.stamps.get(&pr.url) {

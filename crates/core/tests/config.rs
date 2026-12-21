@@ -1266,3 +1266,29 @@ fn require_projects_refuses_a_config_with_none_and_passes_one_with_some() {
     );
     machine().require_projects().unwrap();
 }
+
+#[test]
+fn the_agent_prefixes_default_to_agent_and_refuse_an_empty_string() {
+    let config = Config::parse(ONLY_MACHINE, "t").unwrap();
+    assert_eq!(config.pr_comments.agent_prefixes, ["agent:"]);
+    let set = Config::parse(
+        &format!("{ONLY_MACHINE}[pr_comments]\nagent_prefixes = [\"hw:\", \"bot,\"]\n"),
+        "t",
+    )
+    .unwrap();
+    assert_eq!(set.pr_comments.agent_prefixes, ["hw:", "bot,"]);
+    let none = Config::parse(
+        &format!("{ONLY_MACHINE}[pr_comments]\nagent_prefixes = []\n"),
+        "t",
+    )
+    .unwrap();
+    assert!(
+        none.pr_comments.agent_prefixes.is_empty(),
+        "only the marker then"
+    );
+    let empty = Config::parse(
+        &format!("{ONLY_MACHINE}[pr_comments]\nagent_prefixes = [\"agent:\", \"\"]\n"),
+        "t",
+    );
+    assert!(empty.is_err(), "an empty prefix is refused");
+}

@@ -1,0 +1,13 @@
+id = "2026-12-21-pr-comments-addressed"
+title = "PR comments reach the agent only when they start with agent:"
+since = "2026-12-21"
+requires = ["headwork"]
+why = """PR comments now reach the task's agent only when they are addressed to it: a comment of the user's that starts with \
+`agent:` (configurable with [pr_comments] agent_prefixes) or carries <!-- headwork:for-agent -->, replies in such a review \
+thread, and inline comments of such a review. Every other comment is stored and skipped as unaddressed. Comments already \
+stored keep their verdicts; a comment that is edited is recounted. Tell the people who comment on your pull requests, and \
+run `headwork doctor` after the update."""
+
+[[step]]
+kind = "confirm"
+run = "headwork doctor"

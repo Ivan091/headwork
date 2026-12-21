@@ -76,7 +76,7 @@ work with `job_start`.
 
 ## PR comments
 
-A PR comment: fix, push, `pr_reply`; never `gh` replies.
+A PR comment: fix, push, `pr_reply`; never `gh` replies. Only the user's comments that start with `agent:` reach you (any kind), plus replies in such a thread and inline comments of such a review; never guess about others.
 
 ## When your brief makes you a lead
 
