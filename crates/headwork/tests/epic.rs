@@ -4148,13 +4148,18 @@ fn a_reject_after_accepted_proposals_ends_the_item_done_and_frees_its_dependent(
     w.store
         .add_backlog_dependency(waiter, id, Actor::Hook, None)
         .unwrap();
+    assert_eq!(
+        w.status(waiter).block().map(|block| block.reason),
+        Some(BlockReason::Depends),
+        "the dependent waits before the finish"
+    );
     accepted_reject(&mut w, &analyzer);
     let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
     assert_eq!(finished["pick"], json!(null));
     assert_eq!(w.status(id), BacklogStatus::Done);
-    assert_ne!(
-        w.status(waiter).block().map(|block| block.reason),
-        Some(BlockReason::Depends),
+    assert_eq!(
+        w.status(waiter).block(),
+        None,
         "the dependent no longer waits"
     );
 }
@@ -4208,4 +4213,35 @@ fn follow_ups_without_an_accepted_round_are_refused() {
     assert!(is_error && text.contains("accepted"), "{text}");
     assert!(w.store.analysis_blocked(id).is_ok());
     assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn an_accepted_round_closes_only_a_plain_reject() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Parked");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do it
+" }),
+    );
+    accepted_reject(&mut w, &analyzer);
+    let mut parked = small_reject();
+    parked["park"] = json!("park it");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &parked);
+    assert_eq!(finished["pick"], json!("park"));
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+
+    let (id, analyzer) = w.analyze_plain("Single");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do it
+" }),
+    );
+    accepted_reject(&mut w, &analyzer);
+    let single = json!({ "summary": "Small.", "verdict": "single", "estimate": "S" });
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &single);
+    assert_eq!(finished["pick"], json!("go"));
+    assert_ne!(w.status(id), BacklogStatus::Done);
 }

@@ -2620,7 +2620,7 @@ fn scene_arg(args: &Value) -> Result<Option<String>> {
     }
 }
 
-/// A list of item ids under `key`; empty when absent.
+/// The `follow_ups` list of `analysis_finish`; empty when absent.
 fn follow_ups_arg(args: &Value) -> Result<Vec<super::analysis::FollowUp>> {
     match args.get("follow_ups") {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -2645,6 +2645,7 @@ fn follow_ups_arg(args: &Value) -> Result<Vec<super::analysis::FollowUp>> {
     }
 }
 
+/// A list of item ids under `key`; empty when absent.
 fn ids(args: &Value, key: &str) -> Result<Vec<i64>> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
