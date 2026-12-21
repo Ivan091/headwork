@@ -279,12 +279,30 @@ fn recount(
     comment: &SeenComment<'_>,
     actor: Actor,
 ) -> Result<bool, StoreError> {
-    let (skipped, own, answered, dismissed, stored_edit): (Option<String>, bool, bool, Option<String>, Option<String>) = tx
-        .query_row(
-            "SELECT skipped, own, answered_at IS NOT NULL, dismissed, edited_at FROM pr_comments WHERE id = ?1",
-            params![id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        )?;
+    let (skipped, own, answered, dismissed, stored_edit, delivered, stored_body): (
+        Option<String>,
+        bool,
+        bool,
+        Option<String>,
+        Option<String>,
+        bool,
+        String,
+    ) = tx.query_row(
+        "SELECT skipped, own, answered_at IS NOT NULL, dismissed, edited_at, delivered_at IS NOT NULL, body
+         FROM pr_comments WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        },
+    )?;
     tx.execute(
         "UPDATE pr_comments SET resolved = ?2, review_id = COALESCE(?3, review_id) WHERE id = ?1",
         params![id, comment.resolved, comment.review_id],
@@ -307,7 +325,9 @@ fn recount(
         "UPDATE pr_comments SET body = ?2, edited_at = ?3, skipped = ?4 WHERE id = ?1",
         params![id, comment.body, comment.edited_at, fresh],
     )?;
-    if skipped.as_deref() == fresh {
+    let retold =
+        skipped.as_deref() == fresh && fresh.is_none() && delivered && stored_body != comment.body;
+    if skipped.as_deref() == fresh && !retold {
         return Ok(false);
     }
     let (task, url, number) = comment_task(tx, id)?;
@@ -315,14 +335,16 @@ fn recount(
         "comment": id, "pr": url, "number": number,
         "from": verdict_word(skipped.as_deref()), "to": verdict_word(fresh),
     });
-    insert_event(
-        tx,
-        actor,
-        Some(task),
-        None,
-        EVENT_PR_COMMENT_RECOUNTED,
-        &data,
-    )?;
+    if !retold {
+        insert_event(
+            tx,
+            actor,
+            Some(task),
+            None,
+            EVENT_PR_COMMENT_RECOUNTED,
+            &data,
+        )?;
+    }
     if fresh.is_some() {
         return Ok(false);
     }

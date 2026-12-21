@@ -921,3 +921,44 @@ fn an_old_row_adopts_the_host_edit_time_without_a_recount() {
     );
     assert_eq!(row(&store, "IC_1").body, "edited");
 }
+
+#[test]
+fn an_edit_of_a_delivered_counting_comment_is_delivered_again_and_one_before_delivery_is_not() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "agent: to foo", None, Counting::Counts),
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "agent: to baz", Some("edit-1"), Counting::Counts),
+    );
+    assert_eq!(row(&store, "IC_1").body, "agent: to baz");
+    assert_eq!(
+        count_events(&store, task.id, "pr-comment-seen"),
+        1,
+        "not delivered yet: nothing to redo"
+    );
+    let waiting = store.new_pr_comments(task.id).unwrap();
+    store
+        .mark_pr_comments_delivered(&waiting, DeliveredVia::Line, None, Actor::Tick)
+        .unwrap();
+    let again = plain("IC_1", "agent: to bar", Some("edit-2"), Counting::Counts);
+    assert!(record(&mut store, pr, &again), "delivered as new again");
+    assert_eq!(row(&store, "IC_1").state(), CommentState::New);
+    assert_eq!(row(&store, "IC_1").body, "agent: to bar");
+    assert_eq!(count_events(&store, task.id, "pr-comment-seen"), 2);
+    assert_eq!(
+        count_events(&store, task.id, "pr-comment-recounted"),
+        0,
+        "the verdict did not change"
+    );
+    assert!(
+        !record(&mut store, pr, &again),
+        "a second read of the same edit changes nothing"
+    );
+}

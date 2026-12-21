@@ -704,7 +704,7 @@ repository and the migration repositories), the `reap` stage (it reads and ends 
 
 ## PR comments with no live session
 
-Start a PR comment with `agent:` to send it to the task's agent.
+Start a PR comment with `agent:` to send it to the task's agent; any other comment is stored and skipped as `unaddressed`. An edit that adds `agent:` is seen when the pull request is next read: at once when GitHub moves its `updatedAt` on a comment edit, else on the daily pass over the whole window (up to a day).
 
 When the user comments on a task's pull request and the task has no session, the tick reacts (`docs/internals.md`, "Comments with no live session"):
 

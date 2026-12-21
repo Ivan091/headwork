@@ -1,7 +1,7 @@
 //! Reading the comments the user leaves on a task's pull request (`docs/internals.md`, "PR comments"): the tick's
 //! `pr_comments` stage. Shadow: it records and counts, and delivers nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::{
@@ -11,7 +11,7 @@ use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, MoveVia};
 use headwork_core::config::PrCommentsConfig;
 use headwork_core::pr_comments::{
-    CommentKind, Counting, Delivered, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_HELD, counting,
+    CommentFacts, Delivered, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_HELD, decide,
 };
 use headwork_core::pr_comments::{DeliveredVia, EVENT_PR_COMMENT_RELAUNCH, takes_comments};
 use headwork_core::watch;
@@ -87,52 +87,6 @@ fn failure_of(pr: &PolledPr, message: &str) -> Failure {
     }
 }
 
-/// Decides each comment of a pull request, in the order it was read: whether it counts as the user speaking to the agent.
-///
-/// A review thread comment inherits the address of its thread when an earlier comment of the thread counts (an inherited
-/// one included, so a chain of plain replies counts) or is headwork's own, and the address of its review when the review's
-/// body counts. Conversation comments and review bodies never inherit. `own` says, for each comment, whether headwork
-/// posted it.
-pub(crate) fn decide(
-    comments: &[PrComment],
-    own: &[bool],
-    users: &[String],
-    prefixes: &[String],
-) -> Vec<Counting> {
-    let mut addressed_reviews: BTreeSet<&str> = BTreeSet::new();
-    let mut open_threads: BTreeSet<&str> = BTreeSet::new();
-    let mut verdicts = Vec::with_capacity(comments.len());
-    for (comment, own) in comments.iter().zip(own) {
-        let inherits = comment.kind == CommentKind::Thread
-            && (comment
-                .thread_id
-                .as_deref()
-                .is_some_and(|thread| open_threads.contains(thread))
-                || comment
-                    .review_id
-                    .as_deref()
-                    .is_some_and(|review| addressed_reviews.contains(review)));
-        let verdict = counting(
-            &comment.author,
-            &comment.body,
-            users,
-            *own,
-            prefixes,
-            inherits,
-        );
-        if verdict == Counting::Counts && comment.kind == CommentKind::Review {
-            addressed_reviews.insert(&comment.id);
-        }
-        if let Some(thread) = comment.thread_id.as_deref()
-            && (verdict == Counting::Counts || verdict == Counting::Own)
-        {
-            open_threads.insert(thread);
-        }
-        verdicts.push(verdict);
-    }
-    verdicts
-}
-
 fn record_comments(
     store: &mut Store,
     pr: &PolledPr,
@@ -144,7 +98,20 @@ fn record_comments(
     for comment in comments {
         own.push(store.comment_is_own(pr.pr_id, &comment.id)?);
     }
-    let verdicts = decide(comments, &own, users, prefixes);
+    let facts: Vec<CommentFacts<'_>> = comments
+        .iter()
+        .zip(&own)
+        .map(|(comment, own)| CommentFacts {
+            id: &comment.id,
+            author: &comment.author,
+            body: &comment.body,
+            kind: comment.kind,
+            thread_id: comment.thread_id.as_deref(),
+            review_id: comment.review_id.as_deref(),
+            own: *own,
+        })
+        .collect();
+    let verdicts = decide(&facts, users, prefixes);
     let mut counted = 0;
     for (comment, verdict) in comments.iter().zip(verdicts) {
         let seen = SeenComment {
@@ -934,152 +901,4 @@ fn spawn_followup(
 ) -> Result<super::backlog::LinkedSpawn> {
     let task = planned_item_request(store, env, item, plan)?;
     spawn_with_brief(store, env, task, brief, (item.id, None, MoveVia::Spawn))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn users() -> Vec<String> {
-        vec!["me".to_owned()]
-    }
-
-    fn prefixes() -> Vec<String> {
-        vec!["agent:".to_owned()]
-    }
-
-    fn remark(id: &str, author: &str, body: &str) -> PrComment {
-        PrComment {
-            id: id.to_owned(),
-            database_id: None,
-            kind: CommentKind::Issue,
-            thread_id: None,
-            resolved: false,
-            author: author.to_owned(),
-            body: body.to_owned(),
-            path: None,
-            line: None,
-            created_at: String::new(),
-            edited_at: None,
-            review_id: None,
-        }
-    }
-
-    fn inline(id: &str, author: &str, body: &str, thread: &str, review: &str) -> PrComment {
-        PrComment {
-            kind: CommentKind::Thread,
-            thread_id: Some(thread.to_owned()),
-            review_id: Some(review.to_owned()),
-            ..remark(id, author, body)
-        }
-    }
-
-    fn review(id: &str, body: &str) -> PrComment {
-        PrComment {
-            kind: CommentKind::Review,
-            ..remark(id, "me", body)
-        }
-    }
-
-    fn decided(comments: &[PrComment]) -> Vec<Counting> {
-        let own = vec![false; comments.len()];
-        decide(comments, &own, &users(), &prefixes())
-    }
-
-    #[test]
-    fn an_addressed_root_makes_plain_replies_count_in_a_chain() {
-        let verdicts = decided(&[
-            review("R1", ""),
-            inline("C1", "me", "agent: fix this", "T", "R1"),
-            inline("C2", "me", "and this", "T", "R1"),
-            inline("C3", "me", "thanks", "T", "R1"),
-        ]);
-        assert_eq!(verdicts[1..], [Counting::Counts; 3]);
-    }
-
-    #[test]
-    fn an_own_reply_makes_later_plain_replies_count() {
-        let comments = [
-            inline("C1", "me", "plain root", "T", "R1"),
-            inline("C2", "me", "agent reply", "T", "R1"),
-            inline("C3", "me", "plain answer", "T", "R1"),
-        ];
-        let verdicts = decide(&comments, &[false, true, false], &users(), &prefixes());
-        assert_eq!(
-            verdicts,
-            [Counting::Unaddressed, Counting::Own, Counting::Counts]
-        );
-    }
-
-    #[test]
-    fn a_thread_of_teammates_and_plain_replies_stays_unaddressed() {
-        let verdicts = decided(&[
-            inline("C1", "mate", "agent: not yours", "T", "R1"),
-            inline("C2", "me", "plain", "T", "R1"),
-            inline("C3", "me", "plain again", "T", "R1"),
-        ]);
-        assert_eq!(
-            verdicts,
-            [
-                Counting::Stranger,
-                Counting::Unaddressed,
-                Counting::Unaddressed
-            ]
-        );
-    }
-
-    #[test]
-    fn an_addressed_review_body_makes_its_inline_comments_count() {
-        let verdicts = decided(&[
-            review("R1", "agent: please go through these"),
-            inline("C1", "me", "this one", "T1", "R1"),
-            inline("C2", "me", "that one", "T2", "R1"),
-            inline("C3", "me", "another review", "T3", "R2"),
-        ]);
-        assert_eq!(
-            verdicts,
-            [
-                Counting::Counts,
-                Counting::Counts,
-                Counting::Counts,
-                Counting::Unaddressed
-            ]
-        );
-    }
-
-    #[test]
-    fn an_addressed_inline_comment_under_a_plain_review_counts_on_its_own() {
-        let verdicts = decided(&[
-            review("R1", "a review"),
-            inline("C1", "me", "agent: this one", "T1", "R1"),
-            inline("C2", "me", "plain", "T2", "R1"),
-        ]);
-        assert_eq!(
-            verdicts,
-            [
-                Counting::Unaddressed,
-                Counting::Counts,
-                Counting::Unaddressed
-            ]
-        );
-    }
-
-    #[test]
-    fn a_plain_conversation_comment_after_an_addressed_one_stays_unaddressed() {
-        let verdicts = decided(&[
-            remark("I1", "me", "agent: do it"),
-            remark("I2", "me", "and also"),
-        ]);
-        assert_eq!(verdicts, [Counting::Counts, Counting::Unaddressed]);
-    }
-
-    #[test]
-    fn a_conversation_reply_to_an_agent_post_does_not_inherit() {
-        let comments = [
-            remark("I1", "me", "posted by headwork"),
-            remark("I2", "me", "thanks"),
-        ];
-        let verdicts = decide(&comments, &[true, false], &users(), &prefixes());
-        assert_eq!(verdicts, [Counting::Own, Counting::Unaddressed]);
-    }
 }

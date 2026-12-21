@@ -19,6 +19,9 @@ Backlog #131, from the design of #124 (output 483) without its `mode` switch.
 - `pr-comment-recounted` is a new event (`comment`, `from`, `to`; the words are `counts` or the skip reason).
 - The size of the worker rules text was over the 5% margin on macOS before this change (lead merge auto 9529 of 9500). The new line costs 166 bytes; four other sentences of `rules/worker.md` were shortened to pay for it, and the text is now under the margin.
 
+- An edit of the text of a delivered, unanswered counting comment that stays counting is delivered again as new (`delivered_at` cleared, `pr-comment-seen`), so the worker never works from stale text. An edit before delivery just updates the text.
+- `edited_at` keeps three meanings (NULL, a time, the `''` sentinel) as the user decided (decision 3); the code handles the sentinel in one place, `recount`.
+
 ## Whether a comment edit moves the PR's `updatedAt`
 
 Not verified: proving it needs an edit of a live comment on GitHub, which a worker session does not make. The design assumes it may not. Then an edit is seen on the pass that reads every pull request of the window, which runs once a day (`pr_window_due`); a pull request whose `updatedAt` did move is read at once. If it turns out not to move, an edit made to add `agent:` waits up to a day.
