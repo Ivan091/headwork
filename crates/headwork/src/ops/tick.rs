@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use headwork_adapters::disk::{Disks, large_files, volume_of};
 use headwork_adapters::git::GitHost;
-use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
+use headwork_adapters::host::{Choice, Key, SurfaceId, TerminalHost, WorkspaceId};
 use headwork_core::backlog::{
     BacklogActor, BlockReason, ItemStatus, Target, block_note_from_error,
 };
@@ -100,6 +100,23 @@ const MACHINE_LOSS_SETTLE_S: u64 = 60;
 ///
 /// Its `since_event` is the id of the newest event before the loss; a task interrupted after it was lost with the machine.
 pub const EVENT_MACHINE_LOSS: &str = "machine-loss";
+
+/// One pass of the tick over the host: its read-only listings are read once until a call changes panes or sessions
+/// ([`TerminalHost::begin_pass`]), and forgotten when the pass ends, however it ends.
+struct HostPass<'a>(&'a dyn TerminalHost);
+
+impl<'a> HostPass<'a> {
+    fn begin(host: &'a dyn TerminalHost) -> Self {
+        host.begin_pass();
+        Self(host)
+    }
+}
+
+impl Drop for HostPass<'_> {
+    fn drop(&mut self) {
+        self.0.end_pass();
+    }
+}
 
 /// The event of the host found not answering, logged once until it answers again.
 const EVENT_HOST_DOWN: &str = "host-down";
@@ -355,6 +372,7 @@ pub fn tick_pass(
         (Pass::Fast, Some(true)) => true,
         _ => env.host.ping().is_ok(),
     };
+    let _snapshot = host_up.then(|| HostPass::begin(env.host));
     let mut run = Run {
         store,
         t: tick_env,

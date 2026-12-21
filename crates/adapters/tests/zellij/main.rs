@@ -13,5 +13,6 @@ mod host;
 mod notify;
 mod parse;
 mod sessions;
+mod snapshot;
 mod support;
 mod tabs;

@@ -134,3 +134,10 @@ pull requests back to the oldest stamp (about 5-6 for the three repositories), p
 changed or belong to a live task (usually one or two), plus the paged read of any pull request with more than a page of
 comments. `crates/headwork/tests/pr_comments_batched.rs` pins it on `FakeGit`: a window of 400 across three repositories costs
 3 listings and 1 batched read with two changed, and 3 listings with none.
+
+## The tick's Zellij reads, per full pass (2026-12-21)
+
+Not a test count. Before, 37 Zellij spawns a pass (`list-sessions` 9, `list-panes` 28). After (`2026-12-21-tick-host-snapshot.md`):
+one `list-sessions` and one `list-panes` per live session, read lazily and dropped by any command that changes panes or
+sessions, so about 1 + N for N live sessions. `crates/adapters/tests/zellij/snapshot.rs` pins the command counts on the
+recording runner, and `a_full_pass_reads_the_host_listings_once_between_pane_changing_calls` (`tests/tick.rs`) the tick.

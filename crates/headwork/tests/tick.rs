@@ -11819,3 +11819,19 @@ fn the_tick_frees_the_slot_of_a_session_waiting_on_an_input_ask() {
     run_tick(&mut w);
     assert_eq!(live_and_waiting(&w), (0, 1), "the tick marked it waiting");
 }
+
+#[test]
+fn a_full_pass_reads_the_host_listings_once_between_pane_changing_calls() {
+    let mut w = world();
+    for slug in ["one", "two", "three"] {
+        working(&mut w, slug);
+    }
+    run_tick(&mut w);
+    let before = w.host.host_reads();
+    run_tick(&mut w);
+    let reads = w.host.host_reads() - before;
+    assert_eq!(
+        reads, 1,
+        "host reads in a quiet pass of three running tasks (7 without the pass snapshot)"
+    );
+}
