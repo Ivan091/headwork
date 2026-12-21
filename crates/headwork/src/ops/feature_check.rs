@@ -136,3 +136,41 @@ pub fn open_due(store: &mut Store, env: &Env<'_>, now_s: i64) -> Result<Vec<i64>
     }
     Ok(checked)
 }
+
+#[cfg(test)]
+mod tests {
+    use headwork_core::numbers::TickFigures;
+
+    use super::*;
+    use crate::ops::numbers::Spend;
+
+    #[test]
+    fn a_tick_figure_is_read_by_its_path() {
+        let week = Week {
+            week: "2026-W52".to_owned(),
+            monday: "2026-12-21".to_owned(),
+            partial: false,
+            spend: Spend::default(),
+            tick: TickFigures {
+                tick_full_spawns: Some(76),
+                tick_full_ms: Some(67_737),
+                tick_ms_per_hour: None,
+            },
+            projects: Vec::new(),
+        };
+        assert_eq!(
+            figure_in(&week, "headwork", "tick.tick_full_ms").as_deref(),
+            Some("67737"),
+            "a recorded figure"
+        );
+        assert_eq!(
+            figure_in(&week, "headwork", "tick.tick_ms_per_hour"),
+            None,
+            "a week with no pass"
+        );
+        assert!(
+            figure_in(&week, "headwork", "tick.tick_full_spawns").is_some(),
+            "spawns"
+        );
+    }
+}

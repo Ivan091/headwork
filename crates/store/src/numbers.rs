@@ -57,6 +57,20 @@ pub struct Loss {
     pub subject: String,
 }
 
+/// One full pass of the tick as it was recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TickPass {
+    /// When it finished, as a stored instant.
+    pub at: String,
+    /// Child processes it started.
+    pub spawns: u64,
+    /// Milliseconds it ran.
+    pub ms: u64,
+}
+
+/// Days a recorded pass is kept.
+const TICK_PASS_KEEP_DAYS: u32 = 120;
+
 fn count(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
@@ -154,6 +168,48 @@ impl Store {
             ),
             since,
         )
+    }
+
+    /// Records one full pass of the tick and drops the passes older than 120 days.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn record_tick_pass(&self, spawns: u64, ms: u64) -> Result<(), StoreError> {
+        self.conn.execute(
+            &format!(
+                "INSERT INTO tick_passes (at, spawns, ms) VALUES ({}, ?1, ?2)",
+                crate::NOW
+            ),
+            params![
+                i64::try_from(spawns).unwrap_or(i64::MAX),
+                i64::try_from(ms).unwrap_or(i64::MAX)
+            ],
+        )?;
+        self.conn.execute(
+            &format!("DELETE FROM tick_passes WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{TICK_PASS_KEEP_DAYS} days')"),
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// The full passes recorded at or after `since`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn tick_passes(&self, since: &str) -> Result<Vec<TickPass>, StoreError> {
+        Ok(self
+            .conn
+            .prepare("SELECT at, spawns, ms FROM tick_passes WHERE at >= ?1 ORDER BY at, id")?
+            .query_map(params![since], |row| {
+                Ok(TickPass {
+                    at: row.get(0)?,
+                    spawns: count(row.get(1)?),
+                    ms: count(row.get(2)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?)
     }
 
     fn losses(&self, sql: &str, since: &str) -> Result<Vec<Loss>, StoreError> {
@@ -590,6 +646,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["2026-12-07", "2026-12-14"],
             "Sunday night and Monday midnight fall in different weeks"
+        );
+    }
+
+    #[test]
+    fn a_recorded_pass_reads_back_and_old_ones_are_pruned() {
+        let store = store();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tick_passes (at, spawns, ms) VALUES ('2020-01-01T00:00:00.000Z', 1, 2)",
+                [],
+            )
+            .expect("an old pass");
+        store.record_tick_pass(76, 67_737).expect("recorded");
+        let found = store.tick_passes("2000-01-01T00:00:00.000Z").expect("read");
+        assert_eq!(found.len(), 1, "the old pass is gone");
+        assert_eq!((found[0].spawns, found[0].ms), (76, 67_737), "round trip");
+        assert!(
+            store
+                .tick_passes("2999-01-01T00:00:00.000Z")
+                .expect("read")
+                .is_empty(),
+            "nothing after the cut"
         );
     }
 }

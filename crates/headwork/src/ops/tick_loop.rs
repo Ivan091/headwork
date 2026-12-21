@@ -175,6 +175,10 @@ fn pass_once<W: Write>(
     let at = headwork_store::local_time_now()
         .and_then(|now| now.split(' ').nth(1).map(str::to_owned))
         .unwrap_or_default();
+    let ran_ms = began.elapsed().as_millis();
+    if pass == Pass::Full && result.is_ok() {
+        drop(store.record_tick_pass(used, u64::try_from(ran_ms).unwrap_or(u64::MAX)));
+    }
     let stages = result.as_deref().unwrap_or_default();
     let tail = slowest(stages, 3);
     let tail = if tail.is_empty() {
@@ -191,7 +195,7 @@ fn pass_once<W: Write>(
         out,
         "{at} tick-pass: {} {used} spawns {} ms{tail}",
         if pass == Pass::Fast { "fast" } else { "full" },
-        began.elapsed().as_millis()
+        ran_ms
     )?;
     if let Err(error) = &result {
         writeln!(out, "tick-loop: run failed: {error:#}")?;
