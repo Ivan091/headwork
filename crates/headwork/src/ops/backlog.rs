@@ -226,6 +226,7 @@ pub fn add_item_for(
     task: Option<TaskId>,
 ) -> Result<BacklogItem> {
     check_request_lengths(request)?;
+    check_keep_plan(env, &request.shape.plan)?;
     check_installable(store, env, &request.shape.installed)?;
     let title = request
         .title
@@ -242,6 +243,35 @@ pub fn add_item_for(
         ..BacklogEdit::default()
     };
     Ok(store.edit_backlog_item(item.id, &titled, env.actor)?)
+}
+
+/// Refuses a plan that sets `keep` for an actor that is not the user, the console or the desk (`keep-not-user`).
+///
+/// # Errors
+///
+/// A guard refusal naming the rule `keep-not-user`.
+pub(super) fn check_keep_plan(env: &Env<'_>, plan: &ItemPlan) -> Result<()> {
+    if plan.keep == Some(true) {
+        super::standing::check_may_keep(env.actor)?;
+    }
+    Ok(())
+}
+
+/// Plans item `id` to start as a standing session (`keep`): its next spawn, and each respawn, sets `keep` on the task.
+/// The user's word only: the actor must be the user, the console or the desk.
+///
+/// # Errors
+///
+/// A guard refusal (`keep-not-user`), or as [`edit`].
+pub fn mark_keep(store: &mut Store, env: &Env<'_>, id: i64) -> Result<()> {
+    let keep = BacklogEdit {
+        plan: ItemPlan {
+            keep: Some(true),
+            ..ItemPlan::default()
+        },
+        ..BacklogEdit::default()
+    };
+    edit(store, env, id, &keep).map(|_| ())
 }
 
 /// Checks the fields of `request` against the length rule (`headwork_core::backlog::limits`): the same refusal for the
@@ -859,6 +889,7 @@ pub fn add_planned(
         merge: own.merge,
         close: own.close,
         effort: own.effort,
+        keep: own.keep,
         ..checked
     };
     let kind = plan
@@ -1728,6 +1759,7 @@ fn apply_edit(
     stored: StoredCommands,
 ) -> Result<Change> {
     check_edit_lengths(edit)?;
+    check_keep_plan(env, &edit.plan)?;
     let mut edit = edit.clone();
     if let Some(text) = &edit.text {
         let found = backlog::normalize(text.trim());

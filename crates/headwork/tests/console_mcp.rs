@@ -472,6 +472,42 @@ fn task_kept(w: &mut World, slug: &str, kind: &str, keep: bool) -> headwork_stor
 }
 
 #[test]
+fn task_keep_makes_a_task_standing_as_the_console_and_task_close_releases_it() {
+    let mut w = world();
+    let task = plain_task(&mut w, "workshop");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": task.id.0 }));
+    assert!(
+        is_error && text.contains("silent"),
+        "a silent task is refused: {text}"
+    );
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let mark = w.last_event();
+    let (is_error, text) = w.console("task_keep", &json!({ "task": task.id.0 }));
+    assert!(!is_error, "{text}");
+    assert!(w.store.task(task.id).unwrap().keep, "keep is set");
+    let events = w.events_after(mark);
+    let set = events
+        .iter()
+        .find(|event| event.kind == headwork_store::EVENT_KEEP_SET)
+        .unwrap();
+    assert_eq!(set.actor, Actor::Console, "{set:?}");
+    assert_eq!(set.data["via"], "console", "{set:?}");
+    let (is_error, text) = w.console("task_close", &json!({ "task": task.id.0 }));
+    assert!(!is_error, "{text}");
+    assert!(
+        !w.store.task(task.id).unwrap().keep,
+        "release still clears it"
+    );
+}
+
+#[test]
 fn task_close_of_a_queued_standing_session_releases_and_closes_it() {
     let mut w = world();
     let task = task_kept(&mut w, "workshop", "task", true);

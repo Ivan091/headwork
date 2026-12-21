@@ -204,6 +204,121 @@ fn start_go_stores_the_plan_and_the_go_and_starts_the_task() {
     assert_eq!(plan.meta["session"], DESK);
 }
 
+fn task_of(w: &World, id: i64) -> headwork_store::Task {
+    let linked = w.store.backlog_item(id).unwrap().task.unwrap();
+    w.store.task(headwork_store::TaskId(linked.id)).unwrap()
+}
+
+#[test]
+fn start_go_with_keep_starts_a_standing_session_and_logs_it() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Long session");
+    arguments["keep"] = json!(true);
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    let task = task_of(&w, id);
+    assert!(task.keep, "the task is a standing session");
+    assert!(
+        w.store.backlog_plan(id).unwrap().keep.is_some(),
+        "the plan carries keep"
+    );
+    let events = w
+        .store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 1000,
+        })
+        .unwrap();
+    let created = events
+        .iter()
+        .find(|event| event.kind == "task-created")
+        .unwrap();
+    assert_eq!(created.data["keep"], true, "{created:?}");
+    let set = events
+        .iter()
+        .find(|event| event.kind == headwork_store::EVENT_KEEP_SET)
+        .unwrap();
+    assert_eq!(set.data["via"], "start", "{set:?}");
+    let files = headwork::ops::rules::current(&w.home, &w.config).unwrap();
+    let card = headwork::ops::rules::Card {
+        task: &task,
+        dir: Path::new(""),
+        parent: None,
+        epic: false,
+        analyzer: false,
+    };
+    let rules = files.render(
+        Role::Worker,
+        &w.config,
+        Path::new("S:/bin/headwork.exe"),
+        Some(&card),
+    );
+    assert!(rules.contains("## Standing session"), "{rules}");
+    assert!(!rules.contains("## Closing yourself"), "{rules}");
+}
+
+#[test]
+fn start_go_without_keep_starts_a_plain_task() {
+    let mut w = world("");
+    w.typed();
+    let (error, reply) = w.add(&planned("Short session"));
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    assert!(!task_of(&w, id).keep, "not standing");
+    assert!(w.store.backlog_plan(id).unwrap().keep.is_none());
+}
+
+#[test]
+fn keep_with_close_silent_is_refused_and_starts_nothing() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Long and silent");
+    arguments["keep"] = json!(true);
+    arguments["close"] = json!("silent");
+    let (_error, reply) = w.add(&arguments);
+    assert!(reply.contains("keep is refused with close"), "{reply}");
+    let id = w.ids()[0];
+    assert!(w.store.backlog_item(id).unwrap().task.is_none(), "no task");
+}
+
+#[test]
+fn a_worker_cannot_plan_keep() {
+    let mut w = world("");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Worker,
+    };
+    let created = headwork::ops::backlog::add(
+        &mut w.store,
+        &env,
+        &headwork::ops::backlog::AddRequest {
+            project: "demo".to_owned(),
+            text: "Sneaky".to_owned(),
+            title: None,
+            section: None,
+            owner: None,
+            not_before: None,
+            due: None,
+            notes: Vec::new(),
+            shape: ItemShape {
+                plan: ItemPlan {
+                    keep: Some(true),
+                    ..ItemPlan::default()
+                },
+                ..ItemShape::default()
+            },
+        },
+    );
+    let error = created.unwrap_err();
+    assert!(format!("{error:#}").contains("keep-not-user"), "{error:#}");
+    assert!(w.ids().is_empty(), "nothing written");
+}
+
 #[test]
 fn start_go_without_a_brief_uses_the_items_own_brief() {
     let mut w = world("");

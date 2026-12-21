@@ -908,9 +908,9 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
     }
 }
 
-/// The user's `silent`, `confirm`, `no review`, `merge auto`, `merge ask` or `release` in a task's tab: sets the task's
+/// The user's `silent`, `confirm`, `no review`, `merge auto`, `merge ask`, `release` or `keep` in a task's tab: sets the task's
 /// close mode, clears its planned review, sets its merge mode or releases a standing session, logs it and tells the
-/// session. The close and review words apply to leads only; the merge words and `release` to any task, and `merge auto`
+/// session. The close and review words apply to leads only; the merge words, `release` and `keep` to any task, and `merge auto`
 /// runs the same `check_merge` a spawn does. Empty for every other prompt and session.
 fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<String> {
     let Some(task) = call.task else {
@@ -921,6 +921,9 @@ fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<Strin
     };
     if parsed == headwork_core::flags::FlagPrompt::Release {
         return release_prompt(store, call, task);
+    }
+    if parsed == headwork_core::flags::FlagPrompt::Keep {
+        return keep_prompt(store, call, task);
     }
     if let Some(mode) = parsed.merge() {
         return merge_prompt(store, call, task, parsed.words(), mode);
@@ -940,6 +943,59 @@ headwork: the user set this task to {}.
         store.set_review_plan(task.id, None, headwork_core::DecidedBy::User, Actor::User)?;
     }
     Ok(reply)
+}
+
+/// The user's `keep`: sets the task's `keep` (`keep-set`, via `tab`), and the reply carries the worker rules'
+/// `## Standing session` section; the session's next rules injection renders the standing rules. A task that is already a
+/// standing session, one that is dropped, closing or closed, and a `silent` one are left alone.
+fn keep_prompt(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
+    let now = store.task(task.id)?;
+    if matches!(
+        now.state,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped
+    ) {
+        return Ok(format!(
+            "
+headwork: the user typed `keep`, but this task is {}; nothing changed.
+",
+            now.state
+        ));
+    }
+    if now.close == headwork_core::CloseMode::Silent {
+        return Ok("
+headwork: the user typed `keep`, but this task closes `silent`, which a standing session never does; nothing changed.
+"
+        .to_owned());
+    }
+    if !super::standing::keep(store, Actor::User, task.id, super::standing::KeepVia::Tab)? {
+        return Ok("
+headwork: the user typed `keep`, but this task is already a standing session; nothing changed.
+"
+        .to_owned());
+    }
+    let task = store.task(task.id)?;
+    let files = rules::current(call.env.home, call.env.config)?;
+    let dir = task_dir(store, call.env, &task)?.unwrap_or_default();
+    let card = Card {
+        task: &task,
+        dir: &dir,
+        parent: None,
+        epic: false,
+        analyzer: false,
+    };
+    let section = files.filled_worker_section(
+        rules::STANDING_HEADING,
+        call.env.config,
+        call.env.exe,
+        Some(&card),
+    );
+    Ok(format!(
+        "
+headwork: the user made this task a standing session: keep is set and `Closing yourself` no longer applies. Stay open \
+until the user releases you:
+
+{section}"
+    ))
 }
 
 /// The user's `release`: clears the task's `keep` (`keep-cleared`, via `tab`), and the reply carries the worker rules'

@@ -43,6 +43,10 @@ pub const EVENT_FLAGS_SET: &str = "flags-set";
 /// released it (`cli`, `console`, `desk` or `tab`).
 pub const EVENT_KEEP_CLEARED: &str = "keep-cleared";
 
+/// The event the user's start or typed word logs when it sets a task's `keep`, with `via` (`start`, `cli`, `console`,
+/// `desk` or `tab`): how the user made it a standing session.
+pub const EVENT_KEEP_SET: &str = "keep-set";
+
 /// The event a refused flag change (`merge auto` that `check_merge` turned down) logs.
 pub const EVENT_FLAGS_REFUSED: &str = "flags-refused";
 
@@ -703,6 +707,50 @@ impl Store {
             Some(task),
             None,
             EVENT_KEEP_CLEARED,
+            &serde_json::json!({ "via": via }),
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Sets a task's `keep`, logging [`EVENT_KEEP_SET`] with `via`, and marks the rules of its live session unseen, so the
+    /// session's next prompt gets the `Standing session` rules. Returns whether it was off; a task already with `keep`
+    /// is left alone and logs nothing. Who may call it is the caller's check: only the user makes a standing session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownTask`] or the SQLite error.
+    pub fn set_task_keep(
+        &mut self,
+        task: TaskId,
+        via: &str,
+        actor: Actor,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let keep: Option<bool> = tx
+            .query_row(
+                "SELECT keep FROM tasks WHERE id = ?1",
+                params![task.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(keep) = keep else {
+            return Err(StoreError::UnknownTask(task.0));
+        };
+        if keep {
+            return Ok(false);
+        }
+        tx.execute("UPDATE tasks SET keep = 1 WHERE id = ?1", params![task.0])?;
+        tx.execute(
+            "UPDATE sessions SET rules_seen = 0 WHERE task_id = ?1 AND state = 'live'",
+            params![task.0],
+        )?;
+        insert_event(
+            &tx,
+            actor,
+            Some(task),
+            None,
+            EVENT_KEEP_SET,
             &serde_json::json!({ "via": via }),
         )?;
         tx.commit()?;

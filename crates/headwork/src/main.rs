@@ -1109,6 +1109,10 @@ enum BacklogAction {
         /// Add the item as a child of this epic (its id).
         #[arg(long, value_name = "EPIC")]
         parent: Option<i64>,
+        /// Plan the item's task as a standing session: it stays open until you release it (`close`, or `release` typed in its
+        /// tab). Only the user's own flag.
+        #[arg(long)]
+        keep: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1182,6 +1186,10 @@ enum BacklogAction {
         /// Start an item never analyzed at once.
         #[arg(long)]
         now: bool,
+        /// Start the item's task as a standing session: it stays open until you release it (`close`, or `release` typed in
+        /// its tab). Refused with a planned `close` of `silent`.
+        #[arg(long)]
+        keep: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -3371,6 +3379,7 @@ fn backlog_change_command(
             after,
             epic,
             parent,
+            keep,
             json,
         } => {
             let brief = match brief_file {
@@ -3396,6 +3405,7 @@ fn backlog_change_command(
                     installed: Vec::new(),
                     plan: headwork_store::ItemPlan {
                         brief,
+                        keep: keep.then_some(true),
                         ..headwork_store::ItemPlan::default()
                     },
                 },
@@ -3406,8 +3416,16 @@ fn backlog_change_command(
             act(&mut |env| list::finish(store, env, id, note.as_deref()))?,
             json,
         ),
-        BacklogAction::Start { id, now, json } => (
+        BacklogAction::Start {
+            id,
+            now,
+            keep,
+            json,
+        } => (
             act(&mut |env| {
+                if keep {
+                    list::mark_keep(store, env, id)?;
+                }
                 if now {
                     list::start_now(store, env, id)
                 } else {

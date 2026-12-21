@@ -10463,6 +10463,69 @@ fn a_worker_never_releases_or_closes_its_own_standing_session() {
     );
 }
 
+fn keep_set(w: &World) -> Vec<EventRecord> {
+    w.events()
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_KEEP_SET)
+        .collect()
+}
+
+#[test]
+fn the_users_typed_keep_makes_a_live_task_standing_and_release_clears_it_again() {
+    let mut w = world("", false);
+    w.start();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "Keep!" })));
+    assert!(
+        text.contains("the user made this task a standing session")
+            && text.contains("## Standing session"),
+        "the reply carries the section: {text}"
+    );
+    assert!(w.store.task(w.task.id).unwrap().keep, "keep is set");
+    let set = keep_set(&w);
+    assert_eq!(set.len(), 1, "one keep-set event");
+    assert_eq!(set.first().unwrap().data["via"], "tab", "from the tab");
+    assert_eq!(set.first().unwrap().actor, Actor::User, "the user's words");
+    let next = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+    assert!(
+        next.contains("## Standing session") && !next.contains(CLOSING_HEADING),
+        "the next prompt renders the standing rules: {next}"
+    );
+    let again = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(
+        again.contains("already a standing session"),
+        "a second keep changes nothing: {again}"
+    );
+    assert_eq!(keep_set(&w).len(), 1, "still one event");
+    let released = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(
+        released.contains("the user released this standing session"),
+        "{released}"
+    );
+    assert!(!w.store.task(w.task.id).unwrap().keep, "release clears it");
+    assert_eq!(keep_cleared(&w).len(), 1, "one keep-cleared event");
+}
+
+#[test]
+fn a_worker_cannot_set_keep_on_itself() {
+    let mut w = world("", false);
+    w.start();
+    for actor in [Actor::Worker, Actor::Hook, Actor::Tick] {
+        let error = headwork::ops::standing::keep(
+            &mut w.store,
+            actor,
+            w.task.id,
+            headwork::ops::standing::KeepVia::Cli,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("keep-not-user"),
+            "{actor}: {error:#}"
+        );
+    }
+    assert!(!w.store.task(w.task.id).unwrap().keep, "still not standing");
+    assert!(keep_set(&w).is_empty(), "nothing logged");
+}
+
 #[test]
 fn the_users_typed_release_clears_keep_and_hands_back_closing_yourself() {
     let mut w = world("", true);

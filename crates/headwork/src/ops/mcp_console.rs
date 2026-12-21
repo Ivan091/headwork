@@ -47,6 +47,7 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "backlog_order",
     "backlog_read",
     "task_close",
+    "task_keep",
     "task_drop",
     "task_cancel",
     "queue",
@@ -68,6 +69,9 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "update",
     RELEASE_TOOL,
 ];
+
+const KEEP_ARG: &str = "Start the task as a standing session: it stays open until the user releases it. Only on the user's own \
+    words (\"long\", \"standing\", \"keep it open\"); refused with `close` silent.";
 
 fn id_schema(what: &str) -> Value {
     json!({ "type": "integer", "description": what })
@@ -184,6 +188,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "merge": { "type": "string" },
                     "migration": { "type": "boolean" },
                     "scene": { "type": "string" },
+                    "keep": { "type": "boolean", "description": KEEP_ARG },
                 }),
                 &["project", "text"],
             )
@@ -215,6 +220,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "effort": { "type": "string" },
                     "migration": { "type": "boolean" },
                     "scene": { "type": "string" },
+                    "keep": { "type": "boolean", "description": KEEP_ARG },
                 }),
                 &["id"],
             )
@@ -264,10 +270,16 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_start",
-        description: "Start an item: unblock an analysis under review, else start the item. `now` starts an item never analyzed at once.",
+        description: "Start an item: unblock an analysis under review, else start the item. `now` starts an item never analyzed at once. \
+                      `keep: true` starts it as a standing session: pass it when the user asks for a \"long\", \"standing\" or \
+                      \"keep it open\" session.",
         schema: || {
             object(
-                json!({ "id": id_schema("The backlog item."), "now": { "type": "boolean" } }),
+                json!({
+                    "id": id_schema("The backlog item."),
+                    "now": { "type": "boolean" },
+                    "keep": { "type": "boolean", "description": KEEP_ARG },
+                }),
                 &["id"],
             )
         },
@@ -364,6 +376,18 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         schema: || {
             object(
                 json!({ "task": id_schema("The task's row id."), "force": { "type": "boolean" } }),
+                &["task"],
+            )
+        },
+    },
+    ToolDef {
+        name: "task_keep",
+        description: "Make a live task a standing session (`keep`): it stays open until the user releases it, and its rules \
+                      change at its next prompt. Call it only after the user asked for a \"long\", \"standing\" or \"keep it open\" \
+                      session and said go. Refused for a queued, closing or closed task and one that closes `silent`.",
+        schema: || {
+            object(
+                json!({ "task": id_schema("The task's row id.") }),
                 &["task"],
             )
         },
@@ -898,6 +922,12 @@ impl Server<'_> {
         if name == "backlog_add" {
             return self.console_add(session, args);
         }
+        if name == "task_keep" {
+            return self.console_keep(args);
+        }
+        if name == "backlog_start" && flag(args, "keep") {
+            super::backlog::mark_keep(self.store, &self.env, integer(args, "id")?)?;
+        }
         if let Some((path, body)) = route(name, args)? {
             return self.console_write(path, &body);
         }
@@ -981,6 +1011,35 @@ impl Server<'_> {
             Err(error) => format!("the analysis of #{id} did not start: {error:#}"),
         };
         Ok(format!("{}\n{analyzed}", item.line()))
+    }
+
+    /// `task_keep`: the user's word that a live task becomes a standing session ([`super::standing::keep`]).
+    fn console_keep(&mut self, args: &Value) -> Result<String> {
+        let actor = self.env.actor;
+        let via = super::standing::KeepVia::of_actor(actor);
+        let id = headwork_store::TaskId(integer(args, "task")?);
+        let task = self.store.task(id)?;
+        let name = task.name.to_string();
+        let Some(via) = via else {
+            super::standing::check_may_keep(actor)?;
+            bail!("{}", super::standing::KEEP_NOT_USER);
+        };
+        if matches!(
+            task.state,
+            headwork_core::TaskState::Closing
+                | headwork_core::TaskState::Closed
+                | headwork_core::TaskState::Dropped
+        ) {
+            bail!(
+                "{name} is {}: a standing session needs a task that is open",
+                task.state
+            );
+        }
+        if task.close == headwork_core::CloseMode::Silent {
+            bail!("{name} closes `silent`, which a standing session never does");
+        }
+        let set = super::standing::keep(self.store, actor, id, via)?;
+        to_text(&json!({ "task": name, "keep": true, "changed": set }))
     }
 
     fn console_write(&mut self, path: WritePath, body: &Value) -> Result<String> {
