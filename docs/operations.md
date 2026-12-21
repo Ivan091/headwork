@@ -30,7 +30,7 @@ child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `dig
 `launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
 `headwork tick --nudge` does it, and so do the stop and session-end hooks and a console write that starts a task or answers an ask.
 A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
-pass starts none in a quiet state. `runaway` keeps dividing by the time since the last full pass, its own last run.
+pass starts none in a quiet state. `runaway` keeps dividing by the time since its own last walk, which runs at most once an hour and on the first pass after a start.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh` and Zellij
 calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the

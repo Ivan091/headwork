@@ -494,3 +494,64 @@ fn a_repository_that_fails_to_list_leaves_the_others_intact() {
     assert_eq!(w.store.listing_watermark(&repo_url("b")).unwrap(), None);
     assert_eq!(w.git.batches().len(), 1, "a's change is read");
 }
+
+fn live_world() -> World {
+    let mut w = world();
+    let owner = task(&mut w, "live");
+    for number in [1, 2] {
+        add_pr(&mut w, &owner, "a", number, "open");
+    }
+    w.git
+        .set_activity(&repo_url("a"), vec![activity(2, OLD), activity(1, OLD)]);
+    stamp_all(&mut w);
+    set_state(&w, "UPDATE tasks SET state = 'in_review'");
+    w
+}
+
+#[test]
+fn an_unchanged_live_pull_request_is_not_read() {
+    let mut w = live_world();
+    let polled = run(&mut w);
+    assert!(polled.failures.is_empty(), "{:?}", polled.failures);
+    assert_eq!(w.git.listings(), 1);
+    assert!(w.git.batches().is_empty(), "{:?}", w.git.batches());
+}
+
+#[test]
+fn a_changed_live_pull_request_is_read_alone() {
+    let mut w = live_world();
+    w.git
+        .set_activity(&repo_url("a"), vec![activity(2, NEW), activity(1, OLD)]);
+    w.git
+        .set_comments(&url("a", 2), vec![remark("IC_1", "one")]);
+    let polled = run(&mut w);
+    assert_eq!(polled.counted, 1, "{polled:?}");
+    let batches = w.git.batches();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(batches[0].1, [2]);
+}
+
+#[test]
+fn a_live_pull_request_with_no_stamp_is_read() {
+    let mut w = live_world();
+    set_state(
+        &w,
+        "UPDATE prs SET comments_updated_at = NULL WHERE url LIKE '%/pull/1'",
+    );
+    run(&mut w);
+    let batches = w.git.batches();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(batches[0].1, [1]);
+}
+
+#[test]
+fn the_daily_window_reads_every_live_pull_request() {
+    let mut w = live_world();
+    set_state(
+        &w,
+        &format!("UPDATE machine SET pr_window_read_at = '{}'", long_ago(1)),
+    );
+    run(&mut w);
+    let batches = w.git.batches();
+    assert_eq!(batches.iter().map(|b| b.1.len()).sum::<usize>(), 2);
+}

@@ -139,8 +139,8 @@ fn listing_floor(rows: &[&PolledPr], watermark: Option<&str>) -> Option<String> 
 ///
 /// The window is every open pull request and every merged or closed one within `after_merge_days`, whatever its task's
 /// state. Per repository one listing says which of them changed since their comments were last read (the host's
-/// `updatedAt` against the stored stamp); only those are read, up to 20 to a request. The pull requests of live tasks are
-/// read on every call, and the whole window once a day. A closed task's row the host contradicts is settled first
+/// `updatedAt` against the stored stamp); only those are read, up to 20 to a request. A pull request with no stamp is read, and the whole
+/// window once a day. A closed task's row the host contradicts is settled first
 /// (`pr-state-settled`) and leaves the window when its pull request is over. Each new comment that counts is logged as
 /// `pr-comment-seen`.
 ///
@@ -365,7 +365,7 @@ fn read_repo(
             (Some(stamp), Some(activity)) => activity.updated_at.as_str() > stamp.as_str(),
             (Some(_), None) => false,
         };
-        if changed || pr.task_live || daily {
+        if changed || daily {
             wanted.push(Wanted {
                 url: pr.url.clone(),
                 number,
