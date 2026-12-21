@@ -355,6 +355,34 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
 pub struct TickCache {
     host_up: Option<bool>,
     queue_paused: bool,
+    runaway_walked_at: Option<std::time::Instant>,
+}
+
+/// How long the loop leaves between two walks of the watched folders for runaway files.
+pub const RUNAWAY_WALK_EVERY_S: u64 = 3600;
+
+impl TickCache {
+    /// A cache of a loop whose last runaway walk was `age` ago, as if it ran that long before.
+    #[must_use]
+    pub fn with_runaway_walk_ago(age: std::time::Duration) -> Self {
+        Self {
+            runaway_walked_at: std::time::Instant::now().checked_sub(age),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a runaway walk is due: none ran since the loop started, or the last one is an hour old.
+    #[must_use]
+    pub fn runaway_walk_due(&self) -> bool {
+        self.runaway_walked_at
+            .is_none_or(|at| at.elapsed().as_secs() >= RUNAWAY_WALK_EVERY_S)
+    }
+
+    /// Whether the loop has walked for runaway files since it started.
+    #[must_use]
+    pub const fn has_walked_runaway(&self) -> bool {
+        self.runaway_walked_at.is_some()
+    }
 }
 
 /// Runs one pass of the tick: every stage for [`Pass::Full`], only the fast stages (`headwork_core::tick_cadence`) for
@@ -380,6 +408,9 @@ pub fn tick_pass(
         t: tick_env,
         limits: tick_env.limits,
         pass,
+        runaway_walk_due: cache.runaway_walk_due(),
+        runaway_walked: false,
+        runaway_since_s: cache.runaway_walked_at.map(|at| at.elapsed().as_secs()),
         seen: BTreeMap::new(),
         stopped: Vec::new(),
         report: TickReport {
@@ -442,6 +473,9 @@ pub fn tick_pass(
     run.stage("hooks", Run::hooks)?;
     cache.host_up = Some(run.report.host_up);
     cache.queue_paused = run.report.queue_paused;
+    if run.runaway_walked {
+        cache.runaway_walked_at = Some(std::time::Instant::now());
+    }
     if pass == Pass::Full {
         run.sweep(FindingId::TickError)?;
         run.sweep(FindingId::TickHung)?;
@@ -461,6 +495,9 @@ struct Run<'a, 'b> {
     t: &'a TickEnv<'b>,
     limits: Limits,
     pass: Pass,
+    runaway_walk_due: bool,
+    runaway_walked: bool,
+    runaway_since_s: Option<u64>,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
     report: TickReport,
@@ -2739,6 +2776,10 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn runaway(&mut self) -> Result<()> {
+        if !self.runaway_walk_due {
+            return Ok(());
+        }
+        self.runaway_walked = true;
         let dirs = self.live_dirs()?;
         let mut roots: Vec<PathBuf> = self
             .env()
@@ -2757,10 +2798,13 @@ impl<'b> Run<'_, 'b> {
         roots.sort();
         roots.dedup();
         let before = self.store.file_samples()?;
-        let elapsed = self
-            .store
-            .last_tick_age_s()?
-            .unwrap_or(watch::MIN_INTERVAL_S);
+        let elapsed = match self.runaway_since_s {
+            Some(since) => since,
+            None => self
+                .store
+                .last_tick_age_s()?
+                .unwrap_or(watch::MIN_INTERVAL_S),
+        };
         let mut after = BTreeMap::new();
         for root in &roots {
             for (path, size) in large_files(root, self.limits.sample_floor()) {
