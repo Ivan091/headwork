@@ -214,15 +214,7 @@ pub(super) fn workspace_for(
         let ensured = env
             .host
             .ensure_workspace_in(Some(task.project().as_str()), &title, main)?;
-        for note in env.host.take_notes() {
-            store.append_event(
-                env.actor,
-                Some(task.id),
-                None,
-                "host-session-reset",
-                &serde_json::json!({ "note": note }),
-            )?;
-        }
+        record_host_notes(store, env.host, env.actor, Some(task.id))?;
         for session in env.host.take_reset_sessions() {
             let forgot = store.forget_gone_places_in(&session)?;
             store.append_event(
@@ -239,12 +231,36 @@ pub(super) fn workspace_for(
     Ok((lead_workspace(store, env, parent)?, false))
 }
 
-/// Records the events the host raised on its own (a Zellij session touched, a touch that failed or was skipped) as
+/// Records the notes the host collected (a session reset, a tab that fell back to a session) as `host-session-reset`
 /// events of `task`, or global ones.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
+pub(super) fn record_host_notes(
+    store: &Store,
+    host: &dyn TerminalHost,
+    actor: Actor,
+    task: Option<TaskId>,
+) -> Result<()> {
+    for note in host.take_notes() {
+        store.append_event(
+            actor,
+            task,
+            None,
+            "host-session-reset",
+            &serde_json::json!({ "note": note }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Records the events the host raised on its own (a Zellij session touched, a touch that failed or was skipped) as
+/// events of `task`, or global ones.
+///
+/// # Errors
+///
+/// Fails when the store refuses an event.
 pub(super) fn record_host_events(
     store: &Store,
     host: &dyn TerminalHost,

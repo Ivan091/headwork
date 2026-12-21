@@ -110,6 +110,38 @@ fn control_tabs_share_one_session_with_a_tab_each() {
 }
 
 #[test]
+fn a_control_tab_opened_with_no_client_goes_through_a_hidden_client_and_stays_a_tab() {
+    let labels = common::tempdir();
+    let before = tabs(&[(0, 0, "desk")]);
+    let after = tabs(&[(0, 0, "desk"), (3, 1, "console")]);
+    let recorder = Recorder::answering(&[
+        "headwork-control\n",
+        &before,
+        CLIENTS_HEADER,
+        CLIENTS_ONE,
+        "3\n",
+        &after,
+    ]);
+    let zellij = projects(&recorder, labels.path());
+    let (id, created) = zellij
+        .ensure_control_tab("headwork console", "console", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(
+        (id.as_str(), created),
+        ("headwork-control#3", true),
+        "a tab of the control session"
+    );
+    assert!(
+        recorder
+            .calls()
+            .contains(&"[hidden client] headwork-control".to_owned()),
+        "hidden client: {:?}",
+        recorder.calls()
+    );
+    assert!(zellij.take_notes().is_empty(), "no fallback note");
+}
+
+#[test]
 fn an_open_control_tab_is_found_again() {
     let labels = common::tempdir();
     let listed = tabs(&[(0, 0, "desk"), (3, 1, "console \u{b7} needs you")]);

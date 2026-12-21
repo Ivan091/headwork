@@ -158,6 +158,28 @@ fn with_no_console_open_starts_one_in_its_own_workspace() {
 }
 
 #[test]
+fn a_fallback_note_of_the_host_lands_in_the_event_log_on_a_console_open() {
+    let mut w = world();
+    w.host.queue_note(
+        "could not open the tab `console`; fell back to the session `headwork-console`",
+    );
+    w.open();
+    let events = w
+        .store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert!(
+        events.iter().any(|event| event.kind == "host-session-reset"
+            && event.data.to_string().contains("fell back")),
+        "{events:?}"
+    );
+    assert!(w.host.take_notes().is_empty(), "the notes were drained");
+}
+
+#[test]
 fn the_pane_runs_console_here_with_the_default_model_and_effort() {
     let mut w = world();
     w.open();
