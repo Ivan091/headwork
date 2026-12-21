@@ -1453,6 +1453,9 @@ pub fn after(env: &UpdateEnv<'_>, from: &str, this: ThisBuild<'_>) -> Result<Aft
         &serde_json::json!({ "tag": tag, "from": from, "to": this.text, "commit": this.commit, "checkout": checkout }),
     )?;
     store.resolve_findings(FindingId::UpdateFailed, &[], env.actor)?;
+    drop(super::migrate::check_pending(
+        &mut store, env.home, env.config, env.actor,
+    ));
     drop(store);
     let mut state = UpdateState::load(env.home);
     let pending = env.home.root().join(PENDING_FILE);

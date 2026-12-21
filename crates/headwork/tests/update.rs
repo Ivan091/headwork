@@ -857,6 +857,48 @@ fn after_records_the_install_and_runs_again_when_asked_meanwhile() {
 }
 
 #[test]
+fn after_raises_the_pending_note_of_the_installed_release() {
+    let rig = Rig::new(&line("0.1.6", "bbb222"));
+    let clock = FakeClock::new(&rig.releases);
+    let origin = rig.main.parent().unwrap().join("origin");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "master"]);
+    commit_file(
+        &origin,
+        "migrations/n.toml",
+        "id = \"n\"\ntitle = \"Note\"\ncheck = \"false\"\npull = false\n\n[[step]]\nkind = \"agent\"\nrun = \"true\"\n",
+    );
+    std::fs::remove_dir_all(&rig.main).unwrap();
+    git(
+        rig.main.parent().unwrap(),
+        &["clone", "--quiet", origin.to_str().unwrap(), "main"],
+    );
+    let text = format!("0.1.6 (bbb222, schema {})", schema());
+    after(
+        &rig.env(&clock),
+        "0.1.5 (aaa111, schema 14)",
+        ThisBuild {
+            text: &text,
+            release: Version::from_tag("v0.1.6"),
+            commit: Some("bbb222"),
+        },
+    )
+    .unwrap();
+    let store = Store::open(&rig.home.root().join("state.db")).unwrap();
+    assert_eq!(
+        store
+            .open_finding_keys(headwork_core::FindingId::MigrationPending)
+            .unwrap(),
+        ["migration-pending:headwork/n"],
+        "the pending note stands after the update"
+    );
+    assert!(
+        !store.migrations_check_due().unwrap(),
+        "the check is stamped, so the tick does not repeat it today"
+    );
+}
+
+#[test]
 fn after_starts_no_second_update_when_none_is_needed() {
     let rig = Rig::new(&line("0.1.6", "bbb222"));
     let clock = FakeClock::new(&rig.releases);

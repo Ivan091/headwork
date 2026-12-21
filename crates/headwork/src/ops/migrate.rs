@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::notes::{NOTES_DIR, NoteFile, NoteRepo};
 use headwork_core::migrate::{self, Machine, Note, Settled, Standing, StepKind, standings};
-use headwork_core::{Actor, Config};
+use headwork_core::{Actor, Config, FindingId};
 use headwork_store::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -917,6 +917,65 @@ pub fn pending(store: &Store, home: &Home, config: &Config, fetch: bool) -> Resu
         .iter()
         .map(|entry| entry.address())
         .collect())
+}
+
+/// Fetches and reads every source's notes and settles the `migration-pending` findings.
+///
+/// One finding stands per pending note and the others are resolved. A repository that failed to fetch or read is a
+/// `tick-error` finding with the reason; one whose notes could not be read keeps its standing findings, since it
+/// reported no note at all. The check is stamped as run.
+///
+/// Returns the keys of the `tick-error` findings it raised, so a tick pass keeps them.
+///
+/// # Errors
+///
+/// Fails when the store cannot be read or written.
+pub fn check_pending(
+    store: &mut Store,
+    home: &Home,
+    config: &Config,
+    actor: Actor,
+) -> Result<Vec<String>> {
+    let report = report(store, home, config, true)?;
+    let mut errors = Vec::new();
+    for error in &report.errors {
+        let key = format!("tick-error:migrations:{}", error.repo);
+        store.raise_finding(
+            &key,
+            FindingId::TickError,
+            None,
+            &serde_json::json!({ "error": error.to_string() }),
+            actor,
+        )?;
+        errors.push(key);
+    }
+    let mut still = Vec::new();
+    for entry in report.pending() {
+        let address = entry.address();
+        let key = format!("migration-pending:{address}");
+        store.raise_finding(
+            &key,
+            FindingId::MigrationPending,
+            None,
+            &serde_json::json!({ "note": address, "title": entry.title }),
+            actor,
+        )?;
+        still.push(key);
+    }
+    let unread: Vec<String> = report
+        .errors
+        .iter()
+        .filter(|error| error.unread)
+        .map(|error| format!("migration-pending:{}/", error.repo))
+        .collect();
+    for key in store.open_finding_keys(FindingId::MigrationPending)? {
+        if unread.iter().any(|prefix| key.starts_with(prefix)) {
+            still.push(key);
+        }
+    }
+    store.resolve_findings(FindingId::MigrationPending, &still, actor)?;
+    store.mark_migrations_checked()?;
+    Ok(errors)
 }
 
 #[cfg(test)]
