@@ -1037,7 +1037,7 @@ fn check_typed(
         Some(task)
             if block_by_actor
                 && request.via == MoveVia::Grill
-                && request.target == Target::Unblock =>
+                && matches!(request.target, Target::Unblock | Target::Done) =>
         {
             !matches!(
                 crate::grill::picked(conn, task, item.id)?,
