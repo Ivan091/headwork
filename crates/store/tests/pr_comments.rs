@@ -5,13 +5,15 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::pr_comments::{CommentKind, CommentState, Counting, DeliveredVia};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, PrFacts, ProjectName, Slug, TaskRequest,
 };
-use headwork_store::{EventFilter, NewPr, NewTask, PrSeen, SeenComment, Store, Task};
+use headwork_store::{EventFilter, MIGRATIONS, NewPr, NewTask, PrSeen, SeenComment, Store, Task};
 
 fn setup() -> (Store, Config) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
@@ -88,6 +90,8 @@ const fn comment<'a>(gh_id: &'a str, author: &'a str, counting: Counting) -> See
         path: None,
         line: None,
         created_at: "2026-12-01T10:00:00Z",
+        edited_at: None,
+        review_id: None,
         counting,
     }
 }
@@ -598,4 +602,322 @@ fn the_listing_watermark_only_moves_forward_and_is_read_back_less_ten_minutes() 
             .unwrap(),
         None
     );
+}
+
+fn counting_of(store: &Store, gh_id: &str) -> Option<String> {
+    row(store, gh_id).skipped
+}
+
+fn row(store: &Store, gh_id: &str) -> headwork_store::PrCommentRow {
+    store
+        .listed_pr_comments(None, true)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.gh_id == gh_id)
+        .unwrap()
+}
+
+const fn plain<'a>(
+    gh_id: &'a str,
+    body: &'a str,
+    edited_at: Option<&'a str>,
+    counting: Counting,
+) -> SeenComment<'a> {
+    SeenComment {
+        body,
+        edited_at,
+        ..comment(gh_id, "me", counting)
+    }
+}
+
+fn record(store: &mut Store, pr: i64, seen: &SeenComment<'_>) -> bool {
+    store.record_pr_comment(pr, seen, Actor::Tick).unwrap()
+}
+
+#[test]
+fn an_unaddressed_comment_is_stored_but_holds_nothing() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    assert!(!record(
+        &mut store,
+        pr,
+        &plain("IC_1", "plain", None, Counting::Unaddressed)
+    ));
+    assert_eq!(counting_of(&store, "IC_1").as_deref(), Some("unaddressed"));
+    assert_eq!(
+        store.unanswered_pr_comments(task.id).unwrap().len(),
+        0,
+        "nothing holds"
+    );
+    assert_eq!(
+        store.new_pr_comments(task.id).unwrap().len(),
+        0,
+        "nothing is new"
+    );
+    assert_eq!(count_events(&store, task.id, "pr-comment-seen"), 0);
+}
+
+#[test]
+fn an_unaddressed_comment_edited_to_address_the_agent_counts_and_is_delivered_as_new() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "plain", None, Counting::Unaddressed),
+    );
+    let now_counts = plain("IC_1", "agent: plain", Some("edit-1"), Counting::Counts);
+    assert!(record(&mut store, pr, &now_counts), "it counts as new");
+    let stored = row(&store, "IC_1");
+    assert_eq!(stored.skipped, None);
+    assert_eq!(stored.body, "agent: plain");
+    assert_eq!(stored.state(), CommentState::New);
+    assert_eq!(count_events(&store, task.id, "pr-comment-seen"), 1);
+    assert_eq!(count_events(&store, task.id, "pr-comment-recounted"), 1);
+    assert!(
+        !record(&mut store, pr, &now_counts),
+        "a second read changes nothing"
+    );
+    assert_eq!(count_events(&store, task.id, "pr-comment-recounted"), 1);
+}
+
+#[test]
+fn a_delivered_comment_that_loses_its_address_releases_its_holds() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "agent: x", None, Counting::Counts),
+    );
+    let stored = store.new_pr_comments(task.id).unwrap();
+    store
+        .mark_pr_comments_delivered(&stored, DeliveredVia::Line, None, Actor::Tick)
+        .unwrap();
+    assert_eq!(store.unanswered_pr_comments(task.id).unwrap().len(), 1);
+    let edited = plain("IC_1", "x", Some("edit-1"), Counting::Unaddressed);
+    assert!(!record(&mut store, pr, &edited));
+    assert_eq!(counting_of(&store, "IC_1").as_deref(), Some("unaddressed"));
+    assert_eq!(
+        store.unanswered_pr_comments(task.id).unwrap().len(),
+        0,
+        "nothing holds"
+    );
+    assert_eq!(count_events(&store, task.id, "pr-comment-recounted"), 1);
+}
+
+#[test]
+fn an_unchanged_edit_time_leaves_the_text_and_the_verdict_alone() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    let first = plain("IC_1", "agent: x", Some("edit-1"), Counting::Counts);
+    record(&mut store, pr, &first);
+    let again = plain("IC_1", "other", Some("edit-1"), Counting::Unaddressed);
+    record(&mut store, pr, &again);
+    let stored = row(&store, "IC_1");
+    assert_eq!((stored.body.as_str(), stored.skipped), ("agent: x", None));
+}
+
+#[test]
+fn an_answered_a_dismissed_and_an_own_comment_keep_their_text() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "agent: a", None, Counting::Counts),
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("IC_2", "agent: b", None, Counting::Counts),
+    );
+    store.mark_comment_own(pr, "IC_3").unwrap();
+    let answered = row(&store, "IC_1");
+    store
+        .answer_pr_comment(&answered, "IC_9", None, Actor::Tick)
+        .unwrap();
+    store
+        .dismiss_pr_comments(&[row(&store, "IC_2").id], "no", Actor::User)
+        .unwrap();
+    let edited = Some("edit-1");
+    for id in ["IC_1", "IC_2"] {
+        record(
+            &mut store,
+            pr,
+            &plain(id, "plain", edited, Counting::Unaddressed),
+        );
+    }
+    record(
+        &mut store,
+        pr,
+        &plain("IC_3", "plain", edited, Counting::Own),
+    );
+    assert_eq!(row(&store, "IC_1").body, "agent: a");
+    assert_eq!(row(&store, "IC_2").body, "agent: b");
+    assert_eq!(counting_of(&store, "IC_1"), None);
+    assert_eq!(counting_of(&store, "IC_2"), None);
+    assert_eq!(counting_of(&store, "IC_3").as_deref(), Some("own"));
+}
+
+#[test]
+fn a_verdict_that_merely_differs_is_not_recounted() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "plain", None, Counting::Counts),
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "plain", None, Counting::Unaddressed),
+    );
+    assert_eq!(counting_of(&store, "IC_1"), None);
+    assert_eq!(count_events(&store, task.id, "pr-comment-recounted"), 0);
+}
+
+#[test]
+fn an_inherited_address_promotes_a_stored_unaddressed_reply() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    record(
+        &mut store,
+        pr,
+        &plain("T_1", "root", None, Counting::Unaddressed),
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("T_2", "reply", None, Counting::Unaddressed),
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("T_1", "agent: root", Some("edit-1"), Counting::Counts),
+    );
+    assert!(record(
+        &mut store,
+        pr,
+        &plain("T_2", "reply", None, Counting::Counts)
+    ));
+    assert_eq!(counting_of(&store, "T_2"), None);
+    assert_eq!(row(&store, "T_2").state(), CommentState::New);
+}
+
+#[test]
+fn the_migration_keeps_every_row_marks_old_rows_unread_and_accepts_unaddressed() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let before = MIGRATIONS.len() - 1;
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", i64::try_from(before).unwrap())
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
+             INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+                 VALUES (1, 'me-sim', 'sand', 'scene', 'working', 'opus', 'b.md', 't', 't');
+             INSERT INTO prs (id, task_id, repo, number, url, state) VALUES (1, 1, 'o/r', 1, 'https://github.com/o/r/pull/1', 'open');
+             INSERT INTO pr_comments (pr_id, gh_id, kind, author, body, created_at, seen_at, own, skipped, delivered_at, dismissed)
+                 VALUES (1, 'A', 'issue', 'me', 'plain', 't', 't', 0, NULL, 't', 'user'),
+                        (1, 'B', 'issue', 'x', 'drive-by', 't', 't', 0, 'stranger', NULL, NULL);",
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    let stored = store.listed_pr_comments(None, true).unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].skipped, None);
+    assert!(stored[0].delivered_at.is_some() && stored[0].dismissed.is_some());
+    assert_eq!(stored[1].skipped.as_deref(), Some("stranger"));
+    let pr = store.prs_to_poll(36500).unwrap()[0].pr_id;
+    let edited = Some("edit-1");
+    record(
+        &mut store,
+        pr,
+        &plain("A", "plain", edited, Counting::Unaddressed),
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("B", "drive-by", edited, Counting::Stranger),
+    );
+    assert_eq!(
+        counting_of(&store, "A"),
+        None,
+        "an old row adopts the host's edit time and keeps its verdict"
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("A", "agent: plain", Some("edit-2"), Counting::Unaddressed),
+    );
+    assert_eq!(
+        counting_of(&store, "A"),
+        None,
+        "a dismissed-by-user row is never recounted"
+    );
+    record(
+        &mut store,
+        pr,
+        &plain("C", "plain", None, Counting::Unaddressed),
+    );
+    assert_eq!(counting_of(&store, "C").as_deref(), Some("unaddressed"));
+}
+
+#[test]
+fn an_old_row_adopts_the_host_edit_time_without_a_recount() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let (mut store, config) = {
+        let mut store = Store::open(&path).unwrap();
+        let config = setup().1;
+        store.sync_projects(&config).unwrap();
+        (store, config)
+    };
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "plain", None, Counting::Counts),
+    );
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE pr_comments SET edited_at = ''", [])
+        .unwrap();
+    let mut store = Store::open(&path).unwrap();
+    let edited = Some("edit-1");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "edited", edited, Counting::Unaddressed),
+    );
+    assert_eq!(counting_of(&store, "IC_1"), None, "no recount on adoption");
+    assert_eq!(row(&store, "IC_1").body, "plain");
+    record(
+        &mut store,
+        pr,
+        &plain("IC_1", "edited", Some("edit-2"), Counting::Unaddressed),
+    );
+    assert_eq!(
+        counting_of(&store, "IC_1").as_deref(),
+        Some("unaddressed"),
+        "a later edit recounts"
+    );
+    assert_eq!(row(&store, "IC_1").body, "edited");
 }

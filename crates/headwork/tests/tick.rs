@@ -9322,6 +9322,10 @@ fn a_restart_rung_is_not_resumed_by_the_ladder_while_dispatch_is_paused() {
 const PR_URL: &str = "https://github.com/acme/demo/pull/7";
 
 fn remark(id: &str, author: &str, body: &str) -> headwork_adapters::git::PrComment {
+    plain_remark(id, author, &format!("agent: {body}"))
+}
+
+fn plain_remark(id: &str, author: &str, body: &str) -> headwork_adapters::git::PrComment {
     headwork_adapters::git::PrComment {
         id: id.to_owned(),
         database_id: Some(1),
@@ -9333,6 +9337,8 @@ fn remark(id: &str, author: &str, body: &str) -> headwork_adapters::git::PrComme
         path: None,
         line: None,
         created_at: "2026-12-01T10:00:00Z".to_owned(),
+        edited_at: None,
+        review_id: None,
     }
 }
 
@@ -9529,6 +9535,57 @@ mod comment_lines {
     }
 
     #[test]
+    fn an_unaddressed_comment_is_never_typed_and_holds_nothing_until_it_is_edited() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                plain_remark("IC_1", "Ivan091", "please rename this"),
+                plain_remark("IC_2", "Ivan091", "agentic: not for the agent"),
+            ],
+        );
+        run_tick(&mut w);
+        run_tick(&mut w);
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        assert_eq!(w.store.task_pr_comments(task.id, None).unwrap().len(), 0);
+        assert_eq!(w.store.unanswered_pr_comments(task.id).unwrap().len(), 0);
+        assert_eq!(w.store.digest_pr_comments(0).unwrap().len(), 0);
+        for kind in [
+            "pr-comment-seen",
+            "pr-comment-held",
+            "pr-comment-relaunch",
+            "pr-comment-followup",
+            "pr-comment-delivered",
+        ] {
+            assert_eq!(count(&w, kind), 0, "{kind}");
+        }
+        let listed = w.store.listed_pr_comments(None, true).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|row| row.skipped.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("unaddressed"), Some("unaddressed")]
+        );
+        let mut edited = plain_remark("IC_1", "Ivan091", "agent: please rename this");
+        edited.edited_at = Some("edit-1".to_owned());
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                edited,
+                plain_remark("IC_2", "Ivan091", "agentic: not for the agent"),
+            ],
+        );
+        run_tick(&mut w);
+        let counted = w.store.task_pr_comments(task.id, None).unwrap();
+        assert_eq!(counted.len(), 1);
+        assert_eq!(counted[0].gh_id, "IC_1");
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        assert_eq!(count(&w, "pr-comment-recounted"), 1);
+    }
+
+    #[test]
     fn a_new_comment_is_typed_into_an_idle_pane_once() {
         let (mut w, task, surface) = comment_world();
         w.host.set_screen(&surface, IDLE_SCREEN);
@@ -9543,7 +9600,7 @@ mod comment_lines {
         assert_eq!(
             lines[0],
             format!(
-                "send {surface} headwork: PR #7 comment from Ivan091: please rename this (pr_reply {id})"
+                "send {surface} headwork: PR #7 comment from Ivan091: agent: please rename this (pr_reply {id})"
             )
         );
         let calls = w.host.calls();

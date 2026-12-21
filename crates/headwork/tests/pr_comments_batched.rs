@@ -110,6 +110,10 @@ fn activity(number: i64, updated_at: &str) -> PrActivity {
 }
 
 fn remark(id: &str, body: &str) -> PrComment {
+    plain_remark(id, &format!("agent: {body}"))
+}
+
+fn plain_remark(id: &str, body: &str) -> PrComment {
     PrComment {
         id: id.to_owned(),
         database_id: Some(1),
@@ -121,6 +125,8 @@ fn remark(id: &str, body: &str) -> PrComment {
         path: None,
         line: None,
         created_at: OLD.to_owned(),
+        edited_at: None,
+        review_id: None,
     }
 }
 

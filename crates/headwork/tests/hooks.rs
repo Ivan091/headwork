@@ -385,6 +385,17 @@ fn the_built_in_rules_send_reports_with_send_user_file() {
 }
 
 #[test]
+fn the_worker_rules_say_which_pr_comments_reach_the_agent() {
+    for phrase in [
+        "Only the user's comments that start with `agent:` reach you",
+        "plus replies in such a thread and inline comments of such a review",
+        "never guess about others",
+    ] {
+        assert!(WORKER_RULES.contains(phrase), "{phrase}: {WORKER_RULES}");
+    }
+}
+
+#[test]
 fn the_built_in_rules_name_the_programs_of_their_platform() {
     for rules in [WORKER_RULES] {
         let windows = platform_words(rules, Platform::Windows);
@@ -9058,6 +9069,8 @@ fn user_comment(w: &mut World, gh_id: &str, thread: Option<&str>) -> i64 {
         path: thread.map(|_| "src/a.rs"),
         line: thread.map(|_| 9),
         created_at: "2026-12-01T10:00:00Z",
+        edited_at: None,
+        review_id: None,
         counting: Counting::Counts,
     };
     w.store
@@ -9467,6 +9480,8 @@ fn a_failed_post_on_a_comment_still_on_the_host_keeps_the_original_error() {
             path: None,
             line: None,
             created_at: "2026-12-01T10:00:00Z".to_owned(),
+            edited_at: None,
+            review_id: None,
         }],
     );
     let identity = worker_identity(&w);

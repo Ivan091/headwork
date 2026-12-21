@@ -656,6 +656,8 @@ fn the_ticket_lists_the_counting_comments_of_its_pull_requests_with_their_state(
         path: Some("src/a.rs"),
         line: Some(4),
         created_at: "2026-12-01T10:00:00Z",
+        edited_at: None,
+        review_id: None,
         counting,
     };
     store

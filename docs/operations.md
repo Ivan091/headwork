@@ -704,6 +704,8 @@ repository and the migration repositories), the `reap` stage (it reads and ends 
 
 ## PR comments with no live session
 
+Start a PR comment with `agent:` to send it to the task's agent.
+
 When the user comments on a task's pull request and the task has no session, the tick reacts (`docs/internals.md`, "Comments with no live session"):
 
 - A parked task keeps the comment until `headwork resume`; the resumed session's first prompt names it.

@@ -2054,6 +2054,10 @@ fn every_command_the_parity_map_names_exists_with_its_flags() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one story: seed, list, dismiss, list again"
+)]
 fn comment_list_and_dismiss_release_a_counting_comment() {
     use headwork_core::pr_comments::{CommentKind, Counting};
     let home = common::tempdir();
@@ -2094,10 +2098,21 @@ host_bin = \"S:/no-such-host/zellij\"",
             path: None,
             line: None,
             created_at: "2026-12-01T10:00:00Z",
+            edited_at: None,
+            review_id: None,
             counting: Counting::Counts,
         };
         store
             .record_pr_comment(pr_id, &seen, headwork_core::Actor::Tick)
+            .unwrap();
+        let unaddressed = headwork_store::SeenComment {
+            gh_id: "IC_2",
+            body: "drive-by remark",
+            counting: Counting::Unaddressed,
+            ..seen
+        };
+        store
+            .record_pr_comment(pr_id, &unaddressed, headwork_core::Actor::Tick)
             .unwrap();
         store.new_pr_comments(task.id).unwrap()[0].id
     };
@@ -2128,6 +2143,16 @@ host_bin = \"S:/no-such-host/zellij\"",
     assert!(!unknown.status.success(), "an unknown task is an error");
     let all = headwork(home.path(), &["comment", "list", "--all"]);
     assert!(stdout(&all).contains("please rename"), "{}", stdout(&all));
+    assert!(
+        stdout(&all).contains("not counting (unaddressed)"),
+        "{}",
+        stdout(&all)
+    );
+    assert!(
+        !stdout(&still).contains("drive-by remark"),
+        "an unaddressed comment is not listed without --all: {}",
+        stdout(&still)
+    );
     let no_note = headwork(home.path(), &["comment", "dismiss", &id.to_string()]);
     assert!(!no_note.status.success(), "a note is required");
     let dismissed = headwork(

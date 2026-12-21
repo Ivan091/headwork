@@ -12,6 +12,9 @@ use crate::TaskState;
 /// The hidden marker every comment an agent posts through headwork ends with.
 pub const AGENT_MARKER: &str = "<!-- headwork:agent -->";
 
+/// The hidden marker with which the user addresses a comment to the task's agent, anywhere in its body.
+pub const FOR_AGENT_MARKER: &str = "<!-- headwork:for-agent -->";
+
 /// The event that records a counting comment was first seen.
 pub const EVENT_PR_COMMENT_SEEN: &str = "pr-comment-seen";
 
@@ -38,6 +41,11 @@ pub const EVENT_PR_COMMENT_ROUTED: &str = "pr-comment-routed";
 
 /// The event that records a counting comment stopped holding the task: its reason is in the data.
 pub const EVENT_PR_COMMENT_DISMISSED: &str = "pr-comment-dismissed";
+
+/// The event that records an edit or an inherited address changed whether a stored comment counts.
+///
+/// Its data: `comment`, `from` and `to` (`counts` or the skip reason).
+pub const EVENT_PR_COMMENT_RECOUNTED: &str = "pr-comment-recounted";
 
 /// The event that records a gone or resolved comment came back and counts again.
 pub const EVENT_PR_COMMENT_BACK: &str = "pr-comment-back";
@@ -152,6 +160,8 @@ pub enum Counting {
     Bot,
     /// Its author is not one of the configured users.
     Stranger,
+    /// It is not addressed to the agent: no prefix, no [`FOR_AGENT_MARKER`], and nothing it inherits from.
+    Unaddressed,
 }
 
 impl Counting {
@@ -164,6 +174,7 @@ impl Counting {
             Self::Marked => Some("marked"),
             Self::Bot => Some("bot"),
             Self::Stranger => Some("stranger"),
+            Self::Unaddressed => Some("unaddressed"),
         }
     }
 }
@@ -174,22 +185,47 @@ pub fn is_bot(author: &str) -> bool {
     author.to_ascii_lowercase().ends_with("[bot]")
 }
 
+/// Whether `body` is addressed to the agent: it starts with one of `prefixes` (after leading whitespace, without regard
+/// to case) or carries [`FOR_AGENT_MARKER`] anywhere.
+#[must_use]
+pub fn is_addressed(body: &str, prefixes: &[String]) -> bool {
+    if body.contains(FOR_AGENT_MARKER) {
+        return true;
+    }
+    let head = body.trim_start();
+    prefixes.iter().any(|prefix| {
+        head.get(..prefix.len())
+            .is_some_and(|start| !prefix.is_empty() && start.eq_ignore_ascii_case(prefix))
+    })
+}
+
 /// Whether a comment counts as the user's.
 ///
 /// It does when headwork did not post it (`own` is false), its body does not carry [`AGENT_MARKER`], its author is no
-/// bot and is one of `users` (logins compare without regard to case). The first reason that fails wins, in that order.
+/// bot, is one of `users` (logins compare without regard to case), and the comment is addressed to the agent: see
+/// [`is_addressed`], or `inherited` from the thread or review it belongs to. The first reason that fails wins, in that
+/// order.
 #[must_use]
-pub fn counting(author: &str, body: &str, users: &[String], own: bool) -> Counting {
+pub fn counting(
+    author: &str,
+    body: &str,
+    users: &[String],
+    own: bool,
+    prefixes: &[String],
+    inherited: bool,
+) -> Counting {
     if own {
         Counting::Own
     } else if body.contains(AGENT_MARKER) {
         Counting::Marked
     } else if is_bot(author) {
         Counting::Bot
-    } else if users.iter().any(|user| user.eq_ignore_ascii_case(author)) {
+    } else if !users.iter().any(|user| user.eq_ignore_ascii_case(author)) {
+        Counting::Stranger
+    } else if inherited || is_addressed(body, prefixes) {
         Counting::Counts
     } else {
-        Counting::Stranger
+        Counting::Unaddressed
     }
 }
 
@@ -409,53 +445,116 @@ mod tests {
         vec!["Ivan091".to_owned()]
     }
 
+    fn prefixes() -> Vec<String> {
+        vec!["agent:".to_owned()]
+    }
+
+    fn count(author: &str, body: &str, own: bool, inherited: bool) -> Counting {
+        counting(author, body, &users(), own, &prefixes(), inherited)
+    }
+
     #[test]
     fn a_comment_counts_by_who_wrote_it_and_what_it_carries() {
-        let marked = format!("fixed\n{AGENT_MARKER}");
+        let marked = format!("agent: fixed\n{AGENT_MARKER}");
         let table = [
-            ("Ivan091", "please rename this", false, Counting::Counts),
+            (
+                "Ivan091",
+                "agent: please rename this",
+                false,
+                Counting::Counts,
+            ),
+            ("Ivan091", "Agent: capitals", false, Counting::Counts),
             (
                 "ivan091",
-                "login case does not matter",
+                "  \n agent: login case and space",
+                false,
+                Counting::Counts,
+            ),
+            ("Ivan091", "agent:", false, Counting::Counts),
+            (
+                "Ivan091",
+                "see this\n<!-- headwork:for-agent -->",
                 false,
                 Counting::Counts,
             ),
             (
                 "Ivan091",
-                "an empty body is still a comment",
+                "please rename this",
                 false,
-                Counting::Counts,
+                Counting::Unaddressed,
             ),
+            ("Ivan091", "", false, Counting::Unaddressed),
+            (
+                "Ivan091",
+                "note agent: mid body",
+                false,
+                Counting::Unaddressed,
+            ),
+            ("Ivan091", "> agent: quoted", false, Counting::Unaddressed),
+            ("Ivan091", "agentic: no", false, Counting::Unaddressed),
+            ("Ivan091", "agents: no", false, Counting::Unaddressed),
             ("Ivan091", marked.as_str(), false, Counting::Marked),
-            (
-                "Ivan091",
-                "posted by headwork, marker edited away",
-                true,
-                Counting::Own,
-            ),
+            ("Ivan091", "posted by headwork", true, Counting::Own),
             ("Ivan091", marked.as_str(), true, Counting::Own),
-            ("dependabot[bot]", "bump", false, Counting::Bot),
+            ("dependabot[bot]", "agent: bump", false, Counting::Bot),
             (
                 "Ivan091[bot]",
-                "an app named like the user",
+                "agent: an app named like the user",
                 false,
                 Counting::Bot,
             ),
-            ("someone", "drive-by", false, Counting::Stranger),
+            ("someone", "agent: drive-by", false, Counting::Stranger),
             ("ghost", "deleted account", false, Counting::Stranger),
         ];
         for (author, body, own, want) in table {
-            assert_eq!(
-                counting(author, body, &users(), own),
-                want,
-                "{author}: {body}"
-            );
+            assert_eq!(count(author, body, own, false), want, "{author}: {body}");
         }
     }
 
     #[test]
+    fn an_inherited_comment_counts_without_an_address() {
+        assert_eq!(
+            count("Ivan091", "plain reply", false, true),
+            Counting::Counts
+        );
+        assert_eq!(
+            count("someone", "plain reply", false, true),
+            Counting::Stranger
+        );
+        assert_eq!(count("Ivan091", "plain reply", true, true), Counting::Own);
+    }
+
+    #[test]
+    fn the_prefixes_are_configurable() {
+        let custom = vec!["bot,".to_owned(), "HW:".to_owned()];
+        let verdict = |body| counting("Ivan091", body, &users(), false, &custom, false);
+        assert_eq!(verdict("hw: do it"), Counting::Counts);
+        assert_eq!(verdict("Bot, do it"), Counting::Counts);
+        assert_eq!(verdict("agent: do it"), Counting::Unaddressed);
+        let none = counting("Ivan091", "agent: x", &users(), false, &[], false);
+        assert_eq!(none, Counting::Unaddressed);
+        let marker = counting("Ivan091", FOR_AGENT_MARKER, &users(), false, &[], false);
+        assert_eq!(marker, Counting::Counts);
+    }
+
+    #[test]
+    fn a_multibyte_body_never_panics_the_prefix_check() {
+        assert_eq!(
+            count("Ivan091", "ааа agent:", false, false),
+            Counting::Unaddressed
+        );
+        assert_eq!(
+            count("Ivan091", "ag€nt:", false, false),
+            Counting::Unaddressed
+        );
+    }
+
+    #[test]
     fn no_configured_user_counts_nobody() {
-        assert_eq!(counting("Ivan091", "hi", &[], false), Counting::Stranger);
+        assert_eq!(
+            counting("Ivan091", "agent: hi", &[], false, &prefixes(), false),
+            Counting::Stranger
+        );
     }
 
     #[test]
@@ -466,6 +565,7 @@ mod tests {
             Counting::Marked,
             Counting::Bot,
             Counting::Stranger,
+            Counting::Unaddressed,
         ] {
             assert_eq!(
                 counts.skip_reason().is_none(),
@@ -473,6 +573,7 @@ mod tests {
                 "{counts:?}"
             );
         }
+        assert_eq!(Counting::Unaddressed.skip_reason(), Some("unaddressed"));
     }
 
     #[test]

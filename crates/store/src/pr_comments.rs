@@ -6,8 +6,8 @@ use headwork_core::digest::CommentFact;
 use headwork_core::pr_comments::{
     CommentKind, CommentState, Counting, DeliveredVia, Dismissal, EVENT_PR_COMMENT_ANSWERED,
     EVENT_PR_COMMENT_BACK, EVENT_PR_COMMENT_DELIVERED, EVENT_PR_COMMENT_DISMISSED,
-    EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_GONE, EVENT_PR_COMMENT_RELAUNCH,
-    EVENT_PR_COMMENT_ROUTED, EVENT_PR_COMMENT_SEEN,
+    EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_GONE, EVENT_PR_COMMENT_RECOUNTED,
+    EVENT_PR_COMMENT_RELAUNCH, EVENT_PR_COMMENT_ROUTED, EVENT_PR_COMMENT_SEEN,
 };
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -77,6 +77,10 @@ pub struct SeenComment<'a> {
     pub line: Option<i64>,
     /// When it was written.
     pub created_at: &'a str,
+    /// When its author last edited it; none while it was never edited.
+    pub edited_at: Option<&'a str>,
+    /// The review a thread comment belongs to.
+    pub review_id: Option<&'a str>,
     /// Whether it counts, or why it does not.
     pub counting: Counting,
 }
@@ -257,6 +261,81 @@ fn mark_back(
         serde_json::json!({ "comment": id, "pr": url, "number": number, "was": was.as_str() });
     insert_event(tx, actor, Some(task), None, EVENT_PR_COMMENT_BACK, &data)?;
     Ok(())
+}
+
+fn verdict_word(skipped: Option<&str>) -> &str {
+    skipped.unwrap_or("counts")
+}
+
+/// Brings a stored comment in line with a read of it, and returns whether it now counts and is delivered as new.
+///
+/// The text and the verdict of a stored comment change only for a comment that is not own, not answered and not dismissed
+/// by the user, and only on an edit (the stored `edited_at` is not the empty sentinel of a row from before the column and
+/// differs from the host's) or when a stored `unaddressed` comment now counts (an address it inherits). A row with the
+/// sentinel adopts the host's value without a recount; a verdict that merely differs never recounts.
+fn recount(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    comment: &SeenComment<'_>,
+    actor: Actor,
+) -> Result<bool, StoreError> {
+    let (skipped, own, answered, dismissed, stored_edit): (Option<String>, bool, bool, Option<String>, Option<String>) = tx
+        .query_row(
+            "SELECT skipped, own, answered_at IS NOT NULL, dismissed, edited_at FROM pr_comments WHERE id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?;
+    tx.execute(
+        "UPDATE pr_comments SET resolved = ?2, review_id = COALESCE(?3, review_id) WHERE id = ?1",
+        params![id, comment.resolved, comment.review_id],
+    )?;
+    if stored_edit.as_deref() == Some("") {
+        tx.execute(
+            "UPDATE pr_comments SET edited_at = ?2 WHERE id = ?1",
+            params![id, comment.edited_at],
+        )?;
+    }
+    let settled = own || answered || dismissed.as_deref() == Some("user");
+    let edited = stored_edit.as_deref() != Some("") && stored_edit.as_deref() != comment.edited_at;
+    let promoted =
+        skipped.as_deref() == Some("unaddressed") && comment.counting == Counting::Counts;
+    if settled || !(edited || promoted) {
+        return Ok(false);
+    }
+    let fresh = comment.counting.skip_reason();
+    tx.execute(
+        "UPDATE pr_comments SET body = ?2, edited_at = ?3, skipped = ?4 WHERE id = ?1",
+        params![id, comment.body, comment.edited_at, fresh],
+    )?;
+    if skipped.as_deref() == fresh {
+        return Ok(false);
+    }
+    let (task, url, number) = comment_task(tx, id)?;
+    let data = serde_json::json!({
+        "comment": id, "pr": url, "number": number,
+        "from": verdict_word(skipped.as_deref()), "to": verdict_word(fresh),
+    });
+    insert_event(
+        tx,
+        actor,
+        Some(task),
+        None,
+        EVENT_PR_COMMENT_RECOUNTED,
+        &data,
+    )?;
+    if fresh.is_some() {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE pr_comments SET delivered_at = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    let data = serde_json::json!({
+        "comment": id, "pr": url, "number": number, "kind": comment.kind.as_str(),
+        "author": comment.author, "path": comment.path, "line": comment.line,
+    });
+    insert_event(tx, actor, Some(task), None, EVENT_PR_COMMENT_SEEN, &data)?;
+    Ok(true)
 }
 
 /// Brings the dismissal of the stored comment `id` in line with a read that saw it: a gone comment is back, a thread
@@ -496,8 +575,9 @@ impl Store {
             .unwrap_or(false))
     }
 
-    /// Stores a comment the tick read. A comment already stored keeps its states and its text and only learns whether its
-    /// thread is resolved; a placeholder [`Self::mark_comment_own`] left is filled in. Returns whether the comment is new
+    /// Stores a comment the tick read. A comment already stored keeps its states and learns whether its thread is
+    /// resolved; its text and verdict change only on an edit or a promotion by inheritance (`recount`);
+    /// a placeholder [`Self::mark_comment_own`] left is filled in. Returns whether the comment is new
     /// and counts; that one is logged as `pr-comment-seen`.
     ///
     /// # Errors
@@ -522,7 +602,7 @@ impl Store {
             Some((id, author)) if author.is_empty() => {
                 tx.execute(
                     "UPDATE pr_comments SET database_id = ?2, kind = ?3, thread_id = ?4, resolved = ?5, author = ?6,
-                         body = ?7, path = ?8, line = ?9, created_at = ?10 WHERE id = ?1",
+                         body = ?7, path = ?8, line = ?9, created_at = ?10, edited_at = ?11, review_id = ?12 WHERE id = ?1",
                     params![
                         id,
                         comment.database_id,
@@ -533,26 +613,25 @@ impl Store {
                         comment.body,
                         comment.path,
                         comment.line,
-                        comment.created_at
+                        comment.created_at,
+                        comment.edited_at,
+                        comment.review_id
                     ],
                 )?;
                 id
             }
             Some((id, _)) => {
-                tx.execute(
-                    "UPDATE pr_comments SET resolved = ?2 WHERE id = ?1",
-                    params![id, comment.resolved],
-                )?;
+                let promoted = recount(&tx, id, comment, actor)?;
                 follow_thread(&tx, id, comment, actor)?;
                 tx.commit()?;
-                return Ok(false);
+                return Ok(promoted);
             }
             None => {
                 tx.execute(
                     &format!(
                         "INSERT INTO pr_comments (pr_id, gh_id, database_id, kind, thread_id, resolved, author, body, path,
-                             line, created_at, seen_at, own, skipped)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, ?12, ?13)"
+                             line, created_at, seen_at, own, skipped, edited_at, review_id)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW}, ?12, ?13, ?14, ?15)"
                     ),
                     params![
                         pr_id,
@@ -567,7 +646,9 @@ impl Store {
                         comment.line,
                         comment.created_at,
                         comment.counting == Counting::Own,
-                        skipped
+                        skipped,
+                        comment.edited_at,
+                        comment.review_id
                     ],
                 )?;
                 tx.last_insert_rowid()
