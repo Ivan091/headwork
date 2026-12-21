@@ -271,20 +271,11 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
 
     let mut passes: BTreeMap<String, Vec<PassFact>> = BTreeMap::new();
     for pass in store.tick_passes(&from)? {
-        let Some(day) = Day::parse(&pass.at) else {
-            continue;
-        };
-        let hour = store
-            .epoch_of(&pass.at)?
-            .map_or(0, |at| at.div_euclid(3600));
-        passes
-            .entry(day.monday().text())
-            .or_default()
-            .push(PassFact {
-                spawns: pass.spawns,
-                ms: pass.ms,
-                hour,
-            });
+        passes.entry(pass.week).or_default().push(PassFact {
+            spawns: pass.spawns,
+            ms: pass.ms,
+            hour: pass.hour,
+        });
     }
     let mut weeks = Vec::new();
     for monday in mondays(start, today) {
@@ -571,10 +562,19 @@ mod tests {
         for key in ["tick_full_spawns", "tick_full_ms", "tick_ms_per_hour"] {
             assert!(json["tick"][key].is_null(), "{key} is null");
         }
-        store.record_tick_pass(70, 60_000).expect("a pass");
-        store.record_tick_pass(90, 80_000).expect("a pass");
+        store
+            .record_tick_pass_at("2026-12-14T10:05:00.000Z", 70, 60_000)
+            .expect("a pass");
+        store
+            .record_tick_pass_at("2026-12-14T10:50:00.000Z", 90, 80_000)
+            .expect("a pass");
         let found = report(&store, &UsageConfig::default(), None).expect("a report");
-        let json = serde_json::to_value(found.weeks.last().expect("a week")).expect("json");
+        let week = found
+            .weeks
+            .iter()
+            .find(|week| week.monday == "2026-12-14")
+            .expect("the week of the passes");
+        let json = serde_json::to_value(week).expect("json");
         assert_eq!(json["tick"]["tick_full_spawns"], 80, "median spawns");
         assert_eq!(json["tick"]["tick_full_ms"], 70_000, "median ms");
         assert_eq!(

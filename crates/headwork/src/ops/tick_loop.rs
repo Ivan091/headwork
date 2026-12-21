@@ -159,6 +159,13 @@ fn pause(seconds: u64) {
     std::thread::sleep(Duration::from_secs(seconds));
 }
 
+/// Whether a pass counts in `headwork numbers`: a full pass that succeeded and ran stages. A pass that found `tick.lock`
+/// busy returns no stages and did no work, so it is left out.
+#[must_use]
+pub fn is_recorded(pass: Pass, succeeded: bool, stages: &[StageTime]) -> bool {
+    pass == Pass::Full && succeeded && !stages.is_empty()
+}
+
 /// One pass of the tick, with its spawn count and time written to `out`; whether it failed, in which case the caller opens the
 /// store again.
 fn pass_once<W: Write>(
@@ -176,10 +183,13 @@ fn pass_once<W: Write>(
         .and_then(|now| now.split(' ').nth(1).map(str::to_owned))
         .unwrap_or_default();
     let ran_ms = began.elapsed().as_millis();
-    if pass == Pass::Full && result.is_ok() {
-        drop(store.record_tick_pass(used, u64::try_from(ran_ms).unwrap_or(u64::MAX)));
-    }
     let stages = result.as_deref().unwrap_or_default();
+    if is_recorded(pass, result.is_ok(), stages) {
+        let ms = u64::try_from(ran_ms).unwrap_or(u64::MAX);
+        if let Err(error) = store.record_tick_pass(used, ms) {
+            writeln!(out, "tick-pass: not recorded: {error}")?;
+        }
+    }
     let tail = slowest(stages, 3);
     let tail = if tail.is_empty() {
         String::new()
@@ -344,6 +354,19 @@ mod tests {
     )]
 
     use super::*;
+
+    #[test]
+    fn only_a_successful_full_pass_that_ran_stages_is_recorded() {
+        let stage = vec![StageTime {
+            stage: "rules".to_owned(),
+            ms: 1,
+            spawns: 0,
+        }];
+        assert!(is_recorded(Pass::Full, true, &stage), "a real full pass");
+        assert!(!is_recorded(Pass::Fast, true, &stage), "a fast pass");
+        assert!(!is_recorded(Pass::Full, false, &stage), "a failed pass");
+        assert!(!is_recorded(Pass::Full, true, &[]), "tick.lock was busy");
+    }
 
     #[test]
     fn a_second_loop_cannot_take_the_life_lock() {

@@ -62,6 +62,10 @@ pub struct Loss {
 pub struct TickPass {
     /// When it finished, as a stored instant.
     pub at: String,
+    /// The Monday of the ISO week it finished in.
+    pub week: String,
+    /// Hours since the Unix epoch at which it finished.
+    pub hour: i64,
     /// Child processes it started.
     pub spawns: u64,
     /// Milliseconds it ran.
@@ -170,43 +174,62 @@ impl Store {
         )
     }
 
-    /// Records one full pass of the tick and drops the passes older than 120 days.
+    /// Records one full pass of the tick that finished now, and drops the passes older than 120 days.
     ///
     /// # Errors
     ///
     /// Returns a write error.
     pub fn record_tick_pass(&self, spawns: u64, ms: u64) -> Result<(), StoreError> {
+        self.insert_tick_pass(crate::NOW, spawns, ms)?;
         self.conn.execute(
             &format!(
-                "INSERT INTO tick_passes (at, spawns, ms) VALUES ({}, ?1, ?2)",
-                crate::NOW
+                "DELETE FROM tick_passes WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{TICK_PASS_KEEP_DAYS} days')"
             ),
-            params![
-                i64::try_from(spawns).unwrap_or(i64::MAX),
-                i64::try_from(ms).unwrap_or(i64::MAX)
-            ],
-        )?;
-        self.conn.execute(
-            &format!("DELETE FROM tick_passes WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{TICK_PASS_KEEP_DAYS} days')"),
             [],
         )?;
         Ok(())
     }
 
-    /// The full passes recorded at or after `since`, oldest first.
+    /// Records one full pass that finished at the stored instant `at`, without pruning.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn record_tick_pass_at(&self, at: &str, spawns: u64, ms: u64) -> Result<(), StoreError> {
+        self.insert_tick_pass(&format!("'{}'", at.replace('\'', "")), spawns, ms)
+    }
+
+    fn insert_tick_pass(&self, at: &str, spawns: u64, ms: u64) -> Result<(), StoreError> {
+        self.conn.execute(
+            &format!("INSERT INTO tick_passes (at, spawns, ms) VALUES ({at}, ?1, ?2)"),
+            params![
+                i64::try_from(spawns).unwrap_or(i64::MAX),
+                i64::try_from(ms).unwrap_or(i64::MAX)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The full passes recorded at or after `since`, oldest first, each with its week and hour.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn tick_passes(&self, since: &str) -> Result<Vec<TickPass>, StoreError> {
+        let week = week_of("at");
         Ok(self
             .conn
-            .prepare("SELECT at, spawns, ms FROM tick_passes WHERE at >= ?1 ORDER BY at, id")?
+            .prepare(&format!(
+                "SELECT at, {week}, CAST(strftime('%s', at) AS INTEGER) / 3600, spawns, ms
+                 FROM tick_passes WHERE at >= ?1 ORDER BY at, id"
+            ))?
             .query_map(params![since], |row| {
                 Ok(TickPass {
                     at: row.get(0)?,
-                    spawns: count(row.get(1)?),
-                    ms: count(row.get(2)?),
+                    week: row.get(1)?,
+                    hour: row.get(2)?,
+                    spawns: count(row.get(3)?),
+                    ms: count(row.get(4)?),
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -670,5 +693,39 @@ mod tests {
                 .is_empty(),
             "nothing after the cut"
         );
+    }
+
+    #[test]
+    fn passes_carry_their_week_and_hour_and_the_prune_keeps_the_last_120_days() {
+        let store = store();
+        store
+            .record_tick_pass_at("2026-12-13T23:59:59.000Z", 1, 10)
+            .expect("sunday night");
+        store
+            .record_tick_pass_at("2026-12-14T00:00:00.000Z", 2, 20)
+            .expect("monday midnight");
+        let found = store.tick_passes("2026-12-14T00:00:00.000Z").expect("read");
+        assert_eq!(found.len(), 1, "the since bound is inclusive");
+        assert_eq!(found[0].week, "2026-12-14", "Monday starts the week");
+        assert_eq!(found[0].hour, 1_797_206_400 / 3600, "hours since the epoch");
+        let all = store.tick_passes("2000-01-01T00:00:00.000Z").expect("read");
+        assert_eq!(all[0].week, "2026-12-07", "Sunday night is the week before");
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO tick_passes (at, spawns, ms)
+                 VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-119 days'), 3, 30),
+                        (strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-121 days'), 4, 40);",
+            )
+            .expect("rows");
+        store.record_tick_pass(5, 50).expect("recorded");
+        let kept: Vec<u64> = store
+            .tick_passes("2000-01-01T00:00:00.000Z")
+            .expect("read")
+            .iter()
+            .map(|pass| pass.spawns)
+            .collect();
+        assert!(kept.contains(&3), "119 days old stays");
+        assert!(!kept.contains(&4), "121 days old goes");
     }
 }
