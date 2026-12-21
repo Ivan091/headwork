@@ -1555,11 +1555,12 @@ impl Default for LeadsConfig {
     }
 }
 
-/// `[update]`: installing headwork's own releases with `headwork update` (`docs/autoupdate.md`).
+/// `[update]`: the reminder of a newer release and the repository `headwork update` installs from (`docs/autoupdate.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct UpdateConfig {
-    /// Whether updates run at all; off until the user turns it on. `headwork update --to` works either way.
+    /// Whether the tick looks for a newer release and raises the `update-available` reminder; off until the user turns it
+    /// on. Nothing installs by itself: `headwork update`, and the desk's and console's `update` tool, work either way.
     pub enabled: bool,
     /// The configured project whose main checkout carries the plugin and whose first `allowed_repos` entry is the
     /// repository releases come from. It must be configured, with a repository, while `enabled` is on.

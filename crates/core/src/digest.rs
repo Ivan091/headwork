@@ -479,6 +479,7 @@ fn shows_at_once(kind: &str) -> bool {
         FindingId::ReportedIdle,
         FindingId::EpicChildStalled,
         FindingId::ItemHeldLong,
+        FindingId::UpdateAvailable,
     ]
     .iter()
     .any(|rule| rule.as_str() == kind)

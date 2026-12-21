@@ -939,6 +939,9 @@ text_enum!(
         /// `headwork update` failed in a way worth telling (deterministic, or transient from its third attempt); it
         /// stands until a later release installs. `update` raises and clears it, not the tick.
         UpdateFailed => "update-failed",
+        /// A release newer than the installed build exists, key `update-available:<tag>`. The tick's poll raises it, once
+        /// per release, and clears it when the installed build catches up; nothing is installed until the user asks for it.
+        UpdateAvailable => "update-available",
         /// A `cpu` gate holder has held its slot for longer than `[gates] held_long_min` minutes.
         GateHeldLong => "gate-held-long",
         /// A process has waited for a gate slot for longer than `[gates] starved_min` minutes.

@@ -166,7 +166,6 @@ fn a_console_session_lists_exactly_the_console_tools() {
         "spawn",
         "park",
         "resume",
-        "update",
         "part_spawn",
         "part_drop",
         "report",
@@ -538,6 +537,38 @@ fn the_console_lists_snapshot_and_a_worker_cannot_call_it() {
     );
     let (is_error, text) = w.call(WORKER, Role::Worker, "snapshot", &json!({}));
     assert!(is_error && text.contains("console"), "{text}");
+}
+
+#[test]
+fn the_update_tool_is_for_the_desk_and_the_console_and_logs_who_asked() {
+    let mut w = world();
+    for (session, role) in [(CONSOLE, Role::Console), ("desk-session", Role::Desk)] {
+        assert!(
+            w.names(session, role).contains(&"update".to_owned()),
+            "{role:?} lists update"
+        );
+    }
+    assert!(!w.names(WORKER, Role::Worker).contains(&"update".to_owned()));
+    let (is_error, text) = w.call(WORKER, Role::Worker, "update", &json!({}));
+    assert!(is_error && text.contains("console"), "{text}");
+    let mark = w.last_event();
+    for (session, role, by) in [
+        (CONSOLE, Role::Console, "console"),
+        ("desk-session", Role::Desk, "desk"),
+    ] {
+        w.call(session, role, "update", &json!({}));
+        let triggers: Vec<_> = w
+            .events_after(mark)
+            .into_iter()
+            .filter(|event| event.kind == "update-triggered" && event.data["by"] == by)
+            .collect();
+        assert_eq!(triggers.len(), 1, "{by}: one update-triggered");
+        assert_eq!(
+            triggers[0].data["args"],
+            json!(["update"]),
+            "{by}: a plain update"
+        );
+    }
 }
 
 #[test]

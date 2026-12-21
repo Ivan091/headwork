@@ -4383,6 +4383,7 @@ fn tick_run(
                     temp: &temp,
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &headwork::ops::update::NoUpdates,
+                    watch: &headwork::ops::update::NoWatch,
                     slots: &slots,
                     also_acting: &[],
                 },
@@ -4400,6 +4401,13 @@ fn tick_run(
             home: ctx.home,
             exe: ctx.exe,
         };
+        let curl = Curl::discovered();
+        let install_dir = ctx.home.expand(headwork::ops::update::DEFAULT_DIR);
+        let watching = headwork::ops::update::Watching {
+            releases: &curl,
+            builds: &SystemBuilds,
+            install_dir: &install_dir,
+        };
         let slots = CachedSlots::new(&live);
         ctx.with_actor(Actor::Tick, |env| {
             tick_pass(
@@ -4411,6 +4419,7 @@ fn tick_run(
                     temp: &temp,
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &updates,
+                    watch: &watching,
                     slots: &slots,
                     also_acting: &[],
                 },

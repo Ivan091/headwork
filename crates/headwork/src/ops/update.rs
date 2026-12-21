@@ -11,9 +11,10 @@
 //!
 //! The working memory is `<home>/update.json` ([`UpdateState`]), written atomically; the history is in the event log.
 //!
-//! What starts an update (`docs/autoupdate.md`, "What starts it") goes through [`trigger`]: the close of a task of
-//! `[update] project` (`update --wait 30`), the tick when a poll is due ([`headwork_core::update::poll_due`]).
-//! Each starts a detached `headwork update` and logs `update-triggered`.
+//! Nothing installs a release by itself (`docs/autoupdate.md`). The tick's poll ([`remind`]) only asks GitHub for the newest
+//! release and raises the standing finding `update-available` when it is newer than the installed build. An update starts
+//! by hand, or when the user asks the desk or the console, whose `update` tool goes through [`trigger`]: a detached
+//! `headwork update`, logged as `update-triggered`.
 //!
 //! A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
 //! `update-failed` and sends a host notification, once; a later install clears the finding.
@@ -45,8 +46,6 @@ use crate::home::{CLAUDE_JSON_VAR, HOME_VAR, Home};
 
 mod rollback;
 
-/// How long the close trigger's update waits for the release of the merge that closed the task, in minutes.
-pub const CLOSE_WAIT_MIN: u64 = 30;
 /// The folder holding the installed `headwork` unless `--dir` names another.
 pub const DEFAULT_DIR: &str = "~/.local/bin";
 
@@ -815,7 +814,7 @@ fn gather(
     Ok(Local {
         installed_line,
         facts: UpdateFacts {
-            enabled: env.config.update.enabled,
+            enabled: true,
             requested: opts.to.is_some(),
             installed,
             release: None,
@@ -1486,10 +1485,10 @@ pub fn after(env: &UpdateEnv<'_>, from: &str, this: ThisBuild<'_>) -> Result<Aft
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TriggeredBy {
-    /// A task of `[update] project` closed.
-    Close,
-    /// The tick found a poll due.
-    Tick,
+    /// The user asked the desk for it.
+    Desk,
+    /// The user asked the console for it.
+    Console,
 }
 
 impl TriggeredBy {
@@ -1497,8 +1496,8 @@ impl TriggeredBy {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Close => "close",
-            Self::Tick => "tick",
+            Self::Desk => "desk",
+            Self::Console => "console",
         }
     }
 }
@@ -1601,14 +1600,10 @@ pub fn trigger(
     Ok(triggered)
 }
 
-/// The arguments of the close trigger's update: wait up to [`CLOSE_WAIT_MIN`] minutes for the merge's release.
+/// The arguments of an update the desk or the console starts: the same `headwork update` as by hand, with no `--to`.
 #[must_use]
-pub fn close_args() -> Vec<String> {
-    vec![
-        "update".to_owned(),
-        "--wait".to_owned(),
-        CLOSE_WAIT_MIN.to_string(),
-    ]
+pub fn ask_args() -> Vec<String> {
+    vec!["update".to_owned()]
 }
 
 /// The tick's poll facts, from `update.json`, the lock, the machine mode and the disk.
@@ -1643,6 +1638,42 @@ pub fn now_ms() -> u64 {
     millis_of(SystemTime::now())
 }
 
+/// What the tick's poll reads: the installed build and the newest release.
+pub trait ReleaseWatch: fmt::Debug {
+    /// The installed build's release version; `None` for a dev build or a build that cannot be read.
+    fn installed(&self) -> Option<Version>;
+
+    /// Asks for the newest release of `repo`; `etag` makes the answer conditional.
+    ///
+    /// # Errors
+    ///
+    /// Fails when GitHub cannot be asked.
+    fn latest(&self, repo: &str, etag: Option<&str>) -> Result<Fetched, ReleaseError>;
+}
+
+/// The real watch: the program in `install_dir` and GitHub.
+#[derive(Debug, Clone, Copy)]
+pub struct Watching<'a> {
+    /// GitHub, or a fake.
+    pub releases: &'a dyn ReleaseSource,
+    /// The installed program's `--version`.
+    pub builds: &'a dyn Builds,
+    /// The folder holding the installed `headwork`.
+    pub install_dir: &'a Path,
+}
+
+impl ReleaseWatch for Watching<'_> {
+    fn installed(&self) -> Option<Version> {
+        let program = self.install_dir.join(install::program_name());
+        let printed = self.builds.version(&program).ok()?;
+        BuildLine::parse(&printed)?.release()
+    }
+
+    fn latest(&self, repo: &str, etag: Option<&str>) -> Result<Fetched, ReleaseError> {
+        self.releases.latest(repo, etag)
+    }
+}
+
 fn newer_release(env: &UpdateEnv<'_>, state: &mut UpdateState, this: Option<Version>) -> bool {
     let Some(repo) = env.config.update_repo() else {
         return false;
@@ -1659,6 +1690,96 @@ fn newer_release(env: &UpdateEnv<'_>, state: &mut UpdateState, this: Option<Vers
         }
         Ok(Fetched::NotModified) | Err(_) => false,
     }
+}
+
+/// A watch that sees no installed build, so a poll finds nothing: for a sandbox home.
+#[derive(Debug, Clone, Copy)]
+pub struct NoWatch;
+
+impl ReleaseWatch for NoWatch {
+    fn installed(&self) -> Option<Version> {
+        None
+    }
+
+    fn latest(&self, _repo: &str, _etag: Option<&str>) -> Result<Fetched, ReleaseError> {
+        Ok(Fetched::NotModified)
+    }
+}
+
+/// What one poll found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reminded {
+    /// The installed release.
+    pub installed: Version,
+    /// The newest release, when it is newer than the installed one.
+    pub available: Option<Version>,
+    /// Whether this poll raised the finding, which is when the user is told.
+    pub is_new: bool,
+}
+
+/// The tick's poll, run when [`poll_facts`] says it is due.
+///
+/// It asks GitHub for the newest release, records the answer in
+/// `update.json`, and raises the standing finding `update-available:<tag>` when it is newer than the installed build. The
+/// finding of an older release, or any finding once the installed build has caught up, is resolved. Nothing is
+/// downloaded or installed. `None` when there was nothing to compare: a dev build, no repository, or GitHub did not answer.
+///
+/// # Errors
+///
+/// Fails when the store cannot be written.
+pub fn remind(
+    watch: &dyn ReleaseWatch,
+    home: &Home,
+    config: &Config,
+    store: &mut Store,
+    actor: Actor,
+    now_ms: u64,
+) -> Result<Option<Reminded>> {
+    let (Some(repo), Some(installed)) = (config.update_repo(), watch.installed()) else {
+        return Ok(None);
+    };
+    let mut state = UpdateState::load(home);
+    match watch.latest(repo.as_str(), state.etag.as_deref()) {
+        Ok(Fetched::Fresh { release, etag }) => {
+            state.etag = etag;
+            state.release = Some(release);
+        }
+        Ok(Fetched::NotModified) => {}
+        Err(_) => return Ok(None),
+    }
+    state.last_poll = Some(update::format_utc(now_ms));
+    state.save(home)?;
+    let newest = state
+        .release
+        .as_ref()
+        .and_then(|release| Version::from_tag(&release.tag))
+        .filter(|newest| *newest > installed);
+    let Some(newest) = newest else {
+        store.resolve_findings(FindingId::UpdateAvailable, &[], actor)?;
+        return Ok(Some(Reminded {
+            installed,
+            available: None,
+            is_new: false,
+        }));
+    };
+    let key = format!("update-available:{}", newest.tag());
+    store.resolve_findings(
+        FindingId::UpdateAvailable,
+        std::slice::from_ref(&key),
+        actor,
+    )?;
+    let is_new = store.raise_finding(
+        &key,
+        FindingId::UpdateAvailable,
+        None,
+        &serde_json::json!({ "installed": installed.tag(), "available": newest.tag() }),
+        actor,
+    )?;
+    Ok(Some(Reminded {
+        installed,
+        available: Some(newest),
+        is_new,
+    }))
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(90);
@@ -1768,14 +1889,16 @@ pub fn doctor_summary(home: &Home, config: &Config, tick_scheduled: bool) -> (bo
     let state = UpdateState::load(home);
     let mut parts = vec![if config.update.enabled {
         let how = if tick_scheduled {
-            format!("polled every {} min by the tick", config.update.poll_min)
+            format!(
+                "looked for every {} min by the tick",
+                config.update.poll_min
+            )
         } else {
-            "no tick is running, so only the close of a task or `headwork update` starts one"
-                .to_owned()
+            "no tick is running, so nothing looks for a newer release".to_owned()
         };
-        format!("on for project `{}`, {how}", config.update.project)
+        format!("reminder on for project `{}`, {how}", config.update.project)
     } else {
-        "off ([update] enabled = false)".to_owned()
+        "reminder off ([update] enabled = false)".to_owned()
     }];
     parts.push(format!("this build {}", crate::version::text()));
     if let Some(release) = &state.release {

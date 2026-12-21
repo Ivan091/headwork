@@ -28,6 +28,9 @@ pub fn admin_hint(sub: &str) -> &'static str {
         "answer" => "use the `answer` tool, after the user's pick in your own `AskUserQuestion`",
         "backlog" | "todo" => "use the `backlog_*` tools",
         "review" => "use the `review_reopen` tool",
+        "update" => {
+            "when the user asks for an update, use the `update` tool; a rollback (`--to`) is the user's"
+        }
         _ => "it is the user's: they type it in this pane as `! headwork ...`",
     }
 }

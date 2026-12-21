@@ -43,7 +43,7 @@ use super::resume::TaskOutcome;
 use super::rules::{self, fnv1a};
 use super::session_procs;
 use super::spawn::{Pumped, pump};
-use super::update::{self as updates, Triggered, TriggeredBy, UpdateStarter};
+use super::update::{self as updates, ReleaseWatch, Reminded, UpdateStarter};
 use super::{Env, slashed};
 use headwork_core::removal::RemovalDecision;
 
@@ -218,8 +218,10 @@ pub struct TickEnv<'a> {
     pub temp: &'a Path,
     /// The thresholds; [`Limits::from_config`] in production.
     pub limits: Limits,
-    /// Starts a detached `headwork update` when a poll is due; [`super::update::Detached`] in production.
+    /// Restarts a desk or console on an older build, detached; [`super::update::Detached`] in production.
     pub updates: &'a dyn UpdateStarter,
+    /// What the update reminder reads: the installed build and the newest release; [`super::update::Watching`] in production.
+    pub watch: &'a dyn ReleaseWatch,
     /// The processes, to tell whether a session that waits on the user runs anything; [`super::waiting::LiveSlots`]
     /// in production.
     pub slots: &'a dyn super::waiting::SlotProbe,
@@ -272,8 +274,8 @@ pub struct TickReport {
     pub lines: Vec<Line>,
     /// What the queue started.
     pub started: Vec<Pumped>,
-    /// The `headwork update` started because a poll was due (`[update] poll_min`), when one was.
-    pub update: Option<Triggered>,
+    /// What the update reminder's poll found (`[update] poll_min`), when one was due.
+    pub update: Option<Reminded>,
     /// What the read of the transcripts changed since the last read did (`docs/usage.md`).
     pub usage: Option<super::usage::IngestReport>,
     /// The per-response rows older than `[usage] keep_days` this run summed per day, when there were any.
@@ -3633,8 +3635,8 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Starts a detached `headwork update` when a poll is due ([`headwork_core::update::poll_due`]); the tick never asks
-    /// GitHub itself. Autoupdate is not enforcement: it always runs.
+    /// The update reminder: when a poll is due ([`headwork_core::update::poll_due`]) asks GitHub for the newest release and
+    /// raises `update-available` when it is newer than the installed build, once per release; the tick installs nothing.
     fn update(&mut self) -> Result<()> {
         let env = self.env();
         if !env.config.update.enabled {
@@ -3649,14 +3651,29 @@ impl<'b> Run<'_, 'b> {
         if !headwork_core::update::poll_due(&facts) {
             return Ok(());
         }
-        self.report.update = Some(updates::trigger(
+        let actor = self.actor();
+        let reminded = updates::remind(
+            self.t.watch,
+            env.home,
+            env.config,
             self.store,
-            self.t.updates,
-            self.actor(),
-            None,
-            TriggeredBy::Tick,
-            vec!["update".to_owned()],
-        )?);
+            actor,
+            updates::now_ms(),
+        )?;
+        if let Some(found) = &reminded
+            && found.is_new
+            && let Some(available) = found.available
+        {
+            self.notify_finding(
+                FindingId::UpdateAvailable,
+                &format!(
+                    "headwork {} is available (installed {}): ask the desk to update, or type `! headwork update`",
+                    available.tag(),
+                    found.installed.tag()
+                ),
+            );
+        }
+        self.report.update = reminded;
         Ok(())
     }
 
