@@ -521,7 +521,13 @@ pub(crate) fn ticked(report: &TickReport, at: Option<&str>) -> String {
         text.push_str(", queue paused: disk nearly full");
     }
     text.push('\n');
-    if report.lines.is_empty() && report.started.is_empty() && report.update.is_none() {
+    if report.lines.is_empty()
+        && report.started.is_empty()
+        && report
+            .update
+            .as_ref()
+            .is_none_or(|update| update.available.is_none())
+    {
         text.push_str("nothing to report\n");
     }
     for line in &report.lines {
@@ -549,21 +555,12 @@ pub(crate) fn ticked(report: &TickReport, at: Option<&str>) -> String {
             rolled.rows, rolled.before_day, rolled.days
         );
     }
-    if let Some(update) = &report.update {
-        let _ = match (&update.started, &update.error) {
-            (Some(started), _) => writeln!(
-                text,
-                "  started   headwork {} (pid {}): a poll was due",
-                update.args.join(" "),
-                started.pid
-            ),
-            (None, error) => writeln!(
-                text,
-                "  failed    headwork {}: {}",
-                update.args.join(" "),
-                error.as_deref().unwrap_or("it did not start")
-            ),
-        };
+    if let Some(available) = report.update.as_ref().and_then(|update| update.available) {
+        let _ = writeln!(
+            text,
+            "  update    headwork {} is available; nothing is installed until the user asks",
+            available.tag()
+        );
     }
     text
 }

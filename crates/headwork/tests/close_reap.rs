@@ -353,59 +353,11 @@ fn update_triggers(store: &Store) -> Vec<serde_json::Value> {
 }
 
 #[test]
-fn closing_a_task_of_the_update_project_starts_an_update_and_a_failed_start_never_fails_the_close()
-{
-    let mut w = world_of(
-        "builtin",
-        "\n[update]\nenabled = true\nproject = \"demo\"\n",
-    );
-    let (task, _) = spawn_task(&mut w, "sand", false, false);
-    let env = env!(w);
-    let report = close(&mut w.store, &env, task.id, None).unwrap();
-    assert_eq!(report.state, TaskState::Closed, "{report:?}");
-    let triggers = update_triggers(&w.store);
-    assert_eq!(triggers.len(), 1, "{triggers:?}");
-    assert_eq!(triggers[0]["by"], "close", "by");
-    assert_eq!(
-        triggers[0]["args"],
-        serde_json::json!(["update", "--wait", "30"]),
-        "waits for the merge's release"
-    );
-    assert!(
-        triggers[0]["error"].is_string() && triggers[0]["pid"].is_null(),
-        "{EXE} does not exist, so the start fails and is logged: {triggers:?}"
-    );
-}
-
-#[test]
-fn dropping_a_queued_task_that_never_ran_starts_no_update() {
-    let mut w = world_of(
-        "builtin",
-        "
-[update]
-enabled = true
-project = \"demo\"
-",
-    );
-    let (_running, _) = spawn_task(&mut w, "one", true, false);
-    let (queued, _) = spawn_task(&mut w, "two", true, false);
-    assert_eq!(queued.state, TaskState::Queued, "waits");
-    let env = env!(w);
-    let report = close(&mut w.store, &env, queued.id, None).unwrap();
-    assert_eq!(report.state, TaskState::Closed, "{report:?}");
-    assert!(
-        update_triggers(&w.store).is_empty(),
-        "no session, no update"
-    );
-}
-
-#[test]
-fn closing_starts_no_update_while_updates_are_off_or_for_another_project() {
+fn closing_a_task_of_the_update_project_starts_no_update_whatever_the_config_says() {
     for extra in [
+        "\n[update]\nenabled = true\nproject = \"demo\"\n",
         "\n[update]\nenabled = false\nproject = \"demo\"\n",
-        "\n[update]\nenabled = true\nproject = \"other\"\n\n[project.other]\nmain = \"S:/other\"\n\
-         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\n\
-         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/other\"]\n",
+        "",
     ] {
         let mut w = world_of("builtin", extra);
         let (task, _) = spawn_task(&mut w, "sand", false, false);

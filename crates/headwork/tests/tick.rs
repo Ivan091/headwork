@@ -22,7 +22,7 @@ use headwork::ops::tick::{
     DELETE_WORKTREE, KEEP_WORKTREE, Status, TRUST_FOLDER, TickCache, TickEnv, TickReport, tick,
     tick_pass,
 };
-use headwork::ops::update::{Started, UpdateLock, UpdateStarter, UpdateState};
+use headwork::ops::update::{ReleaseWatch, Started, UpdateLock, UpdateStarter, UpdateState};
 use headwork_adapters::disk::{FakeDisks, volume_of};
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::{FAKE_PID_BASE, FakeHost};
@@ -56,6 +56,7 @@ struct World {
     brief: PathBuf,
     children: Vec<Child>,
     updates: FakeStarter,
+    watch: FakeWatch,
     slots: headwork::ops::waiting::FakeSlots,
     acting: &'static [TickStage],
     /// Declared last so it drops last: the folder cannot be removed while the fields above still hold files open.
@@ -74,6 +75,47 @@ impl UpdateStarter for FakeStarter {
         Ok(Started {
             pid: 99,
             note: None,
+        })
+    }
+}
+
+/// Answers the update reminder's poll from the installed tag and the newest tag a test sets.
+#[derive(Debug, Default)]
+struct FakeWatch {
+    installed: std::cell::RefCell<Option<String>>,
+    newest: std::cell::RefCell<Option<String>>,
+    asked: std::cell::Cell<usize>,
+}
+
+impl FakeWatch {
+    fn set(&self, installed: &str, newest: &str) {
+        *self.installed.borrow_mut() = Some(installed.to_owned());
+        *self.newest.borrow_mut() = Some(newest.to_owned());
+    }
+}
+
+impl ReleaseWatch for FakeWatch {
+    fn installed(&self) -> Option<headwork_core::update::Version> {
+        self.installed
+            .borrow()
+            .as_deref()
+            .and_then(headwork_core::update::Version::from_tag)
+    }
+
+    fn latest(
+        &self,
+        _repo: &str,
+        _etag: Option<&str>,
+    ) -> Result<headwork_adapters::release::Fetched, headwork_adapters::release::ReleaseError> {
+        self.asked.set(self.asked.get() + 1);
+        let tag = self.newest.borrow().clone().unwrap_or_default();
+        Ok(headwork_adapters::release::Fetched::Fresh {
+            release: headwork_adapters::release::ReleaseInfo {
+                tag,
+                published_at: headwork_core::update::format_utc(headwork::ops::update::now_ms()),
+                assets: Vec::new(),
+            },
+            etag: None,
         })
     }
 }
@@ -147,6 +189,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         brief,
         children: Vec::new(),
         updates: FakeStarter::default(),
+        watch: FakeWatch::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
         acting: if enforce { ACTING_STAGES } else { &[] },
     }
@@ -225,6 +268,7 @@ fn run_tick(w: &mut World) -> TickReport {
             temp: w.dir.path(),
             limits: w.limits,
             updates: &w.updates,
+            watch: &w.watch,
             slots: &w.slots,
             also_acting: w.acting,
         },
@@ -4046,31 +4090,69 @@ fn a_part_tab_moved_out_of_its_leads_workspace_is_a_stray_tab_not_a_lost_pane() 
 
 const UPDATES_ON: &str = "\n[update]\nenabled = true\nproject = \"demo\"\npoll_min = 15\n";
 
-#[test]
-fn the_tick_starts_an_update_when_a_poll_is_due_even_in_shadow_mode() {
-    let mut w = world_extra(false, UPDATES_ON);
-    let report = run_tick(&mut w);
-    let update = report.update.as_ref().unwrap();
-    assert_eq!(update.args, ["update"], "a plain update");
-    assert_eq!(update.started.as_ref().map(|s| s.pid), Some(99), "pid");
-    assert_eq!(w.updates.started.borrow().len(), 1, "started once");
-    assert_eq!(count(&w, "update-triggered"), 1, "logged");
-    UpdateState {
-        last_poll: Some(headwork_core::update::format_utc(
-            headwork::ops::update::now_ms(),
-        )),
-        ..UpdateState::default()
-    }
-    .save(&w.home)
-    .unwrap();
-    let report = run_tick(&mut w);
-    assert!(report.update.is_none(), "polled just now: not due");
-    assert_eq!(w.updates.started.borrow().len(), 1, "nothing more started");
+fn open_updates(w: &World) -> usize {
+    w.store
+        .open_findings()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding.rule == "update-available")
+        .count()
+}
+
+fn age_the_poll(w: &World) {
+    let mut state = UpdateState::load(&w.home);
+    state.last_poll = None;
+    state.save(&w.home).unwrap();
 }
 
 #[test]
-fn the_tick_starts_no_update_while_one_runs_or_the_trigger_is_off() {
+fn a_due_poll_with_a_newer_release_raises_update_available_once_and_installs_nothing() {
     let mut w = world_extra(false, UPDATES_ON);
+    w.watch.set("v2026.12.10.1", "v2026.12.20.1");
+    let report = run_tick(&mut w);
+    let found = report.update.as_ref().unwrap();
+    assert!(found.is_new, "told");
+    assert_eq!(
+        found
+            .available
+            .map(headwork_core::update::Version::tag)
+            .as_deref(),
+        Some("v2026.12.20.1"),
+        "the newer release"
+    );
+    assert_eq!(open_updates(&w), 1, "stands");
+    assert!(w.updates.started.borrow().is_empty(), "no install started");
+    assert_eq!(count(&w, "update-triggered"), 0, "nothing triggered");
+    age_the_poll(&w);
+    let again = run_tick(&mut w);
+    assert!(
+        !again.update.unwrap().is_new,
+        "the same release is not told again"
+    );
+    assert_eq!(w.watch.asked.get(), 2, "asked at each poll");
+    assert_eq!(open_updates(&w), 1, "one finding");
+    w.watch.set("v2026.12.20.1", "v2026.12.20.1");
+    age_the_poll(&w);
+    let caught_up = run_tick(&mut w);
+    assert!(caught_up.update.unwrap().available.is_none(), "up to date");
+    assert_eq!(open_updates(&w), 0, "cleared");
+    assert!(w.updates.started.borrow().is_empty(), "still no install");
+}
+
+#[test]
+fn the_poll_is_not_due_right_after_one() {
+    let mut w = world_extra(false, UPDATES_ON);
+    w.watch.set("v2026.12.10.1", "v2026.12.20.1");
+    run_tick(&mut w);
+    let report = run_tick(&mut w);
+    assert!(report.update.is_none(), "polled just now: not due");
+    assert_eq!(w.watch.asked.get(), 1, "asked once");
+}
+
+#[test]
+fn the_tick_asks_nothing_while_an_update_runs_or_the_reminder_is_off() {
+    let mut w = world_extra(false, UPDATES_ON);
+    w.watch.set("v2026.12.10.1", "v2026.12.20.1");
     let held = UpdateLock::try_take(&w.home).unwrap().unwrap();
     assert!(run_tick(&mut w).update.is_none(), "an update runs");
     drop(held);
@@ -8850,6 +8932,7 @@ fn run_pass(w: &mut World, pass: Pass, cache: &mut TickCache) -> TickReport {
             temp: w.dir.path(),
             limits: w.limits,
             updates: &w.updates,
+            watch: &w.watch,
             slots: &w.slots,
             also_acting: w.acting,
         },
@@ -11018,6 +11101,7 @@ mod desk_reload {
                 temp: w.dir.path(),
                 limits: w.limits,
                 updates: &w.updates,
+                watch: &w.watch,
                 slots: &w.slots,
                 also_acting: w.acting,
             },

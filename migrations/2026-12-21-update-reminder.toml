@@ -1,0 +1,12 @@
+id = "2026-12-21-update-reminder"
+title = "Updates are manual: headwork reminds you of a new release and installs nothing by itself"
+since = "2026-12-21"
+requires = ["headwork"]
+why = """headwork no longer installs releases by itself: closing a task of the headwork project and the tick's poll start no \
+update. With [update] enabled = true the tick now only raises the finding update-available when a newer release exists, \
+told once per release. Update with `headwork update`, or ask the desk or the console to update. The config key keeps its \
+name and needs no change; set enabled = false to switch the reminder off."""
+
+[[step]]
+kind = "confirm"
+run = "headwork doctor"

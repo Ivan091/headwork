@@ -207,8 +207,8 @@ in `<home>/rules/console.md`).
   and the task actions (close, drop, cancel, queue, answer, clean, reap, review reopen), and no spawn: work starts from a
   backlog item. `config_show` gives the text of `config.toml` and its check; `config_edit` (`old_text` to `new_text`, which
   must occur exactly once) copies the file to `config.toml.console-backup`, writes, runs the check and puts the file back
-  when it fails, logging `config-edit` as actor `console`; the rules ask the user first. Park, resume, restart, update, `tick --install`, publishing and
-  logins stay the user's: type them in its pane as `! headwork park`.
+  when it fails, logging `config-edit` as actor `console`; the rules ask the user first. Park, resume, restart, `update --to`, `tick --install`, publishing and
+  logins stay the user's; its `update` tool starts `headwork update` when the user asks for it in their own words: type them in its pane as `! headwork park`.
 - Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` and `leftovers` treat
   it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork
   board` shows them under "sessions without a task".
@@ -472,12 +472,13 @@ binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes a
 
 A release is made by hand (`gh workflow run release.yml --ref master`, then `gh run watch`; no merge starts it,
 `docs/decisions/2026-12-03-release-by-hand.md`), refused unless the commit has a green full gate run (below), built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
-`docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). With `[update] enabled`, three
-things start it, each as a detached process logged `update-triggered`: the close of any task of `project`
-(`finish` starts `headwork update --wait 30`, which waits for that merge's release), the tick when its poll is due
-(every `poll_min` minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`),
-and by hand: `headwork update`. `--to <tag>` installs a given release, newer
-or older (a rollback), and is the user's only. Workers no longer build or install after a merge.
+`docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). Nothing installs it by itself
+(`docs/decisions/2026-12-21-update-reminder.md`): the close of a task starts no update, and the tick's poll (every `poll_min`
+minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`) only asks GitHub for the newest release,
+and with `[update] enabled = true` raises the standing finding `update-available` when it is newer than the installed build,
+told once per release and shown in the digest. The user starts the update: `headwork update` by hand, or by asking the
+desk or the console, whose `update` tool starts the same detached process logged `update-triggered` (`by: desk|console`).
+`--to <tag>` installs a given release, newer or older (a rollback), and is the user's only. Workers no longer build or install after a merge.
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
 `update-failed` until a later release installs, and sends a host notification; the notifier carries it (no `update.json` notice is written any more). Each is told once.
 
@@ -687,7 +688,7 @@ a test that walks the tool table, so a new tool has to be placed:
 
 **The tick over a sandbox** (`docs/decisions/2026-12-06-sandbox-tick.md`). `headwork tick` runs there so the reconciliation
 can be tried on a throwaway store. `tick_command` picks the fakes `tests/tick.rs` uses: `git_host` (`FakeGit`, no pull
-requests), `FakeSlots` (no process of a session's tree), `FakeBranchDiff`, `NoUpdates` (the update poll runs and is recorded,
+requests), `FakeSlots` (no process of a session's tree), `FakeBranchDiff`, `NoUpdates` and `NoWatch` (the update reminder sees no installed build,
 and no program starts) and `RoomyDisks` (every volume has room, nothing is asked of the machine's disks). The process table
 is the one seam in the library, and it is chosen by the home's path, never by a flag: `ops/session_procs.rs` `table(home)`
 gives `SystemProcesses` for an ordinary home and `NoProcesses` over a sandbox, where every recorded pid is gone and nothing

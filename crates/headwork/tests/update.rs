@@ -22,7 +22,7 @@ use headwork::ops::tick_lock::{self, Acquired};
 use headwork::ops::update::{
     Builds, Clock, Forward, PENDING_FILE, RestoreStore, STATE_FILE, Started, ThisBuild,
     TriggeredBy, UpdateEnv, UpdateLock, UpdateOptions, UpdateReport, UpdateStarter, UpdateState,
-    after, close_args, doctor_summary, expected_hash, forward_checkout, prune, trigger, update,
+    after, ask_args, doctor_summary, expected_hash, forward_checkout, prune, trigger, update,
 };
 use headwork_adapters::disk::FakeDisks;
 use headwork_adapters::host::fake::FakeHost;
@@ -731,7 +731,7 @@ fn a_dry_run_changes_nothing() {
 }
 
 #[test]
-fn updates_that_are_off_ask_nobody() {
+fn an_update_the_user_asks_for_runs_even_while_the_reminder_is_off() {
     let rig = Rig::with(&line("0.1.5", "aaa111"), false);
     let clock = FakeClock::new(&rig.releases);
     publish(
@@ -742,14 +742,10 @@ fn updates_that_are_off_ask_nobody() {
     );
     let report = rig.run(&clock, plain());
     assert!(
-        matches!(&report, UpdateReport::Skipped { reason, .. } if reason == "off"),
+        !matches!(&report, UpdateReport::Skipped { reason, .. } if reason == "off"),
         "{report:?}"
     );
-    assert_eq!(rig.releases.requests(), 0, "GitHub is not asked");
-    assert!(
-        rig.events("update-skipped").is_empty(),
-        "off is not worth an event"
-    );
+    assert_eq!(rig.releases.requests(), 1, "GitHub is asked");
 }
 
 #[test]
@@ -1145,14 +1141,14 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
         &starter,
         Actor::Worker,
         None,
-        TriggeredBy::Close,
-        close_args(),
+        TriggeredBy::Desk,
+        ask_args(),
     )
     .unwrap();
     assert_eq!(
         starter.started.borrow()[0],
-        ["update", "--wait", "30"],
-        "the close trigger waits for the merge's release"
+        ["update"],
+        "a plain update, as by hand"
     );
     assert_eq!(triggered.started.as_ref().map(|s| s.pid), Some(77), "pid");
     let failing = FakeStarter {
@@ -1164,7 +1160,7 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
         &failing,
         Actor::User,
         None,
-        TriggeredBy::Tick,
+        TriggeredBy::Console,
         vec!["update".to_owned()],
     )
     .unwrap();
@@ -1175,10 +1171,10 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
     drop(store);
     let events = rig.events("update-triggered");
     assert_eq!(events.len(), 2, "both logged: {events:?}");
-    assert_eq!(events[0]["by"], "close", "by");
+    assert_eq!(events[0]["by"], "desk", "by");
     assert_eq!(events[0]["pid"], 77, "pid");
     assert_eq!(events[0]["note"], "inside the caller's job", "note");
-    assert_eq!(events[1]["by"], "tick", "by");
+    assert_eq!(events[1]["by"], "console", "by");
     assert_eq!(events[1]["error"], "no such program", "error");
 }
 
@@ -1186,11 +1182,11 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
 fn doctor_says_the_tick_polls_only_when_a_tick_is_running() {
     let rig = Rig::new("0.1.5");
     let (_, scheduled) = doctor_summary(&rig.home, &rig.config, true);
-    assert!(scheduled.contains("polled every"), "{scheduled}");
+    assert!(scheduled.contains("looked for every"), "{scheduled}");
     let (_, unscheduled) = doctor_summary(&rig.home, &rig.config, false);
-    assert!(!unscheduled.contains("polled every"), "{unscheduled}");
+    assert!(!unscheduled.contains("looked for every"), "{unscheduled}");
     assert!(
-        unscheduled.contains("only the close of a task"),
+        unscheduled.contains("nothing looks for a newer release"),
         "{unscheduled}"
     );
 }
@@ -1675,4 +1671,22 @@ fn to_an_older_schema_without_the_flag_is_refused_with_the_copy_it_would_use() {
         line("0.1.5", "aaa111"),
         "nothing installed"
     );
+}
+
+#[test]
+fn the_desk_and_console_rules_no_longer_list_update_as_the_users_alone() {
+    for (name, text) in [
+        ("desk", include_str!("../../../rules/desk.md")),
+        ("console", include_str!("../../../rules/console.md")),
+    ] {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            !flat.contains("`restart`, `update`,"),
+            "{name} still lists a plain update as the user's"
+        );
+        assert!(
+            flat.contains("Call `update` (the tool) when the user asks"),
+            "{name} lets the session run update on ask"
+        );
+    }
 }

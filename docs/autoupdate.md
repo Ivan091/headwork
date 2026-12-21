@@ -1,4 +1,25 @@
-# Autoupdate: plan
+# Autoupdate: plan, and the update reminder that replaced its triggers
+
+**Since 2026-12-21 nothing installs a release by itself** (`docs/decisions/2026-12-21-update-reminder.md`). The two triggers
+below, the close of a task of the project and the tick's poll, no longer start `headwork update`. What runs now:
+
+- **The reminder.** With `[update] enabled = true` the tick, every `poll_min` minutes (`poll_due` in `core/src/update.rs`),
+  asks GitHub only for the newest release (`ops::update::remind`; it downloads and installs nothing) and compares it with
+  the installed build. When it is newer, the standing finding `update-available` (key `update-available:<tag>`, its detail
+  the installed and the available version) is raised. It is told once per release through the notifier ("headwork <tag> is
+  available (installed <tag>): ask the desk to update, or type `! headwork update`") and stands in the digest's "Needs you"
+  at once. It is cleared when the installed build catches up, and replaced when a still newer release appears. A dev build
+  has no release version, so it gets no reminder.
+- **The update, on ask.** `headwork update` by hand, or the `update` tool of the desk and the console (not workers): the
+  user asks the desk or the console for it in their own words, and the tool starts the same detached `headwork update`,
+  logged `update-triggered` with `by: desk` or `by: console`. A rollback (`--to <tag>`) is the user's alone and is not
+  exposed. The CLI `headwork update` from a desk or console Bash line is refused by `desk-admin` / `console-admin`, whose
+  message names the tool.
+- **Kept.** The smoke run, the hot-reload safety, `--wait`, `update-failed` and its notification, for an update the user
+  started by hand or through the tool.
+
+`[update] enabled` now turns the reminder on or off (default `false`); a by-hand or by-tool update runs either way.
+Read the rest of this file as the original plan: its "What starts it" table and the close trigger are history.
 
 Status: built (steps 1 to 6, 2026-11-22); on since <date> once enabled: nothing installs by itself until the user sets
 `[update] enabled = true` in the live config, and the tick trigger also waits for the tick to be scheduled.
