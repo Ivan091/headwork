@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
 use headwork_core::UsageGroup;
-use headwork_core::numbers::{Day, ItemFact, ItemFigures, mondays};
+use headwork_core::numbers::{Day, ItemFact, ItemFigures, PassFact, TickFigures, mondays};
 use headwork_core::stalls::stalls_of;
 use headwork_core::usage::{Estimate, OPUS_PREFIX, UsageConfig, percent};
 use headwork_store::{ByModel, Loss, RoleDelegation, Store, TaskId, UsageQuery};
@@ -74,6 +74,8 @@ pub struct Week {
     pub partial: bool,
     /// Spend over the week's seven days, all projects together.
     pub spend: Spend,
+    /// What the tick cost over the week's recorded full passes, the whole machine.
+    pub tick: TickFigures,
     /// One line per project that had anything in the week.
     pub projects: Vec<ProjectWeek>,
 }
@@ -267,6 +269,23 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
     count_losses(&mut cells, &store.lost_tasks(&from)?, false);
     count_losses(&mut cells, &store.lost_sessions(&from)?, true);
 
+    let mut passes: BTreeMap<String, Vec<PassFact>> = BTreeMap::new();
+    for pass in store.tick_passes(&from)? {
+        let Some(day) = Day::parse(&pass.at) else {
+            continue;
+        };
+        let hour = store
+            .epoch_of(&pass.at)?
+            .map_or(0, |at| at.div_euclid(3600));
+        passes
+            .entry(day.monday().text())
+            .or_default()
+            .push(PassFact {
+                spawns: pass.spawns,
+                ms: pass.ms,
+                hour,
+            });
+    }
     let mut weeks = Vec::new();
     for monday in mondays(start, today) {
         let day = Day::parse(&monday).context("a week without a Monday")?;
@@ -287,6 +306,7 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
         weeks.push(Week {
             week: day.iso_week(),
             partial: is_partial(day, start, first, today),
+            tick: TickFigures::of(passes.get(&monday).map_or(&[][..], Vec::as_slice)),
             monday,
             spend,
             projects,
@@ -339,6 +359,17 @@ fn spend_line(spend: &Spend) -> String {
     )
 }
 
+fn tick_line(tick: &TickFigures) -> String {
+    let figure =
+        |value: Option<u64>| value.map_or_else(|| "-".to_owned(), |value| value.to_string());
+    format!(
+        "median full pass {} spawns, {} ms; {} ms per hour the tick ran",
+        figure(tick.tick_full_spawns),
+        figure(tick.tick_full_ms),
+        figure(tick.tick_ms_per_hour),
+    )
+}
+
 /// One week as a Markdown section, for the terminal and for the ticket output.
 #[must_use]
 pub fn week_markdown(week: &Week) -> String {
@@ -379,6 +410,7 @@ pub fn week_markdown(week: &Week) -> String {
         text.push('\n');
     }
     let _ = writeln!(text, "Spend: {}.\n", spend_line(&week.spend));
+    let _ = writeln!(text, "Tick: {}.\n", tick_line(&week.tick));
     text
 }
 
@@ -530,6 +562,28 @@ mod tests {
     }
 
     #[test]
+    fn a_week_with_recorded_passes_shows_the_tick_figures_and_one_without_shows_none() {
+        let store = Store::open_in_memory().expect("a store");
+        let empty = report(&store, &UsageConfig::default(), None).expect("a report");
+        let last = empty.weeks.last().expect("a week");
+        assert_eq!(last.tick, TickFigures::default(), "no pass, no figure");
+        let json = serde_json::to_value(last).expect("json");
+        for key in ["tick_full_spawns", "tick_full_ms", "tick_ms_per_hour"] {
+            assert!(json["tick"][key].is_null(), "{key} is null");
+        }
+        store.record_tick_pass(70, 60_000).expect("a pass");
+        store.record_tick_pass(90, 80_000).expect("a pass");
+        let found = report(&store, &UsageConfig::default(), None).expect("a report");
+        let json = serde_json::to_value(found.weeks.last().expect("a week")).expect("json");
+        assert_eq!(json["tick"]["tick_full_spawns"], 80, "median spawns");
+        assert_eq!(json["tick"]["tick_full_ms"], 70_000, "median ms");
+        assert_eq!(
+            json["tick"]["tick_ms_per_hour"], 140_000,
+            "both ran in one hour"
+        );
+    }
+
+    #[test]
     fn a_week_is_partial_until_its_sunday_is_over() {
         let day = |text: &str| Day::parse(text).expect("a date");
         let (start, first) = (day("2026-11-09"), day("2026-11-14"));
@@ -566,6 +620,7 @@ mod tests {
             monday: String::new(),
             partial,
             spend: Spend::default(),
+            tick: TickFigures::default(),
             projects: Vec::new(),
         };
         let mut report = NumbersReport {

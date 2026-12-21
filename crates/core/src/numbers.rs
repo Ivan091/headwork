@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use crate::usage::percent;
+use crate::usage::{median, percent};
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for `secs` seconds after the Unix epoch, in UTC.
 #[must_use]
@@ -127,6 +127,47 @@ pub fn mondays(first: Day, last: Day) -> Vec<String> {
     found
 }
 
+/// One recorded full pass of the tick: its spawns, its time and the hour it ran in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassFact {
+    /// Child processes the pass started.
+    pub spawns: u64,
+    /// Milliseconds it ran.
+    pub ms: u64,
+    /// Hours since the Unix epoch it started in.
+    pub hour: i64,
+}
+
+/// What the tick cost in one week, over its recorded full passes; every figure is none for a week with no pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TickFigures {
+    /// The median spawns of a full pass.
+    pub tick_full_spawns: Option<u64>,
+    /// The median milliseconds of a full pass.
+    pub tick_full_ms: Option<u64>,
+    /// The milliseconds of all full passes, per hour of the week in which at least one pass ran.
+    pub tick_ms_per_hour: Option<u64>,
+}
+
+impl TickFigures {
+    /// Works the figures out of one week's passes.
+    #[must_use]
+    pub fn of(passes: &[PassFact]) -> Self {
+        let spawns: Vec<u64> = passes.iter().map(|pass| pass.spawns).collect();
+        let ms: Vec<u64> = passes.iter().map(|pass| pass.ms).collect();
+        let mut hours: Vec<i64> = passes.iter().map(|pass| pass.hour).collect();
+        hours.sort_unstable();
+        hours.dedup();
+        let total = ms.iter().fold(0_u64, |sum, each| sum.saturating_add(*each));
+        let ran = u64::try_from(hours.len()).unwrap_or(u64::MAX);
+        Self {
+            tick_full_spawns: median(&spawns),
+            tick_full_ms: median(&ms),
+            tick_ms_per_hour: total.checked_div(ran),
+        }
+    }
+}
+
 /// What the user did on one merged item, and what it cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemFact {
@@ -200,6 +241,31 @@ impl ItemFigures {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tick_figures_take_medians_and_divide_by_the_hours_that_ran() {
+        let pass = |spawns, ms, hour| PassFact { spawns, ms, hour };
+        let figures = TickFigures::of(&[
+            pass(70, 60_000, 10),
+            pass(80, 70_000, 10),
+            pass(90, 80_000, 12),
+            pass(100, 200_000, 12),
+        ]);
+        assert_eq!(figures.tick_full_spawns, Some(85), "mean of the two middle");
+        assert_eq!(figures.tick_full_ms, Some(75_000), "mean of the two middle");
+        assert_eq!(
+            figures.tick_ms_per_hour,
+            Some(205_000),
+            "410 s over 2 hours"
+        );
+        let one = TickFigures::of(&[pass(5, 9, 1)]);
+        assert_eq!(one.tick_full_ms, Some(9), "a single pass");
+        assert_eq!(
+            TickFigures::of(&[]),
+            TickFigures::default(),
+            "no pass, no figure"
+        );
+    }
 
     #[test]
     fn utc_seconds_formats_known_instants() {

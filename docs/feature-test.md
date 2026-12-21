@@ -14,7 +14,9 @@ Number: none (deletion)
 Number: none (docs)
 ```
 
-The figure is a JSON key of `headwork numbers` (`untouched_pct`, `touches_per_item`, `spend.unmanaged_pct`). Items of other
+The figure is a JSON key of `headwork numbers` (`untouched_pct`, `touches_per_item`, `spend.unmanaged_pct`). A machine-level
+figure is read by its path in the week, one token: `tick.tick_full_spawns`, `tick.tick_full_ms`, `tick.tick_ms_per_hour`
+(what the tick costs, `docs/numbers.md` figure h). Items of other
 projects need no line.
 
 ## Where it is enforced

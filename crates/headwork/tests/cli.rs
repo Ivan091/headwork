@@ -606,6 +606,13 @@ fn numbers_prints_every_week_from_the_start_of_the_window() {
         report["last_7_days"]["unmanaged_pct"].is_null(),
         "no spend, no share"
     );
+    for key in ["tick_full_spawns", "tick_full_ms", "tick_ms_per_hour"] {
+        let tick = &weeks[weeks.len() - 1]["tick"];
+        assert!(
+            tick.get(key).is_some_and(serde_json::Value::is_null),
+            "{key} is there and null"
+        );
+    }
     let wrong = headwork(home.path(), &["numbers", "--since", "someday", "--no-read"]);
     assert!(!wrong.status.success(), "a bad time is refused");
     let added = headwork(
