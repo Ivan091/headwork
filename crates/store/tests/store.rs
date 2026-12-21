@@ -80,7 +80,7 @@ const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
      ALTER TABLE backlog_deps DROP COLUMN checked_for;
      ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
      ALTER TABLE backlog_deps DROP COLUMN read_error;
-     ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;";
+     ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes; ALTER TABLE machine DROP COLUMN runaway_sampled_at;";
 
 #[test]
 fn migrations_bring_a_new_database_to_the_latest_version() {
@@ -3354,7 +3354,8 @@ fn the_ask_kind_migration_keeps_every_ask_and_allows_input() {
     conn.execute_batch(
         "INSERT INTO asks (kind, question, options, state, created_at, header)
          VALUES ('question', 'Which?', '[\"A\"]', 'open', 'now', 'H');
-         ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes; PRAGMA user_version = 73;",
+         ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;
+         ALTER TABLE machine DROP COLUMN runaway_sampled_at; PRAGMA user_version = 73;",
     )
     .unwrap();
     drop(conn);

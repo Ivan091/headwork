@@ -2113,6 +2113,15 @@ fn growth_between_ticks_counts_as_runaway() {
     assert_eq!(count(&w, "finding-cleared"), 1, "growth stopped");
 }
 
+fn set_runaway_sampled(w: &World, modifier: &str) {
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        &format!("UPDATE machine SET runaway_sampled_at = datetime('now', '{modifier}')"),
+        [],
+    )
+    .unwrap();
+}
+
 #[test]
 fn the_runaway_walk_runs_on_the_first_pass_and_then_waits_an_hour() {
     let mut w = world();
@@ -2120,37 +2129,52 @@ fn the_runaway_walk_runs_on_the_first_pass_and_then_waits_an_hour() {
     let (task, _) = working(&mut w, "sand");
     let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
     let mut cache = TickCache::default();
-    assert!(cache.runaway_walk_due(), "never walked");
+    assert!(!cache.has_walked_runaway());
     write_file(&dir.join("big.bin"), 1500);
     let first = run_pass(&mut w, Pass::Full, &mut cache);
     assert_eq!(rules(&first), [(FindingId::Runaway, Status::Standing)]);
     assert!(cache.has_walked_runaway());
-    assert!(!cache.runaway_walk_due(), "walked just now");
+    let sampled = w.store.file_samples().unwrap().len();
     write_file(&dir.join("second.bin"), 1500);
     run_pass(&mut w, Pass::Full, &mut cache);
-    assert!(
-        !w.store
-            .file_samples()
-            .unwrap()
-            .contains_key(&dir.join("second.bin").to_string_lossy().replace('\\', "/")),
+    run_pass(&mut w, Pass::Fast, &mut cache);
+    assert_eq!(
+        w.store.file_samples().unwrap().len(),
+        sampled,
         "no walk inside the hour"
+    );
+    assert_eq!(
+        count(&w, "finding-cleared"),
+        0,
+        "the finding stands across skipped passes"
+    );
+    std::fs::remove_file(dir.join("big.bin")).unwrap();
+    std::fs::remove_file(dir.join("second.bin")).unwrap();
+    set_runaway_sampled(&w, "-2 hours");
+    run_pass(&mut w, Pass::Full, &mut cache);
+    assert_eq!(
+        count(&w, "finding-cleared"),
+        1,
+        "walked again after an hour"
     );
 }
 
 #[test]
-fn the_runaway_walk_is_due_again_after_an_hour() {
+fn the_first_walk_after_a_start_divides_growth_by_the_age_of_the_samples() {
     let mut w = world();
     w.limits = runaway_limits();
     let (task, _) = working(&mut w, "sand");
     let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
-    write_file(&dir.join("big.bin"), 1500);
-    let mut cache = TickCache::with_runaway_walk_ago(Duration::from_secs(3601));
-    assert!(cache.runaway_walk_due());
-    let report = run_pass(&mut w, Pass::Full, &mut cache);
-    assert_eq!(rules(&report), [(FindingId::Runaway, Status::Standing)]);
-    assert!(!cache.runaway_walk_due());
-    let fresh = TickCache::with_runaway_walk_ago(Duration::from_secs(60));
-    assert!(!fresh.runaway_walk_due());
+    write_file(&dir.join("log.txt"), 400);
+    run_pass(&mut w, Pass::Full, &mut TickCache::default());
+    set_runaway_sampled(&w, "-2 hours");
+    write_file(&dir.join("log.txt"), 950);
+    let report = run_pass(&mut w, Pass::Full, &mut TickCache::default());
+    assert!(
+        report.lines.is_empty(),
+        "550 bytes in two hours is slow: {:?}",
+        report.lines
+    );
 }
 
 #[test]
