@@ -22,7 +22,8 @@ use super::numbers::{Week, report};
 /// How far back the merges are read: long enough that a tick that was down for weeks still finds the check due.
 const WINDOW_DAYS: i64 = 60;
 
-/// A figure of `week` for `project`, by its JSON key (`untouched_pct`, `spend.unmanaged_pct`), as text.
+/// A figure of `week` for `project`, by its JSON key (`untouched_pct`), or by its path from the week when the key has dots
+/// (`spend.unmanaged_pct`, `tick.tick_full_ms`), as text.
 fn figure_in(week: &Week, project: &str, key: &str) -> Option<String> {
     let whole = serde_json::to_value(week).ok()?;
     let mine = whole

@@ -127,14 +127,14 @@ pub fn mondays(first: Day, last: Day) -> Vec<String> {
     found
 }
 
-/// One recorded full pass of the tick: its spawns, its time and the hour it ran in.
+/// One recorded full pass of the tick: its spawns, its time and the hour it finished in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PassFact {
     /// Child processes the pass started.
     pub spawns: u64,
     /// Milliseconds it ran.
     pub ms: u64,
-    /// Hours since the Unix epoch it started in.
+    /// Hours since the Unix epoch at which it finished.
     pub hour: i64,
 }
 
