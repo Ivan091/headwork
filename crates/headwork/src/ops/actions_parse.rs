@@ -56,6 +56,7 @@ struct AddBody {
     merge: Option<String>,
     migration: Option<bool>,
     scene: Option<String>,
+    keep: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -151,6 +152,7 @@ struct EditBody {
     effort: Option<Effort>,
     migration: Option<bool>,
     scene: Option<String>,
+    keep: Option<bool>,
     allow_ask: Option<Vec<String>>,
 }
 
@@ -405,6 +407,7 @@ impl EditBody {
                 effort: self.effort,
                 migration: self.migration,
                 scene,
+                keep: self.keep,
             },
             go: self.go,
             parent: self.parent.into_edit(|parent| parent),
@@ -471,6 +474,7 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         effort: None,
         migration: add.migration,
         scene,
+        keep: add.keep,
     })
 }
 
@@ -683,6 +687,7 @@ mod tests {
                     effort: None,
                     migration: None,
                     scene: None,
+                    keep: None,
                 },
             }
         );

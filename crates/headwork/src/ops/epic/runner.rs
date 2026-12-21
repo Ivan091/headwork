@@ -303,6 +303,7 @@ fn add_replan(
             effort: None,
             migration: None,
             scene: None,
+            keep: None,
         },
     };
     let causes: Vec<ReplanRow> = trigger
@@ -721,15 +722,23 @@ pub(crate) fn planned_request(
             }),
         )?;
     }
+    let close = plan.close.unwrap_or(table.close);
+    let keep = plan.keep.unwrap_or(false);
+    if keep && close == headwork_core::CloseMode::Silent {
+        return Err(super::super::refusal::Refusal::bad_input(
+            "keep is refused with close `silent`: a standing session never closes silently; plan `close` confirm or auto",
+        )
+        .into());
+    }
     Ok(TaskRequest {
         project,
         slug,
-        close: plan.close.unwrap_or(table.close),
+        close,
         kind,
         model: Some(planned_model.or(defaults.model).unwrap_or(table.model)),
         effort: plan.effort.or(table.effort),
         in_main: defaults.in_main,
-        keep: false,
+        keep,
         review: table.review,
         decision,
         merge,

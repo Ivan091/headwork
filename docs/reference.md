@@ -534,6 +534,7 @@ Add an item, last
 - `--after`: An item this one waits for; repeatable. The new item is blocked until each is done
 - `--epic`: Add an epic, which groups items one level deep, instead of an item
 - `--parent`: Add the item as a child of this epic (its id)
+- `--keep`: Plan the item's task as a standing session: it stays open until you release it (`close`, or `release` typed in its tab). Only the user's own flag
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
@@ -581,6 +582,7 @@ Start an analyzed item: backlog to in progress. Refused for an item never analyz
 
 - `<id>`: The item's id
 - `--now`: Start an item never analyzed at once
+- `--keep`: Start the item's task as a standing session: it stays open until you release it (`close`, or `release` typed in its tab). Refused with a planned `close` of `silent`
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

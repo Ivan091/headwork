@@ -154,6 +154,7 @@ pub(crate) fn spawn_with_brief(
         &format!("{}-{}", request.project, request.slug),
         brief,
     )?;
+    let kept = request.keep;
     let explored = epic.map(|id| {
         if via == MoveVia::Analyze {
             Explored::Analysis(id)
@@ -172,6 +173,15 @@ pub(crate) fn spawn_with_brief(
     };
     let spawned = spawn_linked(store, env, &spawn, Some(item), via);
     std::fs::remove_file(&file).ok();
+    if kept && let Ok(linked) = &spawned {
+        store.append_event(
+            env.actor,
+            Some(linked.task.id),
+            None,
+            headwork_store::EVENT_KEEP_SET,
+            &serde_json::json!({ "via": "start" }),
+        )?;
+    }
     spawned
 }
 
@@ -500,6 +510,7 @@ impl PlanFields {
             effort: None,
             migration: self.migration,
             scene,
+            keep: None,
         })
     }
 }

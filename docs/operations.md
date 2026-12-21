@@ -286,6 +286,16 @@ with that tab title; an unknown title is an error that lists the live ones. Clos
 `console --close`); `headwork control restart` is unchanged. The choice of a CLI verb over a TUI tab, a Zellij plugin and console
 tools is in `docs/decisions/2026-12-17-headwork-control.md`.
 
+## Starting a standing session
+
+A standing session stays open across many pull requests until you release it. To start one, ask the desk or the console for
+a "long", "standing" or "keep it open" session: it passes `keep: true` to `backlog_add` or `backlog_start`. From a terminal,
+`headwork backlog add <project> <text> --keep` plans it with the item and `headwork backlog start <id> --keep` marks an
+analyzed item before it starts. A task already running becomes one when you type `keep` in its tab, or when the desk or
+console calls `task_keep` after your go. Each logs `keep-set`. `keep` is refused with `close` `silent`, and only your words
+set it: a worker never does (`keep-not-user`). Release it with `headwork close <name>`, `task_close` or `release` typed in
+its tab. Decision: `docs/decisions/2026-12-21-user-starts-standing-session.md`.
+
 ## Restart: park, then resume
 
 `headwork restart` (below) does all of this in one go. Before restarting the computer, run `headwork park` (or ask the console to; `headwork resume` after the restart); a finished park sends a notification saying whether it is safe to restart. It waits
