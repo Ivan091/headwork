@@ -9,7 +9,7 @@ the other half and never restored a setter.
 
 Choices:
 
-- **A start sets it, through the item's plan.** `plan.keep` is stored with the item (`backlog_items.keep`, migration 0075).
+- **A start sets it, through the item's plan.** `plan.keep` is stored with the item (`backlog_items.keep`, migration 0077).
   The planned spawn and every respawn read it, so a respawn keeps it. `backlog_add` and `backlog_edit` take `keep`, the CLI
   `backlog add|start --keep`, and `backlog_start` with `keep` marks the plan just before it starts. `task-created` logs
   `keep: true` and `keep-set` (`via` `start`) follows.

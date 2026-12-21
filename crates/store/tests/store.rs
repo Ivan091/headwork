@@ -3355,7 +3355,8 @@ fn the_ask_kind_migration_keeps_every_ask_and_allows_input() {
     conn.execute_batch(
         "INSERT INTO asks (kind, question, options, state, created_at, header)
          VALUES ('question', 'Which?', '[\"A\"]', 'open', 'now', 'H');
-         ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes; ALTER TABLE backlog_items DROP COLUMN keep; PRAGMA user_version = 73;",
+         ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;
+     ALTER TABLE backlog_items DROP COLUMN keep; PRAGMA user_version = 73;",
     )
     .unwrap();
     drop(conn);
