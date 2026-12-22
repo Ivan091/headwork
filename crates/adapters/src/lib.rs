@@ -23,4 +23,5 @@ pub mod test_guard;
 mod test_tmp;
 pub mod timed;
 pub mod trust;
+pub mod workflows;
 pub mod worktree;

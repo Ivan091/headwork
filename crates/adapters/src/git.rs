@@ -874,7 +874,7 @@ impl Gh {
         })
     }
 
-    fn run_gh(&self, args: &[String], shown: &str) -> Result<String, GitHostError> {
+    pub(crate) fn run_gh(&self, args: &[String], shown: &str) -> Result<String, GitHostError> {
         let mut command = Command::new(&self.program);
         command.args(args);
         let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {

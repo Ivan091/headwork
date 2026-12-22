@@ -784,6 +784,8 @@ text_enum!(
         StopPrComment => "stop-pr-comment",
         /// A worker posts a comment, a review or a thread resolution on a pull request with raw `gh` instead of `pr_reply`.
         PrCommentRaw => "pr-comment-raw",
+        /// A managed session dispatches headwork's release workflow with raw `gh` instead of the `release` tool.
+        ReleaseRaw => "release-raw",
     }
 );
 
@@ -845,6 +847,7 @@ impl RuleId {
             | Self::ReviewUnfinished
             | Self::SubagentOpus
             | Self::PrCommentRaw
+            | Self::ReleaseRaw
             | Self::SessionLinkAttribution => RuleMode::Enforce,
             Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
@@ -939,6 +942,9 @@ text_enum!(
         /// `headwork update` failed in a way worth telling (deterministic, or transient from its third attempt); it
         /// stands until a later release installs. `update` raises and clears it, not the tick.
         UpdateFailed => "update-failed",
+        /// `headwork release` ended without a release for a reason someone has to look at; it stands until a later one
+        /// publishes or finds nothing new. `release` raises and clears it, not the tick.
+        ReleaseFailed => "release-failed",
         /// A release newer than the installed build exists, key `update-available:<tag>`. The tick's poll raises it, once
         /// per release, and clears it when the installed build catches up; nothing is installed until the user asks for it.
         UpdateAvailable => "update-available",
@@ -1003,6 +1009,7 @@ impl FindingId {
                 | Self::TickError
                 | Self::TickHung
                 | Self::UpdateFailed
+                | Self::ReleaseFailed
                 | Self::GateStarved
                 | Self::EpicChurn
                 | Self::EpicRunnerError

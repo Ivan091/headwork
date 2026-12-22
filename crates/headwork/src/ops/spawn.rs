@@ -228,7 +228,7 @@ fn spawn_checked(
         Some(project) => user_go::check_go(&GoFacts {
             project: &new.request.project,
             main_only: &project.main_only,
-            user_only: &env.config.all_user_only(),
+            user_only: &env.config.all_allowable(),
             kind: &new.request.kind,
             brief: &brief,
             allow_ask: new.allow_ask,

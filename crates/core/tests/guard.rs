@@ -53,9 +53,13 @@ fn worker(branch: &str) -> Scope {
         plugin_machine_wide: false,
         merge_ask: MergeAsk::Clear,
         deliver_command: None,
+        release_repo: Some(HEADWORK_REPO.to_owned()),
+        other_projects: Vec::new(),
         enforced: Vec::new(),
     }
 }
+
+const HEADWORK_REPO: &str = "Ivan091/headwork";
 
 const MAIN: &str = "S:/Code/me-sim/me-sim";
 
@@ -100,6 +104,8 @@ fn console() -> Scope {
         explorer: false,
         plugin_machine_wide: false,
         merge_ask: MergeAsk::Clear,
+        release_repo: Some(HEADWORK_REPO.to_owned()),
+        other_projects: vec![GuardPath::new("S:/Code/me-sim/me-sim")],
         enforced: RuleId::ALL.to_vec(),
     }
 }
@@ -4931,5 +4937,131 @@ fn a_sandbox_home_never_decides_a_real_merge() {
             expected,
             "{command}"
         );
+    }
+}
+
+#[test]
+fn a_raw_release_dispatch_is_refused_for_every_session_kind() {
+    let refused = Some(RuleId::ReleaseRaw);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("gh workflow run release.yml --ref master", refused),
+        ("gh workflow run --ref master release.yml", refused),
+        ("gh workflow run -r master release", refused),
+        ("gh workflow run Release -f a=b", refused),
+        ("gh workflow run .github/workflows/release.yml", refused),
+        ("gh workflow run release.yml -R Ivan091/headwork", refused),
+        ("gh workflow run -Rivan091/Headwork release.yml", refused),
+        ("gh -R Ivan091/headwork workflow run release.yml", refused),
+        (
+            "gh workflow run release.yml --repo=github.com/Ivan091/headwork",
+            refused,
+        ),
+        (
+            "gh workflow run release.yml --repo https://github.com/Ivan091/headwork.git",
+            refused,
+        ),
+        (
+            "gh api -X POST repos/Ivan091/headwork/actions/workflows/release.yml/dispatches -f ref=master",
+            refused,
+        ),
+        ("gh workflow run release.yml -R Ivan091/me-sim", None),
+        (
+            "gh api -X POST repos/Ivan091/me-sim/actions/workflows/release.yml/dispatches -f ref=master",
+            None,
+        ),
+        ("gh workflow run gate.yml", None),
+        ("gh workflow view release.yml", None),
+        ("gh run list --workflow release.yml", None),
+        ("gh run watch 5", None),
+        ("gh run view 5 --log-failed", None),
+        ("gh run rerun 5 --failed", None),
+    ];
+    let held = Scope {
+        enforced: RuleId::ALL.to_vec(),
+        ..worker("sand")
+    };
+    for scope in [held.clone(), console(), desk()] {
+        for (command, expected) in table {
+            for call in [bash(command), ToolCall::PowerShell { command }] {
+                assert_eq!(
+                    rule(&check_tool(&scope, &call)),
+                    *expected,
+                    "{command} as {:?}",
+                    scope.role
+                );
+            }
+        }
+    }
+    assert_eq!(
+        rule(&check_tool(
+            &held,
+            &bash("GH_REPO=Ivan091/me-sim gh workflow run release.yml")
+        )),
+        None,
+        "the environment names another repository"
+    );
+}
+
+#[test]
+fn another_projects_release_workflow_is_its_own_business() {
+    let raw = "gh workflow run release.yml";
+    let elsewhere = Scope {
+        other_projects: vec![GuardPath::new(WORKTREE)],
+        enforced: RuleId::ALL.to_vec(),
+        ..worker("sand")
+    };
+    assert_eq!(
+        rule(&check_tool(&elsewhere, &bash(raw))),
+        None,
+        "its folder"
+    );
+    let moved = format!("cd S:/Code/headwork/headwork && {raw}");
+    assert_eq!(
+        rule(&check_tool(&elsewhere, &bash(&moved))),
+        Some(RuleId::ReleaseRaw),
+        "headwork's folder"
+    );
+    assert_eq!(
+        rule(&check_tool(&desk_in(ME_SIM), &bash(raw))),
+        None,
+        "the desk in another project"
+    );
+    let unset = Scope {
+        release_repo: None,
+        ..desk()
+    };
+    assert_eq!(
+        rule(&check_tool(&unset, &bash(raw))),
+        None,
+        "no released repository"
+    );
+}
+
+#[test]
+fn the_release_command_is_refused_with_a_hint_at_the_tool_and_its_dry_run_is_open() {
+    let held = Scope {
+        enforced: RuleId::ALL.to_vec(),
+        ..worker("sand")
+    };
+    for (scope, expected) in [
+        (held, RuleId::WorkerAdmin),
+        (console(), RuleId::ConsoleAdmin),
+        (desk(), RuleId::DeskAdmin),
+    ] {
+        for command in ["headwork release", "headwork.exe release --no-update"] {
+            let decision = check_tool(&scope, &bash(command));
+            assert_eq!(rule(&decision), Some(expected), "{command}");
+            let text = decision
+                .verdict()
+                .map(|verdict| verdict.reason.as_str())
+                .unwrap_or_default();
+            assert!(text.contains("`release` tool"), "{text}");
+        }
+        for command in [
+            "headwork release --dry-run",
+            "headwork release --dry-run --json",
+        ] {
+            assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+        }
     }
 }

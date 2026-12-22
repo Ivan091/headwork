@@ -1730,5 +1730,10 @@ fn the_desk_and_console_rules_no_longer_list_update_as_the_users_alone() {
             flat.contains("Call `update` (the tool) when the user asks"),
             "{name} lets the session run update on ask"
         );
+        assert!(
+            flat.contains("Call `release` (the tool) when the user asks")
+                && flat.contains("other projects' releases"),
+            "{name} releases headwork on ask, and nothing else"
+        );
     }
 }

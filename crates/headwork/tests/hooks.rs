@@ -1405,6 +1405,45 @@ fn an_allow_ask_lets_one_task_run_a_user_only_command() {
 }
 
 #[test]
+fn an_allow_ask_for_a_headwork_release_is_recorded_without_config() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    assert!(!w.store.release_allowed(w.task.id).unwrap(), "not yet");
+    answer_allow(&mut w, "headwork release", "Keep it mine");
+    assert!(!w.store.release_allowed(w.task.id).unwrap(), "refused");
+    answer_allow(
+        &mut w,
+        "headwork release",
+        "Allow it for this task (Recommended)",
+    );
+    assert!(w.store.release_allowed(w.task.id).unwrap(), "allowed");
+    let direct = json!({ "command": "headwork release" });
+    assert_eq!(w.pre("Bash", &direct).exit, 2, "through the tool only");
+    let dry = json!({ "command": "headwork release --dry-run" });
+    assert_eq!(w.pre("Bash", &dry), HookReply::default(), "a dry run");
+}
+
+#[test]
+fn a_raw_release_dispatch_is_refused_for_the_update_project_only() {
+    for (project, exit) in [("demo", 2), ("headwork", 0)] {
+        let hooks = format!("enforce = true\n\n[update]\nproject = \"{project}\"");
+        let mut w = world(&hooks, false);
+        w.start();
+        for command in [
+            "gh workflow run release.yml --ref master",
+            "gh workflow run release.yml -R Ivan091/demo",
+        ] {
+            for tool in ["Bash", "PowerShell"] {
+                let reply = w.pre(tool, &json!({ "command": command }));
+                assert_eq!(reply.exit, exit, "{project} {tool}: {command}");
+            }
+        }
+        let other = json!({ "command": "gh workflow run release.yml -R Ivan091/elsewhere" });
+        assert_eq!(w.pre("Bash", &other).exit, 0, "another repository");
+    }
+}
+
+#[test]
 fn the_first_action_ask_of_a_spawn_grants_its_command() {
     let mut w = world("enforce = true", false);
     w.start();

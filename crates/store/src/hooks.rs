@@ -78,6 +78,8 @@ pub const EVENT_DENY: &str = "deny";
 pub const EVENT_WOULD_DENY: &str = "would-deny";
 /// The event that records a user-only command the user allowed for one task.
 pub const EVENT_USER_ONLY_ALLOWED: &str = "user-only-allowed";
+/// `headwork release` dispatched the release workflow: who asked (`by`), the commit and the run.
+pub const EVENT_RELEASE_TRIGGERED: &str = "release-triggered";
 
 type RawHookSession = (
     String,
@@ -455,6 +457,28 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![task.0, EVENT_USER_ONLY_ALLOWED], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether the user allowed `task` a release it has not dispatched yet: an `Allow` answer naming
+    /// [`headwork_core::release::COMMAND`] newer than the task's last [`EVENT_RELEASE_TRIGGERED`]. A release refused before
+    /// its dispatch leaves the answer standing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn release_allowed(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(CASE WHEN type = ?2 AND json_extract(data, '$.pattern') = ?3 THEN id END), 0)
+                  > COALESCE(MAX(CASE WHEN type = ?4 THEN id END), 0)
+                 FROM events WHERE task_id = ?1 AND type IN (?2, ?4)",
+            params![
+                task.0,
+                EVENT_USER_ONLY_ALLOWED,
+                headwork_core::release::COMMAND,
+                EVENT_RELEASE_TRIGGERED
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     /// Whether the user typed a prompt into the session within the last `seconds`, strictly, so `0` never holds; a

@@ -15,6 +15,7 @@ mod hook_cli;
 mod merge_ask;
 pub mod paths;
 mod pr_comment;
+mod release_raw;
 mod reset_soft;
 mod session_link;
 pub mod shell;
@@ -23,6 +24,7 @@ mod worktree_add;
 
 use serde::Serialize;
 
+use crate::release::COMMAND as RELEASE;
 use crate::{Role, RuleId};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
 pub use merge_ask::{merge_ask, runs_delivery_merge};
@@ -47,13 +49,14 @@ pub const BUILD_TOOLS: &[&str] = &[
 
 /// Subcommands of the headwork CLI that change the machine's state and belong to the user.
 ///
-/// A worker may run only `close` of its own task and `reap --dry-run` among them, and in a
+/// A worker may run only `close` of its own task, `reap --dry-run` and `release --dry-run` among them, and in a
 /// project with `install = true` also `install` and a plain `update`. `mcp` is the MCP server, which a worker's own
 /// Claude Code starts; from a worker's shell it is refused, while the hidden `mcp-missing` fallback is another word and
 /// stays open.
 pub const ADMIN_COMMANDS: &[&str] = &[
     "spawn", "queue", "dispatch", "drop", "close", "park", "resume", "tick", "retitle", "launch",
     "finish", "exited", "install", "update", "reap", "mcp", "console", "desk", "comment",
+    "release",
 ];
 
 /// The variables that tell the headwork CLI and MCP server which session calls and which store it acts on.
@@ -305,6 +308,12 @@ pub struct Scope {
     pub plugin_machine_wide: bool,
     /// Whether the task's own merge waits on the user's `Merge` answer (`merge-ask-unanswered`).
     pub merge_ask: MergeAsk,
+    /// The repository headwork is released from (`[update] project`), whose release workflow only the `release` tool
+    /// starts.
+    pub release_repo: Option<String>,
+    /// The folders of the configured projects other than `[update] project`, where a workflow called `release` is not
+    /// headwork's.
+    pub other_projects: Vec<GuardPath>,
     /// The rules whose denies block (their `RuleId::mode`). Where two
     /// rules refuse one command, the blocking one is reported, so a shadow rule never hides an enforced one.
     pub enforced: Vec<RuleId>,
@@ -501,6 +510,11 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         if let Some(decision) = claude_plugin::claude_command(scope, command) {
             denies.push(decision);
         }
+        denies.extend(release_raw::check_release_raw(
+            scope,
+            command,
+            cwd.as_deref(),
+        ));
         let decision = match role {
             Role::Worker => check_worker_command(
                 scope,
@@ -759,8 +773,17 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     if sub == "update" && scope.may_install && plain_update(args) {
         return None;
     }
-    if sub == "reap" && args.iter().any(|arg| arg == "--dry-run") {
+    if matches!(sub, "reap" | "release") && args.iter().any(|arg| arg == "--dry-run") {
         return None;
+    }
+    if sub == "release" {
+        return Some(Decision::deny(
+            RuleId::WorkerAdmin,
+            format!(
+                "a worker does not run `{RELEASE}` itself: ask the user with an `AskUserQuestion` headed `{ALLOW_HEADER}` \
+                 that names `{RELEASE}`, then call the `release` tool, which a worker of headwork has"
+            ),
+        ));
     }
     Some(Decision::deny(
         RuleId::WorkerAdmin,
@@ -1086,40 +1109,72 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
         })
 }
 
+/// The folder every command of a PowerShell line runs in: the session's, unless the line moves (`cd` and its aliases).
+fn powershell_folder<'a>(scope: &'a Scope, parsed: &[SimpleCommand]) -> Option<&'a str> {
+    const MOVES: [&str; 8] = [
+        "cd",
+        "chdir",
+        "sl",
+        "set-location",
+        "pushd",
+        "push-location",
+        "popd",
+        "pop-location",
+    ];
+    let moves = parsed
+        .iter()
+        .any(|command| MOVES.contains(&command.program_name().as_str()));
+    (!moves).then_some(scope.cwd.as_str())
+}
+
+/// The raw release dispatches of a PowerShell line, of any session kind.
+fn powershell_releases(scope: &Scope, parsed: &[SimpleCommand]) -> Vec<Decision> {
+    let folder = powershell_folder(scope, parsed);
+    parsed
+        .iter()
+        .filter_map(|command| release_raw::check_release_raw(scope, command, folder))
+        .collect()
+}
+
 /// A console's PowerShell line: on every command, the console's rules as in Bash.
 fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
-    let denies: Vec<Decision> = powershell_commands(line)
+    let parsed = powershell_commands(line);
+    let denies: Vec<Decision> = parsed
         .iter()
         .map(|command| {
             claude_plugin::claude_command(scope, command)
                 .unwrap_or_else(|| console::check_command(scope, command))
         })
         .filter(|decision| *decision != Decision::Allow)
+        .chain(powershell_releases(scope, &parsed))
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
 fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
-    let denies: Vec<Decision> = powershell_commands(line)
+    let parsed = powershell_commands(line);
+    let denies: Vec<Decision> = parsed
         .iter()
         .map(|command| {
             claude_plugin::claude_command(scope, command)
                 .unwrap_or_else(|| desk::check_command(scope, command, Some(scope.cwd.as_str())))
         })
         .filter(|decision| *decision != Decision::Allow)
+        .chain(powershell_releases(scope, &parsed))
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
 /// A worker's PowerShell line: any mention of one of [`IDENTITY_VARIABLES`]
 /// ([`powershell_identity`]), a shell fed from stdin naming headwork, and per command the Bash reader finds in it the
-/// user-only commands, the identity variables, the admin commands, the backlog CLI and `headwork hook`, as in
+/// user-only commands, a raw release dispatch, the identity variables, the admin commands, the backlog CLI and `headwork hook`, as in
 /// Bash. A sandbox home never opens `HEADWORK_HOME` here: workers run dev builds from Bash.
 fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
     let parsed = powershell_commands(line);
     let mut denies: Vec<Decision> = powershell_identity(line)
         .into_iter()
         .chain(check_stdin_shell(&parsed, line))
+        .chain(powershell_releases(scope, &parsed))
         .collect();
     for command in &parsed {
         denies.extend(check_unreadable(command));

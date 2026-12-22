@@ -312,7 +312,7 @@ pub(crate) fn go_checked(
     let refusal = user_go::check_go(&GoFacts {
         project: &name,
         main_only: &config.main_only,
-        user_only: &env.config.all_user_only(),
+        user_only: &env.config.all_allowable(),
         kind,
         brief,
         allow_ask: &[],

@@ -2037,6 +2037,8 @@ impl Config {
 
     /// Every project's user-only commands, sorted and without repeats. A session of any project is held to all of
     /// them: a me-sim worker can run me-studio's publisher as easily as its own scripts.
+    ///
+    /// The guard refuses these. What an `Allow` ask may name is [`Self::all_allowable`].
     #[must_use]
     pub fn all_user_only(&self) -> Vec<String> {
         let mut all: Vec<String> = self
@@ -2044,6 +2046,17 @@ impl Config {
             .values()
             .flat_map(|project| project.user_only.iter().cloned())
             .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// Every command an `Allow` ask may name: [`Self::all_user_only`] and the built-in `headwork release`, which the
+    /// guard refuses by a rule of its own and the `release` tool runs once the user allowed it.
+    #[must_use]
+    pub fn all_allowable(&self) -> Vec<String> {
+        let mut all = self.all_user_only();
+        all.push(crate::release::COMMAND.to_owned());
         all.sort();
         all.dedup();
         all

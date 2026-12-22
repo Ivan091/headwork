@@ -1801,7 +1801,7 @@ fn check_allow_ask(
     if env.actor != Actor::User {
         return Err(Refusal::guard(ALLOW_ASK_USER_ONLY.to_owned()).into());
     }
-    let user_only = env.config.all_user_only();
+    let user_only = env.config.all_allowable();
     let commands = commands
         .iter()
         .map(|command| user_go::check_allow_ask(command, &user_only))

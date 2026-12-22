@@ -40,7 +40,7 @@ role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the rea
 - `desk-build`: a build tool, a heavy command or `headwork gate run` in a project's folder.
 - `desk-delivery`: a project's delivery or worktree script (`scripts/ship.sh` and the like), wherever it runs.
 - `desk-admin`: the headwork CLI beyond its read-only subcommands (fail closed, as the console's), so `park`, `resume`,
-  `restart`, `update`, `tick --install`, `spawn`, `close` and the rest are the user's or go through the tools. The refusal names the matching tool.
+  `restart`, `update`, `release` (but `release --dry-run`), `tick --install`, `spawn`, `close` and the rest are the user's or go through the tools. The refusal names the matching tool.
 
 The project's folders are the main checkouts of the configured projects and the recorded worktrees; a git, build or `gh`
 command is judged by the folder it runs in (the working folder followed through `cd`, or `git -C`), and a folder the guard
@@ -86,6 +86,7 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `merge-auto-comment` | `gh pr merge` or `headwork wait --merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Merge` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
 | `session-link-attribution` | `Enforce` from the start: a `git commit`, `gh pr create` or `gh pr edit` on a line (here-document bodies included) that carries `claude.ai/code/session_` or a `Claude-Session:` trailer; the harness reminder asks for it, the user's rules forbid attribution, and auto mode refuses the push as a sensitive leak. `-F` and `--body-file` contents are not read (backlog #915) |
 | `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
+| `release-raw` | `Enforce` from the start, for workers, the desk and the console, Bash and PowerShell: `gh workflow run` of `release.yml` or `release`, or the same dispatch through `gh api`, in the repository of `[update] project`; the `release` tool is the way. The repository is the one the line names (`-R`, `--repo`, `GH_REPO`), else the folder's: only a folder of another configured project clears it. `gh run watch`, `view` and `rerun` stay open (`docs/decisions/2026-12-22-release-on-the-users-word.md`) |
 | `ask-push` | `Enforce` since 2026-12-18, the desk included; the refusal says how to load the deferred `PushNotification` (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |
 | `subagent-opus` | `Enforce` since 2026-12-19: an `Agent` or `Task` call on Opus without an `Opus because:` line in its prompt (`docs/decisions/2026-12-19-enforce-subagent-opus.md`) |
 | `review-unfinished` | `Enforce` since 2026-12-18, once the notice parser recognised subagent hand-backs (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |

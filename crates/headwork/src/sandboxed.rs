@@ -90,6 +90,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Mcp { .. }
         | Command::Install { .. }
         | Command::Update { .. }
+        | Command::Release { .. }
         | Command::Flow { .. }
         | Command::Migrate { .. }
         | Command::Backlog(_)
@@ -201,6 +202,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Exited { .. } => Some("exited"),
         Command::Install { .. } => Some("install"),
         Command::Update { .. } => Some("update"),
+        Command::Release { .. } => Some("release"),
         Command::Migrate { .. } => Some("migrate"),
         Command::Gate { .. } => Some("gate"),
         Command::Wait(_) => Some("wait"),
@@ -340,6 +342,7 @@ mod tests {
             ("exited --session s --launcher-pid 2", Some("exited")),
             ("install", Some("install")),
             ("update", Some("update")),
+            ("release --dry-run", Some("release")),
             ("migrate list", Some("migrate")),
             ("migrate check", Some("migrate")),
             ("gate status", Some("gate")),
