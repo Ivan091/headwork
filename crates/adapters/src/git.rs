@@ -642,11 +642,17 @@ impl GitHost for Gh {
                 message: error.to_string(),
             },
         })?;
-        Ok(if ran.success() {
-            MergeAnswer::Merged
-        } else {
-            MergeAnswer::Refused(ran.stderr.trim().to_owned())
-        })
+        if ran.success() {
+            return Ok(MergeAnswer::Merged);
+        }
+        let message = ran.stderr.trim().to_owned();
+        if gave_no_answer(&message) {
+            return Err(GitHostError::Failed {
+                command: shown,
+                message,
+            });
+        }
+        Ok(MergeAnswer::Refused(message))
     }
 
     fn has_workflows(&self, url: &str) -> Result<bool, GitHostError> {
@@ -1543,6 +1549,31 @@ pub fn parse_pr_text(text: &str) -> Result<String, serde_json::Error> {
 
 ",
     ))
+}
+
+/// Whether a failed `gh pr merge` says that GitHub gave no answer (a server or connection failure), so that it is not
+/// known whether it merged.
+#[must_use]
+pub fn gave_no_answer(stderr: &str) -> bool {
+    let text = stderr.to_lowercase();
+    [
+        "http 5",
+        "502 bad gateway",
+        "503 service",
+        "504 gateway",
+        "something went wrong",
+        "error connecting",
+        "connection",
+        "dial tcp",
+        "no such host",
+        "timeout",
+        "timed out",
+        "tls",
+        "unexpected eof",
+        ": eof",
+    ]
+    .iter()
+    .any(|part| text.contains(part))
 }
 
 #[derive(Deserialize)]
@@ -2706,6 +2737,25 @@ M #2"
             viewed(true, "not json", ""),
             Err(GitHostError::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn a_merge_that_got_no_answer_is_told_from_a_refusal() {
+        for lost in [
+            "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+            "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host",
+            "read tcp: connection reset by peer",
+            "GraphQL: Something went wrong while executing your query.",
+        ] {
+            assert!(gave_no_answer(lost), "{lost}");
+        }
+        for answered in [
+            "GraphQL: Required status check \"gate\" is expected. (mergePullRequest)",
+            "Pull request #5 is not mergeable: the base branch policy prohibits the merge.",
+            "HTTP 403: Resource not accessible",
+        ] {
+            assert!(!gave_no_answer(answered), "{answered}");
+        }
     }
 
     #[test]

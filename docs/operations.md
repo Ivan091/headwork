@@ -377,7 +377,7 @@ headwork wait --task <name> --merged   # every recorded pull request of the task
 ```
 
 Exactly one target; `--merged` goes with `--pr` and `--task` only. `--timeout` takes `90s`, `30m`, `6h` (default) or `1d`.
-Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
+Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 4 (`--merge` only): a check failed or the branches conflict. Exit 3: a comment of the user's on the pull request (or on the task's pull requests, for `--task`) arrived that was not delivered yet: stdout lists each comment (author, file:line, body, `pr_reply <id>`), the comments are marked delivered, and the worker answers each with `pr_reply` and runs the wait again; only `--pr`, `--checks` and `--task` check for comments (`docs/decisions/2026-12-09-pr-comment-delivery.md`). Exit 2: it cannot tell, and stderr says
 why (a pull request closed unmerged, an unknown id or task, a task that ended without its pull requests merged, a
 recorded pull request state that does not read, or looks that failed for 15 minutes). A failed look (a `gh` error or a
 store read error) is retried; only failures that last 15 minutes without one success between, or the timeout while
@@ -400,11 +400,12 @@ before the merge. `--merge` goes only with `--checks`.
 
 | Case | Result |
 |---|---|
-| Every check passed or skipped | merged, the recorded pull request written as merged, exit 0 |
+| Every check passed or skipped, the same set for a minute (a job that needs another registers late) | merged, the recorded pull request written as merged, exit 0 |
 | A check failed or was cancelled | exit 4 at the first one, with its name and how to read its log |
 | No check registered, the repository has no GitHub workflows | merged |
 | No check registered, it has workflows | waits up to 10 minutes from the start, then exit 2 |
-| GitHub refuses for a missing or pending required check | keeps waiting (a summary job registers after the jobs it needs) |
+| GitHub refuses for a missing or pending required check | keeps waiting (a summary job registers after the jobs it needs), up to 30 minutes of refusals, then exit 2 with GitHub's text |
+| GitHub says the base branch moved, or gives no answer (server or connection error) | looks again (no answer for 15 minutes: exit 2) |
 | GitHub refuses for a conflict, or no check is registered and it conflicts | exit 4: rebase |
 | Any other refusal | exit 2 with GitHub's text |
 | The head changed since the start | exit 2, nothing merged: run it again |

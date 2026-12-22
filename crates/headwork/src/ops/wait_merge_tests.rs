@@ -328,8 +328,7 @@ impl World {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
         let config =
-            headwork_core::Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml")
-                .unwrap();
+            Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap();
         let mut store = world.store();
         store.sync_projects(&config).unwrap();
         let task = store
@@ -528,4 +527,101 @@ fn the_caller_comes_from_the_environment_and_refuses_what_it_cannot_read() {
             "{task:?} {session:?}"
         );
     }
+}
+
+#[test]
+fn a_comment_delivered_and_not_answered_during_the_wait_stops_the_merge_just_before_it() {
+    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let mut store = world.store();
+    let git = host(vec![check("a", CheckBucket::Pending)]);
+    let mut clock = Steps::new(|sleeps| {
+        if sleeps == 1 {
+            let mut other = world.store();
+            comment(&mut other);
+            let fresh = other.new_pr_comments(task).unwrap();
+            other
+                .mark_pr_comments_delivered(&fresh, DeliveredVia::Wait, None, Actor::Worker)
+                .unwrap();
+            git.set_checks(5, vec![check("a", CheckBucket::Pass)]);
+        }
+    });
+    let ran = drive(
+        &mut clock,
+        &mut store,
+        &git,
+        Path::new("."),
+        &options(of(task)),
+    );
+    assert_eq!(ran.code, EXIT_COMMENT, "{}{}", ran.out, ran.err);
+    assert!(git.merges().is_empty(), "no merge");
+}
+
+#[test]
+fn refusals_over_a_check_to_come_give_up_with_the_host_s_words() {
+    let git = green();
+    let text = "Pull request #5 is not mergeable: the base branch policy prohibits the merge.";
+    git.refuse_merges(&[text; 100]);
+    let ran = alone(&git);
+    assert_eq!(ran.code, EXIT_CANNOT_TELL, "{}", ran.out);
+    assert!(
+        ran.err.contains("still refused after 1800s") && ran.err.contains(text),
+        "{}",
+        ran.err
+    );
+    assert!(git.merges().len() < 40, "{}", git.merges().len());
+}
+
+#[test]
+fn a_moved_base_is_tried_again() {
+    let git = green();
+    git.refuse_merges(&["GraphQL: Base branch was modified. Review and try the merge again."]);
+    let ran = alone(&git);
+    assert_eq!(ran.code, EXIT_HOLDS, "{}", ran.err);
+    assert_eq!(git.merges().len(), 2);
+}
+
+#[test]
+fn a_check_that_registers_after_the_others_passed_is_waited_for() {
+    let git = host(vec![check("fast", CheckBucket::Pass)]);
+    let mut store = Store::open_in_memory().unwrap();
+    let mut clock = Steps::new(|_| {
+        git.set_checks(
+            5,
+            vec![
+                check("fast", CheckBucket::Pass),
+                check("tests", CheckBucket::Fail),
+            ],
+        );
+    });
+    let ran = drive(
+        &mut clock,
+        &mut store,
+        &git,
+        Path::new("."),
+        &options(Caller::Alone),
+    );
+    assert_eq!(ran.code, EXIT_FAILED, "{}", ran.err);
+    assert!(git.merges().is_empty(), "no merge");
+}
+
+#[test]
+fn the_session_s_task_holds_when_the_variable_is_gone_and_a_mismatch_refuses() {
+    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let mut store = world.store();
+    let session = headwork_store::NewSession {
+        id: "s9".to_owned(),
+        task_id: Some(task),
+        role: headwork_core::Role::Worker,
+        rc_name: "sand".to_owned(),
+        host: "fake".to_owned(),
+        host_workspace: None,
+        host_surface: None,
+    };
+    store.record_session(&session, Actor::User).unwrap();
+    let deliver = |_: &ProjectName| Ok(None);
+    assert_eq!(Caller::resolve(&store, None, Some("s9"), deliver), of(task));
+    assert!(matches!(
+        Caller::resolve(&store, Some("999"), Some("s9"), deliver),
+        Caller::Unreadable(_)
+    ));
 }

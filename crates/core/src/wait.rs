@@ -22,6 +22,43 @@ pub const FAILURE_WINDOW: Duration = Duration::from_mins(15);
 /// How long a `--merge` wait lets a repository with workflows take to register its first check.
 pub const NO_CHECK_WINDOW: Duration = Duration::from_mins(10);
 
+/// How long an all-passed set of checks must stay the same before a `--merge` wait merges: a job that needs another
+/// registers only once that one ended.
+pub const SETTLE: Duration = Duration::from_mins(1);
+
+/// How long a `--merge` wait lets the host refuse a merge over a check still to come before it gives up.
+pub const REFUSAL_WINDOW: Duration = Duration::from_mins(30);
+
+/// Since when the registered checks have all passed, as the same set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Green {
+    seen: Option<(Vec<String>, Duration)>,
+}
+
+impl Green {
+    /// Takes the checks seen `at` this long into the wait and says how long this same set has been all passed or
+    /// skipped; zero when it is not.
+    pub fn observe(&mut self, checks: &[CheckFact], at: Duration) -> Duration {
+        let passed = !checks.is_empty()
+            && checks
+                .iter()
+                .all(|check| matches!(check.bucket, CheckBucket::Pass | CheckBucket::Skipped));
+        if !passed {
+            self.seen = None;
+            return Duration::ZERO;
+        }
+        let mut names: Vec<String> = checks.iter().map(|check| check.name.clone()).collect();
+        names.sort();
+        match &self.seen {
+            Some((known, since)) if *known == names => at.saturating_sub(*since),
+            Some(_) | None => {
+                self.seen = Some((names, at));
+                Duration::ZERO
+            }
+        }
+    }
+}
+
 /// A run of failed looks: it starts at the first failure, a success ends it, and it gives up once it has lasted a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FailureRun {
@@ -289,6 +326,10 @@ pub struct MergeLook<'a> {
     pub waited: Duration,
     /// How long a repository with workflows may take to register a check.
     pub window: Duration,
+    /// How long the same set of checks has been all passed ([`Green::observe`]).
+    pub green_for: Duration,
+    /// How long it must have been.
+    pub settle: Duration,
 }
 
 /// What `--checks N --merge` does next.
@@ -308,7 +349,7 @@ pub enum MergeStep {
     NoCheck,
     /// Not yet: look again later.
     Pending,
-    /// Every check passed or was skipped, or the repository has no workflows: merge the pinned commit.
+    /// Every check has stayed passed or skipped, or the repository has no workflows: merge the pinned commit.
     Merge,
 }
 
@@ -347,6 +388,7 @@ pub fn merge_step(look: &MergeLook<'_>) -> MergeStep {
         .checks
         .iter()
         .any(|check| check.bucket == CheckBucket::Pending)
+        || look.green_for < look.settle
     {
         MergeStep::Pending
     } else {
@@ -359,6 +401,8 @@ pub fn merge_step(look: &MergeLook<'_>) -> MergeStep {
 pub enum Refusal {
     /// A required check is missing or still running: it may yet register, as a summary job does after the jobs it needs.
     RequiredCheck,
+    /// Another merge moved the base branch meanwhile: the same merge may go through on the next look.
+    BaseMoved,
     /// The branches conflict.
     Conflict,
     /// The head is not the pinned commit.
@@ -377,6 +421,8 @@ pub fn refusal(message: &str, conflicting: bool, review_blocks: bool) -> Refusal
     let has = |part: &str| text.contains(part);
     if has("head branch was modified") {
         Refusal::HeadMoved
+    } else if has("base branch was modified") {
+        Refusal::BaseMoved
     } else if conflicting || has("merge conflict") || has("cannot be cleanly created") {
         Refusal::Conflict
     } else if (has("required status check")
@@ -599,6 +645,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one table row per case")]
     fn a_waiting_merge_merges_only_a_pinned_head_whose_checks_are_settled() {
         use CheckBucket::{Fail, Pass, Pending, Skipped};
         let green = [check("a", Pass), check("b", Skipped)];
@@ -613,6 +660,8 @@ mod tests {
             workflows: true,
             waited: Duration::ZERO,
             window: NO_CHECK_WINDOW,
+            green_for: SETTLE,
+            settle: SETTLE,
         };
         let none = MergeLook {
             checks: &[],
@@ -621,6 +670,14 @@ mod tests {
         let failed = MergeStep::Failed(vec!["a".to_owned()]);
         let cases = [
             ("green", base, MergeStep::Merge),
+            (
+                "just green",
+                MergeLook {
+                    green_for: Duration::ZERO,
+                    ..base
+                },
+                MergeStep::Pending,
+            ),
             (
                 "running",
                 MergeLook {
@@ -699,6 +756,28 @@ mod tests {
     }
 
     #[test]
+    fn checks_count_as_green_from_the_first_look_that_saw_this_set_pass() {
+        let at = Duration::from_secs;
+        let one = [check("a", CheckBucket::Pass)];
+        let two = [
+            check("b", CheckBucket::Skipped),
+            check("a", CheckBucket::Pass),
+        ];
+        let running = [check("a", CheckBucket::Pending)];
+        let mut green = Green::default();
+        assert_eq!(green.observe(&one, at(10)), Duration::ZERO);
+        assert_eq!(green.observe(&one, at(40)), at(30));
+        assert_eq!(
+            green.observe(&two, at(50)),
+            Duration::ZERO,
+            "a late check starts over"
+        );
+        assert_eq!(green.observe(&two, at(120)), at(70));
+        assert_eq!(green.observe(&running, at(130)), Duration::ZERO);
+        assert_eq!(green.observe(&two, at(140)), Duration::ZERO);
+    }
+
+    #[test]
     fn a_refused_merge_reads_by_its_text() {
         let policy =
             "Pull request #5 is not mergeable: the base branch policy prohibits the merge.";
@@ -741,6 +820,12 @@ mod tests {
                 false,
                 false,
                 Refusal::Other,
+            ),
+            (
+                "GraphQL: Base branch was modified. Review and try the merge again.",
+                false,
+                false,
+                Refusal::BaseMoved,
             ),
         ];
         for (message, conflicting, review, expected) in cases {

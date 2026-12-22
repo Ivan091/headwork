@@ -8865,6 +8865,22 @@ fn a_merge_ask_task_may_not_merge_without_a_review_answer_and_an_auto_task_may()
 }
 
 #[test]
+fn a_merge_ask_task_may_not_merge_with_the_waiting_command_either() {
+    let mut w = world("", false);
+    w.start();
+    w.pre("Bash", &json!({ "command": "headwork wait --checks 5" }));
+    assert!(w.denies().is_empty(), "{:?}", w.denies());
+    w.pre(
+        "Bash",
+        &json!({ "command": "headwork wait --checks 5 --merge" }),
+    );
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())]
+    );
+}
+
+#[test]
 fn an_auto_task_merges_a_deleting_pull_request_without_a_review_answer() {
     let mut w = world("", false);
     w.start();

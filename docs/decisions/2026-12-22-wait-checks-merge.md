@@ -16,8 +16,10 @@ start and again just before the merge. The cases are in `docs/operations.md`, "W
   both "no folder" and "no access". A pull request that adds the first workflow of a repository may merge before GitHub
   has registered it.
 - `gh` says only "the base branch policy prohibits the merge" for a blocked pull request; it is read as a check still to
-  come unless the pull request waits on a review. A required check that never registers keeps the wait going until
-  `--timeout`.
+  come unless the pull request waits on a review. Refusals that last 30 minutes end the wait with GitHub's text.
+- A set of checks that has all passed must stay the same for a minute before the merge: a job that needs another
+  registers only once that one ended, and without a required check GitHub would let the merge through before it.
+- A moved base branch is tried again, and a `gh pr merge` that got no answer counts as a failed look, not a refusal.
 - Unanswered comments stop the merge in both merge modes, also after a `Merge` answer.
 - The task is `HEADWORK_TASK`, else the session row's, so clearing the variable does not drop the rules.
 - A line that names `HEADWORK_HOME` may not run it, sandbox home or not.
