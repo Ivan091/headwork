@@ -472,7 +472,39 @@ fn item_show_trims_outputs_and_item_output_show_returns_one_body() {
     assert!(stored["output"].get("body").is_none(), "{stored}");
     assert_eq!(stored["output"]["body_chars"], 6, "{stored}");
     let first = stored["replaced"].as_i64().unwrap();
-    let shown = ok(&mut w, "demo-own", "item_show", &json!({ "id": id }));
+    let compact = ok(&mut w, "demo-own", "item_show", &json!({ "id": id }));
+    assert!(
+        compact["outputs"]["current"][0].get("excerpt").is_none(),
+        "{compact}"
+    );
+    assert_eq!(compact["outputs"]["history"], json!([]), "{compact}");
+    assert_eq!(
+        compact["omitted"],
+        json!({ "excerpts": 1, "history": 1 }),
+        "{compact}"
+    );
+    for key in ["recaps", "asks", "reviews", "comments"] {
+        assert!(compact.get(key).is_none(), "{key}: {compact}");
+    }
+    for key in [
+        "merge",
+        "close",
+        "effort",
+        "migration",
+        "scene",
+        "position",
+        "updated_at",
+    ] {
+        assert!(compact.get(key).is_some(), "{key}: {compact}");
+    }
+    let shown = ok(
+        &mut w,
+        "demo-own",
+        "item_show",
+        &json!({ "id": id, "include": ["all"] }),
+    );
+    assert!(shown.get("omitted").is_none(), "{shown}");
+    assert_eq!(shown["asks"], json!([]), "{shown}");
     let current = &shown["outputs"]["current"][0];
     assert_eq!(current["excerpt"], "second", "{shown}");
     assert_eq!(current["body_chars"], 6, "{shown}");
@@ -505,7 +537,12 @@ fn an_excerpt_is_cut_at_a_character_boundary() {
         "item_output_add",
         &json!({ "kind": "note", "title": "Long", "body": "é".repeat(900) }),
     );
-    let shown = ok(&mut w, "demo-own", "item_show", &json!({ "id": id }));
+    let shown = ok(
+        &mut w,
+        "demo-own",
+        "item_show",
+        &json!({ "id": id, "include": ["excerpts"] }),
+    );
     let current = &shown["outputs"]["current"][0];
     assert_eq!(current["excerpt"].as_str().unwrap().chars().count(), 400);
     assert_eq!(current["body_chars"], 900, "{shown}");
@@ -750,6 +787,21 @@ fn a_leads_add_takes_a_long_brief_in_one_call_and_refuses_a_long_text_by_the_sha
     );
     assert!(
         is_error && text.contains("`brief` is 20001 characters, at most 20000"),
+        "{text}"
+    );
+}
+
+#[test]
+fn item_show_refuses_an_unknown_section_and_names_them() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Keep a note");
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_show",
+        &json!({ "id": id, "include": ["logs"] }),
+    );
+    assert!(
+        is_error && text.contains("recaps, asks, reviews") && text.contains("`logs`"),
         "{text}"
     );
 }

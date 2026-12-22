@@ -14,7 +14,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Publishing, uploads, logins and releases are the user's alone, unless the user allowed that command here
   in an `AskUserQuestion` headed `Allow` naming it in backticks. A brief ending "First action: the user's go" raises
   that ask first, as written; run each command only after its `Allow it` pick.
-- On a backlog item, start with `item_show` (it and its epic); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
+- On a backlog item, start with `item_show` (it and its epic; `include` adds recaps, asks, reviews, comments); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
 - Name a file to open as `<file:///...>` or `[name](file:///...)`, never bare text: only those are clickable.
 - Proceed without asking where the brief or defaults decide; record open choices in the decisions.
 - Two or more open choices: a proposals round (`proposals`, `SendUserFile`, `PushNotification`, one `AskUserQuestion`

@@ -576,8 +576,8 @@ fn item_line(store: &Store, call: &Call<'_>) -> String {
             let items: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
             let epic = epic.map_or_else(String::new, |id| format!(" (epic #{id})"));
             format!(
-                "\nYour task works on backlog item {}{epic}: call `item_show` on it first; it holds the earlier reports, \
-                 decisions and review outcomes, and `item_output_add` attaches yours.\n",
+                "\nYour task works on backlog item {}{epic}: call `item_show` on it first; it lists the stored reports and \
+                 decisions (`include` adds recaps, asks and reviews), and `item_output_add` attaches yours.\n",
                 items.join(", ")
             )
         }

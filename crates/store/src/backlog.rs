@@ -1894,6 +1894,22 @@ impl Store {
         load(&self.conn, id)
     }
 
+    /// When the row of item `id` was last written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, or a read error.
+    pub fn backlog_updated_at(&self, id: i64) -> Result<String, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT updated_at FROM backlog_items WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownBacklogItem(id))
+    }
+
     /// The items linked to a task, in export order, whatever their status.
     ///
     /// # Errors

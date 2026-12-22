@@ -162,12 +162,21 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_show",
         description: concat!(
-            "One backlog item with its fields, dependencies, children, tasks, pull requests, reviews, asks, recaps, reports ",
-            "and outputs (facts, `body_chars`, a short `excerpt`; `item_output_show` reads one body). Read only."
+            "One backlog item with its fields, dependencies, children, tasks, pull requests, newest report and outputs ",
+            "(facts; `item_output_show` reads one body). The rest is counted in `omitted`; name it in `include`. Read only."
         ),
         schema: || {
             object(
-                json!({ "id": { "type": "integer", "description": "The backlog item's id." } }),
+                json!({
+                    "id": { "type": "integer", "description": "The backlog item's id." },
+                    "include": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["recaps", "asks", "reviews", "comments", "reports", "excerpts", "history", "all"],
+                        },
+                    },
+                }),
                 &["id"],
             )
         },
@@ -1181,9 +1190,8 @@ impl<'a> Server<'a> {
         super::outputs::mark_missing(&mut view.outputs);
         super::dep_view::annotate(self.store, &mut view)?;
         super::review_reopen::annotate(self.store, &mut view.reviews)?;
-        let mut shown = serde_json::to_value(&view)?;
-        shown["outputs"] = serde_json::to_value(super::outputs::OutputsDigest::of(&view.outputs))?;
-        to_text(&shown)
+        let include = super::item_digest::Include::parse(args.get("include"))?;
+        to_text(&super::item_digest::digest(self.store, &view, &include)?)
     }
 
     pub(super) fn item_output_show(&self, args: &Value) -> Result<String> {

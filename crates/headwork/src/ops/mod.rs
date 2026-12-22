@@ -39,6 +39,7 @@ pub mod hook_journal;
 pub mod identity;
 pub mod install;
 pub mod installs;
+pub mod item_digest;
 pub mod items;
 pub mod jobs;
 pub mod kanban;
