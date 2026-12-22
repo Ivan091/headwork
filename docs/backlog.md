@@ -68,14 +68,32 @@ as a backlog line is read (date groups become the fields, a `For you:` prefix th
 refuse what is left with the reason; the store refuses it too.
 
 The user changes items in the console or with `headwork backlog` (the orchestrator's `backlog_*` MCP tools were removed on 2026-12-08). Workers have no `backlog_*` tool, except an explorer (a task of kind `explore`, not a part):
-it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
+it has a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
 It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item) and
 set it as the `parent` of its items (`docs/decisions/2026-12-08-explorer-creates-epic.md`).
-A lead (not a part) also has `backlog_list` and `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent, `after` or owner `user`), blocked `decision` with a note naming the lead and its item, the event `item-proposed`, at most 5 per task; the digest lists it as a blocked decision with that note until the user unblocks or starts it (`docs/decisions/2026-12-07-start-holds.md`).
+A lead (not a part) also has `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent, `after` or owner `user`), blocked `decision` with a note naming the lead and its item, the event `item-proposed`, at most 5 per task; the digest lists it as a blocked decision with that note until the user unblocks or starts it (`docs/decisions/2026-12-07-start-holds.md`).
 An epic explorer (section 12) also has the `plan_*` tools: `plan_add` adds its epic's children with no pick cap, and
 `plan_add` with `after`, `plan_depend` and `plan_undepend` order them. `backlog_analyze` on an epic spawns that explorer
 (section 15).
+
+### Finding items
+
+Every role has `backlog_list` (read only): `project`, `owner`, `status`, `epic`, `go`, `ids`, `q` and `limit`. It
+answers `{"items": [...], "left_out": n}`: one line per item with its title, not its text, at most `limit` (100 by
+default), and how many matched beyond it. `ids` returns those items whatever their status (the other filters still
+apply); `q` matches the title and the text in any case. `item_show` gives the whole item. The CLI `backlog list` is
+unchanged.
+
+### Arguments and refusals
+
+Before a tool runs, the MCP server reshapes the call by the tool's input schema (`ops/coerce.rs`): a single value where
+a list is expected becomes a list of one, and a numeric string where an integer is expected becomes that number, in
+objects and list entries too. `argv` stays as written. A state refusal names what is allowed next: `backlog_analyze` or
+`now` for an item never analyzed, starting the epic for an epic's child, unblocking or reopening before another move.
+A block by the user (`backlog_block`, `backlog block`) of an item already blocked for `decision` or `event` replaces its
+reason and note and keeps where an unblock returns it; a dependency block, a pause and an analysis under review are not
+replaced.
 
 An explorer asks its report's open questions before its `Backlog` ask: at most four per ask, recommended option
 first, the answers in a `User's answers` section of the report, and only then the `Backlog` question
@@ -1229,8 +1247,8 @@ Three edits a backlog refinement needs (backlog #318, epic #315), none of which 
   0045 backfilled the existing items the same way. The title is not written to `backlog.md`.
 - **Project.** `backlog edit <id> --project P` (`backlog_edit` with `project`) moves an item to another project. It is refused
   for an item whose live task runs in the old project. An epic's children may be in other projects, so moving a child or an epic does not touch the rest.
-- **Related items.** `backlog relate <id> --see-also <other>` (MCP `backlog_relate` with `to` and `relation` `see-also`) writes
-  `See also #<other>` on `<id>` and `See also #<id>` on `<other>`; `--duplicate-of <other>` (`relation` `duplicate`) writes
+- **Related items.** `backlog relate <id> --see-also <other>` writes
+  `See also #<other>` on `<id>` and `See also #<id>` on `<other>`; `--duplicate-of <other>` writes
   `Duplicate of #<other>` on `<id>` and `Duplicated by #<id>` on `<other>`. The links are note lines, so they show in the
   export and the item's notes and need no table; a line an item already holds is not added twice, and each changed item logs
   `backlog-edited`. A duplicate is not cancelled or merged by the link: cancel it with `backlog cancel`. The user only;
@@ -1257,8 +1275,11 @@ newest recap per task and last reports.
   Activity merges asks (placed at the answer time), reviews (at the finish time), recaps and reports into one list, newest
   first; a recap and the first unused report of the same task within 600 seconds are one entry, as the page merges them (recap bodies are cut to 10 lines). Reports are the current outputs without the `decision` and
   `review_summary` kinds, each with its path or URL.
-- The MCP tool `item_show {id}`: read only, any item of any project, for every worker; it returns the
-  JSON with `outputs` trimmed (section 19, "Reading them"). `headwork backlog show --json` keeps full bodies.
+- The MCP tool `item_show {id, include?}`: read only, any item of any project, for every role. It is compact: the item's
+  fields (with `merge`, `close`, `effort`, `migration`, `scene`, `position` and `updated_at`), dependencies, frontier,
+  dependents, children, tasks, pull requests, the newest report and the current outputs as facts. `include` adds
+  `recaps`, `asks`, `reviews`, `comments`, `reports` (all of them), `excerpts`, `history` (replaced outputs) or `all`; a
+  section left out is counted under `omitted`. `headwork backlog show` and the dashboard are unchanged.
 
 ### Outputs stored on a ticket
 
@@ -1267,7 +1288,8 @@ What agents produce for an item is stored on it in `item_outputs` (added to migr
 `core::backlog::OutputKind`: `report`, `plan`, `decision`, `preview`, `render`, `note`, `pr_summary`, `review_summary` or
 `link`; a new kind is a new word in code, never a migration. `meta` is a JSON object of free facts. Rows are immutable: a new
 output of the same item and kind with the same `path` (or, without a path, the same title) replaces the current one, which
-gets `superseded_by` and stays in the history. Each store logs `item-output-added`.
+gets `superseded_by` and stays in the history; the writer's own output comes first, and a review task replaces none but its
+own. Each store logs `item-output-added`.
 
 The store row is authoritative and a file is its export, as `backlog.md` is the export of the backlog. `output_exports`
 keeps, per path, the hash headwork last wrote. Writing a body to its file does nothing when the file already holds it,
@@ -1293,7 +1315,9 @@ Who stores what:
   item already holds as an output is left alone, so it can run again.
 - `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
   (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
-  as `id`, and an item it never worked on is refused); the user names any `id` (CLI or console). An export that fails after the row
+  as `id`). A reviewer part's default is the item of the task it reviews. A task linked to or exploring an epic may name
+  that epic or any of its children in `id`. Any other item is refused, naming the allowed ids. The console and desk have
+  the tool too, with `id` required; the user names any `id` in the CLI. An export that fails after the row
   is stored comes back as `export_error`. A path alone (no `body`) on a text kind is read when the file lies under a
   `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. A text
   kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `link`
@@ -1327,8 +1351,8 @@ analyzer with `source: "store"`, and reads that analyzer's plan file only when i
 stored trimmed, with `~` expanded and forward slashes.
 
 The agent-facing MCP reads disclose progressively: `item_show` shows each current output as its facts plus `body_chars` (the
-body's size in characters) and an `excerpt` (its first 400 characters, cut at a character boundary), each replaced output as
-facts and `body_chars` only, and an epic's children's outputs as id, kind, title and item id. `item_output_show {id}` returns one
+body's size in characters), with `include: ["excerpts"]` an `excerpt` (its first 400 characters, cut at a character
+boundary), with `history` each replaced output as facts and `body_chars`, and an epic's children's outputs as id, kind, title and item id. `item_output_show {id}` returns one
 output in full by its output id, for every worker, as `item_show` is read. `item_output_add` answers with the
 stored output's facts, `body_chars`, the `replaced` id and the export result, never the body. `item_output_list` keeps full bodies.
 `headwork backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON]` stores
@@ -1359,7 +1383,7 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
 Phase P6 of the epic makes the ticket the place agents collaborate; a file under `notes/` is an export.
 
 - **Read.** A task session linked to an item gets one line at SessionStart naming the item (and its epic) and telling it to
-  call `item_show` (`hook::item_line`; no dump). The worker, explorer, lead and reviewer rules say to start
+  call `item_show` (`hook::item_line`; no dump; `include` adds the history). The worker, explorer, lead and reviewer rules say to start
   with `item_show` and read earlier reports, plans, decisions and review outcomes there. The analyzer and re-plan briefs
   name the item id and `item_show` instead of a notes path to read.
 - **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a

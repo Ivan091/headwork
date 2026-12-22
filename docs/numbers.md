@@ -33,6 +33,16 @@ does. It runs the same on Windows and macOS (the date arithmetic is in `headwork
 | (g) Opus share of subagent cost | `spend.worker_subagent_opus_pct`, `spend.task_subagent_opus_pct` | The `usage` rows of subagents (`agent_id` set), priced; the share of them on `claude-opus*` models. |
 | (h) what the tick costs | `tick.tick_full_spawns`, `tick.tick_full_ms`, `tick.tick_ms_per_hour` | One row per full tick pass in `tick_passes` (spawns and milliseconds, written by `headwork tick --loop` after each full pass that succeeded; fast passes are not recorded; a pass that found `tick.lock` busy ran nothing and is not recorded; rows older than 120 days are dropped, so older weeks read `null` too). Per week, for the whole machine, not per project: the median spawns and the median milliseconds of a full pass, and the sum of their milliseconds per hour of the week in which at least one full pass finished (week and hour are of the finish time). `null` for a week with no recorded pass. |
 
+| (h) item tool calls that fail | `tools.failed_pct` | `item-tool-call` events (`tool`, `ok`, `chars`), one per MCP call of `board`, `item_*`, `backlog_*` or `plan_*` by a managed session; the share with `ok` false. `headwork log` and the console's `log` tool leave these events out. |
+| (h) refused outputs | `tools.outputs_refused_pct` | The `item_output_add` calls among them that failed. |
+| (h) large `item_show` results | `tools.large_shows_pct` | The `item_show` calls that answered with over 20,000 characters, of those that answered. |
+| (h) ticket reads around the tools | `tools.db_reads` | `ticket-db-read` events: a shell command (seen by `PreToolUse`) of a managed session that runs a database reader (`sqlite3`, `python` and the like) and names both `state.db` and `backlog_items`, `backlog_deps`, `item_tasks` or `item_outputs`. |
+
+The (h) figures are all projects together, per week and as `last_21_days`
+(`docs/decisions/2026-12-22-agent-backlog-tools.md`). Nothing before the change that added the events is counted. A read
+through a script file the command only runs is not seen, a refused command is counted, and sessions headwork did not
+start leave no event.
+
 Project and week of a merged item are its backlog item's project and the week of its merge; a stall belongs to the project
 of its task; a lost task or session to its task's project. Figures in millionths of a dollar are `*_micros`.
 

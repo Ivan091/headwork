@@ -40,7 +40,7 @@ fn worker(branch: &str) -> Scope {
         ],
         fable_allowed: false,
         task_name: Some("me-sim-sand".to_owned()),
-        item_id: None,
+        output_items: Vec::new(),
         places: Places {
             home: Some(USER.to_owned()),
             temp: Some(TEMP.to_owned()),
@@ -88,7 +88,7 @@ fn console() -> Scope {
         remotes: Vec::new(),
         fable_allowed: false,
         task_name: None,
-        item_id: None,
+        output_items: Vec::new(),
         places: Places {
             home: Some(USER.to_owned()),
             temp: Some(TEMP.to_owned()),
@@ -1167,6 +1167,20 @@ fn worker_force_push_table() {
             *expected,
             "{command} on {branch}"
         );
+    }
+}
+
+#[test]
+fn a_worker_adds_an_output_through_the_cli_only_to_its_output_items() {
+    let mut scope = worker("sand");
+    scope.output_items = vec![12, 14];
+    for (item, expected) in [(12, None), (14, None), (13, Some(RuleId::WorkerBacklogCli))] {
+        let command = format!("headwork backlog output add --kind note {item} --title t --body x");
+        let call = ToolCall::Bash {
+            command: &command,
+            background: false,
+        };
+        assert_eq!(rule(&check_tool(&scope, &call)), expected, "{command}");
     }
 }
 

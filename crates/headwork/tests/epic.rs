@@ -954,6 +954,26 @@ fn only_an_epic_explorer_sees_and_calls_the_plan_tools() {
 }
 
 #[test]
+fn an_explorers_report_on_a_child_is_not_written_to_the_file_of_its_brief() {
+    let mut w = world();
+    let (_, explorer) = w.spin_up("Report target");
+    let added = w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Child piece", "brief": "Goal: a piece" }),
+    );
+    let child = w.last_item();
+    w.worker_ok(
+        &explorer,
+        "item_output_add",
+        &json!({ "id": child, "kind": "report", "title": "Child report", "body": "text" }),
+    );
+    let outputs = w.store.item_outputs(child).unwrap().current;
+    let path = outputs[0].path.clone().unwrap();
+    assert!(path.contains("/reports/"), "{added} {path}");
+}
+
+#[test]
 #[expect(clippy::too_many_lines, reason = "one plan walked through every tool")]
 fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_is_open() {
     let mut w = world();
@@ -3443,10 +3463,10 @@ impl World {
 fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Visible plan");
-    let mut measured = vec![("epic explorer", 20_450, w.listed_bytes(&explorer))];
+    let mut measured = vec![("epic explorer", 21_900, w.listed_bytes(&explorer))];
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Weigh the idea");
-    measured.push(("analyzer", 15_450, w.listed_bytes(&analyzer)));
+    measured.push(("analyzer", 16_700, w.listed_bytes(&analyzer)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -4244,4 +4264,46 @@ fn an_accepted_round_closes_only_a_plain_reject() {
     let finished = w.worker_ok(&analyzer, "analysis_finish", &single);
     assert_eq!(finished["pick"], json!("go"));
     assert_ne!(w.status(id), BacklogStatus::Done);
+}
+
+#[test]
+fn a_planning_explorer_stores_outputs_on_its_epic_and_its_children() {
+    let mut w = world();
+    let (epic, explorer) = w.spin_up("Plan the outputs");
+    let identity = w.worker_identity(&explorer);
+    let (is_error, text) = w.call(
+        identity,
+        Actor::Worker,
+        "plan_add",
+        &json!({ "text": "First part", "brief": "Goal: do it." }),
+    );
+    assert!(!is_error, "{text}");
+    let child = w.last_item();
+    for id in [epic, child] {
+        let identity = w.worker_identity(&explorer);
+        let (is_error, text) = w.call(
+            identity,
+            Actor::Worker,
+            "item_output_add",
+            &json!({ "id": id, "kind": "note", "title": "N", "body": "x" }),
+        );
+        assert!(!is_error, "#{id}: {text}");
+        assert_eq!(w.store.item_outputs(id).unwrap().current.len(), 1);
+    }
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Somebody else's" }),
+    );
+    let other = w.last_item();
+    let identity = w.worker_identity(&explorer);
+    let (is_error, text) = w.call(
+        identity,
+        Actor::Worker,
+        "item_output_add",
+        &json!({ "id": other, "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(
+        is_error && text.contains(&format!("you may add to #{epic}, #{child}")),
+        "{text}"
+    );
 }

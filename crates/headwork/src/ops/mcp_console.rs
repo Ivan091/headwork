@@ -7,7 +7,7 @@
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::{PlannedStart, Role};
-use headwork_store::EventFilter;
+use headwork_store::{EVENT_ITEM_TOOL_CALL, EventFilter};
 use serde_json::{Value, json};
 
 use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
@@ -23,6 +23,7 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "item_show",
     "item_output_show",
     "item_output_list",
+    "item_output_add",
     "backlog_list",
     "migrate_list",
     "job_status",
@@ -218,6 +219,28 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "item_output_add",
+        description: concat!(
+            "Store an output on the backlog item `id`. Give `body`, or `path` alone to store that file's text; a preview or ",
+            "render needs an existing `path`. The same kind and path (or title) replaces the older output."
+        ),
+        schema: || {
+            object(
+                json!({
+                    "id": id_schema("The backlog item."),
+                    "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
+                        "pr_summary", "review_summary", "link"] },
+                    "title": { "type": "string" },
+                    "body": { "type": "string", "description": "Markdown." },
+                    "path": { "type": "string" },
+                    "url": { "type": "string" },
+                    "meta": { "type": "object" }
+                }),
+                &["id", "kind", "title"],
+            )
+        },
+    },
+    ToolDef {
         name: "backlog_depend",
         description: "Make an item depend on other items.",
         schema: || {
@@ -270,7 +293,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_block",
-        description: "Block an item for a decision or an event.",
+        description: "Block an item for a decision or an event; on an item already blocked for one, replaces its reason and note.",
         schema: || {
             object(
                 json!({
@@ -519,7 +542,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
 ];
 
-fn definition(name: &str) -> Option<&'static ToolDef> {
+pub(super) fn definition(name: &str) -> Option<&'static ToolDef> {
     CONSOLE_TOOLS
         .iter()
         .chain(TOOLS.iter())
@@ -602,7 +625,7 @@ pub const CLI_ONLY: [(&str, &str); 11] = [
     ),
     (
         "backlog output add",
-        "re-reads a file from disk into an output: `backlog_output_add` stores it again",
+        "re-reads a file from disk into an output: `item_output_add` stores it again",
     ),
     (
         "backlog undepend",
@@ -882,6 +905,12 @@ impl Server<'_> {
             "item_show" => self.item_show(args),
             "item_output_show" => self.item_output_show(args),
             "item_output_list" => self.item_output_list(args),
+            "item_output_add" => {
+                let Some(item) = args.get("id").and_then(Value::as_i64) else {
+                    bail!("item_output_add: `id` is required: the backlog item to store on");
+                };
+                self.add_output(item, None, role.as_str(), args)
+            }
             "backlog_list" => self.backlog_list(args),
             "migrate_list" => self.migrate_list(args),
             "job_status" => self.job_status(session, role),
@@ -1145,7 +1174,11 @@ impl Server<'_> {
                 .unwrap_or(50)
                 .clamp(1, 500),
         )?;
-        to_text(&self.store.events(EventFilter { task, limit })?)
+        to_text(
+            &self
+                .store
+                .events_without(EventFilter { task, limit }, &[EVENT_ITEM_TOOL_CALL])?,
+        )
     }
 
     fn console_usage(&self, args: &Value) -> Result<String> {

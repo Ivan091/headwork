@@ -79,6 +79,12 @@ impl BlockReason {
         matches!(self, Self::Depends | Self::DepCancelled | Self::DepPaused)
     }
 
+    /// Whether the user gives the reason by hand, so a new block of theirs may replace it and its note.
+    #[must_use]
+    pub const fn is_given_by_hand(self) -> bool {
+        matches!(self, Self::Decision | Self::Event)
+    }
+
     /// Whether the block waits on the user: a decision to make, a task lost, work left partial, a dependency cancelled.
     /// The digest lists these items under "Needs you" and the board puts them in its Needs you column; a block on an
     /// event, on a dependency not done yet or a pause waits on something else.
@@ -614,10 +620,12 @@ pub enum MoveRefusal {
     #[error("an item is cancelled only with a reason (the user's words)")]
     ReasonRequired,
     /// A done item cancelled.
-    #[error("it is done: a done item is never cancelled")]
+    #[error(
+        "it is done: a done item is never cancelled; reopen it first (`backlog reopen`, `backlog_reopen`)"
+    )]
     CancelDone,
     /// A move to the status it already has.
-    #[error("it is already {0}")]
+    #[error("it is already {0}{hint}", hint = after_already(*_0))]
     Already(ItemStatus),
     /// A block for a reason this actor may not give.
     #[error("the {actor} may not block an item for `{reason}`")]
@@ -629,7 +637,8 @@ pub enum MoveRefusal {
     },
     /// A bare start of an item that was never analyzed (`docs/backlog.md`, section 15).
     #[error(
-        "it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`"
+        "it was never analyzed: run `backlog analyze` first (`backlog_analyze`), start it now (`backlog start --now`, \
+         `backlog_start` with `now`), or spawn a task for it with `spawn --backlog`"
     )]
     NotAnalyzed,
     /// The analyzer starting its item from its analysis block after the user picked Park or Drop, or asked to park it.
@@ -662,7 +671,7 @@ pub enum MoveRefusal {
     #[error("it was analyzed: its own plan stands")]
     PlannedAnalyzed,
     /// A move the table has no row for, for this actor.
-    #[error("the {actor} may not move an item from {from} to {to}")]
+    #[error("the {actor} may not move an item from {from} to {to}{}", first_step(*.actor, from))]
     NotAllowed {
         /// Who tried.
         actor: BacklogActor,
@@ -671,6 +680,28 @@ pub enum MoveRefusal {
         /// The target's word.
         to: &'static str,
     },
+}
+
+/// What to do about an item that already has the status a move asked for.
+const fn after_already(status: ItemStatus) -> &'static str {
+    match status {
+        ItemStatus::Blocked => ": unblock it first (`backlog unblock`, `backlog_unblock`)",
+        ItemStatus::Backlog | ItemStatus::InProgress | ItemStatus::Done | ItemStatus::Cancelled => {
+            ""
+        }
+    }
+}
+
+/// The move that has to come before a refused one, for the user, who may make it.
+fn first_step(actor: BacklogActor, from: &str) -> &'static str {
+    if actor != BacklogActor::User {
+        return "";
+    }
+    match from {
+        "done" | "cancelled" => ": reopen it first (`backlog reopen`, `backlog_reopen`)",
+        "blocked" => ": unblock it first (`backlog unblock`, `backlog_unblock`)",
+        _ => "",
+    }
 }
 
 fn not_allowed(actor: BacklogActor, from: Option<ItemStatus>, to: &Target) -> MoveRefusal {
@@ -856,9 +887,7 @@ fn decide(
         Target::Blocked { reason, note } if facts.via == MoveVia::Refine => {
             refine_block(from, *reason, note.as_ref(), actor)
         }
-        Target::Blocked { reason, note } => {
-            block(from, *reason, note.as_ref(), actor, facts.is_epic)
-        }
+        Target::Blocked { reason, note } => block(from, *reason, note.as_ref(), actor, facts),
         Target::Unblock => unblock(from, actor, facts),
         Target::Done if facts.via == MoveVia::NamedByPr => named_finish(from, actor, facts)
             .map(|()| moved(kind, BacklogStatus::Done, MoveKind::Finish)),
@@ -1214,7 +1243,7 @@ fn block(
     reason: BlockReason,
     note: Option<&String>,
     actor: BacklogActor,
-    is_epic: bool,
+    facts: &MoveFacts<'_>,
 ) -> Result<ItemMove, MoveRefusal> {
     let before = match from {
         BacklogStatus::Backlog => ReturnTo::Backlog,
@@ -1229,6 +1258,17 @@ fn block(
         {
             *before
         }
+        BacklogStatus::Blocked(Block {
+            reason: current,
+            before,
+            ..
+        }) if actor == BacklogActor::User
+            && current.is_given_by_hand()
+            && reason.is_given_by_hand()
+            && !facts.analysis_block =>
+        {
+            *before
+        }
         BacklogStatus::Blocked(_) => return Err(MoveRefusal::Already(ItemStatus::Blocked)),
         BacklogStatus::Done | BacklogStatus::Cancelled => {
             return Err(not_allowed(
@@ -1239,7 +1279,7 @@ fn block(
         }
     };
     if !matches!(from, BacklogStatus::Blocked(_)) {
-        block_allowed(before, reason, actor, is_epic)?;
+        block_allowed(before, reason, actor, facts.is_epic)?;
     }
     Ok(moved(
         Some(from.kind()),

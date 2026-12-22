@@ -8,10 +8,12 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
 use headwork_core::UsageGroup;
-use headwork_core::numbers::{Day, ItemFact, ItemFigures, PassFact, TickFigures, mondays};
+use headwork_core::numbers::{
+    Day, ItemFact, ItemFigures, LARGE_SHOW_CHARS, PassFact, TickFigures, mondays,
+};
 use headwork_core::stalls::stalls_of;
 use headwork_core::usage::{Estimate, OPUS_PREFIX, UsageConfig, percent};
-use headwork_store::{ByModel, Loss, RoleDelegation, Store, TaskId, UsageQuery};
+use headwork_store::{ByModel, Loss, RoleDelegation, Store, TaskId, ToolCounts, UsageQuery};
 use serde::Serialize;
 
 /// Where the baseline starts: the first day the numbers are read from when `--since` is not given.
@@ -63,6 +65,53 @@ pub struct ProjectWeek {
     pub lost_sessions: u64,
 }
 
+/// What agents did with the item and board tools in one window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AgentTools {
+    /// Item and board tool calls.
+    pub calls: u64,
+    /// The share that failed, percent; none without calls.
+    pub failed_pct: Option<u64>,
+    /// `item_output_add` calls.
+    pub output_adds: u64,
+    /// The share refused, percent; none without calls.
+    pub outputs_refused_pct: Option<u64>,
+    /// `item_show` calls that answered.
+    pub shows: u64,
+    /// The share over [`LARGE_SHOW_CHARS`] characters, percent; none without calls.
+    pub large_shows_pct: Option<u64>,
+    /// Commands of managed sessions that read ticket tables from `state.db`.
+    pub db_reads: u64,
+}
+
+impl AgentTools {
+    fn of(counts: ToolCounts) -> Self {
+        Self {
+            calls: counts.calls,
+            failed_pct: percent(counts.failed, counts.calls),
+            output_adds: counts.output_adds,
+            outputs_refused_pct: percent(counts.outputs_refused, counts.output_adds),
+            shows: counts.shows,
+            large_shows_pct: percent(counts.large_shows, counts.shows),
+            db_reads: counts.db_reads,
+        }
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "item calls {} ({} failed); item_output_add {} ({} refused); item_show {} ({} over 20k); ticket tables read \
+             from state.db {}",
+            self.calls,
+            pct(self.failed_pct),
+            self.output_adds,
+            pct(self.outputs_refused_pct),
+            self.shows,
+            pct(self.large_shows_pct),
+            self.db_reads,
+        )
+    }
+}
+
 /// One ISO week.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Week {
@@ -76,6 +125,8 @@ pub struct Week {
     pub spend: Spend,
     /// What the tick cost over the week's recorded full passes, the whole machine.
     pub tick: TickFigures,
+    /// Agents' use of the item and board tools, all projects together.
+    pub tools: AgentTools,
     /// One line per project that had anything in the week.
     pub projects: Vec<ProjectWeek>,
 }
@@ -89,6 +140,8 @@ pub struct NumbersReport {
     pub weeks: Vec<Week>,
     /// Spend over the last 7 days up to now: the 3-month number (`docs/numbers.md`, figure e).
     pub last_7_days: Spend,
+    /// Agents' use of the item and board tools over the last 21 days up to now.
+    pub last_21_days: AgentTools,
     /// Models that spent tokens and have no price.
     pub unpriced: Vec<String>,
 }
@@ -298,6 +351,11 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
             week: day.iso_week(),
             partial: is_partial(day, start, first, today),
             tick: TickFigures::of(passes.get(&monday).map_or(&[][..], Vec::as_slice)),
+            tools: AgentTools::of(store.tool_counts(
+                &day.instant(),
+                Some(&until),
+                LARGE_SHOW_CHARS,
+            )?),
             monday,
             spend,
             projects,
@@ -308,6 +366,11 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
         since: from,
         weeks,
         last_7_days: spend_of(store, prices, Some(&week_ago), None)?,
+        last_21_days: AgentTools::of(store.tool_counts(
+            &store.instant_ago(21 * 86_400)?,
+            None,
+            LARGE_SHOW_CHARS,
+        )?),
         unpriced: unpriced.into_iter().collect(),
     })
 }
@@ -402,6 +465,7 @@ pub fn week_markdown(week: &Week) -> String {
     }
     let _ = writeln!(text, "Spend: {}.\n", spend_line(&week.spend));
     let _ = writeln!(text, "Tick: {}.\n", tick_line(&week.tick));
+    let _ = writeln!(text, "Agent tools: {}.\n", week.tools.line());
     text
 }
 
@@ -413,6 +477,11 @@ pub fn markdown(report: &NumbersReport) -> String {
         text.push_str(&week_markdown(week));
     }
     let _ = writeln!(text, "Last 7 days: {}.", spend_line(&report.last_7_days));
+    let _ = writeln!(
+        text,
+        "Agent tools, last 21 days: {}.",
+        report.last_21_days.line()
+    );
     if !report.unpriced.is_empty() {
         let _ = writeln!(
             text,
@@ -621,6 +690,7 @@ mod tests {
             partial,
             spend: Spend::default(),
             tick: TickFigures::default(),
+            tools: AgentTools::default(),
             projects: Vec::new(),
         };
         let mut report = NumbersReport {
@@ -631,6 +701,7 @@ mod tests {
                 week("2026-W51", true),
             ],
             last_7_days: Spend::default(),
+            last_21_days: AgentTools::default(),
             unpriced: Vec::new(),
         };
         assert_eq!(

@@ -97,7 +97,9 @@ pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON
 pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
-pub use numbers::{Loss, MergedItem, TickPass};
+pub use numbers::{
+    EVENT_ITEM_TOOL_CALL, EVENT_TICKET_DB_READ, Loss, MergedItem, TickPass, ToolCounts,
+};
 pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
 pub use park::{JobRow, LOST_NOTE_PREFIX, NewJob, NewRecap, ParkRow, RecapRow};
 pub use pr_comments::{

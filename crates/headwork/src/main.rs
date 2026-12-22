@@ -65,7 +65,7 @@ use headwork_core::{
     Actor, CloseMode, Config, ConsoleConfig, Decision, DeskConfig, Effort, FindingId, MergeMode,
     Model, PermissionMode, Platform, ProjectName, Role, Slug, TaskRequest,
 };
-use headwork_store::{AskId, EventFilter, Store, TaskId};
+use headwork_store::{AskId, EVENT_ITEM_TOOL_CALL, EventFilter, Store, TaskId};
 
 /// Manages Claude Code sessions with hard rules in code.
 #[derive(Debug, Parser)]
@@ -2833,7 +2833,7 @@ fn log(
         },
         None => None,
     };
-    let mut events = store.events(EventFilter { task, limit })?;
+    let mut events = store.events_without(EventFilter { task, limit }, &[EVENT_ITEM_TOOL_CALL])?;
     for event in &mut events {
         if event.kind != "task-created"
             || !event
@@ -3212,14 +3212,16 @@ fn backlog_output_command(
                 .map(serde_json::from_str)
                 .transpose()
                 .context("`--meta` is not JSON")?;
-            let actor = Identity::resolve(ctx.home, store)?.actor();
+            let identity = Identity::resolve(ctx.home, store)?;
+            let actor = identity.actor();
+            let task_id = calling_task_id(store, &identity)?;
             let added = ctx.with_actor(actor, |env| {
                 outputs::add(
                     store,
                     env,
                     &OutputRequest {
                         item_id: id,
-                        task_id: None,
+                        task_id,
                         kind,
                         title: &title,
                         body: body.as_deref(),
@@ -3246,6 +3248,17 @@ fn backlog_output_command(
         }
     }
     Ok(())
+}
+
+/// The task of the worker session `identity` names, so an output stored from the CLI replaces what its own MCP call would.
+fn calling_task_id(store: &Store, identity: &Identity) -> Result<Option<i64>> {
+    let Some((session, Role::Worker)) = identity.managed() else {
+        return Ok(None);
+    };
+    Ok(store
+        .hook_session(session)?
+        .and_then(|row| row.task_id)
+        .map(|task| task.0))
 }
 
 fn backlog_refine_command(

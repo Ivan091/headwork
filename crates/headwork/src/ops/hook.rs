@@ -31,6 +31,7 @@ use headwork_core::guard::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
+use headwork_core::numbers::reads_ticket_tables;
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
@@ -38,6 +39,7 @@ use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
     TaskState,
 };
+use headwork_store::EVENT_TICKET_DB_READ;
 use headwork_store::{
     EVENT_DENY, EVENT_PROMPT, EVENT_STOP, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY,
     HookSession, NewAsk, ReviewError, Store, StoreError, Task,
@@ -576,8 +578,8 @@ fn item_line(store: &Store, call: &Call<'_>) -> String {
             let items: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
             let epic = epic.map_or_else(String::new, |id| format!(" (epic #{id})"));
             format!(
-                "\nYour task works on backlog item {}{epic}: call `item_show` on it first; it holds the earlier reports, \
-                 decisions and review outcomes, and `item_output_add` attaches yours.\n",
+                "\nYour task works on backlog item {}{epic}: call `item_show` on it first; it lists the stored reports and \
+                 decisions (`include` adds recaps, asks and reviews), and `item_output_add` attaches yours.\n",
                 items.join(", ")
             )
         }
@@ -1113,7 +1115,7 @@ pub fn scope_for(
                         .map(|helper| GuardPath::new(&slashed(Path::new(&helper.path)))),
                 );
                 task_facts(&mut scope, store, env, task, command)?;
-                scope.item_id = store.task_items(task.id.0)?.single();
+                scope.output_items = super::outputs::output_targets(store, task)?.allowed;
                 if let Some(project) = config.project(task.project()) {
                     let main = env.home.expand(&project.main);
                     writable.push(GuardPath::new(&slashed(&main.join(SUBAGENT_WORKTREES))));
@@ -1417,6 +1419,19 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             store,
             call,
             &json!({ "worktree-add-pending": error.to_string() }),
+        )?;
+    }
+    if tool_input
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(reads_ticket_tables)
+    {
+        store.append_event(
+            Actor::Hook,
+            call.session.task_id,
+            Some(&call.session.id),
+            EVENT_TICKET_DB_READ,
+            &json!({ "tool": tool }),
         )?;
     }
     if tool == "PushNotification" {

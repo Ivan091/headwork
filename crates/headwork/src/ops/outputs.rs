@@ -3,17 +3,19 @@
 //! The store row is authoritative; the file is written from it, and a file changed by hand since
 //! headwork last wrote it is copied to `<home>/output-backups` before it is overwritten.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use headwork_core::backlog::{
-    OutputKind, ReportExport, is_file_kind, media_type_of, report_export,
+    ItemKind, OutputKind, ReportExport, is_file_kind, media_type_of, report_export,
 };
+use headwork_core::config::REVIEW_KIND;
 use headwork_core::guard::GuardPath;
 use headwork_core::{Actor, EXPLORE_KIND};
-use headwork_store::{ItemOutput, ItemOutputs, NewOutput, Store, Task, TaskItems};
+use headwork_store::{BacklogFilter, ItemOutput, ItemOutputs, NewOutput, Store, Task, TaskItems};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -87,33 +89,92 @@ pub struct Added {
     pub export_error: Option<String>,
 }
 
-/// The item a task's output goes to: `named` when it is one of the task's items, else its single item
-/// ([`TaskItems::single`]).
+/// The items a task's outputs may go to, and the one they go to when none is named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputTargets {
+    /// The item an output without an `id` goes to.
+    pub default: Option<i64>,
+    /// Every item the task may name, ascending.
+    pub allowed: Vec<i64>,
+    /// The items linked to the task itself, now or before.
+    pub own: TaskItems,
+}
+
+/// The items `task` may store outputs on: its own, for a reviewer part those of the task it reviews (its default), and
+/// for a task linked to or exploring an epic that epic and its children.
 ///
 /// # Errors
 ///
-/// Fails when `named` is not one of the task's items, the task has no item, or several and none is named.
-pub fn item_of(store: &Store, task: &Task, named: Option<i64>) -> Result<i64> {
-    let items: TaskItems = store.task_items(task.id.0)?;
-    match named {
-        Some(id) if items.contains(id) => Ok(id),
-        Some(id) => bail!(
-            "your task does not work on item #{id} (its items: {:?} now, {:?} before)",
-            items.live,
-            items.past
-        ),
-        None => items.single().ok_or_else(|| {
-            if items.live.is_empty() && items.past.is_empty() {
-                anyhow!("your task is linked to no backlog item; ask the user")
-            } else {
-                anyhow!(
-                    "your task works on several backlog items ({:?} now, {:?} before): pass `id`",
-                    items.live,
-                    items.past
-                )
-            }
-        }),
+/// Fails when the store does.
+pub fn output_targets(store: &Store, task: &Task) -> Result<OutputTargets> {
+    let own = store.task_items(task.id.0)?;
+    let mut allowed: BTreeSet<i64> = own.live.iter().chain(&own.past).copied().collect();
+    let mut epics = Vec::new();
+    for id in &allowed {
+        if store.backlog_item(*id)?.kind == ItemKind::Epic {
+            epics.push(*id);
+        }
     }
+    epics.extend(super::epic::explored_epic(store, task)?);
+    for epic in epics {
+        allowed.insert(epic);
+        let filter = BacklogFilter {
+            epic: Some(epic),
+            ..BacklogFilter::default()
+        };
+        allowed.extend(store.backlog_items(&filter)?.iter().map(|child| child.id));
+    }
+    let mut default = own.single();
+    if task.kind == REVIEW_KIND
+        && let Some(reviewed) = store.reviewed_task(task.id)?
+    {
+        let items = store.task_items(reviewed.0)?;
+        default = items.single().or(default);
+        allowed.extend(items.live.iter().chain(&items.past));
+    }
+    Ok(OutputTargets {
+        default,
+        allowed: allowed.into_iter().collect(),
+        own,
+    })
+}
+
+/// `#1, #2` for a refusal that names items.
+fn numbered(ids: &[i64]) -> String {
+    ids.iter()
+        .map(|id| format!("#{id}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The item a task's output goes to: `named` when [`output_targets`] allows it, else their default.
+///
+/// # Errors
+///
+/// Fails, naming the allowed items, when `named` is not one of them, or none is named and there is no default.
+pub fn item_of(store: &Store, task: &Task, named: Option<i64>) -> Result<i64> {
+    let targets = output_targets(store, task)?;
+    if targets.allowed.is_empty() {
+        bail!("your task is linked to no backlog item; ask the user");
+    }
+    let allowed = numbered(&targets.allowed);
+    match named {
+        Some(id) if targets.allowed.contains(&id) => Ok(id),
+        Some(id) => bail!("your task does not work on item #{id}; you may add to {allowed}"),
+        None => targets
+            .default
+            .ok_or_else(|| anyhow!(no_default(&targets.own, &allowed))),
+    }
+}
+
+/// Why a task with these own items has no default item for an output, naming the `allowed` ones.
+fn no_default(own: &TaskItems, allowed: &str) -> String {
+    let why = if own.live.is_empty() && own.past.is_empty() {
+        "your task is linked to no backlog item of its own"
+    } else {
+        "your task works on several backlog items"
+    };
+    format!("{why}, so there is no default one: pass `id`, one of {allowed}")
 }
 
 /// The form a path is stored and compared in: trimmed, `~` expanded, forward slashes.
@@ -694,7 +755,9 @@ pub fn explorer_report_path(
     }
     let analyzer = store.is_analyzer(item, task.id)?;
     let held = store.item_outputs(item)?.current;
+    let own = store.task_items(task.id.0)?.contains(item);
     let writes = report_path(env, task)
+        .filter(|_| own)
         .and_then(|path| normal_path(env.home, &path))
         .filter(|path| {
             !analyzer
@@ -1103,7 +1166,7 @@ fn text_paths(env: &Env<'_>, text: &str) -> Vec<String> {
 /// Fails when the store cannot be read.
 pub fn backfill(store: &mut Store, env: &Env<'_>, apply: bool) -> Result<BackfillReport> {
     let mut found: Vec<(i64, String, &'static str, Option<Task>)> = Vec::new();
-    for item in store.backlog_items(&headwork_store::BacklogFilter::default())? {
+    for item in store.backlog_items(&BacklogFilter::default())? {
         let mut text = item.draft.text.clone();
         for note in &item.draft.notes {
             text.push(' ');
@@ -1165,4 +1228,24 @@ pub fn backfill(store: &mut Store, env: &Env<'_>, apply: bool) -> Result<Backfil
         applied: apply,
         candidates,
     })
+}
+
+#[cfg(test)]
+mod no_default_tests {
+    use super::*;
+
+    #[test]
+    fn the_refusal_says_whether_the_task_has_items_of_its_own() {
+        for (live, past, why) in [
+            (vec![], vec![], "linked to no backlog item of its own"),
+            (vec![1, 2], vec![], "works on several backlog items"),
+            (vec![], vec![1, 2], "works on several backlog items"),
+        ] {
+            let text = no_default(&TaskItems { live, past }, "#3, #4");
+            assert!(
+                text.contains(why) && text.ends_with("pass `id`, one of #3, #4"),
+                "{text}"
+            );
+        }
+    }
 }

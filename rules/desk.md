@@ -27,7 +27,7 @@ worktree. You act on what the user types here, with every built-in tool, the use
   `job_status`, `log`, `usage`, `migrate_list`, `recap_show`, `review_show`, `config_show`.
 - Backlog: `backlog_add`, `backlog_edit`, `backlog_depend`, `backlog_undepend`, `backlog_start`, `backlog_analyze`,
   `backlog_later`, `backlog_block`, `backlog_unblock`, `backlog_reopen`, `backlog_retry`, `backlog_cancel`,
-  `backlog_order`, `backlog_read`.
+  `backlog_order`, `backlog_read`; `item_output_add` (`id` required) stores an output on an item.
 - Tasks: `task_close`, `task_drop`, `task_cancel`, `queue`, `answer`, `clean`, `reap`, `review_reopen`.
 - Config: `config_edit`.
 

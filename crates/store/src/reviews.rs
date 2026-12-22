@@ -867,6 +867,22 @@ impl Store {
         raws.into_iter().map(into_review).collect()
     }
 
+    /// The task whose work the reviewer part `part` reviewed last, whatever the review's state.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn reviewed_task(&self, part: TaskId) -> Result<Option<TaskId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT task_id FROM reviews WHERE part_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![part.0],
+                |row| row.get(0).map(TaskId),
+            )
+            .optional()?)
+    }
+
     /// Every `done` review that finished at least `minutes` ago and whose reviewer part is not closing or closed: the
     /// part holds its lead's `done` (`lead-parts-live`) until it closes. Which part states the tick closes is
     /// `headwork_core::review::closes_finished_part`.

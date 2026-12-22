@@ -15,11 +15,14 @@ use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
+use headwork_core::numbers::is_item_tool;
 use headwork_core::{
     AskKind, CloseMode, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind,
     Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
-use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
+use headwork_store::{
+    Board, EVENT_ITEM_TOOL_CALL, NewPr, NewRecap, Store, StoreError, Task, TaskId,
+};
 use serde_json::{Value, json};
 
 use super::close::{
@@ -76,8 +79,11 @@ const ITEM_FIELD_TOOLS: &[&str] = &[
     "analysis_finish",
 ];
 
-/// The backlog tools an explorer (a task of kind `explore`, not a part) and a lead see and may call.
-const EXPLORER_TOOLS: &[&str] = &["backlog_list", "backlog_add"];
+/// The backlog tools only an explorer (a task of kind `explore`, not a part) and a lead see and may call.
+const EXPLORER_TOOLS: &[&str] = &["backlog_add"];
+
+/// The items `backlog_list` gives when the call names no `limit`.
+const BACKLOG_LIST_LIMIT: usize = 100;
 
 /// The worker tools only an epic explorer (an explorer linked to an epic, `docs/backlog.md`, section 12) sees and may call.
 const EPIC_TOOLS: &[&str] = &[
@@ -162,12 +168,21 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_show",
         description: concat!(
-            "One backlog item with its fields, dependencies, children, tasks, pull requests, reviews, asks, recaps, reports ",
-            "and outputs (facts, `body_chars`, a short `excerpt`; `item_output_show` reads one body). Read only."
+            "One backlog item with its fields, dependencies, children, tasks, pull requests, newest report and outputs ",
+            "(facts; `item_output_show` reads one body). The rest is counted in `omitted`; name it in `include`. Read only."
         ),
         schema: || {
             object(
-                json!({ "id": { "type": "integer", "description": "The backlog item's id." } }),
+                json!({
+                    "id": { "type": "integer", "description": "The backlog item's id." },
+                    "include": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["recaps", "asks", "reviews", "comments", "reports", "excerpts", "history", "all"],
+                        },
+                    },
+                }),
                 &["id"],
             )
         },
@@ -175,7 +190,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_output_add",
         description: concat!(
-            "Store an output on a backlog item. A worker's goes on its own task's item (no `id`); an explorer or a lead names `id`. ",
+            "Store an output on a backlog item. It goes on your task's item (no `id`); a reviewer's on the item of the task it ",
+            "reviews; a task linked to an epic may name the epic or a child in `id`. ",
             "Give `body`, or `path` alone to store that file's text. A preview or render needs an existing `path`: it is ",
             "referenced, not copied. A body with a `path` under the writable notes folders is exported to that file. The same ",
             "kind and path (or title) replaces the older output, which stays in the history."
@@ -183,7 +199,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         schema: || {
             object(
                 json!({
-                    "id": { "type": "integer", "description": "The item to store on, when your task is not linked to one." },
+                    "id": { "type": "integer", "description": "The item to store on, when it is not the default." },
                     "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
                         "pr_summary", "review_summary", "link"] },
                     "title": { "type": "string" },
@@ -227,8 +243,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_list",
         description: concat!(
-            "The backlog list (kept in the store): one line per item with its id, project, text, owner, ",
-            "status, dates and the task spawned for it. Open items (backlog, in progress, blocked) by default.",
+            "Find backlog items: one line per item (id, project, title, owner, status, dates, task), open ones by default, ",
+            "and how many `limit` left out. `item_show` gives the whole item. Read only.",
         ),
         schema: || {
             object(
@@ -237,6 +253,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "owner": { "type": "string", "enum": BacklogOwner::WORDS },
                     "epic": { "type": "integer", "description": "Only the children of this epic." },
                     "go": { "type": "boolean", "description": "Only the items the user said go to." },
+                    "ids": { "type": "array", "items": { "type": "integer" }, "description": "Exactly these, any status." },
+                    "q": { "type": "string", "description": "Only items whose title or text holds this, any case." },
+                    "limit": { "type": "integer", "description": "100 by default." },
                     "status": {
                         "type": "string",
                         "enum": ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"],
@@ -1052,12 +1071,28 @@ impl<'a> Server<'a> {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        match self.dispatch(name, &args) {
-            Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-            Err(error) => {
-                json!({ "content": [{ "type": "text", "text": format!("{error:#}") }], "isError": true })
-            }
+        let (text, failed) = match self.dispatch(name, &args) {
+            Ok(text) => (text, false),
+            Err(error) => (format!("{error:#}"), true),
+        };
+        self.count_call(name, !failed, &text);
+        json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+    }
+
+    /// Records a managed session's call of an item or board tool for `headwork numbers`. A failed write loses the count
+    /// only, never the answer.
+    fn count_call(&self, name: &str, ok: bool, text: &str) {
+        if self.identity.managed().is_none() || !is_item_tool(name) {
+            return;
         }
+        let chars = text.chars().count();
+        drop(self.store.append_event(
+            self.identity.actor(),
+            None,
+            None,
+            EVENT_ITEM_TOOL_CALL,
+            &json!({ "tool": name, "ok": ok, "chars": chars }),
+        ));
     }
 
     /// Runs one tool for the calling session as the MCP server would, the way the CLI fallback for `report` and `recap`
@@ -1077,6 +1112,7 @@ impl<'a> Server<'a> {
             bail!("this session is not managed by headwork: its tools are unavailable");
         };
         let session = session.to_owned();
+        let args = &shaped(role, name, args);
         if name == PROPOSALS_TOOL {
             return self.proposals_tool(&session, role, args);
         }
@@ -1101,12 +1137,7 @@ impl<'a> Server<'a> {
             bail!("`{name}` is a reviewer lead's tool; your task is not a review");
         }
         self.check_explorer_tool(name, role)?;
-        if ITEM_FIELD_TOOLS.contains(&name) && args.get("allow_ask").is_some() {
-            bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
-        }
-        if SANDBOX_REFUSED_TOOLS.contains(&name) {
-            super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
-        }
+        self.check_arguments_and_home(name, args)?;
         match name {
             plan if EPIC_TOOLS.contains(&plan) => self.epic_tool(plan, args),
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
@@ -1175,14 +1206,24 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// Refuses a worker's call that writes the user's `allow_ask`, or that would act outside a sandbox home.
+    fn check_arguments_and_home(&self, name: &str, args: &Value) -> Result<()> {
+        if ITEM_FIELD_TOOLS.contains(&name) && args.get("allow_ask").is_some() {
+            bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
+        }
+        if SANDBOX_REFUSED_TOOLS.contains(&name) {
+            super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn item_show(&self, args: &Value) -> Result<String> {
         let mut view = self.store.item_view(backlog_id(args)?)?;
         super::outputs::mark_missing(&mut view.outputs);
         super::dep_view::annotate(self.store, &mut view)?;
         super::review_reopen::annotate(self.store, &mut view.reviews)?;
-        let mut shown = serde_json::to_value(&view)?;
-        shown["outputs"] = serde_json::to_value(super::outputs::OutputsDigest::of(&view.outputs))?;
-        to_text(&shown)
+        let include = super::item_digest::Include::parse(args.get("include"))?;
+        to_text(&super::item_digest::digest(self.store, &view, &include)?)
     }
 
     pub(super) fn item_output_show(&self, args: &Value) -> Result<String> {
@@ -1658,20 +1699,36 @@ impl<'a> Server<'a> {
 
     pub(super) fn backlog_list(&self, args: &Value) -> Result<String> {
         let word = |key| args.get(key).and_then(Value::as_str);
-        let items = super::backlog::list(
+        let wanted = ids(args, "ids")?;
+        let limit = match optional_integer(args, "limit")? {
+            None => BACKLOG_LIST_LIMIT,
+            Some(limit) => usize::try_from(limit)
+                .ok()
+                .filter(|limit| *limit > 0)
+                .context("`limit` is a number of items, at least 1")?,
+        };
+        let status = word("status").or_else(|| (!wanted.is_empty()).then_some("all"));
+        let mut items = super::backlog::list(
             self.store,
             word("project"),
             word("owner").map(str::parse).transpose()?,
-            word("status"),
+            status,
             optional_integer(args, "epic")?,
             flag(args, "go"),
         )?;
-        to_text(
-            &items
-                .iter()
-                .map(headwork_core::backlog::BacklogItem::line)
-                .collect::<Vec<_>>(),
-        )
+        if !wanted.is_empty() {
+            items.retain(|item| wanted.contains(&item.id));
+        }
+        if let Some(needle) = word("q").map(str::to_lowercase) {
+            items.retain(|item| item.mentions(&needle));
+        }
+        let left_out = items.len().saturating_sub(limit);
+        let lines: Vec<String> = items
+            .iter()
+            .take(limit)
+            .map(headwork_core::backlog::BacklogItem::title_line)
+            .collect();
+        to_text(&json!({ "items": lines, "left_out": left_out }))
     }
 
     fn backlog_add(&mut self, args: &Value) -> Result<String> {
@@ -1841,6 +1898,22 @@ impl<'a> Server<'a> {
     }
 
     fn item_output_add(&mut self, session: &str, args: &Value) -> Result<String> {
+        let task = self.own_task(session)?;
+        let named = args.get("id").and_then(Value::as_i64);
+        let item = super::outputs::item_of(self.store, &task, named)
+            .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
+        let by = task.name.to_string();
+        self.add_output(item, Some(&task), &by, args)
+    }
+
+    /// Stores the output of an `item_output_add` call on `item`: by `task`'s session, or by the console or a desk.
+    pub(super) fn add_output(
+        &mut self,
+        item: i64,
+        task: Option<&Task>,
+        created_by: &str,
+        args: &Value,
+    ) -> Result<String> {
         let kind: OutputKind = text(args, "kind")?.parse()?;
         let title = text(args, "title")?;
         if title.trim() == super::proposals::OUTPUT_TITLE {
@@ -1855,14 +1928,9 @@ impl<'a> Server<'a> {
             );
         }
         let optional = |key: &str| args.get(key).and_then(Value::as_str);
-        let task = self.own_task(session)?;
-        let named = args.get("id").and_then(Value::as_i64);
-        let item = super::outputs::item_of(self.store, &task, named)
-            .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
-        let (task_id, created_by) = (Some(task.id.0), task.name.to_string());
-        let default_path = match (kind, optional("path"), optional("body")) {
-            (OutputKind::Report, None, Some(_)) => {
-                super::outputs::explorer_report_path(self.store, &self.env, &task, item, &title)?
+        let default_path = match (task, kind, optional("path"), optional("body")) {
+            (Some(task), OutputKind::Report, None, Some(_)) => {
+                super::outputs::explorer_report_path(self.store, &self.env, task, item, &title)?
             }
             _ => None,
         };
@@ -1871,14 +1939,14 @@ impl<'a> Server<'a> {
             &self.env,
             &super::outputs::OutputRequest {
                 item_id: item,
-                task_id,
+                task_id: task.map(|task| task.id.0),
                 kind,
                 title: &title,
                 body: optional("body"),
                 path: default_path.as_deref().or_else(|| optional("path")),
                 url: optional("url"),
                 meta: args.get("meta").filter(|meta| !meta.is_null()),
-                created_by: &created_by,
+                created_by,
                 replaces: headwork_store::Replaces::ByKind,
             },
         )?;
@@ -2509,6 +2577,20 @@ fn backlog_id(args: &Value) -> Result<i64> {
     args.get("id")
         .and_then(Value::as_i64)
         .ok_or_else(|| anyhow!("`id` is required and must be an integer"))
+}
+
+/// The arguments of a call, reshaped by the input schema of the tool the role would run ([`super::coerce::shape`]).
+fn shaped(role: Role, name: &str, args: &Value) -> Value {
+    let definition = if matches!(role, Role::Console | Role::Desk) {
+        super::mcp_console::definition(name)
+    } else {
+        TOOLS.iter().find(|tool| tool.name == name)
+    };
+    let mut args = args.clone();
+    if let Some(tool) = definition {
+        super::coerce::shape(&(tool.schema)(), &mut args);
+    }
+    args
 }
 
 fn text(args: &Value, key: &str) -> Result<String> {

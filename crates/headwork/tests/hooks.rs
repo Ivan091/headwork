@@ -1913,6 +1913,7 @@ fn mcp_tools_follow_the_role() {
             "item_output_show",
             "item_output_list",
             "migrate_list",
+            "backlog_list",
             "item_block",
             "await_input",
             "item_unblock",
@@ -1946,25 +1947,25 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    measured.push(("worker", 9_050, listed_bytes(&mut w, identity)));
+    measured.push(("worker", 10_700, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     w.start();
     let identity = worker_identity(&w);
-    measured.push(("lead", 15_350, listed_bytes(&mut w, identity)));
+    measured.push(("lead", 16_550, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let (_, identity) = planned_part(&mut w);
     measured.push((
         "worker under review",
-        10_150,
+        11_850,
         listed_bytes(&mut w, identity),
     ));
     let mut w = world(REVIEWS, false);
     let part = started_review(&mut w, 1);
     let identity = reviewer(&w, &part);
-    measured.push(("reviewer part", 11_850, listed_bytes(&mut w, identity)));
+    measured.push(("reviewer part", 13_650, listed_bytes(&mut w, identity)));
     let mut w = explore_world();
     let identity = worker_identity(&w);
-    measured.push(("explorer", 15_350, listed_bytes(&mut w, identity)));
+    measured.push(("explorer", 16_550, listed_bytes(&mut w, identity)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -7048,7 +7049,7 @@ fn add_item(w: &mut World, text: &str) -> (bool, String) {
 }
 
 #[test]
-fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
+fn only_an_explorer_and_a_lead_add_to_the_backlog() {
     let mut lead = world(EXPLORE, false);
     let identity = worker_identity(&lead);
     let names = lead.tool_names(identity);
@@ -7062,7 +7063,7 @@ fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
     let identity = worker_identity(&plain);
     let names = plain.tool_names(identity);
     assert!(
-        !names.iter().any(|name| name.starts_with("backlog")),
+        names.contains(&"backlog_list".to_owned()) && !names.contains(&"backlog_add".to_owned()),
         "{names:?}"
     );
     let (is_error, text) = add_item(&mut plain, "Guard x.");
@@ -7085,7 +7086,7 @@ fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
 }
 
 #[test]
-fn a_part_of_an_exploration_gets_no_backlog_tools() {
+fn a_part_of_an_exploration_may_not_add_to_the_backlog() {
     let mut w = explore_world();
     w.start();
     let (is_error, text) = part_spawn(
@@ -7108,10 +7109,7 @@ fn a_part_of_an_exploration_gets_no_backlog_tools() {
     let session = w.store.session_of(part.id).unwrap().unwrap().id;
     let identity = Identity::recorded(session, Role::Worker);
     let names = w.tool_names(identity.clone());
-    assert!(
-        !names.iter().any(|name| name.starts_with("backlog")),
-        "{names:?}"
-    );
+    assert!(!names.contains(&"backlog_add".to_owned()), "{names:?}");
     let (is_error, text) = w.tool(
         identity,
         "backlog_add",
@@ -10663,4 +10661,169 @@ fn a_failed_notify_of_await_input_is_logged_and_the_ask_stays_open() {
             .any(|event| event.kind == "note" && event.data.get("notify").is_some()),
         "the failure is logged"
     );
+}
+
+#[test]
+fn a_reviewer_part_stores_its_report_on_the_item_of_the_task_it_reviews() {
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 1);
+    let lead = w.task.clone();
+    let id = w
+        .store
+        .add_backlog_item_shaped(
+            &headwork_core::backlog::BacklogDraft::from_line("demo", "Reviewed work"),
+            Actor::User,
+            headwork_core::backlog::BacklogActor::User,
+            None,
+            &headwork_store::ItemShape::default(),
+        )
+        .unwrap()
+        .id;
+    let start = headwork_store::BacklogMove {
+        link: Some(lead.id),
+        ..headwork_store::BacklogMove::new(
+            headwork_core::backlog::Target::InProgress,
+            headwork_core::backlog::BacklogActor::User,
+            Actor::User,
+            true,
+        )
+        .with_via(headwork_core::backlog::MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(id, &start).unwrap();
+    let report = |title: &str, body: &str| json!({ "kind": "report", "title": title, "body": body, "id": id });
+    let plan = |body: &str| json!({ "kind": "plan", "title": "Plan", "body": body, "path": "S:/elsewhere/plan.md", "id": id });
+    for arguments in [report("Review report", "worker"), plan("worker")] {
+        let identity = worker_identity(&w);
+        let (is_error, text) = w.tool(identity, "item_output_add", &arguments);
+        assert!(!is_error, "{text}");
+    }
+    for arguments in [
+        report("Review report", "first"),
+        report("Review report", "clean"),
+        plan("reviewer"),
+    ] {
+        let identity = reviewer(&w, &part);
+        let (is_error, text) = w.tool(identity, "item_output_add", &arguments);
+        assert!(!is_error, "{text}");
+    }
+    let bodies = |w: &World| {
+        let mut bodies: Vec<String> = w
+            .store
+            .item_outputs(id)
+            .unwrap()
+            .current
+            .into_iter()
+            .map(|output| output.body)
+            .collect();
+        bodies.sort();
+        bodies
+    };
+    assert_eq!(
+        bodies(&w),
+        ["clean", "reviewer", "worker", "worker"],
+        "a reviewer replaces only what it wrote"
+    );
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &report("Review report", "again"),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        bodies(&w),
+        ["again", "clean", "reviewer", "worker"],
+        "the worker replaces its own, not the newer one of the reviewer"
+    );
+    let identity = reviewer(&w, &part);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &json!({ "kind": "note", "title": "No id", "body": "defaulted" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        bodies(&w).contains(&"defaulted".to_owned()),
+        "without `id` a reviewer's output goes to the reviewed item"
+    );
+    let identity = reviewer(&w, &part);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &json!({ "id": id + 100, "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(
+        is_error && text.contains(&format!("you may add to #{id}")),
+        "{text}"
+    );
+    w.session = w.store.session_of(part.id).unwrap().unwrap().id;
+    w.task = part;
+    w.start();
+    assert_output_add_guarded(&mut w, id, id + 100);
+}
+
+/// `backlog output add` on `allowed` passes the guard and on `denied` is logged by `worker-backlog-cli`.
+fn assert_output_add_guarded(w: &mut World, allowed: i64, denied: i64) {
+    let command = |item: i64| json!({ "command": format!("headwork backlog output add {item} --kind note --title t --body x") });
+    let refusals = |w: &World| {
+        denied_rules(w)
+            .into_iter()
+            .filter(|rule| rule == "worker-backlog-cli")
+            .count()
+    };
+    w.pre("Bash", &command(allowed));
+    assert_eq!(refusals(w), 0, "#{allowed} is one of the task's items");
+    w.pre("Bash", &command(denied));
+    assert_eq!(refusals(w), 1, "#{denied} is not");
+}
+
+#[test]
+fn an_epic_explorer_may_add_an_output_to_a_child_through_the_cli_and_to_no_other_item() {
+    let mut w = world_of("", "", false, "explore");
+    w.start();
+    let epic = epic_item(
+        &mut w,
+        "Epic",
+        &headwork_store::ItemShape {
+            kind: Some(headwork_core::backlog::ItemKind::Epic),
+            ..headwork_store::ItemShape::default()
+        },
+    );
+    let child = epic_item(
+        &mut w,
+        "Child",
+        &headwork_store::ItemShape {
+            parent: Some(epic),
+            ..headwork_store::ItemShape::default()
+        },
+    );
+    let other = epic_item(&mut w, "Other", &headwork_store::ItemShape::default());
+    let start = headwork_store::BacklogMove {
+        link: Some(w.task.id),
+        ..headwork_store::BacklogMove::new(
+            headwork_core::backlog::Target::InProgress,
+            headwork_core::backlog::BacklogActor::User,
+            Actor::User,
+            true,
+        )
+        .with_via(headwork_core::backlog::MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(epic, &start).unwrap();
+    assert_output_add_guarded(&mut w, child, other);
+}
+
+#[test]
+fn a_command_that_reads_ticket_tables_from_the_database_is_counted() {
+    let mut w = world("", false);
+    w.start();
+    w.pre(
+        "Bash",
+        &json!({ "command": "sqlite3 state.db 'select * from item_outputs'" }),
+    );
+    w.pre("Bash", &json!({ "command": "git status" }));
+    let counts = w
+        .store
+        .tool_counts("2000-01-01T00:00:00Z", None, 20_000)
+        .unwrap();
+    assert_eq!(counts.db_reads, 1);
 }

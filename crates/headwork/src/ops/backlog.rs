@@ -610,8 +610,15 @@ fn start_child_by_hand(
     let plan = store.backlog_plan(id)?;
     let skipped = child_refusal(env.config, &item.draft.project, plan.task_kind.as_deref());
     if skipped.is_none() || item.draft.owner == BacklogOwner::User {
+        let next = if store.backlog_item(parent)?.draft.status.kind() == ItemStatus::InProgress {
+            format!(
+                "#{parent} is started already: this child starts when its dependencies are done and there is room"
+            )
+        } else {
+            format!("start #{parent} (`backlog start {parent}`, `backlog_start`)")
+        };
         return Err(Refusal::guard(format!(
-            "#{id} belongs to epic #{parent}: its runner starts it once the epic is started"
+            "#{id} belongs to epic #{parent}: its runner starts it once the epic is started; {next}"
         ))
         .into());
     }
@@ -666,13 +673,14 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
         return Err(Refusal::guard(format!(
-            "#{id} belongs to epic #{parent}: its runner starts it"
+            "#{id} belongs to epic #{parent}: its runner starts it once #{parent} is started (`backlog start {parent}`, \
+             `backlog_start`)"
         ))
         .into());
     }
     if item.kind == ItemKind::Epic {
         return Err(Refusal::guard(format!(
-            "#{id} is an epic: analyze it first, its runner starts its parts"
+            "#{id} is an epic: analyze it first (`backlog analyze {id}`, `backlog_analyze`), its runner starts its parts"
         ))
         .into());
     }
@@ -705,7 +713,8 @@ pub fn start_now(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     }
     if item.draft.status.kind() != ItemStatus::Backlog {
         return Err(Refusal::wrong_state(format!(
-            "#{id} is {}: Start now takes an item in the backlog",
+            "#{id} is {}: Start now takes an item in the backlog; unblock or reopen it first (`backlog_unblock`, \
+             `backlog_reopen`)",
             item.draft.status.kind()
         ))
         .into());

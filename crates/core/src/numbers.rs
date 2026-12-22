@@ -4,7 +4,67 @@
 
 use serde::Serialize;
 
+use crate::guard::{SimpleCommand, commands};
 use crate::usage::{median, percent};
+
+/// An `item_show` result longer than this many characters counts as large.
+pub const LARGE_SHOW_CHARS: u64 = 20_000;
+
+/// The tables of the store that hold the tickets an agent reads with `item_show` and `backlog_list`.
+const TICKET_TABLES: [&str; 4] = [
+    "backlog_items",
+    "backlog_deps",
+    "item_tasks",
+    "item_outputs",
+];
+
+/// Whether `name` is an MCP tool that reads or writes items or the board: the calls `headwork numbers` counts.
+#[must_use]
+pub fn is_item_tool(name: &str) -> bool {
+    name == "board"
+        || ["item_", "backlog_", "plan_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// Programs that can read a `SQLite` database, without the version at the end of their name.
+const DATABASE_READERS: [&str; 13] = [
+    "sqlite",
+    "sqlite-utils",
+    "litecli",
+    "datasette",
+    "duckdb",
+    "invoke-sqlitequery",
+    "python",
+    "py",
+    "pypy",
+    "node",
+    "bun",
+    "ruby",
+    "perl",
+];
+
+/// Whether a shell command runs a database reader on headwork's database and names one of its ticket tables: a read
+/// around the tools.
+#[must_use]
+pub fn reads_ticket_tables(command: &str) -> bool {
+    command.contains("state.db")
+        && TICKET_TABLES.iter().any(|table| command.contains(table))
+        && commands(command).iter().any(reads_the_database)
+}
+
+/// Whether `command` is a database reader whose database or script may be `state.db`: its words name it or hold a
+/// variable, or it reads its script from stdin.
+fn reads_the_database(command: &SimpleCommand) -> bool {
+    let name = command.program_name();
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let args = command.args();
+    DATABASE_READERS.contains(&name)
+        && (args.iter().all(|arg| arg.starts_with('-'))
+            || args
+                .iter()
+                .any(|arg| arg.contains("state.db") || arg.contains('$')))
+}
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for `secs` seconds after the Unix epoch, in UTC.
 #[must_use]
@@ -349,5 +409,38 @@ mod tests {
             "estimate per item"
         );
         assert_eq!(ItemFigures::of(&[]).untouched_pct, None, "nothing merged");
+    }
+
+    #[test]
+    fn item_tools_and_direct_ticket_reads_are_told_apart() {
+        for name in ["board", "item_show", "backlog_list", "plan_add"] {
+            assert!(is_item_tool(name), "{name}");
+        }
+        for name in ["report", "inbox", "job_status"] {
+            assert!(!is_item_tool(name), "{name}");
+        }
+        assert!(reads_ticket_tables(
+            "sqlite3 ~/.headwork/state.db 'select * from item_outputs'"
+        ));
+        assert!(!reads_ticket_tables(
+            "sqlite3 state.db 'select * from events'"
+        ));
+        assert!(!reads_ticket_tables("grep backlog_items crates"));
+        for command in [
+            "python3 -c \"import sqlite3; sqlite3.connect('state.db').execute('select * from item_tasks')\"",
+            "python - <<'EOF'\nimport sqlite3\nsqlite3.connect('state.db').execute('select * from backlog_deps')\nEOF",
+            "DB=state.db; sqlite3.exe \"$DB\" 'select * from backlog_items'",
+            "echo 'select * from backlog_items' | sqlite3 ~/.headwork/state.db",
+        ] {
+            assert!(reads_ticket_tables(command), "{command}");
+        }
+        for command in [
+            "grep -n backlog_items state.db",
+            "git commit -m 'docs: state.db keeps backlog_items'",
+            "git log --grep='sqlite3 state.db backlog_items'",
+            "python scripts/check.py && grep backlog_items state.db",
+        ] {
+            assert!(!reads_ticket_tables(command), "{command}");
+        }
     }
 }
