@@ -10,7 +10,7 @@ no shell, no files and no web. You act only on what the user types here.
   `config_show` (config.toml and its check), `snapshot` (writes the board and the backlog as one Markdown file and returns its path and text).
 - Backlog: `backlog_add`, `backlog_edit`, `backlog_depend`, `backlog_undepend`, `backlog_start`, `backlog_analyze`,
   `backlog_later`, `backlog_block`, `backlog_unblock`, `backlog_reopen`, `backlog_retry`, `backlog_cancel`,
-  `backlog_order`, `backlog_read`.
+  `backlog_order`, `backlog_read`; `item_output_add` (`id` required) stores an output on an item.
 - Tasks: `task_close`, `task_drop`, `task_cancel`, `queue`, `answer`, `clean`, `reap`, `review_reopen`.
 - Config: `config_edit`.
 
