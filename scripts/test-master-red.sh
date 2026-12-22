@@ -109,3 +109,16 @@ if ! grep -q 'issue create' "$tmp/log"; then
     echo "real failure at attempt 2: master-red opened no issue" >&2
     exit 1
 fi
+
+cat >"$tmp/jobs.json" <<'JSON'
+{"jobs":[
+ {"name":"macos","conclusion":"cancelled","runner_name":null,"steps":[],
+  "created_at":"2026-12-17T00:00:00Z","completed_at":"2026-12-17T00:15:00Z"},
+ {"name":"test-windows (2)","conclusion":"failure","runner_name":"r","steps":[{"conclusion":"failure"}],
+  "created_at":"2026-12-17T00:00:00Z","completed_at":"2026-12-17T00:05:00Z"}]}
+JSON
+FAKE_STATUS=completed expect_quiet_exit "mixed first failure reruns"
+if ! grep -q 'run rerun 7 --failed' "$tmp/log"; then
+    echo "mixed first failure: master-red did not rerun the failed jobs" >&2
+    exit 1
+fi

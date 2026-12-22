@@ -61,7 +61,7 @@ runs "$(a_run 8 pull_request completed success 2026-12-03T00:00:00Z)"
 check "a pull request run does not count" 1 "no run was found"
 runs "$(a_run 7 push queued "" 2026-12-02T00:00:00Z)"
 check "still queued" 1 "still queued (attempt 3)" u/7
-runs "$(a_run 6 push completed failure 2026-12-01T00:00:00Z)" "$(a_run 7 schedule in_progress "" 2026-12-02T00:00:00Z)"
+runs "$(a_run 7 schedule in_progress "" 2026-12-02T00:00:00Z)" "$(a_run 6 push completed failure 2026-12-01T00:00:00Z)"
 check "the newest run is named" 1 "still in_progress (attempt 3)" u/7
 
 runs "$red"

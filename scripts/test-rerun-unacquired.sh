@@ -92,6 +92,10 @@ check "queued again during the wait" 0 no "" "is queued" --after-wait 3
 jobs unacquired 600
 a_run 3
 check "the 40 minute guard" 1 no "" "missing its wait timer" --after-wait 3
+jq '.jobs += [.jobs[0] + {name: "build-windows", conclusion: "success", completed_at: (now - 36000 | floor | todate)}]' \
+    "$tmp/jobs.json" >"$tmp/carried.json"
+mv "$tmp/carried.json" "$tmp/jobs.json"
+check "the guard counts from the last job to end" 1 no "" "missing its wait timer" --after-wait 3
 
 jobs unacquired
 a_run 12
