@@ -213,7 +213,7 @@ fn worker_tool_names(w: &mut World, task: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_lead_sees_the_backlog_tools_and_a_part_and_a_plain_worker_do_not() {
+fn a_lead_may_add_to_the_backlog_and_every_worker_may_list_it() {
     let mut w = world();
     let lead = lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
     lead_task(
@@ -233,7 +233,7 @@ fn a_lead_sees_the_backlog_tools_and_a_part_and_a_plain_worker_do_not() {
             "{task}: {names:?}"
         );
         assert!(
-            !names.contains(&"backlog_list".to_owned()),
+            names.contains(&"backlog_list".to_owned()),
             "{task}: {names:?}"
         );
     }
@@ -804,4 +804,39 @@ fn item_show_refuses_an_unknown_section_and_names_them() {
         is_error && text.contains("recaps, asks, reviews") && text.contains("`logs`"),
         "{text}"
     );
+}
+
+#[test]
+fn backlog_list_finds_items_by_id_and_text_and_says_how_many_it_left_out() {
+    let mut w = world();
+    let own = w.plain_worker("own", "Alpha work");
+    let done = w.add_item("demo", "Beta crash in the renderer");
+    w.store
+        .move_backlog_item(
+            done,
+            &BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    let open = w.add_item("demo", "Gamma crash in the store");
+    let found = ok(&mut w, "demo-own", "backlog_list", &json!({ "q": "CRASH" }));
+    assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["left_out"], 0, "{found}");
+    let found = ok(
+        &mut w,
+        "demo-own",
+        "backlog_list",
+        &json!({ "ids": [own, done] }),
+    );
+    let lines = found["items"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{found}");
+    assert!(
+        lines[1].as_str().unwrap().starts_with(&format!("#{done} ")),
+        "{found}"
+    );
+    let found = ok(&mut w, "demo-own", "backlog_list", &json!({ "limit": "1" }));
+    assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["left_out"], 1, "{found}");
+    assert!(!found.to_string().contains(&format!("#{open} ")), "{found}");
+    let (is_error, text) = w.worker_tool("demo-own", "backlog_list", &json!({ "limit": 0 }));
+    assert!(is_error && text.contains("at least 1"), "{text}");
 }

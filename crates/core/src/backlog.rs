@@ -427,6 +427,29 @@ impl BacklogItem {
     /// One line for a list: `#<id> [<project>/<section>] <text> (owner, dates, task)`.
     #[must_use]
     pub fn line(&self) -> String {
+        self.line_with(&self.draft.text)
+    }
+
+    /// [`Self::line`] with the short title in place of the text; the text stands in for an item without a title.
+    #[must_use]
+    pub fn title_line(&self) -> String {
+        let title = self.title.trim();
+        self.line_with(if title.is_empty() {
+            &self.draft.text
+        } else {
+            title
+        })
+    }
+
+    /// Whether `needle`, already in lower case, is in the title or the text, in any case.
+    #[must_use]
+    pub fn mentions(&self, needle: &str) -> bool {
+        [&self.title, &self.draft.text]
+            .iter()
+            .any(|field| field.to_lowercase().contains(needle))
+    }
+
+    fn line_with(&self, head: &str) -> String {
         let draft = &self.draft;
         let place = draft.section.as_ref().map_or_else(
             || draft.project.clone(),
@@ -462,12 +485,7 @@ impl BacklogItem {
         if let Some(task) = &self.task {
             facts.push(format!("task {}, {}", task.name, task.state));
         }
-        format!(
-            "#{} [{place}] {} ({})",
-            self.id,
-            draft.text,
-            facts.join(", ")
-        )
+        format!("#{} [{place}] {} ({})", self.id, head, facts.join(", "))
     }
 }
 

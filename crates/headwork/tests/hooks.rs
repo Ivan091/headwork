@@ -1913,6 +1913,7 @@ fn mcp_tools_follow_the_role() {
             "item_output_show",
             "item_output_list",
             "migrate_list",
+            "backlog_list",
             "item_block",
             "await_input",
             "item_unblock",
@@ -1946,25 +1947,25 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    measured.push(("worker", 9_050, listed_bytes(&mut w, identity)));
+    measured.push(("worker", 10_700, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     w.start();
     let identity = worker_identity(&w);
-    measured.push(("lead", 15_350, listed_bytes(&mut w, identity)));
+    measured.push(("lead", 16_550, listed_bytes(&mut w, identity)));
     let mut w = world(REVIEWS, false);
     let (_, identity) = planned_part(&mut w);
     measured.push((
         "worker under review",
-        10_150,
+        11_850,
         listed_bytes(&mut w, identity),
     ));
     let mut w = world(REVIEWS, false);
     let part = started_review(&mut w, 1);
     let identity = reviewer(&w, &part);
-    measured.push(("reviewer part", 11_850, listed_bytes(&mut w, identity)));
+    measured.push(("reviewer part", 13_650, listed_bytes(&mut w, identity)));
     let mut w = explore_world();
     let identity = worker_identity(&w);
-    measured.push(("explorer", 15_350, listed_bytes(&mut w, identity)));
+    measured.push(("explorer", 16_550, listed_bytes(&mut w, identity)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
@@ -7048,7 +7049,7 @@ fn add_item(w: &mut World, text: &str) -> (bool, String) {
 }
 
 #[test]
-fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
+fn only_an_explorer_and_a_lead_add_to_the_backlog() {
     let mut lead = world(EXPLORE, false);
     let identity = worker_identity(&lead);
     let names = lead.tool_names(identity);
@@ -7062,7 +7063,7 @@ fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
     let identity = worker_identity(&plain);
     let names = plain.tool_names(identity);
     assert!(
-        !names.iter().any(|name| name.starts_with("backlog")),
+        names.contains(&"backlog_list".to_owned()) && !names.contains(&"backlog_add".to_owned()),
         "{names:?}"
     );
     let (is_error, text) = add_item(&mut plain, "Guard x.");
@@ -7085,7 +7086,7 @@ fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
 }
 
 #[test]
-fn a_part_of_an_exploration_gets_no_backlog_tools() {
+fn a_part_of_an_exploration_may_not_add_to_the_backlog() {
     let mut w = explore_world();
     w.start();
     let (is_error, text) = part_spawn(
@@ -7108,10 +7109,7 @@ fn a_part_of_an_exploration_gets_no_backlog_tools() {
     let session = w.store.session_of(part.id).unwrap().unwrap().id;
     let identity = Identity::recorded(session, Role::Worker);
     let names = w.tool_names(identity.clone());
-    assert!(
-        !names.iter().any(|name| name.starts_with("backlog")),
-        "{names:?}"
-    );
+    assert!(!names.contains(&"backlog_add".to_owned()), "{names:?}");
     let (is_error, text) = w.tool(
         identity,
         "backlog_add",

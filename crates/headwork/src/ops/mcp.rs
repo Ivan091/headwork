@@ -76,8 +76,11 @@ const ITEM_FIELD_TOOLS: &[&str] = &[
     "analysis_finish",
 ];
 
-/// The backlog tools an explorer (a task of kind `explore`, not a part) and a lead see and may call.
-const EXPLORER_TOOLS: &[&str] = &["backlog_list", "backlog_add"];
+/// The backlog tools only an explorer (a task of kind `explore`, not a part) and a lead see and may call.
+const EXPLORER_TOOLS: &[&str] = &["backlog_add"];
+
+/// The items `backlog_list` gives when the call names no `limit`.
+const BACKLOG_LIST_LIMIT: usize = 100;
 
 /// The worker tools only an epic explorer (an explorer linked to an epic, `docs/backlog.md`, section 12) sees and may call.
 const EPIC_TOOLS: &[&str] = &[
@@ -237,8 +240,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_list",
         description: concat!(
-            "The backlog list (kept in the store): one line per item with its id, project, text, owner, ",
-            "status, dates and the task spawned for it. Open items (backlog, in progress, blocked) by default.",
+            "Find backlog items: one line per item (id, project, title, owner, status, dates, task), open ones by default, ",
+            "and how many `limit` left out. `item_show` gives the whole item. Read only.",
         ),
         schema: || {
             object(
@@ -247,6 +250,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "owner": { "type": "string", "enum": BacklogOwner::WORDS },
                     "epic": { "type": "integer", "description": "Only the children of this epic." },
                     "go": { "type": "boolean", "description": "Only the items the user said go to." },
+                    "ids": { "type": "array", "items": { "type": "integer" }, "description": "Exactly these, any status." },
+                    "q": { "type": "string", "description": "Only items whose title or text holds this, any case." },
+                    "limit": { "type": "integer", "description": "100 by default." },
                     "status": {
                         "type": "string",
                         "enum": ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"],
@@ -1677,20 +1683,36 @@ impl<'a> Server<'a> {
 
     pub(super) fn backlog_list(&self, args: &Value) -> Result<String> {
         let word = |key| args.get(key).and_then(Value::as_str);
-        let items = super::backlog::list(
+        let wanted = ids(args, "ids")?;
+        let limit = match optional_integer(args, "limit")? {
+            None => BACKLOG_LIST_LIMIT,
+            Some(limit) => usize::try_from(limit)
+                .ok()
+                .filter(|limit| *limit > 0)
+                .context("`limit` is a number of items, at least 1")?,
+        };
+        let status = word("status").or_else(|| (!wanted.is_empty()).then_some("all"));
+        let mut items = super::backlog::list(
             self.store,
             word("project"),
             word("owner").map(str::parse).transpose()?,
-            word("status"),
+            status,
             optional_integer(args, "epic")?,
             flag(args, "go"),
         )?;
-        to_text(
-            &items
-                .iter()
-                .map(headwork_core::backlog::BacklogItem::line)
-                .collect::<Vec<_>>(),
-        )
+        if !wanted.is_empty() {
+            items.retain(|item| wanted.contains(&item.id));
+        }
+        if let Some(needle) = word("q").map(str::to_lowercase) {
+            items.retain(|item| item.mentions(&needle));
+        }
+        let left_out = items.len().saturating_sub(limit);
+        let lines: Vec<String> = items
+            .iter()
+            .take(limit)
+            .map(headwork_core::backlog::BacklogItem::title_line)
+            .collect();
+        to_text(&json!({ "items": lines, "left_out": left_out }))
     }
 
     fn backlog_add(&mut self, args: &Value) -> Result<String> {
