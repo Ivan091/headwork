@@ -10,7 +10,7 @@ use headwork_core::backlog::{
     block_note_from_error, check_length, child_refusal, clean_note, item_brief, item_slug,
     runner_brief,
 };
-use headwork_core::config::ProjectConfig;
+use headwork_core::config::{ProjectConfig, REVIEW_KIND};
 use headwork_core::wip::ColumnKey;
 use headwork_core::{
     Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState, user_go,
@@ -1760,7 +1760,7 @@ fn apply_edit(
     {
         let commands = store.item_allow_ask(id)?;
         if !commands.is_empty() {
-            require_main_only_for_commands(store, env, id, Some(&edit))?;
+            require_kind_for_commands(store, env, id, Some(&edit), &commands)?;
         }
     }
     let item = store.edit_backlog_item_for(id, &edit, env.actor, task)?;
@@ -1801,7 +1801,7 @@ fn check_allow_ask(
     if env.actor != Actor::User {
         return Err(Refusal::guard(ALLOW_ASK_USER_ONLY.to_owned()).into());
     }
-    let user_only = env.config.all_user_only();
+    let user_only = env.config.all_allowable();
     let commands = commands
         .iter()
         .map(|command| user_go::check_allow_ask(command, &user_only))
@@ -1809,16 +1809,29 @@ fn check_allow_ask(
     if commands.is_empty() {
         return Ok(commands);
     }
-    require_main_only_for_commands(store, env, id, edit)?;
+    require_kind_for_commands(store, env, id, edit, &commands)?;
     Ok(commands)
 }
 
-/// Refuses unless the kind item `id` plans, after `edit`, is main-only in its project, as allowed commands need.
-fn require_main_only_for_commands(
+/// Whether a task of `kind` in `project` may ask the user to allow `command`: any command on a main-only kind, and
+/// `headwork release` on a kind of `[update] project` that has the `release` tool.
+fn may_ask_for(config: &Config, project: &str, kind: &str, command: &str) -> bool {
+    let main_only = config.projects.iter().any(|(name, project_config)| {
+        name.as_str() == project && project_config.is_main_only(kind)
+    });
+    main_only
+        || (project == config.update.project.as_str()
+            && ![EXPLORE_KIND, REVIEW_KIND].contains(&kind)
+            && user_go::runs_on_any_kind(command, &config.all_allowable()))
+}
+
+/// Refuses unless the kind item `id` plans, after `edit`, may ask for each of `commands` ([`may_ask_for`]).
+fn require_kind_for_commands(
     store: &Store,
     env: &Env<'_>,
     id: i64,
     edit: Option<&BacklogEdit>,
+    commands: &[String],
 ) -> Result<()> {
     let item = store.backlog_item(id)?;
     let project = edit.and_then(|edit| edit.project.as_deref()).map_or_else(
@@ -1829,7 +1842,11 @@ fn require_main_only_for_commands(
         Some(kind) => kind,
         None => planned_kind(store.backlog_plan(id)?.task_kind),
     };
-    if !planned_item_project(env.config, &project)?.is_main_only(&kind) {
+    planned_item_project(env.config, &project)?;
+    if !commands
+        .iter()
+        .all(|command| may_ask_for(env.config, &project, &kind, command))
+    {
         return Err(Refusal::guard(format!(
             "#{id} plans kind `{kind}`, which is not main-only in {project}, and allowed commands only work for main-only \
              kinds: clear the allowed commands (`backlog edit {id} --no-allow-ask`) or pick a main-only kind"
@@ -1872,7 +1889,8 @@ pub fn edit_with_allow_ask(
 /// The allowed commands a start for a backlog item takes from the item, and how many it leaves out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemCommands {
-    /// The item's allowed commands the start takes: all of them for a kind that is main-only in the project, none else.
+    /// The item's allowed commands the start takes: all of them for a kind that is main-only in
+    /// the project; else only `headwork release`, on a kind that has its tool.
     pub commands: Vec<String>,
     /// How many of the item's allowed commands the start left out because its kind is not main-only in the project.
     pub left_out: usize,
@@ -1909,20 +1927,15 @@ pub fn item_commands(
     } else {
         store.item_allow_ask(item)?
     };
-    if config
-        .project(project)
-        .is_some_and(|config| config.is_main_only(kind))
-    {
-        Ok(ItemCommands {
-            commands: stored,
-            left_out: 0,
-        })
-    } else {
-        Ok(ItemCommands {
-            commands: Vec::new(),
-            left_out: stored.len(),
-        })
-    }
+    let all = stored.len();
+    let commands: Vec<String> = stored
+        .into_iter()
+        .filter(|command| may_ask_for(config, project.as_str(), kind, command))
+        .collect();
+    Ok(ItemCommands {
+        left_out: all - commands.len(),
+        commands,
+    })
 }
 
 /// What a start for a backlog item runs with: the request's start holds and allowed commands joined with the item's.

@@ -26,7 +26,7 @@ crates/
   store/                headwork-store: SQLite (rusqlite, bundled), numbered migrations, queries
   adapters/             headwork-adapters: process trees (Job Objects), the terminal host (zellij, fake), the git host (gh,
                         fake), disks, the claude
-                        runtime, worktrees, releases (curl, fake), timed runs
+                        runtime, worktrees, releases (curl, fake), release and gate workflows (gh, fake), timed runs
   headwork/             the binary: CLI (board, log, spawn, queue, close, launch, hook, mcp, tick, install) over a small
                         lib (home, ops)
 plugin/                 the Claude Code plugin sources: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`);
@@ -110,7 +110,7 @@ attribution, through a pull request, then is merged. Before pushing, run
 crates you changed; the guard rule `heavy-ungated` refuses the bare forms in worker sessions, though `check.sh` run bare
 also gates itself. The required gate is GitHub Actions: `.github/workflows/gate.yml` runs the same tests on every run, pull request or master: a `build-windows` job (`scripts/check.sh --quick`, then a nextest archive), a `test-windows` matrix of three hash partitions of that archive (nextest profile `ci`, junit per partition) and one `macos` job running the full `scripts/check.sh`, closed by a summary job `gate`; a ruleset on `master` refuses a merge
 until the `gate` check passes; a pull request whose base is not `master` fails it, so none lands on a side branch. Wait for the checks and merge with one command, `headwork wait --checks <url> --merge`, run with
-`run_in_background`; on a failed check (exit 4) read `gh run view <id> --log-failed`, fix, push and run it again. A push to `master` publishes nothing; a release is made only by hand (`gh workflow run release.yml --ref master`, then `gh run watch`), which gates, builds and publishes
+`run_in_background`; on a failed check (exit 4) read `gh run view <id> --log-failed`, fix, push and run it again. A push to `master` publishes nothing; a release is made only on the user's word (`headwork release`, or the `release` tool: the desk and the console when the user asks, a worker after an `Allow` ask naming `headwork release`; never raw `gh workflow run release.yml`), which waits for the gate, gates, builds and publishes
 release `v<year>.<MM>.<DD>.<n>` with both binaries and `SHA256SUMS` (`.github/workflows/release.yml`, `docs/autoupdate.md`). `check.sh` reruns itself under `headwork gate run cpu` when the installed headwork knows `gate` (one of `[gates] cpu`, 3,
 slots in `%LOCALAPPDATA%/heavy-slots`) and says who holds them while it waits; CI and `HEADWORK_GATE_OFF=1` run it
 directly, and so does a machine whose headwork predates gates, with a note (`docs/decisions/2026-11-26-gates-in-headwork.md`). CI `check.sh` skips the comment ban, whose checker lives in the user config, so `--quick` runs it locally. The repository is public (MIT); the history before 2026-11-22 is in the private `Ivan091/headwork-archive`,

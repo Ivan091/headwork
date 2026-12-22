@@ -208,7 +208,7 @@ in `<home>/rules/console.md`).
   backlog item. `config_show` gives the text of `config.toml` and its check; `config_edit` (`old_text` to `new_text`, which
   must occur exactly once) copies the file to `config.toml.console-backup`, writes, runs the check and puts the file back
   when it fails, logging `config-edit` as actor `console`; the rules ask the user first. Park, resume, restart, `update --to`, `tick --install`, publishing and
-  logins stay the user's; its `update` tool starts `headwork update` when the user asks for it in their own words: type them in its pane as `! headwork park`.
+  logins stay the user's; its `update` and `release` tools start `headwork update` and `headwork release` when the user asks for it in their own words: type them in its pane as `! headwork park`.
 - Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` and `leftovers` treat
   it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork
   board` shows them under "sessions without a task".
@@ -501,14 +501,16 @@ The plugin is loaded only by sessions headwork starts (`--plugin-dir`, with `HEA
 it, so an unmanaged session runs none of it. Its MCP server connects with no tools in such a session. A hook that fails (missing
 binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes about 30 ms.
 
-A release is made by hand (`gh workflow run release.yml --ref master`, then `gh run watch`; no merge starts it,
+A release is made on the user's word (`headwork release`, or the `release` tool of the desk, the console and headwork's
+workers; `docs/autoupdate.md`, "Releasing: `headwork release`"; no merge starts it,
 `docs/decisions/2026-12-03-release-by-hand.md`), refused unless the commit has a green full gate run (below), built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
 `docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). Nothing installs it by itself
 (`docs/decisions/2026-12-21-update-reminder.md`): the close of a task starts no update, and the tick's poll (every `poll_min`
 minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`) only asks GitHub for the newest release,
 and with `[update] enabled = true` raises the standing finding `update-available` when it is newer than the installed build,
-told once per release and shown in the digest. The user starts the update: `headwork update` by hand, or by asking the
-desk or the console, whose `update` tool starts the same detached process logged `update-triggered` (`by: desk|console`).
+told once per release and shown in the digest. An update starts on the user's word: `headwork update` by hand, by asking the
+desk or the console, whose `update` tool starts the same detached process logged `update-triggered` (`by: desk|console`), or
+as the last step of a `headwork release` (a worker's after its `Allow` ask included) unless it ran with `--no-update`.
 `--to <tag>` installs a given release, newer or older (a rollback), and is the user's only. Workers no longer build or install after a merge.
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
 `update-failed` until a later release installs, and sends a host notification; the notifier carries it (no `update.json` notice is written any more). Each is told once.
@@ -516,7 +518,7 @@ A failure worth telling (deterministic at once, transient from its third attempt
 The release's first job, `full-gate`, lists the `gate.yml` runs of the commit being released (`gh run list --workflow gate.yml
 --commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run the same jobs as a pull request: Windows in three partitions, and
 macOS; pull requests do not count) concluded `success`. Every job of the run must pass for that
-conclusion. Right after a merge the push run is still going, so wait for `gh run watch` on it, or rerun a failed one, before
+conclusion. Right after a merge the push run is still going; `headwork release` waits for it. Rerun a failed one before
 starting the release. `scripts/require-green-gate.sh <sha>` makes that check, and its refusal says which case the newest
 such run is: none found; still queued or running; red only because no runner took some jobs (with the
 `gh run rerun <id> --failed` to run); or really failed (with the job names).
@@ -714,7 +716,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
-`hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
+`hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `release`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
 `clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the config), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout).
 
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
@@ -736,7 +738,7 @@ a test that walks the tool table, so a new tool has to be placed:
   which does not refresh liveness by pid.
 - Host tools reach the fake terminal host, which runs nothing: `helper_tab` and `await_input`.
 - Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,
-  `drop`, `answer`, `clean`, `reap`, `update`, `migrate_list`, `migrate_mark`, `park`, `resume`,
+  `drop`, `answer`, `clean`, `reap`, `update`, `release`, `migrate_list`, `migrate_mark`, `park`, `resume`,
   `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,
   `backlog_unblock`, `backlog_retry`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
   close it would start, which refuses, as does the done check's command.

@@ -24,7 +24,9 @@ use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::graph::{GraphQuery, Which};
-use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_for};
+use headwork::ops::hook::{
+    Git, HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for,
+};
 use headwork::ops::hook_journal;
 use headwork::ops::identity::Identity;
 use headwork::ops::install::{Stamp, install};
@@ -34,6 +36,7 @@ use headwork::ops::park::{ParkOptions, park};
 use headwork::ops::prs::refresh_dependencies;
 use headwork::ops::reap::{ReapOptions, reap as reap_processes};
 use headwork::ops::relay::Relay;
+use headwork::ops::release::{ReleaseEnv, ReleaseOptions, release, tell_error};
 use headwork::ops::reload;
 use headwork::ops::restart::RestartOptions;
 use headwork::ops::resume::{self, ResumeOptions, TaskOutcome, resume};
@@ -434,6 +437,25 @@ enum Command {
         /// Finish an update as the newly installed build: the version line of the build it replaced.
         #[arg(long, hide = true, value_name = "OLD VERSION", conflicts_with_all = ["dry_run", "wait", "to"])]
         after: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Release headwork from the newest commit of master, then update this machine: waits for a green gate, dispatches the
+    /// release workflow, follows it to its end and notifies you (`docs/autoupdate.md`).
+    Release {
+        /// Release only; leave this machine on its build.
+        #[arg(long)]
+        no_update: bool,
+        /// Print the decision and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The session kind the `release` tool ran for.
+        #[arg(long, hide = true, default_value = "user", value_name = "ACTOR")]
+        by: Actor,
+        /// The worker's task the `release` tool ran for.
+        #[arg(long, hide = true, value_name = "ID")]
+        task: Option<i64>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1875,6 +1897,16 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             };
             return update_command(&dir, &opts, after.as_deref(), json, out);
         }
+        Command::Release {
+            no_update,
+            dry_run,
+            by,
+            task,
+            json,
+        } => {
+            let opts = release_options(dry_run, no_update);
+            return release_command(opts, by, task.map(TaskId), json, out);
+        }
         Command::Tick {
             install,
             uninstall,
@@ -2342,6 +2374,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Exited { .. }
         | Command::Install { .. }
         | Command::Update { .. }
+        | Command::Release { .. }
         | Command::Rule { .. }
         | Command::Dev { .. } => Ok(ExitCode::SUCCESS),
     }
@@ -4070,6 +4103,73 @@ fn update_command(
     })
 }
 
+const fn release_options(dry_run: bool, no_update: bool) -> ReleaseOptions {
+    ReleaseOptions {
+        dry_run,
+        update: !no_update,
+    }
+}
+
+fn release_command(
+    opts: ReleaseOptions,
+    by: Actor,
+    task: Option<TaskId>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let home = Home::locate()?;
+    let config = home.load_config().inspect_err(|error| {
+        if !opts.dry_run {
+            let host = host_for(&home, &Config::default()).ok();
+            tell_error(&home, host.as_deref(), by, task, error);
+        }
+    })?;
+    let host = host_for(&home, &config).ok();
+    let env = ReleaseEnv {
+        home: &home,
+        config: &config,
+        github: &Gh::default(),
+        clock: &SystemClock,
+        host: host.as_deref(),
+        by,
+        task,
+    };
+    let install_dir = home.expand(headwork::ops::update::DEFAULT_DIR);
+    let mut install = || {
+        update(
+            &UpdateEnv {
+                home: &home,
+                config: &config,
+                releases: &Curl::discovered(),
+                builds: &SystemBuilds,
+                disks: &SystemDisks,
+                clock: &SystemClock,
+                install_dir: &install_dir,
+                asset: headwork_adapters::release::asset_name()?,
+                actor: Actor::User,
+                host: host.as_deref(),
+            },
+            &UpdateOptions::default(),
+        )
+    };
+    let mut say = |line: &str| {
+        if !json {
+            drop(writeln!(out, "{line}").and_then(|()| out.flush()));
+        }
+    };
+    let report = release(&env, opts, &mut say, &mut install)?;
+    if json {
+        json_out(out, &report)?;
+    } else {
+        writeln!(out, "{report}")?;
+    }
+    Ok(if report.failed() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCode> {
     let home = Home::locate()?;
     let source = std::env::current_exe().context("finding the headwork program")?;
@@ -4249,6 +4349,9 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         &cwd,
         (!probe.edit).then_some(probe.command),
     )?;
+    if !probe.edit {
+        release_facts(&mut scope, &store, &env, probe.command)?;
+    }
     if let Some(branch) = &probe.branch {
         scope.branch = Some(branch.clone());
     }
@@ -5285,4 +5388,44 @@ fn dispatch_command(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod release_tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use super::*;
+
+    #[test]
+    fn the_command_line_reads_what_the_release_tool_starts() {
+        for (actor, id) in [
+            (Actor::Desk, None),
+            (Actor::Console, None),
+            (Actor::Worker, Some(TaskId(7))),
+        ] {
+            for update in [true, false] {
+                let mut line = vec!["headwork".to_owned()];
+                line.extend(headwork::ops::release::command_args(actor, id, update));
+                let Command::Release {
+                    no_update,
+                    dry_run,
+                    by,
+                    task,
+                    ..
+                } = Cli::try_parse_from(line).unwrap().command
+                else {
+                    unreachable!("the release command")
+                };
+                let want = ReleaseOptions {
+                    dry_run: false,
+                    update,
+                };
+                assert_eq!(release_options(dry_run, no_update), want, "{actor:?}");
+                assert_eq!((by, task.map(TaskId)), (actor, id), "who asked");
+            }
+        }
+    }
 }

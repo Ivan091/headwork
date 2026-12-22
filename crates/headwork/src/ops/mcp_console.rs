@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
 use super::console::{ConsoleOpened, ConsoleStart, Profile, open};
 use super::mcp::{Server, TOOLS, ToolDef, object, to_text};
+use super::mcp_release::RELEASE_TOOL;
 use super::spawn::pump;
 
 /// Every tool of the console, in the order it lists them.
@@ -65,6 +66,7 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "console_close",
     "control_restart",
     "update",
+    RELEASE_TOOL,
 ];
 
 fn id_schema(what: &str) -> Value {
@@ -932,6 +934,7 @@ impl Server<'_> {
             "console_close" => self.console_control(session, Role::Console, "close", args),
             "control_restart" => self.console_control_restart(session),
             "update" => self.console_update(role),
+            RELEASE_TOOL => self.release(session, role, args),
             other => bail!("unknown tool `{other}`"),
         }
     }

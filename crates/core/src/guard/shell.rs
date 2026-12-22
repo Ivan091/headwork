@@ -1199,6 +1199,12 @@ fn split_numbered(line: &str, escapes: Escapes, first: usize) -> (Vec<Written>, 
                     out.redirect_target = redirection(&mut chars);
                 }
                 '$' => dollar(&mut chars, &mut out, escapes),
+                '{' if out.in_word && gh_placeholder(&chars).is_some() => {
+                    out.push(c);
+                    for _ in 0..gh_placeholder(&chars).unwrap_or(0) {
+                        chars.next().into_iter().for_each(|inner| out.push(inner));
+                    }
+                }
                 ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' => out.operator(c, &mut chars),
                 c if c.is_whitespace() => out.end_word(),
                 c => out.push(c),
@@ -1206,6 +1212,15 @@ fn split_numbered(line: &str, escapes: Escapes, first: usize) -> (Vec<Written>, 
         }
     }
     out.finish()
+}
+
+/// The length of the rest of a `gh api` placeholder (`{owner}`, `{repo}`, `{branch}`) that `chars` stands in, just after
+/// its `{`: it is part of the word, not a block.
+fn gh_placeholder(chars: &Peekable<Chars<'_>>) -> Option<usize> {
+    ["owner}", "repo}", "branch}"]
+        .into_iter()
+        .find(|rest| chars.clone().take(rest.len()).eq(rest.chars()))
+        .map(str::len)
 }
 
 /// Reads what follows an unquoted `$`: an ANSI-C quote (`$'...'`, Bash only) or a `${...}` expansion, whose text the

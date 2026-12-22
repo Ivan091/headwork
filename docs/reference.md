@@ -383,6 +383,15 @@ Install headwork's newest release from GitHub, smoke-tested against a copy of th
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork release`
+
+Release headwork from the newest commit of master, then update this machine: waits for a green gate, dispatches the release workflow, follows it to its end and notifies you (`docs/autoupdate.md`)
+
+- `--no-update`: Release only; leave this machine on its build
+- `--dry-run`: Print the decision and change nothing
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork flow`
 
 Act on review flows: the graphs of reviewers a review runs (`docs/review-flows.md`)

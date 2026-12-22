@@ -24,7 +24,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::disk::Disks;
@@ -41,6 +41,7 @@ use headwork_store::{Store, TaskId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::home_lock::HomeLock;
 use super::install;
 use crate::home::{CLAUDE_JSON_VAR, HOME_VAR, Home};
 
@@ -76,7 +77,7 @@ pub const REPORT_TRANSIENT_FROM: u32 = 3;
 /// The lock file, held while an update runs; released when dropped.
 #[derive(Debug)]
 pub struct UpdateLock {
-    _file: File,
+    _lock: HomeLock,
 }
 
 impl UpdateLock {
@@ -86,22 +87,7 @@ impl UpdateLock {
     ///
     /// Fails when the lock file cannot be opened or locked for another reason.
     pub fn try_take(home: &Home) -> Result<Option<Self>> {
-        std::fs::create_dir_all(home.root())
-            .with_context(|| format!("creating {}", home.root().display()))?;
-        let path = home.root().join(LOCK_FILE);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => {
-                Err(error).with_context(|| format!("locking {}", path.display()))
-            }
-        }
+        Ok(HomeLock::try_take(home, LOCK_FILE)?.map(|lock| Self { _lock: lock }))
     }
 
     /// Takes the lock, waiting up to `wait` for its holder; `None` when it stayed taken.
@@ -110,16 +96,7 @@ impl UpdateLock {
     ///
     /// Fails when the lock file cannot be opened or locked for another reason.
     pub fn take_waiting(home: &Home, wait: Duration) -> Result<Option<Self>> {
-        let started = Instant::now();
-        loop {
-            if let Some(lock) = Self::try_take(home)? {
-                return Ok(Some(lock));
-            }
-            if started.elapsed() >= wait {
-                return Ok(None);
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
+        Ok(HomeLock::take_waiting(home, LOCK_FILE, wait)?.map(|lock| Self { _lock: lock }))
     }
 }
 

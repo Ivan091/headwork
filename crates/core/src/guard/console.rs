@@ -31,6 +31,9 @@ pub fn admin_hint(sub: &str) -> &'static str {
         "update" => {
             "when the user asks for an update, use the `update` tool; a rollback (`--to`) is the user's"
         }
+        "release" => {
+            "when the user asks for a release in their own words, use the `release` tool; `--dry-run` is open"
+        }
         _ => "it is the user's: they type it in this pane as `! headwork ...`",
     }
 }
@@ -156,7 +159,7 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
         "gate" => matches!(next, Some("status" | "run")),
         "rule" => next == Some("test"),
         "restore" => rest.is_empty(),
-        "reap" | "clean" => flag("--dry-run"),
+        "reap" | "clean" | "release" => flag("--dry-run"),
         _ => false,
     }
 }

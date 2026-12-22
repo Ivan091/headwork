@@ -5,14 +5,16 @@
 //! worker's first action; the go is still the user's tap there, never the brief. A task that names
 //! a user-only command, in its brief or as an allow-ask, must be a main-only kind: publishing runs in the main checkout.
 //! A lead's part follows the same rule and may besides name only the user-only commands the user allowed its lead;
-//! such a part runs in the main checkout under its lead's main-only kind (`part_spawn`). A command in backticks that
-//! the words right before it forbid ("never run `x`") names nothing.
+//! such a part runs in the main checkout under its lead's main-only kind (`part_spawn`). `headwork release` is the
+//! exception ([`crate::release::COMMAND`]): it runs on GitHub, so a task of any kind may name it and ask for it.
+//! A command in backticks that the words right before it forbid ("never run `x`") names nothing.
 
 use std::fmt::Write as _;
 
 use crate::config::EXPLORE_KIND;
 use crate::guard::{ALLOW_HEADER, SimpleCommand, commands};
 use crate::names::{ProjectName, TaskName};
+use crate::release;
 
 /// The most questions one `AskUserQuestion` holds; more allow-asks become several asks, one after another.
 pub const QUESTIONS_PER_ASK: usize = 4;
@@ -24,7 +26,7 @@ pub struct GoFacts<'a> {
     pub project: &'a ProjectName,
     /// The project's main-only kinds.
     pub main_only: &'a [String],
-    /// Every configured user-only command pattern.
+    /// Every pattern an `Allow` ask may name ([`crate::Config::all_allowable`]).
     pub user_only: &'a [String],
     /// The task kind.
     pub kind: &'a str,
@@ -136,6 +138,7 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
     let named: Vec<String> = named_lines
         .iter()
         .map(|(pattern, _)| pattern.clone())
+        .filter(|pattern| needs_main_only(pattern))
         .chain(asks.iter().flat_map(|ask| ask.patterns.iter().cloned()))
         .collect();
     if let Some(allowed) = facts.lead_allowed
@@ -144,7 +147,7 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
         return Err(GoRefusal::NotLeadAllowed(pattern.clone()));
     }
     let explorer_quoting = facts.kind == EXPLORE_KIND && asks.is_empty();
-    match named.into_iter().next() {
+    match named.into_iter().find(|pattern| needs_main_only(pattern)) {
         Some(pattern)
             if !explorer_quoting && !facts.main_only.iter().any(|kind| kind == facts.kind) =>
         {
@@ -163,6 +166,19 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
         }
         _ => Ok(asks),
     }
+}
+
+/// Whether a user-only pattern runs in the main checkout and so needs a main-only kind: all but `headwork release`,
+/// which runs on GitHub.
+fn needs_main_only(pattern: &str) -> bool {
+    pattern != release::COMMAND
+}
+
+/// Whether an allow-ask command runs nothing that needs a main-only kind, by the rule of [`check_go`].
+#[must_use]
+pub fn runs_on_any_kind(command: &str, user_only: &[String]) -> bool {
+    allow_ask(command, user_only)
+        .is_ok_and(|ask| !ask.patterns.iter().any(|pattern| needs_main_only(pattern)))
 }
 
 /// Checks one allow-ask command on its own and returns it trimmed, as an item's allowed command is checked when set.
@@ -464,6 +480,45 @@ mod tests {
             allow_ask: &allow_ask,
             lead_allowed: Some(&lead_allowed),
         })
+    }
+
+    #[test]
+    fn a_headwork_release_forces_no_kind_and_may_be_asked_for() {
+        let project = ProjectName::new("headwork").unwrap();
+        let user_only = strings(&[release::COMMAND, "scripts/publish.sh"]);
+        let main_only = strings(&["publish"]);
+        let check = |brief: &str, allow_ask: &[&str], lead: Option<&[String]>| {
+            check_go(&GoFacts {
+                project: &project,
+                main_only: &main_only,
+                user_only: &user_only,
+                kind: "code",
+                brief,
+                allow_ask: &strings(allow_ask),
+                lead_allowed: lead,
+            })
+        };
+        assert_eq!(
+            check("Build `headwork release` and document it.", &[], None).unwrap(),
+            Vec::new(),
+            "a brief may name it"
+        );
+        assert_eq!(
+            check("Release it.", &[release::COMMAND], None)
+                .unwrap()
+                .len(),
+            1,
+            "and ask for it on any kind"
+        );
+        assert!(
+            check("Run `scripts/publish.sh` now.", &[], None).is_err(),
+            "other commands stay main-only"
+        );
+        assert!(
+            check("Release it.", &[release::COMMAND], Some(&[])).is_err(),
+            "a part asks for nothing its lead was not allowed"
+        );
+        check_allow_ask(release::COMMAND, &user_only).unwrap();
     }
 
     const USER_ONLY: &[&str] = &[

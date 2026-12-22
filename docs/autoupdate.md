@@ -10,7 +10,8 @@ below, the close of a task of the project and the tick's poll, no longer start `
   available (installed <tag>): ask the desk to update, or type `! headwork update`") and stands in the digest's "Needs you"
   at once. It is cleared when the installed build catches up, and replaced when a still newer release appears. A dev build
   has no release version, so it gets no reminder.
-- **The update, on ask.** `headwork update` by hand, or the `update` tool of the desk and the console (not workers): the
+- **The update, on ask.** `headwork release` ends with one unless told `--no-update`, a worker's allowed release included
+  ("Releasing: `headwork release`"). Otherwise `headwork update` by hand, or the `update` tool of the desk and the console (not workers): the
   user asks the desk or the console for it in their own words, and the tool starts the same detached `headwork update`,
   logged `update-triggered` with `by: desk` or `by: console`. A rollback (`--to <tag>`) is the user's alone and is not
   exposed. The CLI `headwork update` from a desk or console Bash line is refused by `desk-admin` / `console-admin`, whose
@@ -25,8 +26,52 @@ Status: built (steps 1 to 6, 2026-11-22); on since <date> once enabled: nothing 
 `[update] enabled = true` in the live config, and the tick trigger also waits for the tick to be scheduled.
 
 Since 2026-12-03 a release is made by hand (`docs/decisions/2026-12-03-release-by-hand.md`): a merge to master publishes
-nothing, and the user releases with `gh workflow run release.yml --ref master`, then `gh run watch`. Read "every merge"
-below as the plan as first written.
+nothing. Since 2026-12-22 it is made with `headwork release` or the `release` tool, on the user's word
+(`docs/decisions/2026-12-22-release-on-the-users-word.md`; next section). Read "every merge" below as the plan as first
+written.
+
+## Releasing: `headwork release`
+
+`headwork release [--no-update] [--dry-run] [--json]` (`ops/release.rs`; the decision is `decide` in
+`core/src/release.rs`, GitHub is `adapters/src/workflows.rs`) releases the newest commit of `master` of the `[update]`
+project's repository. The workflow (`release.yml`) and the branch are constants; no flag chooses what is released.
+
+1. It reads the newest `master` commit, the newest release, the `gate.yml` runs of the commit and the `release.yml` runs.
+2. It refuses when a release is queued or running, and when the newest release was built from that commit.
+3. The gate follows the `full-gate` rule: a run that no pull request started and that ended in `success`. A queued or
+   running one is waited for, 60 minutes in all; a commit without any such run gets 10 minutes for one to appear. A red
+   gate is refused with its URL. When every failed job got no runner (the test of `scripts/run-class.jq`, the
+   summary job `gate` left out when it had one), the refusal says so and names `gh run rerun <id> --failed`; it re-runs nothing itself.
+4. When `master` moves meanwhile, the checks start again on the new commit within the same 60 minutes.
+5. It lists the migration notes the release will carry; they do not block, nor do open asks.
+6. It dispatches the workflow, finds the run, and follows it to its end.
+7. When the release is out it runs the ordinary `headwork update`, unless `--no-update`.
+
+`--dry-run` prints the decision and changes nothing. One release runs at a time on a machine (`<home>/release.lock`, held
+until the update is done). A sandbox home is refused.
+
+| Event | When |
+|---|---|
+| `release-asked` | the `release` tool started the command: `by`, the arguments |
+| `release-triggered` | the workflow was dispatched: `by`, the commit, the run |
+| `release-published` | the release is out: its tag |
+| `release-failed` | the run ended without a release: its URL and the failed job |
+| `release-unwatched` | dispatched, but its run never showed up, GitHub could not be read, or the run outlasted 3 hours |
+| `release-refused` | nothing was dispatched: the reason, among them `timed-out`, `no-runner`, `unreadable` and `error` (the command itself failed) |
+
+Each result is sent to the user as a host notification. One that needs a look also raises the standing finding
+`release-failed`, which the next published release, or a call that finds nothing new, clears. After the dispatch a store
+that cannot be written ends nothing: it is told, and the release is followed on. An update that leaves the machine on its
+old build is told too.
+
+**The `release` tool** (`ops/mcp_release.rs`; `update`, default true) starts the command detached:
+
+- The desk and the console: only while the newest prompt of the session is one the user typed.
+- A worker: only on a task of the `[update]` project that is no part, review or exploration, after an `Allow` ask of its
+  own that names `headwork release`. One answer covers one release; a release refused before its dispatch does not use it up.
+
+Raw `gh workflow run release.yml` in a managed session is refused by the guard rule `release-raw`
+(`docs/headwork-guard-rules.md`). The user's own `! headwork release` and `gh` are not touched.
 
 Goal: every merge to master becomes a release on GitHub, and each machine (Windows here, the Mac through Zellij) installs
 it by itself, with no Rust toolchain, no login and no hand steps, while a broken build never replaces a working one.
@@ -76,8 +121,8 @@ public doc linking a private item fails before the push; that added about 8 seco
 
 ## Producing releases: GitHub Actions
 
-`.github/workflows/release.yml`, on `workflow_dispatch` only (no `push` trigger since 2026-12-03; the user starts it with
-`gh workflow run release.yml --ref master` and follows it with `gh run watch`). It builds the dispatched commit, and the
+`.github/workflows/release.yml`, on `workflow_dispatch` only (no `push` trigger since 2026-12-03; `headwork release` starts and
+follows it, "Releasing: `headwork release`"). It builds the dispatched commit, and the
 gate inside it must pass; the release notes come from `headwork release-notes` (`docs/release-notes.md`):
 
 1. **Gate and build**, a matrix of `windows-latest` (x86_64) and `macos-latest` (arm64): the toolchain from
@@ -268,8 +313,8 @@ So:
 - **Failure:** `update-failed`, a host notification (`host.notify`, as the tick does), a standing finding
   `update-failed` until a later release installs, the `doctor` check `update` as a warning, and the notifier tells the user. The old build keeps running; nothing was installed.
 - **Transient failures** say nothing until the third attempt fails.
-- **A failed release run on GitHub** is GitHub's to report (its e-mail on a failed workflow); the machines just see
-  no new release.
+- **A failed release run on GitHub** is told by the `headwork release` that started it (`release-failed`); one started
+  elsewhere is GitHub's to report (its e-mail on a failed workflow).
 - **Success:** `update-installed`, and, when plugin files changed ("new sessions get the new hooks at once, sessions started before keep the old ones until park and resume") or a migration ran, a host notification.
 - `headwork doctor`, new check `update`: enabled or not, the installed version, the newest release, the last result.
 

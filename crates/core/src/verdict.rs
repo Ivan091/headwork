@@ -114,6 +114,7 @@ impl RuleId {
             | Self::ReviewUnfinished
             | Self::SubagentOpus
             | Self::PrCommentRaw
+            | Self::ReleaseRaw
             | Self::SessionLinkAttribution => None,
         }
     }

@@ -601,7 +601,7 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
         return String::new();
     }
     let identity = Identity::recorded(call.session.id.clone(), call.session.role);
-    let tools = ToolView::new(store, &identity).names();
+    let tools = ToolView::new(store, call.env.config, &identity).names();
     if tools.is_empty() {
         return String::new();
     }
@@ -1158,6 +1158,45 @@ pub fn scope_for(
     Ok(scope)
 }
 
+/// What the rule `release-raw` needs, read only for a line that names `gh` and a workflow.
+///
+/// These are the repository headwork is released from and the folders of the other projects: their main checkouts and
+/// recorded worktrees.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn release_facts(
+    scope: &mut Scope,
+    store: &Store,
+    env: &HookEnv<'_>,
+    command: &str,
+) -> Result<()> {
+    let Some(repo) = env.config.update_repo() else {
+        return Ok(());
+    };
+    if !names_program(command, "gh") || !command.contains("workflow") {
+        return Ok(());
+    }
+    scope.release_repo = Some(repo.as_str().to_owned());
+    let released = &env.config.update.project;
+    scope.other_projects = env
+        .config
+        .projects
+        .iter()
+        .filter(|(name, _)| *name != released)
+        .map(|(_, project)| GuardPath::new(&slashed(&env.home.expand(&project.main))))
+        .collect();
+    for (task, worktree, _) in store.recorded_worktrees()? {
+        if store.task(task)?.project() != released {
+            scope
+                .other_projects
+                .push(GuardPath::new(&slashed(Path::new(&worktree.path))));
+        }
+    }
+    Ok(())
+}
+
 /// What the desk's guard needs: the project folders it may not change (each main checkout and every recorded worktree), the
 /// store files it may not write and the delivery scripts it may not run.
 fn desk_scope(scope: &mut Scope, store: &Store, env: &HookEnv<'_>) -> Result<()> {
@@ -1464,6 +1503,9 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             &call.cwd(),
             command,
         )?;
+        if let ToolCall::Bash { command, .. } | ToolCall::PowerShell { command } = parsed {
+            release_facts(&mut scope, store, call.env, command)?;
+        }
         if let Some(pad) = call.text("scratchpad_dir") {
             scope.writable.push(GuardPath::new(pad));
         }
@@ -2193,10 +2235,10 @@ fn close_go(asked: &Value, response: &Value) -> bool {
 }
 
 /// The user-only patterns an answered `Allow` ask grants: for each question headed `Allow` whose chosen answer starts
-/// with `Allow`, the configured user-only patterns that a command in backticks in the question runs.
+/// with `Allow`, the patterns ([`Config::all_allowable`]) that a command in backticks in the question runs.
 fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<String> {
     let answers = response.get("answers");
-    let user_only = config.all_user_only();
+    let user_only = config.all_allowable();
     let mut allowed: Vec<String> = questions(asked)
         .into_iter()
         .filter(|(_, header, _)| header.trim().eq_ignore_ascii_case(ALLOW_HEADER))

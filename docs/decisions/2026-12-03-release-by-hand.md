@@ -4,6 +4,9 @@
 
 The user releases with `gh workflow run release.yml --ref master`, then `gh run watch`.
 
+Since 2026-12-22 a session may release too, on the user's word (`docs/decisions/2026-12-22-release-on-the-users-word.md`);
+"manual only" stays.
+
 ## Reasons
 
 - Red macOS releases: 4 of the last 10 releases failed for macOS runner problems, not for the code.

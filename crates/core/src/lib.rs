@@ -30,6 +30,7 @@ pub mod pr_comments;
 pub mod process;
 pub mod proposals;
 pub mod reap;
+pub mod release;
 pub mod removal;
 pub mod restart;
 pub mod review;
