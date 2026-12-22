@@ -23,6 +23,7 @@ use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::workflows::{FIRST_FAKE_RUN, FakeWorkflows};
 use headwork_core::release::{COMMAND, Job, WAIT_LIMIT_MS};
+use headwork_core::update::format_utc;
 use headwork_core::{
     Actor, CloseMode, Config, FindingId, MergeMode, Model, PermissionMode, ProjectName, Role, Slug,
     TaskRequest, TaskShape,
@@ -380,8 +381,8 @@ fn a_refusal_dispatches_nothing_and_is_told() {
                     vec![
                         Job {
                             runner_name: None,
-                            created_at: Some("2026-12-22T14:00:00Z".to_owned()),
-                            completed_at: Some("2026-12-22T14:15:00Z".to_owned()),
+                            created_at: Some(format_utc(0)),
+                            completed_at: Some(format_utc(15 * 60_000)),
                             ..job("macos", "cancelled")
                         },
                         job("gate", "failure"),
