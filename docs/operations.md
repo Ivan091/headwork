@@ -517,14 +517,39 @@ The release's first job, `full-gate`, lists the `gate.yml` runs of the commit be
 --commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run the same jobs as a pull request: Windows in three partitions, and
 macOS; pull requests do not count) concluded `success`. Every job of the run must pass for that
 conclusion. Right after a merge the push run is still going, so wait for `gh run watch` on it, or rerun a failed one, before
-starting the release.
+starting the release. `scripts/require-green-gate.sh <sha>` makes that check, and its refusal says which case the newest
+such run is: none found; still queued or running; red only because no runner took some jobs (with the
+`gh run rerun <id> --failed` to run); or really failed (with the job names).
+
+### Runner shortages
+
+GitHub cancels a hosted job no runner took after 15 minutes. `scripts/unacquired-jobs.jq` finds such jobs and
+`scripts/run-class.jq` sorts a run's failed or cancelled jobs, leaving out the summary job `gate` when it had a runner:
+`unacquired` (no runner took any of them), `mixed`, `real` or `none`. `rerun-unacquired`, `master-red` and the release
+use it (`docs/decisions/2026-12-22-outlast-runner-shortages.md`). `rerun-unacquired` acts only on `unacquired`:
+
+- Attempts 1 and 2 are re-run at once, for gate and release runs, pull requests included.
+- From attempt 3, only a gate run of `push` or `schedule` on master whose commit is still the tip of master: the job
+  `retry-later` waits in the environment `unacquired-retry` (no runner is held), checks everything again and re-runs.
+- At attempt 12 the watcher run ends red with the run and `gh run rerun <id> --failed`; re-run it by hand.
+- Pull request and release runs that miss three times are re-run by hand.
+
+The environment needs its 45 minute wait timer, set once:
+
+```bash
+gh api -X PUT repos/Ivan091/headwork/environments/unacquired-retry -F wait_timer=45
+```
+
+Without it `retry-later` fails and re-runs nothing (fewer than 40 minutes passed since the attempt ended). Each wait adds an
+entry to the repository's Deployments list. A release whose other build was cancelled by fail-fast counts as `mixed` and
+needs a hand re-run.
 
 ### Master red
 
 `master-red.yml` runs when a `gate` run of `push` or `schedule` on master ends, in failure or in success (per-SHA
 concurrency, no cancel). `scripts/master-red.sh` does the work:
 
-- A run whose failed jobs all got no runner is left to `rerun-unacquired`.
+- A run of class `unacquired` (above) is left to `rerun-unacquired` at any attempt: no issue, comment or blamed pull request.
 - The first failure re-runs the failed jobs once (`gh run rerun --failed`), which absorbs a flake.
 - If the re-run (attempt 2) fails too, there is one rolling issue labelled `master-red`: the first red commit opens
   `master red since <short>`; later red runs comment on it with the sha, run, failing tests (nextest `FAIL`, `SIGABRT`,

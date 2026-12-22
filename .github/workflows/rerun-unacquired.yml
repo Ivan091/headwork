@@ -23,11 +23,29 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      delayed_attempt: ${{ steps.rerun.outputs.delayed_attempt }}
     steps:
       - uses: actions/checkout@v7
       - name: rerun jobs no runner acquired
+        id: rerun
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: bash scripts/rerun-unacquired.sh "$RUN_ID" $DRY_RUN
+
+  retry-later:
+    needs: rerun
+    if: needs.rerun.outputs.delayed_attempt != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: unacquired-retry
+    steps:
+      - uses: actions/checkout@v7
+      - name: check again after the wait, then rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+          ATTEMPT: ${{ needs.rerun.outputs.delayed_attempt }}
+        run: bash scripts/rerun-unacquired.sh "$RUN_ID" --after-wait "$ATTEMPT"

@@ -30,9 +30,10 @@ gh() {
 export -f gh
 
 run_master_red() {
+    local attempt="${FAKE_ATTEMPT:-1}"
     : >"$tmp/log"
     FAKE_GH_LOG="$tmp/log" FAKE_JOBS="$tmp/jobs.json" GITHUB_REPOSITORY=o/r RUN_ID=7 \
-        HEAD_SHA=0123456789abcdef CONCLUSION=failure RUN_ATTEMPT=1 bash "$here/master-red.sh" >"$tmp/out" 2>&1
+        HEAD_SHA=0123456789abcdef CONCLUSION=failure RUN_ATTEMPT="$attempt" bash "$here/master-red.sh" >"$tmp/out" 2>&1
 }
 
 expect_quiet_exit() {
@@ -80,5 +81,44 @@ fi
 FAKE_STATUS=completed expect_quiet_exit "first failure reruns"
 if ! grep -q 'run rerun 7 --failed' "$tmp/log"; then
     echo "first failure: master-red did not rerun the failed jobs" >&2
+    exit 1
+fi
+
+cat >"$tmp/jobs.json" <<'JSON'
+{"jobs":[
+ {"name":"macos","conclusion":"cancelled","runner_name":null,"steps":[],
+  "created_at":"2026-12-17T00:00:00Z","completed_at":"2026-12-17T00:15:00Z"},
+ {"name":"gate","conclusion":"failure","runner_name":"r","steps":[{"conclusion":"failure"}],
+  "created_at":"2026-12-17T00:15:00Z","completed_at":"2026-12-17T00:16:00Z"}]}
+JSON
+FAKE_STATUS=completed FAKE_ATTEMPT=2 expect_quiet_exit "shortage with the red summary job at attempt 2"
+if grep -q 'run rerun\|pr comment' "$tmp/log"; then
+    echo "shortage at attempt 2: master-red reran or blamed a pull request" >&2
+    exit 1
+fi
+
+cat >"$tmp/jobs.json" <<'JSON'
+{"jobs":[
+ {"name":"macos","conclusion":"failure","runner_name":"r","steps":[{"conclusion":"failure"}],
+  "created_at":"2026-12-17T00:00:00Z","completed_at":"2026-12-17T00:15:00Z"},
+ {"name":"gate","conclusion":"failure","runner_name":"r","steps":[{"conclusion":"failure"}],
+  "created_at":"2026-12-17T00:15:00Z","completed_at":"2026-12-17T00:16:00Z"}]}
+JSON
+FAKE_STATUS=completed FAKE_ATTEMPT=2 run_master_red || { cat "$tmp/out" >&2; exit 1; }
+if ! grep -q 'issue create' "$tmp/log"; then
+    echo "real failure at attempt 2: master-red opened no issue" >&2
+    exit 1
+fi
+
+cat >"$tmp/jobs.json" <<'JSON'
+{"jobs":[
+ {"name":"macos","conclusion":"cancelled","runner_name":null,"steps":[],
+  "created_at":"2026-12-17T00:00:00Z","completed_at":"2026-12-17T00:15:00Z"},
+ {"name":"test-windows (2)","conclusion":"failure","runner_name":"r","steps":[{"conclusion":"failure"}],
+  "created_at":"2026-12-17T00:00:00Z","completed_at":"2026-12-17T00:05:00Z"}]}
+JSON
+FAKE_STATUS=completed expect_quiet_exit "mixed first failure reruns"
+if ! grep -q 'run rerun 7 --failed' "$tmp/log"; then
+    echo "mixed first failure: master-red did not rerun the failed jobs" >&2
     exit 1
 fi

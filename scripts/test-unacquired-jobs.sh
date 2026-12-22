@@ -21,3 +21,36 @@ if [[ "$got" != "$want" ]]; then
     printf 'unacquired-jobs.jq: got %s, want %s\n' "$got" "$want" >&2
     exit 1
 fi
+
+source "$here/run-jobs.sh"
+
+job() {
+    local runner=null steps='[]'
+    if [[ "$3" == ran ]]; then
+        runner='"r"'
+        steps="[{\"conclusion\":\"$2\"}]"
+    fi
+    printf '{"name":"%s","conclusion":"%s","runner_name":%s,"steps":%s,' "$1" "$2" "$runner" "$steps"
+    printf '"created_at":"2026-12-01T10:00:00Z","completed_at":"2026-12-01T10:15:00Z"}'
+}
+
+expect_class() {
+    local want="$1" list got
+    shift
+    list="$(IFS=,; echo "$*")"
+    got="$(classify_jobs <<<"{\"jobs\":[$list]}" | jq -r .class | tr -d '\r')"
+    if [[ "$got" != "$want" ]]; then
+        printf 'run-class.jq: got %s, want %s for %s\n' "$got" "$want" "$list" >&2
+        exit 1
+    fi
+}
+
+summary="$(job gate failure ran)"
+waiting="$(job macos cancelled none)"
+broken="$(job test-windows failure ran)"
+expect_class unacquired "$waiting" "$summary" "$(job build-windows success ran)"
+expect_class mixed "$waiting" "$broken" "$summary"
+expect_class real "$broken" "$summary"
+expect_class real "$(job macos cancelled ran)" "$summary"
+expect_class none "$(job build-windows success ran)" "$summary"
+expect_class unacquired "$(job gate cancelled none)"
