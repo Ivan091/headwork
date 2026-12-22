@@ -5,12 +5,14 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use headwork_adapters::git::{GitHost, MergeAnswer, PrInfo};
 use headwork_adapters::proc;
 use headwork_adapters::runtime::{ENV_SESSION, ENV_TASK};
+use headwork_adapters::spawn::Logged as _;
 use headwork_core::config::{Config, Delivery};
 use headwork_core::guard::{MergeAsk, merge_ask, repo_from_url};
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
@@ -22,8 +24,6 @@ use headwork_core::wait::{
 };
 use headwork_core::{Actor, Mergeable, ProjectName, PullState, ReviewDecision};
 use headwork_store::{PrSeen, Store, TaskId};
-
-use super::hook::Git;
 
 /// Exit code: the event happened.
 pub const EXIT_HOLDS: u8 = 0;
@@ -521,31 +521,66 @@ fn held(
     }
 }
 
+/// What one `git` run in the folder said; `Err` when it did not start or exited with a failure.
+fn ask_git(dir: &Path, args: &[&str]) -> Result<String, (Option<i32>, String)> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("LC_ALL", "C")
+        .output_logged()
+        .map_err(|error| (None, error.to_string()))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err((
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ))
+    }
+}
+
 /// Why the folder's branch is not what the pull request would merge: it is on the pull request's branch and its HEAD is
-/// not the pull request's head. A folder elsewhere has nothing to say.
+/// not the pull request's head, or `git` cannot say. A folder outside a repository, or on another or no branch, has
+/// nothing to say.
 fn unpushed(dir: &Path, seen: &PrInfo) -> Option<String> {
-    let folder = dir.to_str()?;
     let branch = seen.facts.branch.as_deref()?;
-    if Git::run(folder, &["rev-parse", "--abbrev-ref", "HEAD"]).as_deref() != Some(branch) {
+    let unread = |why: &str| {
+        Some(format!(
+            "could not compare this folder with the pull request's head: {why}"
+        ))
+    };
+    let current = match ask_git(dir, &["symbolic-ref", "-q", "HEAD"]) {
+        Ok(current) => current,
+        Err((Some(1), why)) if why.is_empty() => return None,
+        Err((_, why))
+            if why.contains("not a git repository") && std::env::var_os("GIT_DIR").is_none() =>
+        {
+            return None;
+        }
+        Err((_, why)) => return unread(&why),
+    };
+    if current != format!("refs/heads/{branch}") {
         return None;
     }
-    let origin = Git::run(folder, &["remote", "get-url", "origin"]);
-    let elsewhere = origin
+    let elsewhere = ask_git(dir, &["remote", "get-url", "origin"])
+        .ok()
         .as_deref()
         .and_then(repo_from_url)
         .is_some_and(|repo| !repo.eq_ignore_ascii_case(&seen.repo));
     if elsewhere {
         return None;
     }
-    let local = Git::run(folder, &["rev-parse", "HEAD"]);
-    match (local, seen.facts.head_sha.as_deref()) {
-        (Some(local), Some(head)) if local == head => None,
-        (Some(local), Some(head)) => Some(format!(
+    let local = match ask_git(dir, &["rev-parse", "HEAD"]) {
+        Ok(local) => local,
+        Err((_, why)) => return unread(&why),
+    };
+    match seen.facts.head_sha.as_deref() {
+        Some(head) if local == head => None,
+        Some(head) => Some(format!(
             "HEAD of {branch} here is {local} but the pull request's head is {head}: push first"
         )),
-        _ => Some(format!(
-            "could not read HEAD of {branch} to compare it with the pull request's head: push first"
-        )),
+        None => unread("the host names no head commit"),
     }
 }
 
@@ -664,7 +699,7 @@ fn still_refused(
     text: String,
     err: &mut impl Write,
 ) -> Result<Ended> {
-    if merging.refused.is_none() {
+    if !merging.refusals.is_failing() {
         writeln!(err, "headwork wait: waiting, the merge was refused: {text}")?;
     }
     let over = merging.refusals.failed(at);
@@ -1348,6 +1383,7 @@ mod tests {
 #[path = "wait_merge_tests.rs"]
 #[expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "tests fail loudly on an unexpected error"
 )]
 mod merge_tests;

@@ -287,6 +287,9 @@ fn a_folder_on_the_branch_with_an_unpushed_commit_is_refused_at_the_start() {
     );
     run_git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "one"]);
     let head = run_git(dir.path(), &["rev-parse", "HEAD"]);
+    run_git(dir.path(), &["tag", "topic"]);
+    let below = dir.path().join("sub");
+    std::fs::create_dir(&below).unwrap();
     for (pushed, code) in [(head.as_str(), EXIT_HOLDS), ("c1", EXIT_CANNOT_TELL)] {
         let git = green();
         git.set("topic", open_pr(pushed));
@@ -295,7 +298,7 @@ fn a_folder_on_the_branch_with_an_unpushed_commit_is_refused_at_the_start() {
             &mut Steps::new(|_| {}),
             &mut store,
             &git,
-            dir.path(),
+            &below,
             &options(Caller::Alone),
         );
         assert_eq!(ran.code, code, "{pushed}: {}", ran.err);
@@ -620,8 +623,18 @@ fn the_session_s_task_holds_when_the_variable_is_gone_and_a_mismatch_refuses() {
     store.record_session(&session, Actor::User).unwrap();
     let deliver = |_: &ProjectName| Ok(None);
     assert_eq!(Caller::resolve(&store, None, Some("s9"), deliver), of(task));
-    assert!(matches!(
-        Caller::resolve(&store, Some("999"), Some("s9"), deliver),
-        Caller::Unreadable(_)
-    ));
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    let config = Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap();
+    let mut other = request(headwork_core::MergeMode::Auto);
+    other.request.slug = headwork_core::Slug::new("other").unwrap();
+    let other = store
+        .create_task(&config, &other, Actor::User)
+        .unwrap()
+        .id
+        .0
+        .to_string();
+    let Caller::Unreadable(why) = Caller::resolve(&store, Some(&other), Some("s9"), deliver) else {
+        panic!("another task than the session's must refuse");
+    };
+    assert!(why.contains("is not the task of this session"), "{why}");
 }

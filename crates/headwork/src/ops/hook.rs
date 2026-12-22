@@ -153,7 +153,7 @@ pub trait GitProbe: std::fmt::Debug {
 pub struct Git;
 
 impl Git {
-    pub(super) fn run(dir: &str, args: &[&str]) -> Option<String> {
+    fn run(dir: &str, args: &[&str]) -> Option<String> {
         let output = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -2231,12 +2231,12 @@ impl Waited {
             .rev()
             .filter(|pr| pr.state == PullState::Open.as_str())
             .collect();
-        let review = store
+        let open = store
             .open_review(task.id)?
-            .filter(|review| {
-                review.task_id == task.id
-                    && matches!(review.state, ReviewState::Running | ReviewState::Rechecking)
-            })
+            .filter(|review| review.task_id == task.id);
+        let review = open
+            .as_ref()
+            .filter(|review| matches!(review.state, ReviewState::Running | ReviewState::Rechecking))
             .map(|review| review.id);
         Ok(Self {
             prs,
@@ -2244,7 +2244,7 @@ impl Waited {
             review,
             job: super::jobs::running_job_id(store, task.id)?,
             merges: config.project(task.project()).map(|project| {
-                review.is_none()
+                open.is_none()
                     && task.merge == MergeMode::Auto
                     && matches!(project.deliver, Delivery::Pr)
             }),

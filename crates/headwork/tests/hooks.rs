@@ -8500,6 +8500,40 @@ fn review_world() -> World {
     world(&format!("{NO_PRESENCE}{REVIEWS}"), false)
 }
 
+#[test]
+fn a_stop_names_no_merging_wait_while_a_review_of_the_task_is_open() {
+    let mut w = review_world();
+    w.start();
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    for project in w.config.projects.values_mut() {
+        project.deliver = headwork_core::config::Delivery::Pr;
+    }
+    open_pr(&mut w, 157);
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    for state in ["delivered", "asking"] {
+        set_review_state(&w, review.id, state);
+        let reason = stop_deny(&mut w, state).unwrap();
+        assert!(
+            reason.contains("headwork wait --checks"),
+            "{state}: {reason}"
+        );
+        assert!(!reason.contains("--merge`"), "{state}: {reason}");
+    }
+    set_review_state(&w, review.id, "done");
+    let reason = stop_deny(&mut w, "done").unwrap();
+    assert!(reason.contains("--merge`"), "{reason}");
+}
+
 fn set_review_state(w: &World, id: i64, state: &str) {
     let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
     db.execute(

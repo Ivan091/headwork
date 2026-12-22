@@ -1555,25 +1555,18 @@ pub fn parse_pr_text(text: &str) -> Result<String, serde_json::Error> {
 /// known whether it merged.
 #[must_use]
 pub fn gave_no_answer(stderr: &str) -> bool {
-    let text = stderr.to_lowercase();
-    [
-        "http 5",
-        "502 bad gateway",
-        "503 service",
-        "504 gateway",
-        "something went wrong",
-        "error connecting",
-        "connection",
-        "dial tcp",
-        "no such host",
-        "timeout",
-        "timed out",
-        "tls",
-        "unexpected eof",
-        ": eof",
-    ]
-    .iter()
-    .any(|part| text.contains(part))
+    stderr.lines().any(|line| {
+        let line = line.trim().to_lowercase();
+        [
+            "post \"https://",
+            "get \"https://",
+            "error connecting to ",
+            "http 5",
+            "graphql: something went wrong",
+        ]
+        .iter()
+        .any(|start| line.starts_with(start))
+    })
 }
 
 #[derive(Deserialize)]
@@ -2744,14 +2737,17 @@ M #2"
         for lost in [
             "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
             "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host",
-            "read tcp: connection reset by peer",
+            "Post \"https://api.github.com/graphql\": read tcp: connection reset by peer",
+            "error connecting to api.github.com\ncheck your internet connection",
             "GraphQL: Something went wrong while executing your query.",
         ] {
             assert!(gave_no_answer(lost), "{lost}");
         }
         for answered in [
-            "GraphQL: Required status check \"gate\" is expected. (mergePullRequest)",
-            "Pull request #5 is not mergeable: the base branch policy prohibits the merge.",
+            "GraphQL: Required status check \"tls-tests\" is expected. (mergePullRequest)",
+            "GraphQL: Required status check \"timeout-tests\" is expected. (mergePullRequest)",
+            "X Pull request x/connection-pool#5 is not mergeable: the merge commit cannot be cleanly created.",
+            "X Pull request rustls/rustls#5 is not mergeable: the base branch policy prohibits the merge.",
             "HTTP 403: Resource not accessible",
         ] {
             assert!(!gave_no_answer(answered), "{answered}");
