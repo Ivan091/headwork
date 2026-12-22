@@ -3,6 +3,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd; })"
 source "$here/failing-tests.sh"
+source "$here/run-jobs.sh"
 
 repo="${GITHUB_REPOSITORY:?}"
 run_id="${RUN_ID:?}"
@@ -27,13 +28,10 @@ if [ "$conclusion" = "success" ]; then
 fi
 
 attempt="${RUN_ATTEMPT:?}"
-jobs_api="repos/$repo/actions/runs/$run_id/jobs?filter=latest&per_page=100"
-jobs_json="$(gh api "$jobs_api" --paginate | jq -s '{jobs: map(.jobs) | add}')"
-failed_names="$(jq -c '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | sort' <<<"$jobs_json")"
-min_wait="${UNACQUIRED_MIN_SECONDS:-840}"
-unacquired="$(jq -c --argjson min "$min_wait" "$(cat "$here/unacquired-jobs.jq")" <<<"$jobs_json" | jq -c 'sort')"
-if [ "$failed_names" != "[]" ] && [ "$failed_names" = "$unacquired" ]; then
-    echo "every failed job got no runner; rerun-unacquired handles it"
+jobs_json="$(run_jobs "$repo" "$run_id")"
+class="$(classify_jobs <<<"$jobs_json" | jq -r .class | tr -d '\r')"
+if [ "$class" = "unacquired" ]; then
+    echo "the failed jobs got no runner; rerun-unacquired handles it"
     exit 0
 fi
 

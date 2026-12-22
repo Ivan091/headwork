@@ -165,6 +165,8 @@ bash scripts/test-release-ancestry.sh
 bash scripts/test-pr-body.sh
 bash scripts/test-unacquired-jobs.sh
 bash scripts/test-master-red.sh
+bash scripts/test-rerun-unacquired.sh
+bash scripts/test-require-green-gate.sh
 cargo run -q --locked -p headwork -- migrate check .
 if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && -f "${GITHUB_EVENT_PATH:-}" ]]; then
   body_file=$(mktemp)

@@ -5,3 +5,5 @@
 Chosen over a job-level `timeout-minutes` plus retry because a timeout cannot tell queueing from running, and a retry inside the matrix would change the job names that the required checks `gate (windows-latest)` and `gate (macos-latest)` report under. The re-run keeps the same run, so the check names, the required checks and the release smoke test are unchanged.
 
 Limits: the re-run starts only after the 15-minute wait, so a stuck job still costs that time; a run superseded by `cancel-in-progress` ends early and is skipped by the 14-minute rule; a job queued longer than the wait but cancelled by hand is re-run too; a `workflow_run` workflow only acts from the default branch, so the first effect is after this change merges. Test it with `scripts/test-unacquired-jobs.sh` (part of `check.sh`) or `gh workflow run rerun-unacquired.yml -f run_id=<id> -f dry_run=true`.
+
+Which runs are re-run and how often was replaced by `2026-12-22-outlast-runner-shortages.md`.
