@@ -65,7 +65,7 @@ use headwork_core::{
     Actor, CloseMode, Config, ConsoleConfig, Decision, DeskConfig, Effort, FindingId, MergeMode,
     Model, PermissionMode, Platform, ProjectName, Role, Slug, TaskRequest,
 };
-use headwork_store::{AskId, EventFilter, Store, TaskId};
+use headwork_store::{AskId, EVENT_ITEM_TOOL_CALL, EventFilter, Store, TaskId};
 
 /// Manages Claude Code sessions with hard rules in code.
 #[derive(Debug, Parser)]
@@ -2819,7 +2819,7 @@ fn log(
         },
         None => None,
     };
-    let mut events = store.events(EventFilter { task, limit })?;
+    let mut events = store.events_without(EventFilter { task, limit }, &[EVENT_ITEM_TOOL_CALL])?;
     for event in &mut events {
         if event.kind != "task-created"
             || !event

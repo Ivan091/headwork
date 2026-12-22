@@ -1288,7 +1288,8 @@ What agents produce for an item is stored on it in `item_outputs` (added to migr
 `core::backlog::OutputKind`: `report`, `plan`, `decision`, `preview`, `render`, `note`, `pr_summary`, `review_summary` or
 `link`; a new kind is a new word in code, never a migration. `meta` is a JSON object of free facts. Rows are immutable: a new
 output of the same item and kind with the same `path` (or, without a path, the same title) replaces the current one, which
-gets `superseded_by` and stays in the history. Each store logs `item-output-added`.
+gets `superseded_by` and stays in the history; the writer's own output comes first, and a review task replaces none but its
+own. Each store logs `item-output-added`.
 
 The store row is authoritative and a file is its export, as `backlog.md` is the export of the backlog. `output_exports`
 keeps, per path, the hash headwork last wrote. Writing a body to its file does nothing when the file already holds it,

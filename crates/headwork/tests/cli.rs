@@ -114,6 +114,31 @@ fn graph_json_draws_the_user_on_an_empty_store() {
 }
 
 #[test]
+fn log_leaves_out_item_tool_calls() {
+    let home = home_with_fixture();
+    assert!(headwork(home.path(), &["log"]).status.success(), "synced");
+    headwork::home::Home::at(Some(home.path().to_path_buf()))
+        .unwrap()
+        .open_store()
+        .unwrap()
+        .append_event(
+            headwork_core::Actor::Hook,
+            None,
+            None,
+            headwork_store::EVENT_ITEM_TOOL_CALL,
+            &serde_json::json!({ "tool": "item_show", "ok": true, "chars": 1 }),
+        )
+        .unwrap();
+    let output = headwork(home.path(), &["log", "--limit", "1"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("projects-synced"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn log_shows_the_project_sync() {
     let home = home_with_fixture();
     let output = headwork(home.path(), &["log"]);

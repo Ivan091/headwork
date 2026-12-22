@@ -10640,14 +10640,51 @@ fn a_reviewer_part_stores_its_report_on_the_item_of_the_task_it_reviews() {
         .with_via(headwork_core::backlog::MoveVia::Spawn)
     };
     w.store.move_backlog_item(id, &start).unwrap();
-    let identity = reviewer(&w, &part);
+    let report = |title: &str, body: &str| json!({ "kind": "report", "title": title, "body": body, "id": id });
+    let plan = |body: &str| json!({ "kind": "plan", "title": "Plan", "body": body, "path": "S:/elsewhere/plan.md", "id": id });
+    for arguments in [report("Review report", "worker"), plan("worker")] {
+        let identity = worker_identity(&w);
+        let (is_error, text) = w.tool(identity, "item_output_add", &arguments);
+        assert!(!is_error, "{text}");
+    }
+    for arguments in [
+        report("Review report", "first"),
+        report("Review report", "clean"),
+        plan("reviewer"),
+    ] {
+        let identity = reviewer(&w, &part);
+        let (is_error, text) = w.tool(identity, "item_output_add", &arguments);
+        assert!(!is_error, "{text}");
+    }
+    let bodies = |w: &World| {
+        let mut bodies: Vec<String> = w
+            .store
+            .item_outputs(id)
+            .unwrap()
+            .current
+            .into_iter()
+            .map(|output| output.body)
+            .collect();
+        bodies.sort();
+        bodies
+    };
+    assert_eq!(
+        bodies(&w),
+        ["clean", "reviewer", "worker", "worker"],
+        "a reviewer replaces only what it wrote"
+    );
+    let identity = worker_identity(&w);
     let (is_error, text) = w.tool(
         identity,
         "item_output_add",
-        &json!({ "kind": "report", "title": "Review report", "body": "clean" }),
+        &report("Review report", "again"),
     );
     assert!(!is_error, "{text}");
-    assert_eq!(w.store.item_outputs(id).unwrap().current.len(), 1);
+    assert_eq!(
+        bodies(&w),
+        ["again", "clean", "reviewer", "worker"],
+        "the worker replaces its own, not the newer one of the reviewer"
+    );
     let identity = reviewer(&w, &part);
     let (is_error, text) = w.tool(
         identity,

@@ -7,7 +7,7 @@
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::{PlannedStart, Role};
-use headwork_store::EventFilter;
+use headwork_store::{EVENT_ITEM_TOOL_CALL, EventFilter};
 use serde_json::{Value, json};
 
 use super::actions::{self, ActionPath, ItemVerb, WriteAction, WritePath};
@@ -1174,7 +1174,11 @@ impl Server<'_> {
                 .unwrap_or(50)
                 .clamp(1, 500),
         )?;
-        to_text(&self.store.events(EventFilter { task, limit })?)
+        to_text(
+            &self
+                .store
+                .events_without(EventFilter { task, limit }, &[EVENT_ITEM_TOOL_CALL])?,
+        )
     }
 
     fn console_usage(&self, args: &Value) -> Result<String> {

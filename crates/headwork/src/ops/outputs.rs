@@ -161,14 +161,20 @@ pub fn item_of(store: &Store, task: &Task, named: Option<i64>) -> Result<i64> {
     match named {
         Some(id) if targets.allowed.contains(&id) => Ok(id),
         Some(id) => bail!("your task does not work on item #{id}; you may add to {allowed}"),
-        None => targets.default.ok_or_else(|| {
-            anyhow!(
-                "your task works on several backlog items ({:?} now, {:?} before): pass `id`, one of {allowed}",
-                targets.own.live,
-                targets.own.past
-            )
-        }),
+        None => targets
+            .default
+            .ok_or_else(|| anyhow!(no_default(&targets.own, &allowed))),
     }
+}
+
+/// Why a task with these own items has no default item for an output, naming the `allowed` ones.
+fn no_default(own: &TaskItems, allowed: &str) -> String {
+    let why = if own.live.is_empty() && own.past.is_empty() {
+        "your task is linked to no backlog item of its own"
+    } else {
+        "your task works on several backlog items"
+    };
+    format!("{why}, so there is no default one: pass `id`, one of {allowed}")
 }
 
 /// The form a path is stored and compared in: trimmed, `~` expanded, forward slashes.
@@ -1222,4 +1228,24 @@ pub fn backfill(store: &mut Store, env: &Env<'_>, apply: bool) -> Result<Backfil
         applied: apply,
         candidates,
     })
+}
+
+#[cfg(test)]
+mod no_default_tests {
+    use super::*;
+
+    #[test]
+    fn the_refusal_says_whether_the_task_has_items_of_its_own() {
+        for (live, past, why) in [
+            (vec![], vec![], "linked to no backlog item of its own"),
+            (vec![1, 2], vec![], "works on several backlog items"),
+            (vec![], vec![1, 2], "works on several backlog items"),
+        ] {
+            let text = no_default(&TaskItems { live, past }, "#3, #4");
+            assert!(
+                text.contains(why) && text.ends_with("pass `id`, one of #3, #4"),
+                "{text}"
+            );
+        }
+    }
 }

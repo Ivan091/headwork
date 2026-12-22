@@ -4,6 +4,7 @@
 
 use headwork_core::Actor;
 use headwork_core::backlog::{MAX_OUTPUT_TITLE, OutputDraft, OutputKind, check_output};
+use headwork_core::config::REVIEW_KIND;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
@@ -199,8 +200,8 @@ pub(crate) fn outputs_of(conn: &Connection, item_id: i64) -> Result<ItemOutputs,
 
 impl Store {
     /// Stores an output on its item and, in the same transaction, marks the current output it replaces: the one of the
-    /// same item and kind with the same `path` when the new one has a path, else the same title. Logs
-    /// [`EVENT_OUTPUT_ADDED`].
+    /// same item and kind with the same `path` when the new one has a path, else the same title; the writing task's own
+    /// comes first, and a review task replaces no other than its own. Logs [`EVENT_OUTPUT_ADDED`].
     ///
     /// # Errors
     ///
@@ -385,6 +386,14 @@ const fn supersedes_by_title(kind: OutputKind, replaces: Replaces) -> bool {
     }
 }
 
+fn is_review_task(conn: &Connection, task_id: Option<i64>) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND kind = ?2)",
+        params![task_id, REVIEW_KIND],
+        |row| row.get(0),
+    )?)
+}
+
 pub(crate) fn add_output_in(
     tx: &Connection,
     new: &NewOutput<'_>,
@@ -415,19 +424,27 @@ fn add_output_with(
     let url = new.url.map(str::trim).filter(|url| !url.is_empty());
     let title = new.title.trim();
     require_item(tx, new.item_id)?;
+    let own_only = is_review_task(tx, new.task_id)?;
     let replaced: Option<i64> = match path {
-        Some(path) => tx.query_row(
-            "SELECT max(id) FROM item_outputs WHERE item_id = ?1 AND kind = ?2 AND path = ?3 AND superseded_by IS NULL",
-            params![new.item_id, new.kind.as_str(), path],
-            |row| row.get(0),
-        )?,
         None if !supersedes_by_title(new.kind, rule) => None,
-        None => tx.query_row(
-            "SELECT max(id) FROM item_outputs
-             WHERE item_id = ?1 AND kind = ?2 AND path IS NULL AND title = ?3 AND superseded_by IS NULL",
-            params![new.item_id, new.kind.as_str(), title],
-            |row| row.get(0),
-        )?,
+        _ => tx
+            .query_row(
+                "SELECT id FROM item_outputs
+                 WHERE item_id = ?1 AND kind = ?2 AND superseded_by IS NULL
+                   AND CASE WHEN ?3 IS NULL THEN path IS NULL AND title = ?4 ELSE path = ?3 END
+                   AND (NOT ?6 OR task_id IS ?5)
+                 ORDER BY task_id IS ?5 DESC, id DESC LIMIT 1",
+                params![
+                    new.item_id,
+                    new.kind.as_str(),
+                    path,
+                    title,
+                    new.task_id,
+                    own_only
+                ],
+                |row| row.get(0),
+            )
+            .optional()?,
     };
     tx.execute(
         &format!(

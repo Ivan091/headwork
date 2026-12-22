@@ -237,6 +237,30 @@ fn the_read_tools_work_without_a_task() {
 }
 
 #[test]
+fn the_log_tool_leaves_out_item_tool_calls() {
+    let mut w = world();
+    w.store
+        .append_event(
+            Actor::Hook,
+            None,
+            Some(WORKER),
+            headwork_store::EVENT_ITEM_TOOL_CALL,
+            &json!({ "tool": "item_show", "ok": true, "chars": 1 }),
+        )
+        .unwrap();
+    let (is_error, text) = w.console("log", &json!({ "limit": 1 }));
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("projects-synced") || text.contains("session"),
+        "the limit counts only what is shown: {text}"
+    );
+    assert!(
+        !text.contains(headwork_store::EVENT_ITEM_TOOL_CALL),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_console_add_then_cancel_logs_every_event_as_the_console() {
     let mut w = world();
     let mark = w.last_event();
