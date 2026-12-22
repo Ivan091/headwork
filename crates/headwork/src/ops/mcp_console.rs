@@ -293,7 +293,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_block",
-        description: "Block an item for a decision or an event.",
+        description: "Block an item for a decision or an event; on an item already blocked for one, replaces its reason and note.",
         schema: || {
             object(
                 json!({
@@ -542,7 +542,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
 ];
 
-fn definition(name: &str) -> Option<&'static ToolDef> {
+pub(super) fn definition(name: &str) -> Option<&'static ToolDef> {
     CONSOLE_TOOLS
         .iter()
         .chain(TOOLS.iter())

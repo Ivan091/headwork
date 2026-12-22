@@ -10,6 +10,7 @@ pub mod board_json;
 pub mod build_watch;
 pub mod clean;
 pub mod close;
+mod coerce;
 pub mod config_file;
 pub mod console;
 pub mod control;

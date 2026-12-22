@@ -836,3 +836,62 @@ fn a_console_stores_an_output_on_the_item_it_names() {
     assert_eq!(stored[0].created_by, "console");
     assert_eq!(stored[0].task_id, None);
 }
+
+fn added_idea(w: &mut World, text: &str) -> i64 {
+    w.console(
+        "backlog_add",
+        &json!({ "project": "demo", "text": text, "start": "idea" }),
+    );
+    w.store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .last()
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_numeric_string_and_a_single_value_are_accepted() {
+    let mut w = world();
+    let id = added_idea(&mut w, "Weigh it");
+    let (is_error, text) = w.console(
+        "item_show",
+        &json!({ "id": id.to_string(), "include": "asks" }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.console(
+        "backlog_cancel",
+        &json!({ "ids": id.to_string(), "reason": "no" }),
+    );
+    assert!(!is_error, "{text}");
+}
+
+#[test]
+fn blocking_a_blocked_item_replaces_the_note_and_a_refused_start_names_the_next_step() {
+    let mut w = world();
+    let id = added_idea(&mut w, "Weigh it");
+    let (is_error, text) = w.console("backlog_start", &json!({ "id": id }));
+    assert!(
+        is_error
+            && text.contains("never analyzed")
+            && text.contains("backlog_analyze")
+            && text.contains("`now`"),
+        "{text}"
+    );
+    for (reason, note) in [("decision", "first"), ("event", "second")] {
+        let (is_error, text) = w.console(
+            "backlog_block",
+            &json!({ "id": id, "reason": reason, "note": note }),
+        );
+        assert!(!is_error, "{text}");
+    }
+    let (_, shown) = w.console("item_show", &json!({ "id": id }));
+    assert!(
+        shown.contains("\"second\"") && !shown.contains("\"first\""),
+        "{shown}"
+    );
+    let (is_error, text) = w.console("backlog_unblock", &json!({ "id": id }));
+    assert!(!is_error, "{text}");
+    let (_, shown) = w.console("item_show", &json!({ "id": id }));
+    assert!(shown.contains("\"status\": \"backlog\""), "{shown}");
+}

@@ -1087,6 +1087,16 @@ impl<'a> Server<'a> {
             bail!("this session is not managed by headwork: its tools are unavailable");
         };
         let session = session.to_owned();
+        let definition = if matches!(role, Role::Console | Role::Desk) {
+            super::mcp_console::definition(name)
+        } else {
+            TOOLS.iter().find(|tool| tool.name == name)
+        };
+        let mut args = args.clone();
+        if let Some(tool) = definition {
+            super::coerce::shape(&(tool.schema)(), &mut args);
+        }
+        let args = &args;
         if name == PROPOSALS_TOOL {
             return self.proposals_tool(&session, role, args);
         }
