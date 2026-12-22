@@ -1563,6 +1563,11 @@ pub fn gave_no_answer(stderr: &str) -> bool {
             "error connecting to ",
             "http 5",
             "graphql: something went wrong",
+            "unexpected eof",
+            "read tcp ",
+            "write tcp ",
+            "stream error:",
+            "http2:",
         ]
         .iter()
         .any(|start| line.starts_with(start))
@@ -2740,6 +2745,11 @@ M #2"
             "Post \"https://api.github.com/graphql\": read tcp: connection reset by peer",
             "error connecting to api.github.com\ncheck your internet connection",
             "GraphQL: Something went wrong while executing your query.",
+            "unexpected EOF",
+            "read tcp 10.0.0.2:51000->140.82.112.6:443: wsarecv: An existing connection was forcibly closed.",
+            "write tcp 10.0.0.2:51000->140.82.112.6:443: write: broken pipe",
+            "stream error: stream ID 1; CANCEL",
+            "http2: client connection lost",
         ] {
             assert!(gave_no_answer(lost), "{lost}");
         }
