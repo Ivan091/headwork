@@ -10659,3 +10659,19 @@ fn a_reviewer_part_stores_its_report_on_the_item_of_the_task_it_reviews() {
         "{text}"
     );
 }
+
+#[test]
+fn a_command_that_reads_ticket_tables_from_the_database_is_counted() {
+    let mut w = world("", false);
+    w.start();
+    w.pre(
+        "Bash",
+        &json!({ "command": "sqlite3 state.db 'select * from item_outputs'" }),
+    );
+    w.pre("Bash", &json!({ "command": "git status" }));
+    let counts = w
+        .store
+        .tool_counts("2000-01-01T00:00:00Z", None, 20_000)
+        .unwrap();
+    assert_eq!(counts.db_reads, 1);
+}

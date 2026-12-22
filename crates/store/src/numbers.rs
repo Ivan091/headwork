@@ -75,6 +75,31 @@ pub struct TickPass {
 /// Days a recorded pass is kept.
 const TICK_PASS_KEEP_DAYS: u32 = 120;
 
+/// The event of one MCP call of an item or board tool (`tool`, `ok`, `chars`: the size of the answer).
+pub const EVENT_ITEM_TOOL_CALL: &str = "item-tool-call";
+
+/// The event of a shell command of a managed session that reads ticket tables straight from the database.
+pub const EVENT_TICKET_DB_READ: &str = "ticket-db-read";
+
+/// What agents did with the item and board tools in one window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToolCounts {
+    /// Item and board tool calls.
+    pub calls: u64,
+    /// Those that failed or were refused.
+    pub failed: u64,
+    /// `item_output_add` calls.
+    pub output_adds: u64,
+    /// Those refused.
+    pub outputs_refused: u64,
+    /// `item_show` calls that answered.
+    pub shows: u64,
+    /// Those whose answer was large.
+    pub large_shows: u64,
+    /// Commands that read ticket tables from the database.
+    pub db_reads: u64,
+}
+
 fn count(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
@@ -135,6 +160,51 @@ impl Store {
                 })
             })?
             .collect::<Result<_, _>>()?)
+    }
+
+    /// The tool use at or after `since` and before `until` (no end when `None`); an `item_show` answer over
+    /// `large` characters counts as large.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn tool_counts(
+        &self,
+        since: &str,
+        until: Option<&str>,
+        large: u64,
+    ) -> Result<ToolCounts, StoreError> {
+        let large = i64::try_from(large).unwrap_or(i64::MAX);
+        let sql = format!(
+            "WITH c AS (
+                 SELECT type, json_extract(data, '$.tool') AS tool, json_extract(data, '$.ok') AS ok,
+                        json_extract(data, '$.chars') AS chars
+                 FROM events
+                 WHERE type IN ('{EVENT_ITEM_TOOL_CALL}', '{EVENT_TICKET_DB_READ}') AND at >= ?1
+                   AND (?2 IS NULL OR at < ?2)
+             )
+             SELECT COUNT(*) FILTER (WHERE type = '{EVENT_ITEM_TOOL_CALL}'),
+                    COUNT(*) FILTER (WHERE type = '{EVENT_ITEM_TOOL_CALL}' AND NOT ok),
+                    COUNT(*) FILTER (WHERE tool = 'item_output_add'),
+                    COUNT(*) FILTER (WHERE tool = 'item_output_add' AND NOT ok),
+                    COUNT(*) FILTER (WHERE tool = 'item_show' AND ok),
+                    COUNT(*) FILTER (WHERE tool = 'item_show' AND ok AND chars > ?3),
+                    COUNT(*) FILTER (WHERE type = '{EVENT_TICKET_DB_READ}')
+             FROM c"
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params![since, until, large], |row| {
+                Ok(ToolCounts {
+                    calls: count(row.get(0)?),
+                    failed: count(row.get(1)?),
+                    output_adds: count(row.get(2)?),
+                    outputs_refused: count(row.get(3)?),
+                    shows: count(row.get(4)?),
+                    large_shows: count(row.get(5)?),
+                    db_reads: count(row.get(6)?),
+                })
+            })?)
     }
 
     /// The tasks that lost their process at or after `since`, once per task and week: a `process-lost` transition.
@@ -727,5 +797,60 @@ mod tests {
             .collect();
         assert!(kept.contains(&3), "119 days old stays");
         assert!(!kept.contains(&4), "121 days old goes");
+    }
+
+    #[test]
+    fn tool_calls_are_counted_in_their_window_by_kind() {
+        let store = store();
+        for (at, kind, data) in [
+            (
+                "2026-12-01T00:00:00Z",
+                EVENT_ITEM_TOOL_CALL,
+                r#"{"tool":"item_show","ok":true,"chars":30000}"#,
+            ),
+            (
+                "2026-12-02T00:00:00Z",
+                EVENT_ITEM_TOOL_CALL,
+                r#"{"tool":"item_show","ok":true,"chars":10}"#,
+            ),
+            (
+                "2026-12-02T00:00:00Z",
+                EVENT_ITEM_TOOL_CALL,
+                r#"{"tool":"item_output_add","ok":false,"chars":10}"#,
+            ),
+            ("2026-12-02T00:00:00Z", EVENT_TICKET_DB_READ, "{}"),
+            (
+                "2026-12-09T00:00:00Z",
+                EVENT_ITEM_TOOL_CALL,
+                r#"{"tool":"board","ok":true,"chars":10}"#,
+            ),
+        ] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO events (at, actor, type, data) VALUES (?1, 'worker', ?2, ?3)",
+                    params![at, kind, data],
+                )
+                .expect("an event");
+        }
+        let counts = store
+            .tool_counts("2026-12-01T00:00:00Z", Some("2026-12-08T00:00:00Z"), 20_000)
+            .expect("the counts");
+        assert_eq!(
+            counts,
+            ToolCounts {
+                calls: 3,
+                failed: 1,
+                output_adds: 1,
+                outputs_refused: 1,
+                shows: 2,
+                large_shows: 1,
+                db_reads: 1,
+            }
+        );
+        let open_end = store
+            .tool_counts("2026-12-08T00:00:00Z", None, 20_000)
+            .expect("the counts");
+        assert_eq!((open_end.calls, open_end.db_reads), (1, 0));
     }
 }

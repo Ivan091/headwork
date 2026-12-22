@@ -6,6 +6,32 @@ use serde::Serialize;
 
 use crate::usage::{median, percent};
 
+/// An `item_show` result longer than this many characters counts as large.
+pub const LARGE_SHOW_CHARS: u64 = 20_000;
+
+/// The tables of the store that hold the tickets an agent reads with `item_show` and `backlog_list`.
+const TICKET_TABLES: [&str; 4] = [
+    "backlog_items",
+    "backlog_deps",
+    "item_tasks",
+    "item_outputs",
+];
+
+/// Whether `name` is an MCP tool that reads or writes items or the board: the calls `headwork numbers` counts.
+#[must_use]
+pub fn is_item_tool(name: &str) -> bool {
+    name == "board"
+        || ["item_", "backlog_", "plan_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a shell command names both headwork's database and one of its ticket tables: a read around the tools.
+#[must_use]
+pub fn reads_ticket_tables(command: &str) -> bool {
+    command.contains("state.db") && TICKET_TABLES.iter().any(|table| command.contains(table))
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` for `secs` seconds after the Unix epoch, in UTC.
 #[must_use]
 pub fn utc_seconds(secs: u64) -> String {
@@ -349,5 +375,22 @@ mod tests {
             "estimate per item"
         );
         assert_eq!(ItemFigures::of(&[]).untouched_pct, None, "nothing merged");
+    }
+
+    #[test]
+    fn item_tools_and_direct_ticket_reads_are_told_apart() {
+        for name in ["board", "item_show", "backlog_list", "plan_add"] {
+            assert!(is_item_tool(name), "{name}");
+        }
+        for name in ["report", "inbox", "job_status"] {
+            assert!(!is_item_tool(name), "{name}");
+        }
+        assert!(reads_ticket_tables(
+            "sqlite3 ~/.headwork/state.db 'select * from item_outputs'"
+        ));
+        assert!(!reads_ticket_tables(
+            "sqlite3 state.db 'select * from events'"
+        ));
+        assert!(!reads_ticket_tables("grep backlog_items crates"));
     }
 }

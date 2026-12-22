@@ -840,3 +840,18 @@ fn backlog_list_finds_items_by_id_and_text_and_says_how_many_it_left_out() {
     let (is_error, text) = w.worker_tool("demo-own", "backlog_list", &json!({ "limit": 0 }));
     assert!(is_error && text.contains("at least 1"), "{text}");
 }
+
+#[test]
+fn item_tool_calls_are_counted_for_headwork_numbers() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Count me");
+    ok(&mut w, "demo-own", "item_show", &json!({ "id": id }));
+    let (is_error, _) = w.worker_tool("demo-own", "item_show", &json!({ "id": 999 }));
+    assert!(is_error);
+    w.worker_tool("demo-own", "inbox", &json!({}));
+    let counts = w
+        .store
+        .tool_counts("2000-01-01T00:00:00Z", None, 20_000)
+        .unwrap();
+    assert_eq!((counts.calls, counts.failed, counts.shows), (2, 1, 1));
+}

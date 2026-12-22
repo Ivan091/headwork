@@ -143,7 +143,7 @@ mod tests {
     use headwork_core::numbers::TickFigures;
 
     use super::*;
-    use crate::ops::numbers::Spend;
+    use crate::ops::numbers::{AgentTools, Spend};
 
     #[test]
     fn a_tick_figure_is_read_by_its_path() {
@@ -157,6 +157,7 @@ mod tests {
                 tick_full_ms: Some(67_737),
                 tick_ms_per_hour: None,
             },
+            tools: AgentTools::default(),
             projects: Vec::new(),
         };
         assert_eq!(

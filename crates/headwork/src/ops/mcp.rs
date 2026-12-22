@@ -15,11 +15,14 @@ use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
+use headwork_core::numbers::is_item_tool;
 use headwork_core::{
     AskKind, CloseMode, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind,
     Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
-use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
+use headwork_store::{
+    Board, EVENT_ITEM_TOOL_CALL, NewPr, NewRecap, Store, StoreError, Task, TaskId,
+};
 use serde_json::{Value, json};
 
 use super::close::{
@@ -1068,12 +1071,28 @@ impl<'a> Server<'a> {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        match self.dispatch(name, &args) {
-            Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-            Err(error) => {
-                json!({ "content": [{ "type": "text", "text": format!("{error:#}") }], "isError": true })
-            }
+        let (text, failed) = match self.dispatch(name, &args) {
+            Ok(text) => (text, false),
+            Err(error) => (format!("{error:#}"), true),
+        };
+        self.count_call(name, !failed, &text);
+        json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+    }
+
+    /// Records a managed session's call of an item or board tool for `headwork numbers`. A failed write loses the count
+    /// only, never the answer.
+    fn count_call(&self, name: &str, ok: bool, text: &str) {
+        if self.identity.managed().is_none() || !is_item_tool(name) {
+            return;
         }
+        let chars = text.chars().count();
+        drop(self.store.append_event(
+            self.identity.actor(),
+            None,
+            None,
+            EVENT_ITEM_TOOL_CALL,
+            &json!({ "tool": name, "ok": ok, "chars": chars }),
+        ));
     }
 
     /// Runs one tool for the calling session as the MCP server would, the way the CLI fallback for `report` and `recap`
@@ -1093,16 +1112,7 @@ impl<'a> Server<'a> {
             bail!("this session is not managed by headwork: its tools are unavailable");
         };
         let session = session.to_owned();
-        let definition = if matches!(role, Role::Console | Role::Desk) {
-            super::mcp_console::definition(name)
-        } else {
-            TOOLS.iter().find(|tool| tool.name == name)
-        };
-        let mut args = args.clone();
-        if let Some(tool) = definition {
-            super::coerce::shape(&(tool.schema)(), &mut args);
-        }
-        let args = &args;
+        let args = &shaped(role, name, args);
         if name == PROPOSALS_TOOL {
             return self.proposals_tool(&session, role, args);
         }
@@ -1127,12 +1137,7 @@ impl<'a> Server<'a> {
             bail!("`{name}` is a reviewer lead's tool; your task is not a review");
         }
         self.check_explorer_tool(name, role)?;
-        if ITEM_FIELD_TOOLS.contains(&name) && args.get("allow_ask").is_some() {
-            bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
-        }
-        if SANDBOX_REFUSED_TOOLS.contains(&name) {
-            super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
-        }
+        self.check_arguments_and_home(name, args)?;
         match name {
             plan if EPIC_TOOLS.contains(&plan) => self.epic_tool(plan, args),
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
@@ -1199,6 +1204,17 @@ impl<'a> Server<'a> {
             backlog if backlog.starts_with("backlog_") => self.backlog_tool(backlog, args),
             other => bail!("unknown tool `{other}`"),
         }
+    }
+
+    /// Refuses a worker's call that writes the user's `allow_ask`, or that would act outside a sandbox home.
+    fn check_arguments_and_home(&self, name: &str, args: &Value) -> Result<()> {
+        if ITEM_FIELD_TOOLS.contains(&name) && args.get("allow_ask").is_some() {
+            bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
+        }
+        if SANDBOX_REFUSED_TOOLS.contains(&name) {
+            super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
+        }
+        Ok(())
     }
 
     pub(super) fn item_show(&self, args: &Value) -> Result<String> {
@@ -2561,6 +2577,20 @@ fn backlog_id(args: &Value) -> Result<i64> {
     args.get("id")
         .and_then(Value::as_i64)
         .ok_or_else(|| anyhow!("`id` is required and must be an integer"))
+}
+
+/// The arguments of a call, reshaped by the input schema of the tool the role would run ([`super::coerce::shape`]).
+fn shaped(role: Role, name: &str, args: &Value) -> Value {
+    let definition = if matches!(role, Role::Console | Role::Desk) {
+        super::mcp_console::definition(name)
+    } else {
+        TOOLS.iter().find(|tool| tool.name == name)
+    };
+    let mut args = args.clone();
+    if let Some(tool) = definition {
+        super::coerce::shape(&(tool.schema)(), &mut args);
+    }
+    args
 }
 
 fn text(args: &Value, key: &str) -> Result<String> {

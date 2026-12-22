@@ -102,7 +102,8 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
         MergeAsk::CommentsUnread(error) => Some(Decision::deny(
             RuleId::MergeAutoComment,
             format!(
-                "could not read whether comments of the user's are unanswered: {error}; read them with `item_show` (include `comments`) and \
+                "could not read whether comments of the user's are unanswered: {error}; read them with `item_show` (include \
+                 `comments`) and \
                  answer each with `pr_reply`"
             ),
         )),

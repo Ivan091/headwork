@@ -31,6 +31,7 @@ use headwork_core::guard::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
+use headwork_core::numbers::reads_ticket_tables;
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
@@ -38,6 +39,7 @@ use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
     TaskState,
 };
+use headwork_store::EVENT_TICKET_DB_READ;
 use headwork_store::{
     EVENT_DENY, EVENT_PROMPT, EVENT_STOP, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY,
     HookSession, NewAsk, ReviewError, Store, StoreError, Task,
@@ -1416,6 +1418,19 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             store,
             call,
             &json!({ "worktree-add-pending": error.to_string() }),
+        )?;
+    }
+    if tool_input
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(reads_ticket_tables)
+    {
+        store.append_event(
+            Actor::Hook,
+            call.session.task_id,
+            Some(&call.session.id),
+            EVENT_TICKET_DB_READ,
+            &json!({ "tool": tool }),
         )?;
     }
     if tool == "PushNotification" {
