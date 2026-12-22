@@ -365,3 +365,50 @@ fn a_session_that_ended_while_its_panes_were_listed_has_no_surfaces() {
         "calls"
     );
 }
+
+fn client_lookups(recorder: &Recorder) -> usize {
+    recorder
+        .calls()
+        .iter()
+        .filter(|call| call.contains("list-clients"))
+        .count()
+}
+
+#[test]
+fn a_session_with_a_client_is_not_looked_at_again_on_the_next_pass() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("busy")).unwrap();
+    let recorder = Recorder::answering(&[
+        &live(&["busy"]).text(),
+        "1 | Zellij | 80x24\n",
+        &live(&["busy"]).text(),
+    ]);
+    let zellij = host(&recorder, labels.path());
+    zellij.touch_untouched().unwrap();
+    zellij.touch_untouched().unwrap();
+    assert_eq!(
+        client_lookups(&recorder),
+        1,
+        "one client lookup over two passes"
+    );
+    assert!(touches(&recorder).is_empty(), "no touch");
+}
+
+#[test]
+fn a_session_whose_touch_failed_is_not_touched_again_on_the_next_pass() {
+    let labels = common::tempdir();
+    std::fs::create_dir_all(labels.path().join("stuck")).unwrap();
+    let recorder = Recorder {
+        touch_error: Some("no pty".to_owned()),
+        ..Recorder::answering(&[&live(&["stuck"]).text(), "", &live(&["stuck"]).text()])
+    };
+    let zellij = host(&recorder, labels.path());
+    zellij.touch_untouched().unwrap();
+    zellij.touch_untouched().unwrap();
+    assert_eq!(touches(&recorder).len(), 1, "one touch over two passes");
+    assert_eq!(
+        client_lookups(&recorder),
+        1,
+        "one client lookup over two passes"
+    );
+}

@@ -555,6 +555,21 @@ fn the_tick_gives_the_host_a_chance_to_touch_untouched_sessions() {
 }
 
 #[test]
+fn every_stage_a_full_pass_runs_is_listed_in_the_cadence_table_in_run_order() {
+    let mut w = world();
+    let report = run_tick(&mut w);
+    let ran: Vec<&str> = report.stages.iter().map(|s| s.stage.as_str()).collect();
+    let listed: Vec<&str> = headwork_core::tick_cadence::STAGES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        ran, listed,
+        "tick_pass and STAGES name the same stages in the same order"
+    );
+}
+
+#[test]
 fn reconcile_waits_while_the_machine_parks() {
     let mut w = world();
     let task = spawn_task(&mut w, "sand");

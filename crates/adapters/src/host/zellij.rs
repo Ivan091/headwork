@@ -95,6 +95,10 @@ const TOUCHED_MARKER: &str = ".entered";
 /// The least time between two touches of one session by one process.
 const TOUCH_DEBOUNCE: Duration = Duration::from_secs(1);
 
+/// How long a session the tick could not touch (a client is attached, the client lookup failed or the touch failed) is
+/// left alone before the tick looks at it again.
+const TOUCH_RETRY: Duration = Duration::from_secs(3600);
+
 /// How many times the pane of a `zellij run` that printed no pane id is looked for.
 const RUN_LOOKUPS: u32 = 10;
 
@@ -1283,6 +1287,7 @@ pub struct Zellij<R> {
     client_wait: Duration,
     events: std::sync::Mutex<Vec<HostEvent>>,
     touched_at: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    touch_deferred: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     touch_wait: Duration,
     pass: std::sync::Mutex<Option<PassSnapshot>>,
 }
@@ -1326,6 +1331,7 @@ impl<R: Runner> Zellij<R> {
             client_wait: CLIENT_WAIT,
             events: std::sync::Mutex::new(Vec::new()),
             touched_at: std::sync::Mutex::new(std::collections::HashMap::new()),
+            touch_deferred: std::sync::Mutex::new(std::collections::HashMap::new()),
             touch_wait: TOUCH_WAIT,
             pass: std::sync::Mutex::new(None),
         }
@@ -1542,9 +1548,9 @@ impl<R: Runner> Zellij<R> {
     /// Gives `session` one Enter of client input (see [`TerminalHost::touch_untouched`]) once in its life: a session
     /// with the [`TOUCHED_MARKER`] is not touched again, and no session more than once a second in this process. Never
     /// fails: the outcome is an event.
-    fn touch(&self, session: &str) {
+    fn touch(&self, session: &str) -> bool {
         if self.touched_marker(session).is_file() || self.touched_recently(session) {
-            return;
+            return true;
         }
         self.forget_snapshot();
         match self.runner.touch_client(session, self.touch_wait) {
@@ -1555,8 +1561,27 @@ impl<R: Runner> Zellij<R> {
                     self.record_event(EVENT_TOUCH_FAILED, format!("{session}: marker: {error}"));
                 }
                 self.record_event(EVENT_TOUCHED, session.to_owned());
+                true
             }
-            Err(error) => self.record_event(EVENT_TOUCH_FAILED, format!("{session}: {error}")),
+            Err(error) => {
+                self.record_event(EVENT_TOUCH_FAILED, format!("{session}: {error}"));
+                false
+            }
+        }
+    }
+
+    fn touch_deferred_now(&self, session: &str) -> bool {
+        let Ok(deferred) = self.touch_deferred.lock() else {
+            return false;
+        };
+        deferred
+            .get(session)
+            .is_some_and(|since| since.elapsed() < TOUCH_RETRY)
+    }
+
+    fn defer_touch(&self, session: &str) {
+        if let Ok(mut deferred) = self.touch_deferred.lock() {
+            deferred.insert(session.to_owned(), std::time::Instant::now());
         }
     }
 
@@ -2455,8 +2480,11 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn touch_untouched(&self) -> Result<(), HostError> {
         for session in self.sessions_to_touch()? {
-            if !self.has_client(&session).unwrap_or(true) {
-                self.touch(&session);
+            if self.touch_deferred_now(&session) {
+                continue;
+            }
+            if self.has_client(&session).unwrap_or(true) || !self.touch(&session) {
+                self.defer_touch(&session);
             }
         }
         Ok(())

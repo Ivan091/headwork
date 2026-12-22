@@ -1203,19 +1203,6 @@ impl Store {
         self.resolve_rule_text(rule.as_str(), still_open, actor)
     }
 
-    /// Resolves every open finding of a rule that no longer exists, named by its stored text, logging each. Returns the keys.
-    ///
-    /// # Errors
-    ///
-    /// Returns the SQLite error.
-    pub fn resolve_retired_findings(
-        &mut self,
-        rule: &str,
-        actor: Actor,
-    ) -> Result<Vec<String>, StoreError> {
-        self.resolve_rule_text(rule, &[], actor)
-    }
-
     fn resolve_rule_text(
         &mut self,
         rule: &str,

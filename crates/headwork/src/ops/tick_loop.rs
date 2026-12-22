@@ -22,7 +22,7 @@ use headwork_store::{Store, StoreError};
 use crate::home::Home;
 use crate::ops::build_watch::{build_changed, build_stamp, installed_beside};
 use crate::ops::install::Stamp;
-use crate::ops::tick::{StageTime, github_stages, slowest};
+use crate::ops::tick::{StageTime, costly, github_stages, slowest};
 use crate::ops::tick_lock::{self, now_s};
 use crate::ops::tick_wake;
 use crate::ops::windowless::{LOG_LIMIT, LOG_NAME};
@@ -196,6 +196,12 @@ fn pass_once<W: Write>(
     } else {
         format!("; slowest {tail}")
     };
+    let costly = costly(stages);
+    let tail = if costly.is_empty() {
+        tail
+    } else {
+        format!("{tail}; stages {costly}")
+    };
     let tail = if pass == Pass::Full {
         format!("{tail}; {}", github_stages(stages))
     } else {
@@ -354,6 +360,26 @@ mod tests {
     )]
 
     use super::*;
+
+    fn timed(stage: &str, ms: u64, spawns: u64) -> StageTime {
+        StageTime {
+            stage: stage.to_owned(),
+            ms,
+            spawns,
+        }
+    }
+
+    #[test]
+    fn the_costly_stages_are_those_that_spawned_or_took_a_tenth_of_a_second() {
+        let stages = [
+            timed("host_loss", 3, 0),
+            timed("titles", 40, 2),
+            timed("items", 100, 0),
+            timed("hooks", 99, 0),
+        ];
+        assert_eq!(costly(&stages), "titles 2/40, items 0/100", "in run order");
+        assert_eq!(costly(&[timed("rules", 1, 0)]), "", "none");
+    }
 
     #[test]
     fn only_a_successful_full_pass_that_ran_stages_is_recorded() {

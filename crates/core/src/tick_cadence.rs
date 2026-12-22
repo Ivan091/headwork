@@ -34,7 +34,7 @@ impl Pass {
 }
 
 /// The stages in run order with their cadence. A stage missing here is slow.
-pub const STAGES: [(&str, Cadence); 45] = [
+pub const STAGES: [(&str, Cadence); 46] = [
     ("host_loss", Cadence::Fast),
     ("rules", Cadence::Slow),
     ("trust_prompts", Cadence::Slow),
@@ -47,6 +47,7 @@ pub const STAGES: [(&str, Cadence); 45] = [
     ("session_touches", Cadence::Slow),
     ("titles", Cadence::Slow),
     ("pull_requests", Cadence::Slow),
+    ("pr_comments", Cadence::Slow),
     ("merged_grace", Cadence::Slow),
     ("merged_idle", Cadence::Slow),
     ("reported_done", Cadence::Slow),
@@ -67,10 +68,10 @@ pub const STAGES: [(&str, Cadence); 45] = [
     ("dead_dependencies", Cadence::Slow),
     ("update", Cadence::Slow),
     ("desk_reload", Cadence::Slow),
-    ("config", Cadence::Slow),
     ("migration_check", Cadence::Slow),
     ("installs", Cadence::Slow),
     ("epics", Cadence::Slow),
+    ("dispatch", Cadence::Slow),
     ("items", Cadence::Slow),
     ("store_backup", Cadence::Slow),
     ("refine", Cadence::Slow),
