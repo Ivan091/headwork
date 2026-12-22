@@ -16,7 +16,7 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::close::close;
-use headwork::ops::spawn::SpawnRequest;
+use headwork::ops::spawn::{SpawnRequest, spawn};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogDraft, BacklogStatus, MoveVia};
 use headwork_core::{
@@ -588,6 +588,62 @@ fn cli(w: &World, args: &[&str]) -> Output {
         .env_remove("HEADWORK_SESSION")
         .output_logged()
         .unwrap()
+}
+
+fn cli_in_session(w: &World, session: &str, args: &[&str]) {
+    let output = Command::new(std::env!("CARGO_BIN_EXE_headwork"))
+        .current_dir(w.dir.path())
+        .args(args)
+        .env("HEADWORK_HOME", w.dir.path().join("home"))
+        .env("HEADWORK_CLAUDE_JSON", w.dir.path().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", w.dir.path().join(".claude"))
+        .env_remove("HEADWORK_ROLE")
+        .env("HEADWORK_SESSION", session)
+        .output_logged()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_reviewers_cli_output_leaves_the_implementers_output_current() {
+    let mut w = analysis_world();
+    let item = add_in(&mut w, "demo", "Reviewed work", None, false);
+    let env = env!(w);
+    let mut sessions = Vec::new();
+    for (slug, kind) in [("work", "task"), ("look", "review")] {
+        let mut spawned = request(&w.brief, slug);
+        kind.clone_into(&mut spawned.request.kind);
+        let (task, _) = spawn(&mut w.store, &env, &spawned).unwrap();
+        sessions.push(w.store.session_of(task.id).unwrap().unwrap().id);
+    }
+    let id = item.to_string();
+    for (session, body) in [
+        (&sessions[0], "implementer"),
+        (&sessions[1], "first"),
+        (&sessions[1], "reviewer"),
+    ] {
+        cli_in_session(
+            &w,
+            session,
+            &[
+                "backlog", "output", "add", &id, "--kind", "report", "--title", "R", "--body", body,
+            ],
+        );
+    }
+    let mut bodies: Vec<String> = w
+        .store
+        .item_outputs(item)
+        .unwrap()
+        .current
+        .into_iter()
+        .map(|output| output.body)
+        .collect();
+    bodies.sort();
+    assert_eq!(bodies, ["implementer", "reviewer"]);
 }
 
 fn cli_ok(w: &World, args: &[&str]) -> String {

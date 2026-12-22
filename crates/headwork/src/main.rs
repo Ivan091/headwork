@@ -3198,14 +3198,16 @@ fn backlog_output_command(
                 .map(serde_json::from_str)
                 .transpose()
                 .context("`--meta` is not JSON")?;
-            let actor = Identity::resolve(ctx.home, store)?.actor();
+            let identity = Identity::resolve(ctx.home, store)?;
+            let actor = identity.actor();
+            let task_id = calling_task_id(store, &identity)?;
             let added = ctx.with_actor(actor, |env| {
                 outputs::add(
                     store,
                     env,
                     &OutputRequest {
                         item_id: id,
-                        task_id: None,
+                        task_id,
                         kind,
                         title: &title,
                         body: body.as_deref(),
@@ -3232,6 +3234,17 @@ fn backlog_output_command(
         }
     }
     Ok(())
+}
+
+/// The task of the worker session `identity` names, so an output stored from the CLI replaces what its own MCP call would.
+fn calling_task_id(store: &Store, identity: &Identity) -> Result<Option<i64>> {
+    let Some((session, Role::Worker)) = identity.managed() else {
+        return Ok(None);
+    };
+    Ok(store
+        .hook_session(session)?
+        .and_then(|row| row.task_id)
+        .map(|task| task.0))
 }
 
 fn backlog_refine_command(
