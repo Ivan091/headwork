@@ -31,8 +31,8 @@ The `tools/list` budgets are the measured size plus about 5%, rounded up to 50 b
 | reviewer part | 28 | 12,960 | 13,650 |
 | lead | 28 | 15,759 | 16,550 |
 | explorer | 28 | 15,759 | 16,550 |
-| analyzer | 27 | 15,585 | 16,400 |
-| epic explorer | 34 | 20,556 | 21,600 |
+| analyzer | 27 | 15,859 | 16,700 |
+| epic explorer | 34 | 20,830 | 21,900 |
 
 ## The numbers
 

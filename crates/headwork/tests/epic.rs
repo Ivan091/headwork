@@ -3443,10 +3443,10 @@ impl World {
 fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Visible plan");
-    let mut measured = vec![("epic explorer", 21_600, w.listed_bytes(&explorer))];
+    let mut measured = vec![("epic explorer", 21_900, w.listed_bytes(&explorer))];
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Weigh the idea");
-    measured.push(("analyzer", 16_400, w.listed_bytes(&analyzer)));
+    measured.push(("analyzer", 16_700, w.listed_bytes(&analyzer)));
     let over: Vec<String> = measured
         .iter()
         .filter(|(_, budget, (bytes, _))| bytes > budget)
