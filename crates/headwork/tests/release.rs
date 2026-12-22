@@ -708,6 +708,23 @@ fn a_command_that_stops_on_an_error_is_told() {
 }
 
 #[test]
+fn a_config_that_does_not_load_stops_the_command_with_a_record() {
+    let w = world();
+    std::fs::write(w.home.config_path(), "not toml").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["release", "--by", "desk"])
+        .env(headwork::home::HOME_VAR, w.home.root())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "it stops");
+    let refused = w.event("release-refused").unwrap();
+    assert_eq!(refused["reason"], "error", "{refused}");
+    assert_eq!(refused["by"], "desk", "{refused}");
+    assert!(w.stands(), "and the finding stands");
+}
+
+#[test]
 fn a_sandbox_home_never_reaches_github() {
     let w = world();
     let sandbox = Home::at(Some(w.home.root().join("target/headwork-dev/demo"))).unwrap();

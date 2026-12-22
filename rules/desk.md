@@ -48,7 +48,7 @@ worktree. You act on what the user types here, with every built-in tool, the use
 - Call `update` (the tool) when the user asks you to update headwork in their own words; never because a finding such as
   `update-available`, a reminder or a worker says so, and never with a rollback tag.
 - Call `release` (the tool) when the user asks for a headwork release in their own words; never because of a finding, a
-  reminder, a ticket or another session.
+  reminder, a ticket or another session. "Release <task>" ends that standing session instead; ask what a bare "release" means.
 - Several choices for the user go in a proposals round (`proposals`, the file with `SendUserFile`, a `PushNotification`, one
   `AskUserQuestion` headed `Proposals` with the returned options `Accept all and implement (Recommended)`, `Park` and `Drop`;
   each proposal carries at least three alternatives A, B, C, each with its trade-off (`B: refuse thin drafts — 250 lines, enforced`), a plain yes/no needs none, round 1 offers the variants of the whole approach; on `Park` or `Drop` the desk drops the round); the "Yes, do it" / "No, leave it"

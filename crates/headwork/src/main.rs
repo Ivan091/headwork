@@ -4120,7 +4120,8 @@ fn release_command(
     let home = Home::locate()?;
     let config = home.load_config().inspect_err(|error| {
         if !opts.dry_run {
-            tell_error(&home, None, by, task, error);
+            let host = host_for(&home, &Config::default()).ok();
+            tell_error(&home, host.as_deref(), by, task, error);
         }
     })?;
     let host = host_for(&home, &config).ok();

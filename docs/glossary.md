@@ -15,7 +15,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | shown name | What the Claude app lists and the default tab title shows: the slug (`i878-short-names`), or `<project>-<slug>` when a live task of another project has that slug. Stored in `sessions.rc_name` at spawn; the CLI also takes a bare slug when it is unambiguous (`docs/decisions/2026-12-19-short-session-names.md`). Slugs start `a<id>` for an analyzer, `i<id>` for a build task, `e<epic>-<child>` for a child. |
 | standing session | A task whose `keep` flag is on: it stays open across many pull requests until the user releases it, and its rules carry `## Standing session` instead of `## Closing yourself`. |
 | release (a session) | The user ending a standing session: `headwork close <name>`, the console's or desk's `task_close` after the user's go, or `release` typed in its tab. It clears `keep` (event `keep-cleared`); `close` and `task_close` then run the checked close, and a worker never releases one. |
-| headwork release | A published version of headwork, and making one: `headwork release`, the `release` tool (`docs/autoupdate.md`). It is always named with "headwork"; a bare `release` typed in a standing session's tab ends that session and publishes nothing, and "release `<task>`" means the session. |
+| headwork release | A published version of headwork, and making one: `headwork release`, the `release` tool (`docs/autoupdate.md`). What a typed `release` means is in "Words with several meanings". |
 | part | A session a task starts as a tab (`part_spawn`), slug `<task>-<part>`. A part has no parts of its own. It is not a child item. |
 | kind | A free-text word on a task. `code` is the default for an item and a planned epic child; `spawn` without `--kind` uses `task`, a kind with no special treatment. `explore` is read-only and writes a report. `silent` closes without asking. `review` is a reviewer part. Main-only kinds run in the main checkout with no PR. |
 | `planned_start` | `[dispatch]`: what a console or desk `backlog_add` does with an item the user planned: `go` (default, the item starts at once when there is room) or `idea`. The call's `start` overrides it. |
@@ -139,5 +139,9 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 
 ## Words with several meanings
 
-None. "Release" names two things and is never used bare: "headwork release" is the published version, "release (a session)"
-ends a standing session. Each other word means one thing; the renames of 2026-12-19 are in "Retired words" (`docs/decisions/2026-12-19-one-meaning-per-word.md`).
+| Word | Meanings | Which one is meant |
+|---|---|---|
+| release | a published version of headwork, or ending a standing session | Typed alone in a standing session's tab: that session ends and nothing is published. In a desk or a console: "release headwork" is the version, "release `<task>`" is the session, and a bare `release` is asked about, never guessed. In the docs, the `release-*` events and the `release` tool: the version, unless a session is named. |
+
+The word came to mean two things on 2026-12-22 with the `release` tool; the charter's version 1 list wants this table empty, so
+one of the two has to be renamed before then. Every other word means one thing; the renames of 2026-12-19 are in "Retired words" (`docs/decisions/2026-12-19-one-meaning-per-word.md`).
