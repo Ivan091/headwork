@@ -8211,7 +8211,7 @@ fn a_task_in_review_stops_only_with_a_live_wait_on_its_pull_request() {
             .as_str()
             .unwrap()
             .contains(&format!(
-                "`headwork wait --checks {url}` (CI) or `headwork wait --pr {url} --merged` (a merge by someone else)",
+                "`headwork wait --checks {url}` (checks) or `headwork wait --pr {url} --merged` (a merge by someone else)",
                 url = pr_url(157)
             )),
         "{:?}",
@@ -8498,6 +8498,40 @@ fn a_merged_or_closed_recorded_pull_request_is_not_a_target() {
 
 fn review_world() -> World {
     world(&format!("{NO_PRESENCE}{REVIEWS}"), false)
+}
+
+#[test]
+fn a_stop_names_no_merging_wait_while_a_review_of_the_task_is_open() {
+    let mut w = review_world();
+    w.start();
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    for project in w.config.projects.values_mut() {
+        project.deliver = headwork_core::config::Delivery::Pr;
+    }
+    open_pr(&mut w, 157);
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    for state in ["delivered", "asking"] {
+        set_review_state(&w, review.id, state);
+        let reason = stop_deny(&mut w, state).unwrap();
+        assert!(
+            reason.contains("headwork wait --checks"),
+            "{state}: {reason}"
+        );
+        assert!(!reason.contains("--merge`"), "{state}: {reason}");
+    }
+    set_review_state(&w, review.id, "done");
+    let reason = stop_deny(&mut w, "done").unwrap();
+    assert!(reason.contains("--merge`"), "{reason}");
 }
 
 fn set_review_state(w: &World, id: i64, state: &str) {
@@ -8862,6 +8896,22 @@ fn a_merge_ask_task_may_not_merge_without_a_review_answer_and_an_auto_task_may()
         .unwrap();
     w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
     assert_eq!(w.denies().len(), 1, "an auto task merges");
+}
+
+#[test]
+fn a_merge_ask_task_may_not_merge_with_the_waiting_command_either() {
+    let mut w = world("", false);
+    w.start();
+    w.pre("Bash", &json!({ "command": "headwork wait --checks 5" }));
+    assert!(w.denies().is_empty(), "{:?}", w.denies());
+    w.pre(
+        "Bash",
+        &json!({ "command": "headwork wait --checks 5 --merge" }),
+    );
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())]
+    );
 }
 
 #[test]

@@ -35,7 +35,7 @@ role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the rea
 
 - `desk-edit`: Edit or Write inside a configured project's main checkout or a task or helper worktree, on headwork's
   `state.db` (and its journal files). The scratchpad, `config.toml` and every other file are open.
-- `desk-git`: a git write (commit, push, merge, rebase, reset, branch or tag writes, `worktree add`...) or `gh pr create|merge`
+- `desk-git`: a git write (commit, push, merge, rebase, reset, branch or tag writes, `worktree add`...) `gh pr create|merge` or `headwork wait --merge`
   in a project's folder, and a delivery skill (`commit`, `push`, `create-pr`, `contribute`, `ship`) run from one. Git reads are open.
 - `desk-build`: a build tool, a heavy command or `headwork gate run` in a project's folder.
 - `desk-delivery`: a project's delivery or worktree script (`scripts/ship.sh` and the like), wherever it runs.
@@ -60,6 +60,7 @@ where another rule denies the same line that deny wins. PowerShell lines keep th
 2026-12-04): `worker-admin` refuses the CLI commands that act outside a worker's task, `headwork mcp` among them, also behind a launcher
 (`cmd /c`, `powershell -Command`, `Start-Process`, `iex`, `bash -lc`) or a wrapper (`nice`, `timeout`, `stdbuf`, ...);
 a line that changes `HEADWORK_HOME` for headwork (open only to a sandbox home; a text mention of it in a here-document body, or on a line whose only headwork commands are `headwork wait` or `headwork migrate check`, is not counted as a change, while a write in front of or exported before any of them still is, `docs/decisions/2026-12-11-worker-admin-heredocs.md`);
+`headwork wait --merge` on a line that names `HEADWORK_HOME` at all, sandbox home or not;
 any line that writes `HEADWORK_SESSION` or `HEADWORK_ROLE`, whatever its program (reads stay open in Bash); in
 PowerShell any line that names one of the three; a shell fed from stdin on a line naming headwork; a launcher nested too
 deep to read; and `powershell -EncodedCommand`. Over a sandbox home (`headwork dev init`) the rule opens two more
@@ -79,10 +80,10 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `reset-soft-moving` | refuses `git reset --soft` onto a remote-tracking ref (`origin/...`, `upstream/...`, `refs/remotes/...`, `@{u}`, `@{upstream}`); the squash target is the fork point, `git reset --soft "$(git merge-base HEAD origin/master)"` (`docs/decisions/2026-12-17-rollback-guard.md`) |
 | `worker-backlog-cli` | `worker-backlog-cli` lets `headwork backlog list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the one item the worker's task is linked to (no linked item: refused); every other subcommand stays refused (`docs/decisions/2026-12-11-review-preview-pr.md`). It does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. |
 | `stop-wait-unwatched` | retired 2026-12-17, folded into `stop-unfinished` as the hint naming the unwatched target (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`): the id still parses, nothing produces it |
-| `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `merge-ask-unanswered` | |
+| `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `merge-ask-unanswered` | `headwork wait --merge` is a merge for all but the two `-unstarted`/`-unasked` ones, as `gh pr merge` is |
 | `stop-reported-done` | `Enforce`; a worker that reported `done` and stops: the hook runs the checked close of the `done` tool (`begin_own_close`) and, when it refuses, denies the stop with the refusal (`docs/decisions/2026-12-11-report-done-closes.md`) |
 | `merge-auto-deletes` | retired 2026-12-09 (one merge flow, `docs/decisions/2026-12-09-one-merge-flow.md`): the id still parses, nothing produces it |
-| `merge-auto-comment` | `gh pr merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Merge` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
+| `merge-auto-comment` | `gh pr merge` or `headwork wait --merge` of a task on `merge: auto` while a comment of the user's on its pull requests has no `pr_reply`; a `Merge` answer releases it (epic #501, `docs/internals.md`, "PR comments") |
 | `session-link-attribution` | `Enforce` from the start: a `git commit`, `gh pr create` or `gh pr edit` on a line (here-document bodies included) that carries `claude.ai/code/session_` or a `Claude-Session:` trailer; the harness reminder asks for it, the user's rules forbid attribution, and auto mode refuses the push as a sensitive leak. `-F` and `--body-file` contents are not read (backlog #915) |
 | `pr-comment-raw` | `Enforce` since 2026-12-17: a worker's `gh pr comment`, `gh pr review`, or `gh api` call that posts a comment or resolves a review thread; `pr_reply` is the way (epic #501) |
 | `ask-push` | `Enforce` since 2026-12-18, the desk included; the refusal says how to load the deferred `PushNotification` (`docs/decisions/2026-12-18-settle-loudest-log-rules.md`) |

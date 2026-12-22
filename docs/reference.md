@@ -779,7 +779,7 @@ List each class: count, holders (task, command, age, stale), waiters
 
 ### `headwork wait`
 
-Block until an event happens, so that a background run of it wakes the session that started it: a pull request merged, a pull request's checks settled, a review no longer worked, a job over, or every pull request of a task merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell, 3 when a comment of the user's on the pull request arrived (printed; answer it with `pr_reply`, then wait again) (`docs/operations.md`, "Waiting in the background")
+Block until an event happens, so that a background run of it wakes the session that started it: a pull request merged, a pull request's checks settled, a review no longer worked, a job over, or every pull request of a task merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell, 3 when a comment of the user's on the pull request arrived (printed; answer it with `pr_reply`, then wait again), 4 (with `--merge`) when a check failed or the branches conflict (`docs/operations.md`, "Waiting in the background")
 
 - `--pr`: Wait for this pull request (with `--merged`): a number in the repository of the current directory, or a full URL
 - `--checks`: Wait until every check of this pull request completed: a number in the repository of the current directory, or a full URL
@@ -787,6 +787,7 @@ Block until an event happens, so that a background run of it wakes the session t
 - `--job`: Wait until this job (by id) is over
 - `--task`: Wait for this task, as `<project>-<slug>` or `<project>/<slug>` (with `--merged`)
 - `--merged`: The pull request or task is merged: required with `--pr` and `--task`
+- `--merge`: Only with `--checks`: once every check passed, merge with a merge commit under the task's merge rules
 - `--timeout`: Give up after this long: `90s`, `30m`, `6h` or `1d`
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

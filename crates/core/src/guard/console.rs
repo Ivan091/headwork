@@ -8,7 +8,7 @@
 use super::shell::SimpleCommand;
 use super::{
     BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, git_subcommand, headwork_args, heavy,
-    is_git_write, user_only,
+    is_git_write, is_wait_merge, user_only,
 };
 use crate::RuleId;
 
@@ -42,6 +42,12 @@ pub(super) fn check_command(scope: &Scope, command: &SimpleCommand) -> Decision 
     }
     if let Some(decision) = check_admin(command) {
         return decision;
+    }
+    if is_wait_merge(command) {
+        return Decision::deny(
+            RuleId::ConsoleGit,
+            "the console owns no code: `headwork wait --merge` merges, which belongs in a task",
+        );
     }
     let name = command.program_name();
     if name == "git"

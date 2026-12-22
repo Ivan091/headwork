@@ -1,11 +1,11 @@
 //! The rules `merge-ask-unanswered` and `merge-auto-comment`: a task whose merge mode is `ask` does not merge before the
 //! user answered its `Merge` ask, and a task on `merge: auto` does not merge while a comment of the user's on its pull
 //! requests has no `pr_reply`, so the asks that remain once every task merges by itself stay real. A merge is a
-//! `gh pr merge` or a run of the project's own delivery command (`scripts/ship.sh`) without
+//! `gh pr merge`, a `headwork wait --merge` or a run of the project's own delivery command (`scripts/ship.sh`) without
 //! `--no-merge`. A fact that cannot be read refuses the merge.
 
 use super::shell::SimpleCommand;
-use super::{Decision, MergeAsk, RuleId, Scope};
+use super::{Decision, MergeAsk, RuleId, Scope, is_wait_merge};
 use crate::vocabulary::MergeMode;
 
 const NO_MERGE_FLAG: &str = "--no-merge";
@@ -84,7 +84,7 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
         .deliver_command
         .as_deref()
         .is_some_and(|deliver| runs_delivery_merge(command, deliver));
-    if !merges_with_gh && !merges_with_delivery {
+    if !merges_with_gh && !merges_with_delivery && !is_wait_merge(command) {
         return None;
     }
     match &scope.merge_ask {

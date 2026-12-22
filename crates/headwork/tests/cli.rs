@@ -1422,6 +1422,31 @@ mod wait {
     }
 
     #[test]
+    fn wait_merge_leaves_a_project_with_a_delivery_script_to_that_script() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let task_id = task(&mut store, &config, "lead").id.0.to_string();
+        let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+            .args([
+                "wait",
+                "--checks",
+                "https://github.com/o/r/pull/1",
+                "--merge",
+            ])
+            .env_remove("HEADWORK_SESSION")
+            .env("HEADWORK_TASK", &task_id)
+            .env("HEADWORK_HOME", home.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("scripts/ship.sh"),
+            "{}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
     fn a_registered_wait_logs_its_start_and_its_end() {
         let home = home_with_fixture();
         let (mut store, config) = open(home.path());

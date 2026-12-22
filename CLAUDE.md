@@ -109,10 +109,10 @@ attribution, through a pull request, then is merged. Before pushing, run
 `headwork gate run cpu -- bash scripts/check.sh --quick` and `headwork gate run cpu -- cargo test -p <crate>` for the
 crates you changed; the guard rule `heavy-ungated` refuses the bare forms in worker sessions, though `check.sh` run bare
 also gates itself. The required gate is GitHub Actions: `.github/workflows/gate.yml` runs the same tests on every run, pull request or master: a `build-windows` job (`scripts/check.sh --quick`, then a nextest archive), a `test-windows` matrix of three hash partitions of that archive (nextest profile `ci`, junit per partition) and one `macos` job running the full `scripts/check.sh`, closed by a summary job `gate`; a ruleset on `master` refuses a merge
-until the `gate` check passes; a pull request whose base is not `master` fails it, so none lands on a side branch. Before merging, wait for it with `gh pr checks <url> --watch --fail-fast`; on a failure,
-read `gh run view <id> --log-failed`, fix, push and wait again. A push to `master` publishes nothing; a release is made only by hand (`gh workflow run release.yml --ref master`, then `gh run watch`), which gates, builds and publishes
+until the `gate` check passes; a pull request whose base is not `master` fails it, so none lands on a side branch. Wait for the checks and merge with one command, `headwork wait --checks <url> --merge`, run with
+`run_in_background`; on a failed check (exit 4) read `gh run view <id> --log-failed`, fix, push and run it again. A push to `master` publishes nothing; a release is made only by hand (`gh workflow run release.yml --ref master`, then `gh run watch`), which gates, builds and publishes
 release `v<year>.<MM>.<DD>.<n>` with both binaries and `SHA256SUMS` (`.github/workflows/release.yml`, `docs/autoupdate.md`). `check.sh` reruns itself under `headwork gate run cpu` when the installed headwork knows `gate` (one of `[gates] cpu`, 3,
 slots in `%LOCALAPPDATA%/heavy-slots`) and says who holds them while it waits; CI and `HEADWORK_GATE_OFF=1` run it
 directly, and so does a machine whose headwork predates gates, with a note (`docs/decisions/2026-11-26-gates-in-headwork.md`). CI `check.sh` skips the comment ban, whose checker lives in the user config, so `--quick` runs it locally. The repository is public (MIT); the history before 2026-11-22 is in the private `Ivan091/headwork-archive`,
-and commits use the GitHub noreply address. Use the global `contribute` and `ship` skills; this repository has no ship
+and commits use the GitHub noreply address. Use the global `contribute` skill and merge as above; this repository has no ship
 script of its own yet.
