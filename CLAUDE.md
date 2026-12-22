@@ -26,7 +26,7 @@ crates/
   store/                headwork-store: SQLite (rusqlite, bundled), numbered migrations, queries
   adapters/             headwork-adapters: process trees (Job Objects), the terminal host (zellij, fake), the git host (gh,
                         fake), disks, the claude
-                        runtime, worktrees, releases (curl, fake), timed runs
+                        runtime, worktrees, releases (curl, fake), release and gate workflows (gh, fake), timed runs
   headwork/             the binary: CLI (board, log, spawn, queue, close, launch, hook, mcp, tick, install) over a small
                         lib (home, ops)
 plugin/                 the Claude Code plugin sources: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`);

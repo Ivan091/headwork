@@ -43,6 +43,8 @@ const TAG_TRIES: u32 = 4;
 const READ_FAILURES: u32 = 5;
 const WATCH_FAILURES: u32 = 20;
 const WATCH_LIMIT_MS: u64 = 3 * 60 * 60_000;
+const RECORD_TRIES: u32 = 5;
+const RECORD_EVERY: Duration = Duration::from_secs(5);
 
 /// Whether a release runs on this machine now.
 ///
@@ -212,7 +214,7 @@ impl fmt::Display for ReleaseReport {
             Self::Unwatched { url, reason } => {
                 write!(
                     f,
-                    "the release was started, but its result is unknown: {reason}"
+                    "the release was asked for, but its result is unknown: {reason}"
                 )?;
                 url.as_ref().map_or(Ok(()), |url| write!(f, ": {url}"))
             }
@@ -232,8 +234,10 @@ struct Cleared {
 ///
 /// # Errors
 ///
-/// Fails over a sandbox home, without a repository to release, when a dry run cannot read GitHub, and when the store or
-/// the lock cannot be used. A refusal, a failed release and a failed update are reports, not errors.
+/// Fails over a sandbox home, without a repository to release, when a dry run cannot read GitHub, and when the lock or,
+/// before the dispatch, the store cannot be used; the user is told ([`tell_error`]). A refusal, a failed release and a
+/// failed update are reports, not errors. Once the workflow is dispatched nothing here fails: a record that cannot be
+/// written is told and the release is followed on.
 pub fn release(
     env: &ReleaseEnv<'_>,
     opts: ReleaseOptions,
@@ -241,17 +245,52 @@ pub fn release(
     update: &mut dyn FnMut() -> Result<UpdateReport>,
 ) -> Result<ReleaseReport> {
     super::sandbox::refuse_outside(env.home, "a release")?;
-    let repo = repo_of(env.config)?;
     if opts.dry_run {
-        return plan(env, repo);
+        return plan(env, repo_of(env.config)?);
     }
+    run(env, opts, say, update)
+        .inspect_err(|error| tell_error(env.home, env.host, env.by, env.task, error))
+}
+
+/// Tells the user that `headwork release` stopped on an error before it released anything.
+///
+/// It sends the notice, logs `release-refused` and raises the finding. The command runs detached, so its own output reaches nobody.
+pub fn tell_error(
+    home: &Home,
+    host: Option<&dyn TerminalHost>,
+    by: Actor,
+    task: Option<TaskId>,
+    error: &anyhow::Error,
+) {
+    if home.is_sandbox() {
+        return;
+    }
+    let detail = format!("the command failed: {error:#}");
+    if let Some(host) = host {
+        drop(host.notify(&format!("headwork: no release: {detail}")));
+    }
+    let data = json!({ "by": by.as_str(), "reason": "error", "detail": detail });
+    drop(home.open_store().and_then(|mut store| {
+        store.append_event(by, task, None, "release-refused", &data)?;
+        raise(&mut store, by, &detail, &data)
+    }));
+}
+
+fn run(
+    env: &ReleaseEnv<'_>,
+    opts: ReleaseOptions,
+    say: &mut dyn FnMut(&str),
+    update: &mut dyn FnMut() -> Result<UpdateReport>,
+) -> Result<ReleaseReport> {
+    let repo = repo_of(env.config)?;
     let Some(_lock) = HomeLock::take_waiting(env.home, LOCK_FILE, LOCK_GRACE)? else {
-        return refuse(env, &Refusal::Busy);
+        return Ok(refuse(env, &Refusal::Busy));
     };
     let cleared = match clear(env, repo, say) {
         Ok(cleared) => cleared,
-        Err(refusal) => return refuse(env, &refusal),
+        Err(refusal) => return Ok(refuse(env, &refusal)),
     };
+    drop(env.home.open_store()?);
     let notes = notes_of(env, repo, &cleared.head, cleared.newest.as_ref());
     say(&format!(
         "releasing {}{}",
@@ -259,36 +298,41 @@ pub fn release(
         notes_text(notes.as_deref())
     ));
     let sent = env.github.dispatch(repo);
-    let run = find_run(env, repo, &cleared);
-    if let (Err(error), None) = (&sent, &run) {
-        return refuse(
-            env,
-            &Refusal::NotDispatched {
-                error: error.to_string(),
-            },
-        );
+    let found = find_run(env, repo, &cleared);
+    if let (Err(error), Ok(None)) = (&sent, &found) {
+        let error = error.to_string();
+        return Ok(refuse(env, &Refusal::NotDispatched { error }));
     }
+    let run = found.as_ref().ok().and_then(Option::as_ref);
     log(
         env,
         EVENT_RELEASE_TRIGGERED,
         &json!({
             "by": env.by.as_str(),
-            "commit": run.as_ref().map_or(&cleared.head, |run| &run.head_sha),
-            "run": run.as_ref().map(|run| run.id),
-            "url": run.as_ref().map(|run| &run.url),
+            "commit": run.map_or(&cleared.head, |run| &run.head_sha),
+            "run": run.map(|run| run.id),
+            "url": run.map(|run| &run.url),
             "notes": notes,
         }),
-    )?;
-    let Some(run) = run else {
-        return unwatched(env, None, "its run did not show up on GitHub".to_owned());
+    );
+    let run = match found {
+        Ok(Some(run)) => run,
+        Ok(None) => {
+            let reason = "its run did not show up on GitHub".to_owned();
+            return Ok(unwatched(env, None, reason));
+        }
+        Err(error) => {
+            let reason = format!("GitHub could not be read after the dispatch: {error}");
+            return Ok(unwatched(env, None, reason));
+        }
     };
     say(&format!("the release runs: {}", run.url));
     let ended = match watch(env, repo, run.id) {
         Ok(ended) => ended,
-        Err(reason) => return unwatched(env, Some(run.url), reason),
+        Err(reason) => return Ok(unwatched(env, Some(run.url), reason)),
     };
     if !ended.succeeded() {
-        return failed(env, repo, &ended);
+        return Ok(failed(env, repo, &ended));
     }
     let tag = tag_of(env, repo, &ended.head_sha);
     let mut report = ReleaseReport::Published {
@@ -298,41 +342,45 @@ pub fn release(
         notes,
         update: None,
     };
-    let mut store = env.home.open_store()?;
-    store.append_event(
-        env.by,
-        env.task,
-        None,
+    notify(env, &report.to_string());
+    log(
+        env,
         "release-published",
         &json!({ "tag": tag, "run": ended.id, "url": ended.url, "commit": ended.head_sha }),
-    )?;
-    store.resolve_findings(FindingId::ReleaseFailed, &[], env.by)?;
-    drop(store);
-    notify(env, &report.to_string());
+    );
+    clear_finding(env);
     if opts.update {
         say("updating this machine");
-        let updated = match update() {
-            Ok(done) => Updated {
-                failed: done.failed(),
-                detail: done.to_string(),
-            },
-            Err(error) => {
-                let detail = format!("it did not run: {error:#}");
-                notify(
-                    env,
-                    &format!("the update after the release failed: {detail}"),
-                );
-                Updated {
-                    failed: true,
-                    detail,
-                }
-            }
-        };
+        let updated = run_update(env, update);
         if let ReleaseReport::Published { update, .. } = &mut report {
             *update = Some(updated);
         }
     }
     Ok(report)
+}
+
+/// Runs the update and tells the user when it leaves this machine on its old build: `headwork update` itself says
+/// nothing of a first transient failure, and nobody reads this command's output.
+fn run_update(env: &ReleaseEnv<'_>, update: &mut dyn FnMut() -> Result<UpdateReport>) -> Updated {
+    let (failed, behind, detail) = match update() {
+        Ok(done) => (
+            done.failed(),
+            done.failed()
+                || matches!(
+                    done,
+                    UpdateReport::Waiting { .. } | UpdateReport::Skipped { .. }
+                ),
+            done.to_string(),
+        ),
+        Err(error) => (true, true, format!("it did not run: {error:#}")),
+    };
+    if behind {
+        notify(
+            env,
+            &format!("the release is out, but this machine was not updated: {detail}"),
+        );
+    }
+    Updated { failed, detail }
 }
 
 fn repo_of(config: &Config) -> Result<&str> {
@@ -358,7 +406,8 @@ fn read(
     let releases = env.github.release_runs(repo)?;
     let gates = env.github.gate_runs(repo, &head)?;
     let red_jobs = release::red_gate(&gates)
-        .map(|run| env.github.jobs(repo, run.id).unwrap_or_default())
+        .map(|run| env.github.jobs(repo, run.id))
+        .transpose()?
         .unwrap_or_default();
     Ok(Facts {
         head_now: env.github.head(repo)?,
@@ -480,22 +529,26 @@ fn clear(env: &ReleaseEnv<'_>, repo: &str, say: &mut dyn FnMut(&str)) -> Result<
     }
 }
 
-/// The run the dispatch created: the oldest release run that was not there before it.
-fn find_run(env: &ReleaseEnv<'_>, repo: &str, cleared: &Cleared) -> Option<Run> {
+/// The run the dispatch created: the oldest release run that was not there before it. `None` when GitHub answered and
+/// had none; the error when the last look got no answer.
+fn find_run(
+    env: &ReleaseEnv<'_>,
+    repo: &str,
+    cleared: &Cleared,
+) -> Result<Option<Run>, GitHostError> {
+    let mut last = Ok(None);
     for _ in 0..FIND_TRIES {
-        let found = env
-            .github
-            .release_runs(repo)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|run| !cleared.known.contains(&run.id))
-            .min_by_key(|run| run.id);
-        if found.is_some() {
-            return found;
+        last = env.github.release_runs(repo).map(|runs| {
+            runs.into_iter()
+                .filter(|run| !cleared.known.contains(&run.id))
+                .min_by_key(|run| run.id)
+        });
+        if matches!(last, Ok(Some(_))) {
+            break;
         }
         env.clock.sleep(FIND_EVERY);
     }
-    None
+    last
 }
 
 /// Follows a run to its end; why it could not, when it could not.
@@ -535,11 +588,47 @@ fn tag_of(env: &ReleaseEnv<'_>, repo: &str, commit: &str) -> Option<String> {
     None
 }
 
-fn log(env: &ReleaseEnv<'_>, kind: &str, data: &Value) -> Result<()> {
-    env.home
-        .open_store()?
-        .append_event(env.by, env.task, None, kind, data)?;
-    Ok(())
+/// Writes to the store, trying again a few times: a busy store must not end the watch of a running release. What could
+/// not be written is told.
+fn record(env: &ReleaseEnv<'_>, what: &str, write: &dyn Fn(&mut Store) -> Result<()>) {
+    let mut tries = 1;
+    loop {
+        let written = env
+            .home
+            .open_store()
+            .and_then(|mut store| write(&mut store));
+        match written {
+            Ok(()) => return,
+            Err(error) if tries >= RECORD_TRIES => {
+                notify(env, &format!("`{what}` could not be written: {error:#}"));
+                return;
+            }
+            Err(_) => {
+                tries += 1;
+                env.clock.sleep(RECORD_EVERY);
+            }
+        }
+    }
+}
+
+fn log(env: &ReleaseEnv<'_>, kind: &str, data: &Value) {
+    record(env, kind, &|store| {
+        store.append_event(env.by, env.task, None, kind, data)?;
+        Ok(())
+    });
+}
+
+fn stand(env: &ReleaseEnv<'_>, key: &str, data: &Value) {
+    record(env, FindingId::ReleaseFailed.as_str(), &|store| {
+        raise(store, env.by, key, data)
+    });
+}
+
+fn clear_finding(env: &ReleaseEnv<'_>) {
+    record(env, FindingId::ReleaseFailed.as_str(), &|store| {
+        store.resolve_findings(FindingId::ReleaseFailed, &[], env.by)?;
+        Ok(())
+    });
 }
 
 fn notify(env: &ReleaseEnv<'_>, text: &str) {
@@ -549,14 +638,15 @@ fn notify(env: &ReleaseEnv<'_>, text: &str) {
 }
 
 /// Raises the standing finding `release-failed` in place of an earlier one, as `update-failed` stands for an update.
-fn raise(env: &ReleaseEnv<'_>, store: &mut Store, key: &str, data: &Value) -> Result<()> {
+/// `key` tells one failure from the next, since an open finding keeps its first detail.
+fn raise(store: &mut Store, by: Actor, key: &str, data: &Value) -> Result<()> {
     let key = format!("release-failed:{key}");
-    store.resolve_findings(FindingId::ReleaseFailed, std::slice::from_ref(&key), env.by)?;
-    store.raise_finding(&key, FindingId::ReleaseFailed, None, data, env.by)?;
+    store.resolve_findings(FindingId::ReleaseFailed, std::slice::from_ref(&key), by)?;
+    store.raise_finding(&key, FindingId::ReleaseFailed, None, data, by)?;
     Ok(())
 }
 
-fn refuse(env: &ReleaseEnv<'_>, refusal: &Refusal) -> Result<ReleaseReport> {
+fn refuse(env: &ReleaseEnv<'_>, refusal: &Refusal) -> ReleaseReport {
     let report = ReleaseReport::Refused {
         reason: refusal.reason(),
         detail: refusal.to_string(),
@@ -568,19 +658,17 @@ fn refuse(env: &ReleaseEnv<'_>, refusal: &Refusal) -> Result<ReleaseReport> {
         "detail": refusal.to_string(),
         "url": refusal.url(),
     });
-    let mut store = env.home.open_store()?;
-    store.append_event(env.by, env.task, None, "release-refused", &data)?;
-    if refusal.is_problem() {
-        raise(env, &mut store, refusal.reason(), &data)?;
-    } else if matches!(refusal, Refusal::NothingNew { .. }) {
-        store.resolve_findings(FindingId::ReleaseFailed, &[], env.by)?;
-    }
-    drop(store);
     notify(env, &report.to_string());
-    Ok(report)
+    log(env, "release-refused", &data);
+    if refusal.is_problem() {
+        stand(env, &refusal.to_string(), &data);
+    } else if matches!(refusal, Refusal::NothingNew { .. }) {
+        clear_finding(env);
+    }
+    report
 }
 
-fn failed(env: &ReleaseEnv<'_>, repo: &str, run: &Run) -> Result<ReleaseReport> {
+fn failed(env: &ReleaseEnv<'_>, repo: &str, run: &Run) -> ReleaseReport {
     let jobs = env.github.jobs(repo, run.id).unwrap_or_default();
     let job = release::failed_job(&jobs).map(str::to_owned);
     let no_runner = release::lacked_runners(&jobs);
@@ -592,28 +680,45 @@ fn failed(env: &ReleaseEnv<'_>, repo: &str, run: &Run) -> Result<ReleaseReport> 
         "job": job,
         "no_runner": no_runner,
     });
-    let mut store = env.home.open_store()?;
-    store.append_event(env.by, env.task, None, "release-failed", &data)?;
-    raise(env, &mut store, &run.id.to_string(), &data)?;
-    drop(store);
     let report = ReleaseReport::Failed {
         url: run.url.clone(),
         job,
         no_runner,
     };
     notify(env, &report.to_string());
-    Ok(report)
+    log(env, "release-failed", &data);
+    stand(env, &run.id.to_string(), &data);
+    report
 }
 
-fn unwatched(env: &ReleaseEnv<'_>, url: Option<String>, reason: String) -> Result<ReleaseReport> {
+fn unwatched(env: &ReleaseEnv<'_>, url: Option<String>, reason: String) -> ReleaseReport {
     let data = json!({ "url": url, "reason": reason });
-    let mut store = env.home.open_store()?;
-    store.append_event(env.by, env.task, None, "release-unwatched", &data)?;
-    raise(env, &mut store, "unwatched", &data)?;
-    drop(store);
+    let key = url
+        .clone()
+        .unwrap_or_else(|| format!("unwatched {}", env.clock.now_ms()));
     let report = ReleaseReport::Unwatched { url, reason };
     notify(env, &report.to_string());
-    Ok(report)
+    log(env, "release-unwatched", &data);
+    stand(env, &key, &data);
+    report
+}
+
+/// The arguments after `headwork` with which the `release` tool starts the command.
+#[must_use]
+pub fn command_args(by: Actor, task: Option<TaskId>, update: bool) -> Vec<String> {
+    let mut args = vec![
+        "release".to_owned(),
+        "--by".to_owned(),
+        by.as_str().to_owned(),
+    ];
+    if let Some(task) = task {
+        args.push("--task".to_owned());
+        args.push(task.0.to_string());
+    }
+    if !update {
+        args.push("--no-update".to_owned());
+    }
+    args
 }
 
 /// Starts `headwork release` detached for the session kind `by`, a worker's with its `task`, and logs `release-asked`.
@@ -631,18 +736,7 @@ pub fn start(
     session: &str,
     update: bool,
 ) -> Result<Started> {
-    let mut args = vec![
-        "release".to_owned(),
-        "--by".to_owned(),
-        by.as_str().to_owned(),
-    ];
-    if let Some(task) = task {
-        args.push("--task".to_owned());
-        args.push(task.0.to_string());
-    }
-    if !update {
-        args.push("--no-update".to_owned());
-    }
+    let args = command_args(by, task, update);
     let started = via.start(&args);
     store.append_event(
         by,

@@ -10,7 +10,8 @@ below, the close of a task of the project and the tick's poll, no longer start `
   available (installed <tag>): ask the desk to update, or type `! headwork update`") and stands in the digest's "Needs you"
   at once. It is cleared when the installed build catches up, and replaced when a still newer release appears. A dev build
   has no release version, so it gets no reminder.
-- **The update, on ask.** `headwork update` by hand, or the `update` tool of the desk and the console (not workers): the
+- **The update, on ask.** `headwork release` ends with one unless told `--no-update`, a worker's allowed release included
+  ("Releasing: `headwork release`"). Otherwise `headwork update` by hand, or the `update` tool of the desk and the console (not workers): the
   user asks the desk or the console for it in their own words, and the tool starts the same detached `headwork update`,
   logged `update-triggered` with `by: desk` or `by: console`. A rollback (`--to <tag>`) is the user's alone and is not
   exposed. The CLI `headwork update` from a desk or console Bash line is refused by `desk-admin` / `console-admin`, whose
@@ -55,11 +56,13 @@ until the update is done). A sandbox home is refused.
 | `release-triggered` | the workflow was dispatched: `by`, the commit, the run |
 | `release-published` | the release is out: its tag |
 | `release-failed` | the run ended without a release: its URL and the failed job |
-| `release-unwatched` | dispatched, but GitHub could not be read or the run outlasted 3 hours |
-| `release-refused` | nothing was dispatched: the reason, among them `timed-out`, `no-runner` and `unreadable` |
+| `release-unwatched` | dispatched, but its run never showed up, GitHub could not be read, or the run outlasted 3 hours |
+| `release-refused` | nothing was dispatched: the reason, among them `timed-out`, `no-runner`, `unreadable` and `error` (the command itself failed) |
 
 Each result is sent to the user as a host notification. One that needs a look also raises the standing finding
-`release-failed`, which the next published release, or a call that finds nothing new, clears.
+`release-failed`, which the next published release, or a call that finds nothing new, clears. After the dispatch a store
+that cannot be written ends nothing: it is told, and the release is followed on. An update that leaves the machine on its
+old build is told too.
 
 **The `release` tool** (`ops/mcp_release.rs`; `update`, default true) starts the command detached:
 
@@ -118,8 +121,8 @@ public doc linking a private item fails before the push; that added about 8 seco
 
 ## Producing releases: GitHub Actions
 
-`.github/workflows/release.yml`, on `workflow_dispatch` only (no `push` trigger since 2026-12-03; the user starts it with
-`gh workflow run release.yml --ref master` and follows it with `gh run watch`). It builds the dispatched commit, and the
+`.github/workflows/release.yml`, on `workflow_dispatch` only (no `push` trigger since 2026-12-03; `headwork release` starts and
+follows it, "Releasing: `headwork release`"). It builds the dispatched commit, and the
 gate inside it must pass; the release notes come from `headwork release-notes` (`docs/release-notes.md`):
 
 1. **Gate and build**, a matrix of `windows-latest` (x86_64) and `macos-latest` (arm64): the toolchain from
@@ -310,8 +313,8 @@ So:
 - **Failure:** `update-failed`, a host notification (`host.notify`, as the tick does), a standing finding
   `update-failed` until a later release installs, the `doctor` check `update` as a warning, and the notifier tells the user. The old build keeps running; nothing was installed.
 - **Transient failures** say nothing until the third attempt fails.
-- **A failed release run on GitHub** is GitHub's to report (its e-mail on a failed workflow); the machines just see
-  no new release.
+- **A failed release run on GitHub** is told by the `headwork release` that started it (`release-failed`); one started
+  elsewhere is GitHub's to report (its e-mail on a failed workflow).
 - **Success:** `update-installed`, and, when plugin files changed ("new sessions get the new hooks at once, sessions started before keep the old ones until park and resume") or a migration ran, a host notification.
 - `headwork doctor`, new check `update`: enabled or not, the installed version, the newest release, the last result.
 

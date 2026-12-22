@@ -138,7 +138,7 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
     let named: Vec<String> = named_lines
         .iter()
         .map(|(pattern, _)| pattern.clone())
-        .filter(|pattern| pattern != release::COMMAND)
+        .filter(|pattern| needs_main_only(pattern))
         .chain(asks.iter().flat_map(|ask| ask.patterns.iter().cloned()))
         .collect();
     if let Some(allowed) = facts.lead_allowed
@@ -147,10 +147,7 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
         return Err(GoRefusal::NotLeadAllowed(pattern.clone()));
     }
     let explorer_quoting = facts.kind == EXPLORE_KIND && asks.is_empty();
-    match named
-        .into_iter()
-        .find(|pattern| pattern != release::COMMAND)
-    {
+    match named.into_iter().find(|pattern| needs_main_only(pattern)) {
         Some(pattern)
             if !explorer_quoting && !facts.main_only.iter().any(|kind| kind == facts.kind) =>
         {
@@ -169,6 +166,19 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
         }
         _ => Ok(asks),
     }
+}
+
+/// Whether a user-only pattern runs in the main checkout and so needs a main-only kind: all but `headwork release`,
+/// which runs on GitHub.
+fn needs_main_only(pattern: &str) -> bool {
+    pattern != release::COMMAND
+}
+
+/// Whether an allow-ask command runs nothing that needs a main-only kind, by the rule of [`check_go`].
+#[must_use]
+pub fn runs_on_any_kind(command: &str, user_only: &[String]) -> bool {
+    allow_ask(command, user_only)
+        .is_ok_and(|ask| !ask.patterns.iter().any(|pattern| needs_main_only(pattern)))
 }
 
 /// Checks one allow-ask command on its own and returns it trimmed, as an item's allowed command is checked when set.

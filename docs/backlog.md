@@ -1409,7 +1409,8 @@ backtick, not blank, and it runs a configured user-only command. The commands sh
 `ItemView` JSON, `allowed command:` lines in `backlog show`). A start of the item (`start_now`, `spawn_planned`, the epic
 runner's child spawn, a respawn; never an analysis) passes them as the spawn's `--allow-ask`, so the task's first action is the `Allow`
 ask; so does `spawn --backlog N` and the MCP `spawn` with `backlog`. They are added after the request's own commands,
-without repeats, and only when the spawn's kind is main-only in the project; otherwise they are left out, the event
+without repeats, and only when the spawn's kind is main-only in the project (`headwork release`: also on any kind of the
+`[update]` project but `explore` and `review`; `may_ask_for` in `ops/backlog.rs`, for setting them too); otherwise they are left out, the event
 `item-allow-ask-skipped` is logged and the CLI or MCP result says so. An analyzer start takes none. Setting is refused
 when the item's planned kind (default `code`) is not main-only in its project, and a later edit that changes the kind or
 the project to one that is not main-only is refused while commands are stored, unless the edit clears them. The commands

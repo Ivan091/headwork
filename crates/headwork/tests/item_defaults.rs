@@ -332,6 +332,40 @@ fn a_kind_that_is_not_main_only_leaves_the_items_commands_out_and_logs_it() {
 }
 
 #[test]
+fn a_headwork_release_may_be_allowed_on_any_kind_that_has_its_tool() {
+    let mut w = world();
+    w.config.update.project = ProjectName::new("demo").unwrap();
+    let id = add_item(&mut w, "Release it", false, None);
+    let mut plan = headwork_store::BacklogEdit::default();
+    plan.plan.task_kind = Some("task".to_owned());
+    let release = headwork_core::release::COMMAND;
+    let env = env_of!(w);
+    backlog::edit_with_allow_ask(&mut w.store, &env, id, &plan, Some(&allow(&[release]))).unwrap();
+    let project = ProjectName::new("demo").unwrap();
+    for (kind, taken) in [("task", 1), ("code", 1), ("explore", 0), ("review", 0)] {
+        let found = backlog::item_commands(&w.store, &w.config, &project, kind, id, MoveVia::Spawn)
+            .unwrap();
+        assert_eq!(
+            (found.commands.len(), found.left_out),
+            (taken, 1 - taken),
+            "{kind}"
+        );
+    }
+    let env = env_of!(w);
+    let mixed = allow(&[release, COMMAND]);
+    assert!(
+        backlog::set_allow_ask(&mut w.store, &env, id, &mixed).is_err(),
+        "other commands still need a main-only kind"
+    );
+    w.config.update.project = ProjectName::new("headwork").unwrap();
+    let env = env_of!(w);
+    assert!(
+        backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[release])).is_err(),
+        "another project's task has no release tool"
+    );
+}
+
+#[test]
 fn an_explicit_allow_ask_on_a_kind_that_is_not_main_only_is_still_refused() {
     let mut w = world();
     let id = add_item(&mut w, "Publish the wheel video", false, None);

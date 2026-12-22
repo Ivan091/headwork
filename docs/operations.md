@@ -508,8 +508,9 @@ workers; `docs/autoupdate.md`, "Releasing: `headwork release`"; no merge starts 
 (`docs/decisions/2026-12-21-update-reminder.md`): the close of a task starts no update, and the tick's poll (every `poll_min`
 minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`) only asks GitHub for the newest release,
 and with `[update] enabled = true` raises the standing finding `update-available` when it is newer than the installed build,
-told once per release and shown in the digest. The user starts the update: `headwork update` by hand, or by asking the
-desk or the console, whose `update` tool starts the same detached process logged `update-triggered` (`by: desk|console`).
+told once per release and shown in the digest. An update starts on the user's word: `headwork update` by hand, by asking the
+desk or the console, whose `update` tool starts the same detached process logged `update-triggered` (`by: desk|console`), or
+as the last step of a `headwork release` (a worker's after its `Allow` ask included) unless it ran with `--no-update`.
 `--to <tag>` installs a given release, newer or older (a rollback), and is the user's only. Workers no longer build or install after a merge.
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
 `update-failed` until a later release installs, and sends a host notification; the notifier carries it (no `update.json` notice is written any more). Each is told once.

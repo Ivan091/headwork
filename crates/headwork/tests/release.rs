@@ -21,9 +21,9 @@ use headwork::ops::release::{LOCK_FILE, ReleaseEnv, ReleaseOptions, ReleaseRepor
 use headwork::ops::update::{Clock, UpdateReport};
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
-use headwork_adapters::workflows::{FIRST_FAKE_RUN, FakeWorkflows};
-use headwork_core::release::{COMMAND, Job, WAIT_LIMIT_MS};
-use headwork_core::update::format_utc;
+use headwork_adapters::workflows::{FIRST_FAKE_RUN, FakeWorkflows, Taking};
+use headwork_core::release::{COMMAND, Job, NO_RUN_GRACE_MS, WAIT_LIMIT_MS};
+use headwork_core::update::{FailureKind, format_utc};
 use headwork_core::{
     Actor, CloseMode, Config, FindingId, MergeMode, Model, PermissionMode, ProjectName, Role, Slug,
     TaskRequest, TaskShape,
@@ -128,6 +128,11 @@ const GO: ReleaseOptions = ReleaseOptions {
 };
 
 impl World {
+    fn standing(&self) -> Vec<String> {
+        let store = self.home.open_store().unwrap();
+        store.open_finding_keys(FindingId::ReleaseFailed).unwrap()
+    }
+
     /// Runs one release as the desk; the report and how often the update ran.
     fn run(
         &self,
@@ -187,13 +192,7 @@ impl World {
     }
 
     fn stands(&self) -> bool {
-        self.home
-            .open_store()
-            .unwrap()
-            .open_findings()
-            .unwrap()
-            .iter()
-            .any(|finding| finding.rule == FindingId::ReleaseFailed.as_str())
+        !self.standing().is_empty()
     }
 }
 
@@ -397,7 +396,11 @@ fn a_refusal_dispatches_nothing_and_is_told() {
             |g| g.add_release_run(80, "in_progress", HEAD),
             false,
         ),
-        ("not-dispatched", |g| g.refuse_dispatch(true), true),
+        (
+            "not-dispatched",
+            |g| g.takes_dispatch(Taking::Refused),
+            true,
+        ),
     ];
     for (want, setup, stands) in table {
         let w = world();
@@ -475,6 +478,236 @@ fn two_calls_at_once_dispatch_once() {
 }
 
 #[test]
+fn a_dispatch_whose_run_is_out_of_sight_is_told_as_unknown() {
+    type Setup = fn(&FakeWorkflows);
+    let table: [(&str, Setup, &str); 3] = [
+        (
+            "no run shows up",
+            |g| g.takes_dispatch(Taking::Hidden),
+            "did not show up",
+        ),
+        (
+            "GitHub cannot be read",
+            FakeWorkflows::go_blind_after_dispatch,
+            "could not be read after the dispatch",
+        ),
+        (
+            "the answer and the reads are lost",
+            |g| {
+                g.takes_dispatch(Taking::AnswerLost);
+                g.go_blind_after_dispatch();
+            },
+            "could not be read after the dispatch",
+        ),
+    ];
+    for (name, setup, want) in table {
+        let w = world();
+        let github = github();
+        setup(&github);
+        let (report, updates) = w.go(&github);
+        let ReleaseReport::Unwatched { url: None, reason } = &report else {
+            unreachable!("{name}: {report:?}")
+        };
+        assert!(reason.contains(want), "{name}: {reason}");
+        assert_eq!(updates, 0, "{name}: no update");
+        assert!(
+            w.event("release-triggered").is_some(),
+            "{name}: the answer is used up"
+        );
+        assert!(w.event("release-unwatched").is_some(), "{name}: logged");
+        assert!(w.stands() && w.notices().len() == 1, "{name}: told");
+    }
+}
+
+#[test]
+fn a_dispatch_with_a_lost_answer_counts_when_its_run_shows_up() {
+    let w = world();
+    let github = github();
+    github.takes_dispatch(Taking::AnswerLost);
+    let (report, updates) = w.go(&github);
+    assert!(
+        matches!(report, ReleaseReport::Published { .. }),
+        "{report:?}"
+    );
+    assert_eq!(updates, 1, "and the machine is updated");
+}
+
+#[test]
+fn a_run_that_never_ends_or_cannot_be_read_is_given_up() {
+    let w = world();
+    let github = FakeWorkflows::at(HEAD);
+    github.set_gate(HEAD, GATE, "success");
+    let clock = FakeClock::new(|_| {});
+    let start = clock.now_ms();
+    let (report, _) = w.run(&github, &clock, GO);
+    let ReleaseReport::Unwatched {
+        url: Some(_),
+        reason,
+    } = &report
+    else {
+        unreachable!("{report:?}")
+    };
+    assert!(reason.contains("3 hours"), "{reason}");
+    assert!(clock.now_ms() - start >= 3 * 60 * 60_000, "after 3 hours");
+
+    let dark = FakeWorkflows::at(HEAD);
+    dark.set_gate(HEAD, GATE, "success");
+    let clock = FakeClock::new(|_| dark.set_down(dark.dispatches() > 0));
+    let (report, _) = w.run(&dark, &clock, GO);
+    let ReleaseReport::Unwatched {
+        url: Some(_),
+        reason,
+    } = &report
+    else {
+        unreachable!("{report:?}")
+    };
+    assert!(reason.contains("could not be read"), "{reason}");
+}
+
+#[test]
+fn a_commit_without_a_gate_run_is_refused_after_the_grace_counted_from_its_arrival() {
+    let w = world();
+    let github = FakeWorkflows::at(HEAD);
+    let clock = FakeClock::new(|sleeps| {
+        if sleeps == 10 {
+            github.set_head(NEXT);
+        }
+    });
+    let start = clock.now_ms();
+    let (report, _) = w.run(&github, &clock, GO);
+    assert_eq!(reason(&report), "no-gate", "{report}");
+    assert_eq!(
+        clock.now_ms() - start,
+        NO_RUN_GRACE_MS + 5 * 60_000,
+        "the grace starts over with the new commit"
+    );
+}
+
+#[test]
+fn an_update_that_leaves_the_old_build_is_told() {
+    let w = world();
+    let github = github();
+    let env = ReleaseEnv {
+        home: &w.home,
+        config: &w.config,
+        github: &github,
+        clock: &FakeClock::new(|_| {}),
+        host: Some(&w.host),
+        by: Actor::Desk,
+        task: None,
+    };
+    let mut update = || {
+        Ok(UpdateReport::Failed {
+            tag: Some("v2".to_owned()),
+            step: "download".to_owned(),
+            kind: FailureKind::Transient,
+            attempts: 1,
+            error: "timed out".to_owned(),
+        })
+    };
+    let report = release(&env, GO, &mut |_| {}, &mut update).unwrap();
+    assert!(report.failed(), "{report}");
+    assert!(
+        w.notices()
+            .iter()
+            .any(|text| text.contains("not updated") && text.contains("timed out")),
+        "{:?}",
+        w.notices()
+    );
+}
+
+#[test]
+fn a_standing_failure_names_the_newest_one() {
+    let w = world();
+    let github = github();
+    for (commit, run) in [(HEAD, 5), (NEXT, 6)] {
+        github.set_head(commit);
+        github.set_gate(commit, run, "failure");
+        w.go(&github);
+    }
+    let open = w.standing();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(open[0].contains("runs/6"), "{open:?}");
+}
+
+#[test]
+fn a_store_that_fails_after_the_dispatch_ends_neither_the_watch_nor_the_notice() {
+    let w = world();
+    let github = github();
+    let db = w.home.root().join("state.db");
+    let aside = w.home.root().join("state.aside");
+    let clock = FakeClock::new(|_| {});
+    let mut say = |line: &str| {
+        if line.starts_with("releasing") {
+            for end in ["-wal", "-shm"] {
+                drop(std::fs::remove_file(
+                    w.home.root().join(format!("state.db{end}")),
+                ));
+            }
+            std::fs::rename(&db, &aside).unwrap();
+            std::fs::create_dir(&db).unwrap();
+        }
+    };
+    let env = ReleaseEnv {
+        home: &w.home,
+        config: &w.config,
+        github: &github,
+        clock: &clock,
+        host: Some(&w.host),
+        by: Actor::Desk,
+        task: None,
+    };
+    let mut updates = 0;
+    let mut update = || {
+        updates += 1;
+        Ok(UpdateReport::UpToDate {
+            installed: "v2".to_owned(),
+            newest: None,
+        })
+    };
+    let report = release(&env, GO, &mut say, &mut update).unwrap();
+    assert!(
+        matches!(report, ReleaseReport::Published { .. }) && updates == 1,
+        "{report:?}"
+    );
+    let notices = w.notices();
+    for want in ["released v2", "`release-triggered` could not be written"] {
+        assert!(
+            notices.iter().any(|text| text.contains(want)),
+            "{notices:?}"
+        );
+    }
+}
+
+#[test]
+fn a_command_that_stops_on_an_error_is_told() {
+    let w = world();
+    let github = github();
+    let mut config = w.config.clone();
+    config.update.project = ProjectName::new("nowhere").unwrap();
+    let env = ReleaseEnv {
+        home: &w.home,
+        config: &config,
+        github: &github,
+        clock: &FakeClock::new(|_| {}),
+        host: Some(&w.host),
+        by: Actor::Desk,
+        task: None,
+    };
+    let mut update = || unreachable!("no update");
+    assert!(
+        release(&env, GO, &mut |_| {}, &mut update).is_err(),
+        "an error"
+    );
+    assert_eq!(
+        w.event("release-refused").unwrap()["reason"],
+        "error",
+        "logged"
+    );
+    assert!(w.stands() && w.notices().len() == 1, "told");
+}
+
+#[test]
 fn a_sandbox_home_never_reaches_github() {
     let w = world();
     let sandbox = Home::at(Some(w.home.root().join("target/headwork-dev/demo"))).unwrap();
@@ -497,9 +730,10 @@ fn a_sandbox_home_never_reaches_github() {
 
 /// The tool, called as each session kind.
 struct Sessions {
-    world: World,
     store: Store,
     git: FakeGit,
+    /// Declared last so it drops last: its folder cannot be removed while `store` holds files open.
+    world: World,
 }
 
 impl Sessions {
@@ -691,6 +925,47 @@ fn a_worker_releases_once_for_each_allow_answer() {
         .allow_user_only(task, "sand", COMMAND, Actor::User)
         .unwrap();
     assert_eq!(worker(&mut s).1, Some(want), "a new answer, a new release");
+}
+
+#[test]
+fn a_release_uses_up_the_answer_of_the_task_that_got_it() {
+    let mut s = Sessions::new();
+    let task = s.worker("headwork", "sand", "code", TaskShape::Lead);
+    let other = s.worker("headwork", "other", "code", TaskShape::Lead);
+    s.store
+        .allow_user_only(task, "sand", COMMAND, Actor::User)
+        .unwrap();
+    assert!(
+        !s.store.release_allowed(other).unwrap(),
+        "only its own task"
+    );
+    assert!(
+        s.call("other", Role::Worker, &json!({})).1.is_none(),
+        "nor its tool"
+    );
+    let github = github();
+    let clock = FakeClock::new(|_| {});
+    let env = ReleaseEnv {
+        home: &s.world.home,
+        config: &s.world.config,
+        github: &github,
+        clock: &clock,
+        host: None,
+        by: Actor::Worker,
+        task: Some(task),
+    };
+    let mut update = || unreachable!("no update");
+    let only = ReleaseOptions {
+        update: false,
+        ..GO
+    };
+    github.set_gate(HEAD, GATE, "failure");
+    release(&env, only, &mut |_| {}, &mut update).unwrap();
+    assert!(s.store.release_allowed(task).unwrap(), "a refusal keeps it");
+    github.set_gate(HEAD, GATE, "success");
+    release(&env, only, &mut |_| {}, &mut update).unwrap();
+    assert_eq!(github.dispatches(), 1, "released");
+    assert!(!s.store.release_allowed(task).unwrap(), "used up");
 }
 
 #[test]

@@ -38,7 +38,12 @@ stopped in the job `full-gate`. If either is missed, the tool is removed.
   runs always and fails whenever another job failed, so with it the test would never hold (run 51082198330, first attempt).
 - A result that needs a look raises the standing finding `release-failed`; a refusal because a release already runs or
   nothing is new does not.
-- A dispatch GitHub answered with an error still counts when its run appears.
+- A dispatch GitHub answered with an error still counts when its run appears. When GitHub cannot be read afterwards the
+  result is "unknown" and the `Allow` answer is used up, for the release may be on its way.
+- A release updates the machine by default, a worker's too: the `Allow` answer covers both, and `update: false` leaves the
+  machine alone. The plain `update` tool stays the desk's and the console's.
+- An item's allowed commands may hold `headwork release` on any kind of the `[update]` project that has the tool; other
+  commands still need a main-only kind.
 
 ## Known limits
 
@@ -46,4 +51,6 @@ stopped in the job `full-gate`. If either is missed, the tool is removed.
   reminder appears, but the automatic update and the failure notice are lost.
 - `rerun-unacquired.yml` re-runs a release that got no runner, twice. The command has reported that run as failed by then; when the
   second attempt publishes, the reminder tells the user, and the next release or a call with nothing new clears the finding.
+- When the store stays unwritable after the dispatch, `release-triggered` is missing: the user is told, but the count misses
+  that run and the `Allow` answer stands.
 - The lock covers one machine. Two machines are kept apart only by the check for a running release and by GitHub.

@@ -1427,7 +1427,13 @@ fn an_allow_ask_for_a_headwork_release_is_recorded_without_config() {
 fn a_raw_release_dispatch_is_refused_for_the_update_project_only() {
     for (project, exit) in [("demo", 2), ("headwork", 0)] {
         let hooks = format!("enforce = true\n\n[update]\nproject = \"{project}\"");
-        let mut w = world(&hooks, false);
+        let headwork = format!(
+            "\n[project.headwork]\nmain = \"@DIR@/headwork\"\nworktree_new = \"builtin\"\n\
+             worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\n\
+             merge = \"deliver\"\nallowed_repos = [\"{}\"]\n",
+            "Ivan091/headwork"
+        );
+        let mut w = world_in(&hooks, &headwork, false);
         w.start();
         for command in [
             "gh workflow run release.yml --ref master",
@@ -1437,6 +1443,18 @@ fn a_raw_release_dispatch_is_refused_for_the_update_project_only() {
                 let reply = w.pre(tool, &json!({ "command": command }));
                 assert_eq!(reply.exit, exit, "{project} {tool}: {command}");
             }
+        }
+        if project == "headwork" {
+            let main = w.dir.path().join("headwork").display().to_string();
+            let line = format!(
+                "cd '{}' && gh workflow run release.yml",
+                main.replace('\\', "/")
+            );
+            let moved = w.pre("Bash", &json!({ "command": line }));
+            assert_eq!(
+                moved.exit, 2,
+                "headwork's own checkout is no other project's"
+            );
         }
         let other = json!({ "command": "gh workflow run release.yml -R Ivan091/elsewhere" });
         assert_eq!(w.pre("Bash", &other).exit, 0, "another repository");

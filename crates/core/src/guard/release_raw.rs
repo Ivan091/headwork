@@ -6,6 +6,7 @@
 
 use super::shell::SimpleCommand;
 use super::{Decision, RuleId, Scope};
+use crate::config::Repo;
 use crate::release::{WORKFLOW, WORKFLOW_NAME};
 
 /// The options of `gh workflow run` whose value is the next word, or the rest of the same word.
@@ -62,12 +63,7 @@ impl<'a> Words<'a> {
 
 /// `owner/name` of a repository named as `gh` takes it: `owner/name`, `host/owner/name` or a URL.
 fn repo_name(named: &str) -> Option<String> {
-    let named = named.trim_end_matches('/');
-    let named = named.strip_suffix(".git").unwrap_or(named);
-    let mut parts = named.rsplit(['/', ':']);
-    let name = parts.next().filter(|part| !part.is_empty())?;
-    let owner = parts.next().filter(|part| !part.is_empty())?;
-    Some(format!("{owner}/{name}"))
+    Repo::from_remote(named).map(|repo| repo.as_str().to_owned())
 }
 
 fn is_release_workflow(word: &str) -> bool {

@@ -5003,6 +5003,48 @@ fn a_raw_release_dispatch_is_refused_for_every_session_kind() {
 }
 
 #[test]
+fn a_dispatch_that_leaves_the_repository_to_the_folder_is_judged_by_it() {
+    let api = "gh api -X POST repos/{owner}/{repo}/actions/workflows/release.yml/dispatches";
+    let quoted = "gh api -X POST 'repos/{owner}/{repo}/actions/workflows/release.yml/dispatches'";
+    let variable = "gh api -X POST repos/$REPO/actions/workflows/release.yml/dispatches";
+    let raw = "gh workflow run release.yml";
+    let here = Scope {
+        enforced: RuleId::ALL.to_vec(),
+        ..worker("sand")
+    };
+    let elsewhere = Scope {
+        other_projects: vec![GuardPath::new(WORKTREE)],
+        ..here.clone()
+    };
+    for command in [api, quoted, variable, raw] {
+        for call in [bash(command), ToolCall::PowerShell { command }] {
+            let refused = rule(&check_tool(&here, &call));
+            assert_eq!(refused, Some(RuleId::ReleaseRaw), "{command}");
+            let open = rule(&check_tool(&elsewhere, &call));
+            assert_eq!(open, None, "{command} in another project");
+        }
+    }
+    for command in [
+        "cd S:/Code/headwork/headwork; gh workflow run release.yml",
+        "Set-Location S:/Code/headwork/headwork; gh workflow run release.yml",
+    ] {
+        assert_eq!(
+            rule(&check_tool(&elsewhere, &ToolCall::PowerShell { command })),
+            Some(RuleId::ReleaseRaw),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        rule(&check_tool(
+            &elsewhere,
+            &bash("GH_REPO=Ivan091/headwork gh workflow run release.yml")
+        )),
+        Some(RuleId::ReleaseRaw),
+        "the environment names headwork"
+    );
+}
+
+#[test]
 fn another_projects_release_workflow_is_its_own_business() {
     let raw = "gh workflow run release.yml";
     let elsewhere = Scope {

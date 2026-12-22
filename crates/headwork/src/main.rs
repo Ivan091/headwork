@@ -36,7 +36,7 @@ use headwork::ops::park::{ParkOptions, park};
 use headwork::ops::prs::refresh_dependencies;
 use headwork::ops::reap::{ReapOptions, reap as reap_processes};
 use headwork::ops::relay::Relay;
-use headwork::ops::release::{ReleaseEnv, ReleaseOptions, release};
+use headwork::ops::release::{ReleaseEnv, ReleaseOptions, release, tell_error};
 use headwork::ops::reload;
 use headwork::ops::restart::RestartOptions;
 use headwork::ops::resume::{self, ResumeOptions, TaskOutcome, resume};
@@ -1904,10 +1904,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             task,
             json,
         } => {
-            let opts = ReleaseOptions {
-                dry_run,
-                update: !no_update,
-            };
+            let opts = release_options(dry_run, no_update);
             return release_command(opts, by, task.map(TaskId), json, out);
         }
         Command::Tick {
@@ -4106,6 +4103,13 @@ fn update_command(
     })
 }
 
+const fn release_options(dry_run: bool, no_update: bool) -> ReleaseOptions {
+    ReleaseOptions {
+        dry_run,
+        update: !no_update,
+    }
+}
+
 fn release_command(
     opts: ReleaseOptions,
     by: Actor,
@@ -4114,7 +4118,11 @@ fn release_command(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     let home = Home::locate()?;
-    let config = home.load_config()?;
+    let config = home.load_config().inspect_err(|error| {
+        if !opts.dry_run {
+            tell_error(&home, None, by, task, error);
+        }
+    })?;
     let host = host_for(&home, &config).ok();
     let env = ReleaseEnv {
         home: &home,
@@ -5379,4 +5387,44 @@ fn dispatch_command(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod release_tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use super::*;
+
+    #[test]
+    fn the_command_line_reads_what_the_release_tool_starts() {
+        for (actor, id) in [
+            (Actor::Desk, None),
+            (Actor::Console, None),
+            (Actor::Worker, Some(TaskId(7))),
+        ] {
+            for update in [true, false] {
+                let mut line = vec!["headwork".to_owned()];
+                line.extend(headwork::ops::release::command_args(actor, id, update));
+                let Command::Release {
+                    no_update,
+                    dry_run,
+                    by,
+                    task,
+                    ..
+                } = Cli::try_parse_from(line).unwrap().command
+                else {
+                    unreachable!("the release command")
+                };
+                let want = ReleaseOptions {
+                    dry_run: false,
+                    update,
+                };
+                assert_eq!(release_options(dry_run, no_update), want, "{actor:?}");
+                assert_eq!((by, task.map(TaskId)), (actor, id), "who asked");
+            }
+        }
+    }
 }

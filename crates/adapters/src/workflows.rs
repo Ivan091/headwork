@@ -247,7 +247,22 @@ struct Told {
     dispatches: usize,
     ending: Option<Ending>,
     down: bool,
-    refuses_dispatch: bool,
+    dispatch: Taking,
+    blind: bool,
+}
+
+/// What the fake does with a dispatch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Taking {
+    /// Takes it and shows its run.
+    #[default]
+    Shown,
+    /// Takes it but its run never shows up.
+    Hidden,
+    /// Takes it and shows its run, but the answer is lost.
+    AnswerLost,
+    /// Refuses it.
+    Refused,
 }
 
 /// GitHub in memory: tests say what it answers, and a dispatched run ends as they chose at its second look.
@@ -336,9 +351,14 @@ impl FakeWorkflows {
         self.told().down = down;
     }
 
-    /// Whether a dispatch is refused.
-    pub fn refuse_dispatch(&self, refuses: bool) {
-        self.told().refuses_dispatch = refuses;
+    /// What becomes of the next dispatches.
+    pub fn takes_dispatch(&self, taking: Taking) {
+        self.told().dispatch = taking;
+    }
+
+    /// Lets every read of the release runs, one or all, fail once a release was dispatched.
+    pub fn go_blind_after_dispatch(&self) {
+        self.told().blind = true;
     }
 
     /// How many dispatches were taken.
@@ -374,7 +394,11 @@ impl Workflows for FakeWorkflows {
     }
 
     fn release_runs(&self, _repo: &str) -> Result<Vec<Run>, GitHostError> {
-        self.answer(|told| told.releases.clone())
+        self.answer(|told| (!(told.blind && told.dispatches > 0)).then(|| told.releases.clone()))?
+            .ok_or_else(|| GitHostError::Failed {
+                command: "run list".to_owned(),
+                message: "the fake went blind".to_owned(),
+            })
     }
 
     fn run(&self, _repo: &str, id: i64) -> Result<Run, GitHostError> {
@@ -424,25 +448,28 @@ impl Workflows for FakeWorkflows {
     }
 
     fn dispatch(&self, _repo: &str) -> Result<(), GitHostError> {
-        let taken = self.answer(|told| {
-            if told.refuses_dispatch {
-                return false;
+        let taking = self.answer(|told| {
+            let taking = told.dispatch;
+            if taking != Taking::Refused {
+                let id =
+                    FIRST_FAKE_RUN.saturating_add_unsigned(told.dispatches.try_into().unwrap_or(0));
+                told.dispatches += 1;
+                if taking != Taking::Hidden {
+                    let run = fake_run(id, "workflow_dispatch", "in_progress", &told.head);
+                    told.releases.insert(0, run);
+                }
             }
-            let id =
-                FIRST_FAKE_RUN.saturating_add_unsigned(told.dispatches.try_into().unwrap_or(0));
-            told.dispatches += 1;
-            let run = fake_run(id, "workflow_dispatch", "in_progress", &told.head);
-            told.releases.insert(0, run);
-            true
+            taking
         })?;
-        if taken {
-            Ok(())
-        } else {
-            Err(GitHostError::Failed {
-                command: format!("workflow run {WORKFLOW}"),
-                message: "HTTP 403".to_owned(),
-            })
-        }
+        let message = match taking {
+            Taking::Shown | Taking::Hidden => return Ok(()),
+            Taking::AnswerLost => "timed out",
+            Taking::Refused => "HTTP 403",
+        };
+        Err(GitHostError::Failed {
+            command: format!("workflow run {WORKFLOW}"),
+            message: message.to_owned(),
+        })
     }
 }
 

@@ -1,7 +1,8 @@
 # Release notes
 
 `headwork release-notes <from-tag> [--to <ref>] [--no-store]` prints the Markdown that `release.yml` puts on a release
-(backlog #466). The release itself stays the user's: `workflow_dispatch` only (`docs/decisions/2026-12-03-release-by-hand.md`).
+(backlog #466). The release itself runs on the user's word: `headwork release` or the `release` tool
+(`docs/decisions/2026-12-22-release-on-the-users-word.md`).
 
 Preview before releasing, from a checkout with the tags fetched:
 
