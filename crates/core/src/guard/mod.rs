@@ -484,6 +484,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         denies.extend(check_stdin_shell(&parsed, line));
         denies.extend(written_session(line, home.sessions));
         denies.extend(unaccounted_home(&parsed, line, home));
+        denies.extend(sandboxed_merge(&parsed, line, home));
     }
     for command in &parsed {
         match command.program_name().as_str() {
@@ -674,7 +675,9 @@ fn check_worker_command(
 /// A reviewer lead's command that changes something: a git write, a pull request, a build.
 fn check_reviewer_command(command: &SimpleCommand) -> Option<Decision> {
     let name = command.program_name();
-    let what = if name == "git" {
+    let what = if is_wait_merge(command) {
+        Some("`headwork wait --merge`".to_owned())
+    } else if name == "git" {
         let (sub, args) = git_subcommand(command)?;
         is_git_write(&sub, &args).then(|| format!("`git {sub}`"))
     } else if name == "gh" {
@@ -709,10 +712,13 @@ fn gh_pr_write(command: &SimpleCommand) -> Option<String> {
 
 /// An explorer's `gh pr` write.
 fn check_explorer_pr(command: &SimpleCommand) -> Option<Decision> {
-    if command.program_name() != "gh" {
+    let what = if is_wait_merge(command) {
+        "`headwork wait --merge`".to_owned()
+    } else if command.program_name() == "gh" {
+        gh_pr_write(command)?
+    } else {
         return None;
-    }
-    let what = gh_pr_write(command)?;
+    };
     Some(Decision::deny(
         RuleId::ExploreWrite,
         format!(
@@ -857,6 +863,13 @@ fn identity_deny(changed: &str) -> Decision {
 fn unaccounted_home(parsed: &[SimpleCommand], line: &str, home: LineHome) -> Option<Decision> {
     let runs_headwork = parsed.iter().any(runs_over_home);
     (runs_headwork && !home.sandbox && home_mentions(line, parsed) > 0)
+        .then(|| identity_deny(HOME_VARIABLE))
+}
+
+/// A worker's `headwork wait --merge` on a line that names `HEADWORK_HOME` at all: a sandbox home must not decide a real
+/// merge.
+fn sandboxed_merge(parsed: &[SimpleCommand], line: &str, home: LineHome) -> Option<Decision> {
+    (parsed.iter().any(is_wait_merge) && (home.sandbox || home_mentions(line, parsed) > 0))
         .then(|| identity_deny(HOME_VARIABLE))
 }
 
@@ -1181,6 +1194,17 @@ pub(super) fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
         "cargo" => cargo_run_args(command.args()),
         _ => None,
     }
+}
+
+/// Whether a command is `headwork wait ... --merge`, which merges a pull request as `gh pr merge` does.
+pub(super) fn is_wait_merge(command: &SimpleCommand) -> bool {
+    headwork_args(command).is_some_and(|args| {
+        args.iter().any(|arg| arg == "--merge")
+            && args
+                .iter()
+                .find(|arg| !arg.starts_with('-'))
+                .is_some_and(|word| word == "wait")
+    })
 }
 
 /// The arguments `cargo run` passes to the headwork binary: the words after `--`, or without one the words from the first

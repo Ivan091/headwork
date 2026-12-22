@@ -1604,6 +1604,9 @@ struct WaitArgs {
     /// The pull request or task is merged: required with `--pr` and `--task`.
     #[arg(long)]
     merged: bool,
+    /// Only with `--checks`: once every check passed, merge with a merge commit under the task's merge rules.
+    #[arg(long)]
+    merge: bool,
     /// Give up after this long: `90s`, `30m`, `6h` or `1d`.
     #[arg(long, default_value = "6h", value_parser = headwork_core::wait::parse_timeout)]
     timeout: std::time::Duration,
@@ -1614,6 +1617,9 @@ struct WaitArgs {
 
 impl WaitArgs {
     fn target(&self) -> std::result::Result<WaitTarget, &'static str> {
+        if self.merge && self.checks.is_none() {
+            return Err("--merge goes only with --checks");
+        }
         match (&self.pr, &self.checks, self.review, self.job, &self.task) {
             (Some(pr), None, None, None, None) if self.merged => {
                 Ok(WaitTarget::PrMerged(pr.clone()))
@@ -1743,8 +1749,20 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
             return Ok(ExitCode::from(EXIT_CANNOT_TELL));
         }
     };
+    let merge = args.merge.then(|| {
+        wait::Caller::from_env(&store, |project| {
+            let config = Home::locate()?.load_config()?;
+            Ok(config
+                .project(project)
+                .and_then(|project| match &project.deliver {
+                    headwork_core::config::Delivery::Command(command) => Some(command.clone()),
+                    headwork_core::config::Delivery::Pr => None,
+                }))
+        })
+    });
     let options = Options {
         poll: args.poll_ms.map(std::time::Duration::from_millis),
+        merge,
         ..Options::new(target, args.timeout)
     };
     let registration = Registration::from_env(&store, &mut err)?;

@@ -50,9 +50,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 
 ## Merge when clean
 
-`merge: auto` (default; `merge ask` waits): once any planned review is done with no open finding and `gh pr checks`
-is green on all platforms (a `deliver` script's checks count), merge without the `Merge` ask. Pending: `headwork wait
---checks`. Failing: fix, push. Conflict: rebase, `--force-with-lease`. Then `report` (`review`, `pr` URL).
+`merge: auto` (default): once any planned review is done with no open finding, run `headwork wait --checks <url>
+--merge` with `run_in_background`, without the `Merge` ask. On `merge ask`: without `--merge`, ask `Merge`, then with it. Exit 4:
+fix or rebase, push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
 
 ## Closing yourself
 

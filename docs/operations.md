@@ -370,6 +370,7 @@ is the thing that wakes it: run it with Claude's `run_in_background`, and its ex
 ```bash
 headwork wait --pr <url> --merged      # the pull request merged (a number, 157, names one in the repository of the current folder)
 headwork wait --checks <url>           # every check of it completed (stdout: "checks passed" or "checks failed: <names>")
+headwork wait --checks <url> --merge   # every check passed or skipped, then the merge (exit 4: a check failed or a conflict)
 headwork wait --review 12              # the review is no longer requested, running or rechecking
 headwork wait --job 4                  # the job is over, or its process no longer runs as itself
 headwork wait --task <name> --merged   # every recorded pull request of the task is merged
@@ -390,6 +391,34 @@ which names the repository; the `Stop` guard always names the URL form. When the
 closed it also writes that state to the task's recorded pull request, so a merge the tick has not yet seen stops the guard
 asking.
 
+### Waiting and merging
+
+`headwork wait --checks <N|URL> --merge`, run with `run_in_background`, is the one way to wait for a pull request's
+checks and merge it. It merges with a merge commit pinned to the head seen at the start (`gh pr merge --merge
+--match-head-commit`) and reads the task's merge mode and the user's unanswered comments at the start and again just
+before the merge. `--merge` goes only with `--checks`.
+
+| Case | Result |
+|---|---|
+| Every check passed or skipped | merged, the recorded pull request written as merged, exit 0 |
+| A check failed or was cancelled | exit 4 at the first one, with its name and how to read its log |
+| No check registered, the repository has no GitHub workflows | merged |
+| No check registered, it has workflows | waits up to 10 minutes from the start, then exit 2 |
+| GitHub refuses for a missing or pending required check | keeps waiting (a summary job registers after the jobs it needs) |
+| GitHub refuses for a conflict, or no check is registered and it conflicts | exit 4: rebase |
+| Any other refusal | exit 2 with GitHub's text |
+| The head changed since the start | exit 2, nothing merged: run it again |
+| The folder is on the pull request's branch with another HEAD | refused at the start: push first |
+| A comment of the user's, new or without a `pr_reply` | exit 3 |
+| `merge: ask` without an answered `Merge` ask | refused (exit 2): wait with plain `--checks`, ask `Merge`, run `--merge` |
+| The project has a `deliver` script | refused (exit 2): run the script |
+| Already merged, or closed unmerged | exit 0, or exit 2 |
+
+With no task (`HEADWORK_TASK` and the session's task both absent) it works on the pull request alone, without comment or
+merge mode rules. A fact about the task that cannot be read refuses the merge. The guard treats it as a merge
+(`merge-ask-unanswered`, `merge-auto-comment`, `reviewer-write`, `explore-write`, `console-git`, `desk-git`), and a line
+that names `HEADWORK_HOME` may not run it (`worker-admin`).
+
 Run from a session (`HEADWORK_TASK` set), it logs `wait-started` (pid, process identity, the target as kind, number or
 URL, and the arguments as typed) and, on every way out (merged, timeout, cannot tell, an error), `wait-ended` (pid,
 code) in the event log. `Store::live_wait_records` lists the starts without an end with their targets, and the `Stop`
@@ -405,8 +434,9 @@ target nothing watches: an open recorded pull request, a running or rechecking r
 order. A target is watched by a live `headwork wait` that names it: `--pr` or
 `--checks` on that pull request by its URL (a bare number may resolve in another repository), `--review N` for the review, `--job N` for the job
 (`core::wait::first_unwatched`, `WaitedOn::matches`); a wait on something else, and `--task`, watch no target. The
-reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url>` while
-CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait, other background work and a
+reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url> --merge`
+(plain `--checks` when the task does not merge it itself: `merge: ask` or a `deliver` script), or `headwork wait --pr
+<url> --merged` for a merge by someone else. Any live wait, other background work and a
 lead's live part all let the stop through, since each wakes the session; a part is no target. A pull request recorded
 merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker
 that stops with a merged pull request and nothing else open is refused as `stop-merged-not-done` ("call `done`"). This

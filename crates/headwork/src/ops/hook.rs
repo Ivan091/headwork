@@ -1258,7 +1258,8 @@ fn task_facts(
         .zip(deliver)
         .is_some_and(|(command, deliver)| names_delivery(command, deliver));
     let mentions_gh = command.is_some_and(|command| names_program(command, "gh"));
-    if mentions_gh || mentions_delivery {
+    let mentions_merge = command.is_some_and(|command| command.contains("--merge"));
+    if mentions_gh || mentions_delivery || mentions_merge {
         scope.merge_ask = merge_ask_facts(store, task);
     }
     Ok(())
@@ -2216,10 +2217,11 @@ struct Waited {
     merged: bool,
     review: Option<i64>,
     job: Option<i64>,
+    merges: Option<bool>,
 }
 
 impl Waited {
-    fn of(store: &Store, task: &Task) -> Result<Self> {
+    fn of(store: &Store, task: &Task, config: &Config) -> Result<Self> {
         let recorded = store.recorded_prs(task.id)?;
         let merged = recorded
             .iter()
@@ -2241,6 +2243,9 @@ impl Waited {
             merged,
             review,
             job: super::jobs::running_job_id(store, task.id)?,
+            merges: config.project(task.project()).map(|project| {
+                task.merge == MergeMode::Auto && matches!(project.deliver, Delivery::Pr)
+            }),
         })
     }
 
@@ -2250,6 +2255,7 @@ impl Waited {
             .map(|pr| WaitTarget::Pr {
                 number: pr.number,
                 url: &pr.url,
+                merges: self.merges,
             })
             .chain(self.review.map(WaitTarget::Review))
             .chain(self.job.map(WaitTarget::Job))
@@ -2342,7 +2348,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         .filter_map(|wait| wait.waits_on.clone())
         .collect();
     let waited = match call.task {
-        Some(task) if task.kind != REVIEW_KIND => Some(Waited::of(store, task)?),
+        Some(task) if task.kind != REVIEW_KIND => Some(Waited::of(store, task, call.env.config)?),
         Some(_) | None => None,
     };
     let (merged_pr, waiting_on) = unwatched_wait(call, waited.as_ref(), &waited_on);

@@ -2087,6 +2087,7 @@ fn stop_while_a_job_runs() {
 const PR_157: WaitTarget<'static> = WaitTarget::Pr {
     number: 157,
     url: "https://github.com/o/r/pull/157",
+    merges: Some(true),
 };
 
 #[test]
@@ -2438,7 +2439,7 @@ fn the_unwatched_stop_names_the_exact_command() {
     };
     assert_eq!(rule_id, Some(RuleId::StopUnfinished), "the rule");
     assert!(
-        reason.contains("`headwork wait --checks https://github.com/o/r/pull/157` (CI)")
+        reason.contains("`headwork wait --checks https://github.com/o/r/pull/157 --merge` (checks, then the merge)")
             && reason.contains("`headwork wait --pr https://github.com/o/r/pull/157 --merged` (a merge by someone else)")
             && reason.contains("pull request 157")
             && reason.contains("run_in_background"),
@@ -4838,4 +4839,83 @@ fn a_session_link_in_a_commit_is_refused_for_every_role() {
 fn the_stop_unfinished_refusal_names_await_input() {
     let text = format!("{:?}", check_stop(&worker_facts()));
     assert!(text.contains("`await_input`"), "names the way out: {text}");
+}
+
+#[test]
+fn a_waiting_merge_is_a_merge_for_every_rule_that_refuses_gh_pr_merge() {
+    let merge = "headwork wait --checks https://github.com/o/r/pull/5 --merge";
+    let held = |ask| Scope {
+        merge_ask: ask,
+        enforced: RuleId::ALL.to_vec(),
+        ..worker("sand")
+    };
+    let cases = [
+        (held(MergeAsk::Clear), None),
+        (held(MergeAsk::Unanswered), Some(RuleId::MergeAskUnanswered)),
+        (held(MergeAsk::Comments(1)), Some(RuleId::MergeAutoComment)),
+        (
+            Scope {
+                reviewer: true,
+                ..held(MergeAsk::Clear)
+            },
+            Some(RuleId::ReviewerWrite),
+        ),
+        (
+            Scope {
+                explorer: true,
+                ..held(MergeAsk::Clear)
+            },
+            Some(RuleId::ExploreWrite),
+        ),
+        (console(), Some(RuleId::ConsoleGit)),
+        (desk_in(ME_SIM), Some(RuleId::DeskGit)),
+    ];
+    for (scope, expected) in cases {
+        for command in [merge, "headwork.exe wait --merge --checks 5"] {
+            let found = rule(&check_tool(&scope, &bash(command)));
+            assert_eq!(
+                found, expected,
+                "{command} {:?} {:?}",
+                scope.role, scope.merge_ask
+            );
+        }
+    }
+    let plain = "headwork wait --checks 5";
+    assert_eq!(
+        rule(&check_tool(&held(MergeAsk::Unanswered), &bash(plain))),
+        None
+    );
+    assert_eq!(rule(&check_tool(&console(), &bash(plain))), None);
+}
+
+#[test]
+fn a_sandbox_home_never_decides_a_real_merge() {
+    let scope = Scope {
+        enforced: RuleId::ALL.to_vec(),
+        ..worker("sand")
+    };
+    let home = "HEADWORK_HOME=target/headwork-dev/demo";
+    let cases = [
+        (
+            format!("{home} headwork wait --checks 5 --merge"),
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            format!("export {home}; headwork wait --checks 5 --merge"),
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_HOME=/tmp/h headwork wait --checks 5 --merge".to_owned(),
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("headwork wait --checks 5 --merge".to_owned(), None),
+        ("headwork wait --checks 5".to_owned(), None),
+    ];
+    for (command, expected) in cases {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(&command))),
+            expected,
+            "{command}"
+        );
+    }
 }

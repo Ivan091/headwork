@@ -159,6 +159,15 @@ fn split_repo_url(repo: &str) -> Option<(String, String, String)> {
         .then(|| (host.to_owned(), owner.to_owned(), name.to_owned()))
 }
 
+/// What the host did with a merge it was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeAnswer {
+    /// It merged.
+    Merged,
+    /// It refused, with its own words.
+    Refused(String),
+}
+
 /// A git host that knows pull requests.
 pub trait GitHost: fmt::Debug {
     /// The newest pull request whose head is `branch`, looked up from the repository checked out in `dir`.
@@ -217,6 +226,32 @@ pub trait GitHost: fmt::Debug {
     fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
         let _ = url;
         Ok(None)
+    }
+
+    /// Merges the pull request at `url` with a merge commit, only while its head is the commit `head`. The default
+    /// cannot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host gave no answer, so that it is not known whether it merged.
+    fn merge_pr(&self, url: &str, head: &str) -> Result<MergeAnswer, GitHostError> {
+        let _ = head;
+        Err(GitHostError::Failed {
+            command: format!("pr merge {url}"),
+            message: "this host cannot merge".to_owned(),
+        })
+    }
+
+    /// Whether the repository of the pull request at `url` has GitHub workflows of its own. The default cannot tell.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer; a failed read is never "none".
+    fn has_workflows(&self, url: &str) -> Result<bool, GitHostError> {
+        Err(GitHostError::Failed {
+            command: format!("api actions/workflows {url}"),
+            message: "this host cannot list workflows".to_owned(),
+        })
     }
 
     /// Every comment on the pull request at `url` that a person could have left: its conversation comments, the
@@ -590,6 +625,45 @@ impl GitHost for Gh {
             });
         }
         parse_merge_commit(&ran.stdout).map_err(|source| GitHostError::Parse {
+            command: shown,
+            source,
+        })
+    }
+
+    fn merge_pr(&self, url: &str, head: &str) -> Result<MergeAnswer, GitHostError> {
+        let args = ["pr", "merge", url, "--merge", "--match-head-commit", head];
+        let shown = args.join(" ");
+        let mut command = Command::new(&self.program);
+        command.args(args);
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.clone(),
+                message: error.to_string(),
+            },
+        })?;
+        Ok(if ran.success() {
+            MergeAnswer::Merged
+        } else {
+            MergeAnswer::Refused(ran.stderr.trim().to_owned())
+        })
+    }
+
+    fn has_workflows(&self, url: &str) -> Result<bool, GitHostError> {
+        let (host, owner, name, _) = split_pr_url(url).ok_or_else(|| GitHostError::Failed {
+            command: "api actions/workflows".to_owned(),
+            message: format!("`{url}` is not a pull request URL"),
+        })?;
+        let shown = format!("api repos/{owner}/{name}/actions/workflows");
+        let mut args = vec!["api".to_owned()];
+        if host != "github.com" {
+            args.extend(["--hostname".to_owned(), host]);
+        }
+        args.push(format!(
+            "repos/{owner}/{name}/actions/workflows?per_page=100"
+        ));
+        let text = self.run_gh(&args, &shown)?;
+        parse_workflows(&text).map_err(|source| GitHostError::Parse {
             command: shown,
             source,
         })
@@ -1472,6 +1546,30 @@ pub fn parse_pr_text(text: &str) -> Result<String, serde_json::Error> {
 }
 
 #[derive(Deserialize)]
+struct RawWorkflows {
+    workflows: Vec<RawWorkflow>,
+}
+
+#[derive(Deserialize)]
+struct RawWorkflow {
+    path: String,
+}
+
+/// Whether the answer of the workflows listing names a workflow file of the repository; the `dynamic/` ones GitHub adds
+/// itself, such as a Pages build, do not count.
+///
+/// # Errors
+///
+/// Returns the parser's error when the JSON does not read.
+pub fn parse_workflows(text: &str) -> Result<bool, serde_json::Error> {
+    let raw: RawWorkflows = serde_json::from_str(text)?;
+    Ok(raw
+        .workflows
+        .iter()
+        .any(|workflow| workflow.path.starts_with(".github/workflows/")))
+}
+
+#[derive(Deserialize)]
 struct RawCheck {
     name: String,
     bucket: String,
@@ -1752,6 +1850,10 @@ pub struct FakeGit {
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
+    workflows: std::cell::Cell<bool>,
+    workflows_down: std::cell::Cell<bool>,
+    refusals: RefCell<Vec<String>>,
+    merges: RefCell<Vec<(String, String)>>,
     lookups: std::cell::Cell<u64>,
     comments: RefCell<HashMap<String, Vec<PrComment>>>,
     comments_down: std::cell::Cell<bool>,
@@ -1787,6 +1889,27 @@ impl FakeGit {
     /// Sets the checks of pull request `number`.
     pub fn set_checks(&self, number: i64, checks: Vec<CheckInfo>) {
         self.checks.borrow_mut().insert(number, checks);
+    }
+
+    /// Says whether the repository has workflows; it has none until told.
+    pub fn set_workflows(&self, present: bool) {
+        self.workflows.set(present);
+    }
+
+    /// Makes every read of the workflows fail (`down`) or work again.
+    pub fn set_workflows_down(&self, down: bool) {
+        self.workflows_down.set(down);
+    }
+
+    /// Refuses the next merges with these texts, one each, first first; the merge after them goes through.
+    pub fn refuse_merges(&self, texts: &[&str]) {
+        *self.refusals.borrow_mut() = texts.iter().map(|text| (*text).to_owned()).collect();
+    }
+
+    /// The merges asked for so far: the pull request's URL and the head commit it was pinned to.
+    #[must_use]
+    pub fn merges(&self) -> Vec<(String, String)> {
+        self.merges.borrow().clone()
     }
 
     /// Sets what the pull request at `url` says about itself.
@@ -1958,6 +2081,36 @@ impl GitHost for FakeGit {
             .get(&number)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn merge_pr(&self, url: &str, head: &str) -> Result<MergeAnswer, GitHostError> {
+        self.merges
+            .borrow_mut()
+            .push((url.to_owned(), head.to_owned()));
+        let mut refusals = self.refusals.borrow_mut();
+        if refusals.is_empty() {
+            for pr in self
+                .prs
+                .borrow_mut()
+                .values_mut()
+                .filter(|pr| pr.url == url)
+            {
+                pr.state = PrState::Merged;
+            }
+            Ok(MergeAnswer::Merged)
+        } else {
+            Ok(MergeAnswer::Refused(refusals.remove(0)))
+        }
+    }
+
+    fn has_workflows(&self, _url: &str) -> Result<bool, GitHostError> {
+        if self.workflows_down.get() {
+            return Err(GitHostError::Failed {
+                command: "api actions/workflows".to_owned(),
+                message: "workflows unavailable".to_owned(),
+            });
+        }
+        Ok(self.workflows.get())
     }
 
     fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
@@ -2553,6 +2706,34 @@ M #2"
             viewed(true, "not json", ""),
             Err(GitHostError::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn workflows_of_the_repository_count_and_the_ones_github_adds_do_not() {
+        let listing = |paths: &[&str]| {
+            let rows: Vec<String> = paths
+                .iter()
+                .map(|path| format!("{{\"path\":\"{path}\"}}"))
+                .collect();
+            format!(
+                "{{\"total_count\":{},\"workflows\":[{}]}}",
+                paths.len(),
+                rows.join(",")
+            )
+        };
+        assert!(!parse_workflows(&listing(&[])).unwrap(), "none");
+        assert!(
+            !parse_workflows(&listing(&["dynamic/pages/pages-build-deployment"])).unwrap(),
+            "added"
+        );
+        assert!(
+            parse_workflows(&listing(&[".github/workflows/check.yml"])).unwrap(),
+            "own"
+        );
+        assert!(
+            parse_workflows("{}").is_err(),
+            "an unreadable answer is never none"
+        );
     }
 
     #[test]

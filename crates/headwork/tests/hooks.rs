@@ -8211,7 +8211,7 @@ fn a_task_in_review_stops_only_with_a_live_wait_on_its_pull_request() {
             .as_str()
             .unwrap()
             .contains(&format!(
-                "`headwork wait --checks {url}` (CI) or `headwork wait --pr {url} --merged` (a merge by someone else)",
+                "`headwork wait --checks {url}` (checks) or `headwork wait --pr {url} --merged` (a merge by someone else)",
                 url = pr_url(157)
             )),
         "{:?}",

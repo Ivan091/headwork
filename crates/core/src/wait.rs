@@ -19,6 +19,9 @@ pub const STORE_CAP: Duration = Duration::from_secs(60);
 /// How long looks may keep failing, without one success between, before the command gives up with "cannot tell".
 pub const FAILURE_WINDOW: Duration = Duration::from_mins(15);
 
+/// How long a `--merge` wait lets a repository with workflows take to register its first check.
+pub const NO_CHECK_WINDOW: Duration = Duration::from_mins(10);
+
 /// A run of failed looks: it starts at the first failure, a success ends it, and it gives up once it has lasted a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FailureRun {
@@ -145,6 +148,9 @@ pub enum WaitTarget<'a> {
         number: i64,
         /// Its URL, which the wait commands take so that they cannot read another repository's pull request.
         url: &'a str,
+        /// Whether `headwork wait --merge` may merge it: the task merges by itself and its project has no delivery
+        /// script. `None` when that is not known.
+        merges: Option<bool>,
     },
     /// An open review the task leads, by id.
     Review(i64),
@@ -163,14 +169,24 @@ impl WaitTarget<'_> {
         }
     }
 
-    /// The commands that wake the session when the target settles; for a pull request, the one for CI and the one for
-    /// a merge by someone else.
+    /// The commands that wake the session when the target settles; for a pull request, the one for its checks and the
+    /// one for a merge by someone else.
     #[must_use]
     pub fn command(&self) -> String {
         match self {
-            Self::Pr { url, .. } => format!(
-                "`headwork wait --checks {url}` (CI) or `headwork wait --pr {url} --merged` (a merge by someone else)"
-            ),
+            Self::Pr { url, merges, .. } => {
+                let checks = match merges {
+                    Some(true) => {
+                        format!("`headwork wait --checks {url} --merge` (checks, then the merge)")
+                    }
+                    Some(false) => format!("`headwork wait --checks {url}` (checks)"),
+                    None => format!(
+                        "`headwork wait --checks {url} --merge` (checks, then the merge) or `headwork wait --checks \
+                         {url}` (checks only, on `merge: ask`)"
+                    ),
+                };
+                format!("{checks} or `headwork wait --pr {url} --merged` (a merge by someone else)")
+            }
             Self::Review(id) => format!("`headwork wait --review {id}`"),
             Self::Job(id) => format!("`headwork wait --job {id}`"),
         }
@@ -252,6 +268,125 @@ pub fn checks_settled(number: i64, state: PullState, checks: &[CheckFact]) -> Ou
         });
     }
     pr_merged(number, state)
+}
+
+/// What one look of `--checks N --merge` saw.
+#[derive(Debug, Clone, Copy)]
+pub struct MergeLook<'a> {
+    /// Where the pull request is.
+    pub state: PullState,
+    /// The head commit seen when the wait started, the only one it may merge.
+    pub pinned: &'a str,
+    /// The head commit now.
+    pub head: Option<&'a str>,
+    /// Whether the host says it conflicts with its base.
+    pub conflicting: bool,
+    /// The checks registered for the head.
+    pub checks: &'a [CheckFact],
+    /// Whether the repository has GitHub workflows; read only when no check is registered.
+    pub workflows: bool,
+    /// How long the wait has run.
+    pub waited: Duration,
+    /// How long a repository with workflows may take to register a check.
+    pub window: Duration,
+}
+
+/// What `--checks N --merge` does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeStep {
+    /// Someone already merged it.
+    Merged,
+    /// It was closed unmerged.
+    Closed,
+    /// Its head is no longer the one the wait started on.
+    HeadMoved,
+    /// These checks failed or were cancelled.
+    Failed(Vec<String>),
+    /// No check is registered and it conflicts, so none will be.
+    Conflict,
+    /// No check registered within the window, though the repository has workflows.
+    NoCheck,
+    /// Not yet: look again later.
+    Pending,
+    /// Every check passed or was skipped, or the repository has no workflows: merge the pinned commit.
+    Merge,
+}
+
+/// Decides one look of a waiting merge. A failed check ends the wait without waiting for the others.
+#[must_use]
+pub fn merge_step(look: &MergeLook<'_>) -> MergeStep {
+    match look.state {
+        PullState::Merged => return MergeStep::Merged,
+        PullState::Closed => return MergeStep::Closed,
+        PullState::Open => {}
+    }
+    if look.head != Some(look.pinned) {
+        return MergeStep::HeadMoved;
+    }
+    let failed: Vec<String> = look
+        .checks
+        .iter()
+        .filter(|check| check.bucket == CheckBucket::Fail)
+        .map(|check| check.name.clone())
+        .collect();
+    if !failed.is_empty() {
+        return MergeStep::Failed(failed);
+    }
+    if look.checks.is_empty() {
+        return if look.conflicting {
+            MergeStep::Conflict
+        } else if !look.workflows {
+            MergeStep::Merge
+        } else if look.waited >= look.window {
+            MergeStep::NoCheck
+        } else {
+            MergeStep::Pending
+        };
+    }
+    if look
+        .checks
+        .iter()
+        .any(|check| check.bucket == CheckBucket::Pending)
+    {
+        MergeStep::Pending
+    } else {
+        MergeStep::Merge
+    }
+}
+
+/// Why the host refused a merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A required check is missing or still running: it may yet register, as a summary job does after the jobs it needs.
+    RequiredCheck,
+    /// The branches conflict.
+    Conflict,
+    /// The head is not the pinned commit.
+    HeadMoved,
+    /// Anything else.
+    Other,
+}
+
+/// Reads the text `gh pr merge` refused with.
+///
+/// `gh` says only "the base branch policy prohibits the merge" for a blocked pull request, which is a missing check
+/// unless a review is what blocks it (`review_blocks`).
+#[must_use]
+pub fn refusal(message: &str, conflicting: bool, review_blocks: bool) -> Refusal {
+    let text = message.to_lowercase();
+    let has = |part: &str| text.contains(part);
+    if has("head branch was modified") {
+        Refusal::HeadMoved
+    } else if conflicting || has("merge conflict") || has("cannot be cleanly created") {
+        Refusal::Conflict
+    } else if (has("required status check")
+        && (has("expected") || has("pending") || has("queued") || has("in progress")))
+        || (has("base branch policy prohibits the merge") && !review_blocks)
+    {
+        Refusal::RequiredCheck
+    } else {
+        Refusal::Other
+    }
 }
 
 /// A review no longer being worked, as `--review N` reads it; `None` is an unknown id.
@@ -464,6 +599,172 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_merge_merges_only_a_pinned_head_whose_checks_are_settled() {
+        use CheckBucket::{Fail, Pass, Pending, Skipped};
+        let green = [check("a", Pass), check("b", Skipped)];
+        let running = [check("a", Pass), check("b", Pending)];
+        let red = [check("a", Fail), check("b", Pending)];
+        let base = MergeLook {
+            state: PullState::Open,
+            pinned: "c1",
+            head: Some("c1"),
+            conflicting: false,
+            checks: &green,
+            workflows: true,
+            waited: Duration::ZERO,
+            window: NO_CHECK_WINDOW,
+        };
+        let none = MergeLook {
+            checks: &[],
+            ..base
+        };
+        let failed = MergeStep::Failed(vec!["a".to_owned()]);
+        let cases = [
+            ("green", base, MergeStep::Merge),
+            (
+                "running",
+                MergeLook {
+                    checks: &running,
+                    ..base
+                },
+                MergeStep::Pending,
+            ),
+            (
+                "one failed",
+                MergeLook {
+                    checks: &red,
+                    ..base
+                },
+                failed,
+            ),
+            (
+                "merged",
+                MergeLook {
+                    state: PullState::Merged,
+                    checks: &red,
+                    ..base
+                },
+                MergeStep::Merged,
+            ),
+            (
+                "closed",
+                MergeLook {
+                    state: PullState::Closed,
+                    ..base
+                },
+                MergeStep::Closed,
+            ),
+            (
+                "pushed",
+                MergeLook {
+                    head: Some("c2"),
+                    ..base
+                },
+                MergeStep::HeadMoved,
+            ),
+            (
+                "no head",
+                MergeLook { head: None, ..base },
+                MergeStep::HeadMoved,
+            ),
+            ("no check yet", none, MergeStep::Pending),
+            (
+                "no check",
+                MergeLook {
+                    waited: NO_CHECK_WINDOW,
+                    ..none
+                },
+                MergeStep::NoCheck,
+            ),
+            (
+                "no workflows",
+                MergeLook {
+                    workflows: false,
+                    ..none
+                },
+                MergeStep::Merge,
+            ),
+            (
+                "conflict",
+                MergeLook {
+                    conflicting: true,
+                    ..none
+                },
+                MergeStep::Conflict,
+            ),
+        ];
+        for (name, look, expected) in cases {
+            assert_eq!(merge_step(&look), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_refused_merge_reads_by_its_text() {
+        let policy =
+            "Pull request #5 is not mergeable: the base branch policy prohibits the merge.";
+        let cases = [
+            (
+                "GraphQL: Required status check \"gate\" is expected. (mergePullRequest)",
+                false,
+                false,
+                Refusal::RequiredCheck,
+            ),
+            (
+                "Repository rule violations found\n\n2 of 2 required status checks are pending.",
+                false,
+                false,
+                Refusal::RequiredCheck,
+            ),
+            (
+                "Required status check \"gate\" is failing.",
+                false,
+                false,
+                Refusal::Other,
+            ),
+            (policy, false, false, Refusal::RequiredCheck),
+            (policy, false, true, Refusal::Other),
+            (policy, true, false, Refusal::Conflict),
+            (
+                "is not mergeable: the merge commit cannot be cleanly created.",
+                false,
+                false,
+                Refusal::Conflict,
+            ),
+            (
+                "GraphQL: Head branch was modified. Review and try the merge again.",
+                false,
+                false,
+                Refusal::HeadMoved,
+            ),
+            (
+                "HTTP 403: Resource not accessible",
+                false,
+                false,
+                Refusal::Other,
+            ),
+        ];
+        for (message, conflicting, review, expected) in cases {
+            assert_eq!(refusal(message, conflicting, review), expected, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_wait_target_names_merge_only_where_the_wait_may_merge() {
+        let hint = |merges| {
+            WaitTarget::Pr {
+                number: 157,
+                url: URL_157,
+                merges,
+            }
+            .command()
+        };
+        assert!(
+            hint(Some(true)).starts_with(&format!("`headwork wait --checks {URL_157} --merge`"))
+        );
+        assert!(!hint(Some(false)).contains("--merge`"));
+    }
+
+    #[test]
     fn a_review_is_waited_on_while_requested_running_or_rechecking() {
         let cases = [
             (None, cannot("no review 3")),
@@ -558,8 +859,9 @@ mod tests {
             (
                 pr(157),
                 "pull request 157",
-                "`headwork wait --checks https://github.com/o/r/pull/157` (CI) or `headwork wait --pr \
-                 https://github.com/o/r/pull/157 --merged` (a merge by someone else)",
+                "`headwork wait --checks https://github.com/o/r/pull/157 --merge` (checks, then the merge) or \
+                 `headwork wait --checks https://github.com/o/r/pull/157` (checks only, on `merge: ask`) or \
+                 `headwork wait --pr https://github.com/o/r/pull/157 --merged` (a merge by someone else)",
             ),
             (
                 WaitTarget::Review(12),
@@ -581,6 +883,7 @@ mod tests {
         WaitTarget::Pr {
             number,
             url: if number == 157 { URL_157 } else { URL_158 },
+            merges: None,
         }
     }
 

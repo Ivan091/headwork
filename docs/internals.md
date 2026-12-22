@@ -306,6 +306,11 @@ matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
 
+`--merge` adds no second watcher: the same loop asks `core::wait::merge_step` what each look means and
+`core::wait::refusal` what a refused `gh pr merge` means, and reads the merge rules through `guard::merge_ask`. The host
+calls are `GitHost::merge_pr` and `GitHost::has_workflows` (the latter lists `actions/workflows` and counts only files
+under `.github/workflows/`).
+
 ## Numbers
 
 `headwork numbers` (`ops/numbers.rs`, counting in `store/src/numbers.rs`, weeks and shares in `core/src/numbers.rs`) prints
@@ -490,7 +495,7 @@ No spawn, park, resume, update, part, report, done, recap or job tools.
 
 The console's guard rows (`crates/core/src/guard/console.rs`): Edit and Write only in the scratchpad and
 `<home>/config.toml` (`console-edit`; the hook copies `config.toml` to `config.toml.console-backup` before each allowed
-edit); no git write, `gh pr create|merge` or delivery skill (`console-git`); no build tool, heavy command or `headwork gate
+edit); no git write, `gh pr create|merge`, `headwork wait --merge` or delivery skill (`console-git`); no build tool, heavy command or `headwork gate
 run` (`console-build`); no project deliver or worktree script (`console-delivery`); no admin CLI, nor the CLI forms of its
 tools (`console-admin`, the refusal naming the tool). A worker's `SendMessage` to `console` or `headwork` is refused with
 `UNSENT_REASON` and logged as `message-unsent`.
@@ -640,7 +645,7 @@ Holds, while a counting comment has no `answered_at`:
 
 - the Stop gate does not let the worker stop: a new comment is delivered by the refusal (`stop-pr-comment`), a delivered one is refused as `stop-unfinished` ("n comment(s) ... not answered", unless the turn asked with `AskUserQuestion`: this rule reads the turn-wide `asked`, not the `ask_open` of the three ways out) whether or not a wait runs or the task reported; only an open `AskUserQuestion` since the last prompt excuses it. The three-block limit still lets a session out;
 - `done` (the checked close) is refused with `pr-comment-unanswered` and the comments;
-- `gh pr merge` of a task on `merge: auto` is refused under `merge-auto-comment` (`MergeAsk::Comments`, or `CommentsUnread` when the count cannot be read; mode `Log`) until every comment has its `pr_reply`. Unlike `merge-auto-deletes` an earlier `Merge` answer does not release it, since the comment may be newer than the answer.
+- `gh pr merge` or `headwork wait --merge` of a task on `merge: auto` is refused under `merge-auto-comment` (`MergeAsk::Comments`, or `CommentsUnread` when the count cannot be read; mode `Log`) until every comment has its `pr_reply`. Unlike `merge-auto-deletes` an earlier `Merge` answer does not release it, since the comment may be newer than the answer.
 
 **`pr-comment-raw`** (mode `Enforce`, workers; it was `Log` until 2026-12-17, with 4 would-deny hits in 14 days, all correct `resolveReviewThread` refusals): refuses `gh pr comment`, `gh pr review`, and `gh api` calls that post a comment or resolve a thread: a POST (`-X POST`, or fields without a method) to an endpoint ending in `/comments` or `/replies`, or a GraphQL mutation among `addPullRequestReviewComment`, `addPullRequestReviewThreadReply`, `addPullRequestReview`, `addComment`, `resolveReviewThread`, `unresolveReviewThread`. A raw post has no marker and no own id, so the tick would read it as the user's. The reason points to `pr_reply`.
 

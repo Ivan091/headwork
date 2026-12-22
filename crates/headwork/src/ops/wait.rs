@@ -8,15 +8,18 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use headwork_adapters::git::{GitHost, PrInfo};
+use headwork_adapters::git::{GitHost, MergeAnswer, PrInfo};
+use headwork_adapters::gitfiles;
 use headwork_adapters::proc;
 use headwork_adapters::runtime::{ENV_SESSION, ENV_TASK};
+use headwork_core::guard::{MergeAsk, merge_ask, repo_from_url};
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::wait::{
-    Backoff, FAILURE_WINDOW, FailureRun, GH_CAP, JobFacts, Outcome, PrRef, STORE_CAP, TaskFacts,
-    WaitedOn, checks_settled, job_over, pr_merged, review_settled, task_merged,
+    Backoff, FAILURE_WINDOW, FailureRun, GH_CAP, JobFacts, MergeLook, MergeStep, NO_CHECK_WINDOW,
+    Outcome, PrRef, Refusal, STORE_CAP, TaskFacts, WaitedOn, checks_settled, job_over, merge_step,
+    pr_merged, refusal, review_settled, task_merged,
 };
-use headwork_core::{Actor, PullState};
+use headwork_core::{Actor, Mergeable, ProjectName, PullState, ReviewDecision};
 use headwork_store::{PrSeen, Store, TaskId};
 
 /// Exit code: the event happened.
@@ -28,6 +31,80 @@ pub const EXIT_CANNOT_TELL: u8 = 2;
 /// Exit code: a comment of the user's on the pull request arrived; stdout lists it and the wait is run again after the
 /// answer.
 pub const EXIT_COMMENT: u8 = 3;
+/// Exit code of `--merge`: a check failed or the branches conflict, so the pull request needs a change.
+pub const EXIT_FAILED: u8 = 4;
+
+/// Who asks for a merge, which decides the rules it runs under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// No headwork task: the pull request alone, without comment or merge mode rules.
+    Alone,
+    /// A task, with its project's delivery command when it has one.
+    Task {
+        /// The task.
+        task: TaskId,
+        /// The project's `deliver` command.
+        deliver: Option<String>,
+    },
+    /// A fact about the task could not be read, so nothing is merged.
+    Unreadable(String),
+}
+
+impl Caller {
+    /// The caller from the calling session's environment: the task of `HEADWORK_TASK`, else the session row's; a
+    /// session or task the store does not know, or two that disagree, is unreadable.
+    #[must_use]
+    pub fn resolve(
+        store: &Store,
+        task: Option<&str>,
+        session: Option<&str>,
+        deliver_of: impl FnOnce(&ProjectName) -> Result<Option<String>>,
+    ) -> Self {
+        let found = || -> Result<Self> {
+            let named = task
+                .map(|text| {
+                    text.trim()
+                        .parse::<i64>()
+                        .map(TaskId)
+                        .map_err(|_| anyhow::anyhow!("{ENV_TASK} `{text}` is not a task id"))
+                })
+                .transpose()?;
+            let recorded = match session.filter(|id| !id.trim().is_empty()) {
+                None => None,
+                Some(id) => {
+                    store
+                        .session(id)?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("{ENV_SESSION} `{id}` is not a session in the store")
+                        })?
+                        .1
+                }
+            };
+            if let (Some(named), Some(recorded)) = (named, recorded)
+                && named != recorded
+            {
+                anyhow::bail!("{ENV_TASK} is not the task of this session");
+            }
+            let Some(id) = named.or(recorded) else {
+                return Ok(Self::Alone);
+            };
+            let deliver = deliver_of(store.task(id)?.project())?;
+            Ok(Self::Task { task: id, deliver })
+        };
+        found().unwrap_or_else(|error| Self::Unreadable(format!("{error:#}")))
+    }
+
+    /// [`Self::resolve`] with the two variables read from the environment.
+    #[must_use]
+    pub fn from_env(
+        store: &Store,
+        deliver_of: impl FnOnce(&ProjectName) -> Result<Option<String>>,
+    ) -> Self {
+        let task = std::env::var(ENV_TASK).ok();
+        let session = std::env::var(ENV_SESSION).ok();
+        Self::resolve(store, task.as_deref(), session.as_deref(), deliver_of)
+    }
+}
 
 /// What is waited on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +164,10 @@ pub struct Options {
     pub poll: Option<Duration>,
     /// How long looks may keep failing before the command gives up; [`FAILURE_WINDOW`] unless a test shortens it.
     pub failure_window: Duration,
+    /// Merge the pull request of [`Target::Checks`] once its checks pass, for this caller.
+    pub merge: Option<Caller>,
+    /// How long a `merge` waits for a first check; [`NO_CHECK_WINDOW`] unless a test shortens it.
+    pub no_check_window: Duration,
 }
 
 impl Options {
@@ -98,7 +179,16 @@ impl Options {
             timeout,
             poll: None,
             failure_window: FAILURE_WINDOW,
+            merge: None,
+            no_check_window: NO_CHECK_WINDOW,
         }
+    }
+
+    /// The target as recorded with the run.
+    #[must_use]
+    pub fn args_text(&self) -> String {
+        let merge = if self.merge.is_some() { " --merge" } else { "" };
+        format!("{}{merge}", self.target.args_text())
     }
 }
 
@@ -314,6 +404,297 @@ fn look(
     })
 }
 
+/// The end of a waiting merge: its exit code, once the line saying why is written.
+type Ended = Option<u8>;
+
+fn refuse(err: &mut impl Write, why: &str) -> Result<Ended> {
+    writeln!(err, "headwork wait: not merging: {why}")?;
+    Ok(Some(EXIT_CANNOT_TELL))
+}
+
+fn tell_comments(
+    store: &mut Store,
+    rows: &[headwork_store::PrCommentRow],
+    out: &mut impl Write,
+) -> Result<u8> {
+    writeln!(
+        out,
+        "headwork wait: the user commented on your pull request; answer each with the `pr_reply` tool (fix and push \
+         first when it asks for a change), then run this wait again:\n{}",
+        super::pr_comments::describe(rows)
+    )?;
+    store.mark_pr_comments_delivered(rows, DeliveredVia::Wait, None, Actor::Worker)?;
+    Ok(EXIT_COMMENT)
+}
+
+/// The merge rules of the calling task, read anew: a delivery script, the user's comments without a `pr_reply` and the
+/// `Merge` answer of `merge: ask`.
+fn held(
+    store: &mut Store,
+    caller: &Caller,
+    pr: &PrRef,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<Ended> {
+    let (task, deliver) = match caller {
+        Caller::Alone => return Ok(None),
+        Caller::Unreadable(why) => return refuse(err, why),
+        Caller::Task { task, deliver } => (*task, deliver),
+    };
+    if let Some(script) = deliver {
+        return refuse(
+            err,
+            &format!("this project merges with `{script}`: run it instead"),
+        );
+    }
+    let facts = store.task(task).and_then(|own| {
+        Ok((
+            own.merge,
+            store.review_answered(task)?,
+            store.unanswered_pr_comments(task)?,
+        ))
+    });
+    let (mode, answered, comments) = match facts {
+        Ok(facts) => facts,
+        Err(error) => return refuse(err, &format!("could not read the merge rules: {error}")),
+    };
+    if !comments.is_empty() {
+        return tell_comments(store, &comments, out).map(Some);
+    }
+    match merge_ask(mode, Ok(answered), Ok(0)) {
+        MergeAsk::Clear => Ok(None),
+        MergeAsk::Unanswered
+        | MergeAsk::Unread(_)
+        | MergeAsk::Comments(_)
+        | MergeAsk::CommentsUnread(_) => refuse(
+            err,
+            &format!(
+                "this task's merge mode is `ask`: wait with `headwork wait --checks {}`, then ask the user with a `Merge` \
+                 question and merge only after they answer",
+                pr.text()
+            ),
+        ),
+    }
+}
+
+/// Why the folder's branch is not what the pull request would merge: it is on the pull request's branch and its HEAD is
+/// not the pull request's head. A folder elsewhere has nothing to say.
+fn unpushed(dir: &Path, seen: &PrInfo) -> Option<String> {
+    let dirs = gitfiles::dirs(dir)?;
+    let branch = seen.facts.branch.as_deref()?;
+    if dirs.abbrev_head().as_deref() != Some(branch) {
+        return None;
+    }
+    let origin = dirs.remote_url("origin").ok().flatten();
+    let elsewhere = origin
+        .as_deref()
+        .and_then(repo_from_url)
+        .is_some_and(|repo| !repo.eq_ignore_ascii_case(&seen.repo));
+    if elsewhere {
+        return None;
+    }
+    let local = dirs.ref_sha(&format!("refs/heads/{branch}"));
+    match (local, seen.facts.head_sha.as_deref()) {
+        (Some(local), Some(head)) if local == head => None,
+        (Some(local), Some(head)) => Some(format!(
+            "HEAD of {branch} here is {local} but the pull request's head is {head}: push first"
+        )),
+        _ => Some(format!(
+            "could not read HEAD of {branch} to compare it with the pull request's head: push first"
+        )),
+    }
+}
+
+/// One `--merge` look: what it saw and, when everything allows, the merge itself. `pinned` is the head seen at the start.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a look reads the same things as poll"
+)]
+fn merge_look(
+    at: Duration,
+    store: &mut Store,
+    git: &dyn GitHost,
+    dir: &Path,
+    options: &Options,
+    pr: &PrRef,
+    pinned: &mut Option<String>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<Ended> {
+    let Some(caller) = options.merge.as_ref() else {
+        return Ok(None);
+    };
+    let task = match caller {
+        Caller::Task { task, .. } => Some(*task),
+        Caller::Alone | Caller::Unreadable(_) => None,
+    };
+    if pinned.is_none()
+        && let Some(code) = held(store, caller, pr, out, err)?
+    {
+        return Ok(Some(code));
+    }
+    let Some(seen) = pr_info(git, dir, pr)? else {
+        writeln!(err, "headwork wait: no pull request {}", pr.text())?;
+        return Ok(Some(EXIT_CANNOT_TELL));
+    };
+    if let Err(error) = note_pr_state(store, task, &seen) {
+        writeln!(
+            err,
+            "headwork wait: could not record the pull request's state: {error:#}"
+        )?;
+    }
+
+    let head = seen.facts.head_sha.clone();
+    let start = match (pinned.as_deref(), seen.state) {
+        (Some(start), _) => start.to_owned(),
+        (None, PullState::Open) => {
+            if let Some(why) = unpushed(dir, &seen) {
+                return refuse(err, &why);
+            }
+            let Some(start) = head.clone() else {
+                return refuse(err, "the host names no head commit to pin the merge to");
+            };
+            *pinned = Some(start.clone());
+            start
+        }
+        (None, _) => String::new(),
+    };
+    let checks = if seen.state == PullState::Open {
+        pr_checks(git, dir, pr)?
+    } else {
+        Vec::new()
+    };
+    let workflows =
+        seen.state == PullState::Open && checks.is_empty() && git.has_workflows(&seen.url)?;
+    let conflicting = seen.facts.mergeable == Mergeable::Conflicting;
+    let step = merge_step(&MergeLook {
+        state: seen.state,
+        pinned: &start,
+        head: head.as_deref(),
+        conflicting,
+        checks: &checks,
+        workflows,
+        waited: at,
+        window: options.no_check_window,
+    });
+    match step {
+        MergeStep::Pending => Ok(None),
+        MergeStep::Merge => {
+            if let Some(code) = held(store, caller, pr, out, err)? {
+                return Ok(Some(code));
+            }
+            merge_now(store, git, task, seen, &start, out, err)
+        }
+        ended @ (MergeStep::Merged
+        | MergeStep::Closed
+        | MergeStep::HeadMoved
+        | MergeStep::Failed(_)
+        | MergeStep::Conflict
+        | MergeStep::NoCheck) => end_of(&ended, &seen, options.no_check_window, out, err),
+    }
+}
+
+fn head_moved(number: i64, err: &mut impl Write) -> Result<Ended> {
+    writeln!(
+        err,
+        "headwork wait: the head of pull request {number} moved, so nothing was merged: run the wait again"
+    )?;
+    Ok(Some(EXIT_CANNOT_TELL))
+}
+
+fn conflicts(number: i64, out: &mut impl Write) -> Result<Ended> {
+    writeln!(
+        out,
+        "pull request {number} conflicts with its base: rebase it, push, and run the wait again"
+    )?;
+    Ok(Some(EXIT_FAILED))
+}
+
+/// What ends a waiting merge without merging here, said in one line.
+fn end_of(
+    step: &MergeStep,
+    seen: &PrInfo,
+    window: Duration,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<Ended> {
+    let number = seen.number;
+    match step {
+        MergeStep::Pending | MergeStep::Merge => Ok(None),
+        MergeStep::Merged => {
+            writeln!(out, "pull request {number} merged")?;
+            Ok(Some(EXIT_HOLDS))
+        }
+        MergeStep::Closed => {
+            writeln!(
+                err,
+                "headwork wait: pull request {number} was closed unmerged"
+            )?;
+            Ok(Some(EXIT_CANNOT_TELL))
+        }
+        MergeStep::HeadMoved => head_moved(number, err),
+        MergeStep::Failed(names) => {
+            writeln!(
+                out,
+                "checks failed: {}; `gh pr checks {}` links each run, `gh run view <id> --log-failed` reads its log",
+                names.join(", "),
+                seen.url
+            )?;
+            Ok(Some(EXIT_FAILED))
+        }
+        MergeStep::Conflict => conflicts(number, out),
+        MergeStep::NoCheck => {
+            writeln!(
+                err,
+                "headwork wait: no check registered on pull request {number} in {}s, though the repository has workflows",
+                window.as_secs()
+            )?;
+            Ok(Some(EXIT_CANNOT_TELL))
+        }
+    }
+}
+
+/// Asks the host to merge the pinned commit and reads its answer; `None` keeps waiting.
+fn merge_now(
+    store: &mut Store,
+    git: &dyn GitHost,
+    task: Option<TaskId>,
+    seen: PrInfo,
+    start: &str,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<Ended> {
+    let number = seen.number;
+    let text = match git.merge_pr(&seen.url, start)? {
+        MergeAnswer::Merged => {
+            let merged = PrInfo {
+                state: PullState::Merged,
+                ..seen
+            };
+            if let Err(error) = note_pr_state(store, task, &merged) {
+                writeln!(err, "headwork wait: could not record the merge: {error:#}")?;
+            }
+            writeln!(out, "pull request {number} merged")?;
+            return Ok(Some(EXIT_HOLDS));
+        }
+        MergeAnswer::Refused(text) => text,
+    };
+    let review_blocks = matches!(
+        seen.facts.review,
+        ReviewDecision::ReviewRequired | ReviewDecision::ChangesRequested
+    );
+    let conflicting = seen.facts.mergeable == Mergeable::Conflicting;
+    match refusal(&text, conflicting, review_blocks) {
+        Refusal::RequiredCheck => Ok(None),
+        Refusal::Conflict => conflicts(number, out),
+        Refusal::HeadMoved => head_moved(number, err),
+        Refusal::Other => {
+            writeln!(err, "headwork wait: the merge was refused: {text}")?;
+            Ok(Some(EXIT_CANNOT_TELL))
+        }
+    }
+}
+
 /// The time a wait measures and spends: wall time in production, a counter in tests.
 trait Clock {
     /// Time since the wait started.
@@ -372,19 +753,28 @@ fn poll_with(
         .map_or_else(|| Backoff::new(options.target.cap()), Backoff::fixed);
     let mut failures = FailureRun::new(options.failure_window);
     let mut last_error = String::new();
+    let mut pinned = None;
     loop {
         let fresh = new_comments(store, &options.target, task)?;
         if !fresh.is_empty() {
-            writeln!(
-                out,
-                "headwork wait: the user commented on your pull request; answer each with the `pr_reply` tool (fix and push \
-                 first when it asks for a change), then run this wait again:\n{}",
-                super::pr_comments::describe(&fresh)
-            )?;
-            store.mark_pr_comments_delivered(&fresh, DeliveredVia::Wait, None, Actor::Worker)?;
-            return Ok(EXIT_COMMENT);
+            return tell_comments(store, &fresh, out);
         }
-        match look(store, git, dir, &options.target, task, err) {
+        let looked = match &options.target {
+            Target::Checks(pr) if options.merge.is_some() => {
+                let at = clock.elapsed();
+                match merge_look(at, store, git, dir, options, pr, &mut pinned, out, err) {
+                    Ok(Some(code)) => return Ok(code),
+                    Ok(None) => Ok(Outcome::Pending),
+                    Err(error) => Err(error),
+                }
+            }
+            Target::PrMerged(_)
+            | Target::Checks(_)
+            | Target::Review(_)
+            | Target::Job(_)
+            | Target::TaskMerged(_) => look(store, git, dir, &options.target, task, err),
+        };
+        match looked {
             Ok(Outcome::Holds(line)) => {
                 writeln!(out, "{line}")?;
                 return Ok(EXIT_HOLDS);
@@ -410,7 +800,7 @@ fn poll_with(
                 err,
                 "headwork wait: timed out after {}s waiting on {}",
                 options.timeout.as_secs(),
-                options.target.args_text()
+                options.args_text()
             )?;
             return Ok(EXIT_TIMEOUT);
         }
@@ -428,7 +818,7 @@ fn gave_up(
     writeln!(
         err,
         "headwork wait: cannot tell about {}: every look failed for {}s, the last with: {last_error}",
-        options.target.args_text(),
+        options.args_text(),
         failures.lasted(at).as_secs()
     )?;
     Ok(EXIT_CANNOT_TELL)
@@ -465,7 +855,7 @@ pub fn run(
                 pid,
                 proc::identify(pid).as_ref(),
                 &options.target.waited_on(),
-                &options.target.args_text(),
+                &options.args_text(),
             );
             match started {
                 Ok(()) => Some(found),
@@ -852,3 +1242,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wait_merge_tests.rs"]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod merge_tests;

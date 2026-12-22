@@ -10,7 +10,7 @@
 use super::shell::SimpleCommand;
 use super::{
     BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, console, git_folder, git_subcommand,
-    heavy, is_git_write, user_only,
+    heavy, is_git_write, is_wait_merge, user_only,
 };
 use crate::RuleId;
 
@@ -50,6 +50,12 @@ pub(super) fn check_command(scope: &Scope, command: &SimpleCommand, cwd: Option<
                 format!("the desk owns no project code: `gh pr {verb}` belongs in a task"),
             );
         }
+    }
+    if is_wait_merge(command) && in_project(scope, here.as_ref()) {
+        return Decision::deny(
+            RuleId::DeskGit,
+            "the desk owns no project code: `headwork wait --merge` merges, which belongs in a task",
+        );
     }
     let builds = BUILD_TOOLS.contains(&name.as_str())
         || heavy::check_heavy(command).is_some()

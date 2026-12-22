@@ -787,6 +787,7 @@ Block until an event happens, so that a background run of it wakes the session t
 - `--job`: Wait until this job (by id) is over
 - `--task`: Wait for this task, as `<project>-<slug>` or `<project>/<slug>` (with `--merged`)
 - `--merged`: The pull request or task is merged: required with `--pr` and `--task`
+- `--merge`: Only with `--checks`: once every check passed, merge with a merge commit under the task's merge rules
 - `--timeout`: Give up after this long: `90s`, `30m`, `6h` or `1d`
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
