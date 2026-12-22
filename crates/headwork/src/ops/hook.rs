@@ -1113,7 +1113,7 @@ pub fn scope_for(
                         .map(|helper| GuardPath::new(&slashed(Path::new(&helper.path)))),
                 );
                 task_facts(&mut scope, store, env, task, command)?;
-                scope.item_id = store.task_items(task.id.0)?.single();
+                scope.output_items = super::outputs::output_targets(store, task)?.allowed;
                 if let Some(project) = config.project(task.project()) {
                     let main = env.home.expand(&project.main);
                     writable.push(GuardPath::new(&slashed(&main.join(SUBAGENT_WORKTREES))));

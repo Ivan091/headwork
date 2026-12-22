@@ -10614,3 +10614,50 @@ fn a_failed_notify_of_await_input_is_logged_and_the_ask_stays_open() {
         "the failure is logged"
     );
 }
+
+#[test]
+fn a_reviewer_part_stores_its_report_on_the_item_of_the_task_it_reviews() {
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 1);
+    let lead = w.task.clone();
+    let id = w
+        .store
+        .add_backlog_item_shaped(
+            &headwork_core::backlog::BacklogDraft::from_line("demo", "Reviewed work"),
+            Actor::User,
+            headwork_core::backlog::BacklogActor::User,
+            None,
+            &headwork_store::ItemShape::default(),
+        )
+        .unwrap()
+        .id;
+    let start = headwork_store::BacklogMove {
+        link: Some(lead.id),
+        ..headwork_store::BacklogMove::new(
+            headwork_core::backlog::Target::InProgress,
+            headwork_core::backlog::BacklogActor::User,
+            Actor::User,
+            true,
+        )
+        .with_via(headwork_core::backlog::MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(id, &start).unwrap();
+    let identity = reviewer(&w, &part);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Review report", "body": "clean" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(w.store.item_outputs(id).unwrap().current.len(), 1);
+    let identity = reviewer(&w, &part);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
+        &json!({ "id": id + 100, "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(
+        is_error && text.contains(&format!("you may add to #{id}")),
+        "{text}"
+    );
+}

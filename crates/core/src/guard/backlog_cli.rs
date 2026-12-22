@@ -34,13 +34,13 @@ const OUTPUT_ADD_VALUE_OPTIONS: &[&str] = &[
 ];
 
 /// Refuses `headwork backlog` (also through its old name `todo`), passed as `args`, unless it reads or stores an output on
-/// the worker's own item.
+/// one of the worker's items.
 ///
 /// Fail closed: the option values of [`VALUE_OPTIONS`] are skipped as clap skips them, and the first other word must be
 /// `list`, `show`, `output list`, or there must be none (the bare `backlog` lists). `output add <id>` is allowed only when
-/// `<id>` is `own_item`, the item the worker's task is linked to; with no linked item it is refused. Any other subcommand
+/// `<id>` is one of `items`, those the worker's `item_output_add` may name; with none it is refused. Any other subcommand
 /// word is denied.
-pub(super) fn check_backlog_cli(args: &[String], own_item: Option<i64>) -> Option<Decision> {
+pub(super) fn check_backlog_cli(args: &[String], items: &[i64]) -> Option<Decision> {
     let mut words = args.iter().map(String::as_str);
     let mut name = words.next();
     while name.is_some_and(|word| word.starts_with('-')) {
@@ -65,11 +65,14 @@ pub(super) fn check_backlog_cli(args: &[String], own_item: Option<i64>) -> Optio
             let rest: Vec<&str> = words.collect();
             match rest.iter().find(|word| !word.starts_with('-')) {
                 Some(&"list") => return None,
-                Some(&"add") if matches!((output_add_item(&rest), own_item), (Some(id), Some(own)) if id.parse() == Ok(own)) =>
+                Some(&"add")
+                    if output_add_item(&rest)
+                        .and_then(|id| id.parse().ok())
+                        .is_some_and(|id| items.contains(&id)) =>
                 {
                     return None;
                 }
-                Some(&"add") => return Some(deny_add(own_item)),
+                Some(&"add") => return Some(deny_add(items)),
                 _ => {}
             }
         }
@@ -101,20 +104,21 @@ fn output_add_item<'a>(rest: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-fn deny_add(own_item: Option<i64>) -> Decision {
-    let reason = own_item.map_or_else(
-        || {
-            "your task is linked to no backlog item, so `headwork backlog output add` is refused"
-                .to_owned()
-        },
-        |item| {
-            format!("`headwork backlog output add` stores outputs only on your own item #{item}")
-        },
-    );
+fn deny_add(items: &[i64]) -> Decision {
+    let reason = if items.is_empty() {
+        "your task is linked to no backlog item, so `headwork backlog output add` is refused"
+            .to_owned()
+    } else {
+        let allowed: Vec<String> = items.iter().map(|item| format!("#{item}")).collect();
+        format!(
+            "`headwork backlog output add` stores outputs only on your items: {}",
+            allowed.join(", ")
+        )
+    };
     Decision::deny(RuleId::WorkerBacklogCli, reason)
 }
 
 /// The command's words after `headwork` when it is one.
-pub(super) fn backlog_command(command: &SimpleCommand, own_item: Option<i64>) -> Option<Decision> {
-    super::headwork_args(command).and_then(|args| check_backlog_cli(args, own_item))
+pub(super) fn backlog_command(command: &SimpleCommand, items: &[i64]) -> Option<Decision> {
+    super::headwork_args(command).and_then(|args| check_backlog_cli(args, items))
 }

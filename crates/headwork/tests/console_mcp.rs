@@ -172,7 +172,6 @@ fn a_console_session_lists_exactly_the_console_tools() {
         "done",
         "recap",
         "job_start",
-        "item_output_add",
     ] {
         assert!(!names.contains(&banned.to_owned()), "{banned}");
     }
@@ -808,4 +807,32 @@ fn an_edit_of_the_due_date_succeeds_on_an_item_stored_over_the_text_cap() {
         is_error && text.contains("`text` is 8001 characters"),
         "{text}"
     );
+}
+
+#[test]
+fn a_console_stores_an_output_on_the_item_it_names() {
+    let mut w = world();
+    w.console(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh it", "start": "idea" }),
+    );
+    let id = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()[0]
+        .id;
+    let (is_error, text) = w.console(
+        "item_output_add",
+        &json!({ "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(is_error && text.contains("`id` is required"), "{text}");
+    let (is_error, text) = w.console(
+        "item_output_add",
+        &json!({ "id": id, "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(!is_error, "{text}");
+    let stored = w.store.item_outputs(id).unwrap().current;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].created_by, "console");
+    assert_eq!(stored[0].task_id, None);
 }

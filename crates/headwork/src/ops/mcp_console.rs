@@ -23,6 +23,7 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "item_show",
     "item_output_show",
     "item_output_list",
+    "item_output_add",
     "backlog_list",
     "migrate_list",
     "job_status",
@@ -214,6 +215,28 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
                     "scene": { "type": "string" },
                 }),
                 &["id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "item_output_add",
+        description: concat!(
+            "Store an output on the backlog item `id`. Give `body`, or `path` alone to store that file's text; a preview or ",
+            "render needs an existing `path`. The same kind and path (or title) replaces the older output."
+        ),
+        schema: || {
+            object(
+                json!({
+                    "id": id_schema("The backlog item."),
+                    "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
+                        "pr_summary", "review_summary", "link"] },
+                    "title": { "type": "string" },
+                    "body": { "type": "string", "description": "Markdown." },
+                    "path": { "type": "string" },
+                    "url": { "type": "string" },
+                    "meta": { "type": "object" }
+                }),
+                &["id", "kind", "title"],
             )
         },
     },
@@ -602,7 +625,7 @@ pub const CLI_ONLY: [(&str, &str); 11] = [
     ),
     (
         "backlog output add",
-        "re-reads a file from disk into an output: `backlog_output_add` stores it again",
+        "re-reads a file from disk into an output: `item_output_add` stores it again",
     ),
     (
         "backlog undepend",
@@ -882,6 +905,12 @@ impl Server<'_> {
             "item_show" => self.item_show(args),
             "item_output_show" => self.item_output_show(args),
             "item_output_list" => self.item_output_list(args),
+            "item_output_add" => {
+                let Some(item) = args.get("id").and_then(Value::as_i64) else {
+                    bail!("item_output_add: `id` is required: the backlog item to store on");
+                };
+                self.add_output(item, None, role.as_str(), args)
+            }
             "backlog_list" => self.backlog_list(args),
             "migrate_list" => self.migrate_list(args),
             "job_status" => self.job_status(session, role),

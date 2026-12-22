@@ -4245,3 +4245,45 @@ fn an_accepted_round_closes_only_a_plain_reject() {
     assert_eq!(finished["pick"], json!("go"));
     assert_ne!(w.status(id), BacklogStatus::Done);
 }
+
+#[test]
+fn a_planning_explorer_stores_outputs_on_its_epic_and_its_children() {
+    let mut w = world();
+    let (epic, explorer) = w.spin_up("Plan the outputs");
+    let identity = w.worker_identity(&explorer);
+    let (is_error, text) = w.call(
+        identity,
+        Actor::Worker,
+        "plan_add",
+        &json!({ "text": "First part", "brief": "Goal: do it." }),
+    );
+    assert!(!is_error, "{text}");
+    let child = w.last_item();
+    for id in [epic, child] {
+        let identity = w.worker_identity(&explorer);
+        let (is_error, text) = w.call(
+            identity,
+            Actor::Worker,
+            "item_output_add",
+            &json!({ "id": id, "kind": "note", "title": "N", "body": "x" }),
+        );
+        assert!(!is_error, "#{id}: {text}");
+        assert_eq!(w.store.item_outputs(id).unwrap().current.len(), 1);
+    }
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Somebody else's" }),
+    );
+    let other = w.last_item();
+    let identity = w.worker_identity(&explorer);
+    let (is_error, text) = w.call(
+        identity,
+        Actor::Worker,
+        "item_output_add",
+        &json!({ "id": other, "kind": "note", "title": "N", "body": "x" }),
+    );
+    assert!(
+        is_error && text.contains(&format!("you may add to #{epic}, #{child}")),
+        "{text}"
+    );
+}

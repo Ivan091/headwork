@@ -285,8 +285,8 @@ pub struct Scope {
     pub fable_allowed: bool,
     /// A worker's own task name, `<project>-<slug>`, which it may close itself.
     pub task_name: Option<String>,
-    /// The one backlog item a worker's task is linked to, where `backlog output add` may store.
-    pub item_id: Option<i64>,
+    /// The backlog items a worker's task may store outputs on with `backlog output add`.
+    pub output_items: Vec<i64>,
     /// What `~`, `$HOME` and `/tmp` stand for in paths the session names.
     pub places: Places,
     /// User-only commands the user allowed for this task in an `Allow` ask.
@@ -593,7 +593,7 @@ fn check_worker_command(
         return decision;
     }
     if !(home.sandbox && assigns_only_sandbox_homes(command))
-        && let Some(decision) = backlog_cli::backlog_command(command, scope.item_id)
+        && let Some(decision) = backlog_cli::backlog_command(command, &scope.output_items)
     {
         return decision;
     }
@@ -1119,7 +1119,7 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
             },
         ));
         denies.extend(check_admin(scope, command));
-        denies.extend(backlog_cli::backlog_command(command, scope.item_id));
+        denies.extend(backlog_cli::backlog_command(command, &scope.output_items));
         denies.extend(hook_cli::hook_command(command));
         denies.extend(claude_plugin::claude_command(scope, command));
     }

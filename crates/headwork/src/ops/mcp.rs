@@ -175,7 +175,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_output_add",
         description: concat!(
-            "Store an output on a backlog item. A worker's goes on its own task's item (no `id`); an explorer or a lead names `id`. ",
+            "Store an output on a backlog item. It goes on your task's item (no `id`); a reviewer's on the item of the task it ",
+            "reviews; a task linked to an epic may name the epic or a child in `id`. ",
             "Give `body`, or `path` alone to store that file's text. A preview or render needs an existing `path`: it is ",
             "referenced, not copied. A body with a `path` under the writable notes folders is exported to that file. The same ",
             "kind and path (or title) replaces the older output, which stays in the history."
@@ -183,7 +184,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         schema: || {
             object(
                 json!({
-                    "id": { "type": "integer", "description": "The item to store on, when your task is not linked to one." },
+                    "id": { "type": "integer", "description": "The item to store on, when it is not the default." },
                     "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
                         "pr_summary", "review_summary", "link"] },
                     "title": { "type": "string" },
@@ -1841,6 +1842,22 @@ impl<'a> Server<'a> {
     }
 
     fn item_output_add(&mut self, session: &str, args: &Value) -> Result<String> {
+        let task = self.own_task(session)?;
+        let named = args.get("id").and_then(Value::as_i64);
+        let item = super::outputs::item_of(self.store, &task, named)
+            .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
+        let by = task.name.to_string();
+        self.add_output(item, Some(&task), &by, args)
+    }
+
+    /// Stores the output of an `item_output_add` call on `item`: by `task`'s session, or by the console or a desk.
+    pub(super) fn add_output(
+        &mut self,
+        item: i64,
+        task: Option<&Task>,
+        created_by: &str,
+        args: &Value,
+    ) -> Result<String> {
         let kind: OutputKind = text(args, "kind")?.parse()?;
         let title = text(args, "title")?;
         if title.trim() == super::proposals::OUTPUT_TITLE {
@@ -1855,14 +1872,9 @@ impl<'a> Server<'a> {
             );
         }
         let optional = |key: &str| args.get(key).and_then(Value::as_str);
-        let task = self.own_task(session)?;
-        let named = args.get("id").and_then(Value::as_i64);
-        let item = super::outputs::item_of(self.store, &task, named)
-            .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
-        let (task_id, created_by) = (Some(task.id.0), task.name.to_string());
-        let default_path = match (kind, optional("path"), optional("body")) {
-            (OutputKind::Report, None, Some(_)) => {
-                super::outputs::explorer_report_path(self.store, &self.env, &task, item, &title)?
+        let default_path = match (task, kind, optional("path"), optional("body")) {
+            (Some(task), OutputKind::Report, None, Some(_)) => {
+                super::outputs::explorer_report_path(self.store, &self.env, task, item, &title)?
             }
             _ => None,
         };
@@ -1871,14 +1883,14 @@ impl<'a> Server<'a> {
             &self.env,
             &super::outputs::OutputRequest {
                 item_id: item,
-                task_id,
+                task_id: task.map(|task| task.id.0),
                 kind,
                 title: &title,
                 body: optional("body"),
                 path: default_path.as_deref().or_else(|| optional("path")),
                 url: optional("url"),
                 meta: args.get("meta").filter(|meta| !meta.is_null()),
-                created_by: &created_by,
+                created_by,
                 replaces: headwork_store::Replaces::ByKind,
             },
         )?;
