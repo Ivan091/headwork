@@ -127,3 +127,112 @@ pub fn digest(store: &Store, view: &ItemView, include: &Include) -> Result<Value
     }
     Ok(shown)
 }
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+
+    use std::collections::BTreeMap;
+
+    use headwork_core::Actor;
+    use headwork_core::backlog::{BacklogActor, BacklogDraft};
+    use headwork_store::{
+        ItemAsk, ItemComment, ItemRecap, ItemReport, ItemReview, ItemShape, Store,
+    };
+    use serde_json::json;
+
+    use super::{Include, digest};
+
+    #[test]
+    fn the_compact_view_keeps_the_newest_report_and_counts_what_it_left_out() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store
+            .add_backlog_item_shaped(
+                &BacklogDraft::from_line("demo", "Item"),
+                Actor::User,
+                BacklogActor::User,
+                None,
+                &ItemShape::default(),
+            )
+            .unwrap()
+            .id;
+        let mut view = store.item_view(id).unwrap();
+        view.reports = ["oldest", "middle", "newest"]
+            .map(|summary| ItemReport {
+                at: String::new(),
+                task: "demo-x".to_owned(),
+                status: None,
+                summary: Some(summary.to_owned()),
+                pr: None,
+                links: Vec::new(),
+            })
+            .to_vec();
+        let recap = ItemRecap {
+            task: "demo-x".to_owned(),
+            kind: "done".to_owned(),
+            body: String::new(),
+            created_at: String::new(),
+        };
+        let ask = ItemAsk {
+            id: 1,
+            task: None,
+            kind: "question".to_owned(),
+            topic: None,
+            question: String::new(),
+            options: json!([]),
+            state: "open".to_owned(),
+            answer: None,
+            created_at: String::new(),
+            answered_at: None,
+        };
+        let review = ItemReview {
+            id: 1,
+            task: "demo-x".to_owned(),
+            part: None,
+            flow: "default".to_owned(),
+            level: 1,
+            round: 1,
+            state: "done".to_owned(),
+            requested_at: String::new(),
+            finished_at: None,
+            outcome: None,
+            summary: String::new(),
+            findings: BTreeMap::new(),
+            findings_total: 0,
+            decided: Vec::new(),
+        };
+        let comment = ItemComment {
+            task: "demo-x".to_owned(),
+            pr_number: 1,
+            pr_url: String::new(),
+            kind: "issue".to_owned(),
+            author: String::new(),
+            body: String::new(),
+            path: None,
+            line: None,
+            created_at: String::new(),
+            state: "new".to_owned(),
+        };
+        view.recaps = vec![recap.clone(), recap];
+        view.asks = vec![ask.clone(), ask.clone(), ask];
+        view.reviews = vec![review.clone(), review.clone(), review.clone(), review];
+        view.comments = vec![
+            comment.clone(),
+            comment.clone(),
+            comment.clone(),
+            comment.clone(),
+            comment,
+        ];
+        let shown = digest(&store, &view, &Include::default()).unwrap();
+        assert_eq!(shown["reports"].as_array().unwrap().len(), 1, "{shown}");
+        assert_eq!(shown["reports"][0]["summary"], "newest", "{shown}");
+        assert_eq!(
+            shown["omitted"],
+            json!({ "reports": 2, "recaps": 2, "asks": 3, "reviews": 4, "comments": 5 }),
+            "{shown}"
+        );
+    }
+}

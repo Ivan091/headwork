@@ -10689,12 +10689,77 @@ fn a_reviewer_part_stores_its_report_on_the_item_of_the_task_it_reviews() {
     let (is_error, text) = w.tool(
         identity,
         "item_output_add",
+        &json!({ "kind": "note", "title": "No id", "body": "defaulted" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        bodies(&w).contains(&"defaulted".to_owned()),
+        "without `id` a reviewer's output goes to the reviewed item"
+    );
+    let identity = reviewer(&w, &part);
+    let (is_error, text) = w.tool(
+        identity,
+        "item_output_add",
         &json!({ "id": id + 100, "kind": "note", "title": "N", "body": "x" }),
     );
     assert!(
         is_error && text.contains(&format!("you may add to #{id}")),
         "{text}"
     );
+    w.session = w.store.session_of(part.id).unwrap().unwrap().id;
+    w.task = part;
+    w.start();
+    assert_output_add_guarded(&mut w, id, id + 100);
+}
+
+/// `backlog output add` on `allowed` passes the guard and on `denied` is logged by `worker-backlog-cli`.
+fn assert_output_add_guarded(w: &mut World, allowed: i64, denied: i64) {
+    let command = |item: i64| json!({ "command": format!("headwork backlog output add {item} --kind note --title t --body x") });
+    let refusals = |w: &World| {
+        denied_rules(w)
+            .into_iter()
+            .filter(|rule| rule == "worker-backlog-cli")
+            .count()
+    };
+    w.pre("Bash", &command(allowed));
+    assert_eq!(refusals(w), 0, "#{allowed} is one of the task's items");
+    w.pre("Bash", &command(denied));
+    assert_eq!(refusals(w), 1, "#{denied} is not");
+}
+
+#[test]
+fn an_epic_explorer_may_add_an_output_to_a_child_through_the_cli_and_to_no_other_item() {
+    let mut w = world_of("", "", false, "explore");
+    w.start();
+    let epic = epic_item(
+        &mut w,
+        "Epic",
+        &headwork_store::ItemShape {
+            kind: Some(headwork_core::backlog::ItemKind::Epic),
+            ..headwork_store::ItemShape::default()
+        },
+    );
+    let child = epic_item(
+        &mut w,
+        "Child",
+        &headwork_store::ItemShape {
+            parent: Some(epic),
+            ..headwork_store::ItemShape::default()
+        },
+    );
+    let other = epic_item(&mut w, "Other", &headwork_store::ItemShape::default());
+    let start = headwork_store::BacklogMove {
+        link: Some(w.task.id),
+        ..headwork_store::BacklogMove::new(
+            headwork_core::backlog::Target::InProgress,
+            headwork_core::backlog::BacklogActor::User,
+            Actor::User,
+            true,
+        )
+        .with_via(headwork_core::backlog::MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(epic, &start).unwrap();
+    assert_output_add_guarded(&mut w, child, other);
 }
 
 #[test]

@@ -1171,6 +1171,20 @@ fn worker_force_push_table() {
 }
 
 #[test]
+fn a_worker_adds_an_output_through_the_cli_only_to_its_output_items() {
+    let mut scope = worker("sand");
+    scope.output_items = vec![12, 14];
+    for (item, expected) in [(12, None), (14, None), (13, Some(RuleId::WorkerBacklogCli))] {
+        let command = format!("headwork backlog output add --kind note {item} --title t --body x");
+        let call = ToolCall::Bash {
+            command: &command,
+            background: false,
+        };
+        assert_eq!(rule(&check_tool(&scope, &call)), expected, "{command}");
+    }
+}
+
+#[test]
 fn a_lease_push_may_rewrite_the_branch_checked_out_in_the_tasks_own_folder() {
     let mut scope = worker("second-pr");
     scope.task_branch = Some("sand".to_owned());

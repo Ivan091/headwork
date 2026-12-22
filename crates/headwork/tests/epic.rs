@@ -954,6 +954,26 @@ fn only_an_epic_explorer_sees_and_calls_the_plan_tools() {
 }
 
 #[test]
+fn an_explorers_report_on_a_child_is_not_written_to_the_file_of_its_brief() {
+    let mut w = world();
+    let (_, explorer) = w.spin_up("Report target");
+    let added = w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Child piece", "brief": "Goal: a piece" }),
+    );
+    let child = w.last_item();
+    w.worker_ok(
+        &explorer,
+        "item_output_add",
+        &json!({ "id": child, "kind": "report", "title": "Child report", "body": "text" }),
+    );
+    let outputs = w.store.item_outputs(child).unwrap().current;
+    let path = outputs[0].path.clone().unwrap();
+    assert!(path.contains("/reports/"), "{added} {path}");
+}
+
+#[test]
 #[expect(clippy::too_many_lines, reason = "one plan walked through every tool")]
 fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_is_open() {
     let mut w = world();

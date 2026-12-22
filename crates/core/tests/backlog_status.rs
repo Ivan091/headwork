@@ -838,6 +838,30 @@ fn refused_rows() -> Vec<(
             MoveRefusal::Already(ItemStatus::Blocked),
         ),
         (
+            Some(blocked(R::Decision, ReturnTo::Backlog)),
+            block(R::Event),
+            A::Headwork,
+            PLAIN,
+            MoveRefusal::Already(ItemStatus::Blocked),
+        ),
+        (
+            Some(blocked(R::Decision, ReturnTo::Backlog)),
+            block(R::Event),
+            A::User,
+            MoveFacts {
+                analysis_block: true,
+                ..PLAIN
+            },
+            MoveRefusal::Already(ItemStatus::Blocked),
+        ),
+        (
+            Some(blocked(R::Decision, ReturnTo::Backlog)),
+            block(R::TaskLost),
+            A::User,
+            PLAIN,
+            MoveRefusal::Already(ItemStatus::Blocked),
+        ),
+        (
             Some(S::Done),
             block(R::Event),
             A::User,
