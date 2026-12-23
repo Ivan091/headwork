@@ -1,8 +1,10 @@
 //! The decision `headwork release` takes before it dispatches the release workflow, and what it reads out of a finished
 //! run (`docs/autoupdate.md`, "Releasing: `headwork release`").
 //!
-//! Pure: the runner in the binary gathers [`Facts`] from GitHub, calls [`decide`] and carries out the [`Step`]. The gate
-//! rule is the `full-gate` job's in `release.yml`: a `gate.yml` run of the commit counts unless a pull request started it.
+//! Pure: the runner in the binary gathers [`Facts`] from GitHub, calls [`decide`] and carries out the [`Step`]. A `gate.yml`
+//! run of the commit counts unless a pull request started it. That gate tests on Linux only: the full Windows and macOS
+//! tests are the release run's own business, which looks for a green `full.yml` run of the commit and else runs them
+//! before it builds.
 
 use std::fmt;
 
@@ -25,16 +27,9 @@ pub const WAIT_LIMIT_MS: u64 = 60 * 60_000;
 /// How long a commit may be without any gate run before the command stops waiting for one to appear.
 pub const NO_RUN_GRACE_MS: u64 = 10 * 60_000;
 
-/// The gate's closing job, which fails because another one did and so says nothing about runners of its own.
-const SUMMARY_JOB: &str = "gate";
-
-/// The Linux jobs the gate does not require yet, as `scripts/run-class.jq` lists them.
-const ADVISORY_JOBS: [&str; 4] = [
-    "checks-linux",
-    "build-linux",
-    "test-linux",
-    "clippy-windows-on-linux",
-];
+/// The closing jobs of `gate.yml` and `full.yml`, as `scripts/run-class.jq` lists them: one fails because another job
+/// did and so says nothing about runners of its own.
+const SUMMARY_JOBS: [&str; 2] = ["gate", "full"];
 /// How long a job must have waited before its end without a runner counts as "no runner was available", as in
 /// `scripts/rerun-unacquired.sh`.
 const NO_RUNNER_MIN_MS: u64 = 840_000;
@@ -104,6 +99,14 @@ pub struct JobStep {
 }
 
 impl Job {
+    /// Whether it is a closing job; a release names the jobs of the workflow it calls `full-tests / <job>`.
+    fn is_summary(&self) -> bool {
+        self.name
+            .rsplit(" / ")
+            .next()
+            .is_some_and(|name| SUMMARY_JOBS.contains(&name))
+    }
+
     fn failed(&self) -> bool {
         matches!(
             self.conclusion.as_deref(),
@@ -138,17 +141,12 @@ impl Job {
 
 /// Whether every failed or cancelled job of a run got no runner, as `scripts/run-class.jq` sorts it.
 ///
-/// The gate's summary job is left out when it had a runner: it fails because another job did. So are the
-/// `ADVISORY_JOBS`.
+/// A summary job is left out when it had a runner: it fails because another job did.
 #[must_use]
 pub fn lacked_runners(jobs: &[Job]) -> bool {
     let mut failed = jobs
         .iter()
-        .filter(|job| job.failed() && (job.name != SUMMARY_JOB || !job.had_runner()))
-        .filter(|job| {
-            let base = job.name.split(' ').next().unwrap_or_default();
-            !ADVISORY_JOBS.contains(&base)
-        })
+        .filter(|job| job.failed() && !(job.is_summary() && job.had_runner()))
         .peekable();
     failed.peek().is_some() && failed.all(Job::got_no_runner)
 }
@@ -335,7 +333,7 @@ impl fmt::Display for Refusal {
             }
             Self::NoGate { commit } => write!(
                 f,
-                "{} has no `{GATE_WORKFLOW}` run of a push or the schedule",
+                "{} has no `{GATE_WORKFLOW}` run of a push",
                 short(commit)
             ),
             Self::TimedOut { commit, url } => {
@@ -648,11 +646,22 @@ mod tests {
                     job("a", "cancelled", "", 15),
                     job("test-linux (1)", "failure", "r", 1),
                 ],
+                false,
+            ),
+            (
+                "a release whose full tests got no Mac",
+                vec![
+                    job("full-tests / macos", "cancelled", "", 15),
+                    job("full-tests / full", "failure", "r", 1),
+                ],
                 true,
             ),
             (
-                "only a Linux job",
-                vec![job("build-linux", "cancelled", "", 15)],
+                "a release whose full tests failed",
+                vec![
+                    job("full-tests / macos", "failure", "r", 15),
+                    job("full-tests / full", "failure", "r", 1),
+                ],
                 false,
             ),
             (

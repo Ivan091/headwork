@@ -1,10 +1,10 @@
-def advisory: test("^(checks-linux|build-linux|test-linux|clippy-windows-on-linux)($| )");
+def summary: split(" / ") | last | . == "gate" or . == "full";
 
 [.jobs[]
   | select(.conclusion == "cancelled" or .conclusion == "failure")
   | .name
-  | select(advisory | not)
-  | select(. != "gate" or ($stuck | index("gate")) != null)] as $ended
+  | . as $name
+  | select((summary | not) or ($stuck | index($name)) != null)] as $ended
 | ($ended - ($ended - $stuck)) as $unacquired
 | ($ended - $stuck) as $failed
 | {
