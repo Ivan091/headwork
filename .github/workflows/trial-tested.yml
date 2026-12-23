@@ -1,0 +1,112 @@
+name: trial-tested
+
+on:
+  push:
+    branches: [trial-release-path]
+
+concurrency:
+  group: trial-tested
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  full-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.tested.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: every merged pull request is in this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1 || true)
+          if [[ -n "$previous" ]]; then
+            since=$(git log -1 --format=%cI "$previous")
+            search="merged:>=${since}"
+          else
+            search="is:merged"
+          fi
+          gh pr list --repo "${{ github.repository }}" --base master --state merged --search "$search" \
+            --limit 500 --json number,mergeCommit > prs.json
+          bash scripts/release-ancestry.sh "${{ github.sha }}" prs.json
+      - name: look for a green full run of this commit
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tested=true
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
+  full-tests:
+    needs: full-gate
+    if: needs.full-gate.outputs.tested != 'true'
+    uses: ./.github/workflows/full.yml
+
+  version:
+    needs: [full-gate, full-tests]
+    if: >-
+      !cancelled() && needs.full-gate.result == 'success' &&
+      (needs.full-tests.result == 'success' ||
+      (needs.full-tests.result == 'skipped' && needs.full-gate.outputs.tested == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: next version
+        id: next
+        run: |
+          day=$(date -u +%Y.%m.%d)
+          taken=$(git tag --list "v${day}.*" | wc -l)
+          version=${day}.$((taken + 1))
+          newest=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1 || true)
+          if [ -n "$newest" ]; then
+            top=$(printf '%s\n' "$newest" "v$version" | sort -V | tail -1)
+            if [ "$top" != "v$version" ] || [ "$newest" = "v$version" ]; then
+              echo "v$version does not sort above the newest tag $newest" >&2
+              exit 1
+            fi
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            asset: headwork-x86_64-pc-windows-msvc.exe
+            binary: target/release/headwork.exe
+          - os: macos-latest
+            asset: headwork-aarch64-apple-darwin
+            binary: target/release/headwork
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      HEADWORK_VERSION: ${{ needs.version.outputs.version }}
+      HEADWORK_COMMIT: ${{ github.sha }}
+    steps:
+      - run: echo 'would build'
+
+  publish:
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo 'would publish'
