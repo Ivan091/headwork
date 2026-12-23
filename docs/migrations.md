@@ -124,9 +124,10 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   (`machine.migrations_checked_at`), never in an ordinary full pass; a repository that cannot be fetched or read is a `tick-error` finding with the reason,
   and one whose notes cannot be read keeps its standing findings); the finding reaches the user through the notifier, and the digest lists the pending notes under "Needs you"
   (the `update.json` notices and the orchestrator's next prompt were removed on 2026-12-08).
-- Who applies them: the user starts one main-folder task per repository (`<project>-migrate`; the orchestrator did before
-  2026-12-08), which runs
-  `headwork migrate apply`, asks the user for each confirm and user step, and reports. Without headwork (a bare new
+- Who applies them: the desk, when the user asks for it there in their own words
+  (`docs/decisions/2026-12-23-desk-machine-commands.md`). It runs `headwork migrate apply` on the notes the user meant, asks
+  once for all commands of the confirm steps, goes on with `--from N --confirmed`, and leaves each user step to the user. The
+  user may also type the commands. The console sends the request to the desk. Without headwork (a bare new
   machine) `docs/other-machine.md` stays the bootstrap; its last step is `headwork migrate list`.
 
 ## 5. Steps that need the user

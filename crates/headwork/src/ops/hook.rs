@@ -1197,15 +1197,20 @@ pub fn release_facts(
     Ok(())
 }
 
-/// What the desk's guard needs: the project folders it may not change (each main checkout and every recorded worktree), the
+/// What the desk's guard needs: the main checkouts, the project folders it may not change (those and every recorded worktree), the
 /// store files it may not write and the delivery scripts it may not run.
 fn desk_scope(scope: &mut Scope, store: &Store, env: &HookEnv<'_>) -> Result<()> {
     scope.scripts = console_scripts(env.config);
-    scope.projects = env
+    scope.main_checkouts = env
         .config
         .projects
         .values()
         .map(|project| GuardPath::new(&slashed(&env.home.expand(&project.main))))
+        .collect();
+    scope.projects = scope
+        .main_checkouts
+        .iter()
+        .cloned()
         .chain(
             store
                 .recorded_worktrees()?
@@ -1505,6 +1510,9 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         )?;
         if let ToolCall::Bash { command, .. } | ToolCall::PowerShell { command } = parsed {
             release_facts(&mut scope, store, call.env, command)?;
+        }
+        if call.session.role == Role::Desk {
+            scope.typed_prompt = store.newest_prompt_typed(&call.session.id).unwrap_or(false);
         }
         if let Some(pad) = call.text("scratchpad_dir") {
             scope.writable.push(GuardPath::new(pad));

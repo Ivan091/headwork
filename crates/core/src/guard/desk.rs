@@ -6,11 +6,15 @@
 //! A git write, a build or gate, or a delivery script is refused in a project's folders, and headwork changes only
 //! through the MCP tools, never the admin CLI. Everything else (the scratchpad, the machine, `config.toml`, files outside
 //! the projects) is open, and git reads are open everywhere.
+//!
+//! While the newest prompt is one the user typed ([`Scope::typed_prompt`]) two machine commands open: a plain
+//! `git pull --ff-only` in a project's main checkout, and `headwork migrate apply` and `mark`
+//! (`docs/decisions/2026-12-23-desk-machine-commands.md`).
 
 use super::shell::SimpleCommand;
 use super::{
     BUILD_TOOLS, DELIVERY_SKILLS, Decision, GuardPath, Scope, console, git_folder, git_subcommand,
-    heavy, is_git_write, is_wait_merge, user_only,
+    headwork_args, heavy, is_git_write, is_wait_merge, user_only,
 };
 use crate::RuleId;
 
@@ -18,21 +22,112 @@ fn in_project(scope: &Scope, folder: Option<&GuardPath>) -> bool {
     folder.is_none_or(|folder| scope.projects.iter().any(|root| folder.is_within(root)))
 }
 
-/// Decides one simple command of the desk's Bash line, run in `cwd` (`None` when a `cd` made it unknown).
-pub(super) fn check_command(scope: &Scope, command: &SimpleCommand, cwd: Option<&str>) -> Decision {
+/// Whether a command is `headwork migrate apply` or `headwork migrate mark`.
+fn is_migrate_run(command: &SimpleCommand) -> bool {
+    headwork_args(command).is_some_and(|args| {
+        let mut words = args.iter().filter(|arg| !arg.starts_with('-'));
+        words.next().is_some_and(|word| word == "migrate")
+            && words
+                .next()
+                .is_some_and(|word| matches!(word.as_str(), "apply" | "mark"))
+    })
+}
+
+/// `headwork migrate apply` and `mark` run on the user's typed word, by the installed binary only: `cargo run` builds.
+fn check_migrate(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
+    let installed = command.program_name() != "cargo";
+    if scope.typed_prompt && installed {
+        return None;
+    }
+    Some(Decision::deny(
+        RuleId::DeskAdmin,
+        "the desk runs the installed `headwork migrate apply` and `mark` only when the user asks for it: let them type \
+         the request in this pane, then run it",
+    ))
+}
+
+/// Whether the arguments of `git` are exactly `[-C <dir>] pull --ff-only [-q|--quiet] [origin [<default branch>]]`, options
+/// and operands of the pull in any order.
+fn is_plain_pull(scope: &Scope, args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let rest = match words.as_slice() {
+        ["-C", _, "pull", rest @ ..] | ["pull", rest @ ..] => rest,
+        _ => return false,
+    };
+    let (options, operands): (Vec<&str>, Vec<&str>) =
+        rest.iter().partition(|word| word.starts_with('-'));
+    let source = match operands.as_slice() {
+        [] | ["origin"] => true,
+        ["origin", branch] => scope.default_branches.iter().any(|name| name == branch),
+        _ => false,
+    };
+    source
+        && options.contains(&"--ff-only")
+        && options
+            .iter()
+            .all(|option| matches!(*option, "--ff-only" | "-q" | "--quiet"))
+}
+
+/// Decides a `git pull` in a project's folder: open on the user's typed word, in its plain form, at the root of a main
+/// checkout, with an environment neither the command nor its line (`steady`) changes.
+fn check_pull(
+    scope: &Scope,
+    command: &SimpleCommand,
+    folder: Option<&GuardPath>,
+    steady: bool,
+) -> Decision {
+    let plain = steady
+        && command.changed_env().is_empty()
+        && is_plain_pull(scope, command.args())
+        && folder.is_some_and(|folder| scope.main_checkouts.contains(folder));
+    if !plain {
+        return Decision::deny(
+            RuleId::DeskGit,
+            "the desk pulls in a project only as `git -C <main checkout> pull --ff-only`, optionally with `origin` and the \
+             default branch, no other option or variable, and never in a worktree; run that form when the user asked for \
+             the pull",
+        );
+    }
+    if !scope.typed_prompt {
+        return Decision::deny(
+            RuleId::DeskGit,
+            "the desk runs `git pull --ff-only` in a main checkout only when the user asks for it: let them type the \
+             request in this pane, then run it",
+        );
+    }
+    Decision::Allow
+}
+
+/// Decides one simple command of the desk's Bash line, run in `cwd` (`None` when a `cd` made it unknown). `steady` says
+/// that no command of the line changes the environment the others run in.
+pub(super) fn check_command(
+    scope: &Scope,
+    command: &SimpleCommand,
+    cwd: Option<&str>,
+    steady: bool,
+) -> Decision {
     if let Some(decision) = user_only(scope, command) {
         return decision;
     }
-    if let Some(decision) = console::check_admin_as(command, RuleId::DeskAdmin, "desk") {
-        return decision;
+    if let Some(refused) = console::check_admin_as(command, RuleId::DeskAdmin, "desk") {
+        if !is_migrate_run(command) {
+            return refused;
+        }
+        if let Some(decision) = check_migrate(scope, command) {
+            return decision;
+        }
     }
     let name = command.program_name();
-    let folder = git_folder(scope, command, cwd);
+    let folder =
+        git_folder(scope, command, cwd).filter(|folder| !folder.as_str().contains(['$', '`']));
     if name == "git"
         && let Some((sub, args)) = git_subcommand(command)
         && is_git_write(&sub, &args)
         && in_project(scope, folder.as_ref())
     {
+        if sub == "pull" {
+            return check_pull(scope, command, folder.as_ref(), steady);
+        }
         return Decision::deny(
             RuleId::DeskGit,
             format!(
@@ -81,7 +176,7 @@ pub(super) fn check_command(scope: &Scope, command: &SimpleCommand, cwd: Option<
 }
 
 fn is_gate_run(command: &SimpleCommand) -> bool {
-    super::headwork_args(command).is_some_and(|args| {
+    headwork_args(command).is_some_and(|args| {
         let mut words = args.iter().filter(|arg| !arg.starts_with('-'));
         words.next().is_some_and(|word| word == "gate")
             && words.next().is_some_and(|word| word == "run")

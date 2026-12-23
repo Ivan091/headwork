@@ -263,6 +263,11 @@ pub struct Scope {
     pub scripts: Vec<String>,
     /// The folders a desk may not change: every configured project's main checkout and every live task or helper worktree.
     pub projects: Vec<GuardPath>,
+    /// The configured projects' main checkouts, the part of `projects` a desk may fast-forward on the user's word.
+    pub main_checkouts: Vec<GuardPath>,
+    /// Whether the desk's newest prompt is one the user typed, not a notification or another session's message; unknown
+    /// counts as not typed.
+    pub typed_prompt: bool,
     /// The files a desk may not write: headwork's store and its journal files.
     pub protected: Vec<GuardPath>,
     /// Commands only the user runs.
@@ -525,7 +530,12 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 home,
             ),
             Role::Console => console::check_command(scope, command),
-            Role::Desk => desk::check_command(scope, command, cwd.as_deref()),
+            Role::Desk => desk::check_command(
+                scope,
+                command,
+                cwd.as_deref(),
+                !parsed.iter().any(|other| changes_shell_env(other)),
+            ),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -552,6 +562,16 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         }
     }
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
+}
+
+/// Whether a command sets or removes variables for the commands after it: a builtin of [`ENV_BUILTINS`]
+/// (`printf` only with `-v`), or assignments with no program.
+fn changes_shell_env(command: &SimpleCommand) -> bool {
+    match command.program_name().as_str() {
+        "" => !command.changed_env().is_empty(),
+        "printf" => command.args().iter().any(|arg| arg.starts_with("-v")),
+        name => ENV_BUILTINS.contains(&name),
+    }
 }
 
 /// The folder a `cd` moves to from `cwd`: its first operand, the home folder without one, unknown for `cd -`.
@@ -1153,11 +1173,16 @@ fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
 
 fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
     let parsed = powershell_commands(line);
+    let steady = powershell_folder(scope, &parsed).is_some()
+        && !["env:", "environmentvariable"]
+            .iter()
+            .any(|name| line.to_lowercase().contains(name));
     let denies: Vec<Decision> = parsed
         .iter()
         .map(|command| {
-            claude_plugin::claude_command(scope, command)
-                .unwrap_or_else(|| desk::check_command(scope, command, Some(scope.cwd.as_str())))
+            claude_plugin::claude_command(scope, command).unwrap_or_else(|| {
+                desk::check_command(scope, command, Some(scope.cwd.as_str()), steady)
+            })
         })
         .filter(|decision| *decision != Decision::Allow)
         .chain(powershell_releases(scope, &parsed))

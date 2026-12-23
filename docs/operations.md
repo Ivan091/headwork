@@ -258,7 +258,9 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
   `desk`; `config_edit` keeps the same `config.toml.console-backup`.
 - **Guard.** `desk-edit` (no Edit or Write in a project's checkout or a worktree, nor `state.db`),
   `desk-git`, `desk-build`, `desk-delivery` and `desk-admin` (`docs/headwork-guard-rules.md`). A project change is a
-  backlog item. The stop rule's plain-question check applies. Rules: `rules/desk.md` (override `<home>/rules/desk.md`).
+  backlog item. While the newest prompt is one the user typed, the desk also runs `git pull --ff-only` in a project's main
+  checkout and `headwork migrate apply` and `mark` (`docs/decisions/2026-12-23-desk-machine-commands.md`). The stop rule's
+  plain-question check applies. Rules: `rules/desk.md` (override `<home>/rules/desk.md`).
 - **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` and `leftovers` treat it as any managed session.
 - **Listings.** `headwork board` shows live desks under "sessions without a task" (and `desk` in its JSON), `headwork doctor`
   has a `desk` check (information only), `headwork usage --by role` shows `desk`.

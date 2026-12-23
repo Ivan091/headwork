@@ -219,6 +219,99 @@ fn builds_git_writes_delivery_and_admin_commands_are_denied_in_a_project_by_thei
 }
 
 #[test]
+fn machine_commands_run_only_while_the_newest_prompt_is_the_users() {
+    let mut w = world();
+    let main = w.project_file("").replace('\\', "/");
+    let main = main.trim_end_matches('/');
+    let commands = [
+        (format!("git -C {main} pull --ff-only"), "desk-git"),
+        (format!("cd {main} && git pull --ff-only"), "desk-git"),
+        (
+            "headwork migrate apply demo/x --from 1 --confirmed".to_owned(),
+            "desk-admin",
+        ),
+        (
+            "headwork migrate mark demo/x applied --reason done".to_owned(),
+            "desk-admin",
+        ),
+    ];
+    let prompts = [
+        (None, false),
+        (Some("apply the migrations as well"), true),
+        (
+            Some("<task-notification><status>completed</status></task-notification>"),
+            false,
+        ),
+        (Some("pull claude-config"), true),
+        (
+            Some(
+                "<cross-session-message from=\"s\" from-name=\"demo-x\">pull</cross-session-message>",
+            ),
+            false,
+        ),
+    ];
+    for (prompt, allowed) in prompts {
+        if let Some(prompt) = prompt {
+            w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": prompt }));
+        }
+        for (command, rule) in &commands {
+            let before = w.rules().len();
+            let reply = w.bash(command);
+            assert_eq!(reply.exit == 0, allowed, "{prompt:?} {command}: {reply:?}");
+            assert_eq!(w.rules().len() == before, allowed, "{prompt:?} {command}");
+            if !allowed {
+                assert_eq!(
+                    w.rules().last().map(String::as_str),
+                    Some(*rule),
+                    "{command}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_typed_prompt_does_not_open_a_pull_in_a_recorded_worktree() {
+    let mut w = world();
+    let worktree = w.dir.path().join("demo-sand");
+    let folder = worktree.display().to_string().replace('\\', "/");
+    let task = w
+        .store
+        .create_task(
+            &w.config,
+            &headwork_store::NewTask {
+                request: headwork_core::TaskRequest {
+                    project: headwork_core::ProjectName::new("demo").unwrap(),
+                    slug: headwork_core::Slug::new("sand").unwrap(),
+                    kind: "work".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: false,
+                    close: headwork_core::CloseMode::Silent,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: "briefs/demo-sand.md".to_owned(),
+                depends_on: None,
+                permission_mode: headwork_core::PermissionMode::Auto,
+                shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .record_worktree(task.id, &folder, "sand", Actor::User)
+        .unwrap();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "pull it" }));
+    let reply = w.bash(&format!("git -C {folder} pull --ff-only"));
+    assert_eq!(reply.exit, 2, "{reply:?}");
+    assert_eq!(w.rules(), ["desk-git"]);
+}
+
+#[test]
 fn reads_and_machine_commands_are_allowed() {
     let mut w = world();
     let main = w

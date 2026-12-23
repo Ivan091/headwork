@@ -34,6 +34,11 @@ pub fn admin_hint(sub: &str) -> &'static str {
         "release" => {
             "when the user asks for a release in their own words, use the `release` tool; `--dry-run` is open"
         }
+        "console" => "use the `console_open` tool",
+        "desk" => "use the `desk_open` tool",
+        "migrate" => {
+            "ask the desk, which runs `headwork migrate apply` and `mark` when the user asks for it there"
+        }
         _ => "it is the user's: they type it in this pane as `! headwork ...`",
     }
 }
@@ -155,6 +160,10 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
         "comment" => next == Some("list"),
         "migrate" => matches!(next, Some("list" | "show" | "check")),
         "usage" => !flag("--backfill"),
+        "limit" => matches!(next, None | Some("show")),
+        "numbers" => !args
+            .iter()
+            .any(|arg| arg == "--record" || arg.starts_with("--record=")),
         "leftovers" => next != Some("clear"),
         "gate" => matches!(next, Some("status" | "run")),
         "rule" => next == Some("test"),

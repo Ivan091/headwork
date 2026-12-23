@@ -256,7 +256,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "migrate_list",
         description: concat!(
             "The migration notes of this machine's repositories (`headwork migrate list`): pending, applied, skipped, not ",
-            "applicable. Apply a pending one with `headwork migrate apply <repo>/<id>` in a main-folder task.",
+            "applicable. The desk runs `headwork migrate apply <repo>/<id>` when the user asks it to.",
         ),
         schema: || object(json!({ "fetch": { "type": "boolean" } }), &[]),
     },

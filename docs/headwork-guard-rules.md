@@ -37,10 +37,15 @@ role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the rea
   `state.db` (and its journal files). The scratchpad, `config.toml` and every other file are open.
 - `desk-git`: a git write (commit, push, merge, rebase, reset, branch or tag writes, `worktree add`...) `gh pr create|merge` or `headwork wait --merge`
   in a project's folder, and a delivery skill (`commit`, `push`, `create-pr`, `contribute`, `ship`) run from one. Git reads are open.
+  One write opens while the desk's newest prompt is one the user typed: `git [-C <dir>] pull --ff-only [-q] [origin [<default branch>]]`
+  at the root of a project's main checkout, with no other option and no variable set on the line. A pull in a worktree stays refused.
 - `desk-build`: a build tool, a heavy command or `headwork gate run` in a project's folder.
 - `desk-delivery`: a project's delivery or worktree script (`scripts/ship.sh` and the like), wherever it runs.
 - `desk-admin`: the headwork CLI beyond its read-only subcommands (fail closed, as the console's), so `park`, `resume`,
   `restart`, `update`, `release` (but `release --dry-run`), `tick --install`, `spawn`, `close` and the rest are the user's or go through the tools. The refusal names the matching tool.
+  `headwork migrate apply` and `mark` (the installed binary, not `cargo run`) open while the newest prompt is one the user typed;
+  otherwise the refusal says to let the user ask in the pane (`docs/decisions/2026-12-23-desk-machine-commands.md`). The console
+  is refused them and pointed at the desk. `limit show` and `numbers` without `--record` are reads, open to both.
 
 The project's folders are the main checkouts of the configured projects and the recorded worktrees; a git, build or `gh`
 command is judged by the folder it runs in (the working folder followed through `cd`, or `git -C`), and a folder the guard
