@@ -42,8 +42,14 @@ for result in failure cancelled; do
   version false success true "$result"
 done
 
-runs true build '{"needs":{"version":{"result":"success"}}}'
-runs true publish '{"needs":{"version":{"result":"success"},"build":{"result":"success"}}}'
+for full_tests in success skipped; do
+  before="\"ancestors\":{\"full-gate\":{\"result\":\"success\"},\"full-tests\":{\"result\":\"$full_tests\"}}"
+  version_done='"version":{"result":"success"}'
+  runs true build "{$before,\"needs\":{$version_done}}"
+  runs true publish "{$before,\"needs\":{$version_done,\"build\":{\"result\":\"success\"}}}"
+  runs false build "{\"cancelled\":true,$before,\"needs\":{$version_done}}"
+  runs false publish "{\"cancelled\":true,$before,\"needs\":{$version_done,\"build\":{\"result\":\"success\"}}}"
+done
 for result in failure cancelled skipped; do
   runs false build "{\"needs\":{\"version\":{\"result\":\"$result\"}}}"
   runs false publish "{\"needs\":{\"version\":{\"result\":\"success\"},\"build\":{\"result\":\"$result\"}}}"

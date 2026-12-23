@@ -3,7 +3,8 @@
  * `node scripts/workflow-expr.js <workflow.yml> <job | run-name> <context json>`.
  *
  * For a job it prints whether its `if` lets it run, with GitHub's implied `success()` when the condition names no status
- * function; for `run-name` it prints the title. Only the operators these workflows use are known.
+ * function, which looks at every job before this one: the direct `needs` and the `ancestors` of the context. For
+ * `run-name` it prints the title. Only the operators these workflows use are known.
  */
 const fs = require("fs");
 
@@ -38,6 +39,6 @@ if (what === "run-name") {
 } else {
   const expression = condition(what) || "true";
   const implied = !/\b(always|cancelled|failure|success)\(\)/.test(expression);
-  const succeeded = Object.values(context.needs || {}).every((need) => need.result === "success");
+  const succeeded = Object.values({ ...context.ancestors, ...context.needs }).every((need) => need.result === "success");
   process.stdout.write(String(Boolean((!implied || succeeded) && evaluate(expression))));
 }
