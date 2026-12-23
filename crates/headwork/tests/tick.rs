@@ -1079,7 +1079,7 @@ fn a_merged_grace_waits_for_a_running_job() {
     let session = w.store.session_of(task.id).unwrap().unwrap();
     reported(&w, &task, &session.id);
     w.limits.merged_grace = 0;
-    let mut child = sleeper();
+    let child = sleeper();
     let argv = vec!["train".to_owned()];
     w.store
         .register_job(
@@ -1103,8 +1103,7 @@ fn a_merged_grace_waits_for_a_running_job() {
         .unwrap();
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Merged, "the job still runs");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    common::end(child);
     run_tick(&mut w);
     assert_ne!(state(&w, &task), TaskState::Merged, "closing once it ended");
 }
@@ -1527,7 +1526,7 @@ fn a_refused_close_of_a_task_that_reported_done_leaves_a_finding() {
     let (task, session) = working(&mut w, "sand");
     reported(&w, &task, &session);
     w.limits.merged_grace = 0;
-    let mut child = sleeper();
+    let child = sleeper();
     let argv = vec!["train".to_owned()];
     w.store
         .register_job(
@@ -1556,8 +1555,7 @@ fn a_refused_close_of_a_task_that_reported_done_leaves_a_finding() {
         ["reported-idle:demo-sand"],
         "the refusal stands"
     );
-    child.kill().unwrap();
-    child.wait().unwrap();
+    common::end(child);
     run_tick(&mut w);
     assert_ne!(
         state(&w, &task),
@@ -1625,7 +1623,7 @@ fn asecond_finisher_leaves_a_claimed_close_alone() {
 fn shadow_mode_still_ends_a_lingering_process_of_a_closing_task() {
     let mut w = world();
     w.limits.closing_grace = 0;
-    let mut child = sleeper();
+    let child = sleeper();
     let pid = child.id();
     let task = closing_with(&mut w, "sand", pid);
     let report = run_tick(&mut w);
@@ -1635,7 +1633,7 @@ fn shadow_mode_still_ends_a_lingering_process_of_a_closing_task() {
         "ended"
     );
     assert!(wait_dead(pid), "the sleeper is gone");
-    child.wait().unwrap();
+    common::reap(child);
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Closed, "closed");
 }
@@ -1644,7 +1642,7 @@ fn shadow_mode_still_ends_a_lingering_process_of_a_closing_task() {
 fn enforcing_ends_a_lingering_process_of_a_closing_task_then_closes_it() {
     let mut w = world_with(true);
     w.limits.closing_grace = 0;
-    let mut child = sleeper();
+    let child = sleeper();
     let pid = child.id();
     let task = closing_with(&mut w, "sand", pid);
     let report = run_tick(&mut w);
@@ -1654,7 +1652,7 @@ fn enforcing_ends_a_lingering_process_of_a_closing_task_then_closes_it() {
         "ended"
     );
     assert!(wait_dead(pid), "the sleeper is gone");
-    child.wait().unwrap();
+    common::reap(child);
     run_tick(&mut w);
     assert_eq!(
         state(&w, &task),
@@ -2533,7 +2531,7 @@ fn a_session_that_runs_a_job_or_a_shell_keeps_its_slot() {
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap().id;
     w.limits.idle_free_merged = Some(0);
-    let mut child = sleeper();
+    let child = sleeper();
     let argv = vec!["train".to_owned()];
     w.store
         .register_job(
@@ -2561,8 +2559,7 @@ fn a_session_that_runs_a_job_or_a_shell_keeps_its_slot() {
     }
     assert!(!idle_marked(&w, &session), "a job runs");
     assert!(!freed, "no idle-slot finding");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    common::end(child);
 
     let launcher = sleeper();
     let launcher_pid = launcher.id();
@@ -4651,11 +4648,9 @@ fn the_tick_reaps_a_dead_holder_and_a_dead_waiter_and_logs_each() {
     use headwork_core::gate::GateClass;
 
     let mut w = gated_world("");
-    let mut child = sleeper();
+    let child = sleeper();
     let dead = child.id();
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(wait_dead(dead), "the helper ended");
+    common::end(child);
     let slot = gate_slot(&w, "cpu", 1, &gate_owner(dead, GateClass::Cpu), 5);
     let live = gate_slot(
         &w,
@@ -11507,7 +11502,7 @@ fn a_working_task_with_only_a_running_gated_job_frees_its_place_and_takes_it_bac
     for gate in [GateClass::Cpu, GateClass::Gpu] {
         let mut w = park_world(None);
         let (task, session) = working(&mut w, "sand");
-        let mut child = register_job(&mut w, &task, &session, Some(gate));
+        let child = register_job(&mut w, &task, &session, Some(gate));
         tick_thrice(&mut w);
         assert!(idle_marked(&w, &session), "{gate:?}: only a gated job runs");
         assert!(waits(&w, &task), "{gate:?}: the place is free");
@@ -11533,8 +11528,7 @@ fn a_working_task_with_only_a_running_gated_job_frees_its_place_and_takes_it_bac
         w.limits.stuck_after = 0;
         tick_thrice(&mut w);
         assert!(idle_marked(&w, &session), "{gate:?}: quiet again");
-        child.kill().unwrap();
-        child.wait().unwrap();
+        common::end(child);
         tick_thrice(&mut w);
         assert!(
             !idle_marked(&w, &session),
@@ -11550,12 +11544,11 @@ fn an_ungated_job_or_a_gated_job_with_other_work_keeps_the_place() {
     let mut w = park_world(None);
     let (task, session) = working(&mut w, "sand");
     let mut gated = register_job(&mut w, &task, &session, Some(GateClass::Gpu));
-    let mut ungated = register_job(&mut w, &task, &session, None);
+    let ungated = register_job(&mut w, &task, &session, None);
     tick_thrice(&mut w);
     assert!(!idle_marked(&w, &session), "an ungated job runs too");
     assert!(!waits(&w, &task), "keeps its place");
-    ungated.kill().unwrap();
-    ungated.wait().unwrap();
+    common::end(ungated);
 
     let launcher = sleeper();
     let pid = launcher.id();
@@ -11575,10 +11568,9 @@ fn an_ungated_job_or_a_gated_job_with_other_work_keeps_the_place() {
 }
 
 fn lost_candidate(w: &mut World, task: &Task, session: &str, label: &str, restart: bool) -> i64 {
-    let mut child = sleeper();
+    let child = sleeper();
     let pid = child.id();
-    child.kill().unwrap();
-    child.wait().unwrap();
+    common::end(child);
     let argv = vec!["bash".to_owned(), "-c".to_owned(), "exit 0".to_owned()];
     let log = w.dir.path().join(format!("{label}.log"));
     w.store

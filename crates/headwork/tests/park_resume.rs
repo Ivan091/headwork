@@ -226,6 +226,7 @@ impl World {
             headwork_adapters::proc::kill_tree(pid).unwrap(),
             "the sleeper is ended"
         );
+        common::wait_gone(pid);
     }
 
     fn state(&self, task: &Task) -> TaskState {
@@ -667,6 +668,7 @@ fn a_crash_resumes_by_hand_but_waits_for_the_host_at_logon() {
         )
         .unwrap();
     assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    common::wait_gone(pid);
     let claude_dir = claude_dir_with(&w, &[&session]);
     let env = env!(w);
     let logon = ResumeOptions {
@@ -2915,6 +2917,7 @@ fn a_logon_resume_acts_on_an_interrupted_task_with_no_park_and_a_normal_machine(
         )
         .unwrap();
     assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    common::wait_gone(pid);
     assert!(w.store.current_park().unwrap().is_none());
     let env = env!(w);
     let opts = logon_options(&w, &[&session]);
@@ -3349,6 +3352,7 @@ fn a_resume_under_a_dispatch_pause_restores_parked_tasks_and_leaves_interrupted_
         )
         .unwrap();
     assert!(headwork_adapters::proc::kill_tree(mist_pid).unwrap());
+    common::wait_gone(mist_pid);
     w.store.pause_dispatch(Some("freeze"), Actor::User).unwrap();
     let env = env!(w);
     park(&mut w.store, &env, quick(400)).unwrap();
@@ -3408,6 +3412,7 @@ fn a_resume_by_hand_under_a_pause_brings_an_interrupted_task_back_only_with_the_
         )
         .unwrap();
     assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    common::wait_gone(pid);
     w.store.pause_dispatch(None, Actor::User).unwrap();
     let claude_dir = claude_dir_with(&w, &[&session]);
     let by_hand = ResumeOptions {

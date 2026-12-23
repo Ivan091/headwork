@@ -311,13 +311,12 @@ epoch={}
 #[test]
 fn a_slot_whose_holder_is_gone_is_taken_over() {
     let gate = Gate::new(Some(&format!("{MACHINE}[gates]\ncpu = 1\n")));
-    let mut gone = Command::new(env!("CARGO_BIN_EXE_headwork"))
+    let gone = Command::new(env!("CARGO_BIN_EXE_headwork"))
         .arg("--version")
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let pid = gone.id();
-    gone.wait().unwrap();
+    let pid = common::reap(gone);
     let slot = gate.cpu().join("slot-1");
     std::fs::create_dir_all(&slot).unwrap();
     std::fs::write(

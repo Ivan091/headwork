@@ -1222,10 +1222,9 @@ fn close_types_nothing_into_a_pane_whose_claude_is_already_gone() {
     let (task, _) = spawn_task(&mut w, "gone", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
     let mut launcher = short_lived(4);
-    let mut claude = short_lived(1);
-    claude.wait().unwrap();
+    let claude = common::reap(short_lived(1));
     w.store
-        .session_launched(&session.id, launcher.id(), claude.id(), "job")
+        .session_launched(&session.id, launcher.id(), claude, "job")
         .unwrap();
     let env = env!(w);
     close(&mut w.store, &env, task.id, None).unwrap();
@@ -1822,10 +1821,7 @@ fn a_self_close_from_the_cli_hands_the_exit_to_a_detached_closer() {
 }
 
 fn dead_pid() -> u32 {
-    let mut child = short_lived(0);
-    let pid = child.id();
-    child.wait().unwrap();
-    pid
+    common::reap(short_lived(0))
 }
 
 #[test]
@@ -2014,10 +2010,7 @@ fn a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged() {
 }
 
 fn gone_pid() -> u32 {
-    let mut child = short_lived(1);
-    let pid = child.id();
-    child.wait().unwrap();
-    pid
+    common::reap(short_lived(1))
 }
 
 fn plain_job(
@@ -2194,7 +2187,7 @@ fn a_job_that_lived_through_a_loss_and_ends_normally_later_is_done() {
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let argv = exit_now();
     let job = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &argv);
-    let mut child = sleeper();
+    let child = sleeper();
     w.store
         .set_job_pid(
             job,
@@ -2205,8 +2198,7 @@ fn a_job_that_lived_through_a_loss_and_ends_normally_later_is_done() {
         .unwrap();
     loss_event(&w, "machine-loss");
     headwork::ops::jobs::note_survivors(&mut w.store, Actor::Tick).unwrap();
-    child.kill().unwrap();
-    child.wait().unwrap();
+    common::end(child);
     headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
     let row = w.store.job(job).unwrap().unwrap();
     assert_eq!(
