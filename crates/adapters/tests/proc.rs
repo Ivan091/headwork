@@ -113,7 +113,10 @@ fn kill_tree_ends_a_process_and_reports_a_missing_one() {
     let pid = owned.pid();
     assert!(kill_tree(pid).unwrap(), "killed");
     owned.wait().unwrap();
-    assert!(!is_alive(pid).unwrap(), "gone");
+    assert!(
+        wait_until(Duration::from_secs(10), || !is_alive(pid).unwrap()),
+        "gone"
+    );
     assert!(!kill_tree(pid).unwrap(), "nothing left to kill");
 }
 

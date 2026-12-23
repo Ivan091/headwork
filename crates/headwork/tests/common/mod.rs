@@ -10,8 +10,9 @@
 )]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use headwork_adapters::spawn::Logged;
 
@@ -40,7 +41,7 @@ impl Drop for TestDir {
             if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -52,6 +53,31 @@ pub(crate) fn tempdir() -> TestDir {
     TestDir {
         dir: Some(tempfile::Builder::new().tempdir_in(root).unwrap()),
     }
+}
+
+/// Returns once the system no longer lists a process under `pid`, which on Windows can be a moment after its end was
+/// signalled; fails the test when it stays listed.
+pub(crate) fn wait_gone(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while headwork_adapters::proc::identify(pid).is_some() {
+        assert!(Instant::now() < deadline, "process {pid} is still listed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits for `child` to exit, closes its handle and returns its pid once the system no longer lists it.
+pub(crate) fn reap(mut child: Child) -> u32 {
+    let pid = child.id();
+    child.wait().unwrap();
+    drop(child);
+    wait_gone(pid);
+    pid
+}
+
+/// Kills `child` and [`reap`]s it.
+pub(crate) fn end(mut child: Child) {
+    child.kill().unwrap();
+    reap(child);
 }
 
 /// Runs `git` with `args` in `dir` under a fixed identity and returns its trimmed standard output; fails the test when git does.

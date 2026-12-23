@@ -119,14 +119,12 @@ impl World {
 }
 
 fn dead_pid() -> u32 {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let child = Command::new(std::env::current_exe().unwrap())
         .arg("--list")
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let pid = child.id();
-    child.wait().unwrap();
-    pid
+    common::reap(child)
 }
 
 #[test]
