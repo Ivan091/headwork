@@ -13,7 +13,7 @@ const MIN_VERSION: [u32; 3] = [0, 46, 1];
 
 /// The checks of a Zellij-hosted machine.
 pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Vec<Check> {
-    let key = sessions_key_check(config, cfg!(windows));
+    let key = sessions_key_check(config);
     let program = config.machine.host_bin.as_deref().unwrap_or("zellij");
     let names = workspace_names(config, store);
     let (live, exited) = sessions(d, program);
@@ -27,18 +27,11 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
     found
 }
 
-/// `[machine] zellij_sessions = "project"` where it has no effect: outside Windows, where no hidden
-/// client makes a tab and every task falls back to a session of its own. `None` when the key is unset or `"task"`.
-pub(super) fn sessions_key_check(config: &Config, windows: bool) -> Option<Check> {
+/// `[machine] zellij_sessions = "project"`: reports that a project's tasks open as tabs of one session, on every OS
+/// (the hidden client is a console on Windows and a pty elsewhere). `None` when the key is unset or `"task"`.
+pub(super) fn sessions_key_check(config: &Config) -> Option<Check> {
     if config.machine.zellij_sessions != ZellijSessions::Project {
         return None;
-    }
-    if !windows {
-        return Some(Check::warn(
-            "zellij-sessions",
-            "project sessions make tabs only on Windows; here every task gets a session of its own",
-            "remove `machine.zellij_sessions` from config.toml",
-        ));
     }
     Some(Check::ok(
         "zellij-sessions",
@@ -550,21 +543,13 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_key_warns_only_where_it_has_no_effect() -> Result<(), headwork_core::ConfigError>
-    {
+    fn the_sessions_key_reports_ok_when_set_to_project() -> Result<(), headwork_core::ConfigError> {
         let unset = parsed("[machine]\n")?;
-        assert!(
-            sessions_key_check(&unset, true).is_none(),
-            "unset: no check"
-        );
+        assert!(sessions_key_check(&unset).is_none(), "unset: no check");
         let on_zellij = parsed("[machine]\nzellij_sessions = \"project\"\n")?;
         assert!(
-            sessions_key_check(&on_zellij, true).is_some_and(|check| check.fix.is_none()),
-            "Windows Zellij: fine"
-        );
-        assert!(
-            sessions_key_check(&on_zellij, false).is_some_and(|check| check.fix.is_some()),
-            "elsewhere: a warning"
+            sessions_key_check(&on_zellij).is_some_and(|check| check.fix.is_none()),
+            "project: ok, no fix"
         );
         Ok(())
     }
