@@ -9,6 +9,11 @@ config edit on each machine.
 stripped and warns once; every rule follows its mode in code (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). The rules text keeps its
 `{mode}` placeholder, filled with "enforced or only logged, rule by rule".
 
+An enforced refusal blocks with exit code 2 and the reason on stderr. A refused `Stop`, whatever its rule, instead exits 0
+with the reason as `hookSpecificOutput.additionalContext` when the running Claude Code is 2.1.163 or newer, which shows it
+as "Stop hook says" and continues the turn; an older or unknown version keeps exit 2
+(`docs/decisions/2026-12-23-stop-refusal-as-context.md`).
+
 ## Enforce
 
 `ask-option-count`, `ask-recommended-first` (retired, never fires), `ask-changes-option`, `ask-review-file` (met by an open recorded pull request, which stands for the file: `docs/decisions/2026-12-11-review-preview-pr.md`),
@@ -18,9 +23,11 @@ These are the rules the user's machine already enforced.
 `stop-unfinished` lets a worker of an open task (working, in review or merged) end its turn by one of three ways out only:
 it is done (the `done` tool, or the close a `report done` runs at this stop), an ask of it or its task is open now (an `AskUserQuestion`, or the headwork `await_input` tool, which opens a free-text ask of kind `input` and notifies the user), or
 something running will wake it (a live `headwork wait`, a running job, a live part, or background work: a start since
-the session began whose final notification has not come, or a shell `claude` runs for it). A turn-wide ask already
+the session began whose final notification has not come, a subagent of the session that a `SendMessage` set running
+again included, or a shell `claude` runs for it). A turn-wide ask already
 answered, a `report blocked` and a user who typed lately are no ways out. Review parts, `keep` tasks, the desk and the
-console are exempt; explorers and analyzers are covered. Its refusal names the ways out and, when one exists, the first
+console are exempt; explorers and analyzers are covered. Its refusal names the ways out (leaving a pull request
+open only when an open one is what the task waits on) and, when one exists, the first
 target nothing watches with its `headwork wait` command (what `stop-wait-unwatched` said before it was folded in). After
 `MAX_BLOCKS` (3) refusals in a row the stop goes through. `stop-merged-not-done` is its refusal for a task whose pull
 request merged and that has no unwatched target left, and is enforced with it
