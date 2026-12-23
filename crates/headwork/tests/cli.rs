@@ -1988,7 +1988,7 @@ fn board_json_lists_the_standing_sessions() {
     let config = headwork_core::Config::parse(&fixture("config.toml"), "config.toml").unwrap();
     let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
     store.sync_projects(&config).unwrap();
-    store
+    let task = store
         .create_task(
             &config,
             &headwork_store::NewTask {
@@ -2014,6 +2014,19 @@ fn board_json_lists_the_standing_sessions() {
             headwork_core::Actor::User,
         )
         .unwrap();
+    let url = "https://github.com/Ivan091/me-sim/pull/7";
+    store
+        .record_pr(
+            task.id,
+            &headwork_store::PrSeen {
+                repo: "Ivan091/me-sim",
+                number: 7,
+                url,
+                state: "open",
+            },
+            headwork_core::Actor::Tick,
+        )
+        .unwrap();
     drop(store);
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&headwork(home.path(), &["board", "--json"]))).unwrap();
@@ -2023,7 +2036,7 @@ fn board_json_lists_the_standing_sessions() {
     assert_eq!(entry["name"], "me-sim-watcher");
     assert_eq!(entry["project"], "me-sim");
     assert_eq!(entry["state"], "queued");
-    assert_eq!(entry["pr"], serde_json::Value::Null);
+    assert_eq!(entry["pr"], url);
     assert!(entry["age_s"].as_u64().unwrap() < 600, "{entry}");
 }
 

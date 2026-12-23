@@ -2356,7 +2356,7 @@ fn a_standing_session_holds_no_in_progress_place_and_lists_only_what_needs_the_u
 }
 
 #[test]
-fn the_standing_cap_names_its_holders_and_frees_with_a_closed_one() {
+fn the_standing_cap_names_its_holders_and_frees_with_a_dropped_one() {
     let (mut store, mut config) = store();
     config.standing.max = 1;
     let first = task_keeping(&mut store, &config, "first", true);
@@ -2392,6 +2392,12 @@ fn the_standing_cap_names_its_holders_and_frees_with_a_closed_one() {
         "{refusal}"
     );
     task(&mut store, &config, "plain");
-    close(&mut store, &first, &[Trigger::ForceClose]);
-    assert!(request(&mut store, &config).is_ok(), "room again");
+    store
+        .transition(first.id, &Trigger::Drop, Actor::User)
+        .unwrap();
+    assert_eq!(store.task(first.id).unwrap().state, TaskState::Dropped);
+    assert!(
+        request(&mut store, &config).is_ok(),
+        "a dropped one frees it"
+    );
 }

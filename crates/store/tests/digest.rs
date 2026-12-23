@@ -12,6 +12,7 @@ use std::path::Path;
 
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::review::ReviewTrigger;
+use headwork_core::stuck::StuckCause;
 use headwork_core::{
     Actor, AskKind, Config, FindingId, PermissionMode, ProjectName, Role, Slug, TaskRequest,
     Trigger,
@@ -27,6 +28,10 @@ fn store() -> (Store, Config) {
 }
 
 fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
+    task_keeping(store, config, slug, false)
+}
+
+fn task_keeping(store: &mut Store, config: &Config, slug: &str, keep: bool) -> Task {
     store
         .create_task(
             config,
@@ -38,7 +43,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                     model: None,
                     effort: None,
                     in_main: false,
-                    keep: false,
+                    keep,
                     close: headwork_core::CloseMode::Confirm,
                     review: None,
                     decision: None,
@@ -294,6 +299,88 @@ fn merged_for_you_lists_the_merges_of_auto_tasks_only_grouped_in_event_order() {
         ["https://example.test/pull/2", "https://example.test/pull/1"],
         "event order, merged only"
     );
+}
+
+#[test]
+fn merged_for_you_leaves_out_a_standing_session_that_closed_or_merged() {
+    let (mut store, config) = store();
+    let plain = task(&mut store, &config, "plain");
+    let standing = task_keeping(&mut store, &config, "standing", true);
+    for (number, task) in (1..).zip([&plain, &standing]) {
+        store
+            .append_event(
+                Actor::Tick,
+                Some(task.id),
+                None,
+                headwork_store::EVENT_AUTO_CLOSED,
+                &serde_json::json!({ "prs": [] }),
+            )
+            .unwrap();
+        store
+            .set_task_merge(
+                task.id,
+                headwork_core::MergeMode::Auto,
+                headwork_core::DecidedBy::User,
+                Actor::User,
+            )
+            .unwrap();
+        let url = format!("https://example.test/pull/{number}");
+        for state in ["open", "merged"] {
+            store
+                .record_pr(
+                    task.id,
+                    &PrSeen {
+                        repo: "Ivan091/me-sim",
+                        number,
+                        url: &url,
+                        state,
+                    },
+                    Actor::Tick,
+                )
+                .unwrap();
+        }
+    }
+    let closed: Vec<String> = store
+        .digest_closed()
+        .unwrap()
+        .into_iter()
+        .map(|fact| fact.task)
+        .collect();
+    assert_eq!(closed, ["me-sim-plain"], "closed");
+    let merged: Vec<String> = store
+        .digest_merged()
+        .unwrap()
+        .into_iter()
+        .map(|fact| fact.task)
+        .collect();
+    assert_eq!(merged, ["me-sim-plain"], "merged");
+}
+
+#[test]
+fn a_standing_session_lists_a_stall_only_when_it_needs_an_action() {
+    let (mut store, config) = store();
+    for (slug, cause) in [
+        ("conflict", StuckCause::PrConflicting(1)),
+        ("quiet", StuckCause::OwnJob),
+    ] {
+        let task = task_keeping(&mut store, &config, slug, true);
+        store
+            .raise_finding(
+                &format!("stuck:{slug}"),
+                FindingId::Stuck,
+                Some(task.id),
+                &serde_json::to_value(cause.verdict()).unwrap(),
+                Actor::Tick,
+            )
+            .unwrap();
+    }
+    let listed: Vec<Option<String>> = store
+        .digest_findings()
+        .unwrap()
+        .into_iter()
+        .map(|finding| finding.task)
+        .collect();
+    assert_eq!(listed, [Some("me-sim-conflict".to_owned())]);
 }
 
 #[test]

@@ -27,7 +27,7 @@ use headwork_core::reap::{Reason as ReapReason, Spare};
 use headwork_core::stalls::stamp;
 use headwork_core::usage::{UsageConfig, short_count};
 use headwork_core::verdict::Deadline;
-use headwork_core::{PlaceKind, TaskShape, TaskState, UsageGroup};
+use headwork_core::{PlaceKind, TaskShape, UsageGroup};
 use headwork_store::{AskRow, Board, BoardTask, EventRecord, ProjectRow};
 
 /// `text` with characters that could change how the terminal shows it (control, bidirectional, zero-width) written as
@@ -247,8 +247,7 @@ fn board_standing(text: &mut String, board: &Board) {
         .iter()
         .filter(|task| is_standing(task.task.keep, task.task.state))
         .map(|entry| StandingRow {
-            name: entry.task.name.to_string(),
-            state: entry.task.state,
+            head: format!("{}  {}", entry.task.name, entry.task.state.as_str()),
             prs: entry
                 .pr
                 .iter()
@@ -262,8 +261,7 @@ fn board_standing(text: &mut String, board: &Board) {
 }
 
 struct StandingRow<'a> {
-    name: String,
-    state: TaskState,
+    head: String,
     prs: Vec<String>,
     age_s: u64,
     asks: &'a [AskRow],
@@ -284,9 +282,8 @@ fn standing_group<'a>(text: &mut String, rows: impl Iterator<Item = StandingRow<
         };
         let _ = writeln!(
             text,
-            "  {}  {}  PR {prs}  age {}",
-            row.name,
-            row.state.as_str(),
+            "  {}  PR {prs}  age {}",
+            row.head,
             headwork_core::digest::age(row.age_s)
         );
         for ask in row.asks {
@@ -513,6 +510,22 @@ fn ask_line(text: &mut String, ask: &AskRow) {
     );
 }
 
+/// The told line of a task, with the tokens it spent when there are any.
+fn status_text(line: &StatusLine) -> String {
+    if line.tokens == 0 {
+        return line.line.clone();
+    }
+    let estimate = line
+        .estimate
+        .as_ref()
+        .map_or_else(String::new, |estimate| format!(" {estimate}"));
+    format!(
+        "{} · {} tokens{estimate}",
+        line.line,
+        short_count(line.tokens)
+    )
+}
+
 /// One line per top-level task, as `status` prints it, the standing sessions last under `Standing`.
 #[must_use]
 pub(crate) fn statuses(lines: &[StatusLine]) -> String {
@@ -521,20 +534,7 @@ pub(crate) fn statuses(lines: &[StatusLine]) -> String {
         .iter()
         .filter(|line| !is_standing(line.keep, line.state))
     {
-        if line.tokens > 0 {
-            let estimate = line
-                .estimate
-                .as_ref()
-                .map_or_else(String::new, |estimate| format!(" {estimate}"));
-            let _ = writeln!(
-                text,
-                "{} · {} tokens{estimate}",
-                line.line,
-                short_count(line.tokens)
-            );
-        } else {
-            let _ = writeln!(text, "{}", line.line);
-        }
+        let _ = writeln!(text, "{}", status_text(line));
     }
     standing_group(
         &mut text,
@@ -542,8 +542,7 @@ pub(crate) fn statuses(lines: &[StatusLine]) -> String {
             .iter()
             .filter(|line| is_standing(line.keep, line.state))
             .map(|line| StandingRow {
-                name: line.task.clone(),
-                state: line.state,
+                head: status_text(line),
                 prs: line.prs.clone(),
                 age_s: line.age_s,
                 asks: &[],
@@ -1565,12 +1564,16 @@ mod tests {
         assert!(!tree.contains("Which one?"), "{board}");
         assert!(group.starts_with("  me-sim-lead  queued"), "{board}");
         assert!(group.contains("Which one? [1 a]"), "{board}");
+        let lines = headwork::ops::status::status(&store, false, &prices).unwrap();
+        let text = super::statuses(&lines);
+        let (_, standing) = text.split_once("\nStanding\n").unwrap();
+        assert!(standing.starts_with("  me-sim-lead: needs you"), "{text}");
+        assert!(standing.contains("  PR none  age 0m"), "{text}");
     }
 
     #[test]
     fn a_standing_session_leaves_the_tree_for_its_group() {
         let (mut store, config) = store();
-        task(&mut store, &config, "me-sim", "plain");
         let new = NewTask {
             request: TaskRequest {
                 project: ProjectName::new("me-sim").unwrap(),
@@ -1592,6 +1595,7 @@ mod tests {
             holds: headwork_core::backlog::TaskHolds::default(),
         };
         store.create_task(&config, &new, Actor::User).unwrap();
+        task(&mut store, &config, "me-sim", "plain");
         let prices = headwork_core::usage::UsageConfig::default();
         let board = super::board(&store.board(false).unwrap(), &prices);
         let (tree, group) = board.split_once("\nStanding\n").unwrap();
@@ -1612,7 +1616,7 @@ mod tests {
         );
         let text = super::statuses(&lines);
         assert!(
-            text.ends_with("\nStanding\n  me-sim-watcher  queued  PR none  age 0m\n"),
+            text.ends_with("\nStanding\n  me-sim-watcher: queued  PR none  age 0m\n"),
             "{text}"
         );
     }
