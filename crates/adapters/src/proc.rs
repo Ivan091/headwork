@@ -281,21 +281,40 @@ pub fn is_alive(pid: u32) -> Result<bool, ProcError> {
     imp::is_alive(pid)
 }
 
-/// The image name and start time of the process with this id, or `None` when none runs.
+/// The image name and start time of the process with this id, or `None` when none runs. A zombie, which ended but
+/// was not yet waited for, does not run.
 #[must_use]
 pub fn identify(pid: u32) -> Option<ProcessIdentity> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let pid = Pid::from_u32(pid);
     let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing(),
-    );
-    system.process(pid).map(|process| ProcessIdentity {
-        image: process.name().to_string_lossy().into_owned(),
-        started: process.start_time(),
-    })
+    let mut wanted = ProcessRefreshKind::nothing();
+    if cfg!(target_os = "linux") {
+        wanted = wanted.with_exe(UpdateKind::Always);
+    }
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, wanted);
+    system
+        .process(pid)
+        .filter(|process| process.status() != ProcessStatus::Zombie)
+        .map(|process| ProcessIdentity {
+            image: full_image(process.name().to_string_lossy().into_owned(), process.exe()),
+            started: process.start_time(),
+        })
+}
+
+/// The bytes of a program name Linux keeps for a process.
+const LINUX_NAME_BYTES: usize = 15;
+
+/// The process name, completed from the file name of its program when Linux cut it off.
+fn full_image(name: String, exe: Option<&Path>) -> String {
+    if name.len() < LINUX_NAME_BYTES {
+        return name;
+    }
+    exe.and_then(Path::file_name)
+        .map(|file| file.to_string_lossy())
+        .map(|file| file.trim_end_matches(" (deleted)").to_owned())
+        .filter(|file| file.starts_with(&name))
+        .unwrap_or(name)
 }
 
 /// What runs under a recorded pid now, judged against the identity recorded with it (see [`headwork_core::process`]).
@@ -988,5 +1007,37 @@ mod tests {
         assert_eq!(calls.killed, [54, 51, 50], "every process is still tried");
         let (ended, _) = run(50, Ok(()), |pid| pid == 51);
         assert!(matches!(ended, Ok(true)), "{ended:?}");
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::full_image;
+    use std::path::Path;
+
+    #[test]
+    fn a_cut_name_is_completed_from_its_program_only() {
+        let cases = [
+            ("short", Some("/bin/shorter"), "short"),
+            (
+                "a_very_long_pro",
+                Some("/opt/a_very_long_program"),
+                "a_very_long_program",
+            ),
+            (
+                "a_very_long_pro",
+                Some("/opt/a_very_long_program (deleted)"),
+                "a_very_long_program",
+            ),
+            ("a_very_long_pro", Some("/usr/bin/bash"), "a_very_long_pro"),
+            ("a_very_long_pro", None, "a_very_long_pro"),
+        ];
+        for (name, exe, expected) in cases {
+            assert_eq!(
+                full_image(name.to_owned(), exe.map(Path::new)),
+                expected,
+                "{name} {exe:?}"
+            );
+        }
     }
 }

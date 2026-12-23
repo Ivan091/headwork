@@ -27,6 +27,14 @@ pub const NO_RUN_GRACE_MS: u64 = 10 * 60_000;
 
 /// The gate's closing job, which fails because another one did and so says nothing about runners of its own.
 const SUMMARY_JOB: &str = "gate";
+
+/// The Linux jobs the gate does not require yet, as `scripts/run-class.jq` lists them.
+const ADVISORY_JOBS: [&str; 4] = [
+    "checks-linux",
+    "build-linux",
+    "test-linux",
+    "clippy-windows-on-linux",
+];
 /// How long a job must have waited before its end without a runner counts as "no runner was available", as in
 /// `scripts/rerun-unacquired.sh`.
 const NO_RUNNER_MIN_MS: u64 = 840_000;
@@ -128,13 +136,19 @@ impl Job {
     }
 }
 
-/// Whether every failed or cancelled job of a run got no runner, as `scripts/run-class.jq` sorts it. The gate's summary
-/// job is left out when it had a runner: it fails because another job did.
+/// Whether every failed or cancelled job of a run got no runner, as `scripts/run-class.jq` sorts it.
+///
+/// The gate's summary job is left out when it had a runner: it fails because another job did. So are the
+/// `ADVISORY_JOBS`.
 #[must_use]
 pub fn lacked_runners(jobs: &[Job]) -> bool {
     let mut failed = jobs
         .iter()
         .filter(|job| job.failed() && (job.name != SUMMARY_JOB || !job.had_runner()))
+        .filter(|job| {
+            let base = job.name.split(' ').next().unwrap_or_default();
+            !ADVISORY_JOBS.contains(&base)
+        })
         .peekable();
     failed.peek().is_some() && failed.all(Job::got_no_runner)
 }
@@ -626,6 +640,19 @@ mod tests {
             (
                 "cancelled before the wait counts",
                 vec![job("a", "cancelled", "", 3)],
+                false,
+            ),
+            (
+                "a failed Linux job beside one without a runner",
+                vec![
+                    job("a", "cancelled", "", 15),
+                    job("test-linux (1)", "failure", "r", 1),
+                ],
+                true,
+            ),
+            (
+                "only a Linux job",
+                vec![job("build-linux", "cancelled", "", 15)],
                 false,
             ),
             (

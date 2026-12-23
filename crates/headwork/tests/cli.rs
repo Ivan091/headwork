@@ -521,11 +521,12 @@ fn update_without_a_configured_repository_fails_and_changes_nothing() {
     let dir = bin.path().to_str().unwrap();
     let output = headwork(home.path(), &["update", "--json", "--dir", dir]);
     assert!(!output.status.success(), "{}", stdout(&output));
-    assert!(
-        stderr(&output).contains("is not configured with an allowed_repos entry"),
-        "{}",
-        stderr(&output)
-    );
+    let refusal = if headwork_adapters::release::asset_name().is_ok() {
+        "is not configured with an allowed_repos entry"
+    } else {
+        "no headwork release is built for"
+    };
+    assert!(stderr(&output).contains(refusal), "{}", stderr(&output));
     assert!(
         !home.path().join("updates").exists(),
         "nothing is downloaded"

@@ -534,14 +534,14 @@ The release's first job, `full-gate`, lists the `gate.yml` runs of the commit be
 --commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run Windows in three partitions and
 macOS, which pull requests skip, so those do not count) concluded `success`. Every job of the run must pass for that
 conclusion. Right after a merge the push run is still going; `headwork release` waits for it. Rerun a failed one before
-starting the release. `scripts/require-green-gate.sh <sha>` makes that check, and its refusal says which case the newest
+starting the release. The Linux jobs carry `continue-on-error`, so they do not count here yet. `scripts/require-green-gate.sh <sha>` makes that check, and its refusal says which case the newest
 such run is: none found; still queued or running; red only because no runner took some jobs (with the
 `gh run rerun <id> --failed` to run); or really failed (with the job names).
 
 ### Runner shortages
 
 GitHub cancels a hosted job no runner took after 15 minutes. `scripts/unacquired-jobs.jq` finds such jobs and
-`scripts/run-class.jq` sorts a run's failed or cancelled jobs, leaving out the summary job `gate` when it had a runner:
+`scripts/run-class.jq` sorts a run's failed or cancelled jobs, leaving out the Linux jobs (not required yet) and the summary job `gate` when it had a runner:
 `unacquired` (no runner took any of them), `mixed`, `real` or `none`. `rerun-unacquired`, `master-red` and the release
 use it (`docs/decisions/2026-12-22-outlast-runner-shortages.md`). `rerun-unacquired` acts only on `unacquired`:
 
