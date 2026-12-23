@@ -101,7 +101,7 @@ What goes wrong with that:
 - The first open by the new build migrates the live store with no backup; the user makes those by hand
   (`~/.headwork/state.db.pre-0013`).
 - There was no CI: the local gate in the worker's worktree was the only check, and nothing checked master after two
-  merges met. Since step 4 `gate.yml` gates every pull request on Windows and macOS, and since 2026-11-22 that gate is
+  merges met. Since step 4 `gate.yml` gates every pull request (on Windows and macOS until 2026-12-23, on Windows alone since), and since 2026-11-22 that gate is
   required before a merge (`docs/history/decisions.md`).
 
 ## What stays as it is
@@ -144,7 +144,7 @@ dispatched commit (for example one merged into a side branch). `scripts/test-rel
 `concurrency: release` with `cancel-in-progress: false`: one run at a time, and a newer pending run replaces an older
 pending one, so a burst of dispatches yields one release of the newest commit. The workflow never runs on `pull_request`
 with write permissions (a public repository takes pull requests from anyone); a separate read-only `gate.yml` on
-pull requests may run `check.sh` on both systems, for free.
+pull requests runs the tests on Windows, for free; macOS runs on master pushes and the nightly.
 
 A hosted macOS job that no runner acquires (cancelled after 15 minutes, no step run) is re-run by
 `.github/workflows/rerun-unacquired.yml`, twice at once for `gate` and `release` alike, and after that about hourly for the gate
