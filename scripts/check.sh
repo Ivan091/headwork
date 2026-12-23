@@ -8,9 +8,13 @@ quick=false
 partition=
 archive=
 bad=false
+doc_tests=true
+only_doc_tests=false
 while (( $# )); do
   case "$1" in
     --quick) quick=true ;;
+    --doc-tests) only_doc_tests=true ;;
+    --no-doc-tests) doc_tests=false ;;
     --tier)
       [[ -n "${2:-}" ]] || bad=true
       shift || true
@@ -33,7 +37,7 @@ while (( $# )); do
   shift || true
 done
 if [[ "$bad" == true ]]; then
-  printf "usage: scripts/check.sh [--quick] [--partition hash:N/M] [--archive FILE]
+  printf "usage: scripts/check.sh [--quick] [--partition hash:N/M] [--archive FILE] [--doc-tests] [--no-doc-tests]
 "
   exit 2
 fi
@@ -91,8 +95,7 @@ end_temp_check() {
   fi
 }
 
-run_tests() {
-  begin_temp_check
+test_env() {
   local real_rustup="${RUSTUP_HOME:-$HOME/.rustup}" real_cargo="${CARGO_HOME:-$HOME/.cargo}"
   if command -v cygpath > /dev/null 2>&1; then
     real_rustup=$(cygpath -m "$real_rustup")
@@ -100,6 +103,18 @@ run_tests() {
   fi
   export RUSTUP_HOME="$real_rustup" CARGO_HOME="$real_cargo"
   export HOME="$tests_tmp/home" USERPROFILE="$tests_tmp/home" HEADWORK_HOME="$tests_tmp/home/.headwork"
+}
+
+run_doc_tests() {
+  step "cargo test --doc"
+  cargo test --workspace --locked --doc
+  step "rules text sizes"
+  cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1 | grep -E '^rules size:'
+}
+
+run_tests() {
+  begin_temp_check
+  test_env
   local profile=default
   if [[ -n "${CI:-}" ]]; then
     profile=ci
@@ -128,13 +143,17 @@ run_tests() {
   end_temp_check
   step "tests ended no process and closed no host session of the machine"
   end_refused_check
-  if [[ -z "$partition" || "${partition##*:}" == 1/* ]]; then
-    step "cargo test --doc"
-    cargo test --workspace --locked --doc
-    step "rules text sizes"
-    cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1 | grep -E '^rules size:'
+  if [[ "$doc_tests" == true && ( -z "$partition" || "${partition##*:}" == 1/* ) ]]; then
+    run_doc_tests
   fi
 }
+
+if [[ "$only_doc_tests" == true ]]; then
+  test_env
+  run_doc_tests
+  printf '\ndoc tests passed\n'
+  exit 0
+fi
 
 if [[ -n "$archive" ]]; then
   run_tests
