@@ -202,6 +202,26 @@ fn identify_names_a_running_process_and_nothing_once_it_ended() {
     assert_eq!(liveness(pid, Some(&found), &argv), Liveness::Gone, "gone");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_ended_process_nobody_waited_for_counts_as_gone() {
+    use headwork_adapters::proc::{Liveness, identify, liveness};
+    let mut child = helper("helper_sleeper")
+        .env(ROLE, "sleeper")
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let found = identify(pid).expect("the child runs");
+    child.kill().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while identify(pid).is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(identify(pid), None, "a zombie is gone");
+    assert_eq!(liveness(pid, Some(&found), &[]), Liveness::Gone, "gone");
+    child.wait().unwrap();
+}
+
 #[test]
 fn a_recorded_session_pid_held_by_another_process_is_never_ended() {
     use headwork_adapters::proc::{
