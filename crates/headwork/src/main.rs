@@ -1271,7 +1271,7 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
-    /// Respawn a blocked item whose task was lost or ended partial.
+    /// Respawn an item whose task was lost or ended partial, or that is in progress with no live task.
     Retry {
         /// The item's id.
         id: i64,

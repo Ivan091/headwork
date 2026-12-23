@@ -643,6 +643,23 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Whether headwork moved item `id` into progress at most `grace_s` seconds ago: a claim whose spawn may still run.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn claimed_within(&self, id: i64, grace_s: u32) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events e WHERE e.id = (
+                 SELECT max(id) FROM events WHERE type = ?2 AND json_extract(data, '$.item') = ?1
+                 AND json_extract(data, '$.to') = 'in_progress')
+             AND json_extract(e.data, '$.actor') = 'headwork'
+             AND e.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds'))",
+            params![id, EVENT_BACKLOG_MOVED, grace_s],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The newest live task of `project` whose slug is `base` (`e<epic>-<child>`, `i<id>` or the older `item-<id>`, the id part of a runner
     /// name) or `base-` followed by anything: the topic words, a `-<number>` re-spawn suffix, or both. A title edited
     /// after the spawn does not change the match. `e7-1` does not match `e7-12-x`. Case-sensitive.

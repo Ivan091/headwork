@@ -724,6 +724,16 @@ fn retry_respawns_an_analyzed_lost_item_counts_it_and_writes_its_brief() {
 }
 
 fn spawn_from_brief(w: &mut World, id: i64, slug: &str, text: &str) -> String {
+    spawn_waiting(w, id, slug, text, None)
+}
+
+fn spawn_waiting(
+    w: &mut World,
+    id: i64,
+    slug: &str,
+    text: &str,
+    depends_on: Option<headwork_store::TaskId>,
+) -> String {
     let brief = w.home.root().join(format!("{slug}-brief.md"));
     std::fs::write(&brief, text).unwrap();
     let env = env!(w);
@@ -743,7 +753,7 @@ fn spawn_from_brief(w: &mut World, id: i64, slug: &str, text: &str) -> String {
             merge: headwork_core::MergeMode::Ask,
         },
         brief: &brief,
-        depends_on: None,
+        depends_on,
         permission_mode: headwork_core::PermissionMode::Auto,
         allow_ask: &[],
         epic: None,
@@ -771,6 +781,54 @@ fn retry_respawns_an_item_never_analyzed_from_the_brief_of_its_lost_task() {
     assert!(brief.contains("# Do the thing"), "{brief}");
     assert!(brief.contains("Before the restart"), "{brief}");
     assert_eq!(status(&w, id), BacklogStatus::InProgress);
+}
+
+fn unblock(w: &mut World, id: i64) {
+    let unblock = BacklogMove::new(Target::Unblock, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(id, &unblock).unwrap();
+}
+
+fn strand(w: &mut World, id: i64) {
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    w.store.move_backlog_item(id, &start).unwrap();
+}
+
+#[test]
+fn an_unblocked_item_with_a_lost_task_returns_to_the_backlog() {
+    let mut w = analysis_world();
+    let (id, _) = started_then_dropped(&mut w, "Lose then unblock");
+    unblock(&mut w, id);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+}
+
+#[test]
+fn retry_accepts_an_item_in_progress_with_no_task_and_refuses_it_once_a_task_works_on_it() {
+    let mut w = analysis_world();
+    let (id, lost) = started_then_dropped(&mut w, "Stranded");
+    strand(&mut w, id);
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let retried = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+    let spawned = retried.body["respawned"]["task"].as_str().unwrap().to_owned();
+    assert_ne!(spawned, lost, "a new task");
+    let again = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(again.status, 409, "{}", again.body);
+}
+
+#[test]
+fn retry_refuses_an_item_whose_task_is_queued() {
+    let mut w = analysis_world();
+    let first = add_item(&mut w, "Goes first");
+    let blocker = spawn_from_brief(&mut w, first, "goes-first", "# First\n");
+    let blocker = w.store.find_task(&blocker).unwrap().unwrap().id;
+    let id = add_item(&mut w, "Waits");
+    let queued = spawn_waiting(&mut w, id, "waits", "# Second\n", Some(blocker));
+    let task = w.store.find_task(&queued).unwrap().unwrap();
+    assert_eq!(task.state, headwork_core::TaskState::Queued);
+    let refused = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(w.store.backlog_respawns(id).unwrap(), 0);
 }
 
 #[test]

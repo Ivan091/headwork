@@ -1304,6 +1304,37 @@ fn a_lost_re_plan_blocks_the_epic_once_and_again_after_an_unblock() {
 }
 
 #[test]
+fn an_unblocked_lost_re_plan_is_started_again_by_the_runner() {
+    let mut rig = world();
+    let epic = rig.epic("Lossy epic");
+    let piece = rig.child(epic, "Piece", &[]);
+    rig.pump();
+    rig.drop_child_task(piece);
+    rig.pump();
+    let replan = rig
+        .children(epic)
+        .into_iter()
+        .find(|item| item.draft.text.starts_with("Re-plan"))
+        .unwrap()
+        .id;
+    let lost = rig.task_of(replan).unwrap().id;
+    rig.drop_child_task(replan);
+    rig.pump();
+    assert_eq!(rig.events("epic-replan-lost").len(), 1);
+
+    let unblock = BacklogMove::new(Target::Unblock, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(replan, &unblock).unwrap();
+    assert_eq!(rig.status(replan), BacklogStatus::Backlog);
+    rig.store.move_backlog_item(epic, &unblock).unwrap();
+    rig.pump();
+
+    assert_eq!(rig.status(replan), BacklogStatus::InProgress);
+    let again = rig.task_of(replan).expect("the re-plan has a task again");
+    assert_ne!(again.id, lost);
+    assert_eq!(rig.status(epic), BacklogStatus::InProgress);
+}
+
+#[test]
 fn a_re_plan_that_could_never_start_blocks_the_epic_with_its_reason() {
     let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
     let epic = rig.epic_in("lonely", "Lonely epic");

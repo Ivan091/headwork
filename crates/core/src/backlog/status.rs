@@ -982,12 +982,12 @@ fn unblock(
                     cancelled: facts.cancelled_dependencies,
                 });
             }
-            let back = if block.before == ReturnTo::InProgress
+            let stranded = block.before == ReturnTo::InProgress
                 && facts.live_task.is_none()
                 && !facts.is_epic
                 && !facts.analysis_block
-                && matches!(block.reason, BlockReason::Decision | BlockReason::Event)
-            {
+                && !block.reason.is_dependency();
+            let back = if stranded {
                 BacklogStatus::Backlog
             } else {
                 block.before.backlog_status()

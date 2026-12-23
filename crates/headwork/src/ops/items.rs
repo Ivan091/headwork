@@ -38,7 +38,7 @@ pub use headwork_store::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK};
 
 /// The grace a claim gets before the next pass settles it: a spawn takes seconds, so a claim older than this was cut off
 /// (a crash, a killed tick, a failed link).
-const CLAIM_GRACE_S: u32 = 600;
+pub(crate) const CLAIM_GRACE_S: u32 = 600;
 
 /// The note of a claim no task took.
 const NEVER_LINKED: &str = "claimed but never linked";

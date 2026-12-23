@@ -319,7 +319,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_retry",
-        description: "Respawn the task of an item whose task was lost or ended partial.",
+        description: "Respawn the task of an item whose task was lost or ended partial, or that is in progress with no live task.",
         schema: item_only,
     },
     ToolDef {
