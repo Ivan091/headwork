@@ -9529,6 +9529,30 @@ stop_presence_secs = 0",
 }
 
 #[test]
+fn a_comment_handed_over_as_stop_context_is_delivered_once() {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0",
+        false,
+    );
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    user_comment(&mut w, "PRRC_1", Some("PRRT_1"));
+    w.reported();
+    let stop = json!({
+        "last_assistant_message": "Waiting on the review.",
+        "transcript_path": transcript(&w, Some("2.1.357")),
+    });
+    let first = w.hook(HookEvent::Stop, &stop);
+    assert_eq!((first.exit, first.refused), (0, true), "{first:?}");
+    assert!(context(&first).contains("please rename this"), "{first:?}");
+    assert_eq!(w.store.new_pr_comments(w.task.id).unwrap().len(), 0);
+    let second = w.hook(HookEvent::Stop, &stop);
+    assert!(context(&second).contains("not answered"), "{second:?}");
+    assert_eq!(tool_events(&w, "pr-comment-delivered").len(), 1);
+}
+
+#[test]
 fn pr_reply_answers_a_conversation_comment_in_the_conversation_and_refuses_what_is_not_the_users() {
     let mut w = world("", false);
     w.start();
