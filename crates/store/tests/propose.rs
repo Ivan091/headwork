@@ -1,5 +1,4 @@
-//! A lead's proposal lands in one transaction: the agent item, blocked `decision`, and its `item-proposed` event, under a
-//! cap the store checks.
+//! A proposal lands in one transaction: the agent item, unblocked in the backlog, its note and its `item-proposed` event.
 
 #![expect(
     clippy::unwrap_used,
@@ -8,7 +7,7 @@
 
 use std::path::Path;
 
-use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, PROPOSE_CAP};
+use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest, TaskShape,
 };
@@ -64,30 +63,28 @@ fn propose(store: &mut Store, lead: &Task, text: &str) -> Result<i64, StoreError
             draft: &draft,
             title: Some("A proposal"),
             shape: &shape,
-            lead,
+            task: lead,
             lead_item: Some(7),
             by: Actor::Worker,
-            has_project: true,
         })
         .map(|item| item.id)
 }
 
 #[test]
-fn a_proposal_lands_blocked_for_a_decision_with_its_event() {
+fn a_proposal_lands_in_the_backlog_with_its_note_and_event() {
     let (mut store, config) = store();
     let lead = lead(&mut store, &config, "big");
     let id = propose(&mut store, &lead, "Do the thing").unwrap();
     let item = store.backlog_item(id).unwrap();
     assert_eq!(item.title, "A proposal");
     assert_eq!(item.draft.owner, BacklogOwner::Agent);
-    let block = item.draft.status.block().unwrap();
-    assert_eq!(block.reason, BlockReason::Decision);
+    assert_eq!(item.draft.status, BacklogStatus::Backlog);
+    assert!(item.task.is_none(), "{item:?}");
+    assert_eq!(item.draft.notes, ["Proposed by me-sim-big (item #7)"]);
+    let candidates = store.analysis_candidates().unwrap();
     assert!(
-        block
-            .note
-            .as_deref()
-            .is_some_and(|note| note.contains("lead me-sim-big (item #7)")),
-        "{block:?}"
+        candidates.iter().any(|item| item.id == id),
+        "{candidates:?}"
     );
     assert_eq!(
         store
@@ -109,28 +106,18 @@ fn a_proposal_lands_blocked_for_a_decision_with_its_event() {
 }
 
 #[test]
-fn the_store_refuses_a_proposal_over_the_cap_and_writes_nothing() {
+fn a_task_may_propose_many_items() {
     let (mut store, config) = store();
     let lead = lead(&mut store, &config, "big");
-    for n in 0..PROPOSE_CAP {
+    for n in 0..12 {
         propose(&mut store, &lead, &format!("Proposal {n}")).unwrap();
     }
-    let before = store
-        .backlog_items(&BacklogFilter::default())
-        .unwrap()
-        .len();
-    let error = propose(&mut store, &lead, "One too many").unwrap_err();
-    assert!(matches!(error, StoreError::BacklogAddRefused(_)), "{error}");
-    let after = store
-        .backlog_items(&BacklogFilter::default())
-        .unwrap()
-        .len();
-    assert_eq!(before, after);
+    assert_eq!(store.analysis_candidates().unwrap().len(), 12);
     assert_eq!(
         store
             .task_event_count(lead.id, EVENT_ITEM_PROPOSED)
             .unwrap(),
-        u64::try_from(PROPOSE_CAP).unwrap()
+        12
     );
 }
 
@@ -145,10 +132,9 @@ fn a_bad_title_leaves_no_item_behind() {
             draft: &draft,
             title: Some("a\nb"),
             shape: &shape,
-            lead: &lead,
+            task: &lead,
             lead_item: None,
             by: Actor::Worker,
-            has_project: true,
         })
         .unwrap_err();
     assert!(

@@ -42,12 +42,12 @@ pub use deps::{
 };
 pub use epic::{
     AnalysisBrief, BLOCK_NOTE_CHARS, ChildBrief, DEFAULT_CHILD_KIND, EpicChild, EpicFacts,
-    EpicLimits, EpicStep, ItemBrief, ReplanBrief, ReplanCause, ReplanTrigger, analysis_brief,
-    analysis_slug, block_note_from_error, child_brief, child_id_prefix, child_kind_refusal,
-    child_refusal, child_slug, counts_against_parallel, epic_step, holds_epic, holds_triggers,
-    holds_writes_line, item_brief, item_id_prefix, item_slug, legacy_item_id_prefix,
-    lost_explore_child, plan_file_name, replan_brief, replan_lost_note, replan_stuck_note,
-    runner_brief, short_slug, topic_slug,
+    EpicLimits, EpicStep, ItemBrief, PROPOSED_BY, ReplanBrief, ReplanCause, ReplanTrigger,
+    analysis_brief, analysis_slug, block_note_from_error, child_brief, child_id_prefix,
+    child_kind_refusal, child_refusal, child_slug, counts_against_parallel, epic_step, holds_epic,
+    holds_triggers, holds_writes_line, item_brief, item_id_prefix, item_slug,
+    legacy_item_id_prefix, lost_explore_child, plan_file_name, replan_brief, replan_lost_note,
+    replan_stuck_note, runner_brief, short_slug, topic_slug,
 };
 pub use hold::{
     HoldCandidate, HoldFacts, HoldKind, SCENE_MAX_CHARS, SceneError, StartHold, TaskHolds,
@@ -712,17 +712,6 @@ pub const fn adds_left(picked: u64, added: u64) -> u64 {
     picked.saturating_sub(added)
 }
 
-/// How many items one lead may propose in its task (`docs/decisions/2026-12-07-start-holds.md`, "Lead proposals").
-pub const PROPOSE_CAP: usize = 5;
-
-/// How many more proposals a lead may make after `proposed` of them.
-#[must_use]
-pub fn proposals_left(proposed: u64) -> u64 {
-    u64::try_from(PROPOSE_CAP)
-        .unwrap_or(u64::MAX)
-        .saturating_sub(proposed)
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -848,13 +837,6 @@ mod tests {
         assert_eq!(found.added, Some(date("2026-11-02")));
         let plain = normalize("  Ship it  ");
         assert_eq!((plain.text.as_str(), plain.owner), ("Ship it", None));
-    }
-
-    #[test]
-    fn proposals_stop_at_the_cap() {
-        for (proposed, want) in [(0, 5), (4, 1), (5, 0), (9, 0)] {
-            assert_eq!(proposals_left(proposed), want, "{proposed} proposed");
-        }
     }
 
     #[test]

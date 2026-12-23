@@ -72,7 +72,7 @@ it has a narrow `backlog_add` that adds only what the user picked in its `Backlo
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
 It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item) and
 set it as the `parent` of its items (`docs/decisions/2026-12-08-explorer-creates-epic.md`).
-A lead (not a part) also has `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent, `after` or owner `user`), blocked `decision` with a note naming the lead and its item, the event `item-proposed`, at most 5 per task; the digest lists it as a blocked decision with that note until the user unblocks or starts it (`docs/decisions/2026-12-07-start-holds.md`).
+A lead or a part (not one of an exploration) also has `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent, `after` or owner `user`), unblocked in the backlog with a note naming the proposing task and its item (a part's lead's), and the event `item-proposed`, with no cap; the analysis runner picks it up and its grill is the user's gate (`docs/decisions/2026-12-20-proposals-go-to-analysis.md`).
 An epic explorer (section 12) also has the `plan_*` tools: `plan_add` adds its epic's children with no pick cap, and
 `plan_add` with `after`, `plan_depend` and `plan_undepend` order them. `backlog_analyze` on an epic spawns that explorer
 (section 15).

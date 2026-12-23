@@ -1573,8 +1573,8 @@ pub const EVENT_UNSENT: &str = "message-unsent";
 /// Why such a message is stopped: what the session does instead.
 pub const UNSENT_REASON: &str = "headwork: no session takes this message (the console is the user's tool, not a \
      channel); it is kept in the event log and was not sent. Your report on the ticket (`item_output_add`, kind \
-     `report`) and the `report` tool reach the user through the console and the notifier. A lead proposes other work \
-     with `backlog_add`; any other worker names it in its report.";
+     `report`) and the `report` tool reach the user through the console and the notifier. A lead or a part proposes other \
+     work with `backlog_add`; any other worker names it in its report.";
 
 /// The addresses no session takes messages at.
 const UNSENT_ADDRESSES: &[&str] = &["console", "desk", "headwork"];

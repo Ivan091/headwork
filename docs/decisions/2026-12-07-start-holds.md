@@ -38,6 +38,8 @@ The conflict checks of `headwork:planning` and the orchestrator's relays for lea
 
 ## Lead proposals
 
+Superseded by `2026-12-20-proposals-go-to-analysis.md`: no block and no cap, and parts propose too.
+
 - Leads get `backlog_add` and `backlog_list` (explorers had them alone). A lead's add is a proposal (R1 supersedes grill
   decision 13): the item is added owner `agent`, blocked `decision` with a note naming the lead and its item, and the
   event `item-proposed` is logged. Nothing starts until the user unblocks or starts it in the dashboard.

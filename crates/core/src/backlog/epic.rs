@@ -154,6 +154,9 @@ pub fn plan_file_name(id: i64, title: &str, text: &str, project: &str) -> String
     )
 }
 
+/// How the note line of a proposed item starts.
+pub const PROPOSED_BY: &str = "Proposed by ";
+
 /// What an analyzer's brief is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalysisBrief<'a> {
@@ -174,6 +177,22 @@ pub struct AnalysisBrief<'a> {
     /// The fixed sections of an earlier analysis (`crate::backlog::previous_digest`, `crate::backlog::meta_digest`), for a
     /// re-analysis.
     pub previous: Option<&'a str>,
+}
+
+/// Appends the item's notes and, for a proposed item, the duplicate check its analyzer makes first.
+fn push_notes(out: &mut String, notes: &[String]) {
+    if !notes.is_empty() {
+        out.push('\n');
+        for line in notes {
+            let _infallible = writeln!(out, "- {line}");
+        }
+    }
+    if notes.iter().any(|line| line.starts_with(PROPOSED_BY)) {
+        out.push_str(
+            "\nA task proposed this item. Before anything else, search the open backlog (`backlog_list`, `q` words) for the \
+             same work: a duplicate gets verdict `reject` naming the other item.\n",
+        );
+    }
 }
 
 /// The brief of item `brief.id`'s analyzer (`docs/backlog.md`, section 15).
@@ -200,12 +219,7 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          Call `item_show` on #{id} first: the ticket holds its earlier reports, plans and decisions.\n\n\
          ## The item\n\n#{id} {text}\n"
     );
-    if !notes.is_empty() {
-        out.push('\n');
-        for line in notes {
-            let _infallible = writeln!(out, "- {line}");
-        }
-    }
+    push_notes(&mut out, notes);
     match previous {
         Some(digest) => {
             let _infallible = write!(
