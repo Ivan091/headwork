@@ -95,25 +95,46 @@ if [ "$attempt" -lt 2 ]; then
 fi
 
 greens() {
-    gh api "repos/$repo/actions/workflows/$kind.yml/runs?branch=master&status=success&per_page=100"
+    local runs
+    runs="$(gh api "repos/$repo/actions/workflows/$kind.yml/runs?branch=master&status=success&per_page=100")" || return 1
+    if [ "$kind" = full ]; then
+        jq -f "$here/full-runs.jq" <<<"$runs"
+    else
+        jq '[.workflow_runs[] | select(.event != "pull_request")]' <<<"$runs"
+    fi
+}
+
+green=""
+range="[]"
+unread=""
+if runs="$(greens)"; then
+    green="$(jq -r --arg sha "$sha" '[.[] | select(.head_sha != $sha)] | .[0].head_sha // empty' <<<"$runs" | tr -d '\r')"
+else
+    unread="The green runs could not be read. "
+fi
+if [ -n "$green" ] && ! range="$(compare "$green" "$sha")"; then
+    range="[]"
+    unread="The commits since \`$green\` could not be read. "
+fi
+if [ "$(jq -r '.[0].status // empty' <<<"$range" | tr -d '\r')" = behind ]; then
+    quit "$what is already green on ${green:0:10}, which is newer than $short; nothing to raise"
+fi
+
+merged_since() {
+    local since shas prs
+    since="$(jq -r '.[0].base_commit.commit.committer.date' <<<"$range" | tr -d '\r')"
+    shas="$(jq -c '[.[].commits[].sha]' <<<"$range")"
+    prs="$(gh pr list --repo "$repo" --base master --state merged --search "merged:>=$since" --limit 300 \
+        --json number,title,mergeCommit)" || return 1
+    jq -r --argjson shas "$shas" '. as $prs | $shas[] as $sha | $prs[] | select(.mergeCommit.oid == $sha)
+        | "- #\(.number) \(.title) (\(.mergeCommit.oid))"' <<<"$prs" | tr -d '\r'
 }
 
 culprit=""
 if [ "$kind" = full ]; then
-    green="$(greens | jq -f "$here/full-runs.jq" |
-        jq -r --arg sha "$sha" '[.[] | select(.head_sha != $sha)] | .[0].head_sha // empty' | tr -d '\r')"
-    suspects="No earlier green full run was found, so there is no list of merges."
-    if [ -n "$green" ]; then
-        range="$(compare "$green" "$sha")"
-        if [ "$(jq -r '.[0].status' <<<"$range" | tr -d '\r')" = behind ]; then
-            quit "the full run is already green on ${green:0:10}, which is newer than $short; nothing to raise"
-        fi
-        since="$(jq -r '.[0].base_commit.commit.committer.date' <<<"$range" | tr -d '\r')"
-        shas="$(jq -c '[.[].commits[].sha]' <<<"$range")"
-        merged="$(gh pr list --repo "$repo" --base master --state merged --search "merged:>=$since" --limit 300 \
-            --json number,title,mergeCommit |
-            jq -r --argjson shas "$shas" '. as $prs | $shas[] as $sha | $prs[] | select(.mergeCommit.oid == $sha)
-                | "- #\(.number) \(.title) (\(.mergeCommit.oid))"' | tr -d '\r')"
+    suspects="${unread:-No earlier green full run was found. }There is no list of merges."
+    if [ -n "$green" ] && [ -z "$unread" ]; then
+        merged="$(merged_since)" || merged="the pull requests could not be read"
         suspects="Merged since the last green full run (\`$green\`), oldest first:
 
 ${merged:-no pull request found}"
@@ -126,15 +147,11 @@ To find the one that broke it, run the full tests on chosen merge commits:
 gh workflow run full.yml --ref master -f commit=<full sha>
 \`\`\`"
 else
-    green="$(greens | jq -r --arg sha "$sha" '[.workflow_runs[] | select(.event != "pull_request" and .head_sha != $sha)]
-        | .[0].head_sha // empty' | tr -d '\r')"
-    if [ -n "$green" ]; then
-        for commit in $(compare "$green" "$sha" | jq -r '.[].commits[].sha' | tr -d '\r'); do
-            culprit="$(gh api "repos/$repo/commits/$commit/pulls" --jq '.[0].number // empty')"
-            [ -n "$culprit" ] && break
-        done
-    fi
-    suspects="Culprit range: ${green:+last green \`${green:0:10}\`, }first red \`$short\`
+    for commit in $(jq -r '.[].commits[].sha' <<<"$range" | tr -d '\r'); do
+        culprit="$(gh api "repos/$repo/commits/$commit/pulls" --jq '.[0].number // empty')" || culprit=""
+        [ -n "$culprit" ] && break
+    done
+    suspects="${unread}Culprit range: ${green:+last green \`${green:0:10}\`, }first red \`$short\`
 Culprit pull request: ${culprit:+#}${culprit:-none found}"
 fi
 

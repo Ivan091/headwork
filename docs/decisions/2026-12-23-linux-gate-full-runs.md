@@ -2,11 +2,14 @@
 
 Item #971 (epic #966), the user's decisions of 2026-12-23. A merge waited 20 minutes at the median and 51 in the slowest
 tenth, for Windows and for hosted Macs. It replaces the systems named in `2026-12-11-every-pull-request-runs-all-tests.md`,
-and `2026-12-23-no-macos-on-pull-requests.md` and the "not yet required" part of `2026-12-23-linux-test-jobs.md`.
+`2026-12-23-no-macos-on-pull-requests.md`, the "not yet required" part of `2026-12-23-linux-test-jobs.md`, in
+`2026-12-22-outlast-runner-shortages.md` which runs get hourly retries and that the release needs a green gate run, and in
+`2026-12-03-release-without-tests.md` the premise that the pull request already ran the tests on both systems.
 
-This is not the old reduced gate. That one left out 29% of the tests, and 17 of 18 red master runs had passed it. Here every
-pull request still runs every test; only the system changes. What Linux cannot see is behaviour of Windows and macOS (their
-compile errors in `cfg(windows)` code are caught by clippy for the Windows target): 2 or 3 real breaks in the 12 days before.
+This is not the old reduced gate. That one left out 29% of the tests, and 17 of 18 red master runs had passed it. Here no
+test is left out by choice: every pull request runs every test that builds on Linux. What it cannot see is Windows and
+macOS behaviour, the `#[cfg(windows)]` tests included, which clippy for the Windows target compiles but nobody runs before
+the nightly. That would have let 2 or 3 real breaks through in the 12 days before.
 
 - `full.yml` holds the Windows and macOS jobs. The nightly, a run by hand and `release.yml` use the same file, so a release
   cannot test less than the nightly.

@@ -547,8 +547,8 @@ fn a_run_that_never_ends_or_cannot_be_read_is_given_up() {
     else {
         unreachable!("{report:?}")
     };
-    assert!(reason.contains("3 hours"), "{reason}");
-    assert!(clock.now_ms() - start >= 3 * 60 * 60_000, "after 3 hours");
+    assert!(reason.contains("4 hours"), "{reason}");
+    assert!(clock.now_ms() - start >= 4 * 60 * 60_000, "after 4 hours");
 
     let dark = FakeWorkflows::at(HEAD);
     dark.set_gate(HEAD, GATE, "success");

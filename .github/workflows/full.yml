@@ -126,6 +126,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/check.sh
       - name: tests left the real home alone
+        if: always()
         shell: bash
         run: |
           status=0

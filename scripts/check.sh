@@ -186,6 +186,7 @@ bash scripts/test-unacquired-jobs.sh
 bash scripts/test-master-red.sh
 bash scripts/test-rerun-unacquired.sh
 bash scripts/test-require-green-full.sh
+bash scripts/test-release-wiring.sh
 bash scripts/test-gate-results.sh
 cargo run -q --locked -p headwork -- migrate check .
 if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && -f "${GITHUB_EVENT_PATH:-}" ]]; then
