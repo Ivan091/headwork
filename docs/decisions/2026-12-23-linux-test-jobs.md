@@ -3,6 +3,8 @@
 - The Linux jobs of `gate.yml` carry `continue-on-error: true` until the gate requires them (#971). Without it a Linux
   failure would fail the run on master, which `master-red` turns into a merge block and the release guard into a refused
   release.
+- A failed Linux job stays a failed check on a pull request, so `headwork wait --checks --merge` stops on it (the
+  user's choice of 2026-12-23): flakes show up before the gate requires the jobs.
 - `scripts/run-class.jq` leaves the Linux jobs out, so one that failed does not turn a run without runners into a
   `mixed` one that `rerun-unacquired` leaves alone.
 - `identify` completes a name Linux cut to 15 characters from the program's file name, because `judge` compares the
