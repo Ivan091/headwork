@@ -235,7 +235,7 @@ impl SimpleCommand {
         later.scope.starts_with(&self.scope)
     }
 
-    /// Whether a wrapper or launcher starts the command in another folder than the line's (`env -C <dir>`,
+    /// Whether a wrapper or launcher starts the command in another folder than the line's (`env -C <dir>`, `sudo -D <dir>`,
     /// `Start-Process -WorkingDirectory <dir>`), so a `cd` seen on the line does not tell where it runs.
     #[must_use]
     pub const fn starts_elsewhere(&self) -> bool {
@@ -721,7 +721,7 @@ struct Unwrapped {
     env: Vec<String>,
     /// The `NAME=value` words among them.
     assignments: Vec<String>,
-    /// Whether `env` starts the program in another folder (`-C <dir>`, `--chdir=<dir>`).
+    /// Whether `env` or `sudo` starts the program in another folder ([`chdir_option`]).
     moved: bool,
 }
 
@@ -753,10 +753,13 @@ fn unwrap(words: &[String]) -> Unwrapped {
             rest.pop_front();
         }
         while let Some(flag) = rest.front().cloned() {
-            if takes_value(&wrapper, &flag) {
+            let chdir = chdir_option(&wrapper, &flag);
+            moved |= chdir.is_some();
+            let folder_follows =
+                chdir == Some(true) && (wrapper == "sudo" || flag.starts_with("--"));
+            if folder_follows || takes_value(&wrapper, &flag) {
                 rest.pop_front();
                 let value = rest.pop_front();
-                moved |= sets_env && matches!(flag.as_str(), "-C" | "--chdir");
                 if sets_env && matches!(flag.as_str(), "-u" | "--unset") {
                     env.extend(value);
                 }
@@ -767,7 +770,6 @@ fn unwrap(words: &[String]) -> Unwrapped {
             } else if flag.starts_with('-') {
                 rest.pop_front();
                 if sets_env {
-                    moved |= is_chdir_option(&flag);
                     env_option(&flag, &mut rest, &mut env);
                 }
             } else {
@@ -786,19 +788,25 @@ fn unwrap(words: &[String]) -> Unwrapped {
     }
 }
 
-/// Whether an `env` option word changes the folder: `--chdir=<dir>` (any prefix from `--c`), `-C<dir>`, or a short cluster
-/// that reaches `C` before an option that takes the rest as its value (`-iC <dir>`).
-fn is_chdir_option(flag: &str) -> bool {
-    flag.starts_with("--c")
-        || flag
-            .strip_prefix('-')
-            .filter(|cluster| !cluster.starts_with('-'))
-            .and_then(|cluster| {
-                cluster
-                    .chars()
-                    .find(|c| matches!(c, 'u' | 'S' | 'C' | 'a' | 'P'))
-            })
-            == Some('C')
+/// Whether an option word of `env` or `sudo` changes the folder the program starts in, and if so whether the folder is the
+/// next word: `--chdir <dir>`, `--chdir=<dir>` and its abbreviations, `env -C <dir>`, `sudo -D <dir>`, also attached
+/// (`-C<dir>`) and at the end of a short cluster (`-iC <dir>`).
+fn chdir_option(wrapper: &str, flag: &str) -> Option<bool> {
+    let (shortest, letter, valued) = match wrapper {
+        "env" => ("--c", 'C', "uSCaP"),
+        "sudo" => ("--chd", 'D', "uUgCDRTphrtac"),
+        _ => return None,
+    };
+    if flag.starts_with("--") {
+        let (name, value) = flag
+            .split_once('=')
+            .map_or((flag, None), |(name, value)| (name, Some(value)));
+        return (name.starts_with(shortest) && "--chdir".starts_with(name))
+            .then_some(value.is_none());
+    }
+    let mut cluster = flag.strip_prefix('-')?.chars();
+    let option = cluster.find(|option| valued.contains(*option))?;
+    (option == letter).then(|| cluster.next().is_none())
 }
 
 /// What an `env` option word (already taken off `rest`) sets, removes or clears, taking its value off `rest` when the
