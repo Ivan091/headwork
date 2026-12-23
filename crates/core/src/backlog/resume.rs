@@ -155,7 +155,8 @@ pub enum RetryPlan {
 pub enum RetryRefusal {
     /// It is not blocked `task_lost` or `partial`, and it is not in progress without a live task.
     #[error(
-        "is not blocked by a lost or partial task, is not in progress without a live task and its task is not interrupted by a lost session: only such an item is retried"
+        "is not blocked by a lost or partial task, is not in progress without a live task and its task \
+         is not interrupted by a lost session: only such an item is retried"
     )]
     NotLost,
     /// It belongs to an epic, whose runner respawns it.
