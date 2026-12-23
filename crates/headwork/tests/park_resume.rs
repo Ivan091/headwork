@@ -3535,3 +3535,30 @@ fn a_respawn_of_an_item_planned_with_keep_is_a_standing_session() {
 fn a_respawn_keeps_the_keep_set_on_the_live_task() {
     assert!(respawned_keep(false));
 }
+
+#[test]
+fn a_lost_epic_child_keeps_the_keep_set_on_its_live_task() {
+    let mut w = world();
+    let epic = epic_in_progress(&mut w, "Fence epic");
+    let child = epic_child(&mut w, epic, "Kid board");
+    let (task, session, _) = w.working("kid");
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .set_task_keep(task.id, "tab", Actor::User, 0)
+        .unwrap();
+    link_item(&mut w, child, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "kid");
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    let new = w.store.backlog_item(child).unwrap().task.unwrap();
+    assert!(w.store.task(headwork_store::TaskId(new.id)).unwrap().keep);
+}

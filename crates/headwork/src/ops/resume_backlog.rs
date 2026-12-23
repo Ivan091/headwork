@@ -498,7 +498,7 @@ fn respawn(
 ) -> Result<Done> {
     let old = old_task.map(|id| store.task(id)).transpose()?;
     let mut plan = if item.parent.is_some() {
-        let child = epic::respawn_request(store, env, item)?;
+        let child = epic::respawn_request(store, env, item, old.as_ref())?;
         Plan {
             request: child.request,
             brief: child.brief,

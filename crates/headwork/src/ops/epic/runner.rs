@@ -577,7 +577,9 @@ fn spawn_child(
     child: &BacklogItem,
 ) -> Result<(Task, Vec<Pumped>), SpawnFailure> {
     let unnamed = |error| SpawnFailure { name: None, error };
-    let prepared = prepare(store, env, epic, child).map_err(unnamed)?;
+    let prepared = linked_task(store, child)
+        .and_then(|old| prepare(store, env, epic, child, old.as_ref()))
+        .map_err(unnamed)?;
     let name = format!("{}/{}", prepared.request.project, prepared.request.slug);
     let named = |error| SpawnFailure {
         name: Some(name.clone()),
@@ -625,12 +627,13 @@ pub(crate) fn respawn_request(
     store: &Store,
     env: &Env<'_>,
     child: &BacklogItem,
+    old: Option<&Task>,
 ) -> Result<ChildRespawn> {
     let parent = child
         .parent
         .ok_or_else(|| anyhow!("#{} is in no epic", child.id))?;
     let epic = store.backlog_item(parent)?;
-    let prepared = prepare(store, env, &epic, child)?;
+    let prepared = prepare(store, env, &epic, child, old)?;
     Ok(ChildRespawn {
         request: prepared.request,
         brief: prepared.brief,
@@ -756,6 +759,15 @@ pub(crate) fn planned_request(
     })
 }
 
+/// The task already linked to `item`, the one a new spawn replaces.
+fn linked_task(store: &Store, item: &BacklogItem) -> Result<Option<Task>> {
+    Ok(item
+        .task
+        .as_ref()
+        .map(|task| store.task(TaskId(task.id)))
+        .transpose()?)
+}
+
 /// The spawn of claimed child `child`: its request, brief and whether it explores.
 ///
 /// The task never runs in the main checkout (`in_main: false`): [`child_skip`] refuses every kind main-only in the
@@ -765,6 +777,7 @@ fn prepare(
     env: &Env<'_>,
     epic: &BacklogItem,
     child: &BacklogItem,
+    old: Option<&Task>,
 ) -> Result<ChildSpawn> {
     let plan = store.backlog_plan(child.id)?;
     if let Some(why) = child_skip(env.config, &child.draft.project, plan.task_kind.as_deref()) {
@@ -789,7 +802,7 @@ fn prepare(
         store,
         env,
         &child.draft.project,
-        &plan,
+        &with_old_keep(&plan, old),
         &defaults,
         &slug_base,
     )?;
