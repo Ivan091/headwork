@@ -124,9 +124,11 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   (`machine.migrations_checked_at`), never in an ordinary full pass; a repository that cannot be fetched or read is a `tick-error` finding with the reason,
   and one whose notes cannot be read keeps its standing findings); the finding reaches the user through the notifier, and the digest lists the pending notes under "Needs you"
   (the `update.json` notices and the orchestrator's next prompt were removed on 2026-12-08).
-- Who applies them: the user starts one main-folder task per repository (`<project>-migrate`; the orchestrator did before
-  2026-12-08), which runs
-  `headwork migrate apply`, asks the user for each confirm and user step, and reports. Without headwork (a bare new
+- Who applies them: the desk, when the user asks for it there in their own words
+  (`docs/decisions/2026-12-23-desk-machine-commands.md`). It reads the notes the user meant with `headwork migrate show`, asks
+  once for all commands of their confirm steps, runs `headwork migrate apply` and goes on with `--from N --confirmed` at each.
+  A user step stays the user's unless the desk ran exactly the command it names, never one reserved for the user. The
+  user may also type the commands. The console applies nothing: it tells the user to ask in the desk's pane. Without headwork (a bare new
   machine) `docs/other-machine.md` stays the bootstrap; its last step is `headwork migrate list`.
 
 ## 5. Steps that need the user
@@ -176,7 +178,7 @@ me-sim-site: exempt, no machine state.
 | Note format | TOML (headwork already parses TOML flows) | Markdown with front matter (nicer to read, harder to validate) |
 | Applied record | local: the headwork store (user's choice, 2026-11-25) | `machines/<m>/migrations.toml` on GitHub |
 | Agent steps | run without asking when `kind = "agent"` | ask before every step |
-| Who applies | the user starts `<project>-migrate` tasks on a notice (the orchestrator did, until 2026-12-08) | the tick runs agent steps itself |
+| Who applies | the desk, on the user's typed request (section 4; `<project>-migrate` tasks until 2026-12-23) | the tick runs agent steps itself |
 | Enforcement | `Migration:` line in every PR + validator + trigger heuristic in headwork's gate | line only |
 
 ## 10. What is built (headwork)

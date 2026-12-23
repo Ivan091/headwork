@@ -23,6 +23,8 @@ fn worker(branch: &str) -> Scope {
         extra_writable: Vec::new(),
         scripts: Vec::new(),
         projects: Vec::new(),
+        main_checkouts: Vec::new(),
+        typed_prompt: false,
         protected: Vec::new(),
         user_only: vec!["scripts/publish-now.sh".to_owned()],
         long_jobs: vec![
@@ -80,6 +82,8 @@ fn console() -> Scope {
             "scripts/new-worktree.sh".to_owned(),
         ],
         projects: Vec::new(),
+        main_checkouts: Vec::new(),
+        typed_prompt: false,
         protected: Vec::new(),
         deliver_command: None,
         user_only: vec!["scripts/publish-now.sh".to_owned()],
@@ -121,6 +125,10 @@ fn desk() -> Scope {
             GuardPath::new(ME_SIM),
             GuardPath::new("S:/Code/headwork/headwork"),
             GuardPath::new("S:/Code/me-sim/me-sim-sand"),
+        ],
+        main_checkouts: vec![
+            GuardPath::new(ME_SIM),
+            GuardPath::new("S:/Code/headwork/headwork"),
         ],
         protected: vec![
             GuardPath::new(&format!("{HEADWORK_HOME}/state.db")),
@@ -254,6 +262,355 @@ fn desk_bash_table() {
     }
 }
 
+const ME_SIM_SAND: &str = "S:/Code/me-sim/me-sim-sand";
+
+/// The machine commands a typed prompt opens at the desk.
+const DESK_MACHINE_COMMANDS: &[(&str, &str, RuleId)] = &[
+    (ME_SIM, "git pull --ff-only", RuleId::DeskGit),
+    (
+        USER,
+        "git -C S:/Code/me-sim/me-sim pull --ff-only",
+        RuleId::DeskGit,
+    ),
+    (
+        USER,
+        "git -C S:/Code/headwork/headwork pull --ff-only -q 2>&1 | tail -3",
+        RuleId::DeskGit,
+    ),
+    (
+        USER,
+        "cd S:/Code/me-sim/me-sim && git pull --quiet --ff-only",
+        RuleId::DeskGit,
+    ),
+    (ME_SIM, "git pull --ff-only origin", RuleId::DeskGit),
+    (
+        ME_SIM,
+        "git pull --ff-only && printf 'pulled'",
+        RuleId::DeskGit,
+    ),
+    (ME_SIM, "git pull --ff-only origin master", RuleId::DeskGit),
+    (ME_SIM, "git pull origin main --ff-only", RuleId::DeskGit),
+    (
+        USER,
+        "headwork migrate apply headwork/new-login",
+        RuleId::DeskAdmin,
+    ),
+    (
+        USER,
+        "headwork.exe migrate apply headwork/x --from 2 --confirmed",
+        RuleId::DeskAdmin,
+    ),
+    (
+        USER,
+        "headwork migrate apply a/x && headwork migrate apply a/y",
+        RuleId::DeskAdmin,
+    ),
+    (
+        USER,
+        "headwork migrate mark headwork/x applied --reason done",
+        RuleId::DeskAdmin,
+    ),
+];
+
+#[test]
+fn the_desk_runs_machine_commands_only_on_a_typed_prompt() {
+    for (folder, command, refused) in DESK_MACHINE_COMMANDS {
+        let untyped = desk_in(folder);
+        let typed = Scope {
+            typed_prompt: true,
+            ..desk_in(folder)
+        };
+        assert_eq!(rule(&check_tool(&typed, &bash(command))), None, "{command}");
+        let decision = check_tool(&untyped, &bash(command));
+        assert_eq!(rule(&decision), Some(*refused), "untyped: {command}");
+        assert!(
+            decision
+                .verdict()
+                .is_some_and(|verdict| verdict.reason.contains("in this pane")),
+            "one route: {decision:?}"
+        );
+    }
+    let typed = Scope {
+        typed_prompt: true,
+        ..desk()
+    };
+    let notes = "for note in a/x a/y; do headwork migrate apply $note; done";
+    assert_eq!(rule(&check_tool(&typed, &bash(notes))), None, "{notes}");
+}
+
+#[test]
+fn a_typed_prompt_opens_nothing_else_at_the_desk() {
+    let git = Some(RuleId::DeskGit);
+    let admin = Some(RuleId::DeskAdmin);
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        (ME_SIM, "git pull", git),
+        (ME_SIM, "git pull --rebase", git),
+        (ME_SIM, "git pull --ff-only --rebase", git),
+        (ME_SIM, "git pull --ff-only --autostash", git),
+        (ME_SIM, "git pull --ff-only --upload-pack=x", git),
+        (ME_SIM, "git pull --ff-only --upload-pack x origin", git),
+        (ME_SIM, "git pull --ff-only upstream", git),
+        (ME_SIM, "git pull --ff-only origin feature", git),
+        (ME_SIM, "git pull --ff-only origin main master", git),
+        (ME_SIM, "git pull --ff-only origin +main:main", git),
+        (ME_SIM, "git pull --ff-only git@github.com:x/y.git", git),
+        (ME_SIM, "git pull --ff-only https://github.com/x/y", git),
+        (ME_SIM, "git -c core.sshCommand=x pull --ff-only", git),
+        (ME_SIM, "git --git-dir=.git pull --ff-only", git),
+        (ME_SIM, "git --git-dir .git pull --ff-only", git),
+        (ME_SIM, "GIT_SSH_COMMAND=x git pull --ff-only", git),
+        (ME_SIM, "env GIT_SSH_COMMAND=x git pull --ff-only", git),
+        (
+            ME_SIM,
+            "GIT_SSH_COMMAND=x bash -c 'git pull --ff-only'",
+            git,
+        ),
+        (ME_SIM, "export GIT_SSH_COMMAND=x; git pull --ff-only", git),
+        (ME_SIM, "set -a; GIT_SSH_COMMAND=x; git pull --ff-only", git),
+        (ME_SIM_SAND, "git pull --ff-only", git),
+        (
+            USER,
+            "git -C S:/Code/me-sim/me-sim-sand pull --ff-only",
+            git,
+        ),
+        (
+            USER,
+            "cd S:/Code/me-sim/me-sim-sand && git pull --ff-only",
+            git,
+        ),
+        (
+            USER,
+            "git -C S:/Code/me-sim/me-sim/.claude/worktrees/a pull --ff-only",
+            git,
+        ),
+        (USER, "git -C \"$REPO\" pull --ff-only", git),
+        (USER, "cd - && git pull --ff-only", git),
+        (ME_SIM, "git pull --ff-only && git push", git),
+        (ME_SIM, "git fetch && git merge --ff-only origin/main", git),
+        (ME_SIM, "git commit -m x", git),
+        (ME_SIM, "git push", git),
+        (ME_SIM, "git merge main", git),
+        (ME_SIM, "git reset --hard", git),
+        (ME_SIM, "git checkout main", git),
+        (ME_SIM, "git stash", git),
+        (USER, "headwork park", admin),
+        (USER, "headwork resume", admin),
+        (USER, "headwork restart", admin),
+        (USER, "headwork tick --install", admin),
+        (USER, "headwork update --to v2026.12.01.1", admin),
+        (USER, "headwork limit set backlog 3", admin),
+        (USER, "headwork limit clear backlog", admin),
+        (USER, "headwork numbers --record 5", admin),
+        (USER, "headwork numbers --record=5", admin),
+        (USER, "cargo run -p headwork -- migrate apply x", admin),
+        (
+            USER,
+            "headwork migrate apply x && bash scripts/publish-now.sh",
+            Some(RuleId::UserOnly),
+        ),
+    ];
+    for (folder, command, expected) in table {
+        let scope = Scope {
+            typed_prompt: true,
+            ..desk_in(folder)
+        };
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{folder}: {command}"
+        );
+    }
+}
+
+#[test]
+fn a_git_write_whose_folder_or_environment_is_hidden_is_refused_at_the_desk() {
+    for (folder, command) in [
+        (
+            ME_SIM,
+            "sudo --chdir S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "sudo --chdir=S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "sudo -D S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "sudo -nD S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env --chd S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env --chd=S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env -iC S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "builtin cd S:/Code/me-sim/me-sim-sand; git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "eval 'cd S:/Code/me-sim/me-sim-sand'; git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "powershell -Command \"Set-Location S:/Code/me-sim/me-sim-sand; git pull --ff-only\"",
+        ),
+        (
+            ME_SIM,
+            "cmd /c \"chdir S:/Code/me-sim/me-sim-sand && git pull --ff-only\"",
+        ),
+        (USER, "sudo --chdir S:/Code/me-sim/me-sim git push"),
+        (USER, "sudo -D S:/Code/me-sim/me-sim git push"),
+        (USER, "env --chd S:/Code/me-sim/me-sim git push"),
+        (
+            ME_SIM,
+            "env -C S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env --chdir=S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env -C S:/Code/me-sim/me-sim-sand bash -c 'git pull --ff-only'",
+        ),
+        (
+            USER,
+            "cd S:/Code/me-sim/me-sim-sand; (cd S:/Code/me-sim/me-sim && git log -1); git pull --ff-only",
+        ),
+        (
+            ME_SIM_SAND,
+            "bash -c 'cd S:/Code/me-sim/me-sim'; git pull --ff-only",
+        ),
+        (
+            ME_SIM_SAND,
+            "cd S:/Code/me-sim/me-sim | cat; git pull --ff-only",
+        ),
+        (ME_SIM, "printf -v GIT_SSH_COMMAND x; git pull --ff-only"),
+    ] {
+        let scope = Scope {
+            typed_prompt: true,
+            ..desk_in(folder)
+        };
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::DeskGit),
+            "{folder}: {command}"
+        );
+    }
+}
+
+#[test]
+fn a_powershell_pull_at_the_desk_needs_a_line_that_neither_moves_nor_sets_variables() {
+    let typed = Scope {
+        typed_prompt: true,
+        ..desk_in(ME_SIM)
+    };
+    for (command, expected) in [
+        ("git pull --ff-only", None),
+        (
+            "Set-Location S:/Code/me-sim/me-sim-sand; git pull --ff-only",
+            Some(RuleId::DeskGit),
+        ),
+        (
+            "$env:GIT_SSH_COMMAND='x'; git pull --ff-only",
+            Some(RuleId::DeskGit),
+        ),
+        (
+            "[Environment]::SetEnvironmentVariable('GIT_SSH_COMMAND', 'x'); git pull --ff-only",
+            Some(RuleId::DeskGit),
+        ),
+    ] {
+        assert_eq!(
+            rule(&check_tool(&typed, &ToolCall::PowerShell { command })),
+            expected,
+            "{command}"
+        );
+    }
+    for command in [
+        "Set-Location S:/Code/me-sim/me-sim; git pull --ff-only",
+        "cd S:/Code/me-sim/me-sim; git push",
+        "Start-Process -WorkingDirectory S:/Code/me-sim/me-sim git 'pull --ff-only'",
+    ] {
+        for typed_prompt in [false, true] {
+            let scope = Scope {
+                typed_prompt,
+                ..desk()
+            };
+            assert_eq!(
+                rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+                Some(RuleId::DeskGit),
+                "from outside the project, typed {typed_prompt}: {command}"
+            );
+        }
+    }
+    let untyped = desk_in(ME_SIM);
+    let call = ToolCall::PowerShell {
+        command: "git pull --ff-only",
+    };
+    assert_eq!(
+        rule(&check_tool(&untyped, &call)),
+        Some(RuleId::DeskGit),
+        "not typed"
+    );
+}
+
+#[test]
+fn the_console_never_runs_a_machine_command() {
+    for typed_prompt in [false, true] {
+        let scope = Scope {
+            typed_prompt,
+            ..console()
+        };
+        for command in [
+            "headwork migrate apply headwork/x",
+            "headwork migrate mark headwork/x applied --reason done",
+        ] {
+            let decision = check_tool(&scope, &bash(command));
+            assert_eq!(rule(&decision), Some(RuleId::ConsoleAdmin), "{command}");
+            assert!(
+                decision
+                    .verdict()
+                    .is_some_and(|verdict| verdict.reason.contains("ask the desk")),
+                "{decision:?}"
+            );
+        }
+        assert_eq!(
+            rule(&check_tool(
+                &scope,
+                &bash("git -C S:/Code/me-sim/me-sim pull --ff-only")
+            )),
+            Some(RuleId::ConsoleGit),
+            "pull"
+        );
+    }
+}
+
+#[test]
+fn desk_and_console_read_limits_and_numbers() {
+    for scope in [desk(), console()] {
+        for command in [
+            "headwork limit",
+            "headwork limit show",
+            "headwork limit --json",
+            "headwork numbers",
+            "headwork numbers --since 14d --no-read --json",
+        ] {
+            assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+        }
+    }
+}
+
 #[test]
 fn desk_powershell_and_read_table() {
     let scope = desk_in(ME_SIM);
@@ -281,6 +638,8 @@ fn desk_admin_refusals_name_the_tool_and_the_desk() {
             "headwork spawn headwork x b",
             "the desk starts tasks only from tickets",
         ),
+        ("headwork console", "`console_open`"),
+        ("headwork desk", "`desk_open`"),
         ("headwork park", "! headwork"),
     ] {
         let decision = check_tool(&scope, &bash(command));

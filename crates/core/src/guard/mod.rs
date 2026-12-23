@@ -263,6 +263,11 @@ pub struct Scope {
     pub scripts: Vec<String>,
     /// The folders a desk may not change: every configured project's main checkout and every live task or helper worktree.
     pub projects: Vec<GuardPath>,
+    /// The configured projects' main checkouts, the part of `projects` a desk may fast-forward on the user's word.
+    pub main_checkouts: Vec<GuardPath>,
+    /// Whether the desk's newest prompt is one the user typed, not a notification or another session's message; unknown
+    /// counts as not typed.
+    pub typed_prompt: bool,
     /// The files a desk may not write: headwork's store and its journal files.
     pub protected: Vec<GuardPath>,
     /// Commands only the user runs.
@@ -495,7 +500,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         denies.extend(unaccounted_home(&parsed, line, home));
         denies.extend(sandboxed_merge(&parsed, line, home));
     }
-    for command in &parsed {
+    for (at, command) in parsed.iter().enumerate() {
         match command.program_name().as_str() {
             "cd" | "pushd" => {
                 cwd = cwd.and_then(|cwd| changed_dir(&scope.places, &cwd, command));
@@ -525,7 +530,13 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 home,
             ),
             Role::Console => console::check_command(scope, command),
-            Role::Desk => desk::check_command(scope, command, cwd.as_deref()),
+            Role::Desk => desk::check_command(
+                scope,
+                command,
+                cwd.as_deref()
+                    .filter(|_| moves_are_plain(parsed.get(..at).unwrap_or_default(), command)),
+                !parsed.iter().any(changes_shell_env),
+            ),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -552,6 +563,39 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         }
     }
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
+}
+
+/// Whether every folder change in `earlier` is one the reader can follow to `command`: made in a shell `command` runs in
+/// ([`SimpleCommand::reaches`]), by the shell's own `cd`, `pushd` or `popd` without the `/d` of `cmd`. A move by another name
+/// ([`FOLDER_MOVES`]) or inside `builtin` or `eval` is never one.
+fn moves_are_plain(earlier: &[SimpleCommand], command: &SimpleCommand) -> bool {
+    earlier
+        .iter()
+        .all(|other| match other.program_name().as_str() {
+            "cd" | "pushd" | "popd" => {
+                other.reaches(command)
+                    && !other
+                        .args()
+                        .iter()
+                        .any(|arg| arg.eq_ignore_ascii_case("/d"))
+            }
+            "builtin" | "eval" => !other
+                .args()
+                .iter()
+                .flat_map(|arg| arg.split(|c: char| !c.is_ascii_alphanumeric() && c != '-'))
+                .any(|word| FOLDER_MOVES.contains(&word)),
+            name => !FOLDER_MOVES.contains(&name),
+        })
+}
+
+/// Whether a command sets or removes variables for the commands after it: a builtin of [`ENV_BUILTINS`]
+/// (`printf` only with `-v`), or assignments with no program.
+fn changes_shell_env(command: &SimpleCommand) -> bool {
+    match command.program_name().as_str() {
+        "" => !command.changed_env().is_empty(),
+        "printf" => command.args().iter().any(|arg| arg.starts_with("-v")),
+        name => ENV_BUILTINS.contains(&name),
+    }
 }
 
 /// The folder a `cd` moves to from `cwd`: its first operand, the home folder without one, unknown for `cd -`.
@@ -1109,21 +1153,23 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
         })
 }
 
+/// The commands that change the folder of the shell they run in, in Bash, `cmd` and PowerShell.
+const FOLDER_MOVES: [&str; 8] = [
+    "cd",
+    "chdir",
+    "sl",
+    "set-location",
+    "pushd",
+    "push-location",
+    "popd",
+    "pop-location",
+];
+
 /// The folder every command of a PowerShell line runs in: the session's, unless the line moves (`cd` and its aliases).
 fn powershell_folder<'a>(scope: &'a Scope, parsed: &[SimpleCommand]) -> Option<&'a str> {
-    const MOVES: [&str; 8] = [
-        "cd",
-        "chdir",
-        "sl",
-        "set-location",
-        "pushd",
-        "push-location",
-        "popd",
-        "pop-location",
-    ];
     let moves = parsed
         .iter()
-        .any(|command| MOVES.contains(&command.program_name().as_str()));
+        .any(|command| FOLDER_MOVES.contains(&command.program_name().as_str()));
     (!moves).then_some(scope.cwd.as_str())
 }
 
@@ -1153,11 +1199,15 @@ fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
 
 fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
     let parsed = powershell_commands(line);
+    let folder = powershell_folder(scope, &parsed);
+    let steady = !["env:", "environmentvariable"]
+        .iter()
+        .any(|name| line.to_lowercase().contains(name));
     let denies: Vec<Decision> = parsed
         .iter()
         .map(|command| {
             claude_plugin::claude_command(scope, command)
-                .unwrap_or_else(|| desk::check_command(scope, command, Some(scope.cwd.as_str())))
+                .unwrap_or_else(|| desk::check_command(scope, command, folder, steady))
         })
         .filter(|decision| *decision != Decision::Allow)
         .chain(powershell_releases(scope, &parsed))
