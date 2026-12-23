@@ -659,7 +659,7 @@ Take a blocked item back to the status it had before its block
 
 ### `headwork backlog retry`
 
-Respawn a blocked item whose task was lost or ended partial
+Respawn an item whose task was lost or ended partial, or that is in progress with no live task
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text
