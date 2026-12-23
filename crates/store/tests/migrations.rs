@@ -353,3 +353,28 @@ fn the_migration_that_retires_four_finding_rules_resolves_their_open_findings_on
     let again = headwork_store::migrate(&mut conn).unwrap();
     assert!(again >= 79, "a second run changes nothing: {again}");
 }
+
+#[test]
+fn migration_0081_plans_every_existing_item_without_keep() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let applying = headwork_store::MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("backlog_items ADD COLUMN keep"))
+        .unwrap();
+    for (number, sql) in headwork_store::MIGRATIONS.iter().take(applying).enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
+            .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO backlog_items (project, text, status, owner, position, kind, created_at, updated_at)
+         VALUES ('demo', 'Old item', 'backlog', 'agent', 1, 'item', 'now', 'now')",
+        [],
+    )
+    .unwrap();
+    headwork_store::migrate(&mut conn).unwrap();
+    let keep: i64 = conn
+        .query_row("SELECT keep FROM backlog_items", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(keep, 0);
+}

@@ -247,6 +247,7 @@ fn plan_line(plan: &headwork_store::ItemPlan) -> PlanLine {
         effort: plan.effort.map(|effort| effort.to_string()),
         migration: plan.migration,
         scene: plan.scene.as_deref().map(clean),
+        keep: plan.keep.unwrap_or(false),
         goal: plan
             .brief
             .as_deref()

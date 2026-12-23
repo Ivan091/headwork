@@ -1038,6 +1038,7 @@ fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_i
     assert_eq!(children[0]["has_brief"], json!(true));
     assert_eq!(children[0]["review"], json!(2));
     assert_eq!(children[1]["task_kind"], json!("explore"));
+    assert_eq!(children[1]["keep"], json!(false), "no plan tool sets keep");
     assert_eq!(
         children[1]["deps"],
         json!([outside, first]),
@@ -1047,9 +1048,10 @@ fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_i
     w.worker_ok(
         &explorer,
         "plan_edit",
-        &json!({ "id": second, "text": "Core piece, smaller", "model": "haiku", "review": 1 }),
+        &json!({ "id": second, "text": "Core piece, smaller", "model": "haiku", "review": 1, "keep": true }),
     );
     let edited = w.store.backlog_plan(second).unwrap();
+    assert_eq!(edited.keep, None, "a worker's plan_edit has no keep field");
     assert_eq!(
         (
             edited.model.as_deref(),

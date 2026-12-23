@@ -303,6 +303,7 @@ fn add_replan(
             effort: None,
             migration: None,
             scene: None,
+            keep: None,
         },
     };
     let causes: Vec<ReplanRow> = trigger
@@ -576,7 +577,9 @@ fn spawn_child(
     child: &BacklogItem,
 ) -> Result<(Task, Vec<Pumped>), SpawnFailure> {
     let unnamed = |error| SpawnFailure { name: None, error };
-    let prepared = prepare(store, env, epic, child).map_err(unnamed)?;
+    let prepared = linked_task(store, child)
+        .and_then(|old| prepare(store, env, epic, child, old.as_ref()))
+        .map_err(unnamed)?;
     let name = format!("{}/{}", prepared.request.project, prepared.request.slug);
     let named = |error| SpawnFailure {
         name: Some(name.clone()),
@@ -624,12 +627,13 @@ pub(crate) fn respawn_request(
     store: &Store,
     env: &Env<'_>,
     child: &BacklogItem,
+    old: Option<&Task>,
 ) -> Result<ChildRespawn> {
     let parent = child
         .parent
         .ok_or_else(|| anyhow!("#{} is in no epic", child.id))?;
     let epic = store.backlog_item(parent)?;
-    let prepared = prepare(store, env, &epic, child)?;
+    let prepared = prepare(store, env, &epic, child, old)?;
     Ok(ChildRespawn {
         request: prepared.request,
         brief: prepared.brief,
@@ -652,6 +656,17 @@ pub(crate) struct PlannedDefaults<'a> {
     pub(crate) item: i64,
     /// Who the flag decision of a planned review is recorded as: the user for a start of the user's own flags.
     pub(crate) decided_by: DecidedBy,
+}
+
+/// `plan` for a task that replaces `old`: a standing session `old` was never released from stays one, with its close mode,
+/// whether it got `keep` from the plan or on the live task.
+pub(crate) fn with_old_keep(plan: &ItemPlan, old: Option<&Task>) -> ItemPlan {
+    let mut plan = plan.clone();
+    if let Some(old) = old.filter(|task| task.keep) {
+        plan.keep = Some(true);
+        plan.close = Some(old.close);
+    }
+    plan
 }
 
 /// The request for a task of a backlog item from its stored plan: the planned kind, model, review level, close mode,
@@ -721,19 +736,36 @@ pub(crate) fn planned_request(
             }),
         )?;
     }
+    let close = plan.close.unwrap_or(table.close);
+    let keep = plan.keep.unwrap_or(false);
+    if keep && close == headwork_core::CloseMode::Silent {
+        return Err(super::super::refusal::Refusal::bad_input(
+            "keep is refused with close `silent`: a standing session never closes silently; plan `close` confirm or auto",
+        )
+        .into());
+    }
     Ok(TaskRequest {
         project,
         slug,
-        close: plan.close.unwrap_or(table.close),
+        close,
         kind,
         model: Some(planned_model.or(defaults.model).unwrap_or(table.model)),
         effort: plan.effort.or(table.effort),
         in_main: defaults.in_main,
-        keep: false,
+        keep,
         review: table.review,
         decision,
         merge,
     })
+}
+
+/// The task already linked to `item`, the one a new spawn replaces.
+fn linked_task(store: &Store, item: &BacklogItem) -> Result<Option<Task>> {
+    Ok(item
+        .task
+        .as_ref()
+        .map(|task| store.task(TaskId(task.id)))
+        .transpose()?)
 }
 
 /// The spawn of claimed child `child`: its request, brief and whether it explores.
@@ -745,6 +777,7 @@ fn prepare(
     env: &Env<'_>,
     epic: &BacklogItem,
     child: &BacklogItem,
+    old: Option<&Task>,
 ) -> Result<ChildSpawn> {
     let plan = store.backlog_plan(child.id)?;
     if let Some(why) = child_skip(env.config, &child.draft.project, plan.task_kind.as_deref()) {
@@ -769,7 +802,7 @@ fn prepare(
         store,
         env,
         &child.draft.project,
-        &plan,
+        &with_old_keep(&plan, old),
         &defaults,
         &slug_base,
     )?;

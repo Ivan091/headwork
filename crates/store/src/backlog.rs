@@ -179,6 +179,8 @@ pub struct ItemPlan {
     pub migration: Option<bool>,
     /// The me-sim scene the task works on; on an edit `None` keeps the stored scene and a blank one clears it.
     pub scene: Option<String>,
+    /// Whether the task spawned for the item is a standing session (`keep`); only the user sets it, `Some(false)` clears it.
+    pub keep: Option<bool>,
 }
 
 /// A move of an item's status, checked by [`transition`].
@@ -636,9 +638,9 @@ fn insert(
         &format!(
             "INSERT INTO backlog_items (project, section, text, notes, status, owner, added, not_before, due, done_on, done_note,
                                 position, blocked_reason, blocked_note, status_before_block, kind, parent_id, brief, task_kind,
-                                model, review, title, merge, close, effort, migration, scene, created_at, updated_at)
+                                model, review, title, merge, close, effort, migration, scene, keep, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25, ?26, ?27, {NOW}, {NOW})"
+                     ?23, ?24, ?25, ?26, ?27, ?28, {NOW}, {NOW})"
         ),
         params![
             draft.project,
@@ -668,6 +670,7 @@ fn insert(
             plan.effort.map(Effort::as_str),
             plan.migration.unwrap_or(false),
             plan.scene.as_deref().map(str::trim).filter(|scene| !scene.is_empty()),
+            plan.keep.unwrap_or(false),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -1121,6 +1124,7 @@ fn write_plan(tx: &Transaction<'_>, id: i64, plan: &ItemPlan) -> Result<(), Stor
                                           merge = coalesce(?6, merge), close = coalesce(?7, close),
                                           effort = coalesce(?8, effort), migration = coalesce(?9, migration),
                                           scene = CASE WHEN ?10 IS NULL THEN scene WHEN trim(?10) = '' THEN NULL ELSE trim(?10) END,
+                                          keep = coalesce(?11, keep),
                                           updated_at = {NOW}
                  WHERE id = ?1"
             ),
@@ -1134,7 +1138,8 @@ fn write_plan(tx: &Transaction<'_>, id: i64, plan: &ItemPlan) -> Result<(), Stor
                 plan.close.map(CloseMode::as_str),
                 plan.effort.map(Effort::as_str),
                 plan.migration,
-                plan.scene.as_deref().map(str::trim)
+                plan.scene.as_deref().map(str::trim),
+                plan.keep
             ],
         )?;
     Ok(())
@@ -2880,7 +2885,7 @@ impl Store {
     pub fn backlog_plan(&self, id: i64) -> Result<ItemPlan, StoreError> {
         self.conn
             .query_row(
-                "SELECT brief, task_kind, model, review, merge, close, effort, migration, scene FROM backlog_items WHERE id = ?1",
+                "SELECT brief, task_kind, model, review, merge, close, effort, migration, scene, keep FROM backlog_items WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(ItemPlan {
@@ -2893,6 +2898,7 @@ impl Store {
                         effort: parsed_column(row, 6)?,
                         migration: row.get::<_, bool>(7)?.then_some(true),
                         scene: row.get(8)?,
+                        keep: row.get::<_, bool>(9)?.then_some(true),
                     })
                 },
             )

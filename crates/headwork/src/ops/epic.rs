@@ -30,7 +30,7 @@ use super::{Env, slashed};
 mod runner;
 
 pub use runner::{EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
-pub(crate) use runner::{PlannedDefaults, planned_request, respawn_request};
+pub(crate) use runner::{PlannedDefaults, planned_request, respawn_request, with_old_keep};
 
 /// The folder under the headwork home that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";
@@ -154,6 +154,7 @@ pub(crate) fn spawn_with_brief(
         &format!("{}-{}", request.project, request.slug),
         brief,
     )?;
+    let kept = request.keep;
     let explored = epic.map(|id| {
         if via == MoveVia::Analyze {
             Explored::Analysis(id)
@@ -172,6 +173,15 @@ pub(crate) fn spawn_with_brief(
     };
     let spawned = spawn_linked(store, env, &spawn, Some(item), via);
     std::fs::remove_file(&file).ok();
+    if kept && let Ok(linked) = &spawned {
+        store.append_event(
+            env.actor,
+            Some(linked.task.id),
+            None,
+            headwork_store::EVENT_KEEP_SET,
+            &serde_json::json!({ "via": "start" }),
+        )?;
+    }
     spawned
 }
 
@@ -364,6 +374,8 @@ pub struct PlanChild {
     pub review: Option<u8>,
     /// Whether a brief is stored for it.
     pub has_brief: bool,
+    /// Whether its spawn starts a standing session; only the user sets it.
+    pub keep: bool,
     /// The task linked to it, with its state.
     pub task: Option<LinkedTask>,
 }
@@ -401,6 +413,7 @@ pub fn list(store: &Store, explorer: &Explorer<'_>) -> Result<PlanView> {
             model: plan.model,
             review: plan.review,
             has_brief: plan.brief.is_some_and(|brief| !brief.trim().is_empty()),
+            keep: plan.keep.unwrap_or(false),
             task: item.task,
         });
     }
@@ -500,6 +513,7 @@ impl PlanFields {
             effort: None,
             migration: self.migration,
             scene,
+            keep: None,
         })
     }
 }

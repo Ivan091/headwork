@@ -94,6 +94,8 @@ pub struct PlanLine {
     pub migration: Option<bool>,
     /// The scene.
     pub scene: Option<String>,
+    /// Whether the task is a standing session.
+    pub keep: bool,
     /// The brief's goal line, never the brief.
     pub goal: Option<String>,
 }
@@ -119,6 +121,9 @@ impl PlanLine {
                 "migration {}",
                 if migration { "yes" } else { "no" }
             ));
+        }
+        if self.keep {
+            facts.push("keep yes".to_owned());
         }
         facts
     }

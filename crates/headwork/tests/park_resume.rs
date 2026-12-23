@@ -3486,3 +3486,79 @@ fn the_mechanical_recap_carries_the_answers_the_user_gave_so_a_fresh_session_doe
         "{text}"
     );
 }
+
+fn respawned_keep(planned: bool) -> bool {
+    let mut w = world();
+    let item = backlog_item(&mut w, "Sand the floor", Some("Goal: sand the floor."));
+    if planned {
+        let keep = headwork_store::BacklogEdit {
+            plan: headwork_store::ItemPlan {
+                keep: Some(true),
+                ..headwork_store::ItemPlan::default()
+            },
+            ..headwork_store::BacklogEdit::default()
+        };
+        w.store
+            .edit_backlog_item_for(item, &keep, Actor::User, None)
+            .unwrap();
+    }
+    let (sand, session, _) = w.working("sand");
+    if !planned {
+        w.store
+            .set_task_close(
+                sand.id,
+                headwork_core::CloseMode::Confirm,
+                headwork_core::DecidedBy::User,
+                Actor::User,
+            )
+            .unwrap();
+        w.store
+            .set_task_keep(sand.id, "tab", Actor::User, 0)
+            .unwrap();
+    }
+    link_item(&mut w, item, &sand);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-sand")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    let new = w.store.backlog_item(item).unwrap().task.unwrap();
+    w.store.task(headwork_store::TaskId(new.id)).unwrap().keep
+}
+
+#[test]
+fn a_respawn_of_an_item_planned_with_keep_is_a_standing_session() {
+    assert!(respawned_keep(true));
+}
+
+#[test]
+fn a_respawn_keeps_the_keep_set_on_the_live_task() {
+    assert!(respawned_keep(false));
+}
+
+#[test]
+fn a_lost_epic_child_keeps_the_keep_set_on_its_live_task() {
+    let mut w = world();
+    let epic = epic_in_progress(&mut w, "Fence epic");
+    let child = epic_child(&mut w, epic, "Kid board");
+    let (task, session, _) = w.working("kid");
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .set_task_keep(task.id, "tab", Actor::User, 0)
+        .unwrap();
+    link_item(&mut w, child, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "kid");
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    let new = w.store.backlog_item(child).unwrap().task.unwrap();
+    assert!(w.store.task(headwork_store::TaskId(new.id)).unwrap().keep);
+}

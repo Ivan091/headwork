@@ -472,6 +472,63 @@ fn task_kept(w: &mut World, slug: &str, kind: &str, keep: bool) -> headwork_stor
 }
 
 #[test]
+fn task_keep_makes_a_task_standing_as_the_console_and_task_close_releases_it() {
+    let mut w = world();
+    let task = plain_task(&mut w, "workshop");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": task.id.0 }));
+    assert!(
+        is_error && text.contains("silent"),
+        "a silent task is refused: {text}"
+    );
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let mark = w.last_event();
+    let (is_error, text) = w.console("task_keep", &json!({ "task": task.id.0 }));
+    assert!(!is_error, "{text}");
+    assert!(w.store.task(task.id).unwrap().keep, "keep is set");
+    let events = w.events_after(mark);
+    let set = events
+        .iter()
+        .find(|event| event.kind == headwork_store::EVENT_KEEP_SET)
+        .unwrap();
+    assert_eq!(set.actor, Actor::Console, "{set:?}");
+    assert_eq!(set.data["via"], "console", "{set:?}");
+    let (is_error, text) = w.console("task_close", &json!({ "task": task.id.0 }));
+    assert!(!is_error, "{text}");
+    assert!(
+        !w.store.task(task.id).unwrap().keep,
+        "release still clears it"
+    );
+}
+
+#[test]
+fn task_keep_refuses_a_dropped_task_and_an_unknown_one() {
+    let mut w = world();
+    let task = plain_task(&mut w, "gone");
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let (is_error, text) = w.console("task_drop", &json!({ "task": task.id.0, "reason": "x" }));
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": task.id.0 }));
+    assert!(is_error, "{text}");
+    assert!(!w.store.task(task.id).unwrap().keep, "not standing");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": 999 }));
+    assert!(is_error, "{text}");
+}
+
+#[test]
 fn task_close_of_a_queued_standing_session_releases_and_closes_it() {
     let mut w = world();
     let task = task_kept(&mut w, "workshop", "task", true);
@@ -918,4 +975,76 @@ fn blocking_a_blocked_item_replaces_the_note_and_a_refused_start_names_the_next_
     assert!(!is_error, "{text}");
     let (_, shown) = w.console("item_show", &json!({ "id": id }));
     assert!(shown.contains("\"status\": \"backlog\""), "{shown}");
+}
+
+#[test]
+fn task_keep_refuses_a_review_task_and_a_start_past_the_standing_cap() {
+    let mut w = world();
+    let review = task_of_kind(&mut w, "reviewer", "review");
+    let first = task_kept(&mut w, "one", "task", true);
+    task_kept(&mut w, "two", "task", true);
+    task_kept(&mut w, "three", "task", true);
+    let over = plain_task(&mut w, "four");
+    for task in [&review, &first, &over] {
+        w.store
+            .set_task_close(
+                task.id,
+                headwork_core::CloseMode::Confirm,
+                headwork_core::DecidedBy::User,
+                Actor::User,
+            )
+            .unwrap();
+    }
+    let (is_error, text) = w.console("task_keep", &json!({ "task": review.id.0 }));
+    assert!(is_error && text.contains("review task"), "{text}");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": over.id.0 }));
+    assert!(
+        is_error && text.contains("capped at `[standing] max` = 3") && text.contains("demo-one"),
+        "{text}"
+    );
+    assert!(!w.store.task(over.id).unwrap().keep, "not standing");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": first.id.0 }));
+    assert!(!is_error, "a standing session stays one at the cap: {text}");
+}
+
+#[test]
+fn task_keep_refuses_a_part() {
+    let mut w = world();
+    let request = |slug: &str| headwork_core::TaskRequest {
+        project: headwork_core::ProjectName::new("demo").unwrap(),
+        slug: headwork_core::Slug::new(slug).unwrap(),
+        kind: "task".to_owned(),
+        model: Some(headwork_core::Model::Sonnet),
+        effort: None,
+        in_main: false,
+        keep: false,
+        close: headwork_core::CloseMode::Confirm,
+        review: None,
+        decision: None,
+        merge: headwork_core::MergeMode::Ask,
+    };
+    let mut create = |slug: &str, shape| {
+        w.store
+            .create_task(
+                &w.config,
+                &headwork_store::NewTask {
+                    request: request(slug),
+                    brief_path: format!("briefs/demo-{slug}.md"),
+                    depends_on: None,
+                    permission_mode: headwork_core::PermissionMode::Auto,
+                    shape,
+                    holds: headwork_core::backlog::TaskHolds::default(),
+                },
+                Actor::User,
+            )
+            .unwrap()
+    };
+    let lead = create("lead", headwork_core::TaskShape::Lead);
+    let part = create(
+        "lead-piece",
+        headwork_core::TaskShape::Part { parent: lead.id },
+    );
+    let (is_error, text) = w.console("task_keep", &json!({ "task": part.id.0 }));
+    assert!(is_error && text.contains("is a part"), "{text}");
+    assert!(!w.store.task(part.id).unwrap().keep, "not standing");
 }

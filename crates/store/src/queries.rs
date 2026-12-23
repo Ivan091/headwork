@@ -4,9 +4,9 @@ use headwork_core::backlog::TaskHolds;
 use headwork_core::lifecycle::{Dependency, FableGate, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
-    Actor, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode, MergeMode,
-    PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step, TaskName,
-    TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
+    Actor, AdmissionRefusal, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode,
+    MergeMode, PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step,
+    TaskName, TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
@@ -42,6 +42,10 @@ pub const EVENT_FLAGS_SET: &str = "flags-set";
 /// The event the user's release of a standing session logs when it clears the task's `keep`, with `via`: how the user
 /// released it (`cli`, `console`, `desk` or `tab`).
 pub const EVENT_KEEP_CLEARED: &str = "keep-cleared";
+
+/// The event the user's start or typed word logs when it sets a task's `keep`, with `via` (`start`, `cli`, `console`,
+/// `desk` or `tab`): how the user made it a standing session.
+pub const EVENT_KEEP_SET: &str = "keep-set";
 
 /// The event a refused flag change (`merge auto` that `check_merge` turned down) logs.
 pub const EVENT_FLAGS_REFUSED: &str = "flags-refused";
@@ -703,6 +707,55 @@ impl Store {
             Some(task),
             None,
             EVENT_KEEP_CLEARED,
+            &serde_json::json!({ "via": via }),
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Sets a task's `keep`, logging [`EVENT_KEEP_SET`] with `via`, and marks the rules of its live session unseen, so the
+    /// session's next prompt gets the `Standing session` rules. Returns whether it was off; a task already with `keep`
+    /// is left alone and logs nothing. Who may call it is the caller's check: only the user makes a standing session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownTask`] or the SQLite error.
+    pub fn set_task_keep(
+        &mut self,
+        task: TaskId,
+        via: &str,
+        actor: Actor,
+        max: u32,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let keep: Option<bool> = tx
+            .query_row(
+                "SELECT keep FROM tasks WHERE id = ?1",
+                params![task.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(keep) = keep else {
+            return Err(StoreError::UnknownTask(task.0));
+        };
+        if keep {
+            return Ok(false);
+        }
+        let holders = Self::standing_holders(&tx)?;
+        if max > 0 && u32::try_from(holders.len()).unwrap_or(u32::MAX) >= max {
+            return Err(AdmissionRefusal::StandingCap { max, holders }.into());
+        }
+        tx.execute("UPDATE tasks SET keep = 1 WHERE id = ?1", params![task.0])?;
+        tx.execute(
+            "UPDATE sessions SET rules_seen = 0 WHERE task_id = ?1 AND state = 'live'",
+            params![task.0],
+        )?;
+        insert_event(
+            &tx,
+            actor,
+            Some(task),
+            None,
+            EVENT_KEEP_SET,
             &serde_json::json!({ "via": via }),
         )?;
         tx.commit()?;

@@ -1266,3 +1266,28 @@ fn an_installed_dependency_is_allowed_only_on_an_item_of_the_headwork_project() 
     let all = json_items(&m, &[]);
     assert_eq!(all[2]["deps"], serde_json::json!([1, 2]));
 }
+
+#[test]
+fn backlog_add_and_edit_take_keep_and_show_prints_it() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "Long work", "--keep"]);
+    assert!(m.ok(&["backlog", "show", "1"]).contains("keep: yes"));
+    m.ok(&["backlog", "edit", "1", "--keep", "off"]);
+    assert!(!m.ok(&["backlog", "show", "1"]).contains("keep: yes"));
+    m.ok(&["backlog", "edit", "1", "--keep", "on"]);
+    assert!(
+        m.ok(&["backlog", "show", "1", "--json"])
+            .contains("\"keep\": true")
+    );
+}
+
+#[test]
+fn backlog_start_keep_is_refused_for_a_silent_plan() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "Quiet work"]);
+    m.ok(&["backlog", "edit", "1", "--close", "silent"]);
+    let refused = m.run(&["backlog", "start", "1", "--keep"]);
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("keep is refused with close"), "{error}");
+}

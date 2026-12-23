@@ -277,6 +277,8 @@ pub struct ItemView {
     pub review: Option<i64>,
     /// How many times its task was respawned.
     pub respawns: u32,
+    /// Whether the task spawned for the item is a standing session.
+    pub keep: bool,
     /// The id of the task linked now.
     pub task_id: Option<i64>,
     /// The name of the task linked now.
@@ -656,7 +658,7 @@ impl Store {
             .query_row(
                 "SELECT i.id, i.project, i.section, i.text, i.notes, i.status, i.blocked_reason, i.blocked_note, i.owner,
                         i.not_before, i.due, i.done_on, i.done_note, i.kind, i.parent_id, i.brief, i.task_kind, i.model,
-                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added, i.results_read_at
+                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added, i.results_read_at, i.keep
                  FROM backlog_items i LEFT JOIN tasks k ON k.id = i.task_id WHERE i.id = ?1",
                 params![id],
                 |row| {
@@ -698,6 +700,7 @@ impl Store {
                         reports: Vec::new(),
                         outputs: ItemOutputs::default(),
                         results_read_at: row.get(25)?,
+                        keep: row.get(26)?,
                         unread: 0,
                         allow_ask: Vec::new(),
                         stalled: None,

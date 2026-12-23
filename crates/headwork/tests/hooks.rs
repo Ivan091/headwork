@@ -10463,6 +10463,88 @@ fn a_worker_never_releases_or_closes_its_own_standing_session() {
     );
 }
 
+fn keep_set(w: &World) -> Vec<EventRecord> {
+    w.events()
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_KEEP_SET)
+        .collect()
+}
+
+#[test]
+fn the_users_typed_keep_makes_a_live_task_standing_and_release_clears_it_again() {
+    let mut w = world("", false);
+    w.start();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "Keep!" })));
+    assert!(
+        text.contains("the user made this task a standing session")
+            && text.contains("## Standing session"),
+        "the reply carries the section: {text}"
+    );
+    assert!(w.store.task(w.task.id).unwrap().keep, "keep is set");
+    let set = keep_set(&w);
+    assert_eq!(set.len(), 1, "one keep-set event");
+    assert_eq!(set.first().unwrap().data["via"], "tab", "from the tab");
+    assert_eq!(set.first().unwrap().actor, Actor::User, "the user's words");
+    let next = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+    assert!(
+        next.contains("## Standing session") && !next.contains(CLOSING_HEADING),
+        "the next prompt renders the standing rules: {next}"
+    );
+    let again = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(
+        again.contains("already a standing session"),
+        "a second keep changes nothing: {again}"
+    );
+    assert_eq!(keep_set(&w).len(), 1, "still one event");
+    let released = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "release" })));
+    assert!(
+        released.contains("the user released this standing session"),
+        "{released}"
+    );
+    assert!(!w.store.task(w.task.id).unwrap().keep, "release clears it");
+    assert_eq!(keep_cleared(&w).len(), 1, "one keep-cleared event");
+}
+
+#[test]
+fn a_typed_keep_on_a_silent_or_dropped_task_changes_nothing() {
+    let mut w = world("", false);
+    w.start();
+    w.store
+        .set_task_close(
+            w.task.id,
+            CloseMode::Silent,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(text.contains("closes `silent`"), "{text}");
+    assert!(!w.store.task(w.task.id).unwrap().keep, "not standing");
+    assert!(keep_set(&w).is_empty(), "nothing logged");
+}
+
+#[test]
+fn a_worker_cannot_set_keep_on_itself() {
+    let mut w = world("", false);
+    w.start();
+    for actor in [Actor::Worker, Actor::Hook, Actor::Tick] {
+        let error = headwork::ops::standing::keep(
+            &mut w.store,
+            actor,
+            w.task.id,
+            headwork::ops::standing::KeepVia::Cli,
+            0,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("keep-not-user"),
+            "{actor}: {error:#}"
+        );
+    }
+    assert!(!w.store.task(w.task.id).unwrap().keep, "still not standing");
+    assert!(keep_set(&w).is_empty(), "nothing logged");
+}
+
 #[test]
 fn the_users_typed_release_clears_keep_and_hands_back_closing_yourself() {
     let mut w = world("", true);
@@ -11255,4 +11337,51 @@ fn a_message_that_resumes_no_own_subagent_does_not_count() {
         post_tool(&mut w, "SendMessage", &input, &response);
         assert!(stop_is_refused(&mut w), "{input} {response}");
     }
+}
+
+#[test]
+fn a_typed_keep_on_a_review_task_changes_nothing() {
+    let mut w = world_of("", "", false, "review");
+    w.start();
+    w.store
+        .set_task_close(
+            w.task.id,
+            CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(text.contains("review task"), "{text}");
+    assert!(!w.store.task(w.task.id).unwrap().keep, "not standing");
+}
+
+#[test]
+fn a_typed_silent_on_a_standing_session_changes_nothing() {
+    let mut w = world(LEADS, true);
+    w.start();
+    let before = w.store.task(w.task.id).unwrap().close;
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "silent" })));
+    assert!(text.contains("never closes silently"), "{text}");
+    assert_eq!(w.store.task(w.task.id).unwrap().close, before);
+}
+
+#[test]
+fn a_typed_keep_over_stale_rules_does_not_bring_back_closing_yourself() {
+    let mut w = world("", false);
+    w.start();
+    let session = w.store.hook_session(&w.session).unwrap().unwrap();
+    w.store
+        .set_rules_seen(&session.id, session.task_id, 0, 0)
+        .unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(
+        text.contains("## Standing session") && !text.contains(CLOSING_HEADING),
+        "{text}"
+    );
+    let next = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+    assert!(
+        next.contains("## Standing session") && !next.contains(CLOSING_HEADING),
+        "{next}"
+    );
 }

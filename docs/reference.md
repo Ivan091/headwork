@@ -545,6 +545,7 @@ Add an item, last
 - `--after`: An item this one waits for; repeatable. The new item is blocked until each is done
 - `--epic`: Add an epic, which groups items one level deep, instead of an item
 - `--parent`: Add the item as a child of this epic (its id)
+- `--keep`: Plan the item's task as a standing session: it stays open until you release it (`close`, or `release` typed in its tab). Only the user's own flag
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
@@ -592,6 +593,7 @@ Start an analyzed item: backlog to in progress. Refused for an item never analyz
 
 - `<id>`: The item's id
 - `--now`: Start an item never analyzed at once
+- `--keep`: Start the item's task as a standing session: it stays open until you release it (`close`, or `release` typed in its tab). Refused with a planned `close` of `silent`
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
@@ -704,6 +706,7 @@ Change an item
 - `--effort` (low|medium|high|xhigh|max): The planned effort; the flag table's when never set
 - `--migration` (on|off): Whether the task adds a numbered store migration (`on`), so a second such task of the project waits; `off` clears it
 - `--scene`: The me-sim scene the task works on, so a second task on the same scene waits; an empty value clears it
+- `--keep` (on|off): Whether the item's task starts as a standing session (`on`); `off` clears it. Only the user's own flag
 - `--allow-ask`: A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user sets it
 - `--no-allow-ask`: Clear the item's allowed commands; only the user sets them
 - `--json`: Print JSON instead of text

@@ -1,4 +1,4 @@
-//! The user's release of a standing session (a `keep` task): clears its `keep`, logged `keep-cleared` with how the
+//! The user's making and release of a standing session (a `keep` task): clears its `keep`, logged `keep-cleared` with how the
 //! user released it, then, for `headwork close` and `task_close`, closes it.
 //!
 //! Only the user releases one: from a plain terminal (`headwork close <name>`), through the console or the desk after
@@ -10,8 +10,8 @@
 
 use anyhow::Result;
 use headwork_adapters::git::{GitHost, GitHostError};
-use headwork_core::{Actor, TaskState};
-use headwork_store::{Store, StoreError, TaskId};
+use headwork_core::{Actor, CloseMode, REVIEW_KIND, TaskShape, TaskState};
+use headwork_store::{Store, StoreError, Task, TaskId};
 
 use super::Env;
 use super::close::{
@@ -55,6 +55,101 @@ impl ReleaseVia {
             Actor::Worker | Actor::Hook | Actor::Tick => None,
         }
     }
+}
+
+/// How the user made a task a standing session, as the `keep-set` event records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepVia {
+    /// `headwork backlog add|start --keep` from a plain terminal.
+    Cli,
+    /// The console's `backlog_add`, `backlog_start` or `task_keep`, after the user's go.
+    Console,
+    /// The desk's `backlog_add`, `backlog_start` or `task_keep`, after the user's go.
+    Desk,
+    /// The user typed `keep` in the task's tab.
+    Tab,
+}
+
+impl KeepVia {
+    /// The word the event records.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Console => "console",
+            Self::Desk => "desk",
+            Self::Tab => "tab",
+        }
+    }
+
+    /// How `actor` makes a standing session: the user's own terminal, the console or the desk; `None` for every actor
+    /// that never does (a worker, a hook, the tick).
+    #[must_use]
+    pub const fn of_actor(actor: Actor) -> Option<Self> {
+        match actor {
+            Actor::User => Some(Self::Cli),
+            Actor::Console => Some(Self::Console),
+            Actor::Desk => Some(Self::Desk),
+            Actor::Worker | Actor::Hook | Actor::Tick => None,
+        }
+    }
+}
+
+/// The refusal of a `keep` by an actor that is not the user.
+pub const KEEP_NOT_USER: &str = "keep-not-user: only the user makes a standing session (`--keep` on `headwork backlog add|start`, \
+     `keep` through the console or the desk after the user's go, or `keep` typed in the task's tab)";
+
+/// Refuses `actor` unless it is the user, the console or the desk.
+///
+/// # Errors
+///
+/// A guard refusal naming the rule `keep-not-user`.
+pub fn check_may_keep(actor: Actor) -> Result<()> {
+    if KeepVia::of_actor(actor).is_none() {
+        return Err(Refusal::guard(KEEP_NOT_USER).into());
+    }
+    Ok(())
+}
+
+/// Why `task` cannot become a standing session: it is over, it closes `silent`, or it is a part or a review task;
+/// `None` when it can, a standing session included.
+#[must_use]
+pub fn keep_refusal(task: &Task) -> Option<String> {
+    if matches!(
+        task.state,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped
+    ) {
+        return Some(format!("{} is {}", task.name, task.state));
+    }
+    if task.close == CloseMode::Silent {
+        return Some(format!(
+            "{} closes `silent`, which a standing session never does",
+            task.name
+        ));
+    }
+    if matches!(task.shape, TaskShape::Part { .. }) {
+        return Some(format!(
+            "{} is a part, which ends with its lead's task",
+            task.name
+        ));
+    }
+    (task.kind == REVIEW_KIND)
+        .then(|| format!("{} is a review task, which ends with its review", task.name))
+}
+
+/// Sets the `keep` of task `id` for the user. Returns whether it was off.
+///
+/// # Errors
+///
+/// Fails with a guard refusal (`keep-not-user`) when `actor` is not the user, the console or the desk, as bad input when
+/// [`keep_refusal`] names a reason, when `max` standing sessions already live (`0` is no cap), or when the store fails.
+pub fn keep(store: &mut Store, actor: Actor, id: TaskId, via: KeepVia, max: u32) -> Result<bool> {
+    check_may_keep(actor)?;
+    let task = store.task(id)?;
+    if let Some(reason) = keep_refusal(&task) {
+        return Err(Refusal::bad_input(reason).into());
+    }
+    Ok(store.set_task_keep(id, via.as_str(), actor, max)?)
 }
 
 /// Whether `actor` may release a standing session: the user, or the console or desk acting on the user's go.
