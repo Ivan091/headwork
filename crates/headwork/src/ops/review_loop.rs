@@ -9,11 +9,12 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use headwork_core::backlog::OutputKind;
 use headwork_core::digest::{DecidedBy, DecidedFact};
 use headwork_core::review::{
-    Candidate, DisputeCall, FindingText, Instance, LevelSpec, Limits, ListReason, NodeId, Progress,
-    ReviewTarget, ReviewTrigger, ReviewerView, Seen, compose, meets_floor, members, ready,
-    repeat_of, round_complete, round_due, round_scope, select, settle_dispute,
+    Candidate, DisputeCall, FindingText, Instance, LevelSpec, Limits, ListReason, Material, NodeId,
+    Progress, ReviewTarget, ReviewTrigger, ReviewerView, Seen, Ticket, compose, meets_floor,
+    members, ready, repeat_of, round_complete, round_due, round_scope, select, settle_dispute,
 };
 use headwork_core::{
     Actor, FindingVerdict, NodeState, Resolution, ReviewState, Severity, UnsettledFallback,
@@ -330,6 +331,33 @@ fn due(store: &Store, loaded: &LoadedFlow, review: &ReviewRow) -> Result<bool> {
     ))
 }
 
+/// What was asked of the reviewed task: the stored brief of the one item it works on, else that item's text, else the
+/// brief the task was spawned from; with the decisions recorded on the item.
+fn ticket_of(store: &Store, review: &ReviewRow) -> Result<Ticket> {
+    let filled = |text: String| Some(text).filter(|text| !text.trim().is_empty());
+    let mut ticket = Ticket::default();
+    if let Some(item) = store.task_items(review.task_id.0)?.single() {
+        ticket.asked = match store.backlog_plan(item)?.brief.and_then(filled) {
+            Some(brief) => Some(brief),
+            None => filled(store.backlog_item(item)?.draft.text),
+        };
+        ticket.decisions = store
+            .item_outputs(item)?
+            .current
+            .into_iter()
+            .rev()
+            .filter(|output| output.kind == OutputKind::Decision.as_str())
+            .map(|output| output.body)
+            .collect();
+    }
+    if ticket.asked.is_none() {
+        ticket.asked = std::fs::read_to_string(store.task(review.task_id)?.brief_path)
+            .ok()
+            .and_then(filled);
+    }
+    Ok(ticket)
+}
+
 fn place(finding: &FindingRow) -> Option<String> {
     finding.file.as_ref().map(|file| {
         finding
@@ -389,6 +417,11 @@ pub fn next(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Next> {
             })
             .collect();
         let prompt = loaded.prompt(node).map_err(anyhow::Error::msg)?;
+        let ticket = loaded
+            .flow
+            .shows_ticket(node, &texts)
+            .then(|| ticket_of(store, &review))
+            .transpose()?;
         nodes.push(NodeToRun {
             node: node.id.to_string(),
             item: instance.item,
@@ -404,7 +437,10 @@ pub fn next(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Next> {
                 loaded.flow.level(level),
                 &target,
                 &review.focus,
-                &texts,
+                Material {
+                    findings: &texts,
+                    ticket: ticket.as_ref(),
+                },
             ),
         });
     }

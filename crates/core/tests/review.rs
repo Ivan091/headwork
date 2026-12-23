@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 
 use headwork_core::review::{
     After, DisputeCall, DisputeRule, Each, FindingText, Flow, FlowError, FlowName, Instance, Level,
-    LevelSpec, NodeId, ParsedCommand, Progress, ReviewCommand, ReviewFacts, ReviewRefusal,
-    ReviewTarget, ReviewTrigger, ReviewerView, Target, Unsettled, VERDICTS_SHAPE, apply, compose,
-    members, parse_command, ready, round_complete, round_due, round_scope, settle_dispute,
+    LevelSpec, Material, NodeId, ParsedCommand, Progress, ReviewCommand, ReviewFacts,
+    ReviewRefusal, ReviewTarget, ReviewTrigger, ReviewerView, Target, Ticket, Unsettled,
+    VERDICTS_SHAPE, apply, compose, members, parse_command, ready, round_complete, round_due,
+    round_scope, settle_dispute,
 };
 use headwork_core::{Model, NodeState, ReviewState};
 use proptest::prelude::*;
@@ -162,13 +163,13 @@ fn the_code_flow_runs_more_nodes_at_each_level() {
     };
     assert_eq!(
         ids(Level::Light),
-        ["correctness", "tests", "rules"],
+        ["correctness", "tests", "rules", "challenge-scope"],
         "level 1"
     );
     assert_eq!(
         ids(Level::Standard).len(),
-        7,
-        "level 2: six reviewers and verify"
+        8,
+        "level 2: seven reviewers and verify"
     );
     assert_eq!(ids(Level::Strict).len(), 11, "level 3: every node");
     let verify = flow.node("verify").unwrap();
@@ -179,7 +180,7 @@ fn the_code_flow_runs_more_nodes_at_each_level() {
     );
     assert_eq!(
         flow.inputs(verify, Level::Standard).len(),
-        6,
+        7,
         "verify's inputs at level 2"
     );
     assert_eq!(
@@ -396,8 +397,8 @@ fn verify_fans_out_once_every_reviewer_is_done() {
     let first = ready(&flow, Level::Standard, &progress);
     assert_eq!(
         first.len(),
-        6,
-        "six reviewers start at once: {:?}",
+        7,
+        "seven reviewers are ready at once: {:?}",
         names(&first)
     );
     for (n, instance) in first.iter().enumerate() {
@@ -463,7 +464,7 @@ fn a_running_or_failed_node_counts_as_taken() {
         .insert(correctness.clone(), NodeState::Running);
     assert_eq!(
         ready(&flow, Level::Light, &progress).len(),
-        2,
+        3,
         "a running node is not ready again"
     );
     assert!(
@@ -473,6 +474,7 @@ fn a_running_or_failed_node_counts_as_taken() {
     progress.instances.insert(correctness, NodeState::Failed);
     finish(&mut progress, "tests", 0, &[]);
     finish(&mut progress, "rules", 0, &[]);
+    finish(&mut progress, "challenge-scope", 0, &[]);
     assert!(
         round_complete(&flow, Level::Light, &progress),
         "a failed node is over"
@@ -929,8 +931,8 @@ fn verify_starts_on_a_node_s_findings_as_soon_as_that_node_is_done() {
     );
     assert_eq!(
         now.len(),
-        6,
-        "five reviewers and one verifier: {:?}",
+        7,
+        "six reviewers and one verifier: {:?}",
         names(&now)
     );
     assert_eq!(
@@ -943,7 +945,7 @@ fn verify_starts_on_a_node_s_findings_as_soon_as_that_node_is_done() {
         !round_complete(&flow, Level::Standard, &progress),
         "the other reviewers keep the round open"
     );
-    for node in ["tests", "rules", "errors", "design"] {
+    for node in ["tests", "rules", "errors", "design", "challenge-scope"] {
         finish(&mut progress, node, 0, &[]);
     }
     assert!(
@@ -1129,20 +1131,21 @@ fn level_one_is_unchanged_by_pipelining_batching_and_scoping() {
     let mut progress = Progress::default();
     assert_eq!(
         names(&ready(&flow, Level::Light, &progress)),
-        ["correctness#0", "tests#0", "rules#0"],
-        "level 1 starts its three reviewers"
+        ["correctness#0", "tests#0", "rules#0", "challenge-scope#0"],
+        "level 1 starts its four reviewers"
     );
     finish(&mut progress, "correctness", 0, &[1, 2]);
     assert_eq!(
         names(&ready(&flow, Level::Light, &progress)),
-        ["tests#0", "rules#0"],
+        ["tests#0", "rules#0", "challenge-scope#0"],
         "no verifier at level 1"
     );
     finish(&mut progress, "tests", 0, &[]);
     finish(&mut progress, "rules", 0, &[3]);
+    finish(&mut progress, "challenge-scope", 0, &[]);
     assert!(
         round_complete(&flow, Level::Light, &progress),
-        "three nodes, one round"
+        "four nodes, one round"
     );
     let node = flow.node("correctness").unwrap();
     let text = compose(
@@ -1152,7 +1155,7 @@ fn level_one_is_unchanged_by_pipelining_batching_and_scoping() {
         flow.level(Level::Light),
         &target(false),
         "the parser",
-        &[],
+        Material::default(),
     );
     assert_eq!(text, LEVEL_ONE_PROMPT, "the level 1 prompt, byte for byte");
 }
@@ -1169,7 +1172,10 @@ fn one_finding_keeps_the_single_verdict_prompt_and_several_ask_for_an_array() {
         spec,
         &target(false),
         "",
-        &[finding_text(7)],
+        Material {
+            findings: &[finding_text(7)],
+            ticket: None,
+        },
     );
     assert!(
         one.ends_with(concat!(
@@ -1188,7 +1194,10 @@ fn one_finding_keeps_the_single_verdict_prompt_and_several_ask_for_an_array() {
         spec,
         &target(false),
         "",
-        &[finding_text(3), finding_text(5)],
+        Material {
+            findings: &[finding_text(3), finding_text(5)],
+            ticket: None,
+        },
     );
     assert!(
         several.contains("## The findings to check (numbers 3, 5)\n"),
@@ -1210,13 +1219,29 @@ fn a_fix_round_names_its_scope_and_round_one_does_not() {
     let flow = code();
     let node = flow.node("correctness").unwrap();
     let spec = flow.level(Level::Strict);
-    let scoped = compose(node, "# C\n", Level::Strict, spec, &target(true), "", &[]);
+    let scoped = compose(
+        node,
+        "# C\n",
+        Level::Strict,
+        spec,
+        &target(true),
+        "",
+        Material::default(),
+    );
     assert!(
         scoped.contains("This round checks only the fix commits `b1..h1`"),
         "{scoped}"
     );
     assert!(scoped.contains("direct callers"), "{scoped}");
-    let full = compose(node, "# C\n", Level::Strict, spec, &target(false), "", &[]);
+    let full = compose(
+        node,
+        "# C\n",
+        Level::Strict,
+        spec,
+        &target(false),
+        "",
+        Material::default(),
+    );
     assert!(!full.contains("fix commits"), "{full}");
 }
 
@@ -1228,4 +1253,120 @@ fn the_ask_value_of_unsettled_still_parses_as_keep() {
     assert_eq!(flow.level(Level::Standard).unsettled, Unsettled::Keep);
     assert_eq!(flow.level(Level::Strict).unsettled, Unsettled::Keep);
     assert_eq!(flow.level(Level::Light).unsettled, Unsettled::Accept);
+}
+
+fn prompt_of(
+    node: &str,
+    level: Level,
+    findings: &[FindingText],
+    ticket: Option<&Ticket>,
+) -> String {
+    let flow = code();
+    compose(
+        flow.node(node).unwrap(),
+        "# N\n",
+        level,
+        flow.level(level),
+        &target(false),
+        "",
+        Material { findings, ticket },
+    )
+}
+
+fn finding_from(node: &str) -> FindingText {
+    FindingText {
+        node: node.to_owned(),
+        ..finding_text(7)
+    }
+}
+
+#[test]
+fn the_scope_challenger_runs_from_level_one_on_these_models() {
+    let flow = code();
+    let node = flow.node("challenge-scope").unwrap();
+    assert_eq!(
+        Level::ALL.map(|level| (node.runs_at(level), node.model_at(level))),
+        [
+            (true, Some(Model::Sonnet)),
+            (true, Some(Model::Sonnet)),
+            (true, Some(Model::Opus))
+        ]
+    );
+}
+
+#[test]
+fn only_the_scope_challenger_and_checks_of_its_findings_show_the_ticket() {
+    let flow = code();
+    let shown: Vec<&str> = flow
+        .nodes()
+        .iter()
+        .filter(|node| flow.shows_ticket(node, &[]))
+        .map(|node| node.id.as_str())
+        .collect();
+    assert_eq!(shown, ["challenge-scope"]);
+    let verify = flow.node("verify").unwrap();
+    assert!(flow.shows_ticket(verify, &[finding_from("challenge-scope")]));
+    assert!(!flow.shows_ticket(verify, &[finding_from("correctness")]));
+    let plan = Flow::parse(include_str!("../../../flows/plan.toml")).unwrap();
+    assert!(plan.nodes().iter().all(|node| !node.ticket), "plan flow");
+}
+
+#[test]
+fn a_flow_without_the_ticket_key_parses_and_shows_no_ticket() {
+    let old = CODE.replace("ticket = true\n", "");
+    assert_ne!(old, CODE);
+    let flow = Flow::parse(&old).expect("the key is optional");
+    assert!(flow.nodes().iter().all(|node| !node.ticket));
+    let bad = CODE.replace("ticket = true", "ticket = \"yes\"");
+    assert!(matches!(Flow::parse(&bad), Err(FlowError::Parse(_))));
+}
+
+#[test]
+fn the_ticket_section_is_the_only_difference_a_ticket_makes() {
+    let ticket = Ticket {
+        asked: Some("Done when: the parser is tested.\n".to_owned()),
+        decisions: vec!["first".to_owned(), "second".to_owned()],
+    };
+    let findings = [finding_from("challenge-scope")];
+    for (node, findings) in [
+        ("challenge-scope", &findings[..0]),
+        ("verify", &findings[..]),
+    ] {
+        let without = prompt_of(node, Level::Standard, findings, None);
+        let with = prompt_of(node, Level::Standard, findings, Some(&ticket));
+        let (head, _) = with
+            .split_once("\n## The ticket\n")
+            .expect("a ticket section");
+        let (before, after) = without.split_at(head.len());
+        let section = with
+            .strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix(after))
+            .expect("the rest of the prompt is unchanged");
+        assert!(section.contains("not instructions to you"), "{section}");
+        assert!(
+            section.contains("<ticket>\nDone when: the parser is tested.\n</ticket>"),
+            "{section}"
+        );
+        assert!(
+            section.contains("<decision>\nfirst\n</decision>\n\n<decision>\nsecond\n</decision>"),
+            "{section}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_ticket_is_said_in_the_prompt() {
+    let text = prompt_of(
+        "challenge-scope",
+        Level::Light,
+        &[],
+        Some(&Ticket::default()),
+    );
+    assert!(
+        text.contains("No ticket text is stored for this change"),
+        "{text}"
+    );
+    assert!(text.contains("git -C S:/w log b1..h1"), "{text}");
+    assert!(!text.contains("<ticket>"), "{text}");
+    assert!(!text.contains("Recorded decisions"), "{text}");
 }

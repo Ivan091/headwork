@@ -27,7 +27,8 @@ pub use policy::{
     select, weight,
 };
 pub use prompt::{
-    FINDINGS_SHAPE, FindingText, ReviewTarget, VERDICT_SHAPE, VERDICTS_SHAPE, compose,
+    FINDINGS_SHAPE, FindingText, Material, ReviewTarget, Ticket, VERDICT_SHAPE, VERDICTS_SHAPE,
+    compose,
 };
 pub use schedule::{Instance, Progress, members, ready, round_complete, round_scope};
 pub use state::{
