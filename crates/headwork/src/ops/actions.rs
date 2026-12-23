@@ -108,7 +108,7 @@ pub enum ItemVerb {
     StartNow,
     /// Park an analysis under review back in the backlog.
     Later,
-    /// Respawn the task of an item whose task was lost or ended partial.
+    /// Respawn the task of an item whose task was lost or ended partial, or that is in progress with no live task.
     Retry,
     /// Take a blocked item back to where it was.
     Unblock,

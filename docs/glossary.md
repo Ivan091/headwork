@@ -69,7 +69,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | drop / cancel (task) | `task_drop` and `task_cancel` (console tools) both drop the task and close it; they differ only in the reason recorded (`task_drop` takes one, default "dropped from the console"). |
 | backlog cancel | The item becomes `cancelled`. |
 | backlog later | A blocked item goes back to the backlog. |
-| backlog retry | Respawns a `task_lost` or `partial` item. |
+| backlog retry | Respawns a `task_lost` or `partial` item, or one in progress with no live task. |
 | reap / clean | End stray processes / remove the worktrees of merged or closed tasks. |
 | park / resume / restart | Machine-level: stop everything at a safe point / bring it back / both, with a tick restart in between. |
 

@@ -54,7 +54,7 @@ headwork backlog unblock <id>
 headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
-headwork backlog retry <id>          # respawn an item blocked task_lost or partial (section 15)
+headwork backlog retry <id>          # respawn an item that is blocked task_lost or partial, or stranded (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
 headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
@@ -233,8 +233,9 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | any open item with no live task | `blocked` (`paused`) | user (`backlog block --reason paused --note "<why>"`); never a worker (`item_block` does not offer it); a blocked item may be paused too, and its earlier block is kept in the event (see Paused) |
 | `blocked` (`paused`) | the block before the pause, else the status before | user (`backlog unblock`); a worker's `item_unblock` and headwork are refused (`PausedByUser`) |
 | `blocked` (`depends`, `dep_cancelled`) | `blocked` (`dep_paused`), and back | headwork only, keeping the status before the block (section 11) |
-| `blocked` | the status before; but `backlog` for a `decision` or `event` block that came from `in_progress` when no live task is linked (not an epic, not an analysis block) | user (`backlog unblock`), worker on its own item (`item_unblock`, its own task is live, so it returns to `in_progress`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
+| `blocked` | the status before; but `backlog` for any block but a dependency one that came from `in_progress` when no live task is linked (not an epic, not an analysis block) | user (`backlog unblock`), worker on its own item (`item_unblock`, its own task is live, so it returns to `in_progress`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
 | `blocked` (`task_lost`, `partial`) | `in_progress` | user, headwork: a respawn |
+| `blocked` (`task_lost`, `partial`) | `backlog` (an epic: `in_progress`) | user (`backlog unblock`) with no live task: the item starts again as any in the backlog, a plain item by its go or `backlog start`, an epic's child, a re-plan too, by its runner |
 | `backlog`, `in_progress`, `blocked` with no live task | `cancelled` | user (`backlog cancel`); explorer on its epic's `backlog` and `blocked` children (`plan_cancel`) |
 | `done`, `cancelled` | `backlog` | user (`backlog reopen`, `backlog_reopen`), clearing `done_on` and `done_note` and ending the link (a done item may still be linked to its merged task) |
 
@@ -252,8 +253,8 @@ every such item, inside the transition):
 | `merged` | `done` today, note `task <name> merged <urls>`; the link stays while the task lives (move kind `merge_finish`) |
 | `closed` by the task itself (its `done`, or the close after a merge; the item never saw `merged`) | `done`, note `task <name> merged <urls>`, or `task <name>, no pull request` |
 | `closed` by the user (`force-close`: `headwork close <name>`, the console's `task_close`; for a standing session the checked close after its release) with merged pull requests, or after a `done` report (newest report `done`, or a stored `report` output) | `done`, as above |
-| `closed` by the user with no merged pull request and no done report | `blocked` (`task_lost`), note `task <name> closed, no pull request`, with `: <summary>` of the worker's newest report when that was `blocked` (one line, no brackets); back to `in_progress` on unblock, link ended |
-| `dropped`, `failed` | `blocked` (`task_lost`), note `task <name> dropped` or `failed`, back to `in_progress` on unblock, link ended; but `done` with the merged note when the task had merged pull requests (it took its merged item back for a later pull request) |
+| `closed` by the user with no merged pull request and no done report | `blocked` (`task_lost`), note `task <name> closed, no pull request`, with `: <summary>` of the worker's newest report when that was `blocked` (one line, no brackets); back to `backlog` on unblock (an epic: `in_progress`), link ended |
+| `dropped`, `failed` | `blocked` (`task_lost`), note `task <name> dropped` or `failed`, back to `backlog` on unblock (an epic: `in_progress`), link ended; but `done` with the merged note when the task had merged pull requests (it took its merged item back for a later pull request) |
 | any other state | no change |
 
 When the ending task is the item's analyzer (section 15), `on_analyzer_end` replaces this table: `merged` or `closed`
@@ -269,8 +270,8 @@ The other items linked to the task (`on_linked_end`): when a merged task goes ba
 request), its `done` items go back to `in_progress` (move kind `unfinish`: link kept, done date cleared). When the task is
 `closed`, `dropped` or `failed`, a `done` item loses its link and its note becomes `task <name> merged <every merged
 url>`, and a `blocked` item loses its link and keeps its block (move kind `unlink`, target `Unlink`, logged as
-`backlog-moved` with the same `from` and `to`) (an unblock of a `task_lost` item returns it to `in_progress` with
-no task, which `spawn --backlog` takes). A `cancelled` item is never touched. A move the guard refuses there is
+`backlog-moved` with the same `from` and `to`) (an unblock of a `task_lost` item returns it to the `backlog`,
+for its starter to pick up). A `cancelled` item is never touched. A move the guard refuses there is
 logged as `backlog-move-refused` and never fails the task's transition.
 
 Every allowed move carries its link and date effects (`ItemMove::link`, `ItemMove::dates`); the store only applies
@@ -1029,11 +1030,11 @@ At a resume, an item whose lost task was its analyzer is never respawned: it sta
 it as "its analyzer was lost; re-analyze it" (`NotRespawned::Reanalyze`).
 
 **Retry** (`ops::resume_backlog::retry`, `backlog retry`) is the user's respawn of
-an analyzed plain top-level item blocked `task_lost` or `partial`: the resume's own respawn (brief from the stored plan,
+an analyzed plain top-level item blocked `task_lost` or `partial`, or of an item `in_progress` with no live task (stranded): the resume's own respawn (brief from the stored plan,
 "Before the restart" handoff, undo of a half-spawned task, `count_respawn`), without the resume's respawn cap or its rule
 for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
-`core::backlog::retry_refusal`: it refuses an item not blocked by a lost or partial task, an epic's child (its runner
-respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
+`core::backlog::retry_refusal`: it refuses an item neither blocked by a lost or partial task nor stranded, a blocked epic's child (its runner
+respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. A stranded item may be an epic's child: its runner never picks an item in progress up again, so the retry respawns it. A stranded item is refused while a live task holds its runner name, or for ten minutes after a runner claimed it, so it never gets a second task. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
 `backlog start`. A retry also revives an in-progress item whose linked task is `interrupted` by `process-lost` with its session `gone`
 (`core::backlog::retry_route`, `Revival`): the task is resumed in a fresh session at once through `resume::resume_interrupted`, and an
 `auto-resume` event is logged, so the tick's 12 h cap counts it. It is refused with the reason while dispatch is paused (or the machine is not

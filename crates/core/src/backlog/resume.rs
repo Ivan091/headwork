@@ -107,8 +107,10 @@ pub struct RetryFacts {
     pub kind: ItemKind,
     /// What a respawn of it starts from.
     pub plan: RetryPlan,
-    /// Whether the task its block names was its analyzer.
+    /// Whether the task its block names, or the one it was stranded by, was its analyzer.
     pub lost_analyzer: bool,
+    /// Whether it is in progress with no live task: nothing works on it and no starter picks it up.
+    pub stranded: bool,
     /// Whether the task linked to it, when interrupted by a lost session, can be resumed now.
     pub revival: Revival,
 }
@@ -151,9 +153,10 @@ pub enum RetryPlan {
 /// Why the user's retry of an item is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RetryRefusal {
-    /// It is not blocked `task_lost` or `partial`.
+    /// It is not blocked `task_lost` or `partial`, and it is not in progress without a live task.
     #[error(
-        "is not blocked by a lost or partial task and its task is not interrupted by a lost session: only such an item is retried"
+        "is not blocked by a lost or partial task, is not in progress without a live task and its task \
+         is not interrupted by a lost session: only such an item is retried"
     )]
     NotLost,
     /// It belongs to an epic, whose runner respawns it.
@@ -185,7 +188,8 @@ pub enum RetryRefusal {
 
 /// Why the user may not retry an item, or `None` when the retry is admitted.
 ///
-/// Checked in this order: it is blocked `task_lost` or `partial`, it belongs to no epic, it is no epic, it was analyzed or
+/// Checked in this order: it is blocked `task_lost` or `partial` or is in progress with no live task, it belongs to no epic
+/// (a stranded child is admitted: its runner never picks an item in progress up again), it is no epic, it was analyzed or
 /// its lost task's brief is readable (an item spawned straight from a brief respawns from it),
 /// and the task it lost was not its analyzer (a retry never starts work no one reviewed).
 ///
@@ -194,12 +198,13 @@ pub enum RetryRefusal {
 /// counted as a respawn all the same.
 #[must_use]
 pub const fn retry_refusal(facts: &RetryFacts) -> Option<RetryRefusal> {
-    if !matches!(
+    let lost = matches!(
         facts.block,
         Some(BlockReason::TaskLost | BlockReason::Partial)
-    ) {
+    );
+    if !lost && !facts.stranded {
         Some(RetryRefusal::NotLost)
-    } else if facts.has_parent {
+    } else if facts.has_parent && !facts.stranded {
         Some(RetryRefusal::EpicChild)
     } else if matches!(facts.kind, ItemKind::Epic) {
         Some(RetryRefusal::Epic)
@@ -554,6 +559,7 @@ mod tests {
                     RetryPlan::Missing
                 },
                 lost_analyzer,
+                stranded: false,
                 revival: Revival::None,
             };
             assert_eq!(retry_refusal(&facts), want, "{facts:?}");
@@ -564,6 +570,7 @@ mod tests {
             kind: Item,
             plan: RetryPlan::TaskBrief,
             lost_analyzer: false,
+            stranded: false,
             revival: Revival::None,
         };
         assert_eq!(
@@ -603,6 +610,7 @@ mod tests {
             kind,
             plan: RetryPlan::Analyzed,
             lost_analyzer: false,
+            stranded: false,
             revival,
         })
     }
@@ -655,9 +663,38 @@ mod tests {
             kind: Item,
             plan: RetryPlan::Missing,
             lost_analyzer: false,
+            stranded: false,
             revival: Revival::None,
         };
         assert_eq!(retry_route(&never_analyzed), Err(RetryRefusal::NotAnalyzed));
+    }
+
+    #[test]
+    fn a_stranded_item_is_retried_and_a_stranded_child_too() {
+        let stranded = RetryFacts {
+            block: None,
+            has_parent: false,
+            kind: ItemKind::Item,
+            plan: RetryPlan::Analyzed,
+            lost_analyzer: false,
+            stranded: true,
+            revival: Revival::None,
+        };
+        assert_eq!(retry_route(&stranded), Ok(RetryRoute::Respawn));
+        assert_eq!(
+            retry_route(&RetryFacts {
+                has_parent: true,
+                ..stranded
+            }),
+            Ok(RetryRoute::Respawn)
+        );
+        assert_eq!(
+            retry_route(&RetryFacts {
+                kind: ItemKind::Epic,
+                ..stranded
+            }),
+            Err(RetryRefusal::Epic)
+        );
     }
 
     #[test]

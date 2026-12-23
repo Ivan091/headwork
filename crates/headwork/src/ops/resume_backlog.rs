@@ -12,9 +12,10 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use headwork_core::TaskState;
 use headwork_core::backlog::{
-    BackInProgress, BacklogActor, BacklogItem, BacklogSection, BlockReason, ItemKind, ItemStatus,
-    LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, RetryFacts,
-    RetryPlan, RetryRoute, Revival, StillBlocked, Target, block_note_from_error, resume_action,
+    BackInProgress, BacklogActor, BacklogItem, BacklogSection, BacklogStatus, BlockReason,
+    ItemKind, ItemStatus, LinkedState, LinkedTask, NotRespawned, Respawned, ResumeAction,
+    ResumeFacts, ResumeStanding, RetryFacts, RetryPlan, RetryRoute, Revival, StillBlocked, Target,
+    block_note_from_error, child_id_prefix, item_id_prefix, legacy_item_id_prefix, resume_action,
     retry_route,
 };
 use headwork_core::{DecidedBy, PermissionMode, TaskRequest};
@@ -302,7 +303,8 @@ impl Retried {
     }
 }
 
-/// The user's retry of a top-level plain item whose task was lost or ended partial (`docs/backlog.md`, section 15).
+/// The user's retry of a plain item whose task was lost or ended partial, or of an item in progress with no live task
+/// (`docs/backlog.md`, section 15).
 ///
 /// It is the same respawn a resume makes, with its brief, its "Before the restart" handoff, its undo of a half-spawned task and its
 /// respawn count. Who may be retried is the core guard [`retry_route`]: the resume's respawn cap and its rule for a
@@ -310,18 +312,31 @@ impl Retried {
 ///
 /// # Errors
 ///
-/// Refused as [`retry_route`] refuses (the item is not blocked as `task_lost` or `partial`, belongs to an epic or is
-/// one, was never analyzed, or lost its analyzer); fails as the respawn does.
+/// Refused as [`retry_route`] refuses (the item is neither blocked as `task_lost` or `partial` nor stranded, belongs to an
+/// epic while blocked or is one, was never analyzed, or lost its analyzer), and while a stranded item has a task
+/// starting for it; fails as the respawn does.
 pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     let item = store.backlog_item(id)?;
     let block = item.draft.status.block().map(|block| block.reason);
     let lost = matches!(block, Some(BlockReason::TaskLost | BlockReason::Partial));
-    let old_task = if lost { store.blocked_task(id)? } else { None };
-    let lost_analyzer = match old_task {
+    let stranded = item.draft.status == BacklogStatus::InProgress
+        && !item.task.as_ref().is_some_and(LinkedTask::is_live);
+    if stranded && item.kind != ItemKind::Epic {
+        refuse_while_starting(store, &item)?;
+    }
+    let named = if lost || stranded {
+        store.blocked_task(id)?
+    } else {
+        None
+    };
+    let named_analyzer = match named {
         Some(task) => store.is_analyzer(id, task)?,
         None => false,
     };
-    let plan = if store.item_analyzed(id)? {
+    let analyzed = store.item_analyzed(id)?;
+    let old_task = named.filter(|_| !(stranded && analyzed && named_analyzer));
+    let lost_analyzer = named_analyzer && old_task.is_some();
+    let plan = if analyzed {
         RetryPlan::Analyzed
     } else if match old_task {
         Some(task) => task_brief(&store.task(task)?).is_some(),
@@ -332,12 +347,7 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
         RetryPlan::Missing
     };
     let interrupted = match &item.task {
-        Some(linked)
-            if matches!(
-                item.draft.status,
-                headwork_core::backlog::BacklogStatus::InProgress
-            ) =>
-        {
+        Some(linked) if item.draft.status == BacklogStatus::InProgress => {
             Some(store.task(TaskId(linked.id))?)
         }
         _ => None,
@@ -352,6 +362,7 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
         kind: item.kind,
         plan,
         lost_analyzer,
+        stranded,
         revival,
     };
     match retry_route(&facts) {
@@ -371,6 +382,37 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
             })
         }
     }
+}
+
+/// Refuses the retry of a stranded item a task may be starting for: a live task holds its runner name, or a runner claimed
+/// it less than [`CLAIM_GRACE_S`](super::items::CLAIM_GRACE_S) ago.
+fn refuse_while_starting(store: &Store, item: &BacklogItem) -> Result<()> {
+    let id = item.id;
+    let prefixes = item.parent.map_or_else(
+        || {
+            vec![
+                item_id_prefix(id),
+                legacy_item_id_prefix(id),
+                respawn_slug(id),
+            ]
+        },
+        |epic| vec![child_id_prefix(epic, id)],
+    );
+    for prefix in prefixes {
+        if let Some(task) = store.live_task_runner_named(&item.draft.project, &prefix)? {
+            let name = store.task(task)?.name;
+            return Err(
+                Refusal::wrong_state(format!("#{id} task {name} already works on it")).into(),
+            );
+        }
+    }
+    if store.claimed_within(id, super::items::CLAIM_GRACE_S)? {
+        return Err(Refusal::wrong_state(format!(
+            "#{id} was just claimed by a runner and its task is starting: retry it later"
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 /// Whether a task can be resumed at once: it is interrupted by a lost session (`tick::lost_not_ended`) and neither a pause
@@ -607,7 +649,7 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         decided_by: DecidedBy::Judged,
     };
     let base = old.map_or_else(
-        || format!("backlog-{}", item.id),
+        || respawn_slug(item.id),
         |task| task.name.slug().as_str().to_owned(),
     );
     let request = planned_request(store, env, &item.draft.project, &stored, &defaults, &base)?;
@@ -616,6 +658,11 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         brief,
         epic: None,
     })
+}
+
+/// The slug of a respawn of item `id` that has no lost task to take one from.
+fn respawn_slug(id: i64) -> String {
+    format!("backlog-{id}")
 }
 
 /// The brief a task was spawned from, read from its file, when the file is still there and not empty.
