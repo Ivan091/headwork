@@ -68,7 +68,7 @@ jobs:
         run: |
           mkdir -p target/tmp/home
           cargo nextest archive --workspace --locked --archive-file nextest.tar.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nextest-archive
           path: |
@@ -92,7 +92,7 @@ jobs:
         with:
           shared-key: rust
           save-if: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: nextest-archive
       - name: note the system temp
@@ -122,7 +122,7 @@ jobs:
         run: bash scripts/system-temp.sh check
       - name: junit
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: junit-windows-${{ matrix.partition }}
           path: target/nextest/ci/junit.xml
@@ -169,7 +169,7 @@ jobs:
         run: bash scripts/system-temp.sh check
       - name: junit
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: junit-macos
           path: target/nextest/ci/junit.xml
@@ -227,7 +227,7 @@ jobs:
         run: |
           mkdir -p target/tmp/home
           cargo nextest archive --workspace --locked --archive-file nextest.tar.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nextest-archive-linux
           path: |
@@ -248,7 +248,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: nextest-archive-linux
       - name: keep the test stores in memory
@@ -276,7 +276,7 @@ jobs:
         run: bash scripts/system-temp.sh check
       - name: junit
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: junit-linux-${{ matrix.partition }}
           path: target/nextest/ci/junit.xml
