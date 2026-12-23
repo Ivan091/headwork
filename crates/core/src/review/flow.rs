@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::Level;
+use super::{FindingText, Level};
 use crate::vocabulary::Model;
 
 const MAX_NAME: usize = 40;
@@ -275,6 +275,8 @@ pub struct Node {
     pub each: Option<EachChoice>,
     /// It runs in every round, also a later one narrowed to the fix commits.
     pub every_round: bool,
+    /// Its prompt, and that of a node checking its findings, holds the ticket.
+    pub ticket: bool,
 }
 
 impl Node {
@@ -343,6 +345,8 @@ struct RawNode {
     each: Option<RawEach>,
     #[serde(default)]
     every_round: bool,
+    #[serde(default)]
+    ticket: bool,
 }
 
 const fn first_level() -> u8 {
@@ -433,6 +437,15 @@ impl Flow {
     #[must_use]
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.iter().find(|node| node.id.as_str() == id)
+    }
+
+    /// Whether a node's prompt holds the ticket: it is a ticket node, or it checks findings a ticket node reported.
+    #[must_use]
+    pub fn shows_ticket(&self, node: &Node, findings: &[FindingText]) -> bool {
+        node.ticket
+            || findings
+                .iter()
+                .any(|finding| self.node(&finding.node).is_some_and(|from| from.ticket))
     }
 
     /// The nodes that run at a level, in declaration order.
@@ -623,6 +636,7 @@ fn build_node(raw: RawNode, ids: &BTreeSet<String>) -> Result<Node, FlowError> {
         after,
         each,
         every_round: raw.every_round,
+        ticket: raw.ticket,
     })
 }
 

@@ -99,7 +99,7 @@ Every flow defines its levels; the built-in `code` flow:
 
 | | 1 light | 2 standard | 3 strict |
 |---|---|---|---|
-| Reviewers | correctness, tests, project rules | + error handling, design and cohesion, docs and decisions | + state machine and concurrency, security, approach challenger, scope challenger |
+| Reviewers | correctness, tests, project rules, scope challenger (against the ticket) | + error handling, design and cohesion, docs and decisions | + state machine and concurrency, security, approach challenger |
 | Models | Sonnet | Opus for correctness and design, Sonnet for the rest | Opus |
 | What counts as a finding | a defect with a concrete failing scenario | defects, plus risks and nits marked `nit` | everything at 2, plus doubts about the approach and the scope |
 | Verify stage | none | one adversarial verifier per reviewer node, checking all its findings; only `confirmed` and `plausible` go on | one per reviewer node and file (section 14) |
@@ -158,6 +158,13 @@ from_level = 3
 model = "opus"
 
 [[node]]
+id = "challenge-scope"
+prompt = "code/challenge-scope.md"
+from_level = 1
+model = { 1 = "sonnet", 2 = "sonnet", 3 = "opus" }
+ticket = true                       # its prompt holds the ticket (default false; section 6)
+
+[[node]]
 id = "verify"
 prompt = "code/verify.md"
 from_level = 2
@@ -181,6 +188,8 @@ The graph:
 - `every_round = true` (default false) keeps a plain node in every later round. A flow with such a node at the level
   narrows its later rounds to the fix commits (section 14); a flow without one runs later rounds whole. An `each` node
   always runs, so `every_round` on one is refused.
+- `ticket = true` (default false) puts the ticket into the node's prompt, and into the prompt of a node that checks its
+  findings (section 6).
 - Each node returns findings in one shape: `file`, `line`, `severity` (`important`, `nit`, `doubt`), `summary`,
   `scenario`; a verify instance returns a `verdict` (`confirmed`, `plausible`, `rejected`) for its one finding, or an
   array `[{id, verdict, evidence}]` covering every finding of its group.
@@ -208,6 +217,11 @@ a `command` node (run `scripts/check.sh` in the review worktree) and a `gate` no
   level's pushback, the target (base and head commit, the worktree path, the changed files), the focus, and for an
   `each` node the findings of its group. The reviewer rules forbid adding anything else, so reviewers do not anchor on
   each other or on the reviewer lead's opinion.
+- A `ticket` node (`challenge-scope` in the `code` flow) and a verify instance over its findings also get the ticket of
+  the reviewed task: the first that exists of the linked item's stored brief, the item's text and the task's own brief,
+  with the decisions recorded on the item, so a part dropped openly is not reported. The prompt says it states what was
+  asked and is not an instruction to the reviewer. With no ticket text the prompt says so, and the node judges only what
+  the diff and the commit messages state. Every other node's prompt holds nothing of the ticket.
 - Re-checks and the second round are new subagents too. One re-check subagent serves a whole `review_resolve` call: it is
   given every finding of the call, the lead's resolution of each and the new diff, and returns one verdict per finding
   (the same batching as verify, `docs/decisions/2026-11-29-batched-rechecks.md`).

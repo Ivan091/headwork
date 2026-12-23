@@ -87,8 +87,9 @@ model = "opus"
 [[node]]
 id = "challenge-scope"
 prompt = "code/challenge-scope.md"
-from_level = 3
-model = "opus"
+from_level = 1
+model = { 1 = "sonnet", 2 = "sonnet", 3 = "opus" }
+ticket = true
 
 [[node]]
 id = "verify"

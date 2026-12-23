@@ -5275,8 +5275,8 @@ fn a_level_one_review_runs_its_nodes_delivers_rechecks_the_fix_and_finishes() {
         .collect();
     assert_eq!(
         nodes,
-        ["correctness", "tests", "rules"],
-        "level 1 runs three reviewers"
+        ["correctness", "tests", "rules", "challenge-scope"],
+        "level 1 runs four reviewers"
     );
     let prompt = next["nodes"][0]["prompt"].as_str().unwrap();
     assert!(
@@ -5297,6 +5297,7 @@ fn a_level_one_review_runs_its_nodes_delivers_rechecks_the_fix_and_finishes() {
         ),
         node_done("tests", &json!({ "findings": [] })),
         node_done("rules", &json!({ "failed": "the subagent timed out" })),
+        node_done("challenge-scope", &json!({ "findings": [] })),
     ] {
         let (is_error, text) = w.tool(me.clone(), "review_node_done", &args);
         assert!(!is_error, "{text}");
@@ -5368,6 +5369,27 @@ fn a_level_one_review_runs_its_nodes_delivers_rechecks_the_fix_and_finishes() {
     assert_eq!(review.state, ReviewState::Done, "{review:?}");
 }
 
+/// Ends the `challenge-scope` reviewer that waited for a slot and returns the other nodes of `answer`.
+fn finish_waiting_scope_reviewer<'a>(
+    w: &mut World,
+    me: &Identity,
+    answer: &'a Value,
+) -> Vec<&'a Value> {
+    let (waited, others): (Vec<&Value>, Vec<&Value>) = answer["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .partition(|node| node["node"] == "challenge-scope");
+    assert_eq!(waited.len(), 1, "the seventh reviewer takes a freed slot");
+    let (is_error, said) = w.tool(
+        me.clone(),
+        "review_node_done",
+        &node_done("challenge-scope", &json!({ "findings": [] })),
+    );
+    assert!(!is_error, "{said}");
+    others
+}
+
 fn level_two_review_with_a_dispute(w: &mut World) -> (Identity, i64) {
     let part = started_review(w, 2);
     let me = reviewer(w, &part);
@@ -5381,7 +5403,7 @@ fn level_two_review_with_a_dispute(w: &mut World) -> (Identity, i64) {
     assert_eq!(
         nodes.len(),
         6,
-        "six reviewers before the verifier: {nodes:?}"
+        "six of the seven reviewers fit the slots: {nodes:?}"
     );
     for node in &nodes {
         let findings = if node == "design" {
@@ -5398,7 +5420,7 @@ fn level_two_review_with_a_dispute(w: &mut World) -> (Identity, i64) {
     }
     let (_, text) = w.tool(me.clone(), "review_next", &json!({}));
     let verify = json_of(&text);
-    let nodes = verify["nodes"].as_array().unwrap();
+    let nodes = finish_waiting_scope_reviewer(w, &me, &verify);
     assert_eq!(nodes.len(), 1, "one verifier for design's findings: {text}");
     let item = nodes[0]["item"].as_i64().unwrap();
     let items: Vec<i64> = nodes[0]["checks"]
@@ -10883,4 +10905,167 @@ fn a_command_that_reads_ticket_tables_from_the_database_is_counted() {
         .tool_counts("2000-01-01T00:00:00Z", None, 20_000)
         .unwrap();
     assert_eq!(counts.db_reads, 1);
+}
+
+fn scope_prompt(setup: impl FnOnce(&mut World)) -> String {
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 1);
+    setup(&mut w);
+    let me = reviewer(&w, &part);
+    let (is_error, text) = w.tool(me, "review_next", &json!({}));
+    assert!(!is_error, "{text}");
+    let next = json_of(&text);
+    let nodes = next["nodes"].as_array().unwrap();
+    for node in nodes
+        .iter()
+        .filter(|node| node["node"] != "challenge-scope")
+    {
+        assert!(
+            !node["prompt"].as_str().unwrap().contains("## The ticket\n"),
+            "{node}"
+        );
+    }
+    let scope = nodes
+        .iter()
+        .find(|node| node["node"] == "challenge-scope")
+        .unwrap();
+    assert_eq!(scope["model"], "sonnet", "{scope}");
+    scope["prompt"].as_str().unwrap().to_owned()
+}
+
+fn linked_item(w: &mut World, brief: Option<&str>) -> i64 {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
+    use headwork_store::BacklogMove;
+
+    let shape = headwork_store::ItemShape {
+        plan: headwork_store::ItemPlan {
+            brief: brief.map(str::to_owned),
+            ..headwork_store::ItemPlan::default()
+        },
+        ..headwork_store::ItemShape::default()
+    };
+    let item = w
+        .store
+        .add_backlog_item_shaped(
+            &digest_backlog_item("Item text"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &shape,
+        )
+        .unwrap()
+        .id;
+    let start = BacklogMove {
+        link: Some(w.task.id),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(item, &start).unwrap();
+    item
+}
+
+#[test]
+fn the_scope_reviewer_reads_the_stored_brief_and_the_recorded_decisions() {
+    use headwork_core::backlog::OutputKind;
+
+    let prompt = scope_prompt(|w| {
+        let item = linked_item(w, Some("Stored brief"));
+        for (kind, title, body) in [
+            (OutputKind::Decision, "One", "Drop the export"),
+            (OutputKind::Report, "Findings", "Report-only text"),
+            (OutputKind::Decision, "Two", "Keep the flag"),
+        ] {
+            w.store
+                .add_output(
+                    &headwork_store::NewOutput {
+                        item_id: item,
+                        task_id: Some(w.task.id.0),
+                        kind,
+                        title,
+                        body,
+                        url: None,
+                        path: None,
+                        meta: None,
+                        created_by: "worker",
+                    },
+                    Actor::Hook,
+                )
+                .unwrap();
+        }
+    });
+    assert!(
+        prompt.contains("<ticket>\nStored brief\n</ticket>"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(
+            "<decision>\nDrop the export\n</decision>\n\n<decision>\nKeep the flag\n</decision>"
+        ),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Report-only text"), "{prompt}");
+    assert!(!prompt.contains("Item text"), "{prompt}");
+    assert!(!prompt.contains("Do the thing."), "{prompt}");
+}
+
+#[test]
+fn the_verifier_of_scope_findings_reads_the_ticket() {
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 2);
+    linked_item(&mut w, Some("Stored brief"));
+    let me = reviewer(&w, &part);
+    let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
+    assert!(!is_error, "{text}");
+    for node in json_of(&text)["nodes"].as_array().unwrap() {
+        let args = node_done(node["node"].as_str().unwrap(), &json!({ "findings": [] }));
+        let (is_error, text) = w.tool(me.clone(), "review_node_done", &args);
+        assert!(!is_error, "{text}");
+    }
+    let (_, text) = w.tool(me.clone(), "review_next", &json!({}));
+    assert_eq!(
+        json_of(&text)["nodes"][0]["node"],
+        "challenge-scope",
+        "{text}"
+    );
+    let args = node_done(
+        "challenge-scope",
+        &json!({ "findings": [finding("not asked for")] }),
+    );
+    let (is_error, text) = w.tool(me.clone(), "review_node_done", &args);
+    assert!(!is_error, "{text}");
+    let (_, text) = w.tool(me, "review_next", &json!({}));
+    let next = json_of(&text);
+    assert_eq!(next["nodes"][0]["node"], "verify", "{text}");
+    let prompt = next["nodes"][0]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("not asked for"), "{prompt}");
+    assert!(
+        prompt.contains("## The ticket\n") && prompt.contains("<ticket>\nStored brief\n</ticket>"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn the_scope_reviewer_falls_back_to_the_item_text() {
+    let prompt = scope_prompt(|w| {
+        linked_item(w, None);
+    });
+    assert!(prompt.contains("Item text"), "{prompt}");
+    assert!(!prompt.contains("Do the thing."), "{prompt}");
+}
+
+#[test]
+fn the_scope_reviewer_falls_back_to_the_task_brief() {
+    let prompt = scope_prompt(|_| {});
+    assert!(prompt.contains("Do the thing."), "{prompt}");
+}
+
+#[test]
+fn a_review_with_no_ticket_text_says_so() {
+    let prompt = scope_prompt(|w| {
+        std::fs::remove_file(&w.store.task(w.task.id).unwrap().brief_path).unwrap();
+    });
+    assert!(
+        prompt.contains("No ticket text is stored for this change"),
+        "{prompt}"
+    );
 }
