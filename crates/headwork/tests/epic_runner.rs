@@ -1329,7 +1329,7 @@ fn an_unblocked_lost_re_plan_is_started_again_by_the_runner() {
     rig.pump();
 
     assert_eq!(rig.status(replan), BacklogStatus::InProgress);
-    let again = rig.task_of(replan).expect("the re-plan has a task again");
+    let again = rig.task_of(replan).unwrap();
     assert_ne!(again.id, lost);
     assert_eq!(rig.status(epic), BacklogStatus::InProgress);
 }

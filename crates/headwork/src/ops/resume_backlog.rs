@@ -13,8 +13,8 @@ use anyhow::{Context, Result};
 use headwork_core::TaskState;
 use headwork_core::backlog::{
     BackInProgress, BacklogActor, BacklogItem, BacklogSection, BacklogStatus, BlockReason,
-    ItemKind, ItemStatus, LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts,
-    ResumeStanding, RetryFacts, RetryPlan, RetryRoute, Revival, StillBlocked, Target,
+    ItemKind, ItemStatus, LinkedState, LinkedTask, NotRespawned, Respawned, ResumeAction,
+    ResumeFacts, ResumeStanding, RetryFacts, RetryPlan, RetryRoute, Revival, StillBlocked, Target,
     block_note_from_error, child_id_prefix, item_id_prefix, legacy_item_id_prefix, resume_action,
     retry_route,
 };
@@ -320,7 +320,7 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     let block = item.draft.status.block().map(|block| block.reason);
     let lost = matches!(block, Some(BlockReason::TaskLost | BlockReason::Partial));
     let stranded = item.draft.status == BacklogStatus::InProgress
-        && !item.task.as_ref().is_some_and(|task| task.is_live());
+        && !item.task.as_ref().is_some_and(LinkedTask::is_live);
     if stranded && item.kind != ItemKind::Epic {
         refuse_while_starting(store, &item)?;
     }
