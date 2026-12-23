@@ -11365,3 +11365,23 @@ fn a_typed_silent_on_a_standing_session_changes_nothing() {
     assert!(text.contains("never closes silently"), "{text}");
     assert_eq!(w.store.task(w.task.id).unwrap().close, before);
 }
+
+#[test]
+fn a_typed_keep_over_stale_rules_does_not_bring_back_closing_yourself() {
+    let mut w = world("", false);
+    w.start();
+    let session = w.store.hook_session(&w.session).unwrap().unwrap();
+    w.store
+        .set_rules_seen(&session.id, session.task_id, 0, 0)
+        .unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(
+        text.contains("## Standing session") && !text.contains(CLOSING_HEADING),
+        "{text}"
+    );
+    let next = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+    assert!(
+        next.contains("## Standing session") && !next.contains(CLOSING_HEADING),
+        "{next}"
+    );
+}

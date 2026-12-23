@@ -9,7 +9,7 @@ the other half and never restored a setter.
 
 Choices:
 
-- **A start sets it, through the item's plan.** `plan.keep` is stored with the item (`backlog_items.keep`, migration 0080).
+- **A start sets it, through the item's plan.** `plan.keep` is stored with the item (`backlog_items.keep`, migration 0081).
   The planned spawn and every respawn read it, so a respawn keeps it. `backlog_add` and `backlog_edit` take `keep`, the CLI
   `backlog add|start --keep`, and `backlog_start` with `keep` marks the plan just before it starts. `task-created` logs
   `keep: true` and `keep-set` (`via` `start`) follows.
@@ -34,3 +34,7 @@ Added when the work was carried to #832 (2026-12-23):
   and only the user sets `keep`; `plan_list` shows it.
 - **`backlog edit --keep on|off`** is the CLI's edit path.
 - **The event stays `keep-set`** with `via`, not the `flags-set` #832 named.
+- **A refused start leaves no `keep`.** `backlog start --keep` and `backlog_start` with `keep` put the plan back when the
+  start is refused.
+- **A respawn carries it over.** A task that replaces a standing session never released is one too, with its close mode,
+  whether `keep` came from the plan or from the live task.

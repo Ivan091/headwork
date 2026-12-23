@@ -925,11 +925,17 @@ impl Server<'_> {
         if name == "task_keep" {
             return self.console_keep(args);
         }
-        if name == "backlog_start" && flag(args, "keep") {
-            super::backlog::mark_keep(self.store, &self.env, integer(args, "id")?)?;
-        }
         if let Some((path, body)) = route(name, args)? {
-            return self.console_write(path, &body);
+            if name != "backlog_start" || !flag(args, "keep") {
+                return self.console_write(path, &body);
+            }
+            let id = integer(args, "id")?;
+            let mark = super::backlog::mark_keep(self.store, &self.env, id)?;
+            let started = self.console_write(path, &body);
+            if started.is_err() {
+                super::backlog::undo_refused_keep(self.store, &self.env, id, mark)?;
+            }
+            return started;
         }
         match name {
             "board" => self.board(session, args),

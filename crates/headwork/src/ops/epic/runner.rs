@@ -655,6 +655,17 @@ pub(crate) struct PlannedDefaults<'a> {
     pub(crate) decided_by: DecidedBy,
 }
 
+/// `plan` for a task that replaces `old`: a standing session `old` was never released from stays one, with its close mode,
+/// whether it got `keep` from the plan or on the live task.
+pub(crate) fn with_old_keep(plan: &ItemPlan, old: Option<&Task>) -> ItemPlan {
+    let mut plan = plan.clone();
+    if let Some(old) = old.filter(|task| task.keep) {
+        plan.keep = Some(true);
+        plan.close = Some(old.close);
+    }
+    plan
+}
+
 /// The request for a task of a backlog item from its stored plan: the planned kind, model, review level, close mode,
 /// effort and merge mode over `defaults`, the flag table (`flags::defaults`) for every flag left, the flag decision of a
 /// planned review, and a free slug starting with `slug_base`.

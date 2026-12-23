@@ -799,8 +799,7 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         waiting.push_str(&context_nudge(store, call)?);
     }
     if let Some(task) = call.task
-        && task.keep
-        && !store.task(task.id)?.keep
+        && task.keep != store.task(task.id)?.keep
     {
         return Ok(HookReply::context(HookEvent::UserPromptSubmit, &waiting));
     }

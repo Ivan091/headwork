@@ -23,7 +23,9 @@ use serde::Serialize;
 
 use super::Env;
 use super::backlog::spawn_linked;
-use super::epic::{self, DEFAULT_CHILD_KIND, PlannedDefaults, planned_request, write_new};
+use super::epic::{
+    self, DEFAULT_CHILD_KIND, PlannedDefaults, planned_request, with_old_keep, write_new,
+};
 use super::refusal::Refusal;
 use super::resume::{ResumedTask, TaskOutcome};
 use super::spawn::{self, Outcome, Pumped, SpawnRequest};
@@ -610,7 +612,8 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         || format!("backlog-{}", item.id),
         |task| task.name.slug().as_str().to_owned(),
     );
-    let request = planned_request(store, env, &item.draft.project, &stored, &defaults, &base)?;
+    let plan = with_old_keep(&stored, old);
+    let request = planned_request(store, env, &item.draft.project, &plan, &defaults, &base)?;
     Ok(Plan {
         request,
         brief,

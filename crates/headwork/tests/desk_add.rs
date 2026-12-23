@@ -826,3 +826,55 @@ fn an_add_with_no_start_takes_the_go_by_default() {
     let (error, reply) = w.add(&arguments);
     assert!(!error && reply.contains("started"), "{reply}");
 }
+
+#[test]
+fn a_refused_start_with_keep_leaves_the_plan_without_it() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("First");
+    arguments["start"] = json!("idea");
+    w.add(&arguments);
+    let mut arguments = planned("Second");
+    arguments["start"] = json!("idea");
+    w.add(&arguments);
+    let ids = w.ids();
+    let (first, second) = (ids[0], ids[1]);
+    w.store
+        .add_backlog_dependency(second, first, Actor::User, None)
+        .unwrap();
+    let (error, reply) = w.call(
+        DESK,
+        Role::Desk,
+        "backlog_start",
+        &json!({ "id": second, "now": true, "keep": true }),
+    );
+    assert!(error, "{reply}");
+    assert!(
+        w.store.backlog_plan(second).unwrap().keep.is_none(),
+        "{reply}"
+    );
+}
+
+#[test]
+fn backlog_edit_sets_and_clears_keep() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Editable");
+    arguments["start"] = json!("idea");
+    w.add(&arguments);
+    let id = w.ids()[0];
+    for keep in [true, false] {
+        let (error, reply) = w.call(
+            DESK,
+            Role::Desk,
+            "backlog_edit",
+            &json!({ "id": id, "keep": keep }),
+        );
+        assert!(!error, "{reply}");
+        assert_eq!(
+            w.store.backlog_plan(id).unwrap().keep.is_some(),
+            keep,
+            "{reply}"
+        );
+    }
+}

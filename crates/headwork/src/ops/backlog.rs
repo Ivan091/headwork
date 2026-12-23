@@ -263,8 +263,12 @@ pub(super) fn check_keep_plan(env: &Env<'_>, plan: &ItemPlan) -> Result<()> {
 /// # Errors
 ///
 /// A guard refusal (`keep-not-user`), or as [`edit`].
-pub fn mark_keep(store: &mut Store, env: &Env<'_>, id: i64) -> Result<()> {
+pub fn mark_keep(store: &mut Store, env: &Env<'_>, id: i64) -> Result<KeepMark> {
     super::standing::check_may_keep(env.actor)?;
+    let mark = KeepMark {
+        kept: store.backlog_plan(id)?.keep == Some(true),
+        task: store.backlog_item(id)?.task.map(|task| task.id),
+    };
     if store.backlog_plan(id)?.close == Some(headwork_core::CloseMode::Silent) {
         return Err(Refusal::bad_input(
             "keep is refused with close `silent`: a standing session never closes silently; plan `close` confirm or auto",
@@ -278,7 +282,35 @@ pub fn mark_keep(store: &mut Store, env: &Env<'_>, id: i64) -> Result<()> {
         },
         ..BacklogEdit::default()
     };
-    edit(store, env, id, &keep).map(|_| ())
+    edit(store, env, id, &keep)?;
+    Ok(mark)
+}
+
+/// What item held before [`mark_keep`], for [`undo_refused_keep`].
+#[derive(Debug, Clone, Copy)]
+pub struct KeepMark {
+    kept: bool,
+    task: Option<i64>,
+}
+
+/// Takes a [`mark_keep`] back when the start it was made for was refused: the item keeps the `keep` it had, unless a new
+/// task of it exists already.
+///
+/// # Errors
+///
+/// As [`edit`].
+pub fn undo_refused_keep(store: &mut Store, env: &Env<'_>, id: i64, mark: KeepMark) -> Result<()> {
+    if mark.kept || store.backlog_item(id)?.task.map(|task| task.id) != mark.task {
+        return Ok(());
+    }
+    let unkeep = BacklogEdit {
+        plan: ItemPlan {
+            keep: Some(false),
+            ..ItemPlan::default()
+        },
+        ..BacklogEdit::default()
+    };
+    edit(store, env, id, &unkeep).map(|_| ())
 }
 
 /// Checks the fields of `request` against the length rule (`headwork_core::backlog::limits`): the same refusal for the
@@ -1190,6 +1222,12 @@ fn planned_item_request_by(
     plan: &ItemPlan,
     decided_by: DecidedBy,
 ) -> Result<TaskRequest> {
+    let old = item
+        .task
+        .as_ref()
+        .map(|task| store.task(TaskId(task.id)))
+        .transpose()?;
+    let plan = &super::epic::with_old_keep(plan, old.as_ref());
     let kind = planned_kind(plan.task_kind.clone());
     let in_main = planned_item_project(env.config, &item.draft.project)?.is_main_only(&kind);
     let defaults = PlannedDefaults {

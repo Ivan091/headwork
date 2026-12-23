@@ -30,7 +30,7 @@ use super::{Env, slashed};
 mod runner;
 
 pub use runner::{EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
-pub(crate) use runner::{PlannedDefaults, planned_request, respawn_request};
+pub(crate) use runner::{PlannedDefaults, planned_request, respawn_request, with_old_keep};
 
 /// The folder under the headwork home that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";

@@ -1006,3 +1006,45 @@ fn task_keep_refuses_a_review_task_and_a_start_past_the_standing_cap() {
     let (is_error, text) = w.console("task_keep", &json!({ "task": first.id.0 }));
     assert!(!is_error, "a standing session stays one at the cap: {text}");
 }
+
+#[test]
+fn task_keep_refuses_a_part() {
+    let mut w = world();
+    let request = |slug: &str| headwork_core::TaskRequest {
+        project: headwork_core::ProjectName::new("demo").unwrap(),
+        slug: headwork_core::Slug::new(slug).unwrap(),
+        kind: "task".to_owned(),
+        model: Some(headwork_core::Model::Sonnet),
+        effort: None,
+        in_main: false,
+        keep: false,
+        close: headwork_core::CloseMode::Confirm,
+        review: None,
+        decision: None,
+        merge: headwork_core::MergeMode::Ask,
+    };
+    let mut create = |slug: &str, shape| {
+        w.store
+            .create_task(
+                &w.config,
+                &headwork_store::NewTask {
+                    request: request(slug),
+                    brief_path: format!("briefs/demo-{slug}.md"),
+                    depends_on: None,
+                    permission_mode: headwork_core::PermissionMode::Auto,
+                    shape,
+                    holds: headwork_core::backlog::TaskHolds::default(),
+                },
+                Actor::User,
+            )
+            .unwrap()
+    };
+    let lead = create("lead", headwork_core::TaskShape::Lead);
+    let part = create(
+        "lead-piece",
+        headwork_core::TaskShape::Part { parent: lead.id },
+    );
+    let (is_error, text) = w.console("task_keep", &json!({ "task": part.id.0 }));
+    assert!(is_error && text.contains("is a part"), "{text}");
+    assert!(!w.store.task(part.id).unwrap().keep, "not standing");
+}

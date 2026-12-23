@@ -3426,14 +3426,18 @@ fn backlog_change_command(
             json,
         } => (
             act(&mut |env| {
-                if keep {
-                    list::mark_keep(store, env, id)?;
-                }
-                if now {
+                let mark = keep.then(|| list::mark_keep(store, env, id)).transpose()?;
+                let started = if now {
                     list::start_now(store, env, id)
                 } else {
                     list::start(store, env, id)
+                };
+                if let Some(mark) = mark
+                    && started.is_err()
+                {
+                    list::undo_refused_keep(store, env, id, mark)?;
                 }
+                started
             })?,
             json,
         ),
