@@ -423,8 +423,55 @@ fn a_typed_prompt_opens_nothing_else_at_the_desk() {
 }
 
 #[test]
-fn a_pull_whose_folder_or_environment_is_hidden_is_refused_at_the_desk() {
+fn a_git_write_whose_folder_or_environment_is_hidden_is_refused_at_the_desk() {
     for (folder, command) in [
+        (
+            ME_SIM,
+            "sudo --chdir S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "sudo --chdir=S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "sudo -D S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "sudo -nD S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env --chd S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env --chd=S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env -iC S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "builtin cd S:/Code/me-sim/me-sim-sand; git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "eval 'cd S:/Code/me-sim/me-sim-sand'; git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "powershell -Command \"Set-Location S:/Code/me-sim/me-sim-sand; git pull --ff-only\"",
+        ),
+        (
+            ME_SIM,
+            "cmd /c \"chdir S:/Code/me-sim/me-sim-sand && git pull --ff-only\"",
+        ),
+        (USER, "sudo --chdir S:/Code/me-sim/me-sim git push"),
+        (USER, "sudo -D S:/Code/me-sim/me-sim git push"),
+        (USER, "env --chd S:/Code/me-sim/me-sim git push"),
         (
             ME_SIM,
             "env -C S:/Code/me-sim/me-sim-sand git pull --ff-only",

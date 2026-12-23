@@ -566,17 +566,25 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
 }
 
 /// Whether every folder change in `earlier` is one the reader can follow to `command`: made in a shell `command` runs in
-/// ([`SimpleCommand::reaches`]) and without the `/d` of `cmd`.
+/// ([`SimpleCommand::reaches`]), by the shell's own `cd`, `pushd` or `popd` without the `/d` of `cmd`. A move by another name
+/// ([`FOLDER_MOVES`]) or inside `builtin` or `eval` is never one.
 fn moves_are_plain(earlier: &[SimpleCommand], command: &SimpleCommand) -> bool {
     earlier
         .iter()
-        .filter(|other| matches!(other.program_name().as_str(), "cd" | "pushd" | "popd"))
-        .all(|other| {
-            other.reaches(command)
-                && !other
-                    .args()
-                    .iter()
-                    .any(|arg| arg.eq_ignore_ascii_case("/d"))
+        .all(|other| match other.program_name().as_str() {
+            "cd" | "pushd" | "popd" => {
+                other.reaches(command)
+                    && !other
+                        .args()
+                        .iter()
+                        .any(|arg| arg.eq_ignore_ascii_case("/d"))
+            }
+            "builtin" | "eval" => !other
+                .args()
+                .iter()
+                .flat_map(|arg| arg.split(|c: char| !c.is_ascii_alphanumeric() && c != '-'))
+                .any(|word| FOLDER_MOVES.contains(&word)),
+            name => !FOLDER_MOVES.contains(&name),
         })
 }
 
@@ -1145,21 +1153,23 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
         })
 }
 
+/// The commands that change the folder of the shell they run in, in Bash, `cmd` and PowerShell.
+const FOLDER_MOVES: [&str; 8] = [
+    "cd",
+    "chdir",
+    "sl",
+    "set-location",
+    "pushd",
+    "push-location",
+    "popd",
+    "pop-location",
+];
+
 /// The folder every command of a PowerShell line runs in: the session's, unless the line moves (`cd` and its aliases).
 fn powershell_folder<'a>(scope: &'a Scope, parsed: &[SimpleCommand]) -> Option<&'a str> {
-    const MOVES: [&str; 8] = [
-        "cd",
-        "chdir",
-        "sl",
-        "set-location",
-        "pushd",
-        "push-location",
-        "popd",
-        "pop-location",
-    ];
     let moves = parsed
         .iter()
-        .any(|command| MOVES.contains(&command.program_name().as_str()));
+        .any(|command| FOLDER_MOVES.contains(&command.program_name().as_str()));
     (!moves).then_some(scope.cwd.as_str())
 }
 
