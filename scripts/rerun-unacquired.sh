@@ -51,7 +51,6 @@ field() {
 }
 attempt="$(field run_attempt)"
 status="$(field status)"
-sha="$(field head_sha)"
 
 if [[ -n "$waited_attempt" && "$attempt" != "$waited_attempt" ]]; then
     finish "now at attempt $attempt, not $waited_attempt; nothing to do"
@@ -71,8 +70,8 @@ if [[ -z "$waited_attempt" ]] && ((attempt < quick_attempts)); then
 fi
 
 case "$(field path) $(field event) $(field head_branch)" in
-".github/workflows/gate.yml"*" push master" | ".github/workflows/gate.yml"*" schedule master") ;;
-*) finish "no delayed retries, they are only for gate runs of master (push or schedule)" ;;
+".github/workflows/full.yml"*" schedule master") ;;
+*) finish "no delayed retries, they are only for the scheduled full run of master" ;;
 esac
 
 if ((attempt >= last_attempt)); then
@@ -82,9 +81,6 @@ if ((attempt >= last_attempt)); then
     printf '::error::%s\n' "$message"
     exit 1
 fi
-
-tip="$(gh api "repos/$repo/git/ref/heads/master" | jq -r .object.sha | tr -d '\r')"
-[[ "$sha" == "$tip" ]] || finish "master moved from ${sha:0:10} to ${tip:0:10}; nothing to do"
 
 if [[ -z "$waited_attempt" ]]; then
     [[ "$dry_run" == true ]] && finish "dry run, would re-run after the wait of the environment unacquired-retry"

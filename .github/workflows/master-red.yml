@@ -2,7 +2,7 @@ name: master-red
 
 on:
   workflow_run:
-    workflows: [gate]
+    workflows: [gate, full]
     types: [completed]
     branches: [master]
 
@@ -13,7 +13,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: master-red-${{ github.event.workflow_run.head_sha }}
+  group: master-red-${{ github.event.workflow_run.id }}
   cancel-in-progress: false
 
 jobs:
@@ -32,4 +32,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
         run: bash scripts/master-red.sh

@@ -1,0 +1,169 @@
+name: full
+run-name: full tests${{ inputs.commit && format(' of {0}', inputs.commit) || '' }}
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: full sha of the commit to test instead of the branch tip; such a run clears no release and closes no issue
+        required: false
+        default: ''
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          fetch-depth: 0
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: ${{ github.ref == 'refs/heads/master' && !inputs.commit }}
+      - name: checks without tests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check.sh --quick
+      - name: nextest archive
+        shell: bash
+        run: |
+          mkdir -p target/tmp/home
+          cargo nextest archive --workspace --locked --archive-file nextest.tar.zst
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nextest-archive
+          path: |
+            nextest.tar.zst
+            target/debug/headwork.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: doctests and rules text sizes
+        shell: bash
+        run: bash scripts/check.sh --doc-tests
+      - name: drop the test home from the cache
+        if: always()
+        shell: bash
+        run: rm -rf target/tmp
+
+  test-windows:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+      - uses: taiki-e/install-action@nextest
+      - uses: actions/download-artifact@v8
+        with:
+          name: nextest-archive
+      - name: note the system temp
+        shell: bash
+        run: bash scripts/system-temp.sh snapshot
+      - name: tests, partition ${{ matrix.partition }} of 3
+        shell: bash
+        run: bash scripts/check.sh --archive nextest.tar.zst --partition hash:${{ matrix.partition }}/3 --no-doc-tests
+      - name: tests left the real home alone
+        if: always()
+        shell: bash
+        run: |
+          status=0
+          for home in "$HOME" "${USERPROFILE:-}"; do
+            [[ -n "$home" ]] || continue
+            for dir in .headwork .claude; do
+              if [[ -e "$home/$dir" ]]; then
+                printf 'a test wrote to the real home: %s/%s\n' "$home" "$dir" >&2
+                status=1
+              fi
+            done
+          done
+          exit "$status"
+      - name: tests left the system temp alone
+        if: always()
+        shell: bash
+        run: bash scripts/system-temp.sh check
+      - name: junit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-windows-${{ matrix.partition }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          fetch-depth: 0
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: ${{ github.ref == 'refs/heads/master' && !inputs.commit }}
+      - name: note the system temp
+        shell: bash
+        run: bash scripts/system-temp.sh snapshot
+      - name: all checks and tests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check.sh
+      - name: tests left the real home alone
+        shell: bash
+        run: |
+          status=0
+          for home in "$HOME" "${USERPROFILE:-}"; do
+            [[ -n "$home" ]] || continue
+            for dir in .headwork .claude; do
+              if [[ -e "$home/$dir" ]]; then
+                printf 'a test wrote to the real home: %s/%s\n' "$home" "$dir" >&2
+                status=1
+              fi
+            done
+          done
+          exit "$status"
+      - name: tests left the system temp alone
+        if: always()
+        shell: bash
+        run: bash scripts/system-temp.sh check
+      - name: junit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-macos
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+      - name: drop the test home from the cache
+        if: always()
+        shell: bash
+        run: rm -rf target/tmp
+
+  full:
+    needs: [build-windows, test-windows, macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: both systems passed every test
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: printf '%s' "$NEEDS" | bash scripts/gate-results.sh

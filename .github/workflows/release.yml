@@ -18,6 +18,8 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
+    outputs:
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,13 +38,28 @@ jobs:
           gh pr list --repo "${{ github.repository }}" --base master --state merged --search "$search" \
             --limit 500 --json number,mergeCommit > prs.json
           bash scripts/release-ancestry.sh "${{ github.sha }}" prs.json
-      - name: require a green full gate run
+      - name: look for a green full run of this commit
+        id: tested
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/require-green-gate.sh "${{ github.sha }}"
+        run: |
+          tested=false
+          if bash scripts/require-green-full.sh "${{ github.sha }}"; then
+            tested=true
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
+  full-tests:
+    needs: full-gate
+    if: needs.full-gate.outputs.tested != 'true'
+    uses: ./.github/workflows/full.yml
 
   version:
-    needs: full-gate
+    needs: [full-gate, full-tests]
+    if: >-
+      !cancelled() && needs.full-gate.result == 'success' &&
+      (needs.full-tests.result == 'success' ||
+      (needs.full-tests.result == 'skipped' && needs.full-gate.outputs.tested == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -69,6 +86,7 @@ jobs:
 
   build:
     needs: version
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     strategy:
       fail-fast: true
       matrix:
@@ -91,7 +109,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: false
       - name: quick checks
         shell: bash
         run: bash scripts/check.sh --quick
@@ -141,6 +159,7 @@ jobs:
 
   publish:
     needs: [version, build]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

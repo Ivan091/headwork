@@ -10,7 +10,6 @@ gh() {
     case "$1 $2" in
     "api repos/o/r/actions/runs/7/jobs"*) cat "$FAKE_DIR/jobs.json" ;;
     "api repos/o/r/actions/runs/7") cat "$FAKE_DIR/run.json" ;;
-    "api repos/o/r/git/ref/heads/master") printf '{"object":{"sha":"%s"}}\n' "$FAKE_TIP" ;;
     "run rerun")
         if [[ -n "${FAKE_RERUN_ERR:-}" ]]; then
             echo "$FAKE_RERUN_ERR" >&2
@@ -34,7 +33,7 @@ jobs() {
 }
 
 a_run() {
-    jq -n --argjson attempt "$1" --arg event "${2:-push}" --arg path ".github/workflows/${3:-gate}.yml" \
+    jq -n --argjson attempt "$1" --arg event "${2:-schedule}" --arg path ".github/workflows/${3:-full}.yml" \
         --arg branch "${4:-master}" --arg status "${5:-completed}" \
         '{run_attempt: $attempt, event: $event, path: $path, head_branch: $branch, status: $status, head_sha: "aaaa"}' \
         >"$tmp/run.json"
@@ -45,7 +44,7 @@ check() {
     shift 5
     : >"$tmp/log"
     : >"$tmp/output"
-    FAKE_DIR="$tmp" FAKE_TIP="${FAKE_TIP:-aaaa}" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$tmp/output" \
+    FAKE_DIR="$tmp" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$tmp/output" \
         bash "$here/rerun-unacquired.sh" 7 "$@" >"$tmp/out" 2>&1 || status=$?
     grep -q '^gh run rerun 7 --repo o/r --failed$' "$tmp/log" && reran=yes
     delayed="$(sed -n 's/^delayed_attempt=//p' "$tmp/output")"
@@ -61,6 +60,10 @@ for attempt in 1 2; do
     a_run "$attempt"
     check "quick retry $attempt" 0 yes "" "re-running the failed jobs"
 done
+a_run 1 push gate
+check "quick retry of a gate run on master" 0 yes "" "re-running"
+a_run 1 workflow_dispatch full
+check "quick retry of a full run by hand" 0 yes "" "re-running"
 a_run 1 pull_request gate topic
 check "quick retry of a pull request run" 0 yes "" "re-running"
 a_run 2 workflow_dispatch release
@@ -69,14 +72,17 @@ a_run 1
 FAKE_RERUN_ERR="run 7 cannot be rerun; This workflow is already running" \
     check "already running is success" 0 yes "" "already running again"
 FAKE_RERUN_ERR=boom check "another rerun error fails" 1 yes "" boom
-a_run 1 push gate master in_progress
+a_run 1 schedule full master in_progress
 check "a run that is running again" 0 no "" "is in_progress"
 
 a_run 3
 check "attempt 3 asks for the delayed retry" 0 no 3 "asking for a delayed re-run"
-a_run 11 schedule
-check "attempt 11 of a scheduled run" 0 no 11 "asking for a delayed re-run"
-FAKE_TIP=bbbb check "tip moved before the wait" 0 no "" "master moved"
+a_run 11
+check "attempt 11 asks once more" 0 no 11 "asking for a delayed re-run"
+a_run 3 push gate
+check "no delayed retry for a gate run on master" 0 no "" "no delayed retries"
+a_run 3 workflow_dispatch full
+check "no delayed retry for a full run by hand" 0 no "" "no delayed retries"
 a_run 3 pull_request gate topic
 check "no delayed retry for a pull request" 0 no "" "no delayed retries"
 a_run 3 workflow_dispatch release
@@ -84,10 +90,13 @@ check "no delayed retry for a release" 0 no "" "no delayed retries"
 
 a_run 3
 check "delayed retry re-runs" 0 yes "" "re-running" --after-wait 3
-FAKE_TIP=bbbb check "tip moved during the wait" 0 no "" "master moved" --after-wait 3
+if grep -q 'ref/heads/master' "$tmp/log"; then
+    echo "delayed retry: the nightly is retried on its own commit, whatever master's tip is" >&2
+    exit 1
+fi
 a_run 4
 check "attempt changed during the wait" 0 no "" "now at attempt 4" --after-wait 3
-a_run 3 push gate master queued
+a_run 3 schedule full master queued
 check "queued again during the wait" 0 no "" "is queued" --after-wait 3
 jobs unacquired 600
 a_run 3
