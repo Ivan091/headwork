@@ -541,7 +541,7 @@ such run is: none found; still queued or running; red only because no runner too
 ### Runner shortages
 
 GitHub cancels a hosted job no runner took after 15 minutes. `scripts/unacquired-jobs.jq` finds such jobs and
-`scripts/run-class.jq` sorts a run's failed or cancelled jobs, leaving out the summary job `gate` when it had a runner:
+`scripts/run-class.jq` sorts a run's failed or cancelled jobs, leaving out the Linux jobs (not required yet) and the summary job `gate` when it had a runner:
 `unacquired` (no runner took any of them), `mixed`, `real` or `none`. `rerun-unacquired`, `master-red` and the release
 use it (`docs/decisions/2026-12-22-outlast-runner-shortages.md`). `rerun-unacquired` acts only on `unacquired`:
 
