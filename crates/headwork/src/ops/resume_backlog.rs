@@ -324,16 +324,18 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     if stranded && item.kind != ItemKind::Epic {
         refuse_while_starting(store, &item)?;
     }
-    let old_task = if lost || stranded {
+    let named = if lost || stranded {
         store.blocked_task(id)?
     } else {
         None
     };
-    let analyzed = store.item_analyzed(id)?;
-    let lost_analyzer = match old_task {
-        Some(task) => !(stranded && analyzed) && store.is_analyzer(id, task)?,
+    let named_analyzer = match named {
+        Some(task) => store.is_analyzer(id, task)?,
         None => false,
     };
+    let analyzed = store.item_analyzed(id)?;
+    let old_task = named.filter(|_| !(stranded && analyzed && named_analyzer));
+    let lost_analyzer = named_analyzer && old_task.is_some();
     let plan = if analyzed {
         RetryPlan::Analyzed
     } else if match old_task {
@@ -387,7 +389,13 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
 fn refuse_while_starting(store: &Store, item: &BacklogItem) -> Result<()> {
     let id = item.id;
     let prefixes = item.parent.map_or_else(
-        || vec![item_id_prefix(id), legacy_item_id_prefix(id)],
+        || {
+            vec![
+                item_id_prefix(id),
+                legacy_item_id_prefix(id),
+                respawn_slug(id),
+            ]
+        },
         |epic| vec![child_id_prefix(epic, id)],
     );
     for prefix in prefixes {
@@ -641,7 +649,7 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         decided_by: DecidedBy::Judged,
     };
     let base = old.map_or_else(
-        || format!("backlog-{}", item.id),
+        || respawn_slug(item.id),
         |task| task.name.slug().as_str().to_owned(),
     );
     let request = planned_request(store, env, &item.draft.project, &stored, &defaults, &base)?;
@@ -650,6 +658,11 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         brief,
         epic: None,
     })
+}
+
+/// The slug of a respawn of item `id` that has no lost task to take one from.
+fn respawn_slug(id: i64) -> String {
+    format!("backlog-{id}")
 }
 
 /// The brief a task was spawned from, read from its file, when the file is still there and not empty.

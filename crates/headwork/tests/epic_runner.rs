@@ -18,6 +18,7 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
+use headwork::ops::resume_backlog::retry;
 use headwork::ops::spawn::SpawnRequest;
 use headwork::ops::spawn::{Outcome, Pumped, pump};
 use headwork_adapters::git::FakeGit;
@@ -1332,6 +1333,70 @@ fn an_unblocked_lost_re_plan_is_started_again_by_the_runner() {
     let again = rig.task_of(replan).unwrap();
     assert_ne!(again.id, lost);
     assert_eq!(rig.status(epic), BacklogStatus::InProgress);
+}
+
+impl World {
+    fn retry(&mut self, id: i64) -> Result<(), String> {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        retry(&mut self.store, &env, id)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[test]
+fn a_retry_waits_out_a_fresh_runner_claim_of_a_stranded_child() {
+    let mut rig = world();
+    let epic = rig.epic("Claiming epic");
+    let piece = rig.child(epic, "Piece", &[]);
+    rig.store.claim_epic_child(piece, 2, Actor::Tick).unwrap();
+    assert_eq!(rig.status(piece), BacklogStatus::InProgress);
+    let refused = rig.retry(piece).unwrap_err();
+    assert!(refused.contains("just claimed"), "{refused}");
+    assert_eq!(rig.tasks(), 0);
+
+    rig.backdate_claim(piece);
+    rig.retry(piece).unwrap();
+    assert!(
+        rig.task_of(piece).is_some(),
+        "the stranded child has a task"
+    );
+}
+
+#[test]
+fn a_retry_of_a_stranded_child_is_refused_while_a_task_of_its_name_lives() {
+    let mut rig = world();
+    let epic = rig.epic("Unlinked epic");
+    let piece = rig.child(epic, "Piece", &[]);
+    rig.pump();
+    let running = rig.task_of(piece).unwrap();
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some("unlinked".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    rig.store.move_backlog_item(piece, &lost).unwrap();
+    let unblock = BacklogMove::new(Target::Unblock, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(piece, &unblock).unwrap();
+    rig.store.claim_epic_child(piece, 2, Actor::Tick).unwrap();
+    rig.backdate_claim(piece);
+
+    let refused = rig.retry(piece).unwrap_err();
+    assert!(refused.contains("already works on it"), "{refused}");
+
+    rig.store.drop_task(running.id, Actor::User).unwrap();
+    rig.retry(piece).unwrap();
+    assert_ne!(rig.task_of(piece).unwrap().id, running.id);
 }
 
 #[test]

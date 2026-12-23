@@ -345,6 +345,14 @@ fn allowed_rows() -> Vec<Row> {
             MoveKind::Unblock,
         ),
         (
+            Some(blocked(R::Partial, ReturnTo::InProgress)),
+            Target::Unblock,
+            A::User,
+            PLAIN,
+            S::Backlog,
+            MoveKind::Unblock,
+        ),
+        (
             Some(lost()),
             Target::Unblock,
             A::User,

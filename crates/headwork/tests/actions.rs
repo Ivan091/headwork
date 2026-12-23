@@ -828,6 +828,68 @@ fn retry_accepts_an_item_in_progress_with_no_task_and_refuses_it_once_a_task_wor
 }
 
 #[test]
+fn retry_of_a_stranded_approved_item_starts_a_worker_of_its_own() {
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Approved, never started");
+    unblock(&mut w, id);
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let retried = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+    let spawned = retried.body["respawned"]["task"].as_str().unwrap();
+    assert_eq!(
+        spawned,
+        format!("demo-backlog-{id}"),
+        "not the analyzer's name"
+    );
+    assert!(
+        retried.body["respawned"]["old_task"].is_null(),
+        "{}",
+        retried.body
+    );
+    let task = w.store.find_task(spawned).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(!brief.contains("This task replaces"), "{brief}");
+}
+
+#[test]
+fn retry_refuses_a_stranded_item_that_lost_its_analyzer_before_any_analysis() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Analyzer gone");
+    let answer = write(
+        &mut w,
+        &WriteAction::Analyze {
+            ids: vec![id],
+            note: None,
+            park: false,
+        },
+    );
+    lose_task(&mut w, id, &analyzer_of(&answer));
+    strand(&mut w, id);
+    let refused = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused.body["error"]
+            .to_string()
+            .contains("lost its analyzer"),
+        "{}",
+        refused.body
+    );
+}
+
+#[test]
+fn retry_of_a_stranded_item_never_analyzed_starts_from_its_lost_brief() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Spawned by hand, stranded");
+    let lost = spawn_from_brief(&mut w, id, "stranded-hand", "# Do the thing\n");
+    lose_task(&mut w, id, &lost);
+    let task = w.store.find_task(&lost).unwrap().unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
+    strand(&mut w, id);
+    let retried = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+}
+
+#[test]
 fn retry_refuses_an_item_whose_task_is_queued() {
     let mut w = analysis_world();
     let first = add_item(&mut w, "Goes first");
