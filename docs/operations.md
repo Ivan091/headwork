@@ -518,7 +518,7 @@ binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes a
 
 A release is made on the user's word (`headwork release`, or the `release` tool of the desk, the console and headwork's
 workers; `docs/autoupdate.md`, "Releasing: `headwork release`"; no merge starts it,
-`docs/decisions/2026-12-03-release-by-hand.md`), refused unless the commit has a green full gate run (below), built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
+`docs/decisions/2026-12-03-release-by-hand.md`), refused unless the commit has a green gate run on master, tested in full on Windows and macOS (below) and built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
 `docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). Nothing installs it by itself
 (`docs/decisions/2026-12-21-update-reminder.md`): the close of a task starts no update, and the tick's poll (every `poll_min`
 minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`) only asks GitHub for the newest release,
@@ -530,27 +530,39 @@ as the last step of a `headwork release` (a worker's after its `Allow` ask inclu
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
 `update-failed` until a later release installs, and sends a host notification; the notifier carries it (no `update.json` notice is written any more). Each is told once.
 
-The release's first job, `full-gate`, lists the `gate.yml` runs of the commit being released (`gh run list --workflow gate.yml
---commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run Windows in three partitions and
-macOS, which pull requests skip, so those do not count) concluded `success`. Every job of the run must pass for that
-conclusion. Right after a merge the push run is still going; `headwork release` waits for it. Rerun a failed one before
-starting the release. The Linux jobs carry `continue-on-error`, so they do not count here yet. `scripts/require-green-gate.sh <sha>` makes that check, and its refusal says which case the newest
-such run is: none found; still queued or running; red only because no runner took some jobs (with the
-`gh run rerun <id> --failed` to run); or really failed (with the job names).
+`gate.yml` tests on Linux only, on pull requests and pushes to master: every test that builds there, plus clippy for the
+Windows target, which checks `#[cfg(windows)]` code and tests but runs none of them. Those tests run only in `full.yml`.
+`full.yml` runs every test on Windows (three partitions) and macOS: every night (06:00 UTC, on master), by hand, and
+inside a release (`docs/decisions/2026-12-23-linux-gate-full-runs.md`).
+
+```bash
+gh workflow run full.yml --ref master                      # the tip of master
+gh workflow run full.yml --ref <branch>                    # the tip of a branch, before its merge
+gh workflow run full.yml --ref master -f commit=<full sha> # any other commit, to find the one that broke something
+```
+
+GitHub records a run by hand under the tip of its branch, not under the commit it checked out, so the run's title names
+that commit and `scripts/full-runs.jq` counts only runs of the tip itself. A run with another `commit` clears no release,
+raises nothing and closes nothing.
+
+The release's first job, `full-gate`, looks for a green `full.yml` run of the exact commit
+(`scripts/require-green-full.sh <sha>`). Without one, or when GitHub cannot be read, the release calls `full.yml` itself
+(job `full-tests`) and builds only when both systems passed every test. A green Linux run never counts. `headwork release`
+waits for the gate of master before it starts the release.
 
 ### Runner shortages
 
 GitHub cancels a hosted job no runner took after 15 minutes. `scripts/unacquired-jobs.jq` finds such jobs and
-`scripts/run-class.jq` sorts a run's failed or cancelled jobs, leaving out the Linux jobs (not required yet) and the summary job `gate` when it had a runner:
-`unacquired` (no runner took any of them), `mixed`, `real` or `none`. `rerun-unacquired`, `master-red` and the release
+`scripts/run-class.jq` sorts a run's failed or cancelled jobs, leaving out the summary job (`gate`, `full`) when it had a runner:
+`unacquired` (no runner took any of them), `mixed`, `real` or `none`. `rerun-unacquired`, `master-red` and `headwork release`
 use it (`docs/decisions/2026-12-22-outlast-runner-shortages.md`). `rerun-unacquired` acts only on `unacquired`:
 
-- Attempts 1 and 2 are re-run at once, for gate and release runs, pull requests included.
-- A pull request run has no `macos` job, so a shortage of macOS runners delays only master, nightly and release runs.
-- From attempt 3, only a gate run of `push` or `schedule` on master whose commit is still the tip of master: the job
-  `retry-later` waits in the environment `unacquired-retry` (no runner is held), checks everything again and re-runs.
+- Attempts 1 and 2 are re-run at once, for `gate`, `full` and `release` runs alike.
+- From attempt 3, only the scheduled `full` run of master: the job `retry-later` waits in the environment
+  `unacquired-retry` (no runner is held), checks everything again and re-runs. The nightly is retried on its own commit,
+  however far master has moved.
 - At attempt 12 the watcher run ends red with the run and `gh run rerun <id> --failed`; re-run it by hand.
-- Pull request and release runs that miss three times are re-run by hand.
+- Every other run that misses three times is re-run by hand. Pull requests need no Mac, so a shortage never delays a merge.
 
 The environment needs its 45 minute wait timer, set once:
 
@@ -564,23 +576,30 @@ needs a hand re-run.
 
 ### Master red
 
-`master-red.yml` runs when a `gate` run of `push` or `schedule` on master ends, in failure or in success (per-SHA
-concurrency, no cancel). `scripts/master-red.sh` does the work:
+`master-red.yml` runs when a `gate` run of a push or a `full` run ends on master, in failure or in success.
+`scripts/master-red.sh` does the work:
 
 - A run of class `unacquired` (above) is left to `rerun-unacquired` at any attempt: no issue, comment or blamed pull request.
 - The first failure re-runs the failed jobs once (`gh run rerun --failed`), which absorbs a flake.
-- If the re-run (attempt 2) fails too, there is one rolling issue labelled `master-red`: the first red commit opens
-  `master red since <short>`; later red runs comment on it with the sha, run, failing tests (nextest `FAIL`, `SIGABRT`,
-  `SIGSEGV`, `TIMEOUT` lines of the failed log, one per `bin test`; `scripts/failing-tests.sh`, tested by
-  `scripts/test-master-red.sh`) and the culprit.
-- The culprit is the first pull request merged after the last master commit with a green gate (push or schedule), not the
+- If the re-run (attempt 2) fails too, there is one rolling issue labelled `master-red` per workflow: the first red commit
+  opens `master red since <short>`; later red runs comment on it with the sha, run and failing tests (nextest `FAIL`,
+  `SIGABRT`, `SIGSEGV`, `TIMEOUT` lines of the failed log, one per `bin test`; `scripts/failing-tests.sh`, tested by
+  `scripts/test-master-red.sh`).
+- A red gate names a culprit: the first pull request merged after the last master commit with a green gate, not the
   newest one; it gets a comment linking the issue.
-- A successful master gate closes the open `master-red` issue with a comment naming the green sha and run.
-- The `master-green` job of `gate.yml` fails a pull request while a `master-red` issue is open, unless the pull request has
-  the label `fixes-master-red`. It is a required check once it is in the `gate required` ruleset.
+- A red nightly blames nobody. Its issue also carries the label `full-red` and lists the pull requests merged since the
+  last green full run. The session that fixes it finds the guilty one by running `full.yml` on chosen merge commits. A red
+  full run by hand raises nothing.
+- A red run raises nothing when the same workflow is already green on a newer commit. A lookup GitHub does not answer
+  leaves a gap in the issue, never the issue out.
+- Each workflow closes only its own issue: a green gate never closes one labelled `full-red`; a green full run of master
+  (the nightly, or by hand on the tip) does, when its commit holds the red one.
+- The `master-green` job of `gate.yml` fails a pull request while any `master-red` issue is open, unless the pull request
+  has the label `fixes-master-red`. It is a required check once it is in the `gate required` ruleset.
 
-To unblock: label the fixing or reverting pull request `fixes-master-red`; its merge turns master green and the issue closes
-itself. To revert, branch from master and run `git revert -m 1 <merge sha>`, then ship it through a pull request like any
+To unblock: label the fixing or reverting pull request `fixes-master-red`; its merge turns the gate green and that issue
+closes itself. An issue labelled `full-red` needs a green full run: try the fix with `gh workflow run full.yml --ref <branch>`
+before the merge, and run `gh workflow run full.yml --ref master` after it. To revert, branch from master and run `git revert -m 1 <merge sha>`, then ship it through a pull request like any
 change.
 
 A hand build plus `install` stays for trying a build before it merges (a later release replaces it only once one is

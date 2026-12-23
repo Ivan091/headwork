@@ -2,7 +2,8 @@
 //! (`docs/autoupdate.md`, "Releasing: `headwork release`").
 //!
 //! The decision is [`headwork_core::release::decide`]; this module gathers its facts through [`Workflows`], waits for the
-//! gate, dispatches `release.yml`, follows the run to its end and tells the user how it went. The repository is
+//! gate, dispatches `release.yml`, follows the run to its end and tells the user how it went. The gate is Linux only; the
+//! release run itself does the full Windows and macOS tests first, unless a green `full.yml` run of the commit exists. The repository is
 //! [`Config::update_repo`]; the workflow and the branch are constants, so no caller chooses what is released.
 //!
 //! One release runs at a time on a machine, under `<home>/release.lock`, held from the first check until the update is
@@ -42,7 +43,10 @@ const TAG_EVERY: Duration = Duration::from_secs(15);
 const TAG_TRIES: u32 = 4;
 const READ_FAILURES: u32 = 5;
 const WATCH_FAILURES: u32 = 20;
-const WATCH_LIMIT_MS: u64 = 3 * 60 * 60_000;
+/// How long a release run is followed. Its jobs in a row, each at its time limit and each waiting the 15 minutes after
+/// which GitHub gives up on a runner, take 225 minutes: 25 for the guard, 90 for the full tests, 40 for their summary
+/// and the version, 45 for the build, 25 to publish.
+const WATCH_LIMIT_MS: u64 = 4 * 60 * 60_000;
 const RECORD_TRIES: u32 = 5;
 const RECORD_EVERY: Duration = Duration::from_secs(5);
 

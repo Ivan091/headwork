@@ -2,12 +2,12 @@ name: rerun-unacquired
 
 on:
   workflow_run:
-    workflows: [gate, release]
+    workflows: [gate, full, release]
     types: [completed]
   workflow_dispatch:
     inputs:
       run_id:
-        description: the gate or release run to inspect and re-run
+        description: the gate, full or release run to inspect and re-run
         required: true
       dry_run:
         description: only report what would be re-run

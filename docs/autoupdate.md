@@ -38,13 +38,16 @@ project's repository. The workflow (`release.yml`) and the branch are constants;
 
 1. It reads the newest `master` commit, the newest release, the `gate.yml` runs of the commit and the `release.yml` runs.
 2. It refuses when a release is queued or running, and when the newest release was built from that commit.
-3. The gate follows the `full-gate` rule: a run that no pull request started and that ended in `success`. A queued or
+3. The gate, Linux only, is green when a run that no pull request started ended in `success`. A queued or
    running one is waited for, 60 minutes in all; a commit without any such run gets 10 minutes for one to appear. A red
    gate is refused with its URL. When every failed job got no runner (the test of `scripts/run-class.jq`, the
-   summary job `gate` left out when it had one), the refusal says so and names `gh run rerun <id> --failed`; it re-runs nothing itself.
+   summary job left out when it had one), the refusal says so and names `gh run rerun <id> --failed`; it re-runs nothing itself.
 4. When `master` moves meanwhile, the checks start again on the new commit within the same 60 minutes.
 5. It lists the migration notes the release will carry; they do not block, nor do open asks.
-6. It dispatches the workflow, finds the run, and follows it to its end.
+6. It dispatches the workflow, finds the run, and follows it to its end, for 4 hours at most. The run does the full Windows
+   and macOS tests first when no green `full.yml` run of the commit exists ("Release guard" below): about 20 minutes more
+   than the build, plus the wait for a Mac. With every job and every wait for a runner at its limit the run takes 225 minutes. A run that
+   got no Mac ends as failed for want of a runner; GitHub re-runs it twice, and the command no longer follows it then.
 7. When the release is out it runs the ordinary `headwork update`, unless `--no-update`.
 
 `--dry-run` prints the decision and changes nothing. One release runs at a time on a machine (`<home>/release.lock`, held
@@ -56,7 +59,7 @@ until the update is done). A sandbox home is refused.
 | `release-triggered` | the workflow was dispatched: `by`, the commit, the run |
 | `release-published` | the release is out: its tag |
 | `release-failed` | the run ended without a release: its URL and the failed job |
-| `release-unwatched` | dispatched, but its run never showed up, GitHub could not be read, or the run outlasted 3 hours |
+| `release-unwatched` | dispatched, but its run never showed up, GitHub could not be read, or the run outlasted 4 hours |
 | `release-refused` | nothing was dispatched: the reason, among them `timed-out`, `no-runner`, `unreadable` and `error` (the command itself failed) |
 
 Each result is sent to the user as a host notification. One that needs a look also raises the standing finding
@@ -101,7 +104,7 @@ What goes wrong with that:
 - The first open by the new build migrates the live store with no backup; the user makes those by hand
   (`~/.headwork/state.db.pre-0013`).
 - There was no CI: the local gate in the worker's worktree was the only check, and nothing checked master after two
-  merges met. Since step 4 `gate.yml` gates every pull request (on Windows and macOS until 2026-12-23, on Windows alone since), and since 2026-11-22 that gate is
+  merges met. Since step 4 `gate.yml` gates every pull request (on Windows and macOS until 2026-12-23, on Linux since), and since 2026-11-22 that gate is
   required before a merge (`docs/history/decisions.md`).
 
 ## What stays as it is
@@ -112,7 +115,7 @@ runs the update is safe, as for any install. The built-in rules are compiled int
 `ops/rules.rs`; this machine has no `~/.headwork/rules`), so they arrive with the release. The pull request gate is
 `gate.yml` on GitHub; locally a worker runs `scripts/check.sh --quick` and the tests of what it changed.
 
-`gate.yml` also runs on a `schedule` (daily, 06:00 UTC, on `master`), so a test that ages out against the real clock
+`full.yml` runs every test on Windows and macOS on a `schedule` (daily, 06:00 UTC, on `master`), so a test that ages out against the real clock
 fails on `master` first instead of on every branch. `check.sh` guards the same hole locally: `scripts/dated-tests.sh`
 fails when a `crates/*/tests/*.rs` file holds more literal `YYYY-MM-DD` dates than `scripts/dated-tests.txt` allows
 (a baseline of the existing fixed-clock ones; derive a new date from now, or run `scripts/dated-tests.sh --write` when
@@ -122,12 +125,12 @@ public doc linking a private item fails before the push; that added about 8 seco
 ## Producing releases: GitHub Actions
 
 `.github/workflows/release.yml`, on `workflow_dispatch` only (no `push` trigger since 2026-12-03; `headwork release` starts and
-follows it, "Releasing: `headwork release`"). It builds the dispatched commit, and the
-gate inside it must pass; the release notes come from `headwork release-notes` (`docs/release-notes.md`):
+follows it, "Releasing: `headwork release`"). It builds the dispatched commit once the full Windows
+and macOS tests are green on it ("Release guard"); the release notes come from `headwork release-notes` (`docs/release-notes.md`):
 
 1. **Gate and build**, a matrix of `windows-latest` (x86_64) and `macos-latest` (arm64): the toolchain from
    `rust-toolchain.toml`, a cargo cache (`Swatinem/rust-cache`), `bash scripts/check.sh --quick` (fmt, clippy, line length,
-   scripts, migration notes; no tests, which every pull request already passed in `gate.yml`), then `cargo build --release
+   scripts, migration notes; no tests, which the full run of the commit passed), then `cargo build --release
    --locked -p headwork` with `HEADWORK_VERSION` and `HEADWORK_COMMIT` in the environment. The gate runs on both
    systems, so the `cfg(unix)` code is checked too, which the Windows-only local gate never does. `check.sh` takes the
    comment checker from `NO_COMMENTS_CHECK`; the workflow fetches or vendors it, or that step is skipped in CI with a
@@ -140,15 +143,18 @@ gate inside it must pass; the release notes come from `headwork release-notes` (
 **Release guard.** Before anything is built, the `full-gate` job lists the pull requests merged into `master` since the previous
 release tag's date and runs `scripts/release-ancestry.sh`, which fails naming every one whose merge commit is not an ancestor of the
 dispatched commit (for example one merged into a side branch). `scripts/test-release-ancestry.sh` tests it on fake data.
+It then looks for a green `full.yml` run of the exact commit (`scripts/require-green-full.sh`). Without one the job
+`full-tests` calls `full.yml`, all tests on Windows and macOS, and nothing is built unless it is green. A green Linux gate
+is no substitute (`docs/operations.md`).
 
 `concurrency: release` with `cancel-in-progress: false`: one run at a time, and a newer pending run replaces an older
 pending one, so a burst of dispatches yields one release of the newest commit. The workflow never runs on `pull_request`
 with write permissions (a public repository takes pull requests from anyone); a separate read-only `gate.yml` on
-pull requests runs the tests on Windows, for free; macOS runs on master pushes and the nightly.
+pull requests runs the tests on Linux, for free; Windows and macOS run in `full.yml`.
 
 A hosted macOS job that no runner acquires (cancelled after 15 minutes, no step run) is re-run by
-`.github/workflows/rerun-unacquired.yml`, twice at once for `gate` and `release` alike, and after that about hourly for the gate
-of master's tip only; a release is re-run by hand (`docs/operations.md`, "Runner shortages").
+`.github/workflows/rerun-unacquired.yml`, twice at once for `gate`, `full` and `release` alike, and after that about hourly for the
+nightly `full` run only; a release is re-run by hand (`docs/operations.md`, "Runner shortages").
 
 Repository settings the user sets once: public visibility, immutable releases (so a published asset cannot be
 swapped), and Actions allowed to create releases.
