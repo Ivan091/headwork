@@ -1340,10 +1340,13 @@ fn a_relink_is_refused_while_a_dependency_was_reopened_after_the_item_started() 
         BlockReason::TaskLost
     );
     by_user(&mut store, b, Target::Unblock, None).unwrap();
-    assert_eq!(status_of(&store, b), BacklogStatus::InProgress);
+    assert_eq!(
+        status_of(&store, b),
+        blocked_for(BlockReason::Depends, &format!("#{a}"), ReturnTo::Backlog),
+        "back in the backlog, it waits for the reopened dependency"
+    );
     let second = task(&mut store, &config, "second");
-    let error = link(&mut store, b, second.id).unwrap_err().to_string();
-    assert!(error.contains(&format!("#{a} (open)")), "{error}");
+    link(&mut store, b, second.id).unwrap_err();
     by_user(&mut store, a, Target::Done, None).unwrap();
     link(&mut store, b, second.id).unwrap();
 }

@@ -808,6 +808,14 @@ fn retry_accepts_an_item_in_progress_with_no_task_and_refuses_it_once_a_task_wor
     let (id, lost) = started_then_dropped(&mut w, "Stranded");
     strand(&mut w, id);
     assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let unlinked = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(
+        unlinked.status, 409,
+        "its task still runs: {}",
+        unlinked.body
+    );
+    let task = w.store.find_task(&lost).unwrap().unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
     let retried = item_write(&mut w, id, ItemVerb::Retry);
     assert_eq!(retried.status, 200, "{}", retried.body);
     let spawned = retried.body["respawned"]["task"]
