@@ -3,7 +3,8 @@
 //! A hook reads the event's JSON from stdin and its session's identity from `HEADWORK_SESSION`; a session without it,
 //! or unknown to the store, is unmanaged and always allowed. Every deny is logged with its rule id. A rule in shadow mode
 //! (`RuleId::mode`) lets the call go ahead; an enforced one, the hook exits 2 with the reason on stderr, the
-//! form that blocks in every permission mode.
+//! form that blocks in every permission mode. An enforced `Stop` deny exits 0 and hands the reason back as
+//! `additionalContext` when the running Claude Code is [`STOP_CONTEXT_SINCE`] or newer.
 
 use headwork_adapters::spawn::Logged;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -122,6 +123,8 @@ pub struct HookReply {
     pub stderr: Option<String>,
     /// 0, or 2 for a blocking deny.
     pub exit: u8,
+    /// Whether the reply refuses the call or keeps the turn going, whichever form it takes.
+    pub refused: bool,
 }
 
 impl HookReply {
@@ -135,6 +138,9 @@ impl HookReply {
         }
     }
 }
+
+/// The first Claude Code that continues the turn on a `Stop` hook's `additionalContext`; an older one ignores it.
+pub const STOP_CONTEXT_SINCE: (u32, u32, u32) = (2, 1, 163);
 
 /// Facts a hook reads from git.
 pub trait GitProbe: std::fmt::Debug {
@@ -290,7 +296,7 @@ pub fn run_hook(
         HookEvent::PostToolUse => post_tool(store, &call),
         HookEvent::Stop => {
             let reply = stop(store, &call)?;
-            if reply.exit != 2 {
+            if !reply.refused {
                 store.append_event(
                     Actor::Hook,
                     session.task_id,
@@ -1615,6 +1621,7 @@ fn unsent_to_console(
         stdout: None,
         stderr: Some(UNSENT_REASON.to_owned()),
         exit: 2,
+        refused: true,
     }))
 }
 
@@ -2032,6 +2039,30 @@ fn record_proposals(store: &mut Store, call: &Call<'_>, response: &Value) -> Res
     )
 }
 
+/// The subagent a `SendMessage` set running again: the one it says it resumed, else the one its `to` names, when an
+/// earlier background start of the session carries that id.
+fn resumed_subagent(store: &Store, call: &Call<'_>) -> Result<Option<String>> {
+    let response = call.input.get("tool_response");
+    if response.and_then(|response| response.get("success")) == Some(&Value::Bool(false)) {
+        return Ok(None);
+    }
+    let id = response
+        .and_then(|response| response.get("resumedAgentId"))
+        .or_else(|| {
+            call.input
+                .get("tool_input")
+                .and_then(|input| input.get("to"))
+        })
+        .and_then(Value::as_str)
+        .map(headwork_core::names::bare_address);
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    Ok(store
+        .started_background(&call.session.id, id)?
+        .then(|| id.to_owned()))
+}
+
 /// Records a call that starts background work, with the id it runs under, or one that stops background work by its id
 /// (`TaskStop`); whether it was one of them.
 fn record_background(store: &Store, call: &Call<'_>, tool: &str) -> Result<bool> {
@@ -2042,6 +2073,23 @@ fn record_background(store: &Store, call: &Call<'_>, tool: &str) -> Result<bool>
             Some(&call.session.id),
             EVENT_TOOL,
             &json!({ "tool": tool, "background": true, "key": background_key(call.input.get("tool_response")) }),
+        )?;
+        return Ok(true);
+    }
+    if tool == "SendMessage"
+        && let Some(id) = resumed_subagent(store, call)?
+    {
+        let mut data = tool_used(tool, call.input.get("tool_input"));
+        if let Some(fields) = data.as_object_mut() {
+            fields.insert("background".to_owned(), Value::Bool(true));
+            fields.insert("key".to_owned(), Value::String(id));
+        }
+        store.append_event(
+            Actor::Hook,
+            call.session.task_id,
+            Some(&call.session.id),
+            EVENT_TOOL,
+            &data,
         )?;
         return Ok(true);
     }
@@ -2158,7 +2206,8 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
 const ASYNC_AGENT_MARKS: &[&str] = &["async_launched", "Async agent launched"];
 
 /// Whether the call just started work that runs on and notifies the session when it ends: a `Bash` with
-/// `run_in_background`, a `Monitor`, a `Workflow`, or an `Agent` the model or the harness runs in the background.
+/// `run_in_background`, a `Monitor`, a `Workflow`, or an `Agent` the model or the harness runs in the background. A
+/// `SendMessage` that resumes a subagent is [`resumed_subagent`]'s.
 fn starts_background_work(tool: &str, call: &Call<'_>) -> bool {
     let requested = call
         .input
@@ -2481,7 +2530,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         .is_some_and(|verdict| verdict.rule == RuleId::StopPrComment);
     let tail = last_message.map(|message| tail_chars(message, 200));
     let reply = decide(store, call, HookEvent::Stop, "", tail.as_deref(), &decision)?;
-    if delivers && reply.exit == 2 {
+    if delivers && reply.refused {
         store.mark_pr_comments_delivered(
             &fresh,
             DeliveredVia::Stop,
@@ -2601,14 +2650,26 @@ fn decide(
     if !enforce {
         return Ok(HookReply::default());
     }
+    let text = format!("headwork rule {}: {}", verdict.rule, verdict.reason);
+    if event == HookEvent::Stop && continues_on_context(call) {
+        return Ok(HookReply {
+            refused: true,
+            ..HookReply::context(event, &text)
+        });
+    }
     Ok(HookReply {
         stdout: None,
-        stderr: Some(format!(
-            "headwork rule {}: {}",
-            verdict.rule, verdict.reason
-        )),
+        stderr: Some(text),
         exit: 2,
+        refused: true,
     })
+}
+
+/// Whether the running Claude Code is known to continue the turn on a `Stop` hook's `additionalContext`.
+fn continues_on_context(call: &Call<'_>) -> bool {
+    call.text("transcript_path")
+        .and_then(|path| claude_version(Path::new(path)))
+        .is_some_and(|version| version >= STOP_CONTEXT_SINCE)
 }
 
 fn summary(tool: &str, input: &Value) -> Option<String> {
@@ -2660,15 +2721,7 @@ fn lenient<T>(result: Result<T, StoreError>) -> Result<()> {
 /// The text of the last assistant message in a transcript, read from its last 256 KiB.
 #[must_use]
 pub fn last_assistant_text(path: &Path) -> Option<String> {
-    const TAIL: u64 = 256 * 1024;
-    let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(TAIL)))
-        .ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    text.lines().rev().find_map(|line| {
+    transcript_tail(path)?.lines().rev().find_map(|line| {
         let entry: Value = serde_json::from_str(line).ok()?;
         if entry.get("type").and_then(Value::as_str) != Some("assistant") {
             return None;
@@ -2681,6 +2734,29 @@ pub fn last_assistant_text(path: &Path) -> Option<String> {
             .collect();
         (!texts.is_empty()).then(|| texts.join("\n"))
     })
+}
+
+/// The Claude Code version that wrote the newest versioned line of a transcript.
+fn claude_version(path: &Path) -> Option<(u32, u32, u32)> {
+    let text = transcript_tail(path)?;
+    let version = text.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        entry.get("version")?.as_str().map(str::to_owned)
+    })?;
+    let mut parts = version.split('.').map(|part| part.parse().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// The last 256 KiB of a transcript.
+fn transcript_tail(path: &Path) -> Option<String> {
+    const TAIL: u64 = 256 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Reads a hook's input from the event JSON, tolerating an empty stdin.

@@ -431,6 +431,9 @@ in the store, or a session id the store does not know (the session is then left 
 `headwork wait: not registered (<why>): the Stop guard will not see this wait` on stderr and runs on; a failed
 `wait-started` or `wait-ended` write warns the same way and the exit code stands.
 
+A refused stop reads in the pane as "Stop hook says: headwork rule ..." on Claude Code 2.1.163 or newer, and as "Stop
+hook reported a problem" on an older one or when the transcript names no version (`docs/headwork-guard-rules.md`).
+
 The enforced rule `stop-unfinished` denies a worker's stop while its task is working, in review or merged and nothing
 running will wake it, no ask is open and it is not done (`docs/headwork-guard-rules.md`). Its refusal names the first
 target nothing watches: an open recorded pull request, a running or rechecking review it leads, a running job, in that

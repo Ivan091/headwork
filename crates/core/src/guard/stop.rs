@@ -179,6 +179,11 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
              before you stop",
         );
     }
+    let leave_open = if matches!(facts.waiting_on, Some(WaitTarget::Pr { .. })) {
+        " To leave the pull request open: `item_block` (reason event), then `done` with outcome partial."
+    } else {
+        ""
+    };
     let hint = facts.waiting_on.map_or_else(String::new, |target| {
         format!(
             " You are waiting on {} and nothing will wake you: run {} with run_in_background.",
@@ -189,12 +194,9 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
     Decision::deny(
         RuleId::StopUnfinished,
         format!(
-            "you are stopping with nothing running and no ask open, so nobody will hear of this task again: carry on, \
-             ask the user with AskUserQuestion, or with the headwork `await_input` tool when you wait for their free \
-             text, start `headwork wait ...` with run_in_background, \
-             leave an open pull request open (`item_block` reason \
-             event, then the headwork `done` tool with outcome partial), or call the \
-             headwork `done` tool.{hint}"
+            "nothing is running and no ask is open, so nobody will hear of this task: carry on, ask \
+             (AskUserQuestion, or `await_input` for free text), start `headwork wait` in the background, or call \
+             `done`.{leave_open}{hint}"
         ),
     )
 }

@@ -11069,3 +11069,166 @@ fn a_review_with_no_ticket_text_says_so() {
         "{prompt}"
     );
 }
+
+fn transcript(w: &World, version: Option<&str>) -> String {
+    let path = w.dir.path().join("transcript.jsonl");
+    let line = version.map_or_else(
+        || json!({ "type": "mode" }),
+        |version| json!({ "type": "user", "version": version }),
+    );
+    std::fs::write(
+        &path,
+        format!("{line}\n{}\n", json!({ "type": "last-prompt" })),
+    )
+    .unwrap();
+    path.display().to_string()
+}
+
+fn stop_on(version: Option<&str>) -> (World, HookReply) {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    let input = json!({
+        "last_assistant_message": STOP_PROSE,
+        "transcript_path": transcript(&w, version),
+    });
+    let reply = w.hook(HookEvent::Stop, &input);
+    (w, reply)
+}
+
+#[test]
+fn a_refused_stop_is_context_on_a_new_enough_claude_code() {
+    for version in ["2.1.163", "2.1.357", "2.2.0", "3.0.0"] {
+        let (w, reply) = stop_on(Some(version));
+        assert_eq!(
+            (reply.exit, reply.refused),
+            (0, true),
+            "{version}: {reply:?}"
+        );
+        assert_eq!(reply.stderr, None, "{version}");
+        assert!(
+            context(&reply).starts_with("headwork rule stop-unfinished: "),
+            "{reply:?}"
+        );
+        assert!(
+            reply.stdout.unwrap().contains(r#""hookEventName":"Stop""#),
+            "{version}"
+        );
+        assert_eq!(w.denies().len(), 1, "{version}: logged");
+        assert!(
+            w.events().iter().all(|event| event.kind != "stop"),
+            "{version}: the turn goes on"
+        );
+    }
+}
+
+#[test]
+fn a_refused_stop_exits_two_on_an_old_or_unknown_claude_code() {
+    for version in [Some("2.1.162"), Some("2.0.999"), Some("new"), None] {
+        let (_, reply) = stop_on(version);
+        assert_eq!(
+            (reply.exit, reply.stdout.as_deref()),
+            (2, None),
+            "{version:?}: {reply:?}"
+        );
+        assert!(
+            reply.stderr.unwrap().contains("stop-unfinished"),
+            "{version:?}"
+        );
+    }
+}
+
+#[test]
+fn three_context_refusals_in_a_row_still_let_the_stop_pass() {
+    let (mut w, first) = stop_on(Some("2.1.357"));
+    let input = json!({
+        "last_assistant_message": STOP_PROSE,
+        "transcript_path": transcript(&w, Some("2.1.357")),
+    });
+    let second = w.hook(HookEvent::Stop, &input);
+    let third = w.hook(HookEvent::Stop, &input);
+    assert!(
+        first.refused && second.refused && third.refused,
+        "three refusals"
+    );
+    assert_eq!(
+        w.hook(HookEvent::Stop, &input),
+        HookReply::default(),
+        "let go"
+    );
+}
+
+fn stop_is_refused(w: &mut World) -> bool {
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": STOP_PROSE }),
+    )
+    .refused
+}
+
+fn finished(w: &mut World, id: &str) {
+    let notification = format!(
+        "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n</task-notification>"
+    );
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": notification }),
+    );
+}
+
+fn worker_with_a_finished_subagent() -> World {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    post_tool(
+        &mut w,
+        "Agent",
+        &json!({ "run_in_background": true }),
+        &json!({ "agentId": "a1b2c3" }),
+    );
+    finished(&mut w, "a1b2c3");
+    w
+}
+
+#[test]
+fn a_resumed_subagent_counts_as_running_until_its_notification() {
+    let by_id = (
+        json!({ "to": "a1b2c3", "summary": "more" }),
+        json!({ "success": true }),
+    );
+    let by_name = (
+        json!({ "to": "scout", "summary": "more" }),
+        json!({ "success": true, "resumedAgentId": "a1b2c3" }),
+    );
+    for (input, response) in [by_id, by_name] {
+        let mut w = worker_with_a_finished_subagent();
+        post_tool(&mut w, "SendMessage", &input, &response);
+        assert!(!stop_is_refused(&mut w), "{input}: running");
+        let sent = w
+            .events()
+            .into_iter()
+            .find(|event| event.data["tool"] == "SendMessage")
+            .unwrap();
+        assert_eq!(sent.data["to"], input["to"], "the graph reads it");
+        assert_eq!(sent.data["summary"], "more", "the graph reads it");
+        finished(&mut w, "a1b2c3");
+        assert!(stop_is_refused(&mut w), "{input}: ended");
+    }
+}
+
+#[test]
+fn a_message_that_resumes_no_own_subagent_does_not_count() {
+    let cases = [
+        (json!({ "to": "reviewer" }), json!({ "success": true })),
+        (json!({ "to": "a1b2c3" }), json!({ "success": false })),
+        (
+            json!({ "to": "other" }),
+            json!({ "success": true, "resumedAgentId": "ffff" }),
+        ),
+    ];
+    for (input, response) in cases {
+        let mut w = worker_with_a_finished_subagent();
+        post_tool(&mut w, "SendMessage", &input, &response);
+        assert!(stop_is_refused(&mut w), "{input} {response}");
+    }
+}

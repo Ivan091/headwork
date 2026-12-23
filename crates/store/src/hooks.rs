@@ -639,6 +639,20 @@ impl Store {
         })
     }
 
+    /// Whether the session ever started background work under the id `key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn started_background(&self, session: &str, key: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND type = ?2
+                 AND json_extract(data, '$.background') = 1 AND json_extract(data, '$.key') = ?3)",
+            params![session, EVENT_TOOL, key],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Whether background work the session started since it began still runs, by the ids the events carry.
     ///
     /// A start (a `tool-used` event with `background` and a `key`: the `backgroundTaskId`, `taskId` or `agentId` Claude

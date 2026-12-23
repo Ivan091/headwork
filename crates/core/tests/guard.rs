@@ -5221,6 +5221,29 @@ fn the_stop_unfinished_refusal_names_await_input() {
 }
 
 #[test]
+fn the_stop_unfinished_refusal_offers_to_leave_a_pull_request_open_only_when_it_waits_on_one() {
+    let text = |waiting_on| {
+        format!(
+            "{:?}",
+            check_stop(&StopFacts {
+                waiting_on,
+                ..worker_facts()
+            })
+        )
+    };
+    let url = "https://github.com/o/r/pull/5";
+    let pr = text(Some(WaitTarget::Pr {
+        number: 5,
+        url,
+        merges: Some(true),
+    }));
+    assert!(pr.contains("`item_block`"), "{pr}");
+    for other in [text(None), text(Some(WaitTarget::Job(3)))] {
+        assert!(!other.contains("`item_block`"), "{other}");
+    }
+}
+
+#[test]
 fn a_waiting_merge_is_a_merge_for_every_rule_that_refuses_gh_pr_merge() {
     let merge = "headwork wait --checks https://github.com/o/r/pull/5 --merge";
     let held = |ask| Scope {
