@@ -531,8 +531,8 @@ A failure worth telling (deterministic at once, transient from its third attempt
 `update-failed` until a later release installs, and sends a host notification; the notifier carries it (no `update.json` notice is written any more). Each is told once.
 
 The release's first job, `full-gate`, lists the `gate.yml` runs of the commit being released (`gh run list --workflow gate.yml
---commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run the same jobs as a pull request: Windows in three partitions, and
-macOS; pull requests do not count) concluded `success`. Every job of the run must pass for that
+--commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run Windows in three partitions and
+macOS, which pull requests skip, so those do not count) concluded `success`. Every job of the run must pass for that
 conclusion. Right after a merge the push run is still going; `headwork release` waits for it. Rerun a failed one before
 starting the release. `scripts/require-green-gate.sh <sha>` makes that check, and its refusal says which case the newest
 such run is: none found; still queued or running; red only because no runner took some jobs (with the
@@ -546,6 +546,7 @@ GitHub cancels a hosted job no runner took after 15 minutes. `scripts/unacquired
 use it (`docs/decisions/2026-12-22-outlast-runner-shortages.md`). `rerun-unacquired` acts only on `unacquired`:
 
 - Attempts 1 and 2 are re-run at once, for gate and release runs, pull requests included.
+- A pull request run has no `macos` job, so a shortage of macOS runners delays only master, nightly and release runs.
 - From attempt 3, only a gate run of `push` or `schedule` on master whose commit is still the tip of master: the job
   `retry-later` waits in the environment `unacquired-retry` (no runner is held), checks everything again and re-runs.
 - At attempt 12 the watcher run ends red with the run and `gh run rerun <id> --failed`; re-run it by hand.
