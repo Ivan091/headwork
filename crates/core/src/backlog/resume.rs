@@ -558,6 +558,7 @@ mod tests {
                     RetryPlan::Missing
                 },
                 lost_analyzer,
+                stranded: false,
                 revival: Revival::None,
             };
             assert_eq!(retry_refusal(&facts), want, "{facts:?}");
