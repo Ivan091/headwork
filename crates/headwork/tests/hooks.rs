@@ -10533,6 +10533,7 @@ fn a_worker_cannot_set_keep_on_itself() {
             actor,
             w.task.id,
             headwork::ops::standing::KeepVia::Cli,
+            0,
         )
         .unwrap_err();
         assert!(
@@ -11336,4 +11337,31 @@ fn a_message_that_resumes_no_own_subagent_does_not_count() {
         post_tool(&mut w, "SendMessage", &input, &response);
         assert!(stop_is_refused(&mut w), "{input} {response}");
     }
+}
+
+#[test]
+fn a_typed_keep_on_a_review_task_changes_nothing() {
+    let mut w = world_of("", "", false, "review");
+    w.start();
+    w.store
+        .set_task_close(
+            w.task.id,
+            CloseMode::Confirm,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "keep" })));
+    assert!(text.contains("review task"), "{text}");
+    assert!(!w.store.task(w.task.id).unwrap().keep, "not standing");
+}
+
+#[test]
+fn a_typed_silent_on_a_standing_session_changes_nothing() {
+    let mut w = world(LEADS, true);
+    w.start();
+    let before = w.store.task(w.task.id).unwrap().close;
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "silent" })));
+    assert!(text.contains("never closes silently"), "{text}");
+    assert_eq!(w.store.task(w.task.id).unwrap().close, before);
 }

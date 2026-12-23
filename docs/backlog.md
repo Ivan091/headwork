@@ -45,10 +45,10 @@ is the shareable view. Section numbers below are unchanged.
 
 ```bash
 headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--go] [--json]
-headwork backlog add <project> <text> [--title T] [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]...
+headwork backlog add <project> <text> [--title T] [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]... [--keep]
 headwork backlog analyze <id>... [--note N]   # spawn an analyzer per item (section 15)
 headwork backlog later <id>          # an item in Review back to the backlog (section 15)
-headwork backlog start <id>          # an analyzed item: spawn its task from the plan, or run an epic (section 15)
+headwork backlog start <id> [--keep] # an analyzed item: spawn its task from the plan, or run an epic (section 15)
 headwork backlog block <id> --reason decision|event|paused --note N   # paused: put off on purpose (section 10, Paused)
 headwork backlog unblock <id>
 headwork backlog cancel <id> [--reason R]
@@ -57,7 +57,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID] [--keep on|off]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
 ```
 
 A list line is `#<id> [<project>/<section>] <text> (owner, status, dates, task <name>, <state>)`; the status is left out
@@ -473,6 +473,10 @@ Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (l
 `docs/decisions/2026-11-28-epic-explorer.md`. The plan fields are migration 0032's columns, with `merge` (0046) and `close` and
 `effort` (0047; `docs/decisions/2026-12-04-flag-table.md`); a field left out takes the flag table's value
 (`core::flags::defaults`) at the start. Migration 0033 adds `tasks.epic_id`, the explorer's role.
+
+| Field | Set by | Never set |
+|---|---|---|
+| `keep` (migration 0081): the item's task starts as a standing session | the user: `backlog add --keep`, `backlog start --keep`, `backlog edit --keep on\|off`, the console's and desk's `backlog_add`, `backlog_edit` and `backlog_start`; `plan_add`, `plan_edit` and `analysis_brief` have no such field, and `plan_list`, `item_show` and `backlog show` read it | a plain task |
 
 ### Spawn: the epic's analyzer
 

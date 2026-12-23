@@ -4,9 +4,9 @@ use headwork_core::backlog::TaskHolds;
 use headwork_core::lifecycle::{Dependency, FableGate, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
-    Actor, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode, MergeMode,
-    PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step, TaskName,
-    TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
+    Actor, AdmissionRefusal, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode,
+    MergeMode, PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step,
+    TaskName, TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
@@ -725,6 +725,7 @@ impl Store {
         task: TaskId,
         via: &str,
         actor: Actor,
+        max: u32,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
         let keep: Option<bool> = tx
@@ -739,6 +740,10 @@ impl Store {
         };
         if keep {
             return Ok(false);
+        }
+        let holders = Self::standing_holders(&tx)?;
+        if max > 0 && u32::try_from(holders.len()).unwrap_or(u32::MAX) >= max {
+            return Err(AdmissionRefusal::StandingCap { max, holders }.into());
         }
         tx.execute("UPDATE tasks SET keep = 1 WHERE id = ?1", params![task.0])?;
         tx.execute(

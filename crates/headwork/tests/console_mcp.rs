@@ -976,3 +976,33 @@ fn blocking_a_blocked_item_replaces_the_note_and_a_refused_start_names_the_next_
     let (_, shown) = w.console("item_show", &json!({ "id": id }));
     assert!(shown.contains("\"status\": \"backlog\""), "{shown}");
 }
+
+#[test]
+fn task_keep_refuses_a_review_task_and_a_start_past_the_standing_cap() {
+    let mut w = world();
+    let review = task_of_kind(&mut w, "reviewer", "review");
+    let first = task_kept(&mut w, "one", "task", true);
+    task_kept(&mut w, "two", "task", true);
+    task_kept(&mut w, "three", "task", true);
+    let over = plain_task(&mut w, "four");
+    for task in [&review, &first, &over] {
+        w.store
+            .set_task_close(
+                task.id,
+                headwork_core::CloseMode::Confirm,
+                headwork_core::DecidedBy::User,
+                Actor::User,
+            )
+            .unwrap();
+    }
+    let (is_error, text) = w.console("task_keep", &json!({ "task": review.id.0 }));
+    assert!(is_error && text.contains("review task"), "{text}");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": over.id.0 }));
+    assert!(
+        is_error && text.contains("capped at `[standing] max` = 3") && text.contains("demo-one"),
+        "{text}"
+    );
+    assert!(!w.store.task(over.id).unwrap().keep, "not standing");
+    let (is_error, text) = w.console("task_keep", &json!({ "task": first.id.0 }));
+    assert!(!is_error, "a standing session stays one at the cap: {text}");
+}

@@ -1024,21 +1024,7 @@ impl Server<'_> {
             super::standing::check_may_keep(actor)?;
             bail!("{}", super::standing::KEEP_NOT_USER);
         };
-        if matches!(
-            task.state,
-            headwork_core::TaskState::Closing
-                | headwork_core::TaskState::Closed
-                | headwork_core::TaskState::Dropped
-        ) {
-            bail!(
-                "{name} is {}: a standing session needs a task that is open",
-                task.state
-            );
-        }
-        if task.close == headwork_core::CloseMode::Silent {
-            bail!("{name} closes `silent`, which a standing session never does");
-        }
-        let set = super::standing::keep(self.store, actor, id, via)?;
+        let set = super::standing::keep(self.store, actor, id, via, self.env.config.standing.max)?;
         to_text(&json!({ "task": name, "keep": true, "changed": set }))
     }
 

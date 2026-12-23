@@ -374,6 +374,8 @@ pub struct PlanChild {
     pub review: Option<u8>,
     /// Whether a brief is stored for it.
     pub has_brief: bool,
+    /// Whether its spawn starts a standing session; only the user sets it.
+    pub keep: bool,
     /// The task linked to it, with its state.
     pub task: Option<LinkedTask>,
 }
@@ -411,6 +413,7 @@ pub fn list(store: &Store, explorer: &Explorer<'_>) -> Result<PlanView> {
             model: plan.model,
             review: plan.review,
             has_brief: plan.brief.is_some_and(|brief| !brief.trim().is_empty()),
+            keep: plan.keep.unwrap_or(false),
             task: item.task,
         });
     }

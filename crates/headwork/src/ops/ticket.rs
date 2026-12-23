@@ -72,6 +72,9 @@ fn fields(view: &ItemView) -> Vec<String> {
     );
     field(&mut lines, "task kind", view.task_kind.as_deref());
     field(&mut lines, "model", view.model.as_deref());
+    if view.keep {
+        lines.push("keep: yes (standing session)".to_owned());
+    }
     if let Some(review) = view.review {
         lines.push(format!("review: {review}"));
     }
@@ -490,6 +493,7 @@ mod tests {
             model: None,
             review: None,
             respawns: 0,
+            keep: false,
             task_id: None,
             task: None,
             deps: Vec::new(),

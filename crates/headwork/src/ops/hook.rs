@@ -931,6 +931,12 @@ fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<Strin
     if !task.shape.is_lead() {
         return Ok(String::new());
     }
+    if parsed == headwork_core::flags::FlagPrompt::Silent && store.task(task.id)?.keep {
+        return Ok("
+headwork: the user typed `silent`, but a standing session never closes silently; nothing changed. `release` comes first.
+"
+        .to_owned());
+    }
     let reply = format!(
         "
 headwork: the user set this task to {}.
@@ -950,28 +956,32 @@ headwork: the user set this task to {}.
 /// standing session, one that is dropped, closing or closed, and a `silent` one are left alone.
 fn keep_prompt(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
     let now = store.task(task.id)?;
-    if matches!(
-        now.state,
-        TaskState::Closing | TaskState::Closed | TaskState::Dropped
-    ) {
-        return Ok(format!(
+    let refused = |reason: String| {
+        format!(
             "
-headwork: the user typed `keep`, but this task is {}; nothing changed.
-",
-            now.state
-        ));
-    }
-    if now.close == headwork_core::CloseMode::Silent {
-        return Ok("
-headwork: the user typed `keep`, but this task closes `silent`, which a standing session never does; nothing changed.
+headwork: the user typed `keep`, but {reason}; nothing changed.
 "
-        .to_owned());
+        )
+    };
+    if let Some(reason) = super::standing::keep_refusal(&now) {
+        return Ok(refused(reason));
     }
-    if !super::standing::keep(store, Actor::User, task.id, super::standing::KeepVia::Tab)? {
-        return Ok("
-headwork: the user typed `keep`, but this task is already a standing session; nothing changed.
-"
-        .to_owned());
+    let max = call.env.config.standing.max;
+    let set = super::standing::keep(
+        store,
+        Actor::User,
+        task.id,
+        super::standing::KeepVia::Tab,
+        max,
+    );
+    match set {
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(refused(
+                "this task is already a standing session".to_owned(),
+            ));
+        }
+        Err(error) => return Ok(refused(format!("{error:#}"))),
     }
     let task = store.task(task.id)?;
     let files = rules::current(call.env.home, call.env.config)?;

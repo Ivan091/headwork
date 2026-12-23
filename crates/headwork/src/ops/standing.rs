@@ -10,8 +10,8 @@
 
 use anyhow::Result;
 use headwork_adapters::git::{GitHost, GitHostError};
-use headwork_core::{Actor, TaskState};
-use headwork_store::{Store, StoreError, TaskId};
+use headwork_core::{Actor, CloseMode, REVIEW_KIND, TaskShape, TaskState};
+use headwork_store::{Store, StoreError, Task, TaskId};
 
 use super::Env;
 use super::close::{
@@ -111,15 +111,45 @@ pub fn check_may_keep(actor: Actor) -> Result<()> {
     Ok(())
 }
 
+/// Why `task` cannot become a standing session: it is over, it closes `silent`, or it is a part or a review task;
+/// `None` when it can, a standing session included.
+#[must_use]
+pub fn keep_refusal(task: &Task) -> Option<String> {
+    if matches!(
+        task.state,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped
+    ) {
+        return Some(format!("{} is {}", task.name, task.state));
+    }
+    if task.close == CloseMode::Silent {
+        return Some(format!(
+            "{} closes `silent`, which a standing session never does",
+            task.name
+        ));
+    }
+    if matches!(task.shape, TaskShape::Part { .. }) {
+        return Some(format!(
+            "{} is a part, which ends with its lead's task",
+            task.name
+        ));
+    }
+    (task.kind == REVIEW_KIND)
+        .then(|| format!("{} is a review task, which ends with its review", task.name))
+}
+
 /// Sets the `keep` of task `id` for the user. Returns whether it was off.
 ///
 /// # Errors
 ///
-/// Fails with a guard refusal (`keep-not-user`) when `actor` is not the user, the console or the desk, or when the
-/// store fails.
-pub fn keep(store: &mut Store, actor: Actor, id: TaskId, via: KeepVia) -> Result<bool> {
+/// Fails with a guard refusal (`keep-not-user`) when `actor` is not the user, the console or the desk, as bad input when
+/// [`keep_refusal`] names a reason, when `max` standing sessions already live (`0` is no cap), or when the store fails.
+pub fn keep(store: &mut Store, actor: Actor, id: TaskId, via: KeepVia, max: u32) -> Result<bool> {
     check_may_keep(actor)?;
-    Ok(store.set_task_keep(id, via.as_str(), actor)?)
+    let task = store.task(id)?;
+    if let Some(reason) = keep_refusal(&task) {
+        return Err(Refusal::bad_input(reason).into());
+    }
+    Ok(store.set_task_keep(id, via.as_str(), actor, max)?)
 }
 
 /// Whether `actor` may release a standing session: the user, or the console or desk acting on the user's go.

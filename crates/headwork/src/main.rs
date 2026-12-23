@@ -1365,6 +1365,9 @@ enum BacklogAction {
         /// The me-sim scene the task works on, so a second task on the same scene waits; an empty value clears it.
         #[arg(long, value_name = "ID", value_parser = parse_scene_arg)]
         scene: Option<String>,
+        /// Whether the item's task starts as a standing session (`on`); `off` clears it. Only the user's own flag.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        keep: Option<String>,
         /// A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user
         /// sets it.
         #[arg(
@@ -3472,6 +3475,7 @@ fn backlog_change_command(
             effort,
             migration,
             scene,
+            keep,
             allow_ask,
             no_allow_ask,
             json,
@@ -3480,6 +3484,7 @@ fn backlog_change_command(
             let plan = headwork_store::ItemPlan {
                 migration: migration.map(|word| word == "on"),
                 scene,
+                keep: keep.map(|word| word == "on"),
                 model: model.map(|model| model.as_str().to_owned()),
                 review,
                 merge,

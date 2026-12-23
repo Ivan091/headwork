@@ -23,3 +23,14 @@ Choices:
 - **Release is unchanged:** it clears `keep` (`keep-cleared`); the item's `plan.keep` stays, so a respawn of the same item
   would be a standing session again until the user edits it off (`backlog_edit` with `keep: false`).
 - **No standalone CLI for a running task:** the typed word and `task_keep` cover it.
+
+Added when the work was carried to #832 (2026-12-23):
+
+- **`[standing] max` holds for a live task too** (#831 came later): `task_keep` and the typed `keep` are refused at the
+  cap, checked in the store's transaction, with the standing sessions that hold it.
+- **A typed `silent` is refused on a standing session**, the same rule from the other side.
+- **Parts and review tasks are refused** (`standing::keep_refusal`): each ends with its lead's task or its review.
+- **The plan tools have no `keep`.** #832 listed `plan_add`, `plan_edit` and `analysis_brief`, but they are worker tools
+  and only the user sets `keep`; `plan_list` shows it.
+- **`backlog edit --keep on|off`** is the CLI's edit path.
+- **The event stays `keep-set`** with `via`, not the `flags-set` #832 named.
