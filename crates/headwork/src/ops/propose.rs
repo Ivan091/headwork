@@ -1,5 +1,5 @@
-//! A lead's proposals: the `backlog_add` of a lead task adds an item that waits blocked for the user's go
-//! (`docs/decisions/2026-12-07-start-holds.md`, "Lead proposals").
+//! Proposals: the `backlog_add` of a lead or part task adds an ordinary agent idea that the analysis runner picks up
+//! (`docs/decisions/2026-12-20-proposals-go-to-analysis.md`).
 
 use anyhow::{Result, bail};
 use headwork_core::backlog::BacklogOwner;
@@ -8,22 +8,22 @@ use headwork_store::{ItemPlan, ItemShape, Proposal, Store, Task};
 use super::Env;
 use super::backlog::{AddRequest, Change, changed, check_request_lengths, draft_of};
 
-/// Adds `request` as the proposal of the lead `task`: an agent item blocked `decision`, with a note naming the lead and its
-/// item, and logs `item-proposed`.
+/// Adds `request` as the proposal of `task`, a lead or a part: an agent item in the backlog, with a note naming the task
+/// and its item (a part without one names its lead's), and logs `item-proposed`.
 ///
 /// # Errors
 ///
-/// Fails when the task is not a lead, the request is not a plain item for the agent (an epic, a parent, dependencies or
-/// the user as owner), the lead already proposed the cap of items, or the store refuses.
+/// Fails when the task is neither a lead nor a part or is a part of an exploration, the request is not a plain item for
+/// the agent (an epic, a parent, dependencies or the user as owner), or the store refuses.
 pub fn propose(
     store: &mut Store,
     env: &Env<'_>,
     task: &Task,
     request: &AddRequest,
 ) -> Result<Change> {
-    if !task.shape.is_lead() {
+    if !task.shape.is_lead() && !super::explore::is_proposing_part(task) {
         bail!(
-            "only a lead proposes backlog items; task {} is not one",
+            "only a lead or a part proposes backlog items; task {} is neither",
             task.name
         );
     }
@@ -41,25 +41,24 @@ pub fn propose(
     if request.owner == Some(BacklogOwner::User) {
         bail!("a proposal is for an agent to do: the owner `user` is the user's to set");
     }
-    let lead_item = store.task_items(task.id.0)?.single();
+    let mut lead_item = store.task_items(task.id.0)?.single();
+    if lead_item.is_none()
+        && let Some(lead) = task.shape.parent()
+    {
+        lead_item = store.task_items(lead.0)?.single();
+    }
     let request = AddRequest {
         owner: Some(BacklogOwner::Agent),
         ..request.clone()
     };
     let draft = draft_of(store, &request)?;
-    let has_project = env
-        .config
-        .projects
-        .keys()
-        .any(|name| name.to_string() == draft.project);
-    let blocked = store.propose_backlog_item(&Proposal {
+    let added = store.propose_backlog_item(&Proposal {
         draft: &draft,
         title: request.title.as_deref(),
         shape: &request.shape,
-        lead: task,
+        task,
         lead_item,
         by: env.actor,
-        has_project,
     })?;
-    Ok(changed(&[blocked]))
+    Ok(changed(&[added]))
 }

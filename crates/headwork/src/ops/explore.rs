@@ -37,6 +37,12 @@ pub fn is_explorer(task: &Task) -> bool {
     task.kind == EXPLORE_KIND && !matches!(task.shape, TaskShape::Part { .. })
 }
 
+/// Whether `task` is a part that may propose backlog items: a part of an exploration may not, its exploration adds.
+#[must_use]
+pub(crate) fn is_proposing_part(task: &Task) -> bool {
+    task.shape.is_part() && task.kind != EXPLORE_KIND
+}
+
 /// The questions of an asked `AskUserQuestion`: each one's text, header and option labels.
 pub(crate) fn questions(asked: &Value) -> Vec<Question> {
     let Some(list) = asked.get("questions").and_then(Value::as_array) else {

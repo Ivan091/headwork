@@ -213,7 +213,7 @@ fn worker_tool_names(w: &mut World, task: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_lead_may_add_to_the_backlog_and_every_worker_may_list_it() {
+fn a_lead_and_a_part_may_add_to_the_backlog_and_every_worker_may_list_it() {
     let mut w = world();
     let lead = lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
     lead_task(
@@ -222,65 +222,71 @@ fn a_lead_may_add_to_the_backlog_and_every_worker_may_list_it() {
         headwork_core::TaskShape::Part { parent: lead.id },
     );
     lead_task(&mut w, "plain", headwork_core::TaskShape::Plain);
-    let names = worker_tool_names(&mut w, "demo-lead");
-    assert!(names.contains(&"backlog_add".to_owned()), "{names:?}");
-    assert!(names.contains(&"backlog_list".to_owned()), "{names:?}");
-    assert!(!names.contains(&"backlog_depend".to_owned()), "{names:?}");
-    for task in ["demo-lead-part", "demo-plain"] {
+    for task in ["demo-lead", "demo-lead-part"] {
         let names = worker_tool_names(&mut w, task);
         assert!(
-            !names.contains(&"backlog_add".to_owned()),
+            names.contains(&"backlog_add".to_owned()),
             "{task}: {names:?}"
         );
         assert!(
             names.contains(&"backlog_list".to_owned()),
             "{task}: {names:?}"
         );
+        assert!(
+            !names.contains(&"backlog_depend".to_owned()),
+            "{task}: {names:?}"
+        );
     }
+    let names = worker_tool_names(&mut w, "demo-plain");
+    assert!(!names.contains(&"backlog_add".to_owned()), "{names:?}");
+    assert!(names.contains(&"backlog_list".to_owned()), "{names:?}");
     let (is_error, text) = w.worker_tool(
-        "demo-lead-part",
-        "backlog_add",
-        &json!({ "project": "demo", "text": "x" }),
-    );
-    assert!(is_error && text.contains("or a lead"), "{text}");
-    let (is_error, _) = w.worker_tool(
         "demo-plain",
         "backlog_add",
         &json!({ "project": "demo", "text": "x" }),
     );
-    assert!(is_error);
+    assert!(is_error && text.contains("a lead or a part"), "{text}");
 }
 
 #[test]
-fn a_leads_add_is_a_blocked_proposal_that_names_the_lead_and_logs_item_proposed() {
+fn a_leads_and_a_parts_add_land_in_the_backlog_and_log_item_proposed() {
     let mut w = world();
-    lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
-    let (is_error, text) = w.worker_tool(
-        "demo-lead",
-        "backlog_add",
-        &json!({ "project": "other-project", "text": "Do the follow-up in the other project" }),
+    let lead = lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    lead_task(
+        &mut w,
+        "lead-part",
+        headwork_core::TaskShape::Part { parent: lead.id },
     );
-    assert!(!is_error, "{text}");
-    let item = w
-        .store
-        .backlog_items(&BacklogFilter::default())
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(item.draft.owner, BacklogOwner::Agent);
-    assert_eq!(item.draft.project, "other-project");
-    let block = item.draft.status.block().unwrap().clone();
-    assert_eq!(block.reason, BlockReason::Decision);
-    let note = block.note.unwrap();
-    assert!(
-        note.contains("Proposed by lead demo-lead") && note.contains("waits for the user's go"),
-        "{note}"
-    );
-    let lead = w.store.find_task("demo-lead").unwrap().unwrap();
-    assert_eq!(
-        w.store.task_event_count(lead.id, "item-proposed").unwrap(),
-        1
-    );
+    let own = w.add_item("demo", "The lead's own work");
+    w.start_on(own, "demo-lead");
+    for task in ["demo-lead", "demo-lead-part"] {
+        let (is_error, text) = w.worker_tool(
+            task,
+            "backlog_add",
+            &json!({ "project": "other-project", "text": format!("Follow-up of {task}") }),
+        );
+        assert!(!is_error, "{text}");
+        let item = w
+            .store
+            .backlog_items(&BacklogFilter::default())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(item.draft.owner, BacklogOwner::Agent);
+        assert_eq!(item.draft.project, "other-project");
+        assert_eq!(item.draft.status, BacklogStatus::Backlog);
+        assert_eq!(
+            item.draft.notes,
+            [format!("Proposed by {task} (item #{own})")]
+        );
+        let proposer = w.store.find_task(task).unwrap().unwrap();
+        assert_eq!(
+            w.store
+                .task_event_count(proposer.id, "item-proposed")
+                .unwrap(),
+            1
+        );
+    }
 }
 
 #[test]
@@ -298,33 +304,6 @@ fn a_proposal_is_a_plain_item_for_an_agent() {
     }
     let left = w.store.backlog_items(&BacklogFilter::default()).unwrap();
     assert_eq!(left.len(), 0, "{left:?}");
-}
-
-#[test]
-fn the_sixth_proposal_of_a_task_is_refused_naming_the_cap() {
-    let mut w = world();
-    lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
-    for n in 0..headwork_core::backlog::PROPOSE_CAP {
-        let (is_error, text) = w.worker_tool(
-            "demo-lead",
-            "backlog_add",
-            &json!({ "project": "demo", "text": format!("Item {n}") }),
-        );
-        assert!(!is_error, "{text}");
-    }
-    let (is_error, text) = w.worker_tool(
-        "demo-lead",
-        "backlog_add",
-        &json!({ "project": "demo", "text": "One too many" }),
-    );
-    assert!(is_error && text.contains("at most 5"), "{text}");
-    assert_eq!(
-        w.store
-            .backlog_items(&BacklogFilter::default())
-            .unwrap()
-            .len(),
-        5
-    );
 }
 
 fn draft(project: &str, text: &str) -> BacklogDraft {

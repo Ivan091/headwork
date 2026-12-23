@@ -80,7 +80,7 @@ const ITEM_FIELD_TOOLS: &[&str] = &[
     "analysis_finish",
 ];
 
-/// The backlog tools only an explorer (a task of kind `explore`, not a part) and a lead see and may call.
+/// The backlog tools only an explorer (a task of kind `explore`, not a part), a lead and a part outside an exploration see and may call.
 const EXPLORER_TOOLS: &[&str] = &["backlog_add"];
 
 /// The items `backlog_list` gives when the call names no `limit`.
@@ -290,8 +290,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "backlog_add",
         description: concat!(
             "Add an item to the backlog list, last. Text that starts with ",
-            "`For you` is the user's. A lead's add is a proposal: a plain item for an agent, added blocked for the user's go ",
-            "(the user unblocks it), at most 5 per task. Long item: short `text` ",
+            "`For you` is the user's. A lead's or part's add is a proposal: a plain item for an agent, which the analysis ",
+            "runner picks up. Long item: short `text` ",
             "(max 8000), `title`, full plan `brief` (max 20000) in one call.",
         ),
         schema: || {
@@ -1334,9 +1334,10 @@ impl<'a> Server<'a> {
             && EXPLORER_TOOLS.contains(&name)
             && !self.is_explorer()
             && !self.is_lead()
+            && !self.is_proposing_part()
         {
             bail!(
-                "`{name}` is a tool of an explorer (a task of kind `explore`) or a lead; your task is none of them"
+                "`{name}` is a tool of an explorer (a task of kind `explore`), a lead or a part; your task is none of them"
             );
         }
         Ok(())
@@ -1533,6 +1534,10 @@ impl<'a> Server<'a> {
 
     fn is_explorer(&self) -> bool {
         self.view().is_explorer()
+    }
+
+    fn is_proposing_part(&self) -> bool {
+        self.view().is_proposing_part()
     }
 
     fn is_reviewed(&self) -> bool {
@@ -3135,7 +3140,7 @@ impl<'a> ToolView<'a> {
         let lead = self.is_lead();
         let under_review = self.is_reviewed();
         let reviewer = self.is_reviewer();
-        let sees_backlog = self.is_explorer() || lead;
+        let adds_backlog = self.is_explorer() || lead || self.is_proposing_part();
         let plans = self.epic_explorer().ok().flatten().is_some();
         let analyzes = self.analyzer_task().ok().flatten().is_some();
         let releases = self.may_release();
@@ -3145,7 +3150,7 @@ impl<'a> ToolView<'a> {
             .filter(|tool| lead || !LEAD_TOOLS.contains(&tool.name))
             .filter(|tool| under_review || !REVIEWED_TOOLS.contains(&tool.name))
             .filter(|tool| reviewer || !REVIEWER_TOOLS.contains(&tool.name))
-            .filter(|tool| sees_backlog || !EXPLORER_TOOLS.contains(&tool.name))
+            .filter(|tool| adds_backlog || !EXPLORER_TOOLS.contains(&tool.name))
             .filter(|tool| plans || !EPIC_TOOLS.contains(&tool.name))
             .filter(|tool| analyzes || !ANALYSIS_TOOLS.contains(&tool.name))
             .map(|tool| {
@@ -3215,6 +3220,16 @@ impl<'a> ToolView<'a> {
         };
         let analyzes = super::analysis::Analyzer::of(self.store, &task)?.is_some();
         Ok(analyzes.then_some(task))
+    }
+
+    /// Whether the calling session is a worker whose task is a part that may propose backlog items.
+    pub(super) fn is_proposing_part(&self) -> bool {
+        match self.identity.managed() {
+            Some((session, _)) => self
+                .own_task(session)
+                .is_ok_and(|task| super::explore::is_proposing_part(&task)),
+            None => false,
+        }
     }
 
     pub(super) fn is_explorer(&self) -> bool {

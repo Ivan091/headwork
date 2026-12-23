@@ -461,6 +461,22 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
     }
     assert!(!plain.contains("The user's words"), "{plain}");
     assert!(!plain.contains("The previous analysis"), "{plain}");
+    assert!(!plain.contains("A task proposed this item"), "{plain}");
+    let proposed = vec!["Proposed by demo-lead (item #3)".to_owned()];
+    let brief = analysis_brief(&AnalysisBrief {
+        id: 9,
+        text: "A follow-up",
+        notes: &proposed,
+        project: "headwork",
+        epic: false,
+        note: None,
+        plan_path: "ideas/9.md",
+        previous: None,
+    });
+    assert!(
+        brief.contains("A task proposed this item") && brief.contains("`backlog_list`"),
+        "{brief}"
+    );
     let epic = analysis_brief(&AnalysisBrief {
         id: 8,
         text: "Bare",

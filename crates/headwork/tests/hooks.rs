@@ -2013,13 +2013,13 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     let (_, identity) = planned_part(&mut w);
     measured.push((
         "worker under review",
-        11_850,
+        13_000,
         listed_bytes(&mut w, identity),
     ));
     let mut w = world(REVIEWS, false);
     let part = started_review(&mut w, 1);
     let identity = reviewer(&w, &part);
-    measured.push(("reviewer part", 13_650, listed_bytes(&mut w, identity)));
+    measured.push(("reviewer part", 14_750, listed_bytes(&mut w, identity)));
     let mut w = explore_world();
     let identity = worker_identity(&w);
     measured.push(("explorer", 16_550, listed_bytes(&mut w, identity)));

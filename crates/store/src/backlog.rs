@@ -6,10 +6,10 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
     BlockReason, DESK_PLAN_REASON, DateEffect, DepNeeds, DepNode, DeskPlanFacts, EndedBy,
     GrillPick, ItemBrief, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask,
-    MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP, ParentFacts, Relation,
+    MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation,
     Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
     check_parent, check_title, dependency_block, derive_title, drop_cancels_child, item_brief,
-    on_analyzer_end, on_linked_end, on_task_end, proposals_left, transition, with_relation_note,
+    on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -22,10 +22,10 @@ use crate::{NOW, Store, StoreError, Task, TaskId};
 /// The event of a new item.
 pub const EVENT_BACKLOG_ADDED: &str = "backlog-added";
 
-/// The event of a lead's proposal (`item`, `task`, `lead_item`, `project`), in the transaction that adds and blocks it.
+/// The event of a proposal (`item`, `task`, `lead_item`, `project`), in the transaction that adds the item.
 pub const EVENT_ITEM_PROPOSED: &str = "item-proposed";
 
-/// A lead's proposal for [`Store::propose_backlog_item`].
+/// A proposal of a lead or a part for [`Store::propose_backlog_item`].
 #[derive(Debug, Clone, Copy)]
 pub struct Proposal<'a> {
     /// The item; its status is `backlog` and its owner the agent.
@@ -34,14 +34,12 @@ pub struct Proposal<'a> {
     pub title: Option<&'a str>,
     /// The item's shape: a plain one.
     pub shape: &'a ItemShape,
-    /// The lead that proposes.
-    pub lead: &'a Task,
-    /// The backlog item the lead works on, named in the block note.
+    /// The lead or part that proposes.
+    pub task: &'a Task,
+    /// The backlog item the proposing task works on (for a part, its lead's), named in the item's note.
     pub lead_item: Option<i64>,
     /// Who the changes are logged for.
     pub by: Actor,
-    /// Whether a task can work on the item.
-    pub has_project: bool,
 }
 
 /// The event an exploration's `Backlog` ask leaves: how many candidates the user picked (`{"count": N, "picks": [...]}`).
@@ -2097,17 +2095,15 @@ impl Store {
         Ok(item)
     }
 
-    /// Adds the proposal of a lead in one immediate transaction: the agent item (as [`Store::add_backlog_item_shaped`]
-    /// adds it, with its title), its move to blocked `decision` with the note naming the lead, and the
-    /// [`EVENT_ITEM_PROPOSED`] event. The lead's cap ([`PROPOSE_CAP`]) is checked inside it, so two proposals at once
-    /// cannot both pass it. Everything is logged by `proposal.by` and moved as [`BacklogActor::User`], the guard
-    /// role that may block for a decision and add.
+    /// Adds a proposal of a lead or a part in one immediate transaction: the agent item (as
+    /// [`Store::add_backlog_item_shaped`] adds it, with its title and a note line naming the proposing task and its item)
+    /// and the [`EVENT_ITEM_PROPOSED`] event. The item waits for nothing, so the analysis runner may take it; the
+    /// proposing task is not linked to it. Everything is logged by `proposal.by` and moved as [`BacklogActor::User`].
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::BacklogAddRefused`] when the lead already proposed the cap or the guard refuses the add,
-    /// [`StoreError::BacklogRefused`] when the block is refused, [`StoreError::InvalidBacklogItem`] for a bad title or
-    /// field, or a write error; nothing is written then.
+    /// Returns [`StoreError::BacklogAddRefused`] when the guard refuses the add, [`StoreError::InvalidBacklogItem`] for
+    /// a bad title or field, or a write error; nothing is written then.
     pub fn propose_backlog_item(
         &mut self,
         proposal: &Proposal<'_>,
@@ -2115,20 +2111,20 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let lead = proposal.lead;
-        let proposed = event_count(&tx, lead.id, EVENT_ITEM_PROPOSED)?;
-        if proposals_left(proposed) == 0 {
-            return Err(StoreError::BacklogAddRefused(format!(
-                "a lead proposes at most {PROPOSE_CAP} items per task, and {} has proposed that many",
-                lead.name
-            )));
-        }
+        let task = proposal.task;
+        let whose = proposal
+            .lead_item
+            .map_or_else(String::new, |id| format!(" (item #{id})"));
+        let mut draft = proposal.draft.clone();
+        draft
+            .notes
+            .push(format!("{PROPOSED_BY}{}{whose}", task.name));
         let added = add_shaped(
             &tx,
-            proposal.draft,
+            &draft,
             proposal.by,
             BacklogActor::User,
-            Some(lead.id),
+            Some(task.id),
             proposal.shape,
         )?;
         if let Some(title) = proposal.title {
@@ -2138,40 +2134,22 @@ impl Store {
                 params![added.id, title],
             )?;
         }
-        let whose = proposal
-            .lead_item
-            .map_or_else(String::new, |id| format!(" (item #{id})"));
-        let note = format!(
-            "Proposed by lead {}{whose}: waits for the user's go; unblock or start it in the console",
-            lead.name
-        );
-        let block = BacklogMove::new(
-            Target::Blocked {
-                reason: BlockReason::Decision,
-                note: Some(note),
-            },
-            BacklogActor::User,
-            proposal.by,
-            proposal.has_project,
-        );
-        let before = load(&tx, added.id)?;
-        let step = check(&tx, &before, &block)?;
-        let blocked = write_move(&tx, &before, &step, &block)?;
         insert_event(
             &tx,
             proposal.by,
-            Some(lead.id),
+            Some(task.id),
             None,
             EVENT_ITEM_PROPOSED,
             &serde_json::json!({
-                "item": blocked.id,
-                "task": lead.name.to_string(),
+                "item": added.id,
+                "task": task.name.to_string(),
                 "lead_item": proposal.lead_item,
-                "project": blocked.draft.project,
+                "project": added.draft.project,
             }),
         )?;
+        let item = load(&tx, added.id)?;
         tx.commit()?;
-        Ok(blocked)
+        Ok(item)
     }
 
     /// How many asks of `task` the user answered (`ask-answered` events).
