@@ -1274,6 +1274,11 @@ fn terminal_target(number: u32) -> String {
     format!("terminal_{number}")
 }
 
+fn terminal_only(mut listed: Vec<ListedPane>) -> Vec<ListedPane> {
+    listed.retain(ListedPane::is_terminal);
+    listed
+}
+
 /// Zellij behind a [`Runner`].
 #[derive(Debug)]
 pub struct Zellij<R> {
@@ -1465,6 +1470,11 @@ impl<R: Runner> Zellij<R> {
         if let Some(Some(list)) = self.with_pass(|snapshot| snapshot.sessions.clone()) {
             return Ok(list);
         }
+        self.session_list_afresh()
+    }
+
+    /// The session list asked of Zellij, never taken from the pass snapshot, which keeps the answer.
+    fn session_list_afresh(&self) -> Result<SessionList, HostError> {
         let list = match self.exec(None, &["list-sessions", "-n"]) {
             Ok(text) => parse_session_list(&text),
             Err(HostError::Failed { message, .. }) if message.contains("No active") => {
@@ -1616,12 +1626,18 @@ impl<R: Runner> Zellij<R> {
         {
             return Ok(listed);
         }
+        self.list_panes_afresh(session)
+    }
+
+    /// The panes of `session` asked of Zellij, never taken from the pass snapshot, which keeps the answer. A wait for a
+    /// change lists through this: a listing the pass already holds cannot change.
+    fn list_panes_afresh(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
         let args = ["-s", session, "action", "list-panes", "--json", "--all"];
         let text = self.exec(None, &args)?;
         let listed = parse_panes(&text).map_err(|source| {
             if self
-                .sessions()
-                .is_ok_and(|live| !live.iter().any(|name| name == session))
+                .session_list_afresh()
+                .is_ok_and(|list| !list.is_live(session))
             {
                 return HostError::Failed {
                     command: args.join(" "),
@@ -1640,11 +1656,11 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn list_terminal_panes(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
-        Ok(self
-            .list_panes(session)?
-            .into_iter()
-            .filter(ListedPane::is_terminal)
-            .collect())
+        self.list_panes(session).map(terminal_only)
+    }
+
+    fn list_terminal_panes_afresh(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
+        self.list_panes_afresh(session).map(terminal_only)
     }
 
     #[track_caller]
@@ -1726,7 +1742,7 @@ impl<R: Runner> Zellij<R> {
                 std::thread::sleep(RUN_LOOKUP_PAUSE);
             }
             let found = self
-                .list_terminal_panes(session)?
+                .list_terminal_panes_afresh(session)?
                 .into_iter()
                 .filter(|pane| !pane.exited && pane.title == label)
                 .map(|pane| pane.id)
@@ -1977,7 +1993,7 @@ impl<R: Runner> Zellij<R> {
     fn wait_for_session(&self, session: &str) -> Result<(), HostError> {
         let mut last = None;
         for attempt in 0..25 {
-            match self.list_terminal_panes(session) {
+            match self.list_terminal_panes_afresh(session) {
                 Ok(panes) if !panes.is_empty() => return Ok(()),
                 Ok(_) => {}
                 Err(error) => last = Some(error),

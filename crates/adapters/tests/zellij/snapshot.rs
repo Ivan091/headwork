@@ -1,6 +1,7 @@
 use crate::common;
 use crate::support::{Recorder, host, json_pane, listing, live, surface, ws};
-use headwork_adapters::host::TerminalHost;
+use headwork_adapters::host::{Target, TerminalHost};
+use std::path::Path;
 
 fn reads(recorder: &Recorder, verb: &str) -> usize {
     recorder
@@ -92,4 +93,59 @@ fn ending_the_pass_forgets_the_snapshot() {
         "{:?}",
         recorder.calls()
     );
+}
+
+fn starts_a_session_whose_first_pane_listing_is_empty(recorder: &Recorder) {
+    let labels = common::tempdir();
+    let zellij = host(recorder, labels.path());
+    zellij.begin_pass();
+    let (workspace, created) = zellij.ensure_workspace("hw", Path::new("work")).unwrap();
+    assert_eq!(workspace, ws(), "{:?}", recorder.calls());
+    assert!(created, "{:?}", recorder.calls());
+    assert_eq!(reads(recorder, "list-panes"), 2, "{:?}", recorder.calls());
+}
+
+#[test]
+fn within_a_pass_the_wait_for_a_new_session_asks_zellij_again() {
+    let empty = listing(&[]);
+    let panes = listing(&[json_pane(0, "bash", None, (0, 1, 50, 48), "Idle")]);
+    let sessions = live(&["other"]).text();
+    starts_a_session_whose_first_pane_listing_is_empty(&Recorder::answering(&[
+        &sessions, &empty, &panes,
+    ]));
+}
+
+#[test]
+fn within_a_pass_the_wait_for_a_recreated_exited_session_asks_zellij_again() {
+    let empty = listing(&[]);
+    let panes = listing(&[json_pane(0, "bash", None, (0, 1, 50, 48), "Idle")]);
+    let sessions = live(&[]).exited(&["hw"]).text();
+    let recorder = Recorder::answering(&[&sessions, "", &empty, &panes]);
+    starts_a_session_whose_first_pane_listing_is_empty(&recorder);
+    let calls = recorder.calls();
+    assert!(
+        calls.iter().any(|call| call == "delete-session hw"),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn within_a_pass_the_look_for_a_run_pane_asks_zellij_again() {
+    let labels = common::tempdir();
+    let empty = listing(&[]);
+    let panes = listing(&[json_pane(3, "task", Some("claude"), (0, 1, 50, 48), "Idle")]);
+    let recorder = Recorder::answering(&["", &empty, &panes]);
+    let zellij = host(&recorder, labels.path());
+    zellij.begin_pass();
+    let pane = zellij
+        .spawn(
+            &ws(),
+            Path::new("work"),
+            "task",
+            &["claude".to_owned()],
+            &Target::Tab,
+        )
+        .unwrap();
+    assert_eq!(pane.surface, surface(3), "{:?}", recorder.calls());
+    assert_eq!(reads(&recorder, "list-panes"), 2, "{:?}", recorder.calls());
 }

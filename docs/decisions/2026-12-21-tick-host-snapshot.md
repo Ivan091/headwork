@@ -11,6 +11,10 @@ Backlog #123, item #126. A full pass made 37 Zellij spawns: `list-sessions` 9 ti
   `dump-screen` and `send-keys` drops the snapshot (`Zellij::exec`), as do `touch_client`, `hidden_client` and the attach
   calls. A new tab or pane, a close, a kill, a rename and a touch therefore make the next stage read fresh state. The
   allow-list is of reads, so a verb added later invalidates by default.
+- Rule: a wait never reads the snapshot. A loop that polls for a change (`wait_for_session`, `newest_pane_titled`) lists
+  through `list_panes_afresh`, which asks Zellij every time and leaves its answer in the snapshot. Reading the snapshot
+  there repeats the first answer, so a new session with no pane yet failed to start with "opened no pane" (backlog #960,
+  2026-12-23).
 - `dump-screen`, `send-keys` and `list-tabs` stay direct; `list-clients` too.
 - Fake host: `FakeHost::host_reads` counts the read-only listings (workspaces, panes, surfaces, surface states) with the same
   rule: inside a pass one read serves until a call that changes panes or sessions. `crates/headwork/tests/tick.rs` pins a
