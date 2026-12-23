@@ -248,6 +248,8 @@ pub struct BoardTask {
     pub models: crate::usage::ByModel,
     /// Its open review, when it is the implementing lead of one.
     pub review: Option<crate::reviews::ReviewSummary>,
+    /// Seconds since it was queued.
+    pub age_s: u64,
 }
 
 /// The whole board.

@@ -43,7 +43,8 @@ fn limit_of(conn: &Connection, column: ColumnKey) -> Result<Option<u32>, StoreEr
 /// What the In progress column holds, as far as one transaction can tell: the plain items in progress whose task is not
 /// parked, interrupted, failed, dropped or closed (an item in progress with no task counts: it is a claim whose task is
 /// being spawned), leaving out the cards that do not hold a place: items under analysis (the board puts them in Analyze,
-/// and `[dispatch] max_analyzers` limits them) and tasks that only wait on the user (`queries::task_waits_sql`). Fresh
+/// and `[dispatch] max_analyzers` limits them), standing sessions (the board puts them in Standing, and `[standing] max`
+/// limits them) and tasks that only wait on the user (`queries::task_waits_sql`). Fresh
 /// analysis claims no analyzer took yet are left out too: the board shows their items in the backlog. Epics, which are
 /// lanes, are not counted. It counts what the board's In progress column counts as active, but an epic under analysis.
 fn in_progress_bound(conn: &Connection) -> Result<u32, StoreError> {
@@ -56,7 +57,7 @@ fn in_progress_bound_of(conn: &Connection, project: Option<&str>) -> Result<u32,
         &format!(
             "SELECT count(*) FROM backlog_items t LEFT JOIN tasks k ON k.id = t.task_id
              WHERE t.status = 'in_progress' AND t.kind <> 'epic' AND (?3 IS NULL OR t.project = ?3)
-             AND (k.id IS NULL OR (k.state NOT IN ({HELD_STATES}) AND NOT {waits}
+             AND (k.id IS NULL OR (k.state NOT IN ({HELD_STATES}) AND k.keep = 0 AND NOT {waits}
                   AND NOT EXISTS (SELECT 1 FROM events m WHERE m.type = ?1 AND json_valid(m.data)
                                   AND json_extract(m.data, '$.item') = t.id
                                   AND json_extract(m.data, '$.kind') = ?2

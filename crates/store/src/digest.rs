@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use headwork_core::FindingId;
 use headwork_core::digest::{
     AskFact, ClosedFact, DecidedFact, FindingFact, LostFact, MergedFact, NoteFact, PrFact,
+    listed_for_standing,
 };
 use headwork_core::stuck::StuckVerdict;
 use rusqlite::params;
@@ -175,14 +176,15 @@ impl Store {
         Ok(lost)
     }
 
-    /// The tick findings that stand, except pending migration notes, which [`Store::digest_notes`] lists.
+    /// The tick findings that stand, except pending migration notes, which [`Store::digest_notes`] lists, and those of a
+    /// standing session that [`listed_for_standing`] leaves out.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn digest_findings(&self) -> Result<Vec<FindingFact>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT f.rule, t.project || '-' || t.slug, {}, f.detail
+            "SELECT f.rule, t.project || '-' || t.slug, {}, f.detail, t.keep
              FROM findings f LEFT JOIN tasks t ON t.id = f.task_id
              WHERE f.resolved_at IS NULL AND f.rule <> ?1 ORDER BY f.id",
             age_of("f.first_at")
@@ -190,14 +192,18 @@ impl Store {
         let rows = statement.query_map(params![FindingId::MigrationPending.as_str()], |row| {
             let kind: String = row.get(0)?;
             let detail: String = row.get(3)?;
-            Ok(FindingFact {
+            let standing = row.get::<_, Option<bool>>(4)? == Some(true);
+            let verdict = serde_json::from_str::<StuckVerdict>(&detail).ok();
+            let fact = FindingFact {
                 why: why_of(&kind, &detail),
                 kind,
                 task: row.get(1)?,
                 open_s: seconds(row.get(2)?),
-            })
+            };
+            Ok((!standing || listed_for_standing(&fact.kind, verdict.as_ref())).then_some(fact))
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let listed: Vec<Option<FindingFact>> = rows.collect::<Result<_, _>>()?;
+        Ok(listed.into_iter().flatten().collect())
     }
 
     /// The migration notes that wait for this machine, as the tick last found them: its standing `migration-pending`
@@ -318,7 +324,8 @@ impl Store {
     pub fn digest_closed(&self) -> Result<Vec<ClosedFact>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT t.project || '-' || t.slug, e.data, e.id, t.last_report FROM events e JOIN tasks t ON t.id = e.task_id
-             WHERE e.type = ?1 AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', e.at) AS INTEGER) < ?2
+             WHERE e.type = ?1 AND t.keep = 0
+               AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', e.at) AS INTEGER) < ?2
              ORDER BY e.id",
         )?;
         let rows = statement.query_map(
@@ -358,7 +365,7 @@ impl Store {
 
     /// The pull requests tasks with `merge: auto` merged in the last [`MERGED_FOR_YOU_HOURS`] hours, read from the
     /// `pr-state` events that moved a pull request to `merged` while the task was on `auto` (the event's `merge`): one
-    /// fact per task, oldest first, its URLs in event order.
+    /// fact per task, oldest first, its URLs in event order. Standing sessions are left out.
     ///
     /// # Errors
     ///
@@ -367,7 +374,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT t.project || '-' || t.slug, json_extract(e.data, '$.url'), e.id, t.last_report
              FROM events e JOIN tasks t ON t.id = e.task_id
-             WHERE e.type = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.merge') = 'auto'
+             WHERE e.type = ?1 AND t.keep = 0 AND json_valid(e.data) AND json_extract(e.data, '$.merge') = 'auto'
                AND json_extract(e.data, '$.to') = 'merged' AND json_type(e.data, '$.url') = 'text'
                AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', e.at) AS INTEGER) < ?2
              ORDER BY e.id",

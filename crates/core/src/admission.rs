@@ -83,6 +83,17 @@ pub enum AdmissionRefusal {
     /// Dispatch is paused and the task would be new top-level work.
     #[error("dispatch is paused; new top-level tasks wait until `headwork dispatch resume`")]
     DispatchPaused,
+    /// The task is a standing session and `[standing] max` of them already live.
+    #[error(
+        "standing sessions are capped at `[standing] max` = {max} and these hold it: {}; release one first",
+        .holders.join(", ")
+    )]
+    StandingCap {
+        /// The cap.
+        max: u32,
+        /// The standing sessions that hold it.
+        holders: Vec<String>,
+    },
 }
 
 /// The main-only kinds a refusal offers instead.
@@ -99,13 +110,15 @@ fn main_only_kinds(kinds: &[String]) -> String {
 /// # Errors
 ///
 /// Returns an [`AdmissionRefusal`] when the project is unknown or disabled, the name is taken, the kind and the
-/// checkout disagree, the model is not allowed, or the machine is not in normal mode.
+/// checkout disagree, the model is not allowed, the machine is not in normal mode, or a standing session is asked for
+/// while `standing` (the live ones) already fills `[standing] max`.
 pub fn admit(
     config: &Config,
     request: &TaskRequest,
     name_taken: bool,
     machine: MachineMode,
     dispatch: DispatchGate,
+    standing: &[String],
 ) -> Result<Admitted, AdmissionRefusal> {
     if machine != MachineMode::Normal {
         return Err(AdmissionRefusal::MachineMode(machine));
@@ -134,6 +147,13 @@ pub fn admit(
             });
         }
         (true, true) | (false, false) => {}
+    }
+    let max = config.standing.max;
+    if request.keep && max > 0 && u32::try_from(standing.len()).unwrap_or(u32::MAX) >= max {
+        return Err(AdmissionRefusal::StandingCap {
+            max,
+            holders: standing.to_vec(),
+        });
     }
     let model = request
         .model

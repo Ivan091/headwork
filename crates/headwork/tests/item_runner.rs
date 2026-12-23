@@ -906,9 +906,11 @@ fn the_runners_count_matches_the_boards_columns() {
         let expected = match key {
             ColumnKey::InProgress => column.count - column.waiting,
             ColumnKey::NeedsYou => column.count + wip.waiting(),
-            ColumnKey::Analyze | ColumnKey::Todo | ColumnKey::OnHold | ColumnKey::Paused => {
-                column.count
-            }
+            ColumnKey::Analyze
+            | ColumnKey::Todo
+            | ColumnKey::OnHold
+            | ColumnKey::Paused
+            | ColumnKey::Standing => column.count,
         };
         assert_eq!(wip.count(key), expected, "{}", column.key);
         assert_eq!(

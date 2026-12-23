@@ -394,3 +394,14 @@ fn the_needs_you_seed_fills_a_missing_row_and_leaves_an_existing_one_alone() {
         );
     }
 }
+
+#[test]
+fn every_column_takes_a_limit_analyze_and_standing_included() {
+    let mut store = Store::open_in_memory().unwrap();
+    for column in ColumnKey::ALL {
+        store
+            .set_column_limit(column, limit(2), Actor::User)
+            .unwrap();
+    }
+    assert_eq!(store.column_limits().unwrap().len(), ColumnKey::ALL.len());
+}

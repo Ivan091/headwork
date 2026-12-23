@@ -16,7 +16,7 @@ use headwork_core::lifecycle::{
     CleanupFacts, CloseGo, FinishFacts, MergePolicy, MergeSource, PrEnd, SessionFacts, WorktreeEnd,
 };
 use headwork_core::{
-    Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest, TaskState, Trigger,
+    Actor, Config, FindingId, PermissionMode, ProjectName, Slug, TaskRequest, TaskState, Trigger,
 };
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, EVENT_BACKLOG_ADDED, EVENT_BACKLOG_MOVED,
@@ -2304,4 +2304,94 @@ fn a_failed_read_waits_and_is_remembered_with_its_error() {
     );
     store.note_install_check(a, None, Some("i1")).unwrap();
     assert_eq!(store.installs_pending().unwrap()[0].recent_error, None);
+}
+
+#[test]
+fn a_standing_session_holds_no_in_progress_place_and_lists_only_what_needs_the_user() {
+    let (mut store, config) = store();
+    let mut items = Vec::new();
+    for (slug, keep) in [("plain", false), ("standing", true)] {
+        let item = store.add_backlog_item(&draft(slug), Actor::User).unwrap();
+        let worker = task_keeping(&mut store, &config, slug, keep);
+        link(&mut store, item.id, worker.id).unwrap();
+        items.push(worker.id);
+    }
+    assert_eq!(store.in_progress_held().unwrap(), 1, "the plain one only");
+    assert_eq!(
+        store
+            .in_progress_held_by_project()
+            .unwrap()
+            .iter()
+            .map(|(_, held)| *held)
+            .sum::<u32>(),
+        1,
+        "per project too"
+    );
+    for (key, task) in ["a", "b"].into_iter().zip(&items) {
+        for rule in [FindingId::RulesStale, FindingId::TaskFailed] {
+            store
+                .raise_finding(
+                    &format!("{rule}:{key}"),
+                    rule,
+                    Some(*task),
+                    &serde_json::json!({}),
+                    Actor::Tick,
+                )
+                .unwrap();
+        }
+    }
+    let listed: Vec<(String, Option<String>)> = store
+        .digest_findings()
+        .unwrap()
+        .into_iter()
+        .map(|finding| (finding.kind, finding.task))
+        .collect();
+    let expected = [
+        ("rules-stale", "me-sim-plain"),
+        ("task-failed", "me-sim-plain"),
+        ("task-failed", "me-sim-standing"),
+    ]
+    .map(|(kind, task)| (kind.to_owned(), Some(task.to_owned())));
+    assert_eq!(listed, expected, "the informational one is left out");
+}
+
+#[test]
+fn the_standing_cap_names_its_holders_and_frees_with_a_closed_one() {
+    let (mut store, mut config) = store();
+    config.standing.max = 1;
+    let first = task_keeping(&mut store, &config, "first", true);
+    let request = |store: &mut Store, config: &Config| {
+        store.create_task(
+            config,
+            &NewTask {
+                request: TaskRequest {
+                    project: ProjectName::new("me-sim").unwrap(),
+                    slug: Slug::new("second").unwrap(),
+                    kind: "scene".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: true,
+                    close: headwork_core::CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: "briefs/me-sim-second.md".to_owned(),
+                depends_on: None,
+                permission_mode: PermissionMode::Auto,
+                shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
+            },
+            Actor::User,
+        )
+    };
+    let refusal = request(&mut store, &config).unwrap_err().to_string();
+    assert!(
+        refusal.contains("me-sim-first") && refusal.contains("[standing] max"),
+        "{refusal}"
+    );
+    task(&mut store, &config, "plain");
+    close(&mut store, &first, &[Trigger::ForceClose]);
+    assert!(request(&mut store, &config).is_ok(), "room again");
 }

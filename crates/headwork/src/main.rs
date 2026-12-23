@@ -869,14 +869,14 @@ enum LimitAction {
     Show,
     /// Set the limit of a column.
     Set {
-        /// `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`.
+        /// `analyze`, `todo`, `in_progress`, `needs_you`, `on_hold`, `paused` or `standing`.
         column: headwork_core::wip::ColumnKey,
         /// The most cards the column may hold; at least 1.
         limit: std::num::NonZeroU32,
     },
     /// Remove the limit of a column.
     Clear {
-        /// `todo`, `in_progress`, `needs_you`, `on_hold` or `paused`.
+        /// `analyze`, `todo`, `in_progress`, `needs_you`, `on_hold`, `paused` or `standing`.
         column: headwork_core::wip::ColumnKey,
     },
 }

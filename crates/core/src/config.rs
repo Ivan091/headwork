@@ -358,6 +358,9 @@ pub struct Config {
     /// The dispatch of tickets (`docs/backlog.md`, section 15).
     #[serde(default)]
     pub dispatch: DispatchConfig,
+    /// Standing sessions, the tasks with `keep`.
+    #[serde(default)]
+    pub standing: StandingConfig,
     /// The console session's model and effort (`docs/operations.md`, "The console").
     #[serde(default)]
     pub console: ConsoleConfig,
@@ -1777,6 +1780,20 @@ impl Default for DispatchConfig {
             max_in_progress_per_project: 3,
             planned_start: PlannedStart::default(),
         }
+    }
+}
+
+/// `[standing]`: standing sessions, the tasks with `keep`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StandingConfig {
+    /// The most standing sessions that live at once, across all projects; a new one past it is refused. 0 sets no cap.
+    pub max: u32,
+}
+
+impl Default for StandingConfig {
+    fn default() -> Self {
+        Self { max: 3 }
     }
 }
 
