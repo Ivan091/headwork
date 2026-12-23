@@ -534,7 +534,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 scope,
                 command,
                 cwd.as_deref(),
-                !parsed.iter().any(|other| changes_shell_env(other)),
+                !parsed.iter().any(changes_shell_env),
             ),
         };
         if decision != Decision::Allow {

@@ -50,9 +50,8 @@ fn check_migrate(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
 /// and operands of the pull in any order.
 fn is_plain_pull(scope: &Scope, args: &[String]) -> bool {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let rest = match words.as_slice() {
-        ["-C", _, "pull", rest @ ..] | ["pull", rest @ ..] => rest,
-        _ => return false,
+    let (["-C", _, "pull", rest @ ..] | ["pull", rest @ ..]) = words.as_slice() else {
+        return false;
     };
     let (options, operands): (Vec<&str>, Vec<&str>) =
         rest.iter().partition(|word| word.starts_with('-'));
