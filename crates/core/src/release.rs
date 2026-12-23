@@ -151,11 +151,14 @@ pub fn lacked_runners(jobs: &[Job]) -> bool {
     failed.peek().is_some() && failed.all(Job::got_no_runner)
 }
 
-/// The job that failed a run: the first that failed by itself, else the first that was cancelled or timed out.
+/// The job that failed a run: the first that failed by itself, else the first that was cancelled or timed out. A summary
+/// job is named only when no other job failed.
 #[must_use]
 pub fn failed_job(jobs: &[Job]) -> Option<&str> {
-    jobs.iter()
+    let own = || jobs.iter().filter(|job| job.failed() && !job.is_summary());
+    own()
         .find(|job| job.conclusion.as_deref() == Some("failure"))
+        .or_else(|| own().next())
         .or_else(|| jobs.iter().find(|job| job.failed()))
         .map(|job| job.name.as_str())
 }
@@ -713,5 +716,19 @@ mod tests {
             "else the cancelled one"
         );
         assert_eq!(failed_job(&[]), None, "none");
+        let full = [
+            job("full-tests / full", "failure", "r", 1),
+            job("full-tests / macos", "cancelled", "", 15),
+        ];
+        assert_eq!(
+            failed_job(&full),
+            Some("full-tests / macos"),
+            "not the summary it failed"
+        );
+        assert_eq!(
+            failed_job(full.get(..1).unwrap()),
+            Some("full-tests / full"),
+            "the summary when it is alone"
+        );
     }
 }

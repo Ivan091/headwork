@@ -44,9 +44,9 @@ project's repository. The workflow (`release.yml`) and the branch are constants;
    summary job left out when it had one), the refusal says so and names `gh run rerun <id> --failed`; it re-runs nothing itself.
 4. When `master` moves meanwhile, the checks start again on the new commit within the same 60 minutes.
 5. It lists the migration notes the release will carry; they do not block, nor do open asks.
-6. It dispatches the workflow, finds the run, and follows it to its end, for 3 hours at most. The run does the full Windows
+6. It dispatches the workflow, finds the run, and follows it to its end, for 4 hours at most. The run does the full Windows
    and macOS tests first when no green `full.yml` run of the commit exists ("Release guard" below): about 20 minutes more
-   than the build, plus the wait for a Mac. With every job at its time limit the run takes about 165 minutes. A run that
+   than the build, plus the wait for a Mac. With every job and every wait for a runner at its limit the run takes 225 minutes. A run that
    got no Mac ends as failed for want of a runner; GitHub re-runs it twice, and the command no longer follows it then.
 7. When the release is out it runs the ordinary `headwork update`, unless `--no-update`.
 
@@ -59,7 +59,7 @@ until the update is done). A sandbox home is refused.
 | `release-triggered` | the workflow was dispatched: `by`, the commit, the run |
 | `release-published` | the release is out: its tag |
 | `release-failed` | the run ended without a release: its URL and the failed job |
-| `release-unwatched` | dispatched, but its run never showed up, GitHub could not be read, or the run outlasted 3 hours |
+| `release-unwatched` | dispatched, but its run never showed up, GitHub could not be read, or the run outlasted 4 hours |
 | `release-refused` | nothing was dispatched: the reason, among them `timed-out`, `no-runner`, `unreadable` and `error` (the command itself failed) |
 
 Each result is sent to the user as a host notification. One that needs a look also raises the standing finding

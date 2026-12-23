@@ -18,9 +18,11 @@ gh() {
     case "$1 $2" in
     "api repos/o/r/actions/runs/7/jobs"*) cat "$FAKE_JOBS" ;;
     "api repos/o/r/actions/runs/7") echo "$FAKE_STATUS" ;;
-    "api repos/o/r/actions/workflows/"*) cat "$FAKE_DIR/greens.json" ;;
-    "api repos/o/r/compare/"*) cat "$FAKE_DIR/compare.json" ;;
-    "pr list") cat "$FAKE_DIR/prs.json" ;;
+    "api repos/o/r/actions/workflows/"*) [[ "${FAKE_BROKEN:-}" != greens ]] && cat "$FAKE_DIR/greens.json" ;;
+    "api repos/o/r/compare/"*) [[ "${FAKE_BROKEN:-}" != compare ]] && cat "$FAKE_DIR/compare.json" ;;
+    "api repos/o/r/commits/m1/pulls") echo 11 ;;
+    "api repos/o/r/commits/m2/pulls") echo 12 ;;
+    "pr list") [[ "${FAKE_BROKEN:-}" != prs ]] && cat "$FAKE_DIR/prs.json" ;;
     "issue list") cat "$FAKE_DIR/issues.json" ;;
     "issue create") echo "https://github.com/o/r/issues/9" ;;
     "run rerun")
@@ -164,11 +166,13 @@ printf '[%s,%s]\n' "$(issue 5 gate)" "$(issue 6 full)" >"$tmp/issues.json"
 label="a green Linux run closes only its own issue"
 CONCLUSION=success must_run "$label"
 logged "$label" "issue close 5"
+logged "$label" "compare/$old...$head"
 not_logged "$label" "issue close 6"
 label="a green nightly closes only its own issue"
 CONCLUSION=success WORKFLOW=full EVENT=schedule must_run "$label"
 logged "$label" "issue close 6"
 not_logged "$label" "issue close 5"
+logged "$label" "compare/$old...$head"
 label="a green full run by hand on the tip closes the full issue"
 CONCLUSION=success WORKFLOW=full EVENT=workflow_dispatch must_run "$label"
 logged "$label" "issue close 6"
@@ -179,6 +183,8 @@ CONCLUSION=success WORKFLOW=full EVENT=workflow_dispatch TITLE="full tests of $o
     expect_quiet_exit "a green full run by hand on another commit"
 echo '{"status":"behind","commits":[]}' >"$tmp/compare.json"
 CONCLUSION=success WORKFLOW=full EVENT=schedule expect_quiet_exit "a green full run of a commit before the red one"
+printf '{"workflow_runs":[{"event":"push","display_title":"later","head_sha":"%s"}]}\n' "$old" >"$tmp/greens.json"
+FAKE_STATUS=completed FAKE_ATTEMPT=2 expect_quiet_exit "a red gate after a newer commit went green"
 
 echo '[]' >"$tmp/issues.json"
 FAKE_ATTEMPT=2 WORKFLOW=full EVENT=workflow_dispatch TITLE="full tests of $old" \
@@ -210,6 +216,27 @@ logged "$label" "- #12 second (m2)"
 not_logged "$label" "#13"
 not_logged "$label" "pr comment"
 logged "$label" "gh workflow run full.yml --ref master -f commit="
+for broken in greens compare prs; do
+    label="a nightly red twice while GitHub does not answer for $broken"
+    FAKE_BROKEN="$broken" FAKE_STATUS=completed FAKE_ATTEMPT=2 WORKFLOW=full EVENT=schedule must_run "$label"
+    logged "$label" "issue create"
+    logged "$label" "could not be read"
+done
+
+printf '{"workflow_runs":[%s,%s]}\n' '{"event":"pull_request","display_title":"t","head_sha":"2222"}' \
+    "{\"event\":\"push\",\"display_title\":\"t\",\"head_sha\":\"$old\"}" >"$tmp/greens.json"
+label="a gate red twice"
+FAKE_STATUS=completed FAKE_ATTEMPT=2 must_run "$label"
+logged "$label" "workflows/gate.yml/runs"
+logged "$label" "compare/$old...$head"
+logged "$label" "issue create --repo o/r --label master-red --title"
+logged "$label" "Culprit pull request: #11"
+logged "$label" "pr comment 11 "
+for broken in greens compare; do
+    label="a gate red twice while GitHub does not answer for $broken"
+    FAKE_BROKEN="$broken" FAKE_STATUS=completed FAKE_ATTEMPT=2 must_run "$label"
+    logged "$label" "issue create"
+done
 
 printf '[%s]\n' "$(issue 5 gate)" >"$tmp/issues.json"
 label="a red nightly beside an open Linux issue"

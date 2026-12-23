@@ -530,7 +530,8 @@ as the last step of a `headwork release` (a worker's after its `Allow` ask inclu
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
 `update-failed` until a later release installs, and sends a host notification; the notifier carries it (no `update.json` notice is written any more). Each is told once.
 
-`gate.yml` tests on Linux only (every test, plus clippy for the Windows target), on pull requests and pushes to master.
+`gate.yml` tests on Linux only, on pull requests and pushes to master: every test that builds there, plus clippy for the
+Windows target, which checks `#[cfg(windows)]` code and tests but runs none of them. Those tests run only in `full.yml`.
 `full.yml` runs every test on Windows (three partitions) and macOS: every night (06:00 UTC, on master), by hand, and
 inside a release (`docs/decisions/2026-12-23-linux-gate-full-runs.md`).
 
@@ -588,7 +589,9 @@ needs a hand re-run.
   newest one; it gets a comment linking the issue.
 - A red nightly blames nobody. Its issue also carries the label `full-red` and lists the pull requests merged since the
   last green full run. The session that fixes it finds the guilty one by running `full.yml` on chosen merge commits. A red
-  full run by hand raises nothing, and neither does a nightly when a newer commit is already green in full.
+  full run by hand raises nothing.
+- A red run raises nothing when the same workflow is already green on a newer commit. A lookup GitHub does not answer
+  leaves a gap in the issue, never the issue out.
 - Each workflow closes only its own issue: a green gate never closes one labelled `full-red`; a green full run of master
   (the nightly, or by hand on the tip) does, when its commit holds the red one.
 - The `master-green` job of `gate.yml` fails a pull request while any `master-red` issue is open, unless the pull request

@@ -44,9 +44,9 @@ const TAG_TRIES: u32 = 4;
 const READ_FAILURES: u32 = 5;
 const WATCH_FAILURES: u32 = 20;
 /// How long a release run is followed. Its jobs in a row, each at its time limit and each waiting the 15 minutes after
-/// which GitHub gives up on a runner, take about 165 minutes: 10 for the guard, 90 for the full tests, 10 for the
-/// summary and the version, 45 for the build, 10 to publish.
-const WATCH_LIMIT_MS: u64 = 3 * 60 * 60_000;
+/// which GitHub gives up on a runner, take 225 minutes: 25 for the guard, 90 for the full tests, 40 for their summary
+/// and the version, 45 for the build, 25 to publish.
+const WATCH_LIMIT_MS: u64 = 4 * 60 * 60_000;
 const RECORD_TRIES: u32 = 5;
 const RECORD_EVERY: Duration = Duration::from_secs(5);
 
