@@ -810,7 +810,10 @@ fn retry_accepts_an_item_in_progress_with_no_task_and_refuses_it_once_a_task_wor
     assert_eq!(status(&w, id), BacklogStatus::InProgress);
     let retried = item_write(&mut w, id, ItemVerb::Retry);
     assert_eq!(retried.status, 200, "{}", retried.body);
-    let spawned = retried.body["respawned"]["task"].as_str().unwrap().to_owned();
+    let spawned = retried.body["respawned"]["task"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_ne!(spawned, lost, "a new task");
     let again = item_write(&mut w, id, ItemVerb::Retry);
     assert_eq!(again.status, 409, "{}", again.body);

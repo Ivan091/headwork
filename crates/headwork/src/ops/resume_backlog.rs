@@ -345,9 +345,7 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
         RetryPlan::Missing
     };
     let interrupted = match &item.task {
-        Some(linked)
-            if item.draft.status == BacklogStatus::InProgress =>
-        {
+        Some(linked) if item.draft.status == BacklogStatus::InProgress => {
             Some(store.task(TaskId(linked.id))?)
         }
         _ => None,
@@ -395,7 +393,9 @@ fn refuse_while_starting(store: &Store, item: &BacklogItem) -> Result<()> {
     for prefix in prefixes {
         if let Some(task) = store.live_task_runner_named(&item.draft.project, &prefix)? {
             let name = store.task(task)?.name;
-            return Err(Refusal::wrong_state(format!("#{id} task {name} already works on it")).into());
+            return Err(
+                Refusal::wrong_state(format!("#{id} task {name} already works on it")).into(),
+            );
         }
     }
     if store.claimed_within(id, super::items::CLAIM_GRACE_S)? {
