@@ -10966,15 +10966,21 @@ fn linked_item(w: &mut World, brief: Option<&str>) -> i64 {
 
 #[test]
 fn the_scope_reviewer_reads_the_stored_brief_and_the_recorded_decisions() {
+    use headwork_core::backlog::OutputKind;
+
     let prompt = scope_prompt(|w| {
         let item = linked_item(w, Some("Stored brief"));
-        for (title, body) in [("One", "Drop the export"), ("Two", "Keep the flag")] {
+        for (kind, title, body) in [
+            (OutputKind::Decision, "One", "Drop the export"),
+            (OutputKind::Report, "Findings", "Report-only text"),
+            (OutputKind::Decision, "Two", "Keep the flag"),
+        ] {
             w.store
                 .add_output(
                     &headwork_store::NewOutput {
                         item_id: item,
                         task_id: Some(w.task.id.0),
-                        kind: headwork_core::backlog::OutputKind::Decision,
+                        kind,
                         title,
                         body,
                         url: None,
@@ -10997,8 +11003,45 @@ fn the_scope_reviewer_reads_the_stored_brief_and_the_recorded_decisions() {
         ),
         "{prompt}"
     );
+    assert!(!prompt.contains("Report-only text"), "{prompt}");
     assert!(!prompt.contains("Item text"), "{prompt}");
     assert!(!prompt.contains("Do the thing."), "{prompt}");
+}
+
+#[test]
+fn the_verifier_of_scope_findings_reads_the_ticket() {
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 2);
+    linked_item(&mut w, Some("Stored brief"));
+    let me = reviewer(&w, &part);
+    let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
+    assert!(!is_error, "{text}");
+    for node in json_of(&text)["nodes"].as_array().unwrap() {
+        let args = node_done(node["node"].as_str().unwrap(), &json!({ "findings": [] }));
+        let (is_error, text) = w.tool(me.clone(), "review_node_done", &args);
+        assert!(!is_error, "{text}");
+    }
+    let (_, text) = w.tool(me.clone(), "review_next", &json!({}));
+    assert_eq!(
+        json_of(&text)["nodes"][0]["node"],
+        "challenge-scope",
+        "{text}"
+    );
+    let args = node_done(
+        "challenge-scope",
+        &json!({ "findings": [finding("not asked for")] }),
+    );
+    let (is_error, text) = w.tool(me.clone(), "review_node_done", &args);
+    assert!(!is_error, "{text}");
+    let (_, text) = w.tool(me, "review_next", &json!({}));
+    let next = json_of(&text);
+    assert_eq!(next["nodes"][0]["node"], "verify", "{text}");
+    let prompt = next["nodes"][0]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("not asked for"), "{prompt}");
+    assert!(
+        prompt.contains("## The ticket\n") && prompt.contains("<ticket>\nStored brief\n</ticket>"),
+        "{prompt}"
+    );
 }
 
 #[test]
