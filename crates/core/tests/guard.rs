@@ -292,7 +292,7 @@ const DESK_MACHINE_COMMANDS: &[(&str, &str, RuleId)] = &[
     (ME_SIM, "git pull origin main --ff-only", RuleId::DeskGit),
     (
         USER,
-        "headwork migrate apply headwork/2026-12-21-x",
+        "headwork migrate apply headwork/new-login",
         RuleId::DeskAdmin,
     ),
     (
