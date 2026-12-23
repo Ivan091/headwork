@@ -11,6 +11,7 @@ use crate::FindingId;
 use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, LinkedTask};
 use crate::config::UnsettledFallback;
 use crate::kanban::{item_stage, stage_name};
+use crate::stuck::{StuckCause, StuckVerdict};
 
 /// The header of a digest that holds lines.
 pub const HEADER: &str = "Needs you";
@@ -131,6 +132,26 @@ pub struct FindingFact {
     pub open_s: u64,
     /// The cause and the next action of a `stuck` finding, one line.
     pub why: Option<String>,
+}
+
+/// Whether the digest lists a finding of a standing session, a task with `keep`, which is quiet by design.
+///
+/// It lists the failures ([`FindingId::is_failure`]) and a `stuck` finding whose `verdict` needs an action, unless the
+/// cause is nothing pending or a pull request that is open or merged. Everything else is left out.
+#[must_use]
+pub fn listed_for_standing(kind: &str, verdict: Option<&StuckVerdict>) -> bool {
+    if kind.parse::<FindingId>().is_ok_and(FindingId::is_failure) {
+        return true;
+    }
+    let quiet = [
+        StuckCause::NothingPending,
+        StuckCause::PrOpen(0),
+        StuckCause::PrMerged(0),
+    ];
+    kind == FindingId::Stuck.as_str()
+        && verdict.is_some_and(|verdict| {
+            verdict.needs_action && quiet.iter().all(|cause| cause.word() != verdict.word)
+        })
 }
 
 /// The one-line cause and action of a `merged-idle` finding: how long ago the pull request merged, the refusal the close
@@ -1127,6 +1148,39 @@ mod tests {
             vec!["finding stuck demo-fix (open 5h): PR #7 merged; next: report and close"],
             "cause shown"
         );
+    }
+
+    #[test]
+    fn a_standing_session_lists_only_failures_and_stalls_that_need_an_action() {
+        let verdict = |cause: StuckCause| cause.verdict();
+        let table = [
+            ("task-failed", None, true),
+            ("review-failed", None, true),
+            ("stuck", Some(verdict(StuckCause::PrConflicting(1))), true),
+            ("stuck", Some(verdict(StuckCause::PrChecksFailing(1))), true),
+            (
+                "stuck",
+                Some(verdict(StuckCause::ReviewFindingsWait(1))),
+                true,
+            ),
+            ("stuck", Some(verdict(StuckCause::NothingPending)), false),
+            ("stuck", Some(verdict(StuckCause::PrOpen(1))), false),
+            ("stuck", Some(verdict(StuckCause::PrMerged(1))), false),
+            ("stuck", Some(verdict(StuckCause::OwnJob)), false),
+            ("stuck", None, false),
+            ("rules-stale", None, false),
+            ("idle-slot", None, false),
+            ("merged-idle", None, false),
+            ("reported-idle", None, false),
+            ("no-such-rule", None, false),
+        ];
+        for (kind, verdict, listed) in table {
+            assert_eq!(
+                listed_for_standing(kind, verdict.as_ref()),
+                listed,
+                "{kind} {verdict:?}"
+            );
+        }
     }
 
     #[test]

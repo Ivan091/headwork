@@ -6,7 +6,8 @@
 //! children of an epic that is started or has a go), In progress (queued, working, and a pull request open or merged
 //! and closing), Needs you (blocked on the user: a decision, an analysis ready among them, a lost task, partial work, a
 //! cancelled dependency), On hold (waiting on an event or a dependency, parked or task-less) and Paused (put off by the
-//! user, or behind a paused dependency). An idea with no go that is not at the head of the analysis queue is no card:
+//! user, or behind a paused dependency) and Standing (the open items a standing session, a task with `keep`, works on). An idea
+//! with no go that is not at the head of the analysis queue is no card:
 //! the Backlog tab lists it. Done and cancelled items are no cards: they leave the board for the History tab and, for
 //! two days, the Finished strip ([`Kanban::recent`]). [`stage_of`] puts a card in its column; an ask of the user is a
 //! badge ([`needs_you`]), not a stage. [`build`] is pure: facts in, board out.
@@ -126,6 +127,14 @@ pub struct TaskCard {
     pub updated_at: String,
     /// Whether its session only waits on the user (a dialog ask, or the idle mark): the In progress limit does not count it.
     pub waits: bool,
+    /// Whether it is a standing session.
+    pub keep: bool,
+}
+
+/// Whether a task is a standing session that still lives: one with `keep` that is neither closed nor dropped.
+#[must_use]
+pub const fn is_standing(keep: bool, state: TaskState) -> bool {
+    keep && !matches!(state, TaskState::Closed | TaskState::Dropped)
 }
 
 /// How [`build`] cuts the board.
@@ -329,7 +338,9 @@ pub struct Column {
     pub count: usize,
     /// The cards, those that need the user first.
     pub cards: Vec<Card>,
-    /// How many of its cards only wait on the user and so do not count against its limit (In progress only).
+    /// The cards Needs you counts beside its own: in In progress those whose session only waits on the user, which In
+    /// progress does not count against its limit; in Standing those that need the user ([`needs_you`]), since an idle
+    /// standing session is normal.
     pub waiting: usize,
     /// What the column's limit is checked against: its cards without the waiting ones, plus (Needs you) those; `build` leaves it
     /// the card count, [`Kanban::set_limits`] fills it.
@@ -356,7 +367,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The six columns, in order ([`COLUMN_KEYS`]).
+    /// The seven columns, in order ([`COLUMN_KEYS`]).
     pub columns: Vec<Column>,
     /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
     pub recent: Vec<Finished>,
@@ -380,10 +391,16 @@ impl Kanban {
     /// The cards each column holds beside `limits`.
     #[must_use]
     ///
-    /// In progress counts the cards that do not only wait on the user; Needs you counts its own cards plus those waiting
-    /// ones ([`Wip`]).
+    /// In progress counts the cards that do not only wait on the user; Needs you counts its own cards plus those waiting ones
+    /// and the Standing cards that need the user ([`Wip`]). [`Wip::waiting`] is the In progress ones alone.
     pub fn wip(&self, limits: impl IntoIterator<Item = (ColumnKey, NonZeroU32)>) -> Wip {
         let waiting: usize = self.columns.iter().map(|column| column.waiting).sum();
+        let in_progress_waiting: usize = self
+            .columns
+            .iter()
+            .filter(|column| column.key == ColumnKey::InProgress.key())
+            .map(|column| column.waiting)
+            .sum();
         Wip::new(
             self.columns.iter().filter_map(|column| {
                 column.key.parse::<ColumnKey>().ok().map(|key| {
@@ -393,14 +410,15 @@ impl Kanban {
                         ColumnKey::Analyze
                         | ColumnKey::Todo
                         | ColumnKey::OnHold
-                        | ColumnKey::Paused => column.count,
+                        | ColumnKey::Paused
+                        | ColumnKey::Standing => column.count,
                     };
                     (key, count)
                 })
             }),
             limits,
         )
-        .with_waiting(waiting)
+        .with_waiting(in_progress_waiting)
     }
 
     /// Marks each column with its limit and whether it is over, from `wip`.
@@ -446,13 +464,14 @@ impl UnreadEntry {
 }
 
 /// The column keys in the order the board shows them (`docs/decisions/2026-12-05-board-five-columns.md`).
-pub const COLUMN_KEYS: [&str; 6] = [
+pub const COLUMN_KEYS: [&str; 7] = [
     "analyze",
     "todo",
     "in_progress",
     "needs_you",
     "on_hold",
     "paused",
+    "standing",
 ];
 
 /// The task status that places a card, with an open ask of the task or a part ignored: asking is a badge, not a stage.
@@ -499,9 +518,16 @@ pub fn needs_you(card: &Card) -> bool {
 /// merged and closing; Needs you the blocked items that wait on the user ([`BlockReason::waits_on_user`]); On hold the
 /// items blocked on an event or a dependency and the parked, interrupted and task-less items in progress; Paused the
 /// paused items and those behind a paused dependency. A task that asks the user stays in the column of its real stage,
-/// with its badge.
+/// with its badge. An open item whose task is a standing session ([`is_standing`]) is in Standing, whatever else holds.
 #[must_use]
 pub fn stage_of(card: &Card) -> &'static str {
+    let standing = card
+        .task
+        .as_ref()
+        .is_some_and(|task| is_standing(task.keep, task.state));
+    if standing && card.item.draft.status.kind().is_open() {
+        return "standing";
+    }
     match &card.item.draft.status {
         BacklogStatus::Blocked(block) if block.reason.is_pause() => "paused",
         BacklogStatus::Backlog if card.analysis_next => "analyze",
@@ -523,10 +549,15 @@ fn in_progress_stage(card: &Card) -> &'static str {
         .map_or("on_hold", task_stage)
 }
 
-/// The column key a task stands in by itself: In progress while queued, at work, or with a pull request open or merged
-/// and closing; On hold when parked, interrupted, failed or dropped.
+/// The column key a task stands in by itself.
+///
+/// In progress while queued, at work, or with a pull request open or merged and closing; On hold when parked,
+/// interrupted, failed or dropped; Standing for a live standing session.
 #[must_use]
 pub fn task_stage(task: &TaskCard) -> &'static str {
+    if is_standing(task.keep, task.state) {
+        return "standing";
+    }
     match stage_status(task) {
         TaskStatus::Queued
         | TaskStatus::Working
@@ -573,6 +604,7 @@ pub fn stage_name(key: &str) -> &'static str {
         "in_progress" => "In progress",
         "needs_you" => "Needs you",
         "paused" => "Paused",
+        "standing" => "Standing",
         _ => "On hold",
     }
 }
@@ -620,6 +652,17 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
             | TaskStatus::Interrupted
             | TaskStatus::Failed
             | TaskStatus::Dropped => "working".to_owned(),
+        }),
+        "standing" => task.map(|task| match stage_status(task) {
+            TaskStatus::Queued => queued_label(task),
+            TaskStatus::InReview => "PR open".to_owned(),
+            TaskStatus::Working
+            | TaskStatus::NeedsYou
+            | TaskStatus::Finished
+            | TaskStatus::Parked
+            | TaskStatus::Interrupted
+            | TaskStatus::Failed
+            | TaskStatus::Dropped => task.state.as_str().to_owned(),
         }),
         "paused" => Some(
             card.pause
@@ -684,7 +727,7 @@ fn sub_stage(card: &Card, stage: &str) -> u8 {
 const fn column_status(key: &str) -> ItemStatus {
     match key.as_bytes() {
         b"analyze" | b"todo" => ItemStatus::Backlog,
-        b"in_progress" => ItemStatus::InProgress,
+        b"in_progress" | b"standing" => ItemStatus::InProgress,
         _ => ItemStatus::Blocked,
     }
 }
@@ -1008,8 +1051,10 @@ fn column(key: &'static str, cards: &[Card]) -> Column {
         count: mine.len(),
         waiting: mine
             .iter()
-            .filter(|card| {
-                key == "in_progress" && card.task.as_ref().is_some_and(|task| task.waits)
+            .filter(|card| match key {
+                "in_progress" => card.task.as_ref().is_some_and(|task| task.waits),
+                "standing" => needs_you(card),
+                _ => false,
             })
             .count(),
         counted: mine.len(),
@@ -1102,6 +1147,7 @@ mod tests {
             dead_dependency: None,
             updated_at: String::new(),
             waits: false,
+            keep: false,
         }
     }
 
@@ -1178,6 +1224,66 @@ mod tests {
                 .unwrap();
             assert_eq!(column.count, waits.len(), "the cards stay in the column");
             assert_eq!(column.waiting, waiting, "{waits:?} column");
+        }
+    }
+
+    #[test]
+    fn a_standing_session_takes_its_open_item_to_standing_whatever_else_holds() {
+        let blocked = item(
+            2,
+            "headwork",
+            block_of(BlockReason::Decision, ReturnTo::Backlog),
+            Some((102, TaskState::Working)),
+        );
+        let done = item(
+            3,
+            "headwork",
+            BacklogStatus::Done,
+            Some((103, TaskState::Working)),
+        );
+        let tasks: Vec<TaskCard> = [
+            (101, TaskStatus::Working, true),
+            (102, TaskStatus::Failed, false),
+            (103, TaskStatus::Working, false),
+            (104, TaskStatus::Working, false),
+        ]
+        .into_iter()
+        .map(|(id, status, waits)| {
+            let mut card = task(id, status);
+            card.keep = true;
+            card.waits = waits;
+            card
+        })
+        .collect();
+        let board = board_with(&[working_item(1), blocked, done], &tasks, &Marks::default());
+        let mut ids = stage(&board, "standing");
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2], "the open items");
+        assert!(stage(&board, "in_progress").is_empty(), "none in progress");
+        let wip = board.wip([]);
+        assert_eq!(wip.count(ColumnKey::Standing), 2);
+        assert_eq!(wip.count(ColumnKey::InProgress), 0);
+        assert_eq!(
+            wip.count(ColumnKey::NeedsYou),
+            0,
+            "an idle one needs nobody"
+        );
+        assert_eq!(wip.waiting(), 0, "no In progress card waits");
+        assert_eq!(
+            board.unlinked.iter().map(task_stage).collect::<Vec<_>>(),
+            ["standing"],
+            "an unlinked one stands too"
+        );
+    }
+
+    #[test]
+    fn only_a_standing_session_that_asks_counts_against_needs_you() {
+        for (status, needs) in [(TaskStatus::Working, 0), (TaskStatus::NeedsYou, 1)] {
+            let mut card = task(101, status);
+            card.keep = true;
+            card.waits = true;
+            let wip = board_with(&[working_item(1)], &[card], &Marks::default()).wip([]);
+            assert_eq!(wip.count(ColumnKey::NeedsYou), needs, "{status:?}");
         }
     }
 
@@ -1404,7 +1510,7 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 6, "six columns");
+        assert_eq!(board.columns.len(), 7, "seven columns");
         let cards: usize = board.columns.iter().map(|column| column.cards.len()).sum();
         assert_eq!(cards, 1, "only the open item is a card");
         assert!(board.recent.is_empty(), "the caller fills the strip");
@@ -1753,7 +1859,8 @@ mod tests {
                 "In progress",
                 "Needs you",
                 "On hold",
-                "Paused"
+                "Paused",
+                "Standing"
             ],
             "names"
         );
@@ -1847,7 +1954,7 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_are_the_six_stages_in_order() {
+    fn the_columns_are_the_seven_stages_in_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
@@ -1858,7 +1965,8 @@ mod tests {
                 "in_progress",
                 "needs_you",
                 "on_hold",
-                "paused"
+                "paused",
+                "standing"
             ]
         );
     }

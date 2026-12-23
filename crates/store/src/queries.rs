@@ -561,7 +561,13 @@ impl Store {
         let despite_pause = self.despite_pause;
         let parent = new.shape.parent();
         let dispatch = crate::dispatch::gate_for_new(&tx, parent, despite_pause)?;
-        let admitted = admit(config, request, name_taken, machine_mode(&tx)?, dispatch)?;
+        let standing = if request.keep {
+            Self::standing_holders(&tx)?
+        } else {
+            Vec::new()
+        };
+        let machine = machine_mode(&tx)?;
+        let admitted = admit(config, request, name_taken, machine, dispatch, &standing)?;
         if let TaskShape::Part { parent } = new.shape {
             check_lead(&tx, parent, &request.project)?;
         }
@@ -1545,6 +1551,7 @@ impl Store {
         let asks = self.waiting_asks()?;
         let tokens = self.usage_task_tokens()?;
         let comment_counts = self.pr_comment_counts()?;
+        let ages = self.queued_ages()?;
         let mut board_tasks = Vec::with_capacity(tasks.len());
         for raw in tasks {
             let task = raw.into_task()?;
@@ -1566,6 +1573,7 @@ impl Store {
                 pr_comments: comment_counts.get(&task.id).copied().unwrap_or_default(),
                 review: self.review_summary(task.id)?,
                 asks: task_asks,
+                age_s: ages.get(&task.id.0).copied().unwrap_or(0),
                 dead_dependency: if task.state == TaskState::Queued {
                     self.gone_dependency(&task)?
                         .map(|gone| format!("{} ({})", gone.name, gone.state.as_str()))
@@ -1591,6 +1599,33 @@ impl Store {
             console: self.live_console_sessions()?,
             desk: self.live_sessions_of(Role::Desk)?,
         })
+    }
+
+    /// Seconds since each task was queued, by task id.
+    fn queued_ages(&self) -> Result<std::collections::BTreeMap<i64, u64>, StoreError> {
+        let ages = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, MAX(0, CAST(strftime('%s', {NOW}) AS INTEGER) - CAST(strftime('%s', queued_at) AS INTEGER)) FROM tasks"
+            ))?
+            .query_map([], |row| {
+                let age: i64 = row.get(1)?;
+                Ok((row.get(0)?, u64::try_from(age).unwrap_or(0)))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(ages)
+    }
+
+    /// The names of the standing sessions that hold the `[standing] max` cap: tasks with `keep` that are neither closed nor
+    /// dropped, in every project, oldest first.
+    fn standing_holders(conn: &Connection) -> Result<Vec<String>, StoreError> {
+        let holders = conn
+            .prepare(
+                "SELECT project || '-' || slug FROM tasks WHERE keep = 1 AND state NOT IN ('closed', 'dropped') ORDER BY id",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(holders)
     }
 
     fn waiting_asks(&self) -> Result<Vec<AskRow>, StoreError> {

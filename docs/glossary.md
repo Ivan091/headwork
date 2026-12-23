@@ -26,7 +26,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | start hold | A queued task that waits because another live task of the same project has the same `migration` or `scene` fact. |
 | outputs | Stored on a ticket: `report`, `plan`, `decision`, `preview`, `render`, `note`, `pr_summary`, `review_summary`, `link`. |
 | unread | A done explore item with a result you haven't marked read (`headwork read` / `unread`). |
-| board columns | Analyze, To Do, In progress, Needs you, On hold, Paused. Done items leave the board. |
+| board columns | Analyze, To Do, In progress, Needs you, On hold, Paused, Standing. Done items leave the board. |
 
 ## Sessions and roles
 

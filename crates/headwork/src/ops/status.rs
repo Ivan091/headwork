@@ -63,6 +63,10 @@ pub struct StatusLine {
     pub waiting_for: Option<GateClass>,
     /// Whether the task's session only waits on the user: a dialog ask, or the idle mark in working, review or merged.
     pub waits: bool,
+    /// Whether the task is a standing session.
+    pub keep: bool,
+    /// Seconds since the task was queued.
+    pub age_s: u64,
 }
 
 /// The open review of a task, as `status --json` reports it.
@@ -202,14 +206,7 @@ pub fn lines_waiting(
             (None, spent) => format!("{line}, reviews {} tokens", short_count(spent)),
         };
         let line = format!("{line}{}", flag_tags(&top.task));
-        let waiting_for = std::iter::once(top)
-            .chain(parts.iter().copied())
-            .find_map(|entry| {
-                waiting
-                    .iter()
-                    .find(|(id, _)| *id == entry.task.id.0)
-                    .map(|(_, class)| *class)
-            });
+        let waiting_for = waited_class(top, &parts, waiting);
         let line = waiting_for.map_or_else(
             || line.clone(),
             |class| format!("{line} \u{b7} waiting for {class}"),
@@ -244,9 +241,28 @@ pub fn lines_waiting(
             review_plan: top.task.review_plan.map(Level::number),
             waiting_for,
             waits: waiting_tasks.contains(&top.task.id.0),
+            keep: top.task.keep,
+            age_s: top.age_s,
         });
     }
+    out.sort_by_key(|line| line.keep);
     Ok(out)
+}
+
+/// The gate class a live waiter of the task or one of its parts waits for.
+fn waited_class(
+    top: &BoardTask,
+    parts: &[&BoardTask],
+    waiting: &[(i64, GateClass)],
+) -> Option<GateClass> {
+    std::iter::once(top)
+        .chain(parts.iter().copied())
+        .find_map(|entry| {
+            waiting
+                .iter()
+                .find(|(id, _)| *id == entry.task.id.0)
+                .map(|(_, class)| *class)
+        })
 }
 
 fn asking(parts: &[&BoardTask], facts: &[StatusFacts]) -> Vec<String> {

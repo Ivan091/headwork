@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::kanban::COLUMN_KEYS;
 
-/// One of the board's six columns; an unknown column key is unrepresentable.
+/// One of the board's seven columns; an unknown column key is unrepresentable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnKey {
@@ -30,6 +30,8 @@ pub enum ColumnKey {
     OnHold,
     /// Paused.
     Paused,
+    /// Standing sessions.
+    Standing,
 }
 
 /// A column key no column has.
@@ -39,13 +41,14 @@ pub struct UnknownColumn(pub String);
 
 impl ColumnKey {
     /// Every column, in board order (the order of [`COLUMN_KEYS`]).
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Analyze,
         Self::Todo,
         Self::InProgress,
         Self::NeedsYou,
         Self::OnHold,
         Self::Paused,
+        Self::Standing,
     ];
 
     /// The key the board and the store use: an entry of [`COLUMN_KEYS`].
@@ -58,6 +61,7 @@ impl ColumnKey {
             Self::NeedsYou => "needs_you",
             Self::OnHold => "on_hold",
             Self::Paused => "paused",
+            Self::Standing => "standing",
         }
     }
 }

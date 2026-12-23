@@ -886,6 +886,83 @@ fn a_manual_start_at_the_limit_succeeds_with_a_warning_and_an_event() {
 }
 
 #[test]
+fn a_standing_session_on_a_blocked_item_counts_in_needs_you_for_the_board_and_the_runners() {
+    let mut w = world(ITEMS);
+    let id = w.flagged("Watch", true);
+    w.set_flag(id, false);
+    let task = w
+        .store
+        .create_task(
+            &w.config,
+            &headwork_store::NewTask {
+                request: headwork_core::TaskRequest {
+                    project: headwork_core::ProjectName::new("demo").unwrap(),
+                    slug: headwork_core::Slug::new("watcher").unwrap(),
+                    kind: "code".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: true,
+                    close: headwork_core::CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: "brief.md".to_owned(),
+                depends_on: None,
+                permission_mode: headwork_core::PermissionMode::Auto,
+                shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.store.start_task(task.id, Actor::Tick).unwrap();
+    w.store
+        .transition(
+            task.id,
+            &headwork_core::Trigger::SessionStarted(headwork_core::lifecycle::SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    for (target, link) in [
+        (Target::InProgress, Some(task.id)),
+        (
+            Target::Blocked {
+                reason: BlockReason::Decision,
+                note: Some("which way".to_owned()),
+            },
+            None,
+        ),
+    ] {
+        w.store
+            .move_backlog_item(
+                id,
+                &BacklogMove {
+                    link,
+                    ..BacklogMove::new(target, BacklogActor::User, Actor::User, true)
+                        .with_via(MoveVia::Spawn)
+                },
+            )
+            .unwrap();
+    }
+    let board = headwork::ops::kanban::kanban(
+        &w.store,
+        &w.config.usage,
+        &[],
+        &headwork_core::kanban::Options::default(),
+    )
+    .unwrap();
+    let wip = headwork::ops::kanban::wip(&w.store).unwrap();
+    assert_eq!(wip.count(ColumnKey::Standing), 1, "it stands");
+    assert_eq!(wip.count(ColumnKey::NeedsYou), 1, "for the runners");
+    assert_eq!(board.wip([]).count(ColumnKey::NeedsYou), 1, "for the board");
+}
+
+#[test]
 fn the_runners_count_matches_the_boards_columns() {
     let mut w = world(ITEMS);
     w.wait_on_user("Waits");
@@ -906,9 +983,11 @@ fn the_runners_count_matches_the_boards_columns() {
         let expected = match key {
             ColumnKey::InProgress => column.count - column.waiting,
             ColumnKey::NeedsYou => column.count + wip.waiting(),
-            ColumnKey::Analyze | ColumnKey::Todo | ColumnKey::OnHold | ColumnKey::Paused => {
-                column.count
-            }
+            ColumnKey::Analyze
+            | ColumnKey::Todo
+            | ColumnKey::OnHold
+            | ColumnKey::Paused
+            | ColumnKey::Standing => column.count,
         };
         assert_eq!(wip.count(key), expected, "{}", column.key);
         assert_eq!(

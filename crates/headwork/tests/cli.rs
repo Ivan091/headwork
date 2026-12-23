@@ -1983,6 +1983,64 @@ fn board_and_status_print_the_in_progress_count_against_its_limit() {
 }
 
 #[test]
+fn board_json_lists_the_standing_sessions() {
+    let home = home_with_fixture();
+    let config = headwork_core::Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+    let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    store.sync_projects(&config).unwrap();
+    let task = store
+        .create_task(
+            &config,
+            &headwork_store::NewTask {
+                request: headwork_core::TaskRequest {
+                    project: headwork_core::ProjectName::new("me-sim").unwrap(),
+                    slug: headwork_core::Slug::new("watcher").unwrap(),
+                    kind: "scene".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: true,
+                    close: headwork_core::CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: "brief.md".to_owned(),
+                depends_on: None,
+                permission_mode: headwork_core::PermissionMode::Auto,
+                shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
+            },
+            headwork_core::Actor::User,
+        )
+        .unwrap();
+    let url = "https://github.com/Ivan091/me-sim/pull/7";
+    store
+        .record_pr(
+            task.id,
+            &headwork_store::PrSeen {
+                repo: "Ivan091/me-sim",
+                number: 7,
+                url,
+                state: "open",
+            },
+            headwork_core::Actor::Tick,
+        )
+        .unwrap();
+    drop(store);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout(&headwork(home.path(), &["board", "--json"]))).unwrap();
+    let standing = json["standing"].as_array().unwrap();
+    assert_eq!(standing.len(), 1, "{standing:?}");
+    let entry = &standing[0];
+    assert_eq!(entry["name"], "me-sim-watcher");
+    assert_eq!(entry["project"], "me-sim");
+    assert_eq!(entry["state"], "queued");
+    assert_eq!(entry["pr"], url);
+    assert!(entry["age_s"].as_u64().unwrap() < 600, "{entry}");
+}
+
+#[test]
 fn closing_a_task_by_hand_with_no_pull_request_blocks_its_item() {
     use headwork_core::backlog::{BacklogActor, BacklogStatus, BlockReason, MoveVia, Target};
     let home = home_with_fixture();

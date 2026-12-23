@@ -97,8 +97,8 @@ pub fn kanban(
 
 /// The cards each column holds beside the limits set on them, for the whole board (every project).
 ///
-/// The runners read it before a pull: the same `build` and `stage_of` as `headwork board`, without the spend and the waiting
-/// badges, which place no card.
+/// The runners read it before a pull: the same `build` and `stage_of` as `headwork board`, without the spend. The ids that
+/// wait on the user are passed, since a standing session's card counts against Needs you by them.
 ///
 /// # Errors
 ///
@@ -120,7 +120,7 @@ pub fn wip(store: &Store) -> Result<Wip> {
     let built = build(
         &items,
         &tasks,
-        &[],
+        &waiting_items(&open, &today),
         &BTreeMap::new(),
         &today,
         &marks,
@@ -196,6 +196,7 @@ fn card(line: StatusLine) -> TaskCard {
         dead_dependency: line.dead_dependency,
         updated_at: line.updated_at,
         waits: line.waits,
+        keep: line.keep,
     }
 }
 
@@ -242,9 +243,12 @@ mod tests {
             review_plan: Some(3),
             waiting_for: Some(GateClass::Gpu),
             waits: true,
+            keep: true,
+            age_s: 60,
         };
         let card = card(line);
         assert!(card.waits, "waits");
+        assert!(card.keep, "keep");
         assert_eq!(
             (card.id, card.name.as_str(), card.project.as_str()),
             (7, "demo-plan", "demo")

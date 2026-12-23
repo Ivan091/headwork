@@ -2,12 +2,14 @@
 
 use anyhow::Result;
 use headwork_core::Config;
+use headwork_core::kanban::is_standing;
 use headwork_store::Board;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::home::Home;
 
-/// The board as JSON: its tasks (each with the effort it runs with), projects and asks, plus the `gates` line when a gate is busy and
+/// The board as JSON: its tasks (each with the effort it runs with), projects and asks, the `standing` sessions, plus
+/// the `gates` line when a gate is busy and
 /// `rc_leftovers` when the count can be read.
 ///
 /// # Errors
@@ -22,8 +24,23 @@ pub fn board_value(
     for entry in &mut board.tasks {
         entry.task.effort = Some(super::effort::of_task(home, config, &entry.task));
     }
+    let standing: Vec<Value> = board
+        .tasks
+        .iter()
+        .filter(|entry| is_standing(entry.task.keep, entry.task.state))
+        .map(|entry| {
+            json!({
+                "name": entry.task.name.to_string(),
+                "project": entry.task.name.project().to_string(),
+                "state": entry.task.state,
+                "pr": entry.pr.as_ref().filter(|pr| pr.state == "open").map(|pr| &pr.url),
+                "age_s": entry.age_s,
+            })
+        })
+        .collect();
     let mut value = serde_json::to_value(&board)?;
     if let Some(object) = value.as_object_mut() {
+        object.insert("standing".to_owned(), Value::Array(standing));
         if let Some(line) = super::gate::board_line(home, &config.gates) {
             object.insert(
                 "gates".to_owned(),

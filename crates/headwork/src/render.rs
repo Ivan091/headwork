@@ -20,7 +20,7 @@ use headwork::ops::status::StatusLine;
 use headwork::ops::tick::TickReport;
 use headwork::ops::usage::{StallReport, UsageReport, UsageRow};
 use headwork_core::graph::Graph;
-use headwork_core::kanban::{Kanban, stage_name, stage_of, task_stage};
+use headwork_core::kanban::{Kanban, is_standing, stage_name, stage_of, task_stage};
 use headwork_core::leftover::Leftover;
 use headwork_core::names::is_unsafe_char;
 use headwork_core::reap::{Reason as ReapReason, Spare};
@@ -28,7 +28,7 @@ use headwork_core::stalls::stamp;
 use headwork_core::usage::{UsageConfig, short_count};
 use headwork_core::verdict::Deadline;
 use headwork_core::{PlaceKind, TaskShape, UsageGroup};
-use headwork_store::{AskRow, Board, BoardTask, EventRecord};
+use headwork_store::{AskRow, Board, BoardTask, EventRecord, ProjectRow};
 
 /// `text` with characters that could change how the terminal shows it (control, bidirectional, zero-width) written as
 /// escapes, so agent-written labels cannot move the cursor or reorder the line.
@@ -109,7 +109,7 @@ pub(crate) fn board(board: &Board, prices: &UsageConfig) -> String {
 }
 
 /// The board as text: a header line, the `Gates:` line when there is one, then each project with its tasks, sessions and
-/// waiting asks.
+/// waiting asks, then the standing sessions under `Standing`.
 #[must_use]
 pub(crate) fn board_with(
     board: &Board,
@@ -157,27 +157,9 @@ pub(crate) fn board_with(
         .max()
         .unwrap_or(0);
     for project in &board.projects {
-        let tasks: Vec<&BoardTask> = board
-            .tasks
-            .iter()
-            .filter(|task| task.task.project() == &project.name)
-            .collect();
-        if !project.enabled && tasks.is_empty() {
-            continue;
-        }
-        let disabled = if project.enabled { "" } else { ", disabled" };
-        let _ = write!(
-            text,
-            "\n{} ({}{disabled})\n",
-            project.name, project.main_path
-        );
-        if tasks.is_empty() {
-            text.push_str("  no tasks\n");
-        }
-        for (task, depth) in tree(&tasks) {
-            task_line(&mut text, task, width, depth, prices, stages);
-        }
+        project_section(&mut text, board, project, width, prices, stages);
     }
+    board_standing(&mut text, board);
     if !board.console.is_empty() || !board.desk.is_empty() {
         text.push_str("\nsessions without a task\n");
         for console in board.console.iter().chain(&board.desk) {
@@ -218,6 +200,98 @@ tick findings that stand
     text
 }
 
+/// One project's header and tree, without its standing sessions.
+fn project_section(
+    text: &mut String,
+    board: &Board,
+    project: &ProjectRow,
+    width: usize,
+    prices: &UsageConfig,
+    stages: &BTreeMap<i64, &'static str>,
+) {
+    let all: Vec<&BoardTask> = board
+        .tasks
+        .iter()
+        .filter(|task| task.task.project() == &project.name)
+        .collect();
+    let tasks: Vec<&BoardTask> = all
+        .iter()
+        .copied()
+        .filter(|task| !is_standing(task.task.keep, task.task.state))
+        .collect();
+    if !project.enabled && all.is_empty() {
+        return;
+    }
+    let disabled = if project.enabled { "" } else { ", disabled" };
+    let _ = write!(
+        text,
+        "\n{} ({}{disabled})\n",
+        project.name, project.main_path
+    );
+    if tasks.is_empty() {
+        text.push_str(if all.is_empty() {
+            "  no tasks\n"
+        } else {
+            "  no other tasks\n"
+        });
+    }
+    for (task, depth) in tree(&tasks) {
+        task_line(text, task, width, depth, prices, stages);
+    }
+}
+
+/// The standing sessions of the board, each with its own open pull request.
+fn board_standing(text: &mut String, board: &Board) {
+    let rows = board
+        .tasks
+        .iter()
+        .filter(|task| is_standing(task.task.keep, task.task.state))
+        .map(|entry| StandingRow {
+            head: format!("{}  {}", entry.task.name, entry.task.state.as_str()),
+            prs: entry
+                .pr
+                .iter()
+                .filter(|pr| pr.state == "open")
+                .map(|pr| pr.url.clone())
+                .collect(),
+            age_s: entry.age_s,
+            asks: &entry.asks,
+        });
+    standing_group(text, rows);
+}
+
+struct StandingRow<'a> {
+    head: String,
+    prs: Vec<String>,
+    age_s: u64,
+    asks: &'a [AskRow],
+}
+
+/// Writes the `Standing` heading, one line per standing session and its waiting asks under it; nothing when there is none.
+fn standing_group<'a>(text: &mut String, rows: impl Iterator<Item = StandingRow<'a>>) {
+    let mut rows = rows.peekable();
+    if rows.peek().is_none() {
+        return;
+    }
+    text.push_str("\nStanding\n");
+    for row in rows {
+        let prs = if row.prs.is_empty() {
+            "none".to_owned()
+        } else {
+            row.prs.join(" ")
+        };
+        let _ = writeln!(
+            text,
+            "  {}  PR {prs}  age {}",
+            row.head,
+            headwork_core::digest::age(row.age_s)
+        );
+        for ask in row.asks {
+            ask_line(text, ask);
+        }
+    }
+}
+
 /// The stage name of each top-level task the kanban board places, by task id.
 #[must_use]
 pub(crate) fn stage_names(kanban: &Kanban) -> BTreeMap<i64, &'static str> {
@@ -235,7 +309,7 @@ pub(crate) fn stage_names(kanban: &Kanban) -> BTreeMap<i64, &'static str> {
     names
 }
 
-/// The five stages as text: each name with its count, then its items (id, text, task) and the tasks no item links.
+/// The columns as text: each name with its count, then its items (id, text, task) and the tasks no item links.
 #[must_use]
 pub(crate) fn items(kanban: &Kanban) -> String {
     let mut text = String::new();
@@ -436,26 +510,44 @@ fn ask_line(text: &mut String, ask: &AskRow) {
     );
 }
 
-/// One line per top-level task, as `status` prints it.
+/// The told line of a task, with the tokens it spent when there are any.
+fn status_text(line: &StatusLine) -> String {
+    if line.tokens == 0 {
+        return line.line.clone();
+    }
+    let estimate = line
+        .estimate
+        .as_ref()
+        .map_or_else(String::new, |estimate| format!(" {estimate}"));
+    format!(
+        "{} · {} tokens{estimate}",
+        line.line,
+        short_count(line.tokens)
+    )
+}
+
+/// One line per top-level task, as `status` prints it, the standing sessions last under `Standing`.
 #[must_use]
 pub(crate) fn statuses(lines: &[StatusLine]) -> String {
     let mut text = String::new();
-    for line in lines {
-        if line.tokens > 0 {
-            let estimate = line
-                .estimate
-                .as_ref()
-                .map_or_else(String::new, |estimate| format!(" {estimate}"));
-            let _ = writeln!(
-                text,
-                "{} · {} tokens{estimate}",
-                line.line,
-                short_count(line.tokens)
-            );
-        } else {
-            let _ = writeln!(text, "{}", line.line);
-        }
+    for line in lines
+        .iter()
+        .filter(|line| !is_standing(line.keep, line.state))
+    {
+        let _ = writeln!(text, "{}", status_text(line));
     }
+    standing_group(
+        &mut text,
+        lines
+            .iter()
+            .filter(|line| is_standing(line.keep, line.state))
+            .map(|line| StandingRow {
+                head: status_text(line),
+                prs: line.prs.clone(),
+                age_s: line.age_s,
+                asks: &[],
+            }),
+    );
     if lines.is_empty() {
         text.push_str("no tasks\n");
     }
@@ -1413,6 +1505,122 @@ mod tests {
         store.create_task(config, &new, Actor::User).unwrap()
     }
 
+    fn standing_new(
+        slug: &str,
+        keep: bool,
+        shape: headwork_core::TaskShape<headwork_store::TaskId>,
+    ) -> NewTask {
+        NewTask {
+            request: TaskRequest {
+                project: ProjectName::new("me-sim").unwrap(),
+                slug: Slug::new(slug).unwrap(),
+                kind: "scene".to_owned(),
+                model: None,
+                effort: None,
+                in_main: false,
+                keep,
+                close: headwork_core::CloseMode::Confirm,
+                review: None,
+                decision: None,
+                merge: headwork_core::MergeMode::Ask,
+            },
+            brief_path: "brief.md".to_owned(),
+            depends_on: None,
+            permission_mode: PermissionMode::Auto,
+            shape,
+            holds: headwork_core::backlog::TaskHolds::default(),
+        }
+    }
+
+    #[test]
+    fn a_standing_lead_keeps_its_asks_and_its_part_stays_in_the_tree() {
+        let (mut store, config) = store();
+        let lead = standing_new("lead", true, headwork_core::TaskShape::Lead);
+        let lead = store.create_task(&config, &lead, Actor::User).unwrap();
+        let part = headwork_core::TaskShape::Part { parent: lead.id };
+        let part = standing_new("helper", false, part);
+        store.create_task(&config, &part, Actor::User).unwrap();
+        store
+            .open_ask(
+                &NewAsk {
+                    task_id: Some(lead.id),
+                    session_id: None,
+                    kind: AskKind::Question,
+                    question: "Which one?".to_owned(),
+                    options: vec!["a".to_owned()],
+                    header: None,
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        let prices = headwork_core::usage::UsageConfig::default();
+        let board = super::board(&store.board(false).unwrap(), &prices);
+        let (tree, group) = board.split_once("\nStanding\n").unwrap();
+        assert!(tree.contains("me-sim-helper"), "{board}");
+        assert!(
+            tree.contains(&format!("(part of #{})", lead.id.0)),
+            "{board}"
+        );
+        assert!(!tree.contains("Which one?"), "{board}");
+        assert!(group.starts_with("  me-sim-lead  queued"), "{board}");
+        assert!(group.contains("Which one? [1 a]"), "{board}");
+        let lines = headwork::ops::status::status(&store, false, &prices).unwrap();
+        let text = super::statuses(&lines);
+        let (_, standing) = text.split_once("\nStanding\n").unwrap();
+        assert!(standing.starts_with("  me-sim-lead: needs you"), "{text}");
+        assert!(standing.contains("  PR none  age 0m"), "{text}");
+    }
+
+    #[test]
+    fn a_standing_session_leaves_the_tree_for_its_group() {
+        let (mut store, config) = store();
+        let new = NewTask {
+            request: TaskRequest {
+                project: ProjectName::new("me-sim").unwrap(),
+                slug: Slug::new("watcher").unwrap(),
+                kind: "scene".to_owned(),
+                model: None,
+                effort: None,
+                in_main: false,
+                keep: true,
+                close: headwork_core::CloseMode::Confirm,
+                review: None,
+                decision: None,
+                merge: headwork_core::MergeMode::Ask,
+            },
+            brief_path: "brief.md".to_owned(),
+            depends_on: None,
+            permission_mode: PermissionMode::Auto,
+            shape: headwork_core::TaskShape::Plain,
+            holds: headwork_core::backlog::TaskHolds::default(),
+        };
+        store.create_task(&config, &new, Actor::User).unwrap();
+        task(&mut store, &config, "me-sim", "plain");
+        let prices = headwork_core::usage::UsageConfig::default();
+        let board = super::board(&store.board(false).unwrap(), &prices);
+        let (tree, group) = board.split_once("\nStanding\n").unwrap();
+        assert!(tree.contains("me-sim-plain"), "{board}");
+        assert!(!tree.contains("me-sim-watcher"), "{board}");
+        assert!(
+            group.starts_with("  me-sim-watcher  queued  PR none  age 0m\n"),
+            "{board}"
+        );
+        let lines = headwork::ops::status::status(&store, false, &prices).unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| (line.task.as_str(), line.keep))
+                .collect::<Vec<_>>(),
+            [("me-sim-plain", false), ("me-sim-watcher", true)],
+            "standing last"
+        );
+        let text = super::statuses(&lines);
+        assert!(
+            text.ends_with("\nStanding\n  me-sim-watcher: queued  PR none  age 0m\n"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn board_and_log_show_the_effort_next_to_the_model() {
         let (mut store, config) = store();
@@ -1626,7 +1834,7 @@ mod tests {
     }
 
     #[test]
-    fn the_items_text_lists_the_six_stages_in_order() {
+    fn the_items_text_lists_the_seven_stages_in_order() {
         let kanban = headwork_core::kanban::build(
             &[],
             &[],
@@ -1649,7 +1857,8 @@ mod tests {
                 "In progress",
                 "Needs you",
                 "On hold",
-                "Paused"
+                "Paused",
+                "Standing"
             ],
             "{text}"
         );
