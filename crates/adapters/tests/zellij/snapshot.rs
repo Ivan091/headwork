@@ -149,3 +149,20 @@ fn within_a_pass_the_look_for_a_run_pane_asks_zellij_again() {
     assert_eq!(pane.surface, surface(3), "{:?}", recorder.calls());
     assert_eq!(reads(&recorder, "list-panes"), 2, "{:?}", recorder.calls());
 }
+
+#[test]
+fn within_a_pass_a_session_that_ended_while_listed_is_judged_by_a_fresh_session_list() {
+    let labels = common::tempdir();
+    let before = live(&["hw"]).text();
+    let after = live(&["other"]).text();
+    let recorder = Recorder::answering(&[&before, "not json", &after]);
+    let zellij = host(&recorder, labels.path());
+    zellij.begin_pass();
+    assert!(zellij.workspace_exists(&ws()).unwrap());
+    assert_eq!(
+        zellij.surfaces(&ws()).unwrap(),
+        Vec::new(),
+        "{:?}",
+        recorder.calls()
+    );
+}
