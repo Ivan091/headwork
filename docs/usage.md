@@ -171,8 +171,8 @@ per merged pull request for a task.
 
 Prices change and the account may pay by subscription, so dollars are an estimate at API list prices, never a bill.
 The table is built into the binary (`BUILTIN_PRICES` in `crates/core/src/usage.rs`) for the current models
-(`claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`), so a machine needs no price in its
-config. A release updates it. `[usage.prices]` in `config.toml` is an optional override:
+(`claude-fable-5-2`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-haiku-5-5`),
+so a machine needs no price in its config. A release updates it. `[usage.prices]` in `config.toml` is an optional override:
 
 ```toml
 [usage.prices."claude-opus-5-5"]

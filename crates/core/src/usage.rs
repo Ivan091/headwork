@@ -379,7 +379,7 @@ impl ModelPrices {
 }
 
 /// The list prices built into the binary, by model name prefix. A release updates them; `[usage.prices]` overrides them.
-const BUILTIN_PRICES: [(&str, ModelPrices); 4] = [
+const BUILTIN_PRICES: [(&str, ModelPrices); 6] = [
     (
         "claude-fable-5-2",
         ModelPrices {
@@ -414,7 +414,29 @@ const BUILTIN_PRICES: [(&str, ModelPrices); 4] = [
         },
     ),
     (
+        "claude-opus-5-6",
+        ModelPrices {
+            input: Price::from_micros(4_000_000),
+            cache_write_5m: Price::from_micros(5_000_000),
+            cache_write_1h: Price::from_micros(8_000_000),
+            cache_read: Price::from_micros(200_000),
+            output: Price::from_micros(20_000_000),
+            web_search_per_1000: Price::from_micros(0),
+        },
+    ),
+    (
         "claude-sonnet-5-5",
+        ModelPrices {
+            input: Price::from_micros(2_000_000),
+            cache_write_5m: Price::from_micros(2_500_000),
+            cache_write_1h: Price::from_micros(4_000_000),
+            cache_read: Price::from_micros(100_000),
+            output: Price::from_micros(10_000_000),
+            web_search_per_1000: Price::from_micros(0),
+        },
+    ),
+    (
+        "claude-sonnet-5-6",
         ModelPrices {
             input: Price::from_micros(2_000_000),
             cache_write_5m: Price::from_micros(2_500_000),
@@ -1057,21 +1079,42 @@ mod tests {
         for model in [
             "claude-fable-5-2",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "claude-haiku-5-5",
         ] {
             assert!(config.price_for(model).is_some(), "{model}");
         }
-        let opus = config
-            .price_for("claude-opus-5-5")
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(opus.output.micros(), 20_000_000, "opus output per million");
-        assert_eq!(
-            opus.cache_read.micros(),
-            200_000,
-            "opus cache read per million"
-        );
+        for (model, expected) in [
+            (
+                "claude-opus-5-5",
+                [4_000_000, 5_000_000, 8_000_000, 200_000, 20_000_000, 0],
+            ),
+            (
+                "claude-opus-5-6",
+                [4_000_000, 5_000_000, 8_000_000, 200_000, 20_000_000, 0],
+            ),
+            (
+                "claude-sonnet-5-6",
+                [2_000_000, 2_500_000, 4_000_000, 100_000, 10_000_000, 0],
+            ),
+        ] {
+            let found = config.price_for(model).cloned().unwrap_or_default();
+            assert_eq!(
+                [
+                    found.input,
+                    found.cache_write_5m,
+                    found.cache_write_1h,
+                    found.cache_read,
+                    found.output,
+                    found.web_search_per_1000,
+                ]
+                .map(Price::micros),
+                expected,
+                "{model} per million"
+            );
+        }
     }
 
     #[test]
