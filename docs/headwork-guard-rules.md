@@ -38,7 +38,8 @@ role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the rea
 - `desk-git`: a git write (commit, push, merge, rebase, reset, branch or tag writes, `worktree add`...) `gh pr create|merge` or `headwork wait --merge`
   in a project's folder, and a delivery skill (`commit`, `push`, `create-pr`, `contribute`, `ship`) run from one. Git reads are open.
   One write opens while the desk's newest prompt is one the user typed: `git [-C <dir>] pull --ff-only [-q] [origin [<default branch>]]`
-  at the root of a project's main checkout, with no other option and no variable set on the line. A pull in a worktree stays refused.
+  at the root of a project's main checkout, with no other option, no variable set on the line and no folder change the guard cannot follow (in
+  PowerShell, none at all). A pull in a worktree stays refused.
 - `desk-build`: a build tool, a heavy command or `headwork gate run` in a project's folder.
 - `desk-delivery`: a project's delivery or worktree script (`scripts/ship.sh` and the like), wherever it runs.
 - `desk-admin`: the headwork CLI beyond its read-only subcommands (fail closed, as the console's), so `park`, `resume`,

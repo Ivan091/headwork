@@ -38,12 +38,14 @@ The guard opens the first two only while the newest prompt is one the user typed
 so and let them repeat the request.
 
 - `git -C <main checkout> pull --ff-only`. When git refuses it, report why; never `checkout`, `reset` or `stash` past it.
-- `"{exe}" migrate apply <repo>/<id>` and `migrate mark`: run `apply` on the notes the user meant and collect the steps that
-  stop as `confirm`. Then ask ONE `AskUserQuestion` headed `Allow` that lists every such command in backticks; after yes go
-  on with `--from N --confirmed`. A `user` step is done only when the user says so, or when you ran exactly the command
-  it names yourself.
-- The claude-config installer, `install.sh <profile> --settings`. When it stops because a live value would be lost, show that
-  value and ask before you override.
+- `"{exe}" migrate apply <repo>/<id>` and `migrate mark`. First read each note the user meant with `migrate show` and ask ONE
+  `AskUserQuestion` headed `Allow` that lists every `confirm` command of all of them in backticks. After yes run `apply`; it
+  stops at each `confirm` step: go on with `--from N --confirmed` when the command is one the user allowed, else ask. Run it in
+  the background, since a step may take 10 minutes. When a step fails, report its output and stop: nothing is recorded.
+  A `user` step is done only when the user says so, or when you ran exactly the command it names, never one reserved for the user.
+- The claude-config installer, `install.sh <profile> --settings`, only once the user's global rules let the desk run it; until
+  then give the user the command. It overwrites the live files without asking (old ones go to `backups`): compare each with the
+  profile's copy first, and when a live value is missing there, show it and ask.
 
 ## Rules
 

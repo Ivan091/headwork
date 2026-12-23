@@ -26,6 +26,10 @@ publishing and `park` one tap away), and correcting only the refusal texts (the 
 - The folder must be the root of the main checkout, not a folder inside it: subagent worktrees lie below the root.
 - A variable set for the command or earlier on the line refuses the pull, whatever its name.
 - A git write whose folder holds an unexpanded variable counts as one in a folder the guard cannot tell, so it is refused.
+- A `cd` in a subshell, a pipeline or `bash -c`, a folder given to a wrapper (`env -C`) and any move on a PowerShell line leave the
+  desk's folder unknown, so its git writes and builds after it are refused. Workers' folder tracking is unchanged.
+- Until the ticket of point 4 is merged the installer overwrites without a check and the user's rules reserve it for the user.
+  `rules/desk.md` therefore has the desk give the user the command until those rules allow it, and compare the live files first.
 - `cargo run -- migrate apply` stays refused, because it builds.
 
 ## Known limits

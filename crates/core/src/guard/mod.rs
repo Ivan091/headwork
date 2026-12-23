@@ -500,7 +500,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         denies.extend(unaccounted_home(&parsed, line, home));
         denies.extend(sandboxed_merge(&parsed, line, home));
     }
-    for command in &parsed {
+    for (at, command) in parsed.iter().enumerate() {
         match command.program_name().as_str() {
             "cd" | "pushd" => {
                 cwd = cwd.and_then(|cwd| changed_dir(&scope.places, &cwd, command));
@@ -533,7 +533,8 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             Role::Desk => desk::check_command(
                 scope,
                 command,
-                cwd.as_deref(),
+                cwd.as_deref()
+                    .filter(|_| moves_are_plain(parsed.get(..at).unwrap_or_default(), command)),
                 !parsed.iter().any(changes_shell_env),
             ),
         };
@@ -562,6 +563,21 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         }
     }
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
+}
+
+/// Whether every folder change in `earlier` is one the reader can follow to `command`: made in a shell `command` runs in
+/// ([`SimpleCommand::reaches`]) and without the `/d` of `cmd`.
+fn moves_are_plain(earlier: &[SimpleCommand], command: &SimpleCommand) -> bool {
+    earlier
+        .iter()
+        .filter(|other| matches!(other.program_name().as_str(), "cd" | "pushd" | "popd"))
+        .all(|other| {
+            other.reaches(command)
+                && !other
+                    .args()
+                    .iter()
+                    .any(|arg| arg.eq_ignore_ascii_case("/d"))
+        })
 }
 
 /// Whether a command sets or removes variables for the commands after it: a builtin of [`ENV_BUILTINS`]
@@ -1173,16 +1189,15 @@ fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
 
 fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
     let parsed = powershell_commands(line);
-    let steady = powershell_folder(scope, &parsed).is_some()
-        && !["env:", "environmentvariable"]
-            .iter()
-            .any(|name| line.to_lowercase().contains(name));
+    let folder = powershell_folder(scope, &parsed);
+    let steady = !["env:", "environmentvariable"]
+        .iter()
+        .any(|name| line.to_lowercase().contains(name));
     let denies: Vec<Decision> = parsed
         .iter()
         .map(|command| {
-            claude_plugin::claude_command(scope, command).unwrap_or_else(|| {
-                desk::check_command(scope, command, Some(scope.cwd.as_str()), steady)
-            })
+            claude_plugin::claude_command(scope, command)
+                .unwrap_or_else(|| desk::check_command(scope, command, folder, steady))
         })
         .filter(|decision| *decision != Decision::Allow)
         .chain(powershell_releases(scope, &parsed))

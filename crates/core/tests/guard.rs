@@ -423,6 +423,47 @@ fn a_typed_prompt_opens_nothing_else_at_the_desk() {
 }
 
 #[test]
+fn a_pull_whose_folder_or_environment_is_hidden_is_refused_at_the_desk() {
+    for (folder, command) in [
+        (
+            ME_SIM,
+            "env -C S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env --chdir=S:/Code/me-sim/me-sim-sand git pull --ff-only",
+        ),
+        (
+            ME_SIM,
+            "env -C S:/Code/me-sim/me-sim-sand bash -c 'git pull --ff-only'",
+        ),
+        (
+            USER,
+            "cd S:/Code/me-sim/me-sim-sand; (cd S:/Code/me-sim/me-sim && git log -1); git pull --ff-only",
+        ),
+        (
+            ME_SIM_SAND,
+            "bash -c 'cd S:/Code/me-sim/me-sim'; git pull --ff-only",
+        ),
+        (
+            ME_SIM_SAND,
+            "cd S:/Code/me-sim/me-sim | cat; git pull --ff-only",
+        ),
+        (ME_SIM, "printf -v GIT_SSH_COMMAND x; git pull --ff-only"),
+    ] {
+        let scope = Scope {
+            typed_prompt: true,
+            ..desk_in(folder)
+        };
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::DeskGit),
+            "{folder}: {command}"
+        );
+    }
+}
+
+#[test]
 fn a_powershell_pull_at_the_desk_needs_a_line_that_neither_moves_nor_sets_variables() {
     let typed = Scope {
         typed_prompt: true,
@@ -438,12 +479,33 @@ fn a_powershell_pull_at_the_desk_needs_a_line_that_neither_moves_nor_sets_variab
             "$env:GIT_SSH_COMMAND='x'; git pull --ff-only",
             Some(RuleId::DeskGit),
         ),
+        (
+            "[Environment]::SetEnvironmentVariable('GIT_SSH_COMMAND', 'x'); git pull --ff-only",
+            Some(RuleId::DeskGit),
+        ),
     ] {
         assert_eq!(
             rule(&check_tool(&typed, &ToolCall::PowerShell { command })),
             expected,
             "{command}"
         );
+    }
+    for command in [
+        "Set-Location S:/Code/me-sim/me-sim; git pull --ff-only",
+        "cd S:/Code/me-sim/me-sim; git push",
+        "Start-Process -WorkingDirectory S:/Code/me-sim/me-sim git 'pull --ff-only'",
+    ] {
+        for typed_prompt in [false, true] {
+            let scope = Scope {
+                typed_prompt,
+                ..desk()
+            };
+            assert_eq!(
+                rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+                Some(RuleId::DeskGit),
+                "from outside the project, typed {typed_prompt}: {command}"
+            );
+        }
     }
     let untyped = desk_in(ME_SIM);
     let call = ToolCall::PowerShell {

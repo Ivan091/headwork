@@ -83,8 +83,8 @@ fn check_pull(
         return Decision::deny(
             RuleId::DeskGit,
             "the desk pulls in a project only as `git -C <main checkout> pull --ff-only`, optionally with `origin` and the \
-             default branch, no other option or variable, and never in a worktree; run that form when the user asked for \
-             the pull",
+             default branch, no other option or variable, and never in a worktree; when the user asked for the pull, run \
+             that form as a line of its own",
         );
     }
     if !scope.typed_prompt {
@@ -97,7 +97,7 @@ fn check_pull(
     Decision::Allow
 }
 
-/// Decides one simple command of the desk's Bash line, run in `cwd` (`None` when a `cd` made it unknown). `steady` says
+/// Decides one simple command of the desk's line, run in `cwd` (`None` when a folder change made it unknown). `steady` says
 /// that no command of the line changes the environment the others run in.
 pub(super) fn check_command(
     scope: &Scope,
@@ -105,6 +105,7 @@ pub(super) fn check_command(
     cwd: Option<&str>,
     steady: bool,
 ) -> Decision {
+    let cwd = cwd.filter(|_| !command.starts_elsewhere());
     if let Some(decision) = user_only(scope, command) {
         return decision;
     }

@@ -87,6 +87,7 @@ pub struct SimpleCommand {
     assignments: Vec<String>,
     outer: Vec<String>,
     scope: Vec<usize>,
+    moved: bool,
     unreadable: Option<Unreadable>,
 }
 
@@ -97,6 +98,7 @@ struct Inherited {
     env: Vec<String>,
     assignments: Vec<String>,
     scope: Vec<usize>,
+    moved: bool,
     depth: u8,
 }
 
@@ -231,6 +233,13 @@ impl SimpleCommand {
     #[must_use]
     pub fn reaches(&self, later: &Self) -> bool {
         later.scope.starts_with(&self.scope)
+    }
+
+    /// Whether a wrapper or launcher starts the command in another folder than the line's (`env -C <dir>`,
+    /// `Start-Process -WorkingDirectory <dir>`), so a `cd` seen on the line does not tell where it runs.
+    #[must_use]
+    pub const fn starts_elsewhere(&self) -> bool {
+        self.moved
     }
 
     /// Whether the command is a shell that reads its script from stdin: `bash`, `sh`, `zsh` or `dash` with no script and
@@ -409,7 +418,9 @@ impl Reader {
             mut words,
             env: own,
             assignments,
+            moved,
         } = unwrap(written);
+        let moved = moved || inherited.moved;
         let outer = inherited.assignments.clone();
         let scope = inherited.scope.clone();
         if words.is_empty() {
@@ -420,6 +431,7 @@ impl Reader {
                     assignments,
                     outer,
                     scope,
+                    moved,
                     unreadable: None,
                 });
             }
@@ -437,12 +449,14 @@ impl Reader {
             assignments: assignments.clone(),
             outer: outer.clone(),
             scope: scope.clone(),
+            moved,
             unreadable: Some(reason),
         };
         let launched_by = |reader: &mut Self, env: Vec<String>| Inherited {
             env,
             assignments: outer.iter().chain(&assignments).cloned().collect(),
             scope: reader.shell(&scope),
+            moved: moved || launches_elsewhere(&name, args),
             depth: depth + 1,
         };
         if matches!(name.as_str(), "powershell" | "pwsh") && powershell_encoded(args) {
@@ -484,6 +498,7 @@ impl Reader {
                     assignments,
                     outer,
                     scope,
+                    moved,
                     unreadable: None,
                 });
                 return;
@@ -495,9 +510,24 @@ impl Reader {
             assignments,
             outer,
             scope,
+            moved,
             unreadable: None,
         });
     }
+}
+
+/// Whether a launcher's options name the folder it starts in: `-WorkingDirectory` (any prefix from `-wo`) and `-wd` of
+/// PowerShell and `Start-Process`, `/d <folder>` of `start`.
+fn launches_elsewhere(name: &str, args: &[String]) -> bool {
+    let options: &[&str] = match name {
+        "powershell" | "pwsh" | "start-process" | "saps" => &["-wo", "-wd"],
+        "start" => &["-wo", "-wd", "/d"],
+        _ => return false,
+    };
+    args.iter().any(|arg| {
+        let arg = arg.to_lowercase();
+        options.iter().any(|option| arg.starts_with(option))
+    })
 }
 
 /// What a launcher runs: `cmd /c ...` (switches such as `/c`, `//c`, `/s`, `/v:on` skipped, `^` carets dropped),
@@ -691,6 +721,8 @@ struct Unwrapped {
     env: Vec<String>,
     /// The `NAME=value` words among them.
     assignments: Vec<String>,
+    /// Whether `env` starts the program in another folder (`-C <dir>`, `--chdir=<dir>`).
+    moved: bool,
 }
 
 /// The command's words past its leading assignments and wrappers, the variables those set or remove, and the assignment
@@ -698,6 +730,7 @@ struct Unwrapped {
 fn unwrap(words: &[String]) -> Unwrapped {
     let mut env = Vec::new();
     let mut assignments = Vec::new();
+    let mut moved = false;
     let mut rest: VecDeque<String> = words.iter().cloned().collect();
     while let Some(first) = rest.front().cloned() {
         if is_assignment(&first) {
@@ -723,6 +756,7 @@ fn unwrap(words: &[String]) -> Unwrapped {
             if takes_value(&wrapper, &flag) {
                 rest.pop_front();
                 let value = rest.pop_front();
+                moved |= sets_env && matches!(flag.as_str(), "-C" | "--chdir");
                 if sets_env && matches!(flag.as_str(), "-u" | "--unset") {
                     env.extend(value);
                 }
@@ -733,6 +767,7 @@ fn unwrap(words: &[String]) -> Unwrapped {
             } else if flag.starts_with('-') {
                 rest.pop_front();
                 if sets_env {
+                    moved |= is_chdir_option(&flag);
                     env_option(&flag, &mut rest, &mut env);
                 }
             } else {
@@ -747,7 +782,23 @@ fn unwrap(words: &[String]) -> Unwrapped {
         words: rest.into(),
         env,
         assignments,
+        moved,
     }
+}
+
+/// Whether an `env` option word changes the folder: `--chdir=<dir>` (any prefix from `--c`), `-C<dir>`, or a short cluster
+/// that reaches `C` before an option that takes the rest as its value (`-iC <dir>`).
+fn is_chdir_option(flag: &str) -> bool {
+    flag.starts_with("--c")
+        || flag
+            .strip_prefix('-')
+            .filter(|cluster| !cluster.starts_with('-'))
+            .and_then(|cluster| {
+                cluster
+                    .chars()
+                    .find(|c| matches!(c, 'u' | 'S' | 'C' | 'a' | 'P'))
+            })
+            == Some('C')
 }
 
 /// What an `env` option word (already taken off `rest`) sets, removes or clears, taking its value off `rest` when the
