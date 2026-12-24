@@ -113,6 +113,8 @@ holding one full-screen pane: no splits, no stacked tabs, and the workspace clos
 earlier in a project workspace stay where they are. A worker opens a short-lived helper session of its own (a separate
 program in the terminal host, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled
 `headwork:helper`, which does not keep the workspace open when the worker closes. See `docs/history/decisions.md` (2026-11-19, one workspace per worker).
+With `zellij_sessions = "one"` every workspace is a tab of the session `headwork-all`, which nothing headwork does ends
+(`docs/zellij.md`, "One session"); if it ends, the desk and every worker end with it.
 On the Zellij host a workspace is a session of its own unless `[machine] zellij_sessions = "project"`: then a project's
 leads and tasks are tabs of one session named after the project, and the console and the desk keep sessions of their own
 (`docs/zellij.md`, "Tabs"). There a closing workspace closes only its tab; the session ends with its last tab. A bare
@@ -259,6 +261,10 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
   workspaces `headwork desk` and `headwork console`, which are the old sessions with project sessions on and the desks' and
   consoles' own sessions with them off), and each comes back oldest first, so desks and consoles left in the old sessions
   move into `headwork-control`; a step that fails is named and the rest still runs; task sessions are never touched. For a broken session or server (stray text, dead panes).
+  With `zellij_sessions = "one"` the session `headwork-all` is never ended (it holds the workers too): each desk and console
+  closes its own pane through the normal end path and opens again in its tab or a new one, and only the older
+  `headwork-control`, `headwork-desk` and `headwork-console` sessions are ended. A broken `headwork-all` has to be ended by hand,
+  and every worker ends with it.
   The web dashboard is retired, so there is no button; the tools and the commands are the front end
   (`docs/decisions/2026-12-18-restart-control-sessions.md`).
 - **Model.** Opus at effort high unless named: the flag, else `[desk] model` and `effort` in `config.toml`, else opus and high
