@@ -10076,7 +10076,7 @@ fn a_nested_claude_still_meets_the_guards() {
         &json!({
             "session_id": "11111111-2222-4333-8444-555555555555",
             "tool_name": "Bash",
-            "tool_input": { "command": "git push" },
+            "tool_input": { "command": "git push --force" },
             "cwd": w.worktree().display().to_string(),
         }),
     );
