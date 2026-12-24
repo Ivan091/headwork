@@ -1,5 +1,7 @@
 # Stall notices that need an action wake the orchestrator (2026-11-30)
 
+Superseded by `2026-12-24-one-tick-stage-for-quiet-workers.md`.
+
 Backlog #303, from `notes/stuck-agents-analysis-2026-11-30.md` (P10): the orchestrator saw a tick notice only at its next prompt, so
 an idle one handled stalls 3.8 to 4.8 h late, and a stall that held a chain overnight reached nobody.
 

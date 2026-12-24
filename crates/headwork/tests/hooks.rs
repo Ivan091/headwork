@@ -11660,6 +11660,15 @@ fn the_first_tool_call_of_a_stalled_session_is_logged_once_and_ends_its_stall() 
         w.store.stall_unmoved(&session).unwrap(),
         "headwork's own line is no move"
     );
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.type = 'tool-pre'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .unwrap();
+    w.pre("Edit", &json!({ "file_path": "a.rs" }));
+    assert_eq!(logged(&w), 0, "a record that fails does not fail the hook");
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
     w.pre("Edit", &json!({ "file_path": "a.rs" }));
     assert_eq!(logged(&w), 1, "the first tool call");
     assert!(!w.store.stall_unmoved(&session).unwrap(), "it moved");

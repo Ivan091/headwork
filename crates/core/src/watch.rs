@@ -1,5 +1,5 @@
 //! The tick's decisions (design section 3.4), as pure functions over the facts it gathers: disk levels, runaway
-//! output, stuck sessions, spawn timeouts, ask reminders and the merged grace.
+//! output, spawn timeouts, ask reminders and the merged grace.
 
 use crate::config::WatchConfig;
 use crate::vocabulary::FindingId;

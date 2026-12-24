@@ -936,7 +936,7 @@ fn a_typed_line_counts_from_the_last_move_under_its_old_word_too() {
             )
             .unwrap();
         assert!(
-            store.line_typed_since(&id, 0).unwrap().is_some(),
+            store.old_line_typed_since(&id, 0).unwrap().is_some(),
             "{kind}: typed in this stall"
         );
         store
@@ -950,9 +950,23 @@ fn a_typed_line_counts_from_the_last_move_under_its_old_word_too() {
             .unwrap();
         let moved = store.last_move(&id).unwrap();
         assert_eq!(
-            store.line_typed_since(&id, moved).unwrap(),
+            store.old_line_typed_since(&id, moved).unwrap(),
             None,
             "{kind}: before the last move"
+        );
+        store
+            .append_event(
+                Actor::Tick,
+                Some(task.id),
+                Some(&id),
+                kind,
+                &serde_json::json!({ "entered": true }),
+            )
+            .unwrap();
+        assert_eq!(
+            store.old_line_typed_since(&id, moved).unwrap(),
+            None,
+            "{kind}: this build's line belongs to its own stall"
         );
     }
 }

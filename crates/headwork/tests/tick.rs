@@ -2323,7 +2323,10 @@ fn a_pane_that_cannot_be_read_does_not_stop_the_rest_of_the_tick() {
     let report = run_tick(&mut w);
     assert_eq!(
         rules(&report),
-        [(FindingId::TickError, Status::Standing)],
+        [
+            (FindingId::TickError, Status::Standing),
+            (FindingId::Stuck, Status::Standing)
+        ],
         "{:?}",
         report.lines
     );
@@ -9515,10 +9518,137 @@ mod quiet_stage {
         after(&mut w, 21);
         w.host.fail_screen(&surface);
         after(&mut w, 25);
-        assert!(pushes(&w, &task).is_empty(), "cannot be judged");
+        run_tick(&mut w);
+        assert_eq!(pushes(&w, &task).len(), 1, "the push needs no screen");
         assert_eq!(open_stalls(&w), 1, "kept");
         assert_eq!(count(&w, "finding-cleared"), 0, "kept");
         assert_eq!(typed(&w, &surface).len(), 1);
+    }
+
+    #[test]
+    fn a_session_without_a_pane_is_told_about_at_40_minutes() {
+        let mut w = world();
+        let (task, session, surface) = quiet_session(&mut w, "sand");
+        db(&w)
+            .execute(
+                "UPDATE sessions SET host_surface = NULL WHERE id = ?1",
+                [&session],
+            )
+            .unwrap();
+        after(&mut w, 21);
+        after(&mut w, 20);
+        assert_eq!(pushes(&w, &task).len(), 1, "{:?}", w.host.calls());
+        assert!(typed(&w, &surface).is_empty(), "no line");
+    }
+
+    #[test]
+    fn a_screen_that_moves_once_keeps_a_stall_that_was_told() {
+        let mut w = world();
+        let (task, _, surface) = quiet_session(&mut w, "sand");
+        w.host.set_screen(&surface, DIALOG_SCREEN);
+        after(&mut w, 21);
+        run_tick(&mut w);
+        after(&mut w, 20);
+        assert_eq!(pushes(&w, &task).len(), 1, "{:?}", w.host.calls());
+        w.host.set_screen(&surface, &format!("{DIALOG_SCREEN} 1s"));
+        after(&mut w, 5);
+        assert_eq!(open_stalls(&w), 1, "kept through the look");
+        assert_eq!(count(&w, "finding-cleared"), 0, "never cleared");
+        for _ in 0..3 {
+            after(&mut w, 30);
+        }
+        assert_eq!(pushes(&w, &task).len(), 1, "not told as a new stall");
+    }
+
+    #[test]
+    fn a_new_cause_of_a_keep_task_gets_its_own_line() {
+        let mut w = world();
+        let (task, _, surface) = quiet_session(&mut w, "sand");
+        make_keep(&w, &task);
+        open_pr(&mut w, &task, ChecksState::Failing, Mergeable::Mergeable);
+        after(&mut w, 21);
+        assert_eq!(typed(&w, &surface).len(), 1, "{:?}", w.host.calls());
+        open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Mergeable);
+        run_tick(&mut w);
+        assert_eq!(open_stalls(&w), 0, "left to stand");
+        open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Conflicting);
+        after(&mut w, 60);
+        let lines = typed(&w, &surface);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].contains("conflicts with its base"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_review_result_beside_a_live_part_is_recorded_as_a_wait() {
+        let mut w = world_extra(false, LEADS);
+        let (_, session, _) = waiting(&mut w, "review-finished");
+        after(&mut w, 21);
+        let detail = w
+            .store
+            .finding_detail(&format!("stuck:{session}"))
+            .unwrap()
+            .unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+        assert_eq!(detail["acts"], true, "the part is as quiet: {detail}");
+        db(&w)
+            .execute(
+                "UPDATE sessions SET state = 'starting' WHERE id <> ?1",
+                [&session],
+            )
+            .unwrap();
+        run_tick(&mut w);
+        let detail = w
+            .store
+            .finding_detail(&format!("stuck:{session}"))
+            .unwrap()
+            .unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+        assert_eq!(detail["word"], "review-finished", "{detail}");
+        assert_eq!(detail["acts"], false, "its part will wake it: {detail}");
+    }
+
+    #[test]
+    fn a_cause_a_part_or_a_pane_that_changes_during_the_look_stops_the_line() {
+        for (case, sql) in [
+            ("none", ""),
+            ("cause", "UPDATE prs SET state = 'closed'"),
+            (
+                "part",
+                "UPDATE tasks SET state = 'working' WHERE parent_id IS NOT NULL;
+                 UPDATE sessions SET state = 'starting'
+                 WHERE task_id IN (SELECT id FROM tasks WHERE parent_id IS NOT NULL)",
+            ),
+            (
+                "pane",
+                "UPDATE sessions SET host_surface = 'surf-99' WHERE host_surface = 'surf-3'",
+            ),
+        ] {
+            let mut w = world_extra(false, LEADS);
+            let (task, _, surface) = quiet_session(&mut w, "sand");
+            if case == "cause" {
+                open_pr(&mut w, &task, ChecksState::Failing, Mergeable::Mergeable);
+            } else {
+                let (part, _) = working_part(&mut w, &task, "part");
+                request_review(&mut w, &task, "done", Some(&part));
+                set_state(&w, &part, "failed");
+            }
+            later(&w, 21);
+            let path = w.home.store_path();
+            w.host.during_next_read(move || {
+                rusqlite::Connection::open(path)
+                    .unwrap()
+                    .execute_batch(sql)
+                    .unwrap();
+            });
+            run_tick(&mut w);
+            assert_eq!(
+                count(&w, "nudge"),
+                usize::from(case == "none"),
+                "{case}: {:?}",
+                w.host.calls()
+            );
+            assert_eq!(typed(&w, &surface).len(), usize::from(case == "none"));
+        }
     }
 
     #[test]
@@ -10654,7 +10784,7 @@ fn a_working_task_with_only_a_running_gated_job_frees_its_place_and_takes_it_bac
         let mut w = world();
         let (task, session) = working(&mut w, "sand");
         let child = register_job(&mut w, &task, &session, Some(gate));
-        later(&w, 21);
+        later(&w, 31);
         tick_thrice(&mut w);
         assert!(idle_marked(&w, &session), "{gate:?}: only a gated job runs");
         assert!(waits(&w, &task), "{gate:?}: the place is free");
@@ -10676,7 +10806,7 @@ fn a_working_task_with_only_a_running_gated_job_frees_its_place_and_takes_it_bac
         );
         assert!(!waits(&w, &task), "{gate:?}: counted again");
 
-        later(&w, 21);
+        later(&w, 31);
         tick_thrice(&mut w);
         assert!(idle_marked(&w, &session), "{gate:?}: quiet again");
         common::end(child);
@@ -10696,7 +10826,7 @@ fn an_ungated_job_or_a_gated_job_with_other_work_keeps_the_place() {
     let (task, session) = working(&mut w, "sand");
     let mut gated = register_job(&mut w, &task, &session, Some(GateClass::Gpu));
     let ungated = register_job(&mut w, &task, &session, None);
-    later(&w, 21);
+    later(&w, 31);
     tick_thrice(&mut w);
     assert!(!idle_marked(&w, &session), "an ungated job runs too");
     assert!(!waits(&w, &task), "keeps its place");

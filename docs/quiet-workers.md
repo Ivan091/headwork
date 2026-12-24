@@ -29,7 +29,7 @@ the one line is typed, when the user is told, and the line. A test fails when th
 
 The cause is the first that holds, in the order of `StuckCause::of`. Its place in the In progress limit is freed at the 40
 minutes of the push, in `working`, `in_review` and `merged`, when the worker can act and nothing runs; the next hook call takes it
-back. A `keep` task never gives up its place. Nothing restarts a quiet session or fails its task.
+back. A `keep` task gives up its place only while nothing but gated jobs runs. Nothing restarts a quiet session or fails its task.
 
 ## A stall
 
@@ -51,7 +51,7 @@ back. A `keep` task never gives up its place. Nothing restarts a quiet session o
 - The line goes only into the empty idle prompt (`watch::idle_prompt`) of a `working` or `in_review` task with no ask open and no
   `session-waiting` mark. The store is read again right before typing; anything that changed since the look stops the line. It
   counts as typed even when Enter then fails, which is a `tick-error` (`quiet-line:<session>`); a pane that refuses the text is
-  tried again. The event is `nudge` (older builds also wrote `quiet-nudge`).
+  tried again. A session with no pane or one that cannot be read gets no line, but the push. The event is `nudge` (older builds also wrote `quiet-nudge`).
 - The push names the task, the cause and the next action, and is logged as `quiet-push`. It goes out whatever `[notify] push`
   says. While the host is down nothing is judged and a push that falls due goes out once the host answers; a push the host does
   not take is held like other notices.
@@ -67,5 +67,5 @@ back. A `keep` task never gives up its place. Nothing restarts a quiet session o
 | A task that reported `done` is closed | after 10 quiet min | tick stage `reported_done` |
 | A merged task is still open (`merged-idle`) | after 60 min | tick stage `merged_idle` |
 | A part counts as quiet and will not wake its lead | after 20 min | `ops/wake.rs` |
-| A session with only gated jobs gives up its place | after 20 quiet min | `free_gated_slot` |
+| A session with only gated jobs gives up its place | after 30 quiet min, 60 in `in_review` | `free_gated_slot` |
 | `headwork usage --stalls` lists a gap | from 30 min | `core/src/stalls.rs` |

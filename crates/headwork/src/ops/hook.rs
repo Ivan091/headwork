@@ -295,7 +295,7 @@ pub fn run_hook(
         HookEvent::SessionStart => session_start(store, &call),
         HookEvent::UserPromptSubmit => prompt(store, &call),
         HookEvent::PreToolUse => {
-            end_stall(store, &call)?;
+            drop(end_stall(store, &call));
             pre_tool(store, &call)
         }
         HookEvent::PostToolUse => post_tool(store, &call),
@@ -317,7 +317,8 @@ pub fn run_hook(
 }
 
 /// Logs the first tool call after a stall was put on record, so the tick sees that the session moved: most tools leave no
-/// event (`docs/quiet-workers.md`). A push logs its own.
+/// event (`docs/quiet-workers.md`). A push logs its own. The caller
+/// ignores a failure: it costs at most one push too many, and must never keep the call from its guards.
 fn end_stall(store: &Store, call: &Call<'_>) -> Result<()> {
     let tool = call.text("tool_name").unwrap_or_default();
     if tool == "PushNotification" || !store.stall_unmoved(&call.session.id)? {

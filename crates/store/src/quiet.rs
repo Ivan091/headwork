@@ -36,19 +36,23 @@ impl Store {
         )?)
     }
 
-    /// When headwork last typed a line into the session after its event `last_move`, in seconds since the Unix epoch.
+    /// When an older build last typed a line into the session after its event `last_move`, in seconds since the Unix epoch.
+    ///
+    /// This build keeps its line in the stall it was typed for, and its events carry `entered`: they never count for a
+    /// later stall.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn line_typed_since(
+    pub fn old_line_typed_since(
         &self,
         session: &str,
         last_move: i64,
     ) -> Result<Option<u64>, StoreError> {
         let at: Option<i64> = self.conn.query_row(
             "SELECT MAX(CAST(strftime('%s', at) AS INTEGER)) FROM events
-             WHERE session_id = ?1 AND id > ?2 AND type IN (?3, ?4)",
+             WHERE session_id = ?1 AND id > ?2 AND type IN (?3, ?4)
+                 AND json_type(data, '$.entered') IS NULL",
             params![session, last_move, EVENT_NUDGE, EVENT_NUDGE_OLD],
             |row| row.get(0),
         )?;

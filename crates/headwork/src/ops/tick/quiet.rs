@@ -7,7 +7,7 @@
 
 use anyhow::Result;
 use headwork_adapters::host::{Key, SurfaceId};
-use headwork_core::quiet::{LINE_AFTER_S, QuietWorker, Stall, Step, frees_place, next_step};
+use headwork_core::quiet::{Group, LINE_AFTER_S, QuietWorker, Stall, Step, frees_place, next_step};
 use headwork_core::reap::Proc;
 use headwork_core::slots::WaitFacts;
 use headwork_core::stuck::{ReviewView, StuckCause, StuckFacts, StuckVerdict};
@@ -25,12 +25,21 @@ const EVENT_QUIET_PUSH: &str = "quiet-push";
 /// The word of a finding older builds raised for a freed place; the stage clears those still open.
 const RETIRED_IDLE_SLOT: &str = "idle-slot";
 
+/// Quiet seconds after which a session with only gated jobs gives up its place.
+const fn gated_free_after_s(state: TaskState) -> u64 {
+    if matches!(state, TaskState::InReview) {
+        60 * 60
+    } else {
+        30 * 60
+    }
+}
+
 /// What the store and the processes say about one quiet session on one look.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Look {
     task: Task,
     session: String,
-    surface: String,
+    surface: Option<String>,
     last_move: i64,
     idle_s: u64,
     busy: WaitFacts,
@@ -40,6 +49,19 @@ struct Look {
 }
 
 impl Look {
+    /// Whether the worker can act or something will wake it.
+    const fn group(&self) -> Group {
+        self.cause.group_beside(self.live_part)
+    }
+
+    /// The cause as the finding and the push show it.
+    fn verdict(&self) -> StuckVerdict {
+        let mut verdict = self.cause.verdict();
+        verdict.acts = self.group() == Group::Act;
+        verdict.state = Some(self.task.state);
+        verdict
+    }
+
     /// Whether nothing happened between this look and the `later` one that a line typed now would run into.
     fn still_holds(&self, later: &Self) -> bool {
         self.session == later.session
@@ -117,25 +139,15 @@ impl Run<'_, '_> {
         if look.cause.left_to_stand(look.task.keep) {
             return self.unmark_idle(&session.id);
         }
-        let surface = SurfaceId(look.surface.clone());
-        let screen = match self.env().host.read_screen(&surface, 60) {
-            Ok(screen) => screen,
-            Err(error) => {
-                self.keep_stall(&session.id);
-                self.unmark_idle(&session.id)?;
-                return self.error(
-                    &format!("stuck-screen:{}", session.id),
-                    Some(id),
-                    &error.to_string(),
-                );
-            }
-        };
-        if self.turn_runs(&session.id, &screen)? {
+        let screen = self.screen_of(&look)?;
+        if let Some(screen) = &screen
+            && self.turn_runs(&session.id, screen)?
+        {
             self.keep_stall(&session.id);
             return self.unmark_idle(&session.id);
         }
         let now = now_s();
-        let group = look.cause.group_beside(look.live_part);
+        let group = look.group();
         let mut stall = match known {
             Some(stall) => stall,
             None => Stall::first_seen(
@@ -143,13 +155,13 @@ impl Run<'_, '_> {
                 look.idle_s,
                 last_move,
                 group,
-                self.store.line_typed_since(&session.id, last_move)?,
+                self.store.old_line_typed_since(&session.id, last_move)?,
             ),
         };
         stall.observe(now, group);
         self.record_stall(&look, &stall)?;
-        self.take_step(&look, &mut stall, &surface, &screen, now, procs)?;
-        if look.idle_s >= LINE_AFTER_S
+        self.take_step(&look, &mut stall, screen.as_ref(), now, procs)?;
+        if look.idle_s >= gated_free_after_s(look.task.state)
             && self.free_gated_slot(look.task.state, &session.id, look.busy)?
         {
             return Ok(());
@@ -166,12 +178,30 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// The screen of the session's pane; none when it has no pane or the pane cannot be read, which is a tick error. Such
+    /// a session takes no line, but its stall goes on and the user is told.
+    fn screen_of(&mut self, look: &Look) -> Result<Option<Screen>> {
+        let Some(surface) = look.surface.clone().map(SurfaceId) else {
+            return Ok(None);
+        };
+        match self.env().host.read_screen(&surface, 60) {
+            Ok(screen) => Ok(Some(screen)),
+            Err(error) => {
+                self.error(
+                    &format!("stuck-screen:{}", look.session),
+                    Some(look.task.id),
+                    &error.to_string(),
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
     fn take_step(
         &mut self,
         look: &Look,
         stall: &mut Stall,
-        surface: &SurfaceId,
-        screen: &Screen,
+        screen: Option<&Screen>,
         now: u64,
         procs: &dyn Fn() -> Vec<Proc>,
     ) -> Result<()> {
@@ -180,21 +210,21 @@ impl Run<'_, '_> {
             stalled_s: stall.age_s(now),
             line_typed: stall.line_at_s.is_some(),
             told_ago_s: stall.told_ago_s(now),
-            can_type: idle_prompt(screen) && !look.held_by_user,
+            can_type: screen.is_some_and(idle_prompt) && !look.held_by_user,
             state: look.task.state,
             keep: look.task.keep,
             part: look.task.shape.is_part(),
             live_part: look.live_part,
         });
         match step {
-            Some(Step::Nudge) => self.type_line(look, stall, surface, now, procs),
+            Some(Step::Nudge) => self.type_line(look, stall, now, procs),
             Some(Step::AskUser) => self.tell_quiet(look, stall, now, false),
             Some(Step::TellAgain) => self.tell_quiet(look, stall, now, true),
             None => Ok(()),
         }
     }
 
-    /// The facts of one look; none when the session cannot be looked at because it has no pane.
+    /// The facts of one look; none for a session that never had a hook event.
     fn look(
         &self,
         id: TaskId,
@@ -202,10 +232,7 @@ impl Run<'_, '_> {
         last_move: i64,
         procs: &dyn Fn() -> Vec<Proc>,
     ) -> Result<Option<Look>> {
-        let (Some(surface), Some(idle_s)) = (
-            session.host_surface.clone(),
-            self.store.session_clock(&session.id)?.idle_age_s,
-        ) else {
+        let Some(idle_s) = self.store.session_clock(&session.id)?.idle_age_s else {
             return Ok(None);
         };
         let busy = waiting::busy_facts(self.store, id, &session.id, session.claude_pid, procs)?;
@@ -213,7 +240,7 @@ impl Run<'_, '_> {
         Ok(Some(Look {
             task: self.store.task(id)?,
             session: session.id.clone(),
-            surface,
+            surface: session.host_surface.clone(),
             last_move,
             idle_s,
             busy,
@@ -239,11 +266,13 @@ impl Run<'_, '_> {
         &mut self,
         look: &Look,
         stall: &mut Stall,
-        surface: &SurfaceId,
         now: u64,
         procs: &dyn Fn() -> Vec<Proc>,
     ) -> Result<()> {
-        let Some(line) = look.cause.line(look.task.keep, look.task.merge) else {
+        let (Some(line), Some(surface)) = (
+            look.cause.line(look.task.keep, look.task.merge),
+            look.surface.clone().map(SurfaceId),
+        ) else {
             return Ok(());
         };
         let id = look.task.id;
@@ -261,12 +290,12 @@ impl Run<'_, '_> {
         self.record_stall(look, stall)?;
         let host = self.env().host;
         let key = format!("quiet-line:{}", look.session);
-        if let Err(error) = host.send_text(surface, &line) {
+        if let Err(error) = host.send_text(&surface, &line) {
             stall.line_at_s = None;
             self.record_stall(look, stall)?;
             return self.error(&key, Some(id), &error.to_string());
         }
-        let entered = host.send_key(surface, Key::Enter);
+        let entered = host.send_key(&surface, Key::Enter);
         self.store.append_event(
             self.actor(),
             Some(id),
@@ -288,7 +317,7 @@ impl Run<'_, '_> {
 
     /// Tells the user of the stall, whatever `[notify] push` says.
     fn tell_quiet(&mut self, look: &Look, stall: &mut Stall, now: u64, again: bool) -> Result<()> {
-        let verdict = look.cause.verdict();
+        let verdict = look.verdict();
         let minutes = stall.age_s(now) / 60;
         let quiet = if minutes < 120 {
             format!("{minutes} min")
@@ -324,8 +353,7 @@ impl Run<'_, '_> {
 
     /// Writes the stall into the open `stuck` finding of the session, raising it on the first look.
     fn record_stall(&mut self, look: &Look, stall: &Stall) -> Result<()> {
-        let mut verdict = look.cause.verdict();
-        verdict.state = Some(look.task.state);
+        let mut verdict = look.verdict();
         verdict.stall = Some(stall.clone());
         let detail = serde_json::to_value(&verdict)?;
         let key = stuck_key(&look.session);
