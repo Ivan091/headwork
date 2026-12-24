@@ -143,10 +143,27 @@ pub fn facts(
     })
 }
 
+/// What a session runs that the store alone shows, with `waiting_ask` and `shell_running` unset: the task's jobs and parts
+/// and the session's background work.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn stored_busy_facts(store: &Store, task: TaskId, session: &str) -> Result<WaitFacts> {
+    let (running_job, ungated_job) = super::jobs::running_job_gates(store, task)?;
+    Ok(WaitFacts {
+        running_job,
+        ungated_job,
+        live_part: store.live_parts(task)? > 0,
+        background_work: store.turn_so_far(session)?.background,
+        ..WaitFacts::default()
+    })
+}
+
 /// What a session runs, with `waiting_ask` unset.
 ///
-/// It reads the task's jobs and parts, the session's background work and, when no job or background work shows, a shell of
-/// its `claude` (through `procs` only then). A `claude` that cannot be found counts as running a shell.
+/// It reads [`stored_busy_facts`] and, when no job or background work shows, a shell of its `claude` (through `procs` only
+/// then). A `claude` that cannot be found counts as running a shell.
 ///
 /// # Errors
 ///
@@ -158,14 +175,7 @@ pub fn busy_facts(
     claude_pid: Option<u32>,
     procs: &dyn Fn() -> Vec<Proc>,
 ) -> Result<WaitFacts> {
-    let (running_job, ungated_job) = super::jobs::running_job_gates(store, task)?;
-    let mut facts = WaitFacts {
-        running_job,
-        ungated_job,
-        live_part: store.live_parts(task)? > 0,
-        background_work: store.turn_so_far(session)?.background,
-        ..WaitFacts::default()
-    };
+    let mut facts = stored_busy_facts(store, task, session)?;
     let own = WaitFacts {
         live_part: false,
         ..facts

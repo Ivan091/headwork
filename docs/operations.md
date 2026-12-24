@@ -456,16 +456,17 @@ in the store, or a session id the store does not know (the session is then left 
 A refused stop reads in the pane as "Stop hook says: headwork rule ..." on Claude Code 2.1.163 or newer, and as "Stop
 hook reported a problem" on an older one or when the transcript names no version (`docs/headwork-guard-rules.md`).
 
-The enforced rule `stop-unfinished` denies a worker's stop while its task is working, in review or merged and nothing
-running will wake it, no ask is open and it is not done (`docs/headwork-guard-rules.md`). Its refusal names the first
-target nothing watches: an open recorded pull request, a running or rechecking review it leads, a running job, in that
-order. A target is watched by a live `headwork wait` that names it: `--pr` or
+The enforced rule `stop-unfinished` denies a worker's stop while its task is working, in review or merged, nothing will
+wake it, no ask is open and it is not done (`docs/headwork-guard-rules.md`). A live `headwork wait`, a running job, background
+work, a part that will wake its lead, a review under way, a reviewer waiting on its lead and an open ask of the review part
+all let the stop through with no further wait. The refusal of any other stop names the first target nothing watches: an open
+recorded pull request, then a running or rechecking review it leads. The review is named only when another cause, such as a
+quiet part, refuses the stop. A running job always lets the stop through, so it is never named. A target is watched by a live `headwork wait` that names it: `--pr` or
 `--checks` on that pull request by its URL (a bare number may resolve in another repository), `--review N` for the review, `--job N` for the job
 (`core::wait::first_unwatched`, `WaitedOn::matches`); a wait on something else, and `--task`, watch no target. The
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url> --merge`
 (plain `--checks` when the task does not merge it itself: `merge: ask` or a `deliver` script), or `headwork wait --pr
-<url> --merged` for a merge by someone else. Any live wait, other background work and a
-part that will wake its lead all let the stop through; a part is no target. A pull request recorded
+<url> --merged` for a merge by someone else. A part is no target. A pull request recorded
 merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker
 that stops with a merged pull request and nothing else open is refused as `stop-merged-not-done` ("call `done`"). This
 was the `Log` rule `stop-wait-unwatched` until 2026-12-17 (`docs/decisions/2026-11-30-headwork-wait.md`,

@@ -20,20 +20,24 @@ as "Stop hook says" and continues the turn; an older or unknown version keeps ex
 `proposals-unstored` (an ask headed `Proposals` while no round the `proposals` tool stored waits for it), `proposals-options` (a `Proposals` ask whose options are not the three the tool returned), `worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question` (not for the console, whose turns are the user's chat; it applies to the desk), `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
-`stop-unfinished` lets a worker of an open task (working, in review or merged) end its turn by one of three ways out only:
-it is done (the `done` tool, or the close a `report done` runs at this stop), an ask of it or its task is open now (an `AskUserQuestion`, or the headwork `await_input` tool, which opens a free-text ask of kind `input` and notifies the user), or
-something running will wake it (a live `headwork wait`, a running job, a part that will wake it (`core::wake`,
-`docs/decisions/2026-12-24-a-part-that-wakes-its-lead.md`), or background work: a start since
-the session began whose final notification has not come, a subagent of the session that a `SendMessage` set running
-again included, or a shell `claude` runs for it). A turn-wide ask already
-answered, a `report blocked` and a user who typed lately are no ways out. Review parts, `keep` tasks, the desk and the
-console are exempt; explorers and analyzers are covered. Its refusal names the ways out (leaving a pull request
-open only when an open one is what the task waits on), any open part that will not wake it with the reason and the way
-out (`review_resolve`, a message, `part_drop`) and, when one exists, the first
-target nothing watches with its `headwork wait` command (what `stop-wait-unwatched` said before it was folded in). After
+`stop-unfinished` lets a worker of an open task (working, in review or merged) end its turn only when
+it is done (the `done` tool, or the close a `report done` runs at this stop), an ask of it or its task is open now (an
+`AskUserQuestion`, or the headwork `await_input` tool, which opens a free-text ask of kind `input` and notifies the user), a live
+`headwork wait` watches anything, or the cause it would sit quiet for is in the `wait` group of the quiet-worker table
+(`core::quiet`, listed in `docs/quiet-workers.md`): a running job, background work (a start since the session began whose final
+notification has not come, a subagent of the session that a `SendMessage` set running again included, or a shell `claude` runs
+for it), a part that will wake it (`core::wake`, `docs/decisions/2026-12-24-a-part-that-wakes-its-lead.md`), a review under way,
+a reviewer waiting on its lead, or an open ask of its review part. The gate reads the same facts as the tick stage `quiet`
+(`ops::cause::stuck_facts`), so both pick the same cause. A turn-wide ask already answered, a `report blocked` and a user who
+typed lately are no ways out. Review parts, `keep` tasks, the desk and the console are exempt; explorers and analyzers are
+covered. Its refusal starts with the cause's own line from the table and names the ways out (leaving a pull request open only
+when an open one is what the task waits on), any open part that will not wake it with the reason and the way out
+(`review_resolve`, a message, `part_drop`) and, when one exists, the first target nothing watches with its `headwork wait` command
+(what `stop-wait-unwatched` said before it was folded in). After
 `MAX_BLOCKS` (3) refusals in a row the stop goes through. `stop-merged-not-done` is its refusal for a task whose pull
 request merged and that has no unwatched target left, and is enforced with it
-(`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
+(`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`,
+`docs/decisions/2026-12-24-stop-gate-reads-the-quiet-table.md`).
 
 `console-edit`, `console-git`, `console-build`, `console-delivery` and `console-admin` are enforced from the start, for the console
 role only (`docs/decisions/2026-12-09-console-session.md`; the tools and the read-only CLI list are in `docs/internals.md`,

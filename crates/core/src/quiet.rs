@@ -237,7 +237,8 @@ impl StuckCause {
     }
 
     /// One cause of every kind, in the order of the table.
-    const fn rows() -> [Self; 19] {
+    #[must_use]
+    pub const fn rows() -> [Self; 19] {
         let name = String::new;
         [
             Self::NothingPending,

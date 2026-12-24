@@ -8695,6 +8695,54 @@ fn a_refused_close_at_the_stop_tells_the_worker_to_call_done() {
     assert_eq!(reported_done_stops(&w), 3, "{:?}", w.denies());
 }
 
+fn done_review_world() -> World {
+    let mut w = world_of(NO_PRESENCE, "", false, "review");
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.reported();
+    w
+}
+
+fn stop_after_done(w: &mut World) -> HookReply {
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Done." }),
+    )
+}
+
+fn assert_left_working(w: &mut World) {
+    let reply = stop_after_done(w);
+    assert_eq!(reply.exit, 0, "the stop is allowed: {reply:?}");
+    assert_eq!(w.state(), TaskState::Working, "not closed under its work");
+    assert_eq!(reported_done_stops(w), 0, "{:?}", w.denies());
+}
+
+#[test]
+fn a_review_task_that_reported_done_closes_at_its_stop() {
+    let mut w = done_review_world();
+    assert_eq!(stop_after_done(&mut w).exit, 0, "the stop is allowed");
+    assert_eq!(w.state(), TaskState::Closing, "closing");
+}
+
+#[test]
+fn a_review_task_with_background_work_is_not_closed_at_its_stop() {
+    let mut w = done_review_world();
+    post_tool(
+        &mut w,
+        "Bash",
+        &json!({ "command": "sleep 99", "run_in_background": true }),
+        &json!({ "backgroundTaskId": "b1" }),
+    );
+    assert_left_working(&mut w);
+}
+
+#[test]
+fn a_review_task_with_a_running_job_is_not_closed_at_its_stop() {
+    let mut w = done_review_world();
+    running_job(&mut w);
+    assert_left_working(&mut w);
+}
+
 #[test]
 fn a_blocked_report_closes_nothing_at_the_stop() {
     let mut w = world(NO_PRESENCE, false);
@@ -8832,15 +8880,12 @@ fn a_stop_names_no_merging_wait_while_a_review_of_the_task_is_open() {
         .store
         .request_review(w.task.id, "code", Level::Light, "", Actor::User)
         .unwrap();
-    for state in ["delivered", "asking"] {
-        set_review_state(&w, review.id, state);
-        let reason = stop_deny(&mut w, state).unwrap();
-        assert!(
-            reason.contains("headwork wait --checks"),
-            "{state}: {reason}"
-        );
-        assert!(!reason.contains("--merge`"), "{state}: {reason}");
-    }
+    set_review_state(&w, review.id, "delivered");
+    let reason = stop_deny(&mut w, "delivered").unwrap();
+    assert!(reason.contains("headwork wait --checks"), "{reason}");
+    assert!(!reason.contains("--merge`"), "{reason}");
+    set_review_state(&w, review.id, "asking");
+    assert_eq!(stop_deny(&mut w, "asking"), None, "a review under way");
     set_review_state(&w, review.id, "done");
     let reason = stop_deny(&mut w, "done").unwrap();
     assert!(reason.contains("--merge`"), "{reason}");
@@ -8856,7 +8901,7 @@ fn set_review_state(w: &World, id: i64, state: &str) {
 }
 
 #[test]
-fn an_open_review_the_task_leads_is_a_target_only_while_running_or_rechecking() {
+fn a_review_under_way_lets_its_lead_stop_and_a_delivered_one_does_not() {
     let mut w = review_world();
     w.start();
     let review = w
@@ -8873,22 +8918,12 @@ fn an_open_review_the_task_leads_is_a_target_only_while_running_or_rechecking() 
     );
     for state in ["running", "rechecking"] {
         set_review_state(&w, review.id, state);
-        let reason = stop_deny(&mut w, state).unwrap();
-        assert!(
-            reason.contains(&format!("`headwork wait --review {}`", review.id)),
-            "{reason}"
-        );
+        assert_eq!(stop_deny(&mut w, state), None, "{state}");
     }
     set_review_state(&w, review.id, "delivered");
     let reason = stop_deny(&mut w, "delivered").unwrap();
+    assert!(reason.contains("call review_resolve"), "{reason}");
     assert!(!reason.contains("--review"), "{reason}");
-    set_review_state(&w, review.id, "running");
-    register_wait(
-        &w,
-        &headwork_core::wait::WaitedOn::Review(review.id),
-        &format!("--review {}", review.id),
-    );
-    assert_eq!(stop_deny(&mut w, "watched"), None);
 }
 
 #[test]
@@ -8915,7 +8950,7 @@ fn a_review_of_another_task_is_not_a_target() {
 }
 
 #[test]
-fn the_hint_names_the_pull_request_then_the_review() {
+fn the_hint_names_the_pull_request_until_the_review_runs() {
     let mut w = review_world();
     w.start();
     open_pr(&mut w, 157);
@@ -8923,36 +8958,11 @@ fn the_hint_names_the_pull_request_then_the_review() {
         .store
         .request_review(w.task.id, "code", Level::Light, "", Actor::User)
         .unwrap();
-    set_review_state(&w, review.id, "running");
+    set_review_state(&w, review.id, "delivered");
     let reason = stop_deny(&mut w, "one").unwrap();
     assert!(reason.contains(&pr_url(157)), "{reason}");
-    w.store
-        .record_pr(
-            w.task.id,
-            &headwork_store::PrSeen {
-                repo: "Ivan091/demo",
-                number: 157,
-                url: &pr_url(157),
-                state: "closed",
-            },
-            Actor::Tick,
-        )
-        .unwrap();
-    let reason = stop_deny(&mut w, "two").unwrap();
-    assert!(
-        reason.contains(&format!("--review {}", review.id)),
-        "{reason}"
-    );
-    register_wait(
-        &w,
-        &headwork_core::wait::WaitedOn::Review(review.id),
-        "--review",
-    );
-    assert_eq!(
-        stop_deny(&mut w, "three"),
-        None,
-        "a live wait excuses the stop"
-    );
+    set_review_state(&w, review.id, "running");
+    assert_eq!(stop_deny(&mut w, "two"), None, "{:?}", w.denies());
 }
 
 #[test]
@@ -9538,7 +9548,13 @@ fn a_merged_pull_request_beside_an_open_one_leaves_the_open_one_the_wait() {
     open_pr(&mut w, 158);
     w.git.merged_urls.borrow_mut().push(pr_url(158));
     let reason = stop_deny(&mut w, "go").unwrap();
-    assert!(reason.contains("157"), "{reason}");
+    assert!(reason.contains(&pr_url(157)), "{reason}");
+    assert!(
+        !reason.contains(&pr_url(158))
+            && !reason.contains("PR #158")
+            && !reason.contains("--checks 158"),
+        "the merged one is not waited for: {reason}"
+    );
     assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
 }
 
