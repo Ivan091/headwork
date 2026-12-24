@@ -299,6 +299,13 @@ impl StuckCause {
         matches!(self, Self::NothingPending | Self::PrOpen(_))
     }
 
+    const fn is_review_result(&self) -> bool {
+        matches!(
+            self,
+            Self::ReviewFindingsWait(_) | Self::ReviewFinished(_) | Self::ReviewFailed(_)
+        )
+    }
+
     /// Whether a task that is `keep` or not is left alone for the cause: a standing session idles by design.
     #[must_use]
     pub const fn left_to_stand(&self, keep: bool) -> bool {
@@ -443,6 +450,20 @@ pub struct QuietWorker<'a> {
     pub keep: bool,
     /// The task is a part of another.
     pub part: bool,
+    /// The task has a part that will wake it.
+    pub live_part: bool,
+}
+
+impl QuietWorker<'_> {
+    /// The cause's group, except that a review result waits while a part will wake the lead: reporting and closing would
+    /// be wrong with that part at work.
+    const fn group(&self) -> Group {
+        if self.live_part && self.cause.is_review_result() {
+            Group::Wait
+        } else {
+            self.cause.group()
+        }
+    }
 }
 
 /// The step due for a quiet worker, if any.
@@ -460,7 +481,8 @@ pub fn next_step(worker: &QuietWorker<'_>) -> Option<Step> {
     if !watched || !cause.told() || cause.left_to_stand(worker.keep) {
         return None;
     }
-    let ask_after = match cause.group() {
+    let group = worker.group();
+    let ask_after = match group {
         Group::Act => ASK_AFTER_S,
         Group::Wait => WAIT_ASK_AFTER_S,
     };
@@ -469,7 +491,7 @@ pub fn next_step(worker: &QuietWorker<'_>) -> Option<Step> {
         Some(ago) if ago >= TELL_AGAIN_S => return Some(Step::TellAgain),
         None | Some(_) => {}
     }
-    let line = cause.group() == Group::Act
+    let line = group == Group::Act
         && !worker.line_typed
         && worker.can_type
         && worker.stalled_s >= LINE_AFTER_S
@@ -516,6 +538,9 @@ pub fn markdown() -> String {
         if cause.left_to_stand(true) {
             told.push_str("; never for a keep task; no line for a part");
         }
+        if cause.is_review_result() {
+            told.push_str("; waits while a live part works");
+        }
         let auto = cause.template(false, MergeMode::Auto);
         let ask = cause.template(false, MergeMode::Ask);
         let kept = cause.template(true, MergeMode::Ask);
@@ -552,6 +577,7 @@ mod tests {
             state: TaskState::Working,
             keep: false,
             part: false,
+            live_part: false,
         }
     }
 
@@ -610,6 +636,61 @@ mod tests {
                 (Group::Wait, true) => waited,
             };
             assert_eq!(steps(&cause, &times), want, "{}", cause.word());
+        }
+    }
+
+    #[test]
+    fn nothing_is_due_a_second_before_its_time() {
+        for cause in StuckCause::rows() {
+            let at = |stalled_s, line_typed| {
+                next_step(&QuietWorker {
+                    stalled_s,
+                    line_typed,
+                    ..worker(&cause)
+                })
+            };
+            let word = cause.word();
+            assert_eq!(at(LINE_AFTER_S - 1, false), None, "{word}");
+            assert_eq!(at(ASK_AFTER_S - 1, true), None, "{word}");
+            assert_eq!(
+                at(WAIT_ASK_AFTER_S - 1, true),
+                at(ASK_AFTER_S, true),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_that_could_not_be_typed_is_typed_after_the_push() {
+        let cause = StuckCause::PrMerged(1);
+        let step = next_step(&QuietWorker {
+            stalled_s: ASK_AFTER_S + 60,
+            told_ago_s: Some(60),
+            ..worker(&cause)
+        });
+        assert_eq!(step, Some(Step::Nudge));
+    }
+
+    #[test]
+    fn a_review_result_waits_while_a_part_will_wake_the_lead() {
+        for cause in StuckCause::rows() {
+            let at = |stalled_s| {
+                next_step(&QuietWorker {
+                    stalled_s,
+                    live_part: true,
+                    ..worker(&cause)
+                })
+            };
+            let word = cause.word();
+            if matches!(
+                word,
+                "review-findings" | "review-finished" | "review-failed"
+            ) {
+                assert_eq!(at(ASK_AFTER_S), None, "{word}");
+                assert_eq!(at(WAIT_ASK_AFTER_S), Some(Step::AskUser), "{word}");
+            } else if cause.group() == Group::Act {
+                assert_eq!(at(ASK_AFTER_S), Some(Step::AskUser), "{word}");
+            }
         }
     }
 
@@ -813,6 +894,7 @@ mod tests {
             never_types in any::<bool>(),
             keep in any::<bool>(),
             part in any::<bool>(),
+            live_part in any::<bool>(),
         ) {
             let rows = StuckCause::rows();
             let cause = &rows[row];
@@ -826,10 +908,14 @@ mod tests {
                     can_type: can_type && !never_types,
                     keep,
                     part,
+                    live_part,
                     ..worker(cause)
                 });
                 match step {
-                    Some(Step::Nudge) => lines += 1,
+                    Some(Step::Nudge) => {
+                        prop_assert!(now >= LINE_AFTER_S);
+                        lines += 1;
+                    }
                     Some(Step::AskUser) => {
                         asks += 1;
                         told_at = Some(now);
@@ -842,7 +928,10 @@ mod tests {
                 }
                 let due = cause.told()
                     && !cause.left_to_stand(keep)
-                    && now >= if cause.group() == Group::Act { ASK_AFTER_S } else { WAIT_ASK_AFTER_S };
+                    && now >= match (QuietWorker { live_part, ..worker(cause) }).group() {
+                        Group::Act => ASK_AFTER_S,
+                        Group::Wait => WAIT_ASK_AFTER_S,
+                    };
                 prop_assert_eq!(asks, i32::from(due));
                 prop_assert!(lines <= 1);
                 prop_assert!(!never_types || lines == 0);

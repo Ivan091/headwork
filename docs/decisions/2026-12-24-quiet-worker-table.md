@@ -10,3 +10,5 @@
 - A stall whose line could not be typed before the push may still get it afterwards: the worker can still act on it.
 - A `merged` task gets no line but the user still hears of it.
 - A standing task is told of every cause but nothing pending and an open pull request, and never gives up its place.
+- A review result (findings, finished, failed) with a part that will wake the lead waits: no line, and the user hears of it
+  after 6 hours. This keeps the #975 choice for the one table.
