@@ -460,8 +460,8 @@ The enforced rule `stop-unfinished` denies a worker's stop while its task is wor
 wake it, no ask is open and it is not done (`docs/headwork-guard-rules.md`). A live `headwork wait`, a running job, background
 work, a part that will wake its lead, a review under way, a reviewer waiting on its lead and an open ask of the review part
 all let the stop through with no further wait. The refusal of any other stop names the first target nothing watches: an open
-recorded pull request, a running or rechecking review it leads, a running job, in that order. The review and the job are
-named only when another cause, such as a quiet part, refuses the stop. A target is watched by a live `headwork wait` that names it: `--pr` or
+recorded pull request, then a running or rechecking review it leads. The review is named only when another cause, such as a
+quiet part, refuses the stop. A running job always lets the stop through, so it is never named. A target is watched by a live `headwork wait` that names it: `--pr` or
 `--checks` on that pull request by its URL (a bare number may resolve in another repository), `--review N` for the review, `--job N` for the job
 (`core::wait::first_unwatched`, `WaitedOn::matches`); a wait on something else, and `--task`, watch no target. The
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url> --merge`
