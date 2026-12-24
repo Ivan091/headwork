@@ -10985,11 +10985,15 @@ fn a_lost_job_of_an_interrupted_task_waits_for_the_task() {
 
 /// Leaves what a closed task leaves behind: its place in the item's history, and no live link.
 fn worked_by(w: &World, item: i64, task: &Task) {
+    linked_as(w, item, task, "worker");
+}
+
+fn linked_as(w: &World, item: i64, task: &Task, role: &str) {
     rusqlite::Connection::open(w.home.store_path())
         .unwrap()
         .execute(
-            "INSERT INTO item_tasks (item_id, task_id, role, linked_at) VALUES (?1, ?2, 'worker', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-            rusqlite::params![item, task.id.0],
+            "INSERT INTO item_tasks (item_id, task_id, role, linked_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            rusqlite::params![item, task.id.0, role],
         )
         .unwrap();
 }
@@ -11221,6 +11225,58 @@ fn every_merged_pull_request_must_be_installed_also_one_merged_after_the_first_r
     installed_event(&y.w, &second);
     run_tick(&mut y.w);
     assert!(!blocked(&y.w, y.next));
+}
+
+#[test]
+fn a_later_commit_under_a_lower_pull_request_number_is_waited_for() {
+    let mut x = shipped_world();
+    let second = commit_on_main(&x.w, "second.txt");
+    record_merged(&mut x.w, &x.task, "acme/demo", 6);
+    x.w.git.set_merge_commit(&pr_url(6), &second);
+    installed_event(&x.w, &x.merge);
+    run_tick(&mut x.w);
+    assert!(blocked(&x.w, x.next), "#6 is not installed");
+    installed_event(&x.w, &second);
+    run_tick(&mut x.w);
+    assert!(!blocked(&x.w, x.next));
+}
+
+#[test]
+fn only_merged_pull_requests_of_the_tasks_that_delivered_an_item_count_once_each() {
+    let mut w = world();
+    let item = add_demo_items(&mut w, &["Dependency"])[0];
+    let tasks = [
+        ("worker", 1),
+        ("respawn", 2),
+        ("replan", 3),
+        ("analyzer", 4),
+        ("reviewer", 5),
+    ]
+    .map(|(role, number)| {
+        let task = spawn_task(&mut w, role);
+        linked_as(&w, item, &task, role);
+        record_merged(&mut w, &task, "acme/demo", number);
+        task
+    });
+    record_merged(&mut w, &tasks[1], "acme/demo", 1);
+    for (number, state) in [(6, "closed"), (7, "open")] {
+        w.store
+            .record_pr(
+                tasks[0].id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number,
+                    url: &format!("https://github.com/acme/demo/pull/{number}"),
+                    state,
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        w.store.merged_pr_urls(item, "ACME/Demo").unwrap(),
+        [pr_url(1), pr_url(2), pr_url(3)]
+    );
 }
 
 #[test]
