@@ -19,8 +19,7 @@ path = "junit.xml"
 
 [[profile.default.overrides]]
 filter = '''
-binary(close_reap) & test(close_types_exit_and_kills_only_a_claude_that_stays)
-| binary(park_resume) & test(a_logon_resume)
+binary(park_resume) & test(a_logon_resume)
 '''
 retries = 2
 

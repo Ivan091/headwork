@@ -39,7 +39,7 @@ use super::refusal::Refusal;
 use super::session_procs;
 use super::{Env, slashed};
 
-/// How long `close` waits for a launcher to finish after its `claude` was ended.
+/// How long a close from outside the session waits for the `claude` it ended and for the launcher to be gone.
 const LAUNCHER_GRACE: Duration = Duration::from_secs(60);
 
 /// How long the last checks wait for processes to vanish.
@@ -793,14 +793,16 @@ pub fn end_closing(
             return report(store, id, Some(pending.to_owned()));
         }
         if !super::exit::ask_session(store, env, ExitMode::Outside, Some(id), &session)? {
-            session_procs::end(env.home, &[target])?.log(
+            session_procs::end(env.home, std::slice::from_ref(&target))?.log(
                 store,
                 env.actor,
                 Some(id),
                 &session.id,
             )?;
         }
-        wait_until(LAUNCHER_GRACE, || !session_procs::runs(env.home, &launcher));
+        wait_until(LAUNCHER_GRACE, || {
+            !session_procs::runs(env.home, &target) && !session_procs::runs(env.home, &launcher)
+        });
     }
     finish_within(store, env, id, FINISHER_WAIT)
 }
