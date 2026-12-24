@@ -192,6 +192,13 @@ has the sidebar pane; a session made before has none until it is restarted.
   are in `<home>/zellij/clients.json`.
 - With the sidebar on, `show_blocked` does not add ` · needs you` to the tab name (the sidebar marks the pane); the pane
   title and the notice stay.
+- **Known limit.** The plugin reads program names as Unix paths, so a plain Git Bash pane on Windows counts as a running command
+  and its tab keeps spinning **[V]**; none of its options reaches such a name. A worker's own row is right, and a worker tab
+  has no shell unless the user opens one.
+- Live run of this code on Windows, 2026-12-25 **[V]** (`zellij_probe --sidebar <layout> ...`, session `hw-side`, deleted
+  afterwards): created in 2 s with the sidebar, the grant given with Alt+h and y, two tabs `me-sim/review` and
+  `headwork/review`, the three states with the question, `layout`, `surfaces`, `split`, a pane replaced in place, a tab closed,
+  and a finished worker still shown done after 20 s. Creation through the pty on macOS is not checked live.
 
 ## Labels
 
