@@ -851,7 +851,7 @@ fn enforced_denies_exit_2_with_the_reason() {
     let mut w = world("enforce = true", false);
     w.start();
     w.git = FixedGit::on("master");
-    let reply = w.pre("Bash", &json!({ "command": "git push" }));
+    let reply = w.pre("Bash", &json!({ "command": "git push --force" }));
     assert_eq!(reply.exit, 2, "blocked");
     let reason = reply.stderr.unwrap();
     assert!(
@@ -10076,7 +10076,7 @@ fn a_nested_claude_still_meets_the_guards() {
         &json!({
             "session_id": "11111111-2222-4333-8444-555555555555",
             "tool_name": "Bash",
-            "tool_input": { "command": "git push" },
+            "tool_input": { "command": "git push --force" },
             "cwd": w.worktree().display().to_string(),
         }),
     );

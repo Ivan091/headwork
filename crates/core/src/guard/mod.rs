@@ -29,7 +29,10 @@ use crate::{Role, RuleId};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
 pub use merge_ask::{merge_ask, runs_delivery_merge};
 pub use paths::{GuardPath, Places};
-pub use shell::{SimpleCommand, Unreadable, commands, powershell_commands};
+pub use shell::{
+    SimpleCommand, Unreadable, commands, keyword_commands, powershell_commands,
+    powershell_keyword_commands,
+};
 pub use worktree_add::{WorktreeAdd, worktree_adds};
 
 /// The header of the ask by which the user allows one task a user-only command.
@@ -542,6 +545,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             denies.push(decision);
         }
     }
+    denies.extend(check_reserved(scope, role, &keyword_commands(line)));
     denies.extend(session_link::check_session_link(&parsed, line));
     if role == Role::Worker && scope.enforced.contains(&RuleId::HeavyUngated) {
         let is_heavy = |decision: &Decision| {
@@ -629,6 +633,22 @@ fn user_only(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
                 format!("`{pattern}` is the user's alone (publishing, uploads, releases, logins); {ask}"),
             )
         })
+}
+
+/// The refusals of commands reserved for the user among those behind a reserved word of the shell
+/// ([`keyword_commands`]): the project's `user_only` list and the headwork CLI commands the role leaves to the user. No
+/// other rule reads such a command (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`).
+fn check_reserved(scope: &Scope, role: Role, behind: &[SimpleCommand]) -> Vec<Decision> {
+    behind
+        .iter()
+        .filter_map(|command| {
+            user_only(scope, command).or_else(|| match role {
+                Role::Worker => check_admin(scope, command),
+                Role::Console => console::check_admin(command),
+                Role::Desk => desk::check_admin(scope, command),
+            })
+        })
+        .collect()
 }
 
 fn check_worker_command(
@@ -1192,6 +1212,11 @@ fn check_console_powershell(scope: &Scope, line: &str) -> Decision {
                 .unwrap_or_else(|| console::check_command(scope, command))
         })
         .filter(|decision| *decision != Decision::Allow)
+        .chain(check_reserved(
+            scope,
+            Role::Console,
+            &powershell_keyword_commands(line),
+        ))
         .chain(powershell_releases(scope, &parsed))
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
@@ -1210,6 +1235,11 @@ fn check_desk_powershell(scope: &Scope, line: &str) -> Decision {
                 .unwrap_or_else(|| desk::check_command(scope, command, folder, steady))
         })
         .filter(|decision| *decision != Decision::Allow)
+        .chain(check_reserved(
+            scope,
+            Role::Desk,
+            &powershell_keyword_commands(line),
+        ))
         .chain(powershell_releases(scope, &parsed))
         .collect();
     blocking_first(scope, denies).unwrap_or(Decision::Allow)
@@ -1241,6 +1271,11 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
         denies.extend(hook_cli::hook_command(command));
         denies.extend(claude_plugin::claude_command(scope, command));
     }
+    denies.extend(check_reserved(
+        scope,
+        Role::Worker,
+        &powershell_keyword_commands(line),
+    ));
     blocking_first(scope, denies)
 }
 
@@ -1535,6 +1570,9 @@ pub(super) fn is_git_write(sub: &str, args: &[String]) -> bool {
     }
 }
 
+/// Decides a worker's push. A plain one ([`PushForm::only_adds`]) may name the default branch, in a repository the project
+/// allows (any, when it lists none); a force or a deletion of it is refused, and so are a wide push from it and a push of
+/// it to a remote other than `origin` whose repository is unknown. `--all` from a task branch names no branch and passes.
 fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
     let form = classify_push(args);
     let remote = form.positional.first().copied().unwrap_or("origin");
@@ -1546,17 +1584,16 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
             .trim_start_matches("refs/heads/");
         is_default(scope, target) || (target == "HEAD" && on_default)
     });
-    if targets_default || (refspecs.is_empty() && on_default) {
+    let reaches_default = targets_default || (refspecs.is_empty() && on_default);
+    if reaches_default && (!form.only_adds() || form.may_hide_the_remote()) {
         return Decision::deny(
             RuleId::WorkerDefaultBranch,
-            "never push to the default branch: push your task branch and open a pull request",
+            "only a plain push reaches the default branch: never force it, delete it or push it with `--all`, `--mirror`, \
+             `--tags`, `--prune` or an option that takes a value (`-o`, `--repo`)",
         );
     }
     if let Some(denied) = check_forced_push(scope, &form) {
         return denied;
-    }
-    if scope.allowed_repos.is_empty() {
-        return Decision::Allow;
     }
     let repo = repo_from_url(remote).or_else(|| {
         scope
@@ -1565,6 +1602,17 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
             .find(|(name, _)| name == remote)
             .map(|(_, repo)| repo.clone())
     });
+    if reaches_default && repo.is_none() && remote != "origin" {
+        return Decision::deny(
+            RuleId::WorkerDefaultBranch,
+            format!(
+                "`{remote}` is no remote whose repository the guard can tell: push the default branch to `origin` only"
+            ),
+        );
+    }
+    if scope.allowed_repos.is_empty() {
+        return Decision::Allow;
+    }
     match repo {
         Some(repo)
             if !scope

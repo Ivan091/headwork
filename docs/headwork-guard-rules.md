@@ -84,12 +84,23 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 (`docs/decisions/2026-12-06-sandbox-mcp.md`). `worker-hook-cli` refuses `headwork hook` run from a shell
 (`docs/decisions/2026-12-04-role-from-the-store.md`).
 
+### Commands behind reserved words
+
+The shell reader takes a reserved word in front of a command as its program (`do headwork park` runs `do`), so most
+rules do not see commands in loops and conditions, and those keep passing. The commands reserved for the user are the
+exception: the guard reads past `if`, `then`, `elif`, `else`, `while`, `until`, `do` and `!`, and checks what stands there
+against the project's `user_only` list (`user-only`) and the role's headwork CLI rule (`worker-admin` for its admin
+commands, `console-admin`, `desk-admin`), with the same exceptions as outside a loop, an `Allow` of the user's included.
+Function bodies and `case` arms were always read. The heads `for x in a b` and `case` run nothing, and a reserved
+word as an argument (`echo do x`) is an argument (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`).
+
 ## Log
 
 | Rule | Note |
 |---|---|
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | removed on 2026-12-08 with the orchestrator (`docs/decisions/2026-12-08-remove-orchestrator.md`) |
-| `worker-edit-outside`, `worker-default-branch`, `worker-force-push`, `worker-fable`, `worker-long-job` | |
+| `worker-edit-outside`, `worker-force-push`, `worker-fable`, `worker-long-job` | |
+| `worker-default-branch` | a commit on the default branch, and a push that reaches it other than plainly: forced, deleting (`:master`, `--delete`), wide from the default branch (`--all`, `--tags`; from a task branch `--all` passes, as before, and `--mirror` and `--prune` are `worker-force-push`), with an option that takes a value (`-o`, `--repo`, `--receive-pack`), or to a remote other than `origin` whose repository the guard cannot tell, with or without a list of allowed repositories. A plain push (`git push origin master`, `git push origin HEAD:master`) is allowed in every project since 2026-12-24; branch, pull request and merge stay the way to deliver (`docs/decisions/2026-12-24-default-branch-pushes-and-loops.md`) |
 | `reset-soft-moving` | refuses `git reset --soft` onto a remote-tracking ref (`origin/...`, `upstream/...`, `refs/remotes/...`, `@{u}`, `@{upstream}`); the squash target is the fork point, `git reset --soft "$(git merge-base HEAD origin/master)"` (`docs/decisions/2026-12-17-rollback-guard.md`) |
 | `worker-backlog-cli` | `worker-backlog-cli` lets `headwork backlog list`, `show` and `output list` through for any item, and `output add <id>` only when `<id>` is the one item the worker's task is linked to (no linked item: refused); every other subcommand stays refused (`docs/decisions/2026-12-11-review-preview-pr.md`). It does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. |
 | `stop-wait-unwatched` | retired 2026-12-17, folded into `stop-unfinished` as the hint naming the unwatched target (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`): the id still parses, nothing produces it |

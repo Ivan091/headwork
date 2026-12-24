@@ -46,6 +46,17 @@ fn check_migrate(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     ))
 }
 
+/// A headwork CLI command the desk leaves to the user or to its tools; `migrate apply` and `mark` as [`check_migrate`]
+/// says.
+pub(super) fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
+    let refused = console::check_admin_as(command, RuleId::DeskAdmin, "desk")?;
+    if is_migrate_run(command) {
+        check_migrate(scope, command)
+    } else {
+        Some(refused)
+    }
+}
+
 /// Whether the arguments of `git` are exactly `[-C <dir>] pull --ff-only [-q|--quiet] [origin [<default branch>]]`, options
 /// and operands of the pull in any order.
 fn is_plain_pull(scope: &Scope, args: &[String]) -> bool {
@@ -109,13 +120,8 @@ pub(super) fn check_command(
     if let Some(decision) = user_only(scope, command) {
         return decision;
     }
-    if let Some(refused) = console::check_admin_as(command, RuleId::DeskAdmin, "desk") {
-        if !is_migrate_run(command) {
-            return refused;
-        }
-        if let Some(decision) = check_migrate(scope, command) {
-            return decision;
-        }
+    if let Some(decision) = check_admin(scope, command) {
+        return decision;
     }
     let name = command.program_name();
     let folder =
