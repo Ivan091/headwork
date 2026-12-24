@@ -3382,3 +3382,37 @@ fn the_ask_kind_migration_keeps_every_ask_and_allows_input() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_store_holding_events_of_the_deleted_restart_ladder_still_opens_and_reads() {
+    let config = config();
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let would = concat!("would-", "ladder");
+    let task = {
+        let mut store = Store::open(&path).unwrap();
+        store.sync_projects(&config).unwrap();
+        let task = create(&mut store, &config, "me-sim", "sand");
+        for (kind, data) in [
+            ("ladder", serde_json::json!({ "rung": "opus-retry" })),
+            (would, serde_json::json!({ "rung": "failed" })),
+            ("finding", serde_json::json!({ "rule": "ladder-step" })),
+            ("finding", serde_json::json!({ "rule": "task-failed" })),
+        ] {
+            store
+                .append_event(Actor::Tick, Some(task.id), None, kind, &data)
+                .unwrap();
+        }
+        task
+    };
+    let store = Store::open(&path).unwrap();
+    let events = store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 4,
+        })
+        .unwrap();
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(kinds, ["ladder", would, "finding", "finding"]);
+    assert_eq!(events.last().unwrap().data["rule"], "task-failed");
+}

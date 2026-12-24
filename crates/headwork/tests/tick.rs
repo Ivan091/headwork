@@ -198,7 +198,6 @@ fn world_extra(enforce: bool, extra: &str) -> World {
 const ACTING_STAGES: &[TickStage] = &[
     TickStage::ReapStray,
     TickStage::RunawayKill,
-    TickStage::StuckLadder,
     TickStage::Nudge,
     TickStage::DroppedClose,
     TickStage::SpawnTimeout,
@@ -3121,22 +3120,6 @@ fn a_keep_task_with_an_open_pull_request_is_not_reported_stuck_but_failing_check
         "{:?}",
         last.lines
     );
-}
-
-#[test]
-fn a_keep_task_that_stalls_with_nothing_pending_does_not_climb_the_ladder() {
-    let mut w = world_with(true);
-    w.limits.stuck_after = 0;
-    let (task, session) = working(&mut w, "sand");
-    make_keep(&w, &task);
-    let surface = stuck_surface(&w, &session);
-    w.host.set_screen(&surface, "done for now\n> ");
-    run_tick(&mut w);
-    run_tick(&mut w);
-    age_findings_minutes(&w, 30);
-    run_tick(&mut w);
-    assert!(ladder_words(&w, &task).is_empty(), "no rung");
-    assert_eq!(state(&w, &task), TaskState::Working);
 }
 
 #[test]
@@ -8553,77 +8536,30 @@ fn age_findings_minutes(w: &World, minutes: u32) {
     .unwrap();
 }
 
-fn ladder_words(w: &World, task: &Task) -> Vec<String> {
-    w.store.ladder_words(task.id).unwrap()
-}
-
 #[test]
-fn a_stalled_session_climbs_the_ladder_one_rung_at_a_time_and_failure_pushes_once() {
+fn a_session_stalled_for_hours_is_neither_ended_nor_restarted() {
     let mut w = world_with(true);
     w.limits.stuck_after = 0;
     let (task, session) = working(&mut w, "sand");
     let surface = stuck_surface(&w, &session);
-    w.host.set_screen(
-        &surface,
-        "done for now
-> ",
-    );
+    w.host.set_screen(&surface, "done for now\n> ");
     run_tick(&mut w);
     run_tick(&mut w);
-    assert!(ladder_words(&w, &task).is_empty(), "a fresh stall waits");
-    age_findings_minutes(&w, 6);
+    age_findings_minutes(&w, 300);
     run_tick(&mut w);
+    age_findings_minutes(&w, 600);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Working, "not failed");
+    let current = w.store.session_of(task.id).unwrap().unwrap();
+    assert_eq!(current.id, session, "no new session");
+    assert_eq!(current.state, SessionState::Live, "not ended");
+    assert_eq!(w.store.task(task.id).unwrap().model, task.model, "no retry");
     assert!(
-        ladder_words(&w, &task).is_empty(),
-        "the ladder takes no nudge"
-    );
-    age_findings_minutes(&w, 21);
-    run_tick(&mut w);
-    assert_eq!(ladder_words(&w, &task), ["restart"]);
-}
-
-#[test]
-fn an_opus_task_that_used_the_ladder_is_blocked_failed_with_one_push() {
-    let mut w = world_with(true);
-    w.limits.stuck_after = 0;
-    let (task, session) = working(&mut w, "sand");
-    w.store
-        .set_task_model(task.id, Model::Opus, Actor::Tick)
-        .unwrap();
-    let surface = stuck_surface(&w, &session);
-    w.host.set_screen(
-        &surface,
-        "done for now
-> ",
-    );
-    w.store
-        .append_event(
-            Actor::Tick,
-            Some(task.id),
-            None,
-            "ladder",
-            &serde_json::json!({ "rung": "restart" }),
-        )
-        .unwrap();
-    run_tick(&mut w);
-    run_tick(&mut w);
-    age_findings_minutes(&w, 21);
-    run_tick(&mut w);
-    assert_eq!(ladder_words(&w, &task), ["restart", "failed"]);
-    assert!(notified(&w, "failed after"), "{:?}", w.host.calls());
-    run_tick(&mut w);
-    assert_eq!(
-        ladder_words(&w, &task),
-        ["restart", "failed"],
-        "no second push"
-    );
-    assert_eq!(
-        w.host
-            .calls()
+        !typed_into(&w, &surface.0)
             .iter()
-            .filter(|call| call.starts_with("notify") && call.contains("failed after"))
-            .count(),
-        1
+            .any(|key| key.contains("/exit")),
+        "{:?}",
+        w.host.calls()
     );
 }
 
@@ -9320,36 +9256,6 @@ fn a_pause_older_than_seven_days_stands_as_a_finding_until_dispatch_resumes() {
             .unwrap()
             .is_empty(),
         "resolved"
-    );
-}
-
-#[test]
-fn a_restart_rung_is_not_resumed_by_the_ladder_while_dispatch_is_paused() {
-    let mut w = world();
-    let task = lost_task(&mut w, "sand");
-    w.store
-        .append_event(
-            Actor::Tick,
-            Some(task.id),
-            None,
-            "ladder",
-            &serde_json::json!({ "rung": "restart" }),
-        )
-        .unwrap();
-    w.store.pause_dispatch(None, Actor::User).unwrap();
-    run_tick(&mut w);
-    run_tick(&mut w);
-    assert_eq!(
-        state(&w, &task),
-        TaskState::Interrupted,
-        "held by the pause"
-    );
-    w.store.resume_dispatch(Actor::User).unwrap();
-    run_tick(&mut w);
-    assert_eq!(
-        state(&w, &task),
-        TaskState::Spawning,
-        "the ladder resumes it"
     );
 }
 

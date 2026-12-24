@@ -1154,7 +1154,7 @@ mod tests {
     fn a_standing_session_lists_only_failures_and_stalls_that_need_an_action() {
         let verdict = |cause: StuckCause| cause.verdict();
         let table = [
-            ("task-failed", None, true),
+            ("pane-lost", None, true),
             ("review-failed", None, true),
             ("stuck", Some(verdict(StuckCause::PrConflicting(1))), true),
             ("stuck", Some(verdict(StuckCause::PrChecksFailing(1))), true),

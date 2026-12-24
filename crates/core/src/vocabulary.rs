@@ -879,10 +879,6 @@ text_enum!(
         LaunchRetry => "launch-retry",
         /// An interrupted task whose session was lost was resumed by the tick, at any hour, at most once per 12 h.
         AutoResume => "auto-resume",
-        /// A stalled session climbed one rung of the failure ladder: a nudge, a restart from its recap or an Opus retry.
-        LadderStep => "ladder-step",
-        /// A stalled task used up the failure ladder and was blocked `failed`; the user is told once.
-        TaskFailed => "task-failed",
         /// A running task's pane or launcher is gone.
         PaneLost => "pane-lost",
         /// A running pane carries a task label no task owns.
@@ -1003,7 +999,6 @@ impl FindingId {
                 | Self::DiskStop
                 | Self::Runaway
                 | Self::DeadDependency
-                | Self::TaskFailed
                 | Self::TrustPrompt
                 | Self::ReviewFailed
                 | Self::TickError
