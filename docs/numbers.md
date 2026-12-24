@@ -25,7 +25,7 @@ does. It runs the same on Windows and macOS (the date arithmetic is in `headwork
 | (a) merged with no touch | `untouched`, `untouched_pct` | Merged items whose touches (below) are 0. Answered asks are not touches. |
 | (b) touches per merged item | `touches`, `touches_per_item` | `prompt` and `transition` events of the item's tasks, up to the merge (below). |
 | (b) asks per merged item | `asks`, `asks_per_item` | `ask-opened` events of the item's tasks, up to the merge. |
-| (c) quiet hours with open work | `quiet_gaps`, `quiet_hours` | The quiet gaps of `headwork usage --stalls` (`headwork_core::stalls`: 30 minutes or more on a worker session with no ask, wait, background work or job open), by the week the gap ended in. |
+| (c) quiet hours with open work | `quiet_gaps`, `quiet_hours` | The quiet gaps of `headwork usage --stalls` (`headwork_core::stalls`: 30 minutes or more on a worker session with no ask, wait, background work or job open, review parts and standing sessions left out), by the week the gap ended in. Computed from events on each run, so past weeks follow the report's current rules. |
 | (d) lost tasks | `lost_tasks` | `transition` events with `trigger` `process-lost`, once per task and week. |
 | (d) lost sessions | `lost_sessions` | `session-state` events with `state` `gone`, once per session and week. |
 | (e) spend in sessions headwork did not start | `spend.unmanaged_pct`, `last_7_days.unmanaged_pct` | The `usage` rows of role `unmanaged`, over every role, priced as `headwork usage` prices them (API list prices, never a bill). |

@@ -726,13 +726,18 @@ fn raw_ask(row: &Row<'_>) -> rusqlite::Result<RawAsk> {
     })
 }
 
+/// When the ask `a.id` was first superseded, as SQL for a query over `asks a` that binds the event type as `?1`.
+pub(crate) const SUPERSEDED_AT: &str = "(SELECT MIN(e.at) FROM events e
+     WHERE e.type = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.ask') = a.id)";
+
 fn asks(conn: &Connection) -> Result<Vec<AskFact>, StoreError> {
     let raw = rows(
         conn,
-        "SELECT a.id, a.task_id, a.session_id, NULLIF(a.topic, ''), a.question, a.state, a.created_at,
-             COALESCE(a.answered_at, (SELECT MIN(e.at) FROM events e
-                 WHERE e.type = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.ask') = a.id))
-         FROM asks a ORDER BY a.id",
+        &format!(
+            "SELECT a.id, a.task_id, a.session_id, NULLIF(a.topic, ''), a.question, a.state, a.created_at,
+                 COALESCE(a.answered_at, {SUPERSEDED_AT})
+             FROM asks a ORDER BY a.id"
+        ),
         params![EVENT_ASK_SUPERSEDED],
         raw_ask,
     )?;
