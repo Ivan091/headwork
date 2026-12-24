@@ -358,7 +358,7 @@ round of numbered proposals. The pure part is `core::proposals` (`docs/decisions
   `Question` ask: blocked state, freed slot, `ask-push`, `digest` and `inbox` show its first line (`N open. Pick an option, ...` or the
   read-as line). Its `PreToolUse` is refused by the rule `proposals-unstored` (enforced) when no stored round waits for the
   answer, that is, when the newest round is already settled or there is none, or when a `Proposals` question does not show
-  proposals of it whole (a statement without its alternatives), and by `proposals-options` (enforced) when its
+  proposals of it whole (none, or one shortened or reworded), and by `proposals-options` (enforced) when its
   options are not exactly the three `ask_options` labels (the recommended mark, numbering and case ignored); the refusal names them.
 - **The reading.** The `PostToolUse` hook (`ops::proposals::record`, beside `record_grill`) maps the answer (the label of
   `Accept all and implement`, else the typed text, where `Park` and `Drop` read as the picks; the older `Accept all` and

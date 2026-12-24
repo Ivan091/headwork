@@ -889,8 +889,8 @@ all or nothing, so a retry after a failed move is harmless.
 
 Before `analysis_finish` the analyzer sends the draft plan file with `SendUserFile`, researches until it has an opinion, and
 puts every open choice to the user as proposals rounds until none is open (`proposals`, "Proposals at the grill" below; the
-file with `SendUserFile`, a `PushNotification` (the guard rule `ask-push` counts a push within 600 s), one `AskUserQuestion`
-headed `Proposals`). `implement` means finish now, `accept` with nothing open too; a typed `park` or `drop` is the pick; any
+file with `SendUserFile`, a `PushNotification` (the guard rule `ask-push` counts a push within 600 s), every returned question in
+`AskUserQuestion` headed `Proposals`). `implement` means finish now, `accept` with nothing open too; a typed `park` or `drop` is the pick; any
 pushback keeps the analysis going. The accepted decisions go into the `analysis_brief` or the children's briefs. It
 asks no final `Go` question (backlog #679, `docs/decisions/2026-12-13-analysis-go-by-default.md`, which supersedes the
 `Go` ask of `docs/decisions/2026-12-03-analyzer-grill.md`): a finished analysis starts the item by default. After

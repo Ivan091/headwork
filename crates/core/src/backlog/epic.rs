@@ -276,8 +276,9 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          proposals rounds, until none is open: call `proposals` (4 to 10 statements, 2 is the floor for a late round, ordered by how much \
          of the plan a pushback would change, each with a background: the reasoning, then 3+ alternatives A, B, C with trade-offs; yes/no \
          needs none; round 1: the variants of the whole approach), send the file it returns with `SendUserFile`, send a \
-         `PushNotification`, then ask one `AskUserQuestion` headed `Proposals` with the question and options it returned (`Accept all and \
-         implement (Recommended)`, `Park`, `Drop`). The user picks one, or replies `3b`, `up to 4` or in words; headwork reads it, and \
+         `PushNotification`, then ask every question it returned, unchanged, in `AskUserQuestion` headed `Proposals` (at most 4 per \
+         call) with its options (`Accept all and implement (Recommended)`, `Park`, `Drop`). \
+         The user picks one, or replies `3b`, `up to 4` or in words; headwork reads it, and \
          the next `proposals` call carries the open ones and opens with headwork's read-as line. When headwork could not read the words, \
          revise the proposals from them and run the next round. Never ask what you can look up. `Accept all and implement` \
          means call `analysis_finish` now: Go is the default, so there is no `Go` ask. `accept` with nothing left open means finish \

@@ -883,7 +883,8 @@ fn spaced_words(text: &str) -> String {
 
 /// The numbers of the proposals `question` puts to the user whole, spacing ignored.
 ///
-/// `None` when it shows none, or shows a statement without every alternative of its proposal.
+/// `None` when it shows none, or when another proposal of the round appears in it shortened or reworded: its statement without
+/// every alternative, or a line that starts with its number.
 #[must_use]
 pub fn shown_numbers(round: &Round, question: &str) -> Option<Vec<u8>> {
     let shown = spaced_words(question);
@@ -895,7 +896,25 @@ pub fn shown_numbers(round: &Round, question: &str) -> Option<Vec<u8>> {
             return None;
         }
     }
-    (!numbers.is_empty()).then_some(numbers)
+    (!numbers.is_empty() && !has_stray_line(round, question, &numbers)).then_some(numbers)
+}
+
+/// Whether a line of `question` starts with the number of a proposal not in `whole` and belongs to none of those that are.
+fn has_stray_line(round: &Round, question: &str, whole: &[u8]) -> bool {
+    let (shown, hidden): (Vec<&Proposal>, Vec<&Proposal>) = round
+        .proposals()
+        .iter()
+        .partition(|proposal| whole.contains(&proposal.number));
+    let blocks: Vec<String> = shown.into_iter().map(ask_block).collect();
+    question.lines().map(str::trim).any(|line| {
+        hidden
+            .iter()
+            .any(|proposal| line.starts_with(&format!("{}. ", proposal.number)))
+            && !blocks
+                .iter()
+                .flat_map(|block| block.lines())
+                .any(|whole_line| whole_line.trim() == line)
+    })
 }
 
 /// The answer to one question of a round's ask: the proposals it showed and the reply to them.
@@ -1197,6 +1216,22 @@ mod tests {
             None
         );
         assert_eq!(shown_numbers(&round, "Which one?"), None);
+        let reworded = text.replace(
+            "2. statement 2\n\tA: option A\n\tB: option B\n\tC: option C",
+            "2. the second",
+        );
+        assert_eq!(shown_numbers(&round, &reworded), None);
+    }
+
+    #[test]
+    fn a_numbered_line_inside_a_shown_statement_is_not_another_proposal() {
+        let mut listed = proposal(1, 0);
+        listed.statement = String::from("do both:\n2. then this");
+        let round = Round::new(1, vec![listed, proposal(2, 0)]).expect("valid round");
+        assert_eq!(
+            shown_numbers(&round, &ask_block(&round.proposals()[0])),
+            Some(vec![1])
+        );
     }
 
     fn answer(numbers: &[u8], text: &str) -> PieceReply {

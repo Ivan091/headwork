@@ -3717,6 +3717,17 @@ impl World {
         answer: Option<&str>,
         labels: &[&str],
     ) -> headwork::ops::hook::HookReply {
+        self.proposals_call(task, event, tool, &[(question, answer)], labels)
+    }
+
+    fn proposals_call(
+        &mut self,
+        task: &str,
+        event: headwork::ops::hook::HookEvent,
+        tool: &str,
+        asked: &[(&str, Option<&str>)],
+        labels: &[&str],
+    ) -> headwork::ops::hook::HookReply {
         let identity = self.worker_identity(task);
         let temp = self.dir.path().join("temp");
         let slots = headwork::ops::waiting::FakeSlots::hook_of_claude(false);
@@ -3735,18 +3746,49 @@ impl World {
             .iter()
             .map(|label| json!({ "label": label }))
             .collect();
+        let questions: Vec<Value> = asked
+            .iter()
+            .map(|(question, _)| {
+                json!({ "header": "Proposals", "question": question, "options": options, "multiSelect": false })
+            })
+            .collect();
         let mut input = json!({
             "session_id": session,
             "hook_event_name": "PostToolUse",
             "tool_name": tool,
-            "tool_input": { "questions": [{
-                "header": "Proposals", "question": question, "options": options, "multiSelect": false,
-            }] },
+            "tool_input": { "questions": questions },
         });
-        if let Some(answer) = answer {
-            input["tool_response"] = json!({ "answers": { question: answer } });
+        let answers: serde_json::Map<String, Value> = asked
+            .iter()
+            .filter_map(|(question, answer)| {
+                answer.map(|answer| ((*question).to_owned(), json!(answer)))
+            })
+            .collect();
+        if !answers.is_empty() {
+            input["tool_response"] = json!({ "answers": answers });
         }
         headwork::ops::hook::run_hook(&mut self.store, &env, event, &session, &input).unwrap()
+    }
+
+    fn push(&mut self, task: &str) {
+        self.proposals_hook(
+            task,
+            headwork::ops::hook::HookEvent::PostToolUse,
+            "PushNotification",
+            "Proposals",
+            None,
+        );
+    }
+
+    fn ask_pieces(&mut self, task: &str, pieces: &[&str]) -> headwork::ops::hook::HookReply {
+        let asked: Vec<(&str, Option<&str>)> = pieces.iter().map(|piece| (*piece, None)).collect();
+        self.proposals_call(
+            task,
+            headwork::ops::hook::HookEvent::PreToolUse,
+            "AskUserQuestion",
+            &asked,
+            &PROPOSAL_LABELS,
+        )
     }
 
     fn put_round(&mut self, task: &str, args: &Value) -> Value {
@@ -3879,6 +3921,15 @@ fn the_proposals_tool_stores_a_round_and_refuses_a_second_before_the_reply() {
     );
 }
 
+fn questions_of(round: &Value) -> Vec<String> {
+    round["ask_questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|question| question.as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn long_proposals() -> Value {
     let proposals: Vec<Value> = (1..=10)
         .map(|n| {
@@ -3897,23 +3948,15 @@ fn a_long_round_is_asked_in_pieces_and_settles_when_all_are_answered() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Many long choices");
     let round = w.worker_ok(&analyzer, "proposals", &long_proposals());
-    let pieces: Vec<String> = round["ask_questions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|question| question.as_str().unwrap().to_owned())
-        .collect();
+    let pieces = questions_of(&round);
     assert_eq!(pieces.len(), 2, "{pieces:?}");
-    let shortened = w.proposals_hook(
-        &analyzer,
-        headwork::ops::hook::HookEvent::PreToolUse,
-        "AskUserQuestion",
-        "1. Statement 1\n2. Statement 2",
-        None,
-    );
-    assert_eq!(
-        shortened.exit, 2,
-        "statements without variants: {shortened:?}"
+    w.push(&analyzer);
+    let whole = w.ask_pieces(&analyzer, &[&pieces[0], &pieces[1]]);
+    assert_eq!(whole.exit, 0, "both pieces in one call: {whole:?}");
+    let shortened = w.ask_pieces(&analyzer, &[&pieces[0], "6. Statement 6\n7. Statement 7"]);
+    assert!(
+        format!("{shortened:?}").contains("does not show"),
+        "statements without variants in the second question: {shortened:?}"
     );
     w.proposals_hook(
         &analyzer,
@@ -3942,9 +3985,32 @@ fn a_long_round_is_asked_in_pieces_and_settles_when_all_are_answered() {
 }
 
 #[test]
+fn pieces_answered_in_one_call_settle_the_round() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("One call");
+    let round = w.worker_ok(&analyzer, "proposals", &long_proposals());
+    let pieces = questions_of(&round);
+    w.proposals_call(
+        &analyzer,
+        headwork::ops::hook::HookEvent::PostToolUse,
+        "AskUserQuestion",
+        &[
+            (&pieces[0], Some(PROPOSAL_LABELS[0])),
+            (&pieces[1], Some(PROPOSAL_LABELS[0])),
+        ],
+        &PROPOSAL_LABELS,
+    );
+    let body = w.proposals_output(id);
+    assert!(
+        body.contains("Reply:") && body.contains("0 open."),
+        "{body}"
+    );
+}
+
+#[test]
 fn park_on_one_piece_parks_the_round_and_an_overlong_proposal_is_refused() {
     let mut w = world();
-    let (_, analyzer) = w.analyze_plain("Park it");
+    let (id, analyzer) = w.analyze_plain("Park it");
     let (is_error, text) = w.worker(
         &analyzer,
         "proposals",
@@ -3955,25 +4021,28 @@ fn park_on_one_piece_parks_the_round_and_an_overlong_proposal_is_refused() {
     );
     assert!(is_error && text.contains("cut at least"), "{text}");
     let round = w.worker_ok(&analyzer, "proposals", &long_proposals());
-    let first = round["ask_questions"][0].as_str().unwrap().to_owned();
+    let pieces = questions_of(&round);
     w.proposals_hook(
         &analyzer,
         headwork::ops::hook::HookEvent::PostToolUse,
         "AskUserQuestion",
-        &first,
+        &pieces[0],
         Some("Park"),
     );
-    let asked = w.proposals_hook(
-        &analyzer,
-        headwork::ops::hook::HookEvent::PreToolUse,
-        "AskUserQuestion",
-        round["ask_questions"][1].as_str().unwrap(),
-        None,
+    assert!(
+        w.proposals_output(id)
+            .contains("Read \"Park\": nothing decided. 10 open."),
+        "the round is settled as parked"
     );
-    assert_eq!(
-        asked.exit, 2,
+    w.push(&analyzer);
+    let asked = w.ask_pieces(&analyzer, &[&pieces[1]]);
+    assert!(
+        format!("{asked:?}").contains("no proposals round waits"),
         "a parked round takes no more asks: {asked:?}"
     );
+    let mut fresh = long_proposals();
+    fresh["keep_open"] = json!(false);
+    w.worker_ok(&analyzer, "proposals", &fresh);
 }
 
 #[test]
