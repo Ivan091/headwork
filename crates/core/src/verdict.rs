@@ -134,8 +134,7 @@ impl TickStage {
         Self::ClosingSession,
         Self::ReapStray,
         Self::RunawayKill,
-        Self::Nudge,
-        Self::QuietNudge,
+        Self::Quiet,
         Self::DroppedClose,
         Self::SpawnTimeout,
         Self::ReviewWatch,
@@ -150,8 +149,7 @@ impl TickStage {
             Self::ClosingSession => "closing-session",
             Self::ReapStray => "reap-stray",
             Self::RunawayKill => "runaway-kill",
-            Self::Nudge => "nudge",
-            Self::QuietNudge => "quiet-nudge",
+            Self::Quiet => "quiet",
             Self::DroppedClose => "dropped-close",
             Self::SpawnTimeout => "spawn-timeout",
             Self::ReviewWatch => "review-watch",
@@ -167,11 +165,7 @@ impl TickStage {
             | Self::DroppedClose
             | Self::SpawnTimeout
             | Self::ReviewWatch => Some(Verdict::EXISTING),
-            Self::MergedGrace
-            | Self::ReportedDone
-            | Self::ClosingSession
-            | Self::Nudge
-            | Self::QuietNudge => None,
+            Self::MergedGrace | Self::ReportedDone | Self::ClosingSession | Self::Quiet => None,
         }
     }
 }

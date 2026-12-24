@@ -433,23 +433,6 @@ pub struct WatchConfig {
     /// A single file this large counts as runaway output.
     #[serde(skip_serializing)]
     pub file_limit_gb: u32,
-    /// Minutes without a hook event before a session counts as stuck.
-    #[serde(skip_serializing)]
-    pub stuck_after_min: u32,
-    /// Minutes a `merged` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
-    /// nothing running) before it stops counting toward the In progress limit; 0 never frees it.
-    #[serde(skip_serializing)]
-    pub idle_free_merged_min: u32,
-    /// Minutes an `in_review` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
-    /// nothing running) before it stops counting toward the In progress limit; 0 never frees it.
-    #[serde(skip_serializing)]
-    pub idle_free_review_min: u32,
-    /// Minutes a `working` session may sit quiet with nothing pending (no ask, job, part, background work, shell or open
-    /// pull request) before the tick parks the task as a backlog
-    /// item; 0 turns it off. A session is judged quiet only after `stuck_after_min`, so the effective wait is the larger of
-    /// the two.
-    #[serde(skip_serializing)]
-    pub idle_park_working_min: u32,
     /// More live sessions than this raise the standing finding `many-sessions`; 0 turns it off. It refuses nothing.
     #[serde(skip_serializing)]
     pub many_sessions: u32,
@@ -494,10 +477,6 @@ impl Default for WatchConfig {
             disk_stop_gb: 5,
             growth_limit_gb_per_min: 1,
             file_limit_gb: 20,
-            stuck_after_min: 30,
-            idle_free_merged_min: 30,
-            idle_free_review_min: 60,
-            idle_park_working_min: 120,
             many_sessions: 20,
             spawn_timeout_s: 120,
             ask_remind_min: 120,
@@ -865,6 +844,26 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         since: "2026-12-10",
         replacement: None,
     },
+    RetiredKey {
+        path: "watch.stuck_after_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.idle_free_merged_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.idle_free_review_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.idle_park_working_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
 ];
 
 /// The tuning knobs that became constants in code (`docs/decisions/2026-12-03-tuning-knobs-are-constants.md`): stripped like
@@ -887,26 +886,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "watch.file_limit_gb",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.stuck_after_min",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.idle_free_merged_min",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.idle_free_review_min",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.idle_park_working_min",
         since: "2026-12-03",
         replacement: None,
     },

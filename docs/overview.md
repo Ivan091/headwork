@@ -35,7 +35,7 @@ idea -> analysis -> go -> task -> session -> pull request -> review -> merge -> 
 | Work items | items, epics, `after`, go, outputs, board columns, WIP limits | `docs/backlog.md`, `docs/internals.md` "Tickets" |
 | Tasks and sessions | task states, kinds, worktrees, workers, console, desk, parts, jobs, park and resume | `docs/internals.md`, `docs/operations.md`, `docs/delegation.md` |
 | Hosts | Zellij, the one real host; the fake host for tests | `docs/zellij.md` |
-| Watchers | the tick, stuck and lost sessions, nudges, gates, reap and clean | `docs/internals.md` "The tick loop", `docs/operations.md` |
+| Watchers | the tick, quiet and lost sessions, gates, reap and clean | `docs/internals.md` "The tick loop", `docs/quiet-workers.md`, `docs/operations.md` |
 | Rules | hard rules in the guard (enforce or log), soft rules in `rules/`, six hook events | `docs/headwork-guard-rules.md`, `docs/internals.md` |
 | Delivery | review flows, merge flag and policy, PR comments, `done_check` | `docs/review-flows.md`, `docs/internals.md` "PR comments" |
 | Shipping headwork | release, autoupdate, schema and migration notes, the single config file | `docs/autoupdate.md`, `docs/migrations.md`, `docs/release-notes.md`, `docs/store-backup.md` |

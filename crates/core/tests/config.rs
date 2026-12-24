@@ -611,9 +611,9 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
         (
             config.watch.disk_warn_gb,
             config.watch.disk_stop_gb,
-            config.watch.stuck_after_min
+            config.watch.ask_remind_min
         ),
-        (15, 5, 30),
+        (15, 5, 120),
         "watch"
     );
     assert_eq!(config.hooks.push_settle_ms, 2000, "push settle");
@@ -657,12 +657,13 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
 #[test]
 fn a_tuning_key_in_a_config_is_ignored_and_named_as_retired() {
     let text = format!(
-        "{ONLY_MACHINE}[watch]\nstuck_after_min = 99\n[hooks]\npush_settle_ms = 9999\n[reviews]\nconnect_within_min = 0\n\
+        "{ONLY_MACHINE}[watch]\nstuck_after_min = 99\nask_remind_min = 9\n\
+         [hooks]\npush_settle_ms = 9999\n[reviews]\nconnect_within_min = 0\n\
          [epics]\nmax_parallel = 1\n[digest]\npush_hour = 30\n[gates]\ncpu = 4\nheld_long_min = 1\n[items]\nmax_running = 0\n\
          [leads]\npart_title = \"{{bogus}}\"\n[update]\npoll_min = 0\n[usage]\nkeep_days = 1\n"
     );
     let (config, hits) = Config::parse_reporting(&text, "t").unwrap();
-    assert_eq!(config.watch.stuck_after_min, 30, "default stays");
+    assert_eq!(config.watch.ask_remind_min, 120, "default stays");
     assert_eq!(config.hooks.push_settle_ms, 2000, "default stays");
     assert_eq!(config.epics.max_parallel, 3, "default stays");
     assert_eq!(config.gates.cpu.get(), 4, "gates.cpu is still a key");

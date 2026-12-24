@@ -3,7 +3,7 @@
 use anyhow::Result;
 use headwork_core::SessionState;
 use headwork_core::TaskState;
-use headwork_core::ladder::QUIET_NUDGE_S;
+use headwork_core::quiet::LINE_AFTER_S;
 use headwork_core::reap::Proc;
 use headwork_core::wake::{LeadParts, PartFacts, part_wakes};
 use headwork_store::{Store, Task};
@@ -11,7 +11,7 @@ use headwork_store::{Store, Task};
 /// The parts that can wake `task`: every part of a lead that is not closed, or the reviewer part of a part's own review.
 ///
 /// `pr_merged` says a pull request of the task merged and none is left open, which the task's state may not show yet.
-/// `procs` is read only for a part whose session had no hook event for [`QUIET_NUDGE_S`].
+/// `procs` is read only for a part whose session had no hook event for [`LINE_AFTER_S`].
 ///
 /// # Errors
 ///
@@ -57,7 +57,7 @@ pub(super) fn lead_parts(
     Ok(LeadParts::of(parts, merged))
 }
 
-/// Whether the part's live session had no hook event for [`QUIET_NUDGE_S`], no ask of it is open, it waits on no dialog
+/// Whether the part's live session had no hook event for [`LINE_AFTER_S`], no ask of it is open, it waits on no dialog
 /// and runs nothing; a `claude` of unknown pid counts as running.
 fn quiet(store: &Store, part: &Task, procs: &dyn Fn() -> Vec<Proc>) -> Result<bool> {
     let Some(session) = store.session_of(part.id)? else {
@@ -67,7 +67,7 @@ fn quiet(store: &Store, part: &Task, procs: &dyn Fn() -> Vec<Proc>) -> Result<bo
         && store
             .session_clock(&session.id)?
             .idle_age_s
-            .is_some_and(|idle| idle >= QUIET_NUDGE_S);
+            .is_some_and(|idle| idle >= LINE_AFTER_S);
     if !old
         || session.claude_pid.is_none()
         || store.ask_open(&session.id, Some(part.id))?

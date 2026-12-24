@@ -881,6 +881,83 @@ fn hooks_see_their_session() {
 }
 
 #[test]
+fn a_stall_ends_with_a_real_move_and_not_with_headworks_own_line() {
+    let (mut store, task, id) = hook_world();
+    let log = |store: &Store, kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    assert_eq!(store.last_move(&id).unwrap(), 0, "never moved");
+    assert!(!store.stall_unmoved(&id).unwrap(), "no stall on record");
+    log(&store, "prompt", serde_json::json!({ "neutral": false }));
+    let moved = store.last_move(&id).unwrap();
+    assert!(moved > 0, "the user's prompt");
+    store
+        .raise_finding(
+            &headwork_store::stuck_key(&id),
+            headwork_core::FindingId::Stuck,
+            Some(task.id),
+            &serde_json::json!({
+                "word": "nothing-pending", "cause": "c", "next_action": "n",
+                "stall": { "since_s": 1, "last_move": moved }
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    for (kind, data) in [
+        ("prompt", serde_json::json!({ "neutral": true })),
+        ("rules-injected", serde_json::json!({})),
+        ("turn-stopped", serde_json::json!({})),
+    ] {
+        log(&store, kind, data);
+        assert_eq!(store.last_move(&id).unwrap(), moved, "{kind}");
+        assert!(store.stall_unmoved(&id).unwrap(), "{kind}");
+    }
+    for kind in ["tool-used", "tool-pre", "prompt"] {
+        let before = store.last_move(&id).unwrap();
+        log(&store, kind, serde_json::json!({}));
+        assert!(store.last_move(&id).unwrap() > before, "{kind}");
+        assert!(!store.stall_unmoved(&id).unwrap(), "{kind}");
+    }
+}
+
+#[test]
+fn a_typed_line_counts_from_the_last_move_under_its_old_word_too() {
+    for kind in ["nudge", "quiet-nudge"] {
+        let (store, task, id) = hook_world();
+        store
+            .append_event(
+                Actor::Tick,
+                Some(task.id),
+                Some(&id),
+                kind,
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        assert!(
+            store.line_typed_since(&id, 0).unwrap().is_some(),
+            "{kind}: typed in this stall"
+        );
+        store
+            .append_event(
+                Actor::Hook,
+                Some(task.id),
+                Some(&id),
+                "tool-used",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        let moved = store.last_move(&id).unwrap();
+        assert_eq!(
+            store.line_typed_since(&id, moved).unwrap(),
+            None,
+            "{kind}: before the last move"
+        );
+    }
+}
+
+#[test]
 fn a_changed_rules_hash_bumps_the_version_once() {
     let (mut store, task, id) = hook_world();
     assert_eq!(

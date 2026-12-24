@@ -23,7 +23,8 @@ pub const EVENT_SESSION_END: &str = "session-end";
 ///
 /// Its notification may have been lost (a restart, a hook that did not run); the tick's nudge is the backstop past it.
 pub const BACKGROUND_MAX_AGE: u32 = 24 * 60 * 60;
-/// The event a `PreToolUse` hook records for a push before it runs; only the ask-push check reads it.
+/// The event a `PreToolUse` hook records for a push before it runs, which the ask-push check reads, and for the first tool
+/// call of a stalled session, which ends the stall.
 pub const EVENT_TOOL_PRE: &str = "tool-pre";
 /// How long a push recorded only at `PreToolUse` counts for an ask, in seconds: the same batch of tool calls.
 pub(crate) const PRE_ONLY_GRACE_SECS: u32 = 5;

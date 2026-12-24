@@ -1,5 +1,7 @@
 # The tick nudges a quiet session once per resolvable cause (2026-11-30)
 
+Superseded by `2026-12-24-one-tick-stage-for-quiet-workers.md`.
+
 Backlog #300, from `notes/stuck-agents-analysis-2026-11-30.md` (P3), on top of #296 (the cause on the `stuck` finding)
 and #297 (the finding holds until the session moves).
 

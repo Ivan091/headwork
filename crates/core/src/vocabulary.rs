@@ -905,8 +905,6 @@ text_enum!(
         Stuck => "stuck",
         /// A queued task waits on a dependency that will never be merged.
         DeadDependency => "dead-dependency",
-        /// A session idle at its prompt in `in_review` or `merged` stopped counting toward the In progress limit.
-        IdleSlot => "idle-slot",
         /// More sessions are live than `[watch] many_sessions`; sessions are not capped, so this only tells.
         ManySessions => "many-sessions",
         /// A session runs an older rules version than the machine holds.
@@ -1122,7 +1120,6 @@ mod tests {
         }
         for rule in [
             FindingId::Stuck,
-            FindingId::IdleSlot,
             FindingId::RulesStale,
             FindingId::MergedIdle,
             FindingId::ReportedIdle,
