@@ -923,21 +923,25 @@ fn a_stall_ends_with_a_real_move_and_not_with_headworks_own_line() {
 }
 
 #[test]
-fn a_typed_line_counts_from_the_last_move_under_its_old_word_too() {
-    for kind in ["nudge", "quiet-nudge"] {
+fn a_typed_line_counts_for_a_new_stall_when_an_older_build_typed_it_or_it_is_the_same_line() {
+    let old = serde_json::json!({ "cause": "c", "text": "a", "line": "a", "entered": true });
+    let new = serde_json::json!({ "cause": "c", "text": "a", "entered": true, "for_stall": true });
+    for (kind, data, line, counts) in [
+        ("nudge", &old, Some("a"), true),
+        ("nudge", &old, Some("b"), true),
+        ("quiet-nudge", &old, None, true),
+        ("nudge", &new, Some("a"), true),
+        ("nudge", &new, Some("b"), false),
+        ("nudge", &new, None, false),
+    ] {
         let (store, task, id) = hook_world();
         store
-            .append_event(
-                Actor::Tick,
-                Some(task.id),
-                Some(&id),
-                kind,
-                &serde_json::json!({}),
-            )
+            .append_event(Actor::Tick, Some(task.id), Some(&id), kind, data)
             .unwrap();
-        assert!(
-            store.old_line_typed_since(&id, 0).unwrap().is_some(),
-            "{kind}: typed in this stall"
+        assert_eq!(
+            store.line_typed_since(&id, 0, line).unwrap().is_some(),
+            counts,
+            "{kind} {data} {line:?}"
         );
         store
             .append_event(
@@ -950,23 +954,9 @@ fn a_typed_line_counts_from_the_last_move_under_its_old_word_too() {
             .unwrap();
         let moved = store.last_move(&id).unwrap();
         assert_eq!(
-            store.old_line_typed_since(&id, moved).unwrap(),
+            store.line_typed_since(&id, moved, line).unwrap(),
             None,
             "{kind}: before the last move"
-        );
-        store
-            .append_event(
-                Actor::Tick,
-                Some(task.id),
-                Some(&id),
-                kind,
-                &serde_json::json!({ "entered": true }),
-            )
-            .unwrap();
-        assert_eq!(
-            store.old_line_typed_since(&id, moved).unwrap(),
-            None,
-            "{kind}: this build's line belongs to its own stall"
         );
     }
 }

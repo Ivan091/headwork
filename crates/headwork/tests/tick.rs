@@ -9438,7 +9438,9 @@ mod quiet_stage {
                     Some(task.id),
                     Some(&session),
                     event,
-                    &serde_json::json!({ "cause": "nothing-pending" }),
+                    &serde_json::json!({
+                        "cause": "nothing-pending", "text": CARRY_ON, "line": "done", "entered": true
+                    }),
                 )
                 .unwrap();
             for (key, rule) in [
@@ -9561,7 +9563,7 @@ mod quiet_stage {
     }
 
     #[test]
-    fn a_new_cause_of_a_keep_task_gets_its_own_line() {
+    fn a_new_cause_of_a_keep_task_gets_its_own_line_and_a_returning_one_none() {
         let mut w = world();
         let (task, _, surface) = quiet_session(&mut w, "sand");
         make_keep(&w, &task);
@@ -9571,6 +9573,11 @@ mod quiet_stage {
         open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Mergeable);
         run_tick(&mut w);
         assert_eq!(open_stalls(&w), 0, "left to stand");
+        open_pr(&mut w, &task, ChecksState::Failing, Mergeable::Mergeable);
+        after(&mut w, 60);
+        assert_eq!(typed(&w, &surface).len(), 1, "the same line only once");
+        open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Mergeable);
+        run_tick(&mut w);
         open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Conflicting);
         after(&mut w, 60);
         let lines = typed(&w, &surface);

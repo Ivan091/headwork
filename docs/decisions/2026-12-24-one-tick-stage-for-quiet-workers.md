@@ -24,7 +24,8 @@ Backlog #980, step 3 of #852. The stage `quiet` replaces `stuck` and `quiet_nudg
 - **`idle-slot` is gone.** The `session-idle` event and the `stuck` finding say the same. Findings older builds left open are
   cleared.
 - **A session with only gated jobs keeps its old limits**, 30 quiet minutes and 60 in `in_review`, now constants beside the stage.
-- **A line belongs to its stall.** Only the `nudge` events of older builds are looked up for a stall seen for the first time, so a
-  `keep` task whose cause changes gets a line for the new one.
+- **A line belongs to its stall.** For a stall seen for the first time, a line typed since the last move counts when an older
+  build typed it (its event has no `for_stall`) or when it is the same line again, so an upgrade or a cause that comes back types
+  nothing twice, and a `keep` task whose cause changes gets a line for the new one.
 - **The four `[watch]` keys behind the old clocks** were already ignored in a config file. They moved to `RETIRED_KEYS`, so no
   migration note is needed.

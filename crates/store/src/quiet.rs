@@ -6,7 +6,8 @@ use rusqlite::params;
 
 use crate::{EVENT_PROMPT, EVENT_TOOL, EVENT_TOOL_PRE, Store, StoreError};
 
-/// The event of the one line typed into a quiet session's pane, with its `cause` word, `text` and whether Enter went in.
+/// The event of the one line typed into a quiet session's pane, with its `cause` word, `text`, whether Enter went in
+/// and `for_stall`, which older builds did not write.
 pub const EVENT_NUDGE: &str = "nudge";
 
 /// The word older builds logged some of those lines under.
@@ -36,24 +37,26 @@ impl Store {
         )?)
     }
 
-    /// When an older build last typed a line into the session after its event `last_move`, in seconds since the Unix epoch.
+    /// When a line that counts for a stall seen for the first time was last typed into the session after its event
+    /// `last_move`, in seconds since the Unix epoch.
     ///
-    /// This build keeps its line in the stall it was typed for, and its events carry `entered`: they never count for a
-    /// later stall.
+    /// Any line of an older build counts. One of this build, whose events carry `for_stall`, counts only when it is the
+    /// same `line` again: a stall that was dropped and came back.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn old_line_typed_since(
+    pub fn line_typed_since(
         &self,
         session: &str,
         last_move: i64,
+        line: Option<&str>,
     ) -> Result<Option<u64>, StoreError> {
         let at: Option<i64> = self.conn.query_row(
             "SELECT MAX(CAST(strftime('%s', at) AS INTEGER)) FROM events
              WHERE session_id = ?1 AND id > ?2 AND type IN (?3, ?4)
-                 AND json_type(data, '$.entered') IS NULL",
-            params![session, last_move, EVENT_NUDGE, EVENT_NUDGE_OLD],
+                 AND (json_type(data, '$.for_stall') IS NULL OR json_extract(data, '$.text') = ?5)",
+            params![session, last_move, EVENT_NUDGE, EVENT_NUDGE_OLD, line],
             |row| row.get(0),
         )?;
         Ok(at.and_then(|at| u64::try_from(at).ok()))

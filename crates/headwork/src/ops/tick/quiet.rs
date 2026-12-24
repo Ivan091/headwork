@@ -155,7 +155,11 @@ impl Run<'_, '_> {
                 look.idle_s,
                 last_move,
                 group,
-                self.store.old_line_typed_since(&session.id, last_move)?,
+                self.store.line_typed_since(
+                    &session.id,
+                    last_move,
+                    look.cause.line(look.task.keep, look.task.merge).as_deref(),
+                )?,
             ),
         };
         stall.observe(now, group);
@@ -302,7 +306,7 @@ impl Run<'_, '_> {
             Some(&look.session),
             EVENT_NUDGE,
             &serde_json::json!({
-                "cause": look.cause.word(), "text": line, "entered": entered.is_ok()
+                "cause": look.cause.word(), "text": line, "entered": entered.is_ok(), "for_stall": true
             }),
         )?;
         if let Err(error) = entered {
