@@ -61,7 +61,7 @@ back. A `keep` task gives up its place only while nothing but gated jobs runs. N
 
 | What | When | Where |
 |---|---|---|
-| The Stop gate refuses an unfinished stop | at once, 3 times a turn at most | `docs/headwork-guard-rules.md` |
+| The Stop gate refuses a stop whose cause is in the `act` group, with that cause's line; a `wait` cause, a live `headwork wait`, an open ask or `done` lets it through; keep tasks and review parts are exempt | at once, 3 times a turn at most | `docs/headwork-guard-rules.md` |
 | Reminder of an open ask | every 120 min | tick stage `asks` |
 | A merged task is closed | 10 min after the merge, quiet as long | tick stage `merged_grace` |
 | A task that reported `done` is closed | after 10 quiet min | tick stage `reported_done` |

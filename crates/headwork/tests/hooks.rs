@@ -8832,15 +8832,12 @@ fn a_stop_names_no_merging_wait_while_a_review_of_the_task_is_open() {
         .store
         .request_review(w.task.id, "code", Level::Light, "", Actor::User)
         .unwrap();
-    for state in ["delivered", "asking"] {
-        set_review_state(&w, review.id, state);
-        let reason = stop_deny(&mut w, state).unwrap();
-        assert!(
-            reason.contains("headwork wait --checks"),
-            "{state}: {reason}"
-        );
-        assert!(!reason.contains("--merge`"), "{state}: {reason}");
-    }
+    set_review_state(&w, review.id, "delivered");
+    let reason = stop_deny(&mut w, "delivered").unwrap();
+    assert!(reason.contains("headwork wait --checks"), "{reason}");
+    assert!(!reason.contains("--merge`"), "{reason}");
+    set_review_state(&w, review.id, "asking");
+    assert_eq!(stop_deny(&mut w, "asking"), None, "a review under way");
     set_review_state(&w, review.id, "done");
     let reason = stop_deny(&mut w, "done").unwrap();
     assert!(reason.contains("--merge`"), "{reason}");
@@ -8856,7 +8853,7 @@ fn set_review_state(w: &World, id: i64, state: &str) {
 }
 
 #[test]
-fn an_open_review_the_task_leads_is_a_target_only_while_running_or_rechecking() {
+fn a_review_under_way_lets_its_lead_stop_and_a_delivered_one_does_not() {
     let mut w = review_world();
     w.start();
     let review = w
@@ -8873,22 +8870,12 @@ fn an_open_review_the_task_leads_is_a_target_only_while_running_or_rechecking() 
     );
     for state in ["running", "rechecking"] {
         set_review_state(&w, review.id, state);
-        let reason = stop_deny(&mut w, state).unwrap();
-        assert!(
-            reason.contains(&format!("`headwork wait --review {}`", review.id)),
-            "{reason}"
-        );
+        assert_eq!(stop_deny(&mut w, state), None, "{state}");
     }
     set_review_state(&w, review.id, "delivered");
     let reason = stop_deny(&mut w, "delivered").unwrap();
+    assert!(reason.contains("call review_resolve"), "{reason}");
     assert!(!reason.contains("--review"), "{reason}");
-    set_review_state(&w, review.id, "running");
-    register_wait(
-        &w,
-        &headwork_core::wait::WaitedOn::Review(review.id),
-        &format!("--review {}", review.id),
-    );
-    assert_eq!(stop_deny(&mut w, "watched"), None);
 }
 
 #[test]
@@ -8915,7 +8902,7 @@ fn a_review_of_another_task_is_not_a_target() {
 }
 
 #[test]
-fn the_hint_names_the_pull_request_then_the_review() {
+fn the_hint_names_the_pull_request_until_the_review_runs() {
     let mut w = review_world();
     w.start();
     open_pr(&mut w, 157);
@@ -8923,36 +8910,11 @@ fn the_hint_names_the_pull_request_then_the_review() {
         .store
         .request_review(w.task.id, "code", Level::Light, "", Actor::User)
         .unwrap();
-    set_review_state(&w, review.id, "running");
+    set_review_state(&w, review.id, "delivered");
     let reason = stop_deny(&mut w, "one").unwrap();
     assert!(reason.contains(&pr_url(157)), "{reason}");
-    w.store
-        .record_pr(
-            w.task.id,
-            &headwork_store::PrSeen {
-                repo: "Ivan091/demo",
-                number: 157,
-                url: &pr_url(157),
-                state: "closed",
-            },
-            Actor::Tick,
-        )
-        .unwrap();
-    let reason = stop_deny(&mut w, "two").unwrap();
-    assert!(
-        reason.contains(&format!("--review {}", review.id)),
-        "{reason}"
-    );
-    register_wait(
-        &w,
-        &headwork_core::wait::WaitedOn::Review(review.id),
-        "--review",
-    );
-    assert_eq!(
-        stop_deny(&mut w, "three"),
-        None,
-        "a live wait excuses the stop"
-    );
+    set_review_state(&w, review.id, "running");
+    assert_eq!(stop_deny(&mut w, "two"), None, "{:?}", w.denies());
 }
 
 #[test]

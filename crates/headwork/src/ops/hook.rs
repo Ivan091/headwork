@@ -34,9 +34,9 @@ use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
 use headwork_core::numbers::reads_ticket_tables;
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
+use headwork_core::quiet::{StuckCause, StuckFacts};
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
-use headwork_core::wake::LeadParts;
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
     TaskState,
@@ -2525,27 +2525,54 @@ fn close_after_done(store: &mut Store, call: &Call<'_>, facts: &StopFacts<'_>) -
         .map(|error| format!("{error:#}"))
 }
 
-/// What the parts of the stopping session's task come to (`headwork_core::wake`).
-fn parts_of_task(
+/// The stopping session's facts as the tick stage `quiet` reads them, with no shell of its `claude` yet; the default for a
+/// session without a task and for a review part, which the gate does not hold as unfinished.
+fn facts_of_stop(
     store: &Store,
     call: &Call<'_>,
     (merged_pr, waiting_on): (bool, Option<WaitTarget<'_>>),
-) -> Result<LeadParts> {
-    let pr_merged = merged_pr && !matches!(waiting_on, Some(WaitTarget::Pr { .. }));
-    call.task.map_or_else(
-        || Ok(LeadParts::default()),
-        |task| super::wake::lead_parts(store, task, pr_merged, &|| call.env.slots.processes()),
-    )
+) -> Result<StuckFacts> {
+    let Some(task) = call.task.filter(|task| task.kind != REVIEW_KIND) else {
+        return Ok(StuckFacts::default());
+    };
+    let busy = super::waiting::stored_busy_facts(store, task.id, &call.session.id)?;
+    let seen = super::cause::Seen {
+        busy,
+        background_wait: busy.background_work,
+        lead_merged: Some(merged_pr && !matches!(waiting_on, Some(WaitTarget::Pr { .. }))),
+    };
+    super::cause::stuck_facts(store, task, &call.session.id, seen, &|| {
+        call.env.slots.processes()
+    })
 }
 
 /// Whether `claude` runs a shell for the session, read from the process tree only when the stop would otherwise be
-/// refused as unfinished: the probe the tick's `background_wait` makes. A `claude` that cannot be found runs none here,
+/// refused as unfinished: the probe `waiting::busy_facts` makes. A `claude` that cannot be found runs none here,
 /// so a probe that fails costs at most [`headwork_core::guard::stop::MAX_BLOCKS`] refusals, never a silent stop.
 fn runs_shell_if_stopping(call: &Call<'_>, facts: &StopFacts<'_>) -> bool {
     if !stops_unfinished(facts) {
         return false;
     }
     super::waiting::claude_runs_shell(&call.env.slots.processes(), None) == Some(true)
+}
+
+/// Whether the user asked for a review of the stopping session's task that it has not started.
+fn review_requested(store: &Store, call: &Call<'_>) -> Result<bool> {
+    let Some(task) = call.task.filter(|task| super::review::reviewable(task)) else {
+        return Ok(false);
+    };
+    Ok(store
+        .open_review(task.id)?
+        .is_some_and(|review| review.state == ReviewState::Requested && review.task_id == task.id))
+}
+
+/// Whether the stopping session is a reviewer lead with work left on its review; a failed read counts as none.
+fn reviewer_busy(store: &Store, call: &Call<'_>) -> bool {
+    let Some(task) = call.task.filter(|task| task.kind == REVIEW_KIND) else {
+        return false;
+    };
+    let env = call.env.ops_env();
+    super::review_loop::reviewer_busy(store, &env, task).unwrap_or(false)
 }
 
 fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
@@ -2584,7 +2611,8 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Some(_) | None => (Vec::new(), 0),
     };
     let listed = (!fresh.is_empty()).then(|| super::pr_comments::describe(&fresh));
-    let parts = parts_of_task(store, call, (merged_pr, waiting_on))?;
+    let stuck = facts_of_stop(store, call, (merged_pr, waiting_on))?;
+    let cause = StuckCause::of(&stuck);
     let facts = StopFacts {
         role: call.session.role,
         task: call.task.map(|task| task.state),
@@ -2596,28 +2624,13 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         ask_open: store.ask_open(&call.session.id, call.session.task_id)?,
         keep: call.task.is_some_and(|task| task.keep),
         review_part: call.task.is_some_and(|task| task.kind == REVIEW_KIND),
-        running_job: match call.task {
-            Some(task) => super::jobs::has_running_job(store, task.id)?,
-            None => false,
-        },
+        cause: &cause,
+        live_part: stuck.live_part,
+        merge: call.task.map_or(MergeMode::Auto, |task| task.merge),
         background_live: turn.background,
-        waiting_part: parts.wakes,
-        stalled_part: parts.stalled.as_ref(),
-        review_requested: match call.task {
-            Some(task) if super::review::reviewable(task) => {
-                store.open_review(task.id)?.is_some_and(|review| {
-                    review.state == ReviewState::Requested && review.task_id == task.id
-                })
-            }
-            Some(_) | None => false,
-        },
-        reviewer_busy: match call.task {
-            Some(task) if task.kind == REVIEW_KIND => {
-                let env = call.env.ops_env();
-                super::review_loop::reviewer_busy(store, &env, task).unwrap_or(false)
-            }
-            Some(_) | None => false,
-        },
+        stalled_part: stuck.stalled_part.as_ref(),
+        review_requested: review_requested(store, call)?,
+        reviewer_busy: reviewer_busy(store, call),
         merged_pr,
         waiting_on,
         wait_running: !live_waits.is_empty(),
@@ -2625,8 +2638,16 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         unanswered_comments: u32::try_from(unanswered).unwrap_or(u32::MAX),
         last_message,
     };
+    let shell = runs_shell_if_stopping(call, &facts);
+    let with_shell = shell.then(|| {
+        StuckCause::of(&StuckFacts {
+            background_wait: true,
+            ..stuck.clone()
+        })
+    });
     let facts = StopFacts {
-        background_live: facts.background_live || runs_shell_if_stopping(call, &facts),
+        background_live: facts.background_live || shell,
+        cause: with_shell.as_ref().unwrap_or(&cause),
         ..facts
     };
     let refusal = close_after_done(store, call, &facts);

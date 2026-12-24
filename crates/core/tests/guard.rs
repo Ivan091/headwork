@@ -6,8 +6,9 @@ use headwork_core::guard::{
     DEFAULT_BRANCHES, Decision, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool,
     repo_from_url,
 };
+use headwork_core::quiet::StuckCause;
 use headwork_core::wait::WaitTarget;
-use headwork_core::{Role, RuleId, TaskState};
+use headwork_core::{MergeMode, Role, RuleId, TaskState};
 use proptest::prelude::*;
 
 const WORKTREE: &str = "S:/Code/me-sim/me-sim-sand";
@@ -2273,9 +2274,10 @@ const fn worker_facts() -> StopFacts<'static> {
         close_refusal: None,
         keep: false,
         review_part: false,
-        running_job: false,
+        cause: &StuckCause::NothingPending,
+        live_part: false,
+        merge: MergeMode::Auto,
         background_live: false,
-        waiting_part: false,
         stalled_part: None,
         review_requested: false,
         reviewer_busy: false,
@@ -2413,6 +2415,7 @@ fn stop_table() {
 fn stop_while_waiting_on_background_work() {
     let waiting = StopFacts {
         background_live: true,
+        cause: &StuckCause::BackgroundWait,
         last_message: Some("The build runs in the background."),
         ..worker_facts()
     };
@@ -2428,7 +2431,7 @@ fn stop_while_waiting_on_background_work() {
     assert_eq!(
         stop(StopFacts {
             background_live: false,
-            waiting_part: false,
+            cause: &StuckCause::NothingPending,
             ..waiting
         }),
         Some(RuleId::StopUnfinished),
@@ -2439,7 +2442,7 @@ fn stop_while_waiting_on_background_work() {
 #[test]
 fn stop_while_a_job_runs() {
     let waiting = StopFacts {
-        running_job: true,
+        cause: &StuckCause::OwnJob,
         last_message: Some("Training runs; I will look at the next checkpoint."),
         ..worker_facts()
     };
@@ -2461,6 +2464,10 @@ const PR_157: WaitTarget<'static> = WaitTarget::Pr {
 };
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of every stop after a merge"
+)]
 fn stop_after_the_pull_request_merged() {
     let merged = StopFacts {
         task: Some(TaskState::Merged),
@@ -2520,7 +2527,7 @@ fn stop_after_the_pull_request_merged() {
         ),
         (
             StopFacts {
-                running_job: true,
+                cause: &StuckCause::OwnJob,
                 ..merged
             },
             None,
@@ -2528,7 +2535,8 @@ fn stop_after_the_pull_request_merged() {
         ),
         (
             StopFacts {
-                waiting_part: true,
+                cause: &StuckCause::LivePart,
+                live_part: true,
                 ..merged
             },
             None,
@@ -2601,7 +2609,7 @@ fn stop_while_waiting_unwatched() {
         (
             StopFacts {
                 task: Some(TaskState::Working),
-                running_job: true,
+                cause: &StuckCause::OwnJob,
                 waiting_on: Some(WaitTarget::Job(4)),
                 ..unwatched
             },
@@ -2754,6 +2762,7 @@ fn stop_while_waiting_unwatched() {
         (
             StopFacts {
                 background_live: true,
+                cause: &StuckCause::BackgroundWait,
                 ..unwatched
             },
             None,
@@ -2761,7 +2770,8 @@ fn stop_while_waiting_unwatched() {
         ),
         (
             StopFacts {
-                waiting_part: true,
+                cause: &StuckCause::LivePart,
+                live_part: true,
                 ..unwatched
             },
             None,
@@ -2874,7 +2884,7 @@ fn stop_unfinished_three_ways_out() {
             (
                 "a running job",
                 StopFacts {
-                    running_job: true,
+                    cause: &StuckCause::OwnJob,
                     ..at
                 },
                 true,
@@ -2882,7 +2892,8 @@ fn stop_unfinished_three_ways_out() {
             (
                 "a live part",
                 StopFacts {
-                    waiting_part: true,
+                    cause: &StuckCause::LivePart,
+                    live_part: true,
                     ..at
                 },
                 true,
@@ -2891,6 +2902,7 @@ fn stop_unfinished_three_ways_out() {
                 "background work",
                 StopFacts {
                     background_live: true,
+                    cause: &StuckCause::BackgroundWait,
                     ..at
                 },
                 true,
@@ -3014,9 +3026,9 @@ proptest! {
         reported_done: bool,
         keep: bool,
         review_part: bool,
-        running_job: bool,
+        cause in proptest::sample::select(StuckCause::rows().to_vec()),
         background_live: bool,
-        waiting_part: bool,
+        live_part: bool,
         wait_running: bool,
         merged_pr: bool,
         review_requested: bool,
@@ -3032,9 +3044,9 @@ proptest! {
             reported_done,
             keep,
             review_part,
-            running_job,
+            cause: &cause,
             background_live,
-            waiting_part,
+            live_part,
             stalled_part: None,
             wait_running,
             merged_pr,
@@ -3295,11 +3307,12 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         reported_done: false,
         close_refusal: None,
         keep: false,
-        running_job: false,
+        cause: &StuckCause::LivePart,
+        live_part: true,
+        merge: MergeMode::Auto,
         background_live: false,
         ask_open: false,
         review_part: false,
-        waiting_part: true,
         stalled_part: None,
         merged_pr: false,
         review_requested: false,
@@ -3321,7 +3334,8 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
     );
     assert_eq!(
         stop(StopFacts {
-            waiting_part: false,
+            cause: &StuckCause::NothingPending,
+            live_part: false,
             ..waiting
         }),
         Some(RuleId::StopUnfinished),
@@ -3395,12 +3409,13 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         reported_done: false,
         close_refusal: None,
         keep: false,
-        running_job: false,
+        cause: &StuckCause::LivePart,
+        live_part: true,
+        merge: MergeMode::Auto,
         background_live: false,
         ask_open: false,
         review_part: false,
         merged_pr: false,
-        waiting_part: true,
         stalled_part: None,
         review_requested: true,
         reviewer_busy: false,
@@ -3445,12 +3460,13 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         reported_done: false,
         close_refusal: None,
         keep: false,
-        running_job: false,
+        cause: &StuckCause::NothingPending,
+        live_part: false,
+        merge: MergeMode::Auto,
         merged_pr: false,
         background_live: false,
         ask_open: false,
         review_part: false,
-        waiting_part: false,
         stalled_part: None,
         review_requested: false,
         reviewer_busy: true,
@@ -3485,6 +3501,7 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
     assert_eq!(
         stop(StopFacts {
             background_live: true,
+            cause: &StuckCause::BackgroundWait,
             ..facts
         }),
         None,
@@ -4559,11 +4576,12 @@ fn stop_with_comments_of_the_user() {
         reported_done: false,
         close_refusal: None,
         keep: false,
-        running_job: false,
+        cause: &StuckCause::NothingPending,
+        live_part: false,
+        merge: MergeMode::Auto,
         background_live: false,
         ask_open: false,
         review_part: false,
-        waiting_part: false,
         stalled_part: None,
         merged_pr: false,
         review_requested: false,
@@ -4899,7 +4917,7 @@ fn stop_after_reporting_done() {
         ),
         (
             StopFacts {
-                running_job: true,
+                cause: &StuckCause::OwnJob,
                 ..reported
             },
             false,
@@ -4908,7 +4926,8 @@ fn stop_after_reporting_done() {
         ),
         (
             StopFacts {
-                waiting_part: true,
+                cause: &StuckCause::LivePart,
+                live_part: true,
                 ..reported
             },
             false,
@@ -4945,6 +4964,7 @@ fn stop_after_reporting_done() {
         (
             StopFacts {
                 background_live: true,
+                cause: &StuckCause::BackgroundWait,
                 ..reported
             },
             false,
@@ -5728,6 +5748,7 @@ fn a_merged_lead_is_told_which_part_is_still_open() {
         name: "demo-sand-review".to_owned(),
         why: headwork_core::wake::NoWake::Failed,
     };
+    let cause = StuckCause::PartQuiet(part.clone());
     let facts = StopFacts {
         role: Role::Worker,
         task: Some(TaskState::Merged),
@@ -5739,9 +5760,10 @@ fn a_merged_lead_is_told_which_part_is_still_open() {
         close_refusal: None,
         keep: false,
         review_part: false,
-        running_job: false,
+        cause: &cause,
+        live_part: false,
+        merge: MergeMode::Auto,
         background_live: false,
-        waiting_part: false,
         stalled_part: Some(&part),
         review_requested: false,
         reviewer_busy: false,

@@ -10,14 +10,14 @@ use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::quiet::{Group, LINE_AFTER_S, QuietWorker, Stall, Step, frees_place, next_step};
 use headwork_core::reap::Proc;
 use headwork_core::slots::WaitFacts;
-use headwork_core::stuck::{ReviewView, StuckCause, StuckFacts, StuckVerdict};
+use headwork_core::stuck::{StuckCause, StuckVerdict};
 use headwork_core::watch::{Screen, TickStage, idle_prompt};
-use headwork_core::{FindingId, PullState, SessionState, TaskState};
+use headwork_core::{FindingId, SessionState, TaskState};
 use headwork_store::{EVENT_NUDGE, SessionRow, Task, TaskId, stuck_key};
 
 use super::{Run, Status};
 use crate::ops::rules::fnv1a;
-use crate::ops::{update, waiting, wake};
+use crate::ops::{cause, update, waiting};
 
 /// The event of a push about a quiet session, with its `cause` word, `text` and whether it was told `again`.
 const EVENT_QUIET_PUSH: &str = "quiet-push";
@@ -240,9 +240,18 @@ impl Run<'_, '_> {
             return Ok(None);
         };
         let busy = waiting::busy_facts(self.store, id, &session.id, session.claude_pid, procs)?;
-        let facts = self.stuck_facts(id, session, busy)?;
+        let task = self.store.task(id)?;
+        let seen = cause::Seen {
+            busy,
+            background_wait: busy.background_work
+                || (busy.shell_running && session.claude_pid.is_some()),
+            lead_merged: None,
+        };
+        let slots = self.t.slots;
+        let facts =
+            cause::stuck_facts(self.store, &task, &session.id, seen, &|| slots.processes())?;
         Ok(Some(Look {
-            task: self.store.task(id)?,
+            task,
             session: session.id.clone(),
             surface: session.host_surface.clone(),
             last_move,
@@ -408,66 +417,5 @@ impl Run<'_, '_> {
         let actor = self.actor();
         self.store.set_session_idle(session, true, actor)?;
         Ok(true)
-    }
-
-    fn stuck_facts(&self, id: TaskId, session: &SessionRow, busy: WaitFacts) -> Result<StuckFacts> {
-        let task = self.store.task(id)?;
-        let prs = self.store.recorded_prs(id)?;
-        let numbered = |state: PullState| {
-            prs.iter()
-                .rev()
-                .find(|pr| pr.state == state.as_str())
-                .map(|pr| pr.number)
-        };
-        let merged_pr = numbered(PullState::Merged);
-        let open_pr = numbered(PullState::Open);
-        let open_row = prs
-            .iter()
-            .rev()
-            .find(|pr| pr.state == PullState::Open.as_str());
-        let slots = self.t.slots;
-        let parts = wake::lead_parts(
-            self.store,
-            &task,
-            merged_pr.is_some() && open_pr.is_none(),
-            &|| slots.processes(),
-        )?;
-        let review = match self.store.open_review_of_part(id)? {
-            Some(review) => Some((review, true)),
-            None => self
-                .store
-                .reviews_of(id)?
-                .pop()
-                .map(|review| (review, false)),
-        }
-        .map(|(review, as_reviewer)| ReviewView {
-            id: review.id,
-            state: review.state,
-            has_part: review.part_id.is_some(),
-            as_reviewer,
-        });
-        Ok(StuckFacts {
-            open_ask: self.store.open_ask_for_task(id)?,
-            own_job: busy.running_job,
-            background_wait: busy.background_work
-                || (busy.shell_running && session.claude_pid.is_some()),
-            live_part: parts.wakes,
-            stalled_part: parts.stalled,
-            review,
-            merged_pr,
-            open_pr,
-            open_pr_checks: open_row.and_then(|pr| pr.checks_state),
-            open_pr_mergeable: open_row.and_then(|pr| pr.mergeable),
-            waits_on: self
-                .store
-                .waiting_dependency(&task)?
-                .map(|dependency| dependency.name.to_string()),
-            ended_job: self.store.job_ended_while_quiet(id, &session.id)?,
-            merged_dependency: self
-                .store
-                .dependency_merged_while_quiet(id, &session.id)?
-                .map(|dependency| self.name(dependency))
-                .transpose()?,
-        })
     }
 }
