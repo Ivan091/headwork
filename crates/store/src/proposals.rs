@@ -8,7 +8,9 @@
 //! owns the events it logged.
 
 use headwork_core::Actor;
-use headwork_core::proposals::{Alternative, Decision, Proposal, Reading, Reply, Round};
+use headwork_core::proposals::{
+    Alternative, Decision, PieceReply, Proposal, Reading, Reply, Round, read_pieces,
+};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -33,22 +35,20 @@ pub enum ProposalsOwner<'a> {
     Session(&'a str),
 }
 
-/// One stored round and the user's reply to it, when it was answered.
+/// One stored round and the user's answers to its questions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredRound {
     /// The round.
     pub round: Round,
-    /// The reply the user gave and the hook recorded.
-    pub reply: Option<Reply>,
+    /// The answers the hook recorded, oldest first, each with the proposals its question showed.
+    pub replies: Vec<PieceReply>,
 }
 
 impl StoredRound {
-    /// How the reply reads against the round; `None` while the round is unanswered.
+    /// How the answers read against the round; `None` while a proposal of it is unanswered.
     #[must_use]
     pub fn reading(&self) -> Option<Reading> {
-        self.reply
-            .as_ref()
-            .map(|reply| headwork_core::proposals::read_reply(&self.round, reply))
+        read_pieces(&self.round, &self.replies)
     }
 }
 
@@ -113,6 +113,19 @@ fn reply_from(value: &Value) -> Option<Reply> {
         "text" => Some(Reply::Text(text.to_owned())),
         _ => None,
     }
+}
+
+fn piece_from(value: &Value) -> Option<PieceReply> {
+    let numbers = value
+        .get("decisions")?
+        .as_array()?
+        .iter()
+        .filter_map(|entry| u8::try_from(entry.get("number")?.as_u64()?).ok())
+        .collect();
+    Some(PieceReply {
+        numbers,
+        reply: reply_from(value.get("reply")?)?,
+    })
 }
 
 fn decision_word(decision: Decision) -> String {
@@ -220,7 +233,7 @@ impl Store {
         Ok(())
     }
 
-    /// The owner's rounds in the order they were put, each with the newest reply recorded for it.
+    /// The owner's rounds in the order they were put, each with the answers recorded for it.
     ///
     /// # Errors
     ///
@@ -235,14 +248,14 @@ impl Store {
             .filter_map(|data| {
                 let number = u32::try_from(data.get("round")?.as_u64()?).ok()?;
                 let round = round_from(number, data.get("proposals")?)?;
-                let reply = decided
+                let replies = decided
                     .iter()
-                    .rev()
                     .filter(|reading| {
                         reading.get("round").and_then(Value::as_u64) == Some(u64::from(number))
                     })
-                    .find_map(|reading| reply_from(reading.get("reply")?));
-                Some(StoredRound { round, reply })
+                    .filter_map(piece_from)
+                    .collect();
+                Some(StoredRound { round, replies })
             })
             .collect())
     }
