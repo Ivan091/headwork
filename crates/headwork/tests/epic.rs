@@ -793,7 +793,7 @@ Writes: S:/elsewhere/x.md
 }
 
 #[test]
-fn a_spawn_that_fails_after_the_start_from_review_is_reported_and_the_item_stays_in_progress() {
+fn a_spawn_that_fails_after_the_start_from_review_is_reported_and_the_item_is_blocked_task_lost() {
     let mut w = world();
     w.ok(
         "backlog_add",
@@ -826,7 +826,9 @@ fn a_spawn_that_fails_after_the_start_from_review_is_reported_and_the_item_stays
     );
     assert!(change.get("spawned").is_none(), "{change}");
     let item = w.store.backlog_item(id).unwrap();
-    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    let block = item.draft.status.block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::TaskLost);
+    assert!(block.note.unwrap().contains("planned model"));
     assert!(item.task.is_none(), "{:?}", item.task);
 }
 
@@ -3370,9 +3372,9 @@ fn a_go_whose_spawn_fails_still_finishes_the_analysis_and_says_so() {
         "{finished}"
     );
     assert_eq!(
-        w.status(id),
-        BacklogStatus::InProgress,
-        "the item moved anyway"
+        w.status(id).block().map(|block| block.reason),
+        Some(BlockReason::TaskLost),
+        "the item is not left in progress"
     );
     assert!(
         w.store.backlog_item(id).unwrap().task.is_none(),
@@ -3381,6 +3383,93 @@ fn a_go_whose_spawn_fails_still_finishes_the_analysis_and_says_so() {
     w.reported(&analyzer);
     let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
     assert!(!is_error, "the analyzer may close: {text}");
+}
+
+fn quote_a_user_only_command(w: &mut World, id: i64) {
+    w.store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                plan: headwork_store::ItemPlan {
+                    brief: Some(
+                        "Goal: fix\n\nThe user runs `scripts/release.sh` later.".to_owned(),
+                    ),
+                    ..headwork_store::ItemPlan::default()
+                },
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+}
+
+fn assert_lost_for_the_user_only_command(w: &World, id: i64) {
+    let item = w.store.backlog_item(id).unwrap();
+    let block = item.draft.status.block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::TaskLost, "#{id} is lost");
+    assert_eq!(
+        block.note.unwrap(),
+        format!(
+            "#{id}'s brief names `scripts/release.sh`, a user-only command; edit the brief (console backlog_edit) to \
+             forbid (\"never run `scripts/release.sh`\") or drop it, then unblock #{id}"
+        ),
+        "the note says what to fix"
+    );
+    assert!(item.task.is_none(), "{:?}", item.task);
+}
+
+#[test]
+fn a_go_refused_for_a_user_only_brief_blocks_the_item_and_an_unblock_puts_it_in_the_backlog() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Quoting go");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: fix the quoting go\n" }),
+    );
+    quote_a_user_only_command(&mut w, id);
+    w.go(&analyzer);
+    let finish = json!({ "summary": "One task.", "verdict": "single", "estimate": "S" });
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
+    assert!(finished.get("spawn_failed").is_some(), "{finished}");
+    assert_lost_for_the_user_only_command(&w, id);
+    w.ok("backlog_unblock", &json!({ "id": id }));
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+}
+
+#[test]
+fn a_start_from_review_refused_for_a_user_only_brief_and_a_retry_of_the_stranded_item_block_it() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Quoting review");
+    close_task(&mut w, &analyzer);
+    quote_a_user_only_command(&mut w, id);
+    let change = w.ok("backlog_unblock", &json!({ "id": id }));
+    assert!(change.get("spawn_failed").is_some(), "{change}");
+    assert_lost_for_the_user_only_command(&w, id);
+
+    w.ok("backlog_unblock", &json!({ "id": id }));
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    let strand = headwork_store::BacklogMove::new(
+        headwork_core::backlog::Target::InProgress,
+        headwork_core::backlog::BacklogActor::User,
+        Actor::User,
+        true,
+    )
+    .with_via(headwork_core::backlog::MoveVia::Spawn);
+    w.store.move_backlog_item(id, &strand).unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let refused = headwork::ops::resume_backlog::retry(&mut w.store, &env, id).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("not main-only"),
+        "{refused:#}"
+    );
+    assert_lost_for_the_user_only_command(&w, id);
 }
 
 fn spawn_as_user(store: &mut Store, env: &Env<'_>, args: &Value) -> anyhow::Result<String> {

@@ -119,6 +119,18 @@ leads and tasks are tabs of one session named after the project, and the console
 project session or `headwork-control` is never killed by a close: only a task's own fallback session is
 (`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
 
+## Items with no task
+
+A plain item of an agent that is `in_progress` with no live task and no open pull request for more than an hour raises the
+standing finding `item-stranded:<item>` (tick stage `items`, `Store::stranded_items`). The hour counts from the newer of the
+item's last status move and its linked task's last change. Epics and the user's own items (owner `user`) are left out. The
+finding moves nothing. It shows at once on the board and in the "Needs you" digest, carries a notice, and is swept when a
+task starts, a pull request is open or the item leaves `in_progress`.
+
+The way out is in its line: `headwork backlog retry <id>` respawns the item. When that is refused (never analyzed and no
+brief left, or its analyzer was lost), `headwork backlog block <id> --reason decision --note <why>` and then
+`headwork backlog later <id>` put it back in `backlog`.
+
 ## Notification policy
 
 `[notify] push` says which tick conditions reach the phone as a host notification:

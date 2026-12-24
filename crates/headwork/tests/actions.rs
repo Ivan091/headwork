@@ -803,6 +803,25 @@ fn an_unblocked_item_with_a_lost_task_returns_to_the_backlog() {
 }
 
 #[test]
+fn an_unblocked_item_with_a_live_task_returns_to_in_progress() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Still worked on");
+    spawn_from_brief(&mut w, id, "still-worked-on", "# Do the thing\n");
+    let env = env!(w);
+    backlog::block(
+        &mut w.store,
+        &env,
+        None,
+        id,
+        BlockReason::Decision,
+        Some("which one?"),
+    )
+    .unwrap();
+    unblock(&mut w, id);
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+}
+
+#[test]
 fn retry_accepts_an_item_in_progress_with_no_task_and_refuses_it_once_a_task_works_on_it() {
     let mut w = analysis_world();
     let (id, lost) = started_then_dropped(&mut w, "Stranded");
@@ -1531,7 +1550,9 @@ fn start_whose_spawn_fails_after_the_unblock_answers_500_and_logs_the_error() {
         answer.body
     );
     assert!(!w.store.analysis_blocked(id).unwrap(), "the unblock stayed");
-    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let block = status(&w, id).block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::TaskLost);
+    assert!(block.note.unwrap().starts_with("spawn failed: "));
 
     let events = dash_events(&w);
     let last = events.last().unwrap();

@@ -190,10 +190,14 @@ tick findings that stand
         for finding in &board.findings {
             let _ = writeln!(
                 text,
-                "  {} {} (open {})",
+                "  {} {} (open {}){}",
                 finding.rule,
                 finding.task.as_deref().unwrap_or("-"),
-                headwork_core::digest::age(finding.open_s)
+                headwork_core::digest::age(finding.open_s),
+                finding
+                    .why
+                    .as_deref()
+                    .map_or_else(String::new, |why| format!(": {why}"))
             );
         }
     }

@@ -6,6 +6,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::backlog::{
@@ -2402,5 +2404,93 @@ fn the_standing_cap_names_its_holders_and_frees_with_a_dropped_one() {
     assert!(
         request(&mut store, &config).is_ok(),
         "a dropped one frees it"
+    );
+}
+
+fn age(path: &Path, minutes: u32) {
+    let at = format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes')");
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE events SET at = {at}; UPDATE tasks SET updated_at = {at};
+             UPDATE backlog_items SET created_at = {at}, updated_at = {at};"
+        ))
+        .unwrap();
+}
+
+fn stranded(store: &Store) -> Vec<i64> {
+    store
+        .stranded_items(3600)
+        .unwrap()
+        .iter()
+        .map(|stranded| stranded.item)
+        .collect()
+}
+
+#[test]
+fn only_an_agents_plain_item_in_progress_for_an_hour_with_no_task_and_no_open_pr_is_stranded() {
+    let (_, config) = store();
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+
+    let plain = store
+        .add_backlog_item(&draft("Plain"), Actor::User)
+        .unwrap()
+        .id;
+    by_user(&mut store, plain, Target::InProgress, None).unwrap();
+
+    let mut mine = draft("Mine");
+    mine.owner = BacklogOwner::User;
+    let mine = store.add_backlog_item(&mine, Actor::User).unwrap().id;
+    by_user(&mut store, mine, Target::InProgress, None).unwrap();
+
+    let epic = store
+        .add_backlog_item_shaped(
+            &draft("Epic"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                kind: Some(ItemKind::Epic),
+                ..ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id;
+    by_user(&mut store, epic, Target::InProgress, None).unwrap();
+
+    let worked = store
+        .add_backlog_item(&draft("Worked"), Actor::User)
+        .unwrap()
+        .id;
+    let live = task(&mut store, &config, "live");
+    link(&mut store, worked, live.id).unwrap();
+
+    let reviewed = store
+        .add_backlog_item(&draft("Reviewed"), Actor::User)
+        .unwrap()
+        .id;
+    let gone = task(&mut store, &config, "gone");
+    link(&mut store, reviewed, gone.id).unwrap();
+    merged_pr(&mut store, &gone, 7, "open");
+    store
+        .transition(gone.id, &Trigger::Drop, Actor::User)
+        .unwrap();
+    by_user(&mut store, reviewed, Target::Unblock, None).unwrap();
+    by_user(&mut store, reviewed, Target::InProgress, None).unwrap();
+
+    age(&path, 59);
+    assert_eq!(stranded(&store), Vec::<i64>::new(), "not before an hour");
+    age(&path, 61);
+    assert_eq!(stranded(&store), [plain]);
+
+    merged_pr(&mut store, &gone, 7, "closed");
+    age(&path, 61);
+    assert_eq!(
+        stranded(&store),
+        [plain, reviewed],
+        "no pull request is open"
     );
 }

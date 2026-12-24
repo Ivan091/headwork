@@ -664,8 +664,8 @@ fn next_after(
                 .to_owned()
         }
         Some(GrillPick::Go) if spawn_failed => {
-            "the item is started, but its task was not spawned (`spawn_failed`): tell the user; `backlog start` \
-             spawns its task from the plan"
+            "the go is recorded, but its task was not spawned (`spawn_failed`): the item is blocked `task_lost` with \
+             the refusal; tell the user; once it is fixed, `backlog unblock` and `backlog start` it"
                 .to_owned()
         }
         Some(GrillPick::Go) if kind == ItemKind::Epic => {
