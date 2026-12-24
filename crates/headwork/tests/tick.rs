@@ -11173,6 +11173,56 @@ mod stall_report {
     }
 
     #[test]
+    fn stored_stop_events_and_refusals_name_the_cause_and_shrink_the_gap() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let h = 3600;
+        let store = |kind: &str, data: serde_json::Value, ago: i64| {
+            event_seconds_ago(&w, &task, &session, kind, &data, ago);
+        };
+        let stop_hook = serde_json::json!({ "hook": "Stop" });
+        let tool_hook = serde_json::json!({ "hook": "PreToolUse" });
+        let ended = serde_json::json!({});
+        store("prompt", user_prompt(), 40 * h);
+        store("turn-stopped", ended.clone(), 40 * h - 10);
+        store("prompt", user_prompt(), 36 * h);
+        store("deny", stop_hook.clone(), 36 * h - 10);
+        store("would-deny", stop_hook.clone(), 36 * h - 20);
+        store("deny", stop_hook, 36 * h - 30);
+        store("turn-stopped", ended.clone(), 36 * h - 40);
+        store("prompt", user_prompt(), 30 * h);
+        store(
+            "tool-used",
+            serde_json::json!({ "tool": "Bash" }),
+            30 * h - 10,
+        );
+        store("prompt", user_prompt(), 24 * h);
+        store("deny", tool_hook.clone(), 24 * h - 10);
+        store("deny", tool_hook.clone(), 24 * h - 20);
+        store("would-deny", tool_hook, 24 * h - 30);
+        store("turn-stopped", ended.clone(), 23 * h);
+        store("prompt", user_prompt(), 20 * h);
+        store("turn-stopped", ended, 20 * h - 600);
+        store("prompt", user_prompt(), 20 * h - 2000);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        let found: Vec<_> = report
+            .stalls
+            .iter()
+            .map(|stall| (stall.seconds(), stall.let_through))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (4 * h - 10, LetThrough::Other),
+                (6 * h - 40, LetThrough::ThreeRefusals),
+                (6 * h - 10, LetThrough::TurnDied),
+                (3 * h, LetThrough::Other),
+            ],
+            "the last Stop leaves under 30 minutes: {report:?}"
+        );
+    }
+
+    #[test]
     fn a_review_part_and_a_standing_session_are_not_listed() {
         for change in [
             "UPDATE tasks SET kind = 'review' WHERE id = ?1",
