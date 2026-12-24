@@ -37,7 +37,7 @@ calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Five stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The other two type one line into an idle prompt and nothing more: the per-cause nudge and the quiet nudge (below). Reaping strays, runaway kills, the ladder's restart and Opus retry, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`, `docs/decisions/2026-12-17-tick-nudge-acts.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
+Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Five stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The other two type one line into an idle prompt and nothing more: the per-cause nudge and the quiet nudge (below). Reaping strays, runaway kills, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`, `docs/decisions/2026-12-17-tick-nudge-acts.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -497,7 +497,7 @@ with no `Stop` hook, the stop `MAX_BLOCKS` lets through, a task in review that w
 - If the session is still quiet 20 minutes after the line, one push goes out through the `stuck` notifier naming the task and
   the last line on the screen, and `quiet-push` is logged. One line and one push per stall; a session that worked after the
   line and went quiet again starts a new stall.
-- The ladder's restart and Opus retry stay in shadow mode (`would-ladder`); `pr-open` never restarts.
+- Nothing ends or restarts a session that stays quiet after the push, and nothing fails its task (`docs/decisions/2026-12-24-restart-ladder-deleted.md`).
 
 `headwork usage --stalls [--since 7d] [--json]` measures the same thing from the outside: each quiet gap of 30 minutes or
 more of a worker session with the task's state, what let the stop through and what ended it, and the gaps and hours per

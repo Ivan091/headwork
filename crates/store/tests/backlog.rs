@@ -2333,7 +2333,7 @@ fn a_standing_session_holds_no_in_progress_place_and_lists_only_what_needs_the_u
         "per project too"
     );
     for (key, task) in ["a", "b"].into_iter().zip(&items) {
-        for rule in [FindingId::RulesStale, FindingId::TaskFailed] {
+        for rule in [FindingId::RulesStale, FindingId::PaneLost] {
             store
                 .raise_finding(
                     &format!("{rule}:{key}"),
@@ -2353,8 +2353,8 @@ fn a_standing_session_holds_no_in_progress_place_and_lists_only_what_needs_the_u
         .collect();
     let expected = [
         ("rules-stale", "me-sim-plain"),
-        ("task-failed", "me-sim-plain"),
-        ("task-failed", "me-sim-standing"),
+        ("pane-lost", "me-sim-plain"),
+        ("pane-lost", "me-sim-standing"),
     ]
     .map(|(kind, task)| (kind.to_owned(), Some(task.to_owned())));
     assert_eq!(listed, expected, "the informational one is left out");

@@ -1067,42 +1067,6 @@ impl Store {
         Ok(Some(before))
     }
 
-    /// Seconds since the open finding with this key was first raised, or none when no such finding is open.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn finding_age_s(&self, key: &str) -> Result<Option<u64>, StoreError> {
-        let age: Option<i64> = self
-            .conn
-            .query_row(
-                &format!(
-                    "SELECT {} FROM findings WHERE key = ?1 AND resolved_at IS NULL",
-                    age_of("first_at")
-                ),
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(age.map(seconds))
-    }
-
-    /// The words of the task's `ladder` events, oldest first.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn ladder_words(&self, task: TaskId) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .conn
-            .prepare(
-                "SELECT json_extract(data, '$.rung') FROM events WHERE task_id = ?1 AND type = 'ladder'
-                 AND json_extract(data, '$.rung') IS NOT NULL ORDER BY id",
-            )?
-            .query_map(params![task.0], |row| row.get(0))?
-            .collect::<Result<_, _>>()?)
-    }
-
     /// Seconds since the user was last told of the open finding with this key: its first sighting or the newest
     /// `finding-told` event, whichever is later. None when no such finding is open.
     ///

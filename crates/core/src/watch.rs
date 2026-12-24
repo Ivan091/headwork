@@ -417,8 +417,6 @@ pub enum TickStage {
     ReapStray,
     /// The ending of a session that writes a runaway file or whose volume is full.
     RunawayKill,
-    /// The ladder step taken on a stuck session.
-    StuckLadder,
     /// The line typed into a stuck session's pane.
     Nudge,
     /// The one line typed into a session that sat quiet at its prompt, and the one push when it stays quiet.
@@ -445,7 +443,6 @@ impl TickStage {
             | Self::QuietNudge => true,
             Self::ReapStray
             | Self::RunawayKill
-            | Self::StuckLadder
             | Self::DroppedClose
             | Self::SpawnTimeout
             | Self::ReviewWatch => false,
@@ -535,11 +532,6 @@ mod tests {
         ] {
             assert!(stage.acts(), "{stage:?} acts");
         }
-    }
-
-    #[test]
-    fn the_ladder_restarts_stay_in_shadow() {
-        assert!(!TickStage::StuckLadder.acts(), "restart and retry");
     }
 
     #[test]

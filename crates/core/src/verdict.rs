@@ -134,7 +134,6 @@ impl TickStage {
         Self::ClosingSession,
         Self::ReapStray,
         Self::RunawayKill,
-        Self::StuckLadder,
         Self::Nudge,
         Self::QuietNudge,
         Self::DroppedClose,
@@ -151,7 +150,6 @@ impl TickStage {
             Self::ClosingSession => "closing-session",
             Self::ReapStray => "reap-stray",
             Self::RunawayKill => "runaway-kill",
-            Self::StuckLadder => "stuck-ladder",
             Self::Nudge => "nudge",
             Self::QuietNudge => "quiet-nudge",
             Self::DroppedClose => "dropped-close",
@@ -166,7 +164,6 @@ impl TickStage {
         match self {
             Self::ReapStray
             | Self::RunawayKill
-            | Self::StuckLadder
             | Self::DroppedClose
             | Self::SpawnTimeout
             | Self::ReviewWatch => Some(Verdict::EXISTING),

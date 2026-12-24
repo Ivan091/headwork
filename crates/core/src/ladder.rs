@@ -1,13 +1,8 @@
-//! The failure retry ladder of a stalled session (grill decision 12 of #223).
+//! The quiet nudge of a session that sits at its prompt, and the telling apart of the lines headwork types.
 //!
-//! A restart from its recap, one Opus retry for a task that is not on Opus, then the task is blocked `failed` and the
-//! user gets one push. The nudge before them is no rung any more: [`quiet_step`] decides it from the session's own
-//! quiet time. The ladder is pure: the tick reads what was done from the event log and asks [`next_rung`] what is due.
-
-use serde::{Deserialize, Serialize};
+//! The nudge is pure: the tick reads the session's quiet time and asks [`quiet_step`] what is due.
 
 use crate::stuck::StuckCause;
-use crate::vocabulary::Model;
 
 /// Seconds a session must sit quiet at its prompt before the tick types the one line.
 pub const QUIET_NUDGE_S: u64 = 1200;
@@ -18,113 +13,6 @@ pub const QUIET_PUSH_S: u64 = 1200;
 /// Seconds by which the session's own clock may differ from the line's age and still belong to the same stall: the line
 /// is itself a prompt, so it moves the clock to the second it was typed.
 pub const SAME_STALL_SLACK_S: u64 = 120;
-
-/// Seconds a stall must have stood, nudge or not, before the session is restarted from its recap, and again before each
-/// later rung of a restarted session's fresh stall.
-pub const RUNG_AFTER_S: u64 = 1200;
-
-/// One step of the ladder. The nudge is kept for the words old events carry; the ladder no longer takes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Rung {
-    /// A line typed into the quiet pane.
-    Nudge,
-    /// The session is ended and a new one starts from the brief and the recap.
-    Restart,
-    /// The same restart, on Opus.
-    OpusRetry,
-    /// The task is blocked `failed` and the user is told once.
-    Failed,
-}
-
-impl Rung {
-    /// The word logged in the `ladder` event.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Nudge => "nudge",
-            Self::Restart => "restart",
-            Self::OpusRetry => "opus-retry",
-            Self::Failed => "failed",
-        }
-    }
-
-    /// The rung a logged word names.
-    #[must_use]
-    pub fn of_word(word: &str) -> Option<Self> {
-        [Self::Nudge, Self::Restart, Self::OpusRetry, Self::Failed]
-            .into_iter()
-            .find(|rung| rung.word() == word)
-    }
-
-    /// Whether the rung ends the session and starts a new one.
-    #[must_use]
-    pub const fn restarts(self) -> bool {
-        matches!(self, Self::Restart | Self::OpusRetry)
-    }
-}
-
-/// What the tick knows about one stalled session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LadderFacts<'a> {
-    /// Seconds the stall finding has stood.
-    pub stalled_s: u64,
-    /// The rungs taken for the task so far, oldest first.
-    pub taken: &'a [Rung],
-    /// The task's model.
-    pub model: Model,
-}
-
-impl LadderFacts<'_> {
-    fn restarts(&self) -> usize {
-        self.taken.iter().filter(|rung| rung.restarts()).count()
-    }
-
-    fn opus_tried(&self) -> bool {
-        self.taken.contains(&Rung::OpusRetry)
-    }
-}
-
-/// Whether a stall of the cause with this [`StuckCause::word`] is one the tick nudges.
-///
-/// The session stopped with nothing pending, left its pull request failing or conflicting, or left it open with checks
-/// that pass or run, no ask and nothing running: the merge or the `Merge` ask is the worker's to make. A session that
-/// waits on something is no stall.
-#[must_use]
-pub fn climbs(word: &str) -> bool {
-    restarts_on(word) || word == StuckCause::PrOpen(0).word()
-}
-
-/// Whether a stall of the cause with this [`StuckCause::word`] may end in a restart: a session that left an open pull
-/// request waiting is nudged, never restarted.
-#[must_use]
-pub fn restarts_on(word: &str) -> bool {
-    [
-        StuckCause::NothingPending.word(),
-        StuckCause::PrChecksFailing(0).word(),
-        StuckCause::PrConflicting(0).word(),
-    ]
-    .contains(&word)
-}
-
-/// The rung due now, if any. A task already `Failed` has none.
-#[must_use]
-pub fn next_rung(facts: &LadderFacts<'_>) -> Option<Rung> {
-    if facts.taken.contains(&Rung::Failed) {
-        return None;
-    }
-    if facts.stalled_s >= RUNG_AFTER_S {
-        let rung = if facts.restarts() == 0 {
-            Rung::Restart
-        } else if facts.model != Model::Opus && facts.model != Model::Fable && !facts.opus_tried() {
-            Rung::OpusRetry
-        } else {
-            Rung::Failed
-        };
-        return Some(rung);
-    }
-    None
-}
 
 /// What the tick knows about a session that sits quiet at its prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,81 +143,6 @@ pub fn quiet_line(cause: &StuckCause) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const NUDGE_AFTER_TEST_S: u64 = 300;
-
-    fn due(stalled_s: u64, taken: &[Rung], model: Model) -> Option<Rung> {
-        next_rung(&LadderFacts {
-            stalled_s,
-            taken,
-            model,
-        })
-    }
-
-    #[test]
-    fn a_young_stall_waits() {
-        assert_eq!(due(RUNG_AFTER_S - 1, &[], Model::Sonnet), None);
-    }
-
-    #[test]
-    fn the_nudge_is_no_rung() {
-        assert_eq!(due(NUDGE_AFTER_TEST_S, &[], Model::Sonnet), None);
-        assert_eq!(due(RUNG_AFTER_S, &[], Model::Sonnet), Some(Rung::Restart));
-        assert_eq!(
-            due(RUNG_AFTER_S, &[Rung::Nudge], Model::Sonnet),
-            Some(Rung::Restart)
-        );
-    }
-
-    #[test]
-    fn a_sonnet_task_gets_one_opus_retry_after_its_restart() {
-        let taken = [Rung::Restart];
-        assert_eq!(due(RUNG_AFTER_S - 1, &taken, Model::Sonnet), None);
-        assert_eq!(
-            due(RUNG_AFTER_S, &taken, Model::Sonnet),
-            Some(Rung::OpusRetry)
-        );
-        let taken = [Rung::Restart, Rung::OpusRetry];
-        assert_eq!(due(RUNG_AFTER_S, &taken, Model::Opus), Some(Rung::Failed));
-    }
-
-    #[test]
-    fn an_opus_task_fails_after_its_restart() {
-        assert_eq!(
-            due(RUNG_AFTER_S, &[Rung::Nudge, Rung::Restart], Model::Opus),
-            Some(Rung::Failed)
-        );
-    }
-
-    #[test]
-    fn a_failed_task_climbs_no_more() {
-        assert_eq!(due(RUNG_AFTER_S * 9, &[Rung::Failed], Model::Sonnet), None);
-    }
-
-    #[test]
-    fn only_a_stall_without_a_wait_climbs() {
-        assert!(climbs(StuckCause::NothingPending.word()));
-        assert!(climbs(StuckCause::PrChecksFailing(3).word()));
-        assert!(climbs(StuckCause::PrOpen(3).word()));
-        assert!(!restarts_on(StuckCause::PrOpen(3).word()));
-        assert!(restarts_on(StuckCause::NothingPending.word()));
-        assert!(!climbs(StuckCause::OwnJob.word()));
-        assert!(!climbs(
-            StuckCause::OpenAsk {
-                ask: 1,
-                waiting_s: 5
-            }
-            .word()
-        ));
-    }
-
-    #[test]
-    fn rungs_round_trip_through_their_words() {
-        for rung in [Rung::Nudge, Rung::Restart, Rung::OpusRetry, Rung::Failed] {
-            assert_eq!(Rung::of_word(rung.word()), Some(rung));
-        }
-        assert_eq!(Rung::of_word("other"), None);
-    }
 
     fn quiet(idle_s: u64, nudge_age_s: Option<u64>, push_age_s: Option<u64>) -> Option<QuietStep> {
         quiet_step(&QuietFacts {
