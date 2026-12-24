@@ -631,7 +631,7 @@ mod proposals_events {
             .unwrap();
         let rounds = store.proposals_rounds(owner).unwrap();
         assert_eq!(rounds.len(), 1);
-        assert_eq!(rounds[0].reply, None, "unanswered");
+        assert_eq!(rounds[0].reading(), None, "unanswered");
         assert_eq!(rounds[0].round, round(1), "the round survives the events");
         let reply = Reply::Text("2a".to_owned());
         let reading = read_reply(&round(1), &reply);
@@ -639,7 +639,7 @@ mod proposals_events {
             .record_proposals_decided(owner, "desk-1", 1, (&reply, &reading))
             .unwrap();
         let rounds = store.proposals_rounds(owner).unwrap();
-        assert_eq!(rounds[0].reply, Some(reply));
+        assert_eq!(rounds[0].replies[0].reply, reply);
         let decisions = rounds[0].reading().unwrap();
         assert_eq!(decisions.decisions()[0], (1, Decision::Accepted));
         assert!(

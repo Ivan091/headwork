@@ -12,7 +12,8 @@ use anyhow::{Context as _, Result, anyhow};
 use headwork_core::backlog::{GrillPick, OutputKind};
 use headwork_core::proposals::{
     Decision, Draft, PROPOSALS_HEADER, Pick, Proposal, Reading, Reply, Round, ask_options,
-    is_proposals_header, read_reply, render_ask_text, render_decisions, render_markdown,
+    is_proposals_header, read_reply, render_ask_pieces, render_decisions, render_markdown,
+    shown_numbers,
 };
 use headwork_store::{GoAnswer, ProposalsOwner, Replaces, Store, StoredRound, Task};
 use serde::{Deserialize, Serialize};
@@ -48,9 +49,9 @@ pub struct Submitted {
     pub path: String,
     /// The header of the ask.
     pub header: &'static str,
-    /// The question text of the ask, exactly.
-    pub ask_question: String,
-    /// The two option labels of the ask, in order.
+    /// The question texts of the ask, exactly: one, or the pieces of a round too long for one.
+    pub ask_questions: Vec<String>,
+    /// The option labels of every question, in order.
     pub ask_options: Vec<String>,
     /// How many proposals the round holds, all open.
     pub open: usize,
@@ -85,7 +86,7 @@ impl Flow {
     /// The newest round, when the user has not answered it yet.
     #[must_use]
     pub fn unanswered(&self) -> Option<&StoredRound> {
-        self.newest().filter(|stored| stored.reply.is_none())
+        self.newest().filter(|stored| stored.reading().is_none())
     }
 
     /// The highest proposal number any round used.
@@ -210,10 +211,13 @@ fn file_name(task: Option<&Task>, session: &str, round: u32) -> String {
     format!("{stem}-r{round}.md")
 }
 
+/// The most questions one `AskUserQuestion` takes.
+pub const QUESTIONS_PER_ASK: usize = 4;
+
 /// Stores a new round for the calling session and writes its Markdown file.
 ///
-/// Refused while the newest round is unanswered. The new proposals are numbered after the highest used, the open ones are
-/// carried when `keep_open`, and the item's output is rebuilt.
+/// Refused while the newest round is unanswered or a proposal is too long to ask. The new proposals are numbered after the
+/// highest used, the open ones are carried when `keep_open`, and the item's output is rebuilt.
 ///
 /// # Errors
 ///
@@ -252,6 +256,7 @@ pub fn submit(
         .collect();
     let number = flow.newest().map_or(1, |newest| newest.round.number() + 1);
     let round = Round::next(number, carried, flow.highest_used(), drafts)?;
+    let ask_questions = render_ask_pieces(&round, previous.as_ref())?;
     let dir = env.home.root().join(PROPOSALS_DIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let file = dir.join(file_name(task, session, number));
@@ -265,12 +270,13 @@ pub fn submit(
         round: number,
         path: file.to_string_lossy().replace('\\', "/"),
         header: PROPOSALS_HEADER,
-        ask_question: render_ask_text(&round, previous.as_ref()),
+        ask_questions,
         ask_options: ask_options(),
         open: round.proposals().len(),
         next: format!(
-            "send `path` with SendUserFile, push, then ask one AskUserQuestion headed `{PROPOSALS_HEADER}` with `ask_question` as \
-             its question and `ask_options` as its options; the user's reply is read by headwork"
+            "send `path` with SendUserFile, push, then ask every string of `ask_questions`, unchanged, as its own question headed \
+             `{PROPOSALS_HEADER}` with `ask_options`, at most {QUESTIONS_PER_ASK} questions per AskUserQuestion call, in order; ask \
+             all of them before acting on any answer (`Park` or `Drop` ends the round at once); headwork reads the replies"
         ),
     })
 }
@@ -325,32 +331,37 @@ pub fn rebuild_output(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<(
     Ok(())
 }
 
-/// The answer to the first question headed `Proposals` of an asked `AskUserQuestion`, when it got one.
-fn proposals_answer(asked: &Value, response: &Value) -> Option<String> {
-    let answers = response.get("answers")?;
+/// The questions headed `Proposals` of an asked `AskUserQuestion` that got an answer, each with it.
+fn proposals_answers(asked: &Value, response: &Value) -> Vec<(String, String)> {
+    let Some(answers) = response.get("answers") else {
+        return Vec::new();
+    };
     super::explore::questions(asked)
         .into_iter()
         .filter(|(_, header, _)| is_proposals_header(header))
-        .find_map(|(question, _, _)| {
+        .filter_map(|(question, _, _)| {
             answers
                 .get(&question)
                 .and_then(super::explore::answer_text)
                 .filter(|answer| !answer.trim().is_empty())
+                .map(|answer| (question, answer))
         })
+        .collect()
 }
 
-/// Whether an asked `AskUserQuestion` is headed `Proposals` on its first question.
+/// Whether a question of an asked `AskUserQuestion` is headed `Proposals`.
 #[must_use]
 pub fn is_proposals_ask(asked: &Value) -> bool {
     super::explore::questions(asked)
-        .first()
-        .is_some_and(|(_, header, _)| is_proposals_header(header))
+        .iter()
+        .any(|(_, header, _)| is_proposals_header(header))
 }
 
-/// Records the user's reply to a `Proposals` ask, from the `PostToolUse` hook of an `AskUserQuestion`.
+/// Records the user's replies to a `Proposals` ask, from the `PostToolUse` hook of an `AskUserQuestion`.
 ///
-/// The answer (an option's label, else the typed text) is read against the newest unanswered round, the reading is logged as
-/// `proposals-decided`, and the item's `Proposals` output is rebuilt. For an analyzer of an item under analysis a Park or
+/// Each answer (an option's label, else the typed text) is read against the proposals of the newest unanswered round that its
+/// question showed, each reading is logged as `proposals-decided`, and the item's `Proposals` output is rebuilt. Once the
+/// whole round is answered, for an analyzer of an item under analysis a Park or
 /// Drop reading is logged as `analysis-picked` (an `Accept all and implement` reading clears an earlier pick) and the answers output is
 /// rebuilt. Nothing for an ask with another header, an unanswered ask or a task with no unanswered round.
 ///
@@ -364,21 +375,31 @@ pub fn record(
     asked: &Value,
     response: &Value,
 ) -> Result<()> {
-    let Some(answer) = proposals_answer(asked, response) else {
+    let answers = proposals_answers(asked, response);
+    if answers.is_empty() {
         return Ok(());
-    };
+    }
     let owner = owner(store, task, session)?;
     let flow = Flow::load(store, owner)?;
     let Some(waiting) = flow.unanswered() else {
         return Ok(());
     };
-    let reply = Reply::from_answer(&answer);
-    let reading = read_reply(&waiting.round, &reply);
-    store.record_proposals_decided(owner, session, waiting.round.number(), (&reply, &reading))?;
+    let round = waiting.round.clone();
+    for (question, answer) in answers {
+        let Some(numbers) = shown_numbers(&round, &question) else {
+            continue;
+        };
+        let reply = Reply::from_answer(&answer);
+        let reading = read_reply(&round.piece(&numbers), &reply);
+        store.record_proposals_decided(owner, session, round.number(), (&reply, &reading))?;
+    }
     let Some(task) = task else {
         return Ok(());
     };
     rebuild_output(store, env, task)?;
+    let Some(reading) = Flow::load(store, owner)?.newest_reading() else {
+        return Ok(());
+    };
     if let Some(analyzer) = Analyzer::of(store, task)?
         && analyzer.analyzing(store)?
     {
@@ -402,12 +423,14 @@ pub fn record(
     Ok(())
 }
 
-/// Whether the owner has a round waiting for its ask: the `Proposals` ask is refused without one.
+/// The round waiting for the owner's answers: the `Proposals` ask is refused without one.
 ///
 /// # Errors
 ///
 /// Fails when the store does.
-pub fn has_waiting_round(store: &Store, task: Option<&Task>, session: &str) -> Result<bool> {
+pub fn waiting_round(store: &Store, task: Option<&Task>, session: &str) -> Result<Option<Round>> {
     let owner = owner(store, task, session)?;
-    Ok(Flow::load(store, owner)?.unanswered().is_some())
+    Ok(Flow::load(store, owner)?
+        .unanswered()
+        .map(|stored| stored.round.clone()))
 }

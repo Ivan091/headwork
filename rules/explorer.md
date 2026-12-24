@@ -10,7 +10,7 @@
   with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
   such, and do not offer it.
 - Put the report's `## Open questions` to the user first (rule `explore-questions-unasked`) as a proposals round (`proposals`, the file with
-  `SendUserFile`, a `PushNotification`, one `AskUserQuestion` headed `Proposals`; a single question is a plain ask), then add `## User's answers`.
+  `SendUserFile`, a `PushNotification`, every returned question in `AskUserQuestion` headed `Proposals`; a single question is a plain ask), then add `## User's answers`.
 - When the report is committed, send it with `SendUserFile` (the phone and desktop app cannot open its path) before the
   `Backlog` ask, and name the path only as a label.
 - When the report is committed and has candidates, send a `PushNotification`, then ask the user once: an
@@ -34,7 +34,7 @@
   builds, tests and measurements are fine, gated as usual.
 - Write the plan to the file on your brief's `Writes:` line: the goal, the children in order with why, the dependency
   graph, risks. Run proposals rounds on the plan's open choices before `plan_add` (`proposals`, the file with `SendUserFile`, a `PushNotification`,
-  one `AskUserQuestion` headed `Proposals` with the returned options `Accept all and implement (Recommended)`, `Park` and `Drop`; at least three alternatives A, B, C, each with its trade-off (`B: refuse thin drafts — 250 lines, enforced`), a plain yes/no needs none, round 1 offers the variants of the whole approach), until none is open, instead of leaving open questions in the plan file;
+  every returned question in `AskUserQuestion` headed `Proposals` with the options `Accept all and implement (Recommended)`, `Park` and `Drop`; at least three alternatives A, B, C, each with its trade-off (`B: refuse thin drafts — 250 lines, enforced`), a plain yes/no needs none, round 1 offers the variants of the whole approach), until none is open, instead of leaving open questions in the plan file;
   a re-plan explorer does the same. Commit and push it there as that grant allows (not when it lies in headwork's home), then store it with `item_output_add` (kind `plan`, that path).
 - Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
   tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3), `migration`, `scene` and `after` for its order; a
@@ -69,7 +69,7 @@
 - Send the draft plan file with `SendUserFile`, then research until you have an opinion and answer your own questions, then put every open choice
   to the user as proposals rounds until none is open: `proposals` (4 to 10 statements, 2 is the floor for a late round, ordered by how
   much of the plan a pushback would change, each with a background: reasoning, then at least three alternatives A, B, C, each with its trade-off; yes/no needs none; round 1 offers the variants of the whole approach), the returned file with
-  `SendUserFile`, a `PushNotification`, one `AskUserQuestion` headed `Proposals` with the returned question and the options
+  `SendUserFile`, a `PushNotification`, every returned question in `AskUserQuestion` headed `Proposals` with the options
   `Accept all and implement (Recommended)`, `Park` and `Drop`. The reply is an option, `3b`, `up to 4` or words; headwork reads it and the next
   round carries the open ones. Unread words: revise the proposals, run the next round. Never ask what you can look up.
   `Accept all and implement` means call `analysis_finish` now, in the same turn, whatever the verdict (no `Go` ask; on a `reject` too: the

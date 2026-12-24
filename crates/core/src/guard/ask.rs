@@ -148,6 +148,16 @@ pub fn proposals_options() -> Decision {
     )
 }
 
+/// The deny of a `Proposals` question that does not show proposals of the waiting round whole.
+#[must_use]
+pub fn proposals_altered() -> Decision {
+    Decision::deny(
+        RuleId::ProposalsUnstored,
+        "a `Proposals` question does not show the waiting round's proposals whole: ask each string of `ask_questions` from the \
+         `proposals` tool as one question, unchanged, with every alternative; never shorten one",
+    )
+}
+
 /// A label as the user reads it: without the recommended mark (in any case) and the list number in front.
 #[must_use]
 pub fn plain_label(label: &str) -> String {
