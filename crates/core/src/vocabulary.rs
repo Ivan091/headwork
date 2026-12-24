@@ -677,7 +677,7 @@ text_enum!(
         WorkerEditOutside => "worker-edit-outside",
         /// A worker edits a file under one of its project's read-only paths.
         WorkerReadOnly => "worker-read-only",
-        /// A worker commits or pushes on the default branch.
+        /// A worker commits on the default branch, or reaches it with a push that is not plain (forced, deleting, wide).
         WorkerDefaultBranch => "worker-default-branch",
         /// A worker pushes to a repository its project does not allow.
         WorkerPushRepo => "worker-push-repo",

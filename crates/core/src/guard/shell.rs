@@ -14,6 +14,9 @@
 //! those a launcher starts run in a shell of their own, and an and-or element that may be skipped is kept apart. It is a
 //! pattern matcher for hooks, not a shell: what it cannot see stays allowed, except a launcher nested past [`MAX_DEPTH`]
 //! and `powershell -EncodedCommand`, which it reports as [`SimpleCommand::unreadable`] for the guard to refuse.
+//!
+//! A command behind a reserved word (`do headwork park`, `then ! x`) keeps that word as its program in [`commands`];
+//! [`keyword_commands`] reads what such a line runs, for the checks of commands reserved for the user alone.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::iter::Peekable;
@@ -76,6 +79,9 @@ fn positionals(wrapper: &str) -> usize {
 /// The words `rtk` puts before the real command.
 const RTK_VERBS: &[&str] = &["bypass", "proxy"];
 
+/// Reserved words of the shell that stand in front of a command it runs.
+const KEYWORDS: &[&str] = &["if", "then", "elif", "else", "while", "until", "do", "!"];
+
 /// Shells whose `-c` argument is parsed again, and whose script argument becomes the program.
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
 
@@ -102,10 +108,12 @@ struct Inherited {
     depth: u8,
 }
 
-/// The commands read so far, and how many shells have been numbered.
+/// The commands read so far, those read past a reserved word ([`keyword_commands`]), and how many shells have been
+/// numbered.
 #[derive(Debug, Default)]
 struct Reader {
     out: Vec<SimpleCommand>,
+    behind: Vec<SimpleCommand>,
     shells: usize,
 }
 
@@ -338,18 +346,55 @@ fn normalize_word(word: &str) -> String {
 /// Every simple command in a Bash command line, including those inside `bash -c`.
 #[must_use]
 pub fn commands(line: &str) -> Vec<SimpleCommand> {
-    let mut reader = Reader::default();
-    reader.line(line, Escapes::Bash, &Inherited::default());
-    reader.out
+    Reader::read(line, Escapes::Bash).out
+}
+
+/// The commands of a Bash line that stand behind reserved words, read past them: `headwork park` for `do headwork park`.
+///
+/// The words are `if`, `then`, `elif`, `else`, `while`, `until`, `do` and `!`, repeated, and the `do` of `for x do`;
+/// wrappers and launchers behind them are read too (`then bash -c 'headwork park'`). [`commands`] shows such a command
+/// with the reserved word as its program, and sees those in function bodies and `case` arms itself. A reserved word
+/// counts only as the first word of a command, so `echo do x` gives nothing, and neither do the heads `for x in a b` and
+/// `case x in`.
+#[must_use]
+pub fn keyword_commands(line: &str) -> Vec<SimpleCommand> {
+    Reader::read(line, Escapes::Bash).behind
 }
 
 /// Every simple command in a PowerShell line, read as [`commands`] reads Bash but with backslashes kept as written, since
 /// PowerShell does not escape with them (`C:\Users\me\headwork.exe`).
 #[must_use]
 pub fn powershell_commands(line: &str) -> Vec<SimpleCommand> {
-    let mut reader = Reader::default();
-    reader.line(line, Escapes::Literal, &Inherited::default());
-    reader.out
+    Reader::read(line, Escapes::Literal).out
+}
+
+/// [`keyword_commands`] of a PowerShell line, such as the loop in `bash -c 'for x in a; do headwork park; done'`.
+#[must_use]
+pub fn powershell_keyword_commands(line: &str) -> Vec<SimpleCommand> {
+    Reader::read(line, Escapes::Literal).behind
+}
+
+/// The words past the reserved words in front of a command ([`KEYWORDS`], `for x do`, and a `time` or `time -p` among
+/// them); `None` when none stands there.
+fn past_keywords(words: &[String]) -> Option<&[String]> {
+    let mut rest = words;
+    let mut found = false;
+    while let Some((first, tail)) = rest.split_first() {
+        let first = first.as_str();
+        if KEYWORDS.contains(&first) {
+            found = true;
+            rest = tail;
+        } else if matches!(first, "for" | "select") && tail.get(1).is_some_and(|word| word == "do")
+        {
+            found = true;
+            rest = tail.get(2..).unwrap_or_default();
+        } else if first == "time" {
+            rest = tail.strip_prefix(&["-p".to_owned()]).unwrap_or(tail);
+        } else {
+            break;
+        }
+    }
+    found.then_some(rest)
 }
 
 /// Whether a backslash escapes the next character (Bash) or is an ordinary one (cmd, PowerShell).
@@ -387,6 +432,12 @@ fn mark_git_config(written: &[String], words: &mut Vec<String>) {
 }
 
 impl Reader {
+    fn read(line: &str, escapes: Escapes) -> Self {
+        let mut reader = Self::default();
+        reader.line(line, escapes, &Inherited::default());
+        reader
+    }
+
     /// A new shell inside `outer`'s: its scope path is `outer`'s with a fresh number after it.
     fn shell(&mut self, outer: &[usize]) -> Vec<usize> {
         self.shells += 1;
@@ -408,7 +459,18 @@ impl Reader {
                 scope,
                 ..inherited.clone()
             };
+            self.keywords(&written.words, &inherited);
             self.words(&written.words, &inherited);
+        }
+    }
+
+    /// Reads what a command behind reserved words runs into `behind`, leaving `out` as it is.
+    fn keywords(&mut self, written: &[String], inherited: &Inherited) {
+        if let Some(rest) = past_keywords(written) {
+            let out = std::mem::take(&mut self.out);
+            self.words(rest, inherited);
+            let read = std::mem::replace(&mut self.out, out);
+            self.behind.extend(read);
         }
     }
 
@@ -1983,6 +2045,69 @@ mod tests {
                     .any(|command| command.runs("scripts/publish-now.sh")),
                 "{line} runs the script"
             );
+        }
+    }
+
+    #[test]
+    fn a_command_behind_reserved_words_is_read_past_them() {
+        let table: &[(&str, &[&str])] = &[
+            ("for i in 1 2; do x a; done", &["x a"]),
+            ("for i in 1 2\ndo\n  x a\ndone", &[]),
+            ("for i do x a; done", &["x a"]),
+            ("while x a; do y; done", &["x a", "y"]),
+            ("until ! x a; do y; done", &["x a", "y"]),
+            (
+                "if a; then b; elif c; then d; else e; fi",
+                &["a", "b", "c", "d", "e"],
+            ),
+            ("! x a", &["x a"]),
+            ("time ! x a", &["x a"]),
+            ("time -p ! x a", &["x a"]),
+            ("if ! time x a; then :; fi", &["x a", ":"]),
+            ("then A=1 env B=2 timeout 5 x a", &["x a"]),
+            (
+                "do bash -c 'x a; if y; then z; fi'",
+                &["y", "z", "x a", "if y", "then z", "fi"],
+            ),
+            ("bash -c 'for i in 1; do x a; done'", &["x a"]),
+            ("do bash scripts/x.sh a", &["scripts/x.sh a"]),
+            ("x a", &[]),
+            ("time x a", &[]),
+            ("echo do x a", &[]),
+            ("echo if then ! x", &[]),
+            ("for x in do x a; done", &[]),
+            ("for x in headwork park", &[]),
+            ("case x in a) y;; esac", &[]),
+            ("env do x a", &[]),
+            ("echo 'a; do x a'", &[]),
+            ("cat <<EOF\ndo x a\nEOF", &[]),
+        ];
+        for (line, expected) in table {
+            let read: Vec<String> = keyword_commands(line)
+                .iter()
+                .map(SimpleCommand::text)
+                .collect();
+            assert_eq!(read, *expected, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_ordinary_reading_keeps_the_reserved_word_and_sees_bodies_and_arms() {
+        let table: &[(&str, &[&str])] = &[
+            (
+                "for i in 1; do x a; done",
+                &["for i in 1", "do x a", "done"],
+            ),
+            ("do bash -c 'x a'", &["do bash -c x a"]),
+            ("f() { x a; }; f", &["f", "x a", "f"]),
+            ("function f { x a; }", &["function f", "x a"]),
+            (
+                "case $1 in a) x a;; b|c) y;; (d) z;; esac",
+                &["case $1 in a", "x a", "b", "c", "y", "d", "z", "esac"],
+            ),
+        ];
+        for (line, expected) in table {
+            assert_eq!(programs(line), *expected, "{line}");
         }
     }
 }

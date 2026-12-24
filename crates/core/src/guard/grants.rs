@@ -144,6 +144,21 @@ const LEASE_COMPANIONS: &[&str] = &[
 const LEASE_SHORT: &[&str] = &["-u", "-q", "-v"];
 
 impl PushForm<'_> {
+    /// Whether it only adds commits to the branches it names: no force, nothing wide, no deletion (`:branch`), and no
+    /// `--repo`, which names the remote where the positional words do not show it.
+    pub(super) fn is_plain(&self) -> bool {
+        self.force == ForceKind::None
+            && !self.wide
+            && !self
+                .positional
+                .iter()
+                .skip(1)
+                .any(|spec| spec.starts_with(':'))
+            && !self.options.iter().any(|word| {
+                long_options(word.split('=').next().unwrap_or(word)).contains(&"--repo")
+            })
+    }
+
     /// Whether every option is one a lease push may carry and there is no `--`, so the refspecs alone say what it
     /// pushes.
     pub(super) fn plain_lease_options(&self) -> bool {

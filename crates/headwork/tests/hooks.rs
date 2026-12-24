@@ -851,7 +851,7 @@ fn enforced_denies_exit_2_with_the_reason() {
     let mut w = world("enforce = true", false);
     w.start();
     w.git = FixedGit::on("master");
-    let reply = w.pre("Bash", &json!({ "command": "git push" }));
+    let reply = w.pre("Bash", &json!({ "command": "git push --force" }));
     assert_eq!(reply.exit, 2, "blocked");
     let reason = reply.stderr.unwrap();
     assert!(

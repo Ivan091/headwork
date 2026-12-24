@@ -1141,19 +1141,9 @@ fn worker_bash_table() {
         ),
         ("git push", "sand", false, None),
         ("git push -u origin sand", "sand", false, None),
-        ("git push", "main", false, Some(RuleId::WorkerDefaultBranch)),
-        (
-            "git push origin HEAD:master",
-            "sand",
-            false,
-            Some(RuleId::WorkerDefaultBranch),
-        ),
-        (
-            "git push origin sand:refs/heads/main",
-            "sand",
-            false,
-            Some(RuleId::WorkerDefaultBranch),
-        ),
+        ("git push", "main", false, None),
+        ("git push origin HEAD:master", "sand", false, None),
+        ("git push origin sand:refs/heads/main", "sand", false, None),
         (
             "git push --force origin +main",
             "sand",
@@ -5488,4 +5478,190 @@ fn the_release_command_is_refused_with_a_hint_at_the_tool_and_its_dry_run_is_ope
             assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
         }
     }
+}
+
+#[test]
+fn only_a_plain_push_reaches_the_default_branch() {
+    let default = Some(RuleId::WorkerDefaultBranch);
+    let repo = Some(RuleId::WorkerPushRepo);
+    let force = Some(RuleId::WorkerForcePush);
+    let table: &[(&str, &str, Option<RuleId>)] = &[
+        ("git push origin master", "sand", None),
+        ("git push origin master", "master", None),
+        ("git push origin HEAD:master", "sand", None),
+        ("git push -u origin HEAD", "master", None),
+        ("git push", "master", None),
+        ("git push -q origin sand master", "sand", None),
+        (
+            "for i in 1 2; do git push origin master && break; done",
+            "sand",
+            None,
+        ),
+        (
+            "if git fetch; then git push origin HEAD:master; fi",
+            "sand",
+            None,
+        ),
+        ("git push --force origin master", "sand", default),
+        ("git push -f", "master", default),
+        ("git push origin +master", "sand", default),
+        ("git push origin +HEAD:master", "sand", default),
+        ("git push --force-with-lease origin master", "sand", default),
+        ("git push origin :master", "sand", default),
+        ("git push origin :refs/heads/master", "sand", default),
+        ("git push --delete origin master", "sand", default),
+        ("git push origin -d master", "sand", default),
+        ("git push --all", "master", default),
+        ("git push --all origin", "master", default),
+        ("git push --tags", "master", default),
+        ("git push --mirror", "master", default),
+        ("git push --mirror", "sand", force),
+        ("git push --prune origin master", "sand", default),
+        ("git push --repo=fork", "master", default),
+        ("git push fork master", "sand", repo),
+        ("git push fork HEAD:master", "sand", repo),
+        (
+            "git push git@github.com:other/repo.git master",
+            "sand",
+            repo,
+        ),
+        ("git push unknown-remote master", "sand", default),
+        ("git push S:/Code/other master", "sand", default),
+        ("git commit -m x", "master", default),
+    ];
+    for (command, branch, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&worker(branch), &bash(command))),
+            *expected,
+            "{command} on {branch}"
+        );
+    }
+}
+
+#[test]
+fn a_reserved_command_is_refused_behind_every_reserved_word_and_for_every_role() {
+    let frames = [
+        "for i in 1 2; do @; done",
+        "for i in 1 2\ndo\n    @\ndone",
+        "for i do @; done",
+        "while true; do @; done",
+        "until @; do sleep 1; done",
+        "while ! @; do sleep 1; done",
+        "if @; then echo ok; fi",
+        "if true; then @; fi",
+        "if true; then :; elif @; then :; fi",
+        "if true; then :; else @; fi",
+        "! @",
+        "time ! @",
+        "f() { @; }; f",
+        "f() { if true; then @; fi; }; f",
+        "case $1 in a) @;; esac",
+        "case $1 in a|b) if true; then @; fi;; esac",
+        "for i in 1; do timeout 5 @; done",
+        "for i in 1; do bash -c '@'; done",
+        "bash -c 'for i in 1; do @; done'",
+        "for i in 1; do echo \"$i\" && @; done",
+        "for i in 1; do cargo test; @; done",
+        "for i in 1; do if true; then ! @; fi; done",
+    ];
+    let roles = [
+        (worker("sand"), RuleId::WorkerAdmin),
+        (console(), RuleId::ConsoleAdmin),
+        (desk(), RuleId::DeskAdmin),
+    ];
+    for (scope, admin) in roles {
+        let scope = Scope {
+            enforced: enforced_by_mode(),
+            ..scope
+        };
+        for frame in frames {
+            for (command, expected) in [
+                ("headwork park", admin),
+                ("bash scripts/publish-now.sh x", RuleId::UserOnly),
+            ] {
+                let line = frame.replace('@', command);
+                assert_eq!(
+                    rule(&check_tool(&scope, &bash(&line))),
+                    Some(expected),
+                    "{:?}: {line}",
+                    scope.role
+                );
+            }
+        }
+        let command = "bash -c 'for i in 1; do headwork park; done'";
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+            Some(admin),
+            "{:?} in PowerShell",
+            scope.role
+        );
+    }
+}
+
+#[test]
+fn other_commands_in_loops_and_reserved_words_as_arguments_keep_their_outcome() {
+    let everywhere = [
+        "for f in a b; do cat \"$f\"; done",
+        "while read -r l; do echo \"$l\"; done < list.txt",
+        "if git status; then git log --oneline -3; fi",
+        "for i in 1 2; do headwork board; done",
+        "for i in 1 2; do headwork park --help; done",
+        "for x in headwork park; do echo \"$x\"; done",
+        "for x in scripts/publish-now.sh; do cat \"$x\"; done",
+        "for i in 1; do cat scripts/publish-now.sh; done",
+        "echo do headwork park",
+        "echo if then ! headwork park",
+        "echo 'x; do headwork park'",
+        "cat <<'EOF'\ndo headwork park\nEOF",
+        "case headwork in park) echo x;; esac",
+        "for i in 1; do git commit -m x; done",
+        "for i in 1; do git push --force; done",
+        "for i in 1; do gh pr merge 3; done",
+    ];
+    for scope in [worker("master"), console(), desk_in(ME_SIM)] {
+        for command in everywhere {
+            assert_eq!(
+                rule(&check_tool(&scope, &bash(command))),
+                None,
+                "{:?}: {command}",
+                scope.role
+            );
+        }
+    }
+    let own = "for i in 1 2; do headwork close me-sim-sand && break; done";
+    assert_eq!(
+        rule(&check_tool(&worker("sand"), &bash(own))),
+        None,
+        "a worker closes itself in a loop as outside"
+    );
+}
+
+#[test]
+fn an_allowed_reserved_command_runs_inside_a_loop_as_outside() {
+    let scope = Scope {
+        allowed_user_only: vec!["scripts/publish-now.sh".to_owned()],
+        ..worker("sand")
+    };
+    for command in [
+        "scripts/publish-now.sh x",
+        "for i in 1 2; do scripts/publish-now.sh x; done",
+        "if ! scripts/publish-now.sh x; then echo failed; fi",
+    ] {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+    let typed = Scope {
+        typed_prompt: true,
+        ..desk()
+    };
+    let migrate = "for n in a b; do headwork migrate apply headwork/$n; done";
+    assert_eq!(
+        rule(&check_tool(&typed, &bash(migrate))),
+        None,
+        "on the user's typed word"
+    );
+    assert_eq!(
+        rule(&check_tool(&desk(), &bash(migrate))),
+        Some(RuleId::DeskAdmin),
+        "without it"
+    );
 }
