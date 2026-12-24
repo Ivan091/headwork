@@ -75,6 +75,20 @@ impl Runner for &Recorder {
         Ok(Client::none())
     }
 
+    fn attach_with_layout(
+        &self,
+        session: &str,
+        cwd: &Path,
+        layout: &Path,
+    ) -> Result<Client, HostError> {
+        self.attached.borrow_mut().push(format!(
+            "{session} in {} with {}",
+            cwd.display(),
+            layout.display()
+        ));
+        Ok(Client::none())
+    }
+
     fn touch_client(&self, session: &str, _wait: Duration) -> Result<(), HostError> {
         self.calls.borrow_mut().push(format!("[touch] {session}"));
         self.touch_error

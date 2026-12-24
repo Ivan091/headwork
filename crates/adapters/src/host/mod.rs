@@ -270,6 +270,45 @@ pub struct HostEvent {
     pub text: String,
 }
 
+/// What the sidebar shows a Claude session doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarStatus {
+    /// A turn runs.
+    Running,
+    /// It waits on the user.
+    Pending,
+    /// Its turn finished.
+    Done,
+    /// Nothing to show.
+    Idle,
+}
+
+impl SidebarStatus {
+    /// The word of the sidebar's status payload.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Pending => "pending",
+            Self::Done => "done",
+            Self::Idle => "idle",
+        }
+    }
+}
+
+/// The state of one surface's Claude session, as [`TerminalHost::show_state`] sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarState {
+    /// What the session does.
+    pub status: SidebarStatus,
+    /// The question it waits on; empty otherwise.
+    pub message: String,
+    /// The session's shown name.
+    pub task: String,
+    /// Its project; empty for a session of none.
+    pub project: String,
+}
+
 /// A terminal multiplexer.
 pub trait TerminalHost: fmt::Debug {
     /// Fails when the host is not running.
@@ -296,7 +335,8 @@ pub trait TerminalHost: fmt::Debug {
 
     /// [`TerminalHost::ensure_workspace`] for a workspace that belongs to `group`, a project: a host that keeps a
     /// group's workspaces together (Zellij with `zellij_sessions = "project"`: one session per project, one tab per
-    /// workspace) puts it there. `None`, and every other host, gives a workspace of its own.
+    /// workspace; with `"one"`: the session `headwork-all`, a tab `<group>/<title>`) puts it there. `None`, and every
+    /// other host, gives a workspace of its own.
     ///
     /// # Errors
     ///
@@ -313,7 +353,7 @@ pub trait TerminalHost: fmt::Debug {
 
     /// [`TerminalHost::ensure_workspace`] for the desk or a console: a host that keeps one shared control place (Zellij
     /// with `zellij_sessions = "project"`: the session `headwork-control`, one tab per desk or console, titled
-    /// `title`) puts it there. Every other host gives the workspace named `workspace`, shared by all of that role.
+    /// `title`; with `"one"`: the same tabs in `headwork-all`) puts it there. Every other host gives the workspace named `workspace`, shared by all of that role.
     ///
     /// # Errors
     ///
@@ -329,7 +369,8 @@ pub trait TerminalHost: fmt::Debug {
     }
 
     /// The one host session that holds the desk and every console as tabs, when the host keeps such a place (Zellij
-    /// with `zellij_sessions = "project"`: `headwork-control`); `None` for every other host.
+    /// with `zellij_sessions = "project"`: `headwork-control`; with `"one"`: `headwork-all`); `None` for every other
+    /// host.
     fn control_session(&self) -> Option<String> {
         None
     }
@@ -356,6 +397,28 @@ pub trait TerminalHost: fmt::Debug {
     #[track_caller]
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
         let _ = workspaces;
+        Ok(Vec::new())
+    }
+
+    /// Tells the sidebar in the session of `surface` what that surface's Claude session does now. A host with no
+    /// sidebar does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn show_state(&self, surface: &SurfaceId, state: &SidebarState) -> Result<(), HostError> {
+        let _ = (surface, state);
+        Ok(())
+    }
+
+    /// The clients attached to the host session `session`; none for a host that does not tell, or a session that is
+    /// gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn session_clients(&self, session: &str) -> Result<Vec<u32>, HostError> {
+        let _ = session;
         Ok(Vec::new())
     }
 

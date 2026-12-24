@@ -2,8 +2,9 @@
 //!
 //! One Zellij session is one headwork workspace, and Zellij panes are headwork's panes and surfaces. Every pane id is
 //! `<session>:<n>`, where `n` is the number of the Zellij pane (`terminal_<n>`). With `zellij_sessions = "project"`
-//! a project's workspaces are tabs of one session named after the project, with ids `<session>#<tab_id>`; an id
-//! without `#` still names a whole session, so sessions made before the switch keep working. A session with no client
+//! a project's workspaces are tabs of one session named after the project, with ids `<session>#<tab_id>`; with
+//! `"one"` every project's workspaces, the desk and the consoles are tabs of the session [`ALL_SESSION`]. An id
+//! without `#` still names a whole session, so sessions made before a switch keep working. A session with no client
 //! attached makes no tab, so a tab is made under a hidden client headwork starts and ends around `new-tab`.
 //! Sessions are made on demand with `zellij attach -b` and addressed with `zellij -s <session>`, which works from any
 //! shell. A command that must act on one pane (`run`, which has no pane option) gets the pane's number in
@@ -23,8 +24,9 @@ use unicode_width::UnicodeWidthChar;
 use crate::timed::{self, TimedError};
 
 use super::{
-    AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
-    SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
+    AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen,
+    SidebarState, SurfaceId, SurfaceState, Target, TerminalHost, Workspace, WorkspaceId,
+    command_line,
 };
 
 /// Runs Zellij commands and returns what they printed.
@@ -75,6 +77,38 @@ pub trait Runner: std::fmt::Debug {
     /// Returns [`HostError::Run`] or [`HostError::Failed`] when the pty or the client cannot start, and
     /// [`HostError::Missing`] when the client never attached.
     fn touch_client(&self, session: &str, wait: Duration) -> Result<(), HostError>;
+
+    /// Creates `session` with the layout file `layout` through a client nobody sees, its first pane in `cwd`, with the
+    /// environment [`Runner::attach`] gives a server. The client ends when the returned [`Client`] drops; the session
+    /// stays. A session made by `attach -b` instead leaves its plugins waiting for a permission for good.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostError::Run`] when the program cannot start, [`HostError::Failed`] when the pty cannot open and
+    /// [`HostError::Missing`] for a runner that cannot do it.
+    fn attach_with_layout(
+        &self,
+        session: &str,
+        cwd: &Path,
+        layout: &Path,
+    ) -> Result<Client, HostError> {
+        let _ = (cwd, layout);
+        Err(HostError::Missing(format!(
+            "this runner cannot create {session} with a layout"
+        )))
+    }
+
+    /// Runs `zellij <args>` for at most `deadline`; a command that runs longer is killed and counts as done, because
+    /// `zellij pipe` may block long after its message was delivered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostError::Run`] when the program cannot start and [`HostError::Failed`] when it exits with a failure.
+    #[track_caller]
+    fn send(&self, args: &[&str], deadline: Duration) -> Result<(), HostError> {
+        let _ = deadline;
+        self.run(None, args).map(drop)
+    }
 }
 
 /// The width of the pty a touch runs in; wide enough that the client never shrinks the session's view.
@@ -166,6 +200,52 @@ impl Drop for PtyClient {
         drop(self.child.kill());
         drop(self.child.wait());
     }
+}
+
+/// The file name of the sidebar plugin, beside the sidebar layout.
+pub const SIDEBAR_PLUGIN_FILE: &str = "zj_radar.wasm";
+
+/// The pipe the sidebar plugin reads states from.
+const SIDEBAR_PIPE: &str = "zj_radar.status.v1";
+
+/// How long one `zellij pipe` may block before it is ended.
+const PIPE_DEADLINE: Duration = Duration::from_secs(2);
+
+/// The most characters of a sidebar message or task name.
+const SIDEBAR_TEXT: usize = 60;
+
+/// The sidebar of the sessions this host creates: its layout file, with the plugin file beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sidebar {
+    layout: PathBuf,
+}
+
+impl Sidebar {
+    /// The sidebar whose layout is `layout`.
+    #[must_use]
+    pub const fn new(layout: PathBuf) -> Self {
+        Self { layout }
+    }
+
+    /// The layout file.
+    #[must_use]
+    pub fn layout(&self) -> &Path {
+        &self.layout
+    }
+
+    /// The plugin file, [`SIDEBAR_PLUGIN_FILE`] beside the layout.
+    #[must_use]
+    pub fn plugin(&self) -> PathBuf {
+        self.layout.with_file_name(SIDEBAR_PLUGIN_FILE)
+    }
+}
+
+/// How workspaces are grouped into sessions (`[machine] zellij_sessions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grouping {
+    PerTask,
+    PerProject,
+    One,
 }
 
 /// How long one Zellij call may take before it is ended and reported as a failure.
@@ -313,6 +393,26 @@ fn inherited_variables_to_drop() -> Vec<String> {
 /// The one session that holds the desk and every console as tabs when `zellij_sessions = "project"`.
 const CONTROL_SESSION: &str = "headwork-control";
 
+/// The one session that holds every project's tasks, the desk and the consoles when `zellij_sessions = "one"`. It is
+/// shared under every setting: no bare close ends it.
+pub const ALL_SESSION: &str = "headwork-all";
+
+/// A tab of [`ALL_SESSION`] without the `<project>/` prefix its name carries.
+fn without_group<'a>(session: &str, title: &'a str) -> &'a str {
+    if session == ALL_SESSION {
+        title.split_once('/').map_or(title, |(_, rest)| rest)
+    } else {
+        title
+    }
+}
+
+fn cut_text(text: &str) -> &str {
+    text.char_indices()
+        .nth(SIDEBAR_TEXT)
+        .and_then(|(end, _)| text.get(..end))
+        .unwrap_or(text)
+}
+
 /// A Zellij session name made of what Zellij and a file name both take: letters, digits, `-` and `_`; anything else
 /// becomes `-`.
 #[must_use]
@@ -428,6 +528,26 @@ impl Cli {
         command
     }
 
+    fn run_bounded(
+        &self,
+        mut command: Command,
+        args: &[&str],
+        deadline: Duration,
+    ) -> Result<(), HostError> {
+        match timed::run(&mut command, deadline) {
+            Ok(ran) if ran.success() => Ok(()),
+            Ok(ran) => Err(HostError::Failed {
+                command: args.join(" "),
+                message: ran.printed(),
+            }),
+            Err(TimedError::TimedOut { .. }) => Ok(()),
+            Err(TimedError::Start { source, .. }) => Err(HostError::Run {
+                program: self.program.display().to_string(),
+                source,
+            }),
+        }
+    }
+
     fn run_timed(&self, mut command: Command, args: &[&str]) -> Result<String, HostError> {
         let ran = timed::run(&mut command, ZELLIJ_TIMEOUT).map_err(|error| match error {
             TimedError::Start { source, .. } => HostError::Run {
@@ -511,9 +631,15 @@ fn installed() -> Option<PathBuf> {
 
 impl Cli {
     fn pty_client(&self, session: &str) -> Result<PtyClient, HostError> {
-        guard(&["attach", session])?;
+        self.pty_running(&["attach", session], None)
+    }
+
+    /// The pty client of [`Cli::pty_client`] running `args`; with `cwd`, the call that may start the server, in that
+    /// folder and with the environment a server gets.
+    fn pty_running(&self, args: &[&str], cwd: Option<&Path>) -> Result<PtyClient, HostError> {
+        guard(args)?;
         let failed = |message: String| HostError::Failed {
-            command: format!("attach {session} (pty client)"),
+            command: format!("{} (pty client)", args.join(" ")),
             message,
         };
         let pair = portable_pty::native_pty_system()
@@ -525,7 +651,13 @@ impl Cli {
             })
             .map_err(|error| failed(error.to_string()))?;
         let mut command = portable_pty::CommandBuilder::new(&self.program);
-        command.args(["attach", session]);
+        command.args(args);
+        if let Some(cwd) = cwd {
+            command.cwd(cwd);
+            for (name, value) in terminal_defaults(set_in_environment) {
+                command.env(name, value);
+            }
+        }
         for name in inherited_variables_to_drop() {
             command.env_remove(name);
         }
@@ -654,6 +786,76 @@ impl Runner for Cli {
         Ok(Client {
             child: None,
             _pty: Some(self.pty_client(session)?),
+        })
+    }
+
+    #[cfg(windows)]
+    fn attach_with_layout(
+        &self,
+        session: &str,
+        cwd: &Path,
+        layout: &Path,
+    ) -> Result<Client, HostError> {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let layout = layout.display().to_string();
+        let args = [
+            "attach",
+            "-c",
+            session,
+            "options",
+            "--default-layout",
+            &layout,
+        ];
+        guard(&args)?;
+        let start = |flags: u32| {
+            let mut command = self.attach_command(&args, cwd);
+            command
+                .creation_flags(flags)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command.spawn()
+        };
+        let child = start(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| start(CREATE_NO_WINDOW))
+            .map_err(|source| HostError::Run {
+                program: self.program.display().to_string(),
+                source,
+            })?;
+        Ok(Client {
+            child: Some(child),
+            _pty: None,
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn attach_with_layout(
+        &self,
+        session: &str,
+        cwd: &Path,
+        layout: &Path,
+    ) -> Result<Client, HostError> {
+        let layout = layout.display().to_string();
+        let args = [
+            "attach",
+            "-c",
+            session,
+            "options",
+            "--default-layout",
+            &layout,
+        ];
+        Ok(Client {
+            child: None,
+            _pty: Some(self.pty_running(&args, Some(cwd))?),
+        })
+    }
+
+    fn send(&self, args: &[&str], deadline: Duration) -> Result<(), HostError> {
+        logged(args, || {
+            self.run_bounded(self.command(args), args, deadline)
         })
     }
 
@@ -1287,7 +1489,8 @@ pub struct Zellij<R> {
     shell: PathBuf,
     notes: std::sync::Mutex<Vec<String>>,
     resets: std::sync::Mutex<Vec<String>>,
-    per_project: bool,
+    grouping: Grouping,
+    sidebar: Option<Sidebar>,
     shared: BTreeSet<String>,
     client_wait: Duration,
     events: std::sync::Mutex<Vec<HostEvent>>,
@@ -1331,7 +1534,8 @@ impl<R: Runner> Zellij<R> {
             shell: crate::shell::default_shell(),
             notes: std::sync::Mutex::new(Vec::new()),
             resets: std::sync::Mutex::new(Vec::new()),
-            per_project: false,
+            grouping: Grouping::PerTask,
+            sidebar: None,
             shared: BTreeSet::new(),
             client_wait: CLIENT_WAIT,
             events: std::sync::Mutex::new(Vec::new()),
@@ -1377,10 +1581,33 @@ impl<R: Runner> Zellij<R> {
     /// `per_project`, else one session per workspace.
     #[must_use]
     pub fn with_project_sessions(self, per_project: bool) -> Self {
+        let grouping = if per_project {
+            Grouping::PerProject
+        } else {
+            Grouping::PerTask
+        };
+        Self { grouping, ..self }
+    }
+
+    /// The same host keeping every workspace, the desk's and the consoles' too, as tabs of [`ALL_SESSION`]
+    /// (`zellij_sessions = "one"`).
+    #[must_use]
+    pub fn with_one_session(self) -> Self {
         Self {
-            per_project,
+            grouping: Grouping::One,
             ..self
         }
+    }
+
+    /// The same host creating its sessions with `sidebar` and sending it states; `None` for neither.
+    #[must_use]
+    pub fn with_sidebar(self, sidebar: Option<Sidebar>) -> Self {
+        Self { sidebar, ..self }
+    }
+
+    /// Whether workspaces are tabs of shared sessions.
+    fn tabbed(&self) -> bool {
+        self.grouping != Grouping::PerTask
     }
 
     /// The same host knowing the projects whose sessions hold many tasks' tabs: with project sessions,
@@ -1400,14 +1627,15 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    /// Whether a bare session holds more than one task's tabs: with project sessions, [`CONTROL_SESSION`], a configured
-    /// project's session, or any session that lists more than one tab (so a project missing from the config, or a host
-    /// built without [`Zellij::with_shared_sessions`], still keeps it).
+    /// Whether a bare session holds more than one task's tabs: [`ALL_SESSION`] under every setting; with shared
+    /// sessions, [`CONTROL_SESSION`], a configured project's session, or any session that lists more than one tab (so a
+    /// project missing from the config, or a host built without [`Zellij::with_shared_sessions`], still keeps it).
     fn is_shared(&self, session: &str) -> bool {
-        self.per_project
-            && (session == CONTROL_SESSION
-                || self.shared.contains(session)
-                || self.tabs(session).is_ok_and(|tabs| tabs.len() > 1))
+        session == ALL_SESSION
+            || self.tabbed()
+                && (session == CONTROL_SESSION
+                    || self.shared.contains(session)
+                    || self.tabs(session).is_ok_and(|tabs| tabs.len() > 1))
     }
 
     /// The same host opening `shell` in the panes [`TerminalHost::split`] makes.
@@ -1948,7 +2176,8 @@ impl<R: Runner> Zellij<R> {
         tab: Option<u32>,
         blocked: bool,
     ) -> Result<(), HostError> {
-        let Some(tab) = tab.filter(|_| self.per_project || !blocked) else {
+        let marks = self.tabbed() && self.sidebar.is_none();
+        let Some(tab) = tab.filter(|_| marks || !blocked) else {
             return Ok(());
         };
         let Some(listed) = self
@@ -2006,6 +2235,26 @@ impl<R: Runner> Zellij<R> {
             .unwrap_or_else(|| HostError::Missing(format!("session `{session}` opened no pane"))))
     }
 
+    /// Creates the detached session `name` and waits for its pane: with a sidebar whose files are there, through a
+    /// hidden client with its layout, else with `attach -b`.
+    fn create_session(&self, name: &str, cwd: &Path) -> Result<(), HostError> {
+        if let Some(sidebar) = &self.sidebar {
+            if sidebar.layout().is_file() && sidebar.plugin().is_file() {
+                let client = self
+                    .runner
+                    .attach_with_layout(name, cwd, sidebar.layout())?;
+                let waited = self.wait_for_session(name);
+                drop(client);
+                return waited;
+            }
+            self.record_note(format!(
+                "created the Zellij session `{name}` without the sidebar: its layout or plugin file is missing; run `headwork sidebar install`"
+            ));
+        }
+        self.runner.attach(name, cwd)?;
+        self.wait_for_session(name)
+    }
+
     fn prompt_notify(&self, session: &str, pane: u32, text: &str) -> Result<String, HostError> {
         self.run_in_session(
             session,
@@ -2055,7 +2304,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                 id: WorkspaceId(name.clone()),
                 title: name.clone(),
             });
-            if !self.per_project {
+            if !self.tabbed() {
                 continue;
             }
             let Ok(tabs) = self.tabs(&name) else {
@@ -2063,7 +2312,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             };
             found.extend(tabs.iter().map(|tab| Workspace {
                 id: tab_workspace(&name, tab.tab_id),
-                title: tab_title(&tab.name).to_owned(),
+                title: without_group(&name, tab_title(&tab.name)).to_owned(),
             }));
         }
         Ok(found)
@@ -2075,11 +2324,15 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         title: &str,
         cwd: &Path,
     ) -> Result<(WorkspaceId, bool), HostError> {
-        let Some(group) = group.filter(|_| self.per_project) else {
+        let Some(group) = group.filter(|_| self.tabbed()) else {
             return self.ensure_workspace(title, cwd);
         };
-        let session = session_name(group);
-        let (found, in_tab) = self.project_tab_or_session(&session, title, title, cwd)?;
+        let (session, tab) = match self.grouping {
+            Grouping::One if title != group => (ALL_SESSION.to_owned(), format!("{group}/{title}")),
+            Grouping::One => (ALL_SESSION.to_owned(), title.to_owned()),
+            Grouping::PerTask | Grouping::PerProject => (session_name(group), title.to_owned()),
+        };
+        let (found, in_tab) = self.project_tab_or_session(&session, &tab, title, cwd)?;
         if in_tab {
             self.touch(&session);
         }
@@ -2092,15 +2345,19 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         title: &str,
         cwd: &Path,
     ) -> Result<(WorkspaceId, bool), HostError> {
-        if !self.per_project {
+        let Some(session) = self.control_session() else {
             return self.ensure_workspace(workspace, cwd);
-        }
-        self.project_tab_or_session(CONTROL_SESSION, title, workspace, cwd)
+        };
+        self.project_tab_or_session(&session, title, workspace, cwd)
             .map(|(found, _)| found)
     }
 
     fn control_session(&self) -> Option<String> {
-        self.per_project.then(|| CONTROL_SESSION.to_owned())
+        match self.grouping {
+            Grouping::PerTask => None,
+            Grouping::PerProject => Some(CONTROL_SESSION.to_owned()),
+            Grouping::One => Some(ALL_SESSION.to_owned()),
+        }
     }
 
     fn attach_terminal(&self, session: &str) -> Result<(), HostError> {
@@ -2111,8 +2368,9 @@ impl<R: Runner> TerminalHost for Zellij<R> {
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
         let sessions = self.session_list()?;
         let names = std::iter::once(CONTROL_SESSION.to_owned())
-            .filter(|_| self.per_project)
-            .chain(workspaces.iter().map(|workspace| session_name(workspace)));
+            .filter(|_| self.tabbed())
+            .chain(workspaces.iter().map(|workspace| session_name(workspace)))
+            .filter(|name| name != ALL_SESSION);
         let mut ended = Vec::new();
         let mut failure = None;
         for name in names {
@@ -2155,8 +2413,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         }
         drop(std::fs::remove_file(self.touched_marker(&name)));
         self.forget_snapshot();
-        self.runner.attach(&name, cwd)?;
-        self.wait_for_session(&name)?;
+        self.create_session(&name, cwd)?;
         self.close_floating_plugins(&name, &self.list_panes(&name)?);
         self.touch(&name);
         Ok((WorkspaceId(name), true))
@@ -2259,7 +2516,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
                     continue;
                 }
                 let id = surface_id(&session, pane.id);
-                let workspace = pane.tab_id.filter(|_| self.per_project).map_or_else(
+                let workspace = pane.tab_id.filter(|_| self.tabbed()).map_or_else(
                     || WorkspaceId(session.clone()),
                     |tab| tab_workspace(&session, tab),
                 );
@@ -2473,6 +2730,41 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             .is_some_and(|tabs| tabs.iter().any(|listed| listed.tab_id == tab)))
     }
 
+    fn show_state(&self, surface: &SurfaceId, state: &SidebarState) -> Result<(), HostError> {
+        if self.sidebar.is_none() {
+            return Ok(());
+        }
+        let (session, number) = parse_pane_id(surface.as_str())?;
+        let payload = serde_json::json!({
+            "v": 1,
+            "source": "claude",
+            "pane": { "type": "terminal", "id": number },
+            "status": state.status.as_str(),
+            "repo": state.project,
+            "branch": "",
+            "msg": cut_text(&state.message),
+            "task": cut_text(&state.task),
+        })
+        .to_string();
+        let args = [
+            "-s",
+            session,
+            "pipe",
+            "--name",
+            SIDEBAR_PIPE,
+            "--",
+            &payload,
+        ];
+        self.runner.send(&args, PIPE_DEADLINE)
+    }
+
+    fn session_clients(&self, session: &str) -> Result<Vec<u32>, HostError> {
+        match self.clients(session) {
+            Err(error) if is_no_client(&error) || is_gone(&error) => Ok(Vec::new()),
+            other => other,
+        }
+    }
+
     fn take_reset_sessions(&self) -> Vec<String> {
         self.resets
             .lock()
@@ -2621,6 +2913,28 @@ mod tests {
         let cli = Cli::locate(Some(Path::new("zellij")));
         let command = cli.command(&["run", "--", "/s/Code/x"]);
         assert_eq!(value(&command).as_deref(), Some("*"));
+    }
+
+    #[test]
+    fn a_hung_pipe_ends_at_its_deadline_and_counts_as_sent() {
+        let cli = Cli::locate(Some(Path::new("zellij")));
+        let mut hung = if cfg!(windows) {
+            let mut ping = Command::new("ping");
+            ping.args(["-n", "60", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = Command::new("sleep");
+            sleep.arg("60");
+            sleep
+        };
+        hung.env_remove("ZELLIJ");
+        let started = std::time::Instant::now();
+        let sent = cli.run_bounded(hung, &["pipe"], std::time::Duration::from_millis(300));
+        assert!(sent.is_ok(), "{sent:?}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the pipe was not ended"
+        );
     }
 
     #[test]
