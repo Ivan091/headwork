@@ -14,9 +14,11 @@ knowing what GitHub protects:
 
 In the second column nothing stops a direct push now, and one also passes by `merge: ask`, whose rule reads merges.
 
-Unchanged: a commit on the default branch, and any push that reaches it by force, deletion, `--all`, `--mirror`, `--tags`
-or `--prune`. The old refusal also covered two cases by accident, so they are now named: a push with `--repo`, and a push of
-the default branch to a remote other than `origin` whose repository the guard cannot tell. The desk and the console push
+Unchanged: a commit on the default branch, a push that forces or deletes it, and a wide push (`--all`, `--mirror`,
+`--tags`, `--prune`) made from it. From a task branch `--all` passed before and still does. The old refusal also covered two
+cases by accident, so they are now named: a push of the default branch with an option that takes a value (`-o`, `--repo`,
+`--receive-pack`, `--exec`), which can hide the remote, and one to a remote other than `origin` whose repository the guard
+cannot tell, whether or not the project lists its repositories. The desk and the console push
 nothing in a project, as before.
 
 ## Only reserved commands are read inside loops and conditions

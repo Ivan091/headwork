@@ -56,6 +56,9 @@ const PUSH_WIDE: &[&str] = &[
     "--tags",
 ];
 
+/// `git push` options that take a value, or name the remote or the program it runs.
+const PUSH_VALUED: &[&str] = &["--repo", "--push-option", "--receive-pack", "--exec"];
+
 /// Every long option of `git push`. Git takes any unique prefix of one, so a written option is matched against them.
 const PUSH_LONG: &[&str] = &[
     "--all",
@@ -144,19 +147,23 @@ const LEASE_COMPANIONS: &[&str] = &[
 const LEASE_SHORT: &[&str] = &["-u", "-q", "-v"];
 
 impl PushForm<'_> {
-    /// Whether it only adds commits to the branches it names: no force, nothing wide, no deletion (`:branch`), and no
-    /// `--repo`, which names the remote where the positional words do not show it.
-    pub(super) fn is_plain(&self) -> bool {
+    /// Whether it only adds commits to the branches it names: no force, nothing wide, no deletion (`:branch`).
+    #[must_use]
+    pub(super) fn only_adds(&self) -> bool {
         self.force == ForceKind::None
             && !self.wide
-            && !self
-                .positional
-                .iter()
-                .skip(1)
-                .any(|spec| spec.starts_with(':'))
-            && !self.options.iter().any(|word| {
-                long_options(word.split('=').next().unwrap_or(word)).contains(&"--repo")
-            })
+            && !self.positional.iter().any(|spec| spec.starts_with(':'))
+    }
+
+    /// Whether an option takes a value ([`PUSH_VALUED`], `-o`), which may stand where the remote is read or replace it.
+    #[must_use]
+    pub(super) fn may_hide_the_remote(&self) -> bool {
+        self.options.iter().any(|word| {
+            (!word.starts_with("--") && word.contains('o'))
+                || long_options(word.split('=').next().unwrap_or(word))
+                    .iter()
+                    .any(|option| PUSH_VALUED.contains(option))
+        })
     }
 
     /// Whether every option is one a lease push may carry and there is no `--`, so the refspecs alone say what it
@@ -440,8 +447,7 @@ fn within_grants(
 /// A push without force, deletion or a mirror.
 fn check_push(args: &[String]) -> Result<(), String> {
     let form = classify_push(args);
-    let deletes = form.positional.iter().any(|word| word.starts_with(':'));
-    if form.force != ForceKind::None || form.wide || deletes {
+    if !form.only_adds() {
         return Err(format!(
             "`git push {}` forces, deletes or pushes more than the branch",
             args.join(" ")

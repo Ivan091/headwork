@@ -2054,6 +2054,7 @@ mod tests {
             ("for i in 1 2; do x a; done", &["x a"]),
             ("for i in 1 2\ndo\n  x a\ndone", &[]),
             ("for i do x a; done", &["x a"]),
+            ("select i do x a; done", &["x a"]),
             ("while x a; do y; done", &["x a", "y"]),
             ("until ! x a; do y; done", &["x a", "y"]),
             (

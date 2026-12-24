@@ -5527,6 +5527,10 @@ fn only_a_plain_push_reaches_the_default_branch() {
         ),
         ("git push unknown-remote master", "sand", default),
         ("git push S:/Code/other master", "sand", default),
+        ("git push -o origin fork master", "sand", default),
+        ("git push -qo origin fork master", "sand", default),
+        ("git push --push-option origin fork master", "sand", default),
+        ("git push --receive-pack=x origin master", "sand", default),
         ("git commit -m x", "master", default),
     ];
     for (command, branch, expected) in table {
@@ -5534,6 +5538,52 @@ fn only_a_plain_push_reaches_the_default_branch() {
             rule(&check_tool(&worker(branch), &bash(command))),
             *expected,
             "{command} on {branch}"
+        );
+    }
+}
+
+#[test]
+fn a_project_without_a_repository_list_pushes_its_default_branch_to_a_known_remote_only() {
+    let default = Some(RuleId::WorkerDefaultBranch);
+    let scope = Scope {
+        allowed_repos: Vec::new(),
+        remotes: Vec::new(),
+        ..worker("sand")
+    };
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("git push origin master", None),
+        ("git push git@github.com:other/repo.git master", None),
+        ("git push unknown-remote sand", None),
+        ("git push unknown-remote master", default),
+        ("git push unknown-remote HEAD:master", default),
+        ("git push S:/Code/other master", default),
+        ("git push --force origin master", default),
+        ("git push origin :master", default),
+    ];
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_heavy_line_is_refused_not_rewritten_when_a_loop_in_it_runs_a_reserved_command() {
+    let scope = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    for (command, expected) in [
+        ("headwork park", RuleId::WorkerAdmin),
+        ("scripts/publish-now.sh x", RuleId::UserOnly),
+    ] {
+        let line = format!("cargo test && for i in 1; do {command}; done");
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(&line))),
+            Some(expected),
+            "{line}"
         );
     }
 }

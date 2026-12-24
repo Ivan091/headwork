@@ -1570,9 +1570,9 @@ pub(super) fn is_git_write(sub: &str, args: &[String]) -> bool {
     }
 }
 
-/// Decides a worker's push. A plain one ([`PushForm::is_plain`]) may name the default branch, in a repository the project
-/// allows; a force, a deletion or a wide push that reaches it is refused, and so is a push of it to a remote other than
-/// `origin` whose repository is unknown.
+/// Decides a worker's push. A plain one ([`PushForm::only_adds`]) may name the default branch, in a repository the project
+/// allows (any, when it lists none); a force or a deletion of it is refused, and so are a wide push from it and a push of
+/// it to a remote other than `origin` whose repository is unknown. `--all` from a task branch names no branch and passes.
 fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
     let form = classify_push(args);
     let remote = form.positional.first().copied().unwrap_or("origin");
@@ -1585,18 +1585,15 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
         is_default(scope, target) || (target == "HEAD" && on_default)
     });
     let reaches_default = targets_default || (refspecs.is_empty() && on_default);
-    if reaches_default && !form.is_plain() {
+    if reaches_default && (!form.only_adds() || form.may_hide_the_remote()) {
         return Decision::deny(
             RuleId::WorkerDefaultBranch,
             "only a plain push reaches the default branch: never force it, delete it or push it with `--all`, `--mirror`, \
-             `--tags`, `--prune` or `--repo`",
+             `--tags`, `--prune` or an option that takes a value (`-o`, `--repo`)",
         );
     }
     if let Some(denied) = check_forced_push(scope, &form) {
         return denied;
-    }
-    if scope.allowed_repos.is_empty() {
-        return Decision::Allow;
     }
     let repo = repo_from_url(remote).or_else(|| {
         scope
@@ -1605,6 +1602,17 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
             .find(|(name, _)| name == remote)
             .map(|(_, repo)| repo.clone())
     });
+    if reaches_default && repo.is_none() && remote != "origin" {
+        return Decision::deny(
+            RuleId::WorkerDefaultBranch,
+            format!(
+                "`{remote}` is no remote whose repository the guard can tell: push the default branch to `origin` only"
+            ),
+        );
+    }
+    if scope.allowed_repos.is_empty() {
+        return Decision::Allow;
+    }
     match repo {
         Some(repo)
             if !scope
@@ -1620,12 +1628,6 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
                 ),
             )
         }
-        None if reaches_default && remote != "origin" => Decision::deny(
-            RuleId::WorkerDefaultBranch,
-            format!(
-                "`{remote}` is no remote whose repository the guard can tell: push the default branch to `origin` only"
-            ),
-        ),
         Some(_) | None => Decision::Allow,
     }
 }

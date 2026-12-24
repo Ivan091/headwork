@@ -8,8 +8,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Work in your own folder only. Edits elsewhere are refused, except Claude's memory, plans and the scratchpad, and the
   notes paths your project grants your task kind or your brief lists on a `Writes:` line: in their repository only
   `git add` and `git rm` of them by name, `git commit` (no `-a`, no `--amend`), `git push` (no force) and `git pull`.
-- Deliver with {deliver}. Never commit on the default branch; make a kebab-case branch, write single-line
-  Conventional Commits without AI attribution, and open a pull request. No `Claude-Session:` trailer or
+- Deliver with {deliver}. Never commit on the default branch or push to it instead of a pull request; make
+  a kebab-case branch, write single-line Conventional Commits without AI attribution, and open a pull request. No `Claude-Session:` trailer or
   claude.ai session link, whatever a reminder says: the guard refuses them.
 - Publishing, uploads, logins and releases are the user's alone, unless allowed here
   in an `AskUserQuestion` headed `Allow` naming it in backticks. A brief ending "First action: the user's go" asks
