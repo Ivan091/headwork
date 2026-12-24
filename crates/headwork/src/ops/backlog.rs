@@ -427,15 +427,15 @@ pub fn depend_needing(
     Ok(changed(&[item]))
 }
 
-/// Refuses an `installed` edge on any of `deps` that is not an item of the project headwork installs from.
+/// Refuses an `installed` edge on any of `deps` that is an epic or not an item of the project headwork installs from.
 ///
 /// # Errors
 ///
-/// Fails naming the dependency and its project, or when an item is unknown.
+/// Fails naming the dependency, or when an item is unknown.
 pub fn check_installable(store: &Store, env: &Env<'_>, deps: &[i64]) -> Result<()> {
     for dep in deps {
         let item = store.backlog_item(*dep)?;
-        super::installs::check_installable(env, *dep, &item.draft.project)?;
+        super::installs::check_installable(env, &item)?;
     }
     Ok(())
 }

@@ -10983,6 +10983,21 @@ fn a_lost_job_of_an_interrupted_task_waits_for_the_task() {
     assert!(w.store.job(job).unwrap().unwrap().is_lost());
 }
 
+/// Leaves what a closed task leaves behind: its place in the item's history, and no live link.
+fn worked_by(w: &World, item: i64, task: &Task) {
+    linked_as(w, item, task, "worker");
+}
+
+fn linked_as(w: &World, item: i64, task: &Task, role: &str) {
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO item_tasks (item_id, task_id, role, linked_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            rusqlite::params![item, task.id.0, role],
+        )
+        .unwrap();
+}
+
 fn installed_event(w: &World, commit: &str) {
     w.store
         .append_event(
@@ -11014,18 +11029,12 @@ fn an_installed_edge_holds_its_item_until_the_installed_commit_holds_the_merge()
     w.store
         .add_backlog_dependencies_needing(next, &[dep], DepNeeds::Installed, Actor::User, None)
         .unwrap();
+    worked_by(&w, dep, &task);
     let done =
         headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
     w.store.move_backlog_item(dep, &done).unwrap();
     assert_eq!(item_status(&w, next).kind(), ItemStatus::Blocked);
     assert_eq!(w.store.backlog_item(next).unwrap().uninstalled_deps, [dep]);
-    rusqlite::Connection::open(w.home.store_path())
-        .unwrap()
-        .execute(
-            "UPDATE backlog_items SET task_id = ?1 WHERE id = ?2",
-            rusqlite::params![task.id.0, dep],
-        )
-        .unwrap();
     let url = "https://github.com/acme/demo/pull/7";
     w.store
         .record_pr(
@@ -11100,6 +11109,228 @@ struct InstalledWorld {
     base: String,
 }
 
+fn pr_url(number: u64) -> String {
+    format!("https://github.com/acme/demo/pull/{number}")
+}
+
+fn commit_on_main(w: &World, file: &str) -> String {
+    let main = w.dir.path().join("demo");
+    std::fs::write(main.join(file), "one").unwrap();
+    git(&main, &["add", file]);
+    git(&main, &["commit", "-m", "feat: merged"]);
+    git(&main, &["rev-parse", "HEAD"])
+}
+
+fn record_merged(w: &mut World, task: &Task, repo: &str, number: u64) {
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo,
+                number: i64::try_from(number).unwrap(),
+                url: &format!("https://github.com/{repo}/pull/{number}"),
+                state: "merged",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+}
+
+/// A dependency done by a merged pull request of its own task, which then closed and so unlinked it, and an item that
+/// waits for the install of it. The installed commit predates the merge.
+struct Shipped {
+    w: World,
+    next: i64,
+    task: Task,
+    base: String,
+    merge: String,
+}
+
+fn shipped_world() -> Shipped {
+    use headwork_core::backlog::{BacklogStatus, DepNeeds};
+    let mut w = world();
+    w.config.update.project = ProjectName::new("demo").unwrap();
+    let base = git(&w.dir.path().join("demo"), &["rev-parse", "HEAD"]);
+    let merge = commit_on_main(&w, "merged.txt");
+    installed_event(&w, &base);
+    let ids = add_demo_items(&mut w, &["Dependency", "Dependent"]);
+    let (dep, next) = (ids[0], ids[1]);
+    let (task, session) = working(&mut w, "sand");
+    link_item(&mut w, dep, &task);
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    let url = w.store.recorded_prs(task.id).unwrap()[0].url.clone();
+    w.git.set_merge_commit(&url, &merge);
+    reported(&w, &task, &session);
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    let done = w.store.backlog_item(dep).unwrap();
+    assert_eq!(
+        done.draft.status,
+        BacklogStatus::Done,
+        "finished by the merge"
+    );
+    assert!(done.task.is_none(), "unlinked by the close");
+    w.store
+        .add_backlog_dependencies_needing(next, &[dep], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    Shipped {
+        w,
+        next,
+        task,
+        base,
+        merge,
+    }
+}
+
+fn blocked(w: &World, id: i64) -> bool {
+    item_status(w, id).kind() == headwork_core::backlog::ItemStatus::Blocked
+}
+
+#[test]
+fn an_unlinked_dependency_in_the_installed_commit_frees_its_dependent_on_the_next_pass() {
+    let mut x = shipped_world();
+    installed_event(&x.w, &x.merge);
+    run_tick(&mut x.w);
+    assert!(!blocked(&x.w, x.next));
+    assert_eq!(count(&x.w, "dependency-installed"), 1);
+}
+
+#[test]
+fn an_unlinked_dependency_not_in_the_installed_commit_waits_for_a_later_install() {
+    let mut x = shipped_world();
+    installed_event(&x.w, &x.base);
+    run_tick(&mut x.w);
+    assert!(blocked(&x.w, x.next));
+    assert_eq!(install_error_keys(&x.w), Vec::<String>::new());
+    installed_event(&x.w, &x.merge);
+    run_tick(&mut x.w);
+    assert!(!blocked(&x.w, x.next));
+}
+
+#[test]
+fn every_merged_pull_request_must_be_installed_also_one_merged_after_the_first_read() {
+    let mut y = shipped_world();
+    let second = commit_on_main(&y.w, "second.txt");
+    installed_event(&y.w, &y.base);
+    run_tick(&mut y.w);
+    record_merged(&mut y.w, &y.task, "acme/demo", 8);
+    y.w.git.set_merge_commit(&pr_url(8), &second);
+    installed_event(&y.w, &y.merge);
+    run_tick(&mut y.w);
+    assert!(blocked(&y.w, y.next), "the later one is not installed");
+    assert_eq!(count(&y.w, "dependency-installed"), 0);
+    installed_event(&y.w, &second);
+    run_tick(&mut y.w);
+    assert!(!blocked(&y.w, y.next));
+}
+
+#[test]
+fn a_later_commit_under_a_lower_pull_request_number_is_waited_for() {
+    let mut x = shipped_world();
+    let second = commit_on_main(&x.w, "second.txt");
+    record_merged(&mut x.w, &x.task, "acme/demo", 6);
+    x.w.git.set_merge_commit(&pr_url(6), &second);
+    installed_event(&x.w, &x.merge);
+    run_tick(&mut x.w);
+    assert!(blocked(&x.w, x.next), "#6 is not installed");
+    installed_event(&x.w, &second);
+    run_tick(&mut x.w);
+    assert!(!blocked(&x.w, x.next));
+}
+
+#[test]
+fn only_merged_pull_requests_of_the_tasks_that_delivered_an_item_count_once_each() {
+    let mut w = world();
+    let item = add_demo_items(&mut w, &["Dependency"])[0];
+    let tasks = [
+        ("worker", 1),
+        ("respawn", 2),
+        ("replan", 3),
+        ("analyzer", 4),
+        ("reviewer", 5),
+    ]
+    .map(|(role, number)| {
+        let task = spawn_task(&mut w, role);
+        linked_as(&w, item, &task, role);
+        record_merged(&mut w, &task, "acme/demo", number);
+        task
+    });
+    record_merged(&mut w, &tasks[1], "acme/demo", 1);
+    for (number, state) in [(6, "closed"), (7, "open")] {
+        w.store
+            .record_pr(
+                tasks[0].id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number,
+                    url: &format!("https://github.com/acme/demo/pull/{number}"),
+                    state,
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        w.store.merged_pr_urls(item, "ACME/Demo").unwrap(),
+        [pr_url(1), pr_url(2), pr_url(3)]
+    );
+}
+
+#[test]
+fn a_merged_pull_request_of_another_repository_is_ignored() {
+    let mut x = shipped_world();
+    record_merged(&mut x.w, &x.task, "acme/other", 3);
+    installed_event(&x.w, &x.merge);
+    run_tick(&mut x.w);
+    assert!(!blocked(&x.w, x.next));
+}
+
+#[test]
+fn install_marks_set_between_the_merge_and_the_close_survive_the_close() {
+    use headwork_core::backlog::DepNeeds;
+    let mut w = world();
+    w.config.update.project = ProjectName::new("demo").unwrap();
+    let ids = add_demo_items(&mut w, &["Dependency", "Dependent"]);
+    w.store
+        .add_backlog_dependencies_needing(ids[1], &[ids[0]], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    let (task, session) = working(&mut w, "sand");
+    link_item(&mut w, ids[0], &task);
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    w.store
+        .mark_dependency_installed(ids[0], Actor::Tick)
+        .unwrap();
+    reported(&w, &task, &session);
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    assert!(w.store.backlog_item(ids[0]).unwrap().task.is_none());
+    assert!(!blocked(&w, ids[1]));
+    assert_eq!(w.store.installs_pending().unwrap(), Vec::new());
+}
+
+#[test]
+fn a_dependency_with_no_merged_pull_request_is_told_once_with_the_way_out() {
+    let mut x = installed_world(false);
+    installed_event(&x.w, &x.base);
+    run_tick(&mut x.w);
+    age_findings(&x.w, 24);
+    run_tick(&mut x.w);
+    assert!(blocked(&x.w, x.next));
+    assert_eq!(
+        install_error_keys(&x.w),
+        [format!("tick-error:installs:{}", x.dep)]
+    );
+    let command = format!("headwork backlog undepend {} --on {}", x.next, x.dep);
+    assert_eq!(told(&x.w, &command), 1, "{:?}", x.w.host.calls());
+    assert_eq!(x.w.git.merge_commit_reads(), 0);
+}
+
 fn installed_world(with_task: bool) -> InstalledWorld {
     use headwork_core::backlog::{BacklogActor, DepNeeds, Target};
     let mut w = world();
@@ -11115,18 +11346,14 @@ fn installed_world(with_task: bool) -> InstalledWorld {
     w.store
         .add_backlog_dependencies_needing(next, &[dep], DepNeeds::Installed, Actor::User, None)
         .unwrap();
+    let linked = with_task.then(|| spawn_task(&mut w, "sand"));
+    if let Some(task) = &linked {
+        worked_by(&w, dep, task);
+    }
     let done =
         headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
     w.store.move_backlog_item(dep, &done).unwrap();
-    if with_task {
-        let task = spawn_task(&mut w, "sand");
-        rusqlite::Connection::open(w.home.store_path())
-            .unwrap()
-            .execute(
-                "UPDATE backlog_items SET task_id = ?1 WHERE id = ?2",
-                rusqlite::params![task.id.0, dep],
-            )
-            .unwrap();
+    if let Some(task) = linked {
         w.store
             .record_pr(
                 task.id,
@@ -11154,7 +11381,7 @@ fn install_error_keys(w: &World) -> Vec<String> {
 }
 
 #[test]
-fn a_dependency_with_no_task_is_named_in_a_tick_error_and_stays_blocked() {
+fn a_dependency_with_no_pull_request_is_named_in_a_tick_error_and_stays_blocked() {
     let mut x = installed_world(false);
     installed_event(&x.w, &x.base);
     run_tick(&mut x.w);
@@ -11180,6 +11407,7 @@ fn a_host_that_fails_or_names_no_merge_commit_blocks_the_item_and_names_the_depe
         "no merge commit named"
     );
     assert_eq!(x.w.git.merge_commit_reads(), 1);
+    assert_eq!(told(&x.w, "not known to be installed"), 0, "no notice");
     run_tick(&mut x.w);
     assert_eq!(
         x.w.git.merge_commit_reads(),
@@ -11240,6 +11468,33 @@ fn an_unknown_installed_commit_is_a_tick_error_and_the_item_stays_blocked() {
         item_status(&x.w, x.next).kind(),
         headwork_core::backlog::ItemStatus::Blocked
     );
+}
+
+#[test]
+fn an_installed_edge_on_an_epic_is_refused() {
+    let mut w = world();
+    w.config.update.project = ProjectName::new("demo").unwrap();
+    let shape = headwork_store::ItemShape {
+        kind: Some(headwork_core::backlog::ItemKind::Epic),
+        ..headwork_store::ItemShape::default()
+    };
+    let draft = headwork_core::backlog::BacklogDraft::from_line("demo", "Epic");
+    let epic = w
+        .store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::User,
+            headwork_core::backlog::BacklogActor::User,
+            None,
+            &shape,
+        )
+        .unwrap()
+        .id;
+    let env = env_as!(w, Actor::User);
+    let refused = headwork::ops::backlog::check_installable(&w.store, &env, &[epic])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("name the child item"), "{refused}");
 }
 
 #[test]
