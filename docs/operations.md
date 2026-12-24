@@ -453,7 +453,7 @@ order. A target is watched by a live `headwork wait` that names it: `--pr` or
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url> --merge`
 (plain `--checks` when the task does not merge it itself: `merge: ask` or a `deliver` script), or `headwork wait --pr
 <url> --merged` for a merge by someone else. Any live wait, other background work and a
-lead's live part all let the stop through, since each wakes the session; a part is no target. A pull request recorded
+part that will wake its lead all let the stop through; a part is no target. A pull request recorded
 merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker
 that stops with a merged pull request and nothing else open is refused as `stop-merged-not-done` ("call `done`"). This
 was the `Log` rule `stop-wait-unwatched` until 2026-12-17 (`docs/decisions/2026-11-30-headwork-wait.md`,
@@ -467,11 +467,21 @@ with no `Stop` hook, the stop `MAX_BLOCKS` lets through, a task in review that w
 
 - After 20 minutes without a hook event the tick types one line and Enter into the pane and logs `quiet-nudge`: "headwork:
   you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done." With an open pull
-  request: "...: merge it (merge auto) or ask Review." A conflicting or failing pull request gets that cause's own line.
+  request: "...: merge it (merge auto) or ask Review."
+- A lead with open parts none of which will wake it gets the `part-quiet` line instead: "headwork: `<part>` will not wake
+  you: `<why>`; message it or drop it with `part_drop`." A review that waits on the lead's answers, finished or failed gets
+  that cause's own line, unless a part will wake the lead. The quiet nudge and the per-cause nudge never type one cause
+  twice into one stall.
+- Which part wakes its lead is one rule, shared with the Stop gate (`core::wake`,
+  `docs/decisions/2026-12-24-a-part-that-wakes-its-lead.md`): the reviewer of an open review until its findings are
+  delivered, else any part that is not failed, dropped, interrupted or closing (a closing part counts once the lead's pull request merged and none is left open),
+  and not quiet (a failed or interrupted reviewer of an open review is never judged quiet). Quiet is 20 minutes without a hook event, no ask open, no dialog waiting, and no job,
+  background work or shell; a part with no live session or an unknown `claude` pid is never quiet.
 - It types only when the screen shows the empty idle prompt (no dialog, no draft, no busy phrase), no ask is open, the
-  session is not marked `session-waiting`, and the task is in `working` or `in_review`, not a part and not `keep`. The
-  cause must be `nothing-pending`, `pr-checks-failing`, `pr-conflicting` or `pr-open`; a running job, a live wait or shell, a
-  live part and a review under way are never nudged.
+  session is not marked `session-waiting`, and the task is in `working`, `in_review` or `merged`, not a part and not
+  `keep`. The cause must be `nothing-pending`, `pr-open`, `part-quiet`, `review-findings`, `review-finished` or
+  `review-failed`; a running job, a live wait or shell, a part that will wake the lead and a review under way are never
+  nudged.
 - If the session is still quiet 20 minutes after the line, one push goes out through the `stuck` notifier naming the task and
   the last line on the screen, and `quiet-push` is logged. One line and one push per stall; a session that worked after the
   line and went quiet again starts a new stall.

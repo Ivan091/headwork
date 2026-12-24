@@ -179,19 +179,28 @@ pub const fn quiet_step(facts: &QuietFacts) -> Option<QuietStep> {
     }
 }
 
-/// The start of every line [`quiet_line`] types.
+/// The start of the lines [`quiet_line`] types for a stall with nothing pending or an open pull request.
 pub const QUIET_LINE_PREFIX: &str = "headwork: you stopped with nothing running and no ask open:";
 
 /// Whether the quiet nudge handles a stall of the cause with this [`StuckCause::word`].
 ///
-/// Only a session that stopped with nothing pending or left its pull request open is typed the quiet line; the failing
-/// and conflicting causes have their own line in the stuck stage.
+/// A session is typed a quiet line when it stopped with nothing pending, left its pull request open, has parts none of
+/// which will wake it, or has a review result it must act on; the failing and conflicting causes have their own line in
+/// the stuck stage.
 #[must_use]
 pub fn quiet_nudges(word: &str) -> bool {
-    word == StuckCause::NothingPending.word() || word == StuckCause::PrOpen(0).word()
+    [
+        StuckCause::NothingPending.word(),
+        StuckCause::PrOpen(0).word(),
+        StuckCause::PART_QUIET,
+        StuckCause::ReviewFindingsWait(0).word(),
+        StuckCause::ReviewFinished(0).word(),
+        StuckCause::ReviewFailed(0).word(),
+    ]
+    .contains(&word)
 }
 
-/// Whether a prompt is a line [`quiet_line`] typed.
+/// Whether a prompt is a line [`quiet_line`] typed with [`QUIET_LINE_PREFIX`].
 #[must_use]
 pub fn is_quiet_line(prompt: &str) -> bool {
     prompt.trim_start().starts_with(QUIET_LINE_PREFIX)
@@ -233,10 +242,14 @@ pub fn is_terminal_reply(prompt: &str) -> bool {
 #[must_use]
 pub fn quiet_line(cause: &StuckCause) -> String {
     if matches!(cause, StuckCause::PrOpen(_)) {
-        format!("{QUIET_LINE_PREFIX} merge it (merge auto) or ask Review.")
-    } else {
-        format!("{QUIET_LINE_PREFIX} carry on, ask with AskUserQuestion, or call done.")
+        return format!("{QUIET_LINE_PREFIX} merge it (merge auto) or ask Review.");
     }
+    if let StuckCause::PartQuiet(part) = cause {
+        return format!("headwork: {part}.");
+    }
+    cause.nudge().unwrap_or_else(|| {
+        format!("{QUIET_LINE_PREFIX} carry on, ask with AskUserQuestion, or call done.")
+    })
 }
 
 #[cfg(test)]
@@ -411,5 +424,29 @@ mod tests {
         assert!(quiet_nudges(StuckCause::PrOpen(0).word()));
         assert!(!quiet_nudges(StuckCause::PrChecksFailing(0).word()));
         assert!(!quiet_nudges(StuckCause::PrConflicting(0).word()));
+        for word in [
+            "part-quiet",
+            "review-findings",
+            "review-finished",
+            "review-failed",
+        ] {
+            assert!(quiet_nudges(word), "{word}");
+        }
+        for word in ["live-part", "review-running", "pr-merged"] {
+            assert!(!quiet_nudges(word), "{word}");
+        }
+        let part = StuckCause::PartQuiet(crate::wake::StalledPart {
+            name: "demo-sand-review".to_owned(),
+            why: crate::wake::NoWake::Quiet,
+        });
+        assert_eq!(
+            quiet_line(&part),
+            "headwork: demo-sand-review will not wake you: it has been quiet with nothing running; message it or drop it \
+             with `part_drop`."
+        );
+        assert_eq!(
+            Some(quiet_line(&StuckCause::ReviewFinished(4))),
+            StuckCause::ReviewFinished(4).nudge()
+        );
     }
 }

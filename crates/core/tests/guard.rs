@@ -2276,6 +2276,7 @@ const fn worker_facts() -> StopFacts<'static> {
         running_job: false,
         background_live: false,
         waiting_part: false,
+        stalled_part: None,
         review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
@@ -3034,6 +3035,7 @@ proptest! {
             running_job,
             background_live,
             waiting_part,
+            stalled_part: None,
             wait_running,
             merged_pr,
             review_requested,
@@ -3298,6 +3300,7 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         ask_open: false,
         review_part: false,
         waiting_part: true,
+        stalled_part: None,
         merged_pr: false,
         review_requested: false,
         reviewer_busy: false,
@@ -3398,6 +3401,7 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         review_part: false,
         merged_pr: false,
         waiting_part: true,
+        stalled_part: None,
         review_requested: true,
         reviewer_busy: false,
         waiting_on: None,
@@ -3447,6 +3451,7 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         ask_open: false,
         review_part: false,
         waiting_part: false,
+        stalled_part: None,
         review_requested: false,
         reviewer_busy: true,
         waiting_on: None,
@@ -4559,6 +4564,7 @@ fn stop_with_comments_of_the_user() {
         ask_open: false,
         review_part: false,
         waiting_part: false,
+        stalled_part: None,
         merged_pr: false,
         review_requested: false,
         reviewer_busy: false,
@@ -5713,5 +5719,49 @@ fn an_allowed_reserved_command_runs_inside_a_loop_as_outside() {
         rule(&check_tool(&desk(), &bash(migrate))),
         Some(RuleId::DeskAdmin),
         "without it"
+    );
+}
+
+#[test]
+fn a_merged_lead_is_told_which_part_is_still_open() {
+    let part = headwork_core::wake::StalledPart {
+        name: "demo-sand-review".to_owned(),
+        why: headwork_core::wake::NoWake::Failed,
+    };
+    let facts = StopFacts {
+        role: Role::Worker,
+        task: Some(TaskState::Merged),
+        blocked_in_row: 0,
+        asked: false,
+        ask_open: false,
+        reported: false,
+        reported_done: false,
+        close_refusal: None,
+        keep: false,
+        review_part: false,
+        running_job: false,
+        background_live: false,
+        waiting_part: false,
+        stalled_part: Some(&part),
+        review_requested: false,
+        reviewer_busy: false,
+        waiting_on: None,
+        merged_pr: true,
+        wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
+        last_message: None,
+    };
+    let decision = check_stop(&facts);
+    let (rule, reason) = decision
+        .verdict()
+        .map(|verdict| (verdict.rule, verdict.reason.clone()))
+        .unzip();
+    assert_eq!(rule, Some(RuleId::StopMergedNotDone), "{reason:?}");
+    let reason = reason.unwrap_or_default();
+    assert!(
+        reason.contains("demo-sand-review will not wake you: it failed")
+            && !reason.contains("nothing is left open"),
+        "{reason}"
     );
 }

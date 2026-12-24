@@ -109,6 +109,7 @@ pub mod update;
 pub mod usage;
 pub mod wait;
 pub mod waiting;
+mod wake;
 pub mod windowless;
 
 use std::path::{Path, PathBuf};

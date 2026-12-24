@@ -3,11 +3,12 @@
 //!
 //! A worker of an open task (working, in review or merged) stops only by one of three ways out: it is done (the `done`
 //! tool, or the close a `report done` runs at this stop), an ask of it waits on the user now, or something running will
-//! wake it (a live `headwork wait`, a job, a part, background work). Review parts and `keep` tasks are exempt, and so
+//! wake it (a live `headwork wait`, a job, a part that will wake it, background work). Review parts and `keep` tasks are exempt, and so
 //! are the desk and the console, which are no workers (`docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
 
 use super::Decision;
 use crate::wait::WaitTarget;
+use crate::wake::StalledPart;
 use crate::{Role, RuleId, TaskState};
 
 /// Consecutive blocked stops after which the gate lets a session stop, well under Claude's own limit of 8; the tick is
@@ -50,8 +51,10 @@ pub struct StopFacts<'a> {
     /// started since the session began whose final notification has not come and that no `TaskStop` ended, or a shell
     /// `claude` runs for it.
     pub background_live: bool,
-    /// The task is a lead with a part that is not closed: it may stop and wait for the part's message.
+    /// The task is a lead with a part that will wake it (`crate::wake`): it may stop and wait for the part's message.
     pub waiting_part: bool,
+    /// The open part of the lead that will not wake it, named in the refusal (`crate::wake`).
+    pub stalled_part: Option<&'a StalledPart>,
     /// The task is a lead whose user asked for a review that it has not started with `review_start`.
     pub review_requested: bool,
     /// The task is a reviewer lead whose review has a ready node and a free parallel slot, or a resolution waiting on its
@@ -175,8 +178,19 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
     {
         return Decision::deny(
             RuleId::StopMergedNotDone,
-            "your pull request merged and nothing is left open: call the headwork `done` tool to close the task \
-             before you stop",
+            facts.stalled_part.map_or_else(
+                || {
+                    "your pull request merged and nothing is left open: call the headwork `done` tool to close the task \
+                     before you stop"
+                        .to_owned()
+                },
+                |part| {
+                    format!(
+                        "your pull request merged and a part is still open, so `done` is refused until it is closed. \
+                         {part}."
+                    )
+                },
+            ),
         );
     }
     let leave_open = if matches!(facts.waiting_on, Some(WaitTarget::Pr { .. })) {
@@ -191,18 +205,21 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             target.command()
         )
     });
+    let part = facts
+        .stalled_part
+        .map_or_else(String::new, |part| format!(" {part}."));
     Decision::deny(
         RuleId::StopUnfinished,
         format!(
             "nothing is running and no ask is open, so nobody will hear of this task: carry on, ask \
              (AskUserQuestion, or `await_input` for free text), start `headwork wait` in the background, or call \
-             `done`.{leave_open}{hint}"
+             `done`.{leave_open}{hint}{part}"
         ),
     )
 }
 
-/// Whether something running will wake the session: a live `headwork wait`, a running job, a live part or background
-/// work.
+/// Whether something running will wake the session: a live `headwork wait`, a running job, a part that will wake it or
+/// background work.
 const fn runs_something(facts: &StopFacts<'_>) -> bool {
     facts.wait_running || facts.running_job || facts.waiting_part || facts.background_live
 }

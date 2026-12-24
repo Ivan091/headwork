@@ -7286,28 +7286,45 @@ mod nudges {
         run_tick(&mut w);
         assert_eq!(state(&w, &lead), TaskState::InReview, "in review");
         quiet_since_hours(&w, &session, 2);
-        run_tick(&mut w);
-        let report = run_tick(&mut w);
+        four_ticks(&mut w);
+        let line = "headwork: review 1 finished: read its result, then report and call done.";
+        assert_eq!(
+            typed(&w),
+            [format!("send {surface} {line}")],
+            "the quiet nudge and the per-cause nudge type one cause once"
+        );
+        assert_eq!(count(&w, "quiet-nudge"), 1, "the quiet nudge was first");
+        assert_eq!(count(&w, "nudge"), 0, "no second line");
+        assert!(idle_marked(&w, &session), "freed once typed");
+    }
+
+    #[test]
+    fn a_quiet_line_of_an_earlier_stall_does_not_silence_the_cause_nudge() {
+        let mut w = quiet_world(true, LEADS);
+        let (lead, surface) = lead_with_review(&mut w, "done");
+        let session = session_id(&w, &lead);
+        w.store
+            .append_event(
+                Actor::Tick,
+                Some(lead.id),
+                Some(&session),
+                "quiet-nudge",
+                &serde_json::json!({ "cause": "review-finished" }),
+            )
+            .unwrap();
+        db(&w)
+            .execute_batch(
+                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes') WHERE type = 'quiet-nudge';
+                 UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minutes')",
+            )
+            .unwrap();
+        four_ticks(&mut w);
         assert_nudged_once(
             &w,
             &surface,
             "headwork: review 1 finished: read its result, then report and call done.",
             "review-finished",
         );
-        assert!(!idle_marked(&w, &session), "the slot is kept for the nudge");
-        assert!(
-            !report
-                .lines
-                .iter()
-                .any(|line| line.rule == FindingId::IdleSlot),
-            "{:?}",
-            report.lines
-        );
-        for _ in 0..4 {
-            run_tick(&mut w);
-        }
-        assert!(idle_marked(&w, &session), "freed once nudged");
-        assert_eq!(typed(&w).len(), 1, "not nudged again: {:?}", typed(&w));
     }
 
     #[test]
@@ -7438,6 +7455,99 @@ mod nudges {
         assert!(typed(&w).is_empty(), "{:?}", typed(&w));
         assert_eq!(count(&w, "nudge") + count(&w, "would-nudge"), 0, "no event");
         assert_eq!(count(&w, "finding-cleared"), 0, "the finding is held");
+    }
+
+    const CARRY_ON: &str = "headwork: you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done.";
+
+    fn quiet_minutes(w: &World, session: &str, minutes: u32) {
+        db(w)
+            .execute(
+                &format!(
+                    "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE id = ?1"
+                ),
+                [session],
+            )
+            .unwrap();
+    }
+
+    fn age_nudges(w: &World, minutes: u32) {
+        db(w)
+            .execute(
+                &format!("UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE type = 'nudge'"),
+                [],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn the_quiet_nudge_does_not_repeat_the_line_the_cause_nudge_typed_in_the_same_stall() {
+        for (review, word) in [
+            ("done", "review-finished"),
+            ("delivered", "review-findings"),
+        ] {
+            let mut w = quiet_world(true, LEADS);
+            let (lead, _) = lead_with_review(&mut w, review);
+            let session = session_id(&w, &lead);
+            four_ticks(&mut w);
+            assert_eq!(
+                typed(&w).len(),
+                1,
+                "{review}: the cause nudge types first: {:?}",
+                typed(&w)
+            );
+            assert_eq!(event_data(&w, "nudge")[0]["cause"], word, "{review}");
+            age_nudges(&w, 20);
+            quiet_minutes(&w, &session, 21);
+            four_ticks(&mut w);
+            assert_eq!(
+                typed(&w).len(),
+                1,
+                "{review}: not typed again: {:?}",
+                typed(&w)
+            );
+            assert_eq!(count(&w, "quiet-nudge"), 0, "{review}");
+            db(&w)
+                .execute("DELETE FROM events WHERE type = 'nudge'", [])
+                .unwrap();
+            run_tick(&mut w);
+            assert_eq!(
+                count(&w, "quiet-nudge"),
+                1,
+                "{review}: only the logged nudge held it back"
+            );
+            assert_eq!(typed(&w).len(), 2, "{review}: {:?}", typed(&w));
+        }
+    }
+
+    #[test]
+    fn a_cause_nudge_silences_the_quiet_line_only_for_its_cause_and_its_stall() {
+        for (cause, age_min, silent) in [
+            ("nothing-pending", 20, true),
+            ("review-failed", 20, false),
+            ("nothing-pending", 22, true),
+            ("nothing-pending", 24, false),
+        ] {
+            let mut w = quiet_world(false, "");
+            let (task, session, surface) = idle_working(&mut w, "sand");
+            w.store
+                .append_event(
+                    Actor::Tick,
+                    Some(task.id),
+                    Some(&session),
+                    "nudge",
+                    &serde_json::json!({ "cause": cause }),
+                )
+                .unwrap();
+            age_nudges(&w, age_min);
+            quiet_minutes(&w, &session, 21);
+            run_tick(&mut w);
+            let expected = if silent {
+                Vec::new()
+            } else {
+                vec![format!("send {surface} {CARRY_ON}")]
+            };
+            assert_eq!(typed(&w), expected, "{cause}, {age_min} minutes old");
+        }
     }
 }
 
@@ -10934,6 +11044,318 @@ mod quiet_nudges {
         run_tick(&mut w);
         assert!(!notified(&w, "stayed quiet"), "{:?}", w.host.calls());
         assert_eq!(quiet_events(&w, "quiet-push"), 0);
+    }
+}
+
+mod quiet_parts {
+    use super::*;
+
+    const IDLE_SCREEN: &str = "────\n> \n────\n  ? for shortcuts";
+
+    struct Gap {
+        w: World,
+        lead: Task,
+        surface: SurfaceId,
+        part: Task,
+        part_session: String,
+        review: i64,
+    }
+
+    fn quiet_for(w: &World, session: &str, minutes: u32) {
+        db(w)
+            .execute(
+                &format!(
+                    "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE id = ?1"
+                ),
+                [session],
+            )
+            .unwrap();
+    }
+
+    fn set_state(w: &World, task: &Task, state: &str) {
+        db(w)
+            .execute(
+                "UPDATE tasks SET state = ?1 WHERE id = ?2",
+                rusqlite::params![state, task.id.0],
+            )
+            .unwrap();
+    }
+
+    fn gap(review_state: &str) -> Gap {
+        let mut w = world_extra(false, LEADS);
+        w.limits.stuck_after = 0;
+        w.limits.idle_free_merged = None;
+        let (lead, session) = working(&mut w, "sand");
+        let surface = stuck_surface(&w, &session);
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        let (part, part_session) = working_part(&mut w, &lead, "part");
+        let review = w
+            .store
+            .request_review(
+                lead.id,
+                "code",
+                headwork_core::review::Level::Standard,
+                "",
+                Actor::User,
+            )
+            .unwrap();
+        w.store
+            .set_review_target(review.id, Some(part.id), "base", "head", Actor::Tick)
+            .unwrap();
+        set_review_state(&w, review_state);
+        quiet_for(&w, &session, 21);
+        Gap {
+            w,
+            lead,
+            surface,
+            part,
+            part_session,
+            review: review.id,
+        }
+    }
+
+    fn typed(w: &World, surface: &SurfaceId) -> Vec<String> {
+        let start = format!("send {surface} headwork: ");
+        w.host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with(&start))
+            .collect()
+    }
+
+    fn quiet_line(gap: &Gap) -> String {
+        format!(
+            "send {} headwork: {} will not wake you: it has been quiet with nothing running; message it or drop it with \
+             `part_drop`.",
+            gap.surface, gap.part.name
+        )
+    }
+
+    #[test]
+    fn a_merged_lead_is_told_when_its_rechecking_reviewer_goes_quiet() {
+        let mut gap = gap("rechecking");
+        set_state(&gap.w, &gap.lead, "merged");
+        quiet_for(&gap.w, &gap.part_session, 5);
+        run_tick(&mut gap.w);
+        assert!(
+            typed(&gap.w, &gap.surface).is_empty(),
+            "an active reviewer wakes the lead"
+        );
+        quiet_for(&gap.w, &gap.part_session, 21);
+        run_tick(&mut gap.w);
+        run_tick(&mut gap.w);
+        assert_eq!(typed(&gap.w, &gap.surface), [quiet_line(&gap)]);
+    }
+
+    #[test]
+    fn a_quiet_part_waiting_on_the_user_or_running_work_is_not_quiet() {
+        let mut gap = gap("running");
+        quiet_for(&gap.w, &gap.part_session, 40);
+        open_ask(&mut gap.w, &gap.part, &gap.part_session);
+        run_tick(&mut gap.w);
+        assert!(typed(&gap.w, &gap.surface).is_empty(), "an ask");
+        db(&gap.w)
+            .execute("UPDATE asks SET state = 'answered'", [])
+            .unwrap();
+        set_state(&gap.w, &gap.part, "working");
+        let child = sleeper();
+        let argv = vec!["train".to_owned()];
+        gap.w
+            .store
+            .register_job(
+                &NewJob {
+                    task_id: Some(gap.part.id),
+                    session_id: Some(&gap.part_session),
+                    project: "demo",
+                    label: "training",
+                    park_policy: ParkPolicy::Finish,
+                    argv: &argv,
+                    cwd: ".",
+                    pid: Some(child.id()),
+                    identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                    checkpoint_path: None,
+                    gate: None,
+                    restart: false,
+                    log_path: "train.log",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        gap.w.children.push(child);
+        quiet_for(&gap.w, &gap.part_session, 40);
+        run_tick(&mut gap.w);
+        assert!(typed(&gap.w, &gap.surface).is_empty(), "a job");
+    }
+
+    #[test]
+    fn a_merged_lead_is_told_about_a_failed_part_beside_a_finished_review() {
+        let mut gap = gap("done");
+        set_state(&gap.w, &gap.lead, "merged");
+        set_state(&gap.w, &gap.part, "failed");
+        gap.w
+            .store
+            .record_pr(
+                gap.lead.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 9,
+                    url: "https://github.com/acme/demo/pull/9",
+                    state: "merged",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        run_tick(&mut gap.w);
+        let lines = typed(&gap.w, &gap.surface);
+        assert_eq!(
+            lines,
+            [format!(
+                "send {} headwork: {} will not wake you: it failed; message it or drop it with `part_drop`.",
+                gap.surface, gap.part.name
+            )]
+        );
+    }
+
+    #[test]
+    fn a_lead_whose_reviewer_is_closing_is_told_its_review_finished() {
+        let mut gap = gap("done");
+        set_state(&gap.w, &gap.part, "closing");
+        run_tick(&mut gap.w);
+        assert_eq!(
+            typed(&gap.w, &gap.surface),
+            [format!(
+                "send {} headwork: review {} finished: read its result, then report and call done.",
+                gap.surface, gap.review
+            )]
+        );
+    }
+
+    #[test]
+    fn a_finished_review_is_not_typed_while_a_part_will_wake_the_lead() {
+        let mut gap = gap("done");
+        run_tick(&mut gap.w);
+        assert!(
+            typed(&gap.w, &gap.surface).is_empty(),
+            "{:?}",
+            gap.w.host.calls()
+        );
+    }
+
+    fn run_shell_of(gap: &mut Gap, session: &str) {
+        let launcher = sleeper();
+        let pid = launcher.id();
+        gap.w.children.push(launcher);
+        gap.w
+            .store
+            .session_launched(session, pid, headwork::ops::waiting::FAKE_CLAUDE, "job")
+            .unwrap();
+        gap.w.slots.set_shell(true);
+    }
+
+    fn sql(gap: &Gap, statement: &str) {
+        db(&gap.w).execute(statement, [&gap.part_session]).unwrap();
+    }
+
+    #[test]
+    fn a_part_that_runs_waits_on_a_dialog_or_cannot_be_judged_is_not_quiet() {
+        for case in [
+            "background work",
+            "shell",
+            "waiting mark",
+            "unknown claude",
+            "session not live",
+        ] {
+            let mut gap = gap("running");
+            let session = gap.part_session.clone();
+            match case {
+                "background work" => {
+                    gap.w
+                        .store
+                        .append_event(
+                            Actor::Hook,
+                            Some(gap.part.id),
+                            Some(&session),
+                            "tool-used",
+                            &serde_json::json!({ "tool": "Bash", "background": true, "key": "b9" }),
+                        )
+                        .unwrap();
+                }
+                "shell" => run_shell_of(&mut gap, &session),
+                "waiting mark" => {
+                    gap.w
+                        .store
+                        .set_session_waiting(&session, true, Actor::Hook)
+                        .unwrap();
+                }
+                "unknown claude" => {
+                    gap.w.slots.set_shell(false);
+                    sql(&gap, "UPDATE sessions SET claude_pid = NULL WHERE id = ?1");
+                }
+                _ => sql(&gap, "UPDATE sessions SET state = 'starting' WHERE id = ?1"),
+            }
+            quiet_for(&gap.w, &session, 40);
+            run_tick(&mut gap.w);
+            assert!(
+                typed(&gap.w, &gap.surface).is_empty(),
+                "{case}: {:?}",
+                gap.w.host.calls()
+            );
+            match case {
+                "background work" => sql(
+                    &gap,
+                    "DELETE FROM events WHERE type = 'tool-used' AND session_id = ?1",
+                ),
+                "shell" => gap.w.slots.set_shell(false),
+                "waiting mark" => {
+                    gap.w
+                        .store
+                        .set_session_waiting(&session, false, Actor::Hook)
+                        .unwrap();
+                }
+                "unknown claude" => sql(
+                    &gap,
+                    "UPDATE sessions SET claude_pid = 4000000000 WHERE id = ?1",
+                ),
+                _ => sql(&gap, "UPDATE sessions SET state = 'live' WHERE id = ?1"),
+            }
+            quiet_for(&gap.w, &session, 40);
+            run_tick(&mut gap.w);
+            assert_eq!(
+                typed(&gap.w, &gap.surface),
+                [quiet_line(&gap)],
+                "{case} gone"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lead_running_its_own_shell_is_not_told_about_a_quiet_part() {
+        let mut gap = gap("running");
+        let lead_session = gap.w.store.session_of(gap.lead.id).unwrap().unwrap().id;
+        run_shell_of(&mut gap, &lead_session);
+        quiet_for(&gap.w, &lead_session, 21);
+        quiet_for(&gap.w, &gap.part_session, 40);
+        run_tick(&mut gap.w);
+        let report = run_tick(&mut gap.w);
+        assert!(
+            typed(&gap.w, &gap.surface).is_empty(),
+            "{:?}",
+            gap.w.host.calls()
+        );
+        assert_eq!(
+            stuck_word(&report, "demo-sand"),
+            "background-wait",
+            "{:?}",
+            report.lines
+        );
+        gap.w.slots.set_shell(false);
+        quiet_for(&gap.w, &lead_session, 21);
+        run_tick(&mut gap.w);
+        assert_eq!(
+            typed(&gap.w, &gap.surface),
+            [quiet_line(&gap)],
+            "shell gone"
+        );
     }
 }
 
