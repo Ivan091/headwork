@@ -7299,6 +7299,35 @@ mod nudges {
     }
 
     #[test]
+    fn a_quiet_line_of_an_earlier_stall_does_not_silence_the_cause_nudge() {
+        let mut w = quiet_world(true, LEADS);
+        let (lead, surface) = lead_with_review(&mut w, "done");
+        let session = session_id(&w, &lead);
+        w.store
+            .append_event(
+                Actor::Tick,
+                Some(lead.id),
+                Some(&session),
+                "quiet-nudge",
+                &serde_json::json!({ "cause": "review-finished" }),
+            )
+            .unwrap();
+        db(&w)
+            .execute_batch(
+                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes') WHERE type = 'quiet-nudge';
+                 UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minutes')",
+            )
+            .unwrap();
+        four_ticks(&mut w);
+        assert_nudged_once(
+            &w,
+            &surface,
+            "headwork: review 1 finished: read its result, then report and call done.",
+            "review-finished",
+        );
+    }
+
+    #[test]
     fn a_new_episode_nudges_the_same_cause_again() {
         let mut w = quiet_world(true, LEADS);
         let (lead, surface) = lead_with_review(&mut w, "done");
@@ -11259,6 +11288,7 @@ mod quiet_parts {
                         .unwrap();
                 }
                 "unknown claude" => {
+                    gap.w.slots.set_shell(false);
                     sql(&gap, "UPDATE sessions SET claude_pid = NULL WHERE id = ?1");
                 }
                 _ => sql(&gap, "UPDATE sessions SET state = 'starting' WHERE id = ?1"),

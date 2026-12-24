@@ -3375,9 +3375,12 @@ impl<'b> Run<'_, 'b> {
             .rev()
             .find(|pr| pr.state == PullState::Open.as_str());
         let slots = self.t.slots;
-        let parts = super::wake::lead_parts(self.store, &task, merged_pr.is_some(), &|| {
-            slots.processes()
-        })?;
+        let parts = super::wake::lead_parts(
+            self.store,
+            &task,
+            merged_pr.is_some() && open_pr.is_none(),
+            &|| slots.processes(),
+        )?;
         let review = match self.store.open_review_of_part(id)? {
             Some(review) => Some((review, true)),
             None => self

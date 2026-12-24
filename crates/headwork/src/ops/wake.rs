@@ -10,8 +10,8 @@ use headwork_store::{Store, Task};
 
 /// The parts that can wake `task`: every part of a lead that is not closed, or the reviewer part of a part's own review.
 ///
-/// `pr_merged` says a pull request of the task merged, which the task's state may not show yet. `procs` is read only for a
-/// part whose session had no hook event for [`QUIET_NUDGE_S`].
+/// `pr_merged` says a pull request of the task merged and none is left open, which the task's state may not show yet.
+/// `procs` is read only for a part whose session had no hook event for [`QUIET_NUDGE_S`].
 ///
 /// # Errors
 ///

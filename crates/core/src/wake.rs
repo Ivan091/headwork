@@ -50,8 +50,8 @@ impl fmt::Display for NoWake {
     }
 }
 
-/// Whether the part will wake its lead; `lead_merged` says the lead's own task is `merged`, whose close follows the last
-/// closing part.
+/// Whether the part will wake its lead; `lead_merged` says the lead's pull request merged with none left open, or its task
+/// is `merged`: the close follows the last closing part.
 ///
 /// The reviewer of an open review wakes its lead until the findings are delivered, even when it failed or was
 /// interrupted: the review watch replaces it or tells the lead.
