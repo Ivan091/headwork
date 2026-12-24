@@ -353,7 +353,8 @@ pub trait TerminalHost: fmt::Debug {
 
     /// [`TerminalHost::ensure_workspace`] for the desk or a console: a host that keeps one shared control place (Zellij
     /// with `zellij_sessions = "project"`: the session `headwork-control`, one tab per desk or console, titled
-    /// `title`; with `"one"`: the same tabs in `headwork-all`) puts it there. Every other host gives the workspace named `workspace`, shared by all of that role.
+    /// `title`; with `"one"`: the same tabs in `headwork-all`) puts it there. Every other host gives the workspace named
+    /// `workspace`, shared by all of that role.
     ///
     /// # Errors
     ///

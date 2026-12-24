@@ -17,7 +17,7 @@ fn releases() -> FakeReleases {
     releases.publish(
         ReleaseInfo {
             tag: "v0.12.0".to_owned(),
-            published_at: "2026-01-01T00:00:00Z".to_owned(),
+            published_at: String::new(),
             assets: vec![Asset {
                 name: "zj_radar.wasm".to_owned(),
                 url: PLUGIN_URL.to_owned(),

@@ -2267,7 +2267,8 @@ impl<R: Runner> Zellij<R> {
                 return waited;
             }
             self.record_note(format!(
-                "created the Zellij session `{name}` without the sidebar: its layout or plugin file is missing; run `headwork sidebar install`"
+                "created the Zellij session `{name}` without the sidebar: its layout or plugin file is missing; \
+                 run `headwork sidebar install`"
             ));
         }
         self.runner.attach(name, cwd)?;
