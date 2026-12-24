@@ -3472,6 +3472,71 @@ fn a_start_from_review_refused_for_a_user_only_brief_and_a_retry_of_the_stranded
     assert_lost_for_the_user_only_command(&w, id);
 }
 
+fn strand_after_review(w: &mut World, id: i64) {
+    w.ok("backlog_unblock", &json!({ "id": id }));
+    w.ok("backlog_unblock", &json!({ "id": id }));
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::Backlog,
+        "#{id} is out of its block"
+    );
+    let start = headwork_store::BacklogMove::new(
+        headwork_core::backlog::Target::InProgress,
+        headwork_core::backlog::BacklogActor::User,
+        Actor::User,
+        true,
+    )
+    .with_via(headwork_core::backlog::MoveVia::Spawn);
+    w.store.move_backlog_item(id, &start).unwrap();
+}
+
+#[test]
+fn a_retry_of_a_stranded_item_refused_for_its_model_leaves_it_in_progress() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Bad model retry");
+    close_task(&mut w, &analyzer);
+    w.store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                plan: headwork_store::ItemPlan {
+                    brief: Some("Goal: fix the model\n".to_owned()),
+                    model: Some("no-such-model".to_owned()),
+                    ..headwork_store::ItemPlan::default()
+                },
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    strand_after_review(&mut w, id);
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let refused = headwork::ops::resume_backlog::retry(&mut w.store, &env, id).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("planned model"),
+        "{refused:#}"
+    );
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_start_of_a_stranded_item_refused_for_a_user_only_brief_blocks_it() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Quoting start");
+    close_task(&mut w, &analyzer);
+    quote_a_user_only_command(&mut w, id);
+    strand_after_review(&mut w, id);
+    let (is_error, text) = w.tool("backlog_start", &json!({ "id": id }));
+    assert!(is_error && text.contains("not main-only"), "{text}");
+    assert_lost_for_the_user_only_command(&w, id);
+}
+
 fn spawn_as_user(store: &mut Store, env: &Env<'_>, args: &Value) -> anyhow::Result<String> {
     use headwork_core::{PermissionMode, ProjectName, Slug, TaskRequest};
     let text = |key: &str| args.get(key).and_then(Value::as_str);

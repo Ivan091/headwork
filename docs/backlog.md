@@ -1045,7 +1045,7 @@ respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) 
 `auto-resume` event is logged, so the tick's 12 h cap counts it. It is refused with the reason while dispatch is paused (or the machine is not
 in normal mode) or the project has no room; the refusal of `backlog start` ("task X already works on it") then also names that the task is
 interrupted, why it waits and when the tick resumes it (`resume_backlog::interrupted_note`). Retry is `headwork backlog retry <id>` and the console's `backlog_retry`; they call the same op and refuse as it
-does. A retry of a stranded item whose brief the user-only check refuses blocks it `task_lost` with the refusal. An op's refusals are a typed `ops::refusal::Refusal`, which the console reports as a refusal; an error of any other type is a failure.
+does. A retry or a `backlog start` of a stranded item whose brief the user-only check refuses blocks it `task_lost` with the refusal. An op's refusals are a typed `ops::refusal::Refusal`, which the console reports as a refusal; an error of any other type is a failure.
 
 ### Item to epic
 

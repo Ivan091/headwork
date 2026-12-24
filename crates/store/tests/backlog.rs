@@ -2494,3 +2494,68 @@ fn only_an_agents_plain_item_in_progress_for_an_hour_with_no_task_and_no_open_pr
         "no pull request is open"
     );
 }
+
+fn set_tasks(path: &Path, set: &str, id: TaskId) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(&format!("UPDATE tasks SET {set} WHERE id = ?1"), [id.0])
+        .unwrap();
+}
+
+#[test]
+fn the_stranded_hour_counts_from_the_newer_of_the_last_move_and_the_tasks_last_change() {
+    let (_, config) = store();
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+
+    let moved = store
+        .add_backlog_item(&draft("Moved just now"), Actor::User)
+        .unwrap()
+        .id;
+    let ended = store
+        .add_backlog_item(&draft("Its task closed just now"), Actor::User)
+        .unwrap()
+        .id;
+    let closed = task(&mut store, &config, "closed");
+    link(&mut store, ended, closed.id).unwrap();
+    age(&path, 61);
+    by_user(&mut store, moved, Target::InProgress, None).unwrap();
+    set_tasks(
+        &path,
+        "state = 'closed', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        closed.id,
+    );
+
+    assert_eq!(stranded(&store), Vec::<i64>::new());
+    age(&path, 61);
+    assert_eq!(stranded(&store), [moved, ended]);
+}
+
+#[test]
+fn an_item_whose_linked_task_closed_or_failed_over_an_hour_ago_is_stranded() {
+    let (_, config) = store();
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+
+    let mut ids = Vec::new();
+    for state in ["closed", "failed"] {
+        let id = store
+            .add_backlog_item(&draft(state), Actor::User)
+            .unwrap()
+            .id;
+        let ended = task(&mut store, &config, state);
+        link(&mut store, id, ended.id).unwrap();
+        set_tasks(&path, &format!("state = '{state}'"), ended.id);
+        assert!(
+            store.backlog_item(id).unwrap().task.is_some(),
+            "{state}: the link is kept"
+        );
+        ids.push(id);
+    }
+    age(&path, 61);
+    assert_eq!(stranded(&store), ids);
+}

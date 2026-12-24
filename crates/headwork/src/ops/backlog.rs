@@ -591,7 +591,8 @@ pub fn cancel(store: &mut Store, env: &Env<'_>, id: i64, reason: Option<&str>) -
 /// Starts an item (`docs/backlog.md`, section 15): backlog to in progress.
 ///
 /// It is [`start_item`], then for an analyzed epic of an agent the queue pump, so the epic runner starts its ready
-/// children.
+/// children. A refusal of the user-only check also blocks an item left in progress with no task ([`block_stranded`]);
+/// the item runner, which calls [`start_item`], blocks its own claims.
 ///
 /// # Errors
 ///
@@ -609,7 +610,12 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     };
     let mut change = match start_item(store, env, id) {
         Ok(change) => change,
-        Err(error) => return Err(explain_interrupted(store, id, error)),
+        Err(error) => {
+            if error.downcast_ref::<user_go::GoRefusal>().is_some() {
+                block_stranded(store, env, id, &error)?;
+            }
+            return Err(explain_interrupted(store, id, error));
+        }
     };
     if runs_epic {
         change.queue = super::spawn::pump(store, env)?;
