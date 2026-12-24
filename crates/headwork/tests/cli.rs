@@ -286,6 +286,8 @@ fn a_leftover_overlay_is_ignored_with_one_warning() {
     );
 }
 
+/// Runs `headwork hook <event>` with `input` on its standard input. An unmanaged hook (no `session`) exits without reading
+/// its input, so the write may then meet a broken pipe.
 fn hook(home: &Path, session: Option<&str>, event: &str, input: &str) -> Output {
     use std::io::Write as _;
     let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
@@ -302,12 +304,11 @@ fn hook(home: &Path, session: Option<&str>, event: &str, input: &str) -> Output 
         command.env("HEADWORK_SESSION", session);
     }
     let mut child = command.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let written = child.stdin.take().unwrap().write_all(input.as_bytes());
+    match written {
+        Err(error) if session.is_none() && error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        other => other.unwrap(),
+    }
     child.wait_with_output().unwrap()
 }
 
