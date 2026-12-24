@@ -11620,3 +11620,58 @@ fn a_typed_keep_over_stale_rules_does_not_bring_back_closing_yourself() {
         "{next}"
     );
 }
+
+#[test]
+fn the_first_tool_call_of_a_stalled_session_is_logged_once_and_ends_its_stall() {
+    let mut w = world("", false);
+    w.start();
+    w.pre("Edit", &json!({ "file_path": "a.rs" }));
+    let logged = |w: &World| {
+        w.events()
+            .into_iter()
+            .filter(|event| event.kind == "tool-pre")
+            .count()
+    };
+    assert_eq!(logged(&w), 0, "no stall on record");
+    let session = w
+        .store
+        .session_of(w.task.id)
+        .unwrap()
+        .map(|session| session.id)
+        .unwrap();
+    let last_move = w.store.last_move(&session).unwrap();
+    w.store
+        .raise_finding(
+            &headwork_store::stuck_key(&session),
+            headwork_core::FindingId::Stuck,
+            Some(w.task.id),
+            &json!({
+                "word": "nothing-pending", "cause": "c", "next_action": "n",
+                "stall": { "since_s": 1, "last_move": last_move }
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "headwork: you stopped with nothing running and no ask open: carry on." }),
+    );
+    assert!(
+        w.store.stall_unmoved(&session).unwrap(),
+        "headwork's own line is no move"
+    );
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.type = 'tool-pre'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .unwrap();
+    w.pre("Edit", &json!({ "file_path": "a.rs" }));
+    assert_eq!(logged(&w), 0, "a record that fails does not fail the hook");
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
+    w.pre("Edit", &json!({ "file_path": "a.rs" }));
+    assert_eq!(logged(&w), 1, "the first tool call");
+    assert!(!w.store.stall_unmoved(&session).unwrap(), "it moved");
+    w.pre("Edit", &json!({ "file_path": "b.rs" }));
+    assert_eq!(logged(&w), 1, "once");
+}

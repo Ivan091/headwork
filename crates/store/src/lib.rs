@@ -27,6 +27,7 @@ mod pr_comments;
 mod proposals;
 mod queries;
 mod queue;
+mod quiet;
 mod records;
 mod release;
 mod reports;
@@ -110,6 +111,7 @@ pub use queries::{
     EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_KEEP_CLEARED, EVENT_KEEP_SET,
     EVENT_LAUNCH_RETRY, EventFilter, FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,
 };
+pub use quiet::{EVENT_NUDGE, stuck_key};
 pub use records::{
     AskId, AskRow, Board, BoardTask, EventRecord, PrRow, ProjectRow, RemovalAttempts, SessionRow,
     Task, TaskId, WorktreeRow,

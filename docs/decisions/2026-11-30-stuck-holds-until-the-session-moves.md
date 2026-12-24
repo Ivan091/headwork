@@ -1,5 +1,7 @@
 # A `stuck` finding holds until the session moves (2026-11-30)
 
+Superseded by `2026-12-24-one-tick-stage-for-quiet-workers.md`.
+
 Backlog #297, from `notes/stuck-agents-analysis-2026-11-30.md` (P2): 95 `stuck` findings in 8 days were 45 episodes.
 
 - The sweep cleared a finding whenever one tick did not re-report it. A `rules-injected` event resets the idle clock and

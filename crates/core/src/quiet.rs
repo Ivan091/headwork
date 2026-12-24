@@ -5,6 +5,8 @@
 
 use std::fmt::Write as _;
 
+use serde::{Deserialize, Serialize};
+
 use crate::vocabulary::{MergeMode, ReviewState, TaskState};
 use crate::wake::{NoWake, StalledPart};
 use crate::{ChecksState, Mergeable};
@@ -20,6 +22,13 @@ pub const WAIT_ASK_AFTER_S: u64 = 6 * 3600;
 
 /// Seconds after the user was told before the same stall is told again.
 pub const TELL_AGAIN_S: u64 = 6 * 3600;
+
+/// Seconds of quiet up to which a stall seen for the first time keeps its true age.
+///
+/// A stall found later (the tick was off,
+/// the machine slept, a standing task got a cause to act on) counts from [`LINE_AFTER_S`], so its line still comes before
+/// its push.
+pub const SEEN_LATE_S: u64 = 30 * 60;
 
 /// The start of the lines typed for a stall with nothing pending or an open pull request.
 pub const QUIET_LINE_PREFIX: &str = "headwork: you stopped with nothing running and no ask open:";
@@ -288,6 +297,17 @@ impl StuckCause {
         }
     }
 
+    /// The cause's group, except that a review result waits while a part will wake the lead: reporting and closing would
+    /// be wrong with that part at work.
+    #[must_use]
+    pub const fn group_beside(&self, live_part: bool) -> Group {
+        if live_part && self.is_review_result() {
+            Group::Wait
+        } else {
+            self.group()
+        }
+    }
+
     /// Whether the user is told of the stall here: an open ask has its own reminder, and a job's end wakes its session.
     #[must_use]
     pub const fn told(&self) -> bool {
@@ -455,28 +475,132 @@ pub struct QuietWorker<'a> {
 }
 
 impl QuietWorker<'_> {
-    /// The cause's group, except that a review result waits while a part will wake the lead: reporting and closing would
-    /// be wrong with that part at work.
     const fn group(&self) -> Group {
-        if self.live_part && self.cause.is_review_result() {
-            Group::Wait
+        self.cause.group_beside(self.live_part)
+    }
+}
+
+/// One stall of one session, as the detail of its `stuck` finding keeps it. Times are seconds since the Unix epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stall {
+    /// When the stall began.
+    pub since_s: u64,
+    /// The event of the session's last real move, read before its clock: a newer one ends the stall.
+    pub last_move: i64,
+    /// Since when the session waits on something that will wake it; none while the worker can act.
+    #[serde(default)]
+    pub waits_since_s: Option<u64>,
+    /// When the line was typed.
+    #[serde(default)]
+    pub line_at_s: Option<u64>,
+    /// When the user was last told.
+    #[serde(default)]
+    pub told_at_s: Option<u64>,
+}
+
+impl Stall {
+    /// A stall seen for the first time in a session quiet for `idle_s` seconds.
+    #[must_use]
+    pub const fn first_seen(
+        now_s: u64,
+        idle_s: u64,
+        last_move: i64,
+        group: Group,
+        line_at_s: Option<u64>,
+    ) -> Self {
+        let age = if idle_s <= SEEN_LATE_S {
+            idle_s
         } else {
-            self.cause.group()
+            LINE_AFTER_S
+        };
+        let since_s = now_s.saturating_sub(age);
+        Self {
+            since_s,
+            last_move,
+            waits_since_s: match group {
+                Group::Wait => Some(since_s),
+                Group::Act => None,
+            },
+            line_at_s,
+            told_at_s: None,
         }
+    }
+
+    /// Notes the cause's group on one more look. A worker that waited for [`LINE_AFTER_S`] or longer and can act now gets
+    /// a new clock, line and push; a shorter wait, such as a shell that ran for a moment, changes nothing.
+    pub fn observe(&mut self, now_s: u64, group: Group) {
+        match group {
+            Group::Wait => {
+                self.waits_since_s.get_or_insert(now_s);
+            }
+            Group::Act => {
+                if let Some(since) = self.waits_since_s.take()
+                    && now_s.saturating_sub(since) >= LINE_AFTER_S
+                {
+                    self.since_s = now_s;
+                    self.line_at_s = None;
+                    self.told_at_s = None;
+                }
+            }
+        }
+    }
+
+    /// Seconds the stall has lasted.
+    #[must_use]
+    pub const fn age_s(&self, now_s: u64) -> u64 {
+        now_s.saturating_sub(self.since_s)
+    }
+
+    /// Seconds since the user was last told of it.
+    #[must_use]
+    pub fn told_ago_s(&self, now_s: u64) -> Option<u64> {
+        self.told_at_s.map(|at| now_s.saturating_sub(at))
+    }
+}
+
+/// Whether a prompt is a line headwork typed into the session, whichever stage typed it.
+#[must_use]
+pub fn is_headwork_line(prompt: &str) -> bool {
+    prompt.trim_start().starts_with("headwork: ")
+}
+
+/// Whether a prompt is only a terminal's reply to a query, not typed by the user.
+///
+/// Such as the Primary Device Attributes answer `[?61;6;7;21;22;23;24;28;32;42c` (its `ESC` often lost on the way), a
+/// cursor position report or a focus event.
+#[must_use]
+pub fn is_terminal_reply(prompt: &str) -> bool {
+    let text = prompt.trim().trim_start_matches('\u{1b}');
+    let Some(body) = text.strip_prefix('[') else {
+        return false;
+    };
+    let Some(final_byte) = body.chars().last() else {
+        return false;
+    };
+    let params = body
+        .strip_suffix(final_byte)
+        .unwrap_or_default()
+        .trim_start_matches(['?', '>', '=']);
+    let numeric = params.chars().all(|c| c.is_ascii_digit() || c == ';');
+    match final_byte {
+        'c' => numeric,
+        'R' | 'n' => numeric && !params.is_empty(),
+        'I' | 'O' => params.is_empty(),
+        _ => false,
     }
 }
 
 /// The step due for a quiet worker, if any.
 ///
 /// The user is told before a line that is also due, and whether or not the line could be typed. Lines go only to tasks
-/// that are `working` or `in_review`; the user also hears of a `merged` one. A part gets no line for a stall with nothing
-/// pending or an open pull request.
+/// that are `working` or `in_review`; the user also hears of a `merged` one and of one whose `closing` hangs. A part gets
+/// no line for a stall with nothing pending or an open pull request.
 #[must_use]
 pub fn next_step(worker: &QuietWorker<'_>) -> Option<Step> {
     let cause = worker.cause;
     let watched = matches!(
         worker.state,
-        TaskState::Working | TaskState::InReview | TaskState::Merged
+        TaskState::Working | TaskState::InReview | TaskState::Merged | TaskState::Closing
     );
     if !watched || !cause.told() || cause.left_to_stand(worker.keep) {
         return None;
@@ -495,7 +619,7 @@ pub fn next_step(worker: &QuietWorker<'_>) -> Option<Step> {
         && !worker.line_typed
         && worker.can_type
         && worker.stalled_s >= LINE_AFTER_S
-        && worker.state != TaskState::Merged
+        && matches!(worker.state, TaskState::Working | TaskState::InReview)
         && !(worker.part && cause.quiet_without_work());
     line.then_some(Step::Nudge)
 }
@@ -859,7 +983,7 @@ mod tests {
                 })
             };
             let typed = matches!(state, TaskState::Working | TaskState::InReview);
-            let told = typed || state == TaskState::Merged;
+            let told = typed || matches!(state, TaskState::Merged | TaskState::Closing);
             assert_eq!(at(LINE_AFTER_S), typed.then_some(Step::Nudge), "{state}");
             assert_eq!(at(ASK_AFTER_S), told.then_some(Step::AskUser), "{state}");
         }
@@ -883,6 +1007,88 @@ mod tests {
         assert!(
             table.contains("| own-job | wait | not here | none |"),
             "{table}"
+        );
+    }
+
+    #[test]
+    fn terminal_replies_are_told_from_typed_text() {
+        let table: &[(&str, bool)] = &[
+            ("[?61;6;7;21;22;23;24;28;32;42c", true),
+            ("\u{1b}[?61;6;7;21;22;23;24;28;32;42c\n", true),
+            ("[>0;10;1c", true),
+            ("[12;40R", true),
+            ("[I", true),
+            ("[c", true),
+            ("fix the c", false),
+            ("[ ] todo c", false),
+            ("[?abc", false),
+            ("[", false),
+            ("", false),
+            ("[1;2x", false),
+            ("[O", true),
+            ("[R", false),
+            ("[n", false),
+            ("[?61;6c tail", false),
+        ];
+        for (text, expected) in table {
+            assert_eq!(is_terminal_reply(text), *expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_headwork_line_is_told_from_typed_text() {
+        assert!(is_headwork_line(
+            "headwork: review 4 finished: read its result."
+        ));
+        assert!(!is_headwork_line("fix the headwork: config"));
+    }
+
+    #[test]
+    fn a_stall_found_late_still_gets_its_line_before_its_push() {
+        let now = 1_000_000;
+        for (idle, age) in [
+            (LINE_AFTER_S, LINE_AFTER_S),
+            (SEEN_LATE_S, SEEN_LATE_S),
+            (SEEN_LATE_S + 1, LINE_AFTER_S),
+            (9 * HOUR, LINE_AFTER_S),
+        ] {
+            let stall = Stall::first_seen(now, idle, 7, Group::Act, None);
+            assert_eq!(stall.age_s(now), age, "quiet for {idle}");
+            assert_eq!(stall.waits_since_s, None, "acts");
+        }
+    }
+
+    #[test]
+    fn a_long_wait_that_ends_starts_a_new_clock_and_a_short_one_does_not() {
+        let typed = Stall {
+            line_at_s: Some(10),
+            told_at_s: Some(20),
+            ..Stall::first_seen(LINE_AFTER_S, LINE_AFTER_S, 7, Group::Act, None)
+        };
+        for (waited, fresh) in [(LINE_AFTER_S - 1, false), (LINE_AFTER_S, true)] {
+            let mut stall = typed.clone();
+            stall.observe(5000, Group::Wait);
+            stall.observe(5000 + waited - 1, Group::Wait);
+            stall.observe(5000 + waited, Group::Act);
+            if fresh {
+                assert_eq!(stall.age_s(5000 + waited), 0, "a new clock");
+                assert_eq!((stall.line_at_s, stall.told_at_s), (None, None));
+            } else {
+                assert_eq!(stall, typed, "the same stall");
+            }
+        }
+        let mut waited = Stall::first_seen(9000, LINE_AFTER_S, 7, Group::Wait, None);
+        waited.observe(9001, Group::Act);
+        assert_eq!(waited.age_s(9001), 0, "it waited since the stall began");
+    }
+
+    #[test]
+    fn the_docs_show_this_table() {
+        let docs = include_str!("../../../docs/quiet-workers.md").replace("\r\n", "\n");
+        assert!(
+            docs.contains(&markdown()),
+            "docs/quiet-workers.md must hold this table:\n{}",
+            markdown()
         );
     }
 

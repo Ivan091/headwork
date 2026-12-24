@@ -150,7 +150,7 @@ pub fn listed_for_standing(kind: &str, verdict: Option<&StuckVerdict>) -> bool {
     ];
     kind == FindingId::Stuck.as_str()
         && verdict.is_some_and(|verdict| {
-            verdict.needs_action && quiet.iter().all(|cause| cause.word() != verdict.word)
+            verdict.acts && quiet.iter().all(|cause| cause.word() != verdict.word)
         })
 }
 
@@ -1170,7 +1170,6 @@ mod tests {
             ("stuck", Some(verdict(StuckCause::OwnJob)), false),
             ("stuck", None, false),
             ("rules-stale", None, false),
-            ("idle-slot", None, false),
             ("merged-idle", None, false),
             ("reported-idle", None, false),
             ("no-such-rule", None, false),

@@ -1,8 +1,8 @@
 //! The tick's decisions (design section 3.4), as pure functions over the facts it gathers: disk levels, runaway
-//! output, stuck sessions, spawn timeouts, ask reminders and the merged grace.
+//! output, spawn timeouts, ask reminders and the merged grace.
 
 use crate::config::WatchConfig;
-use crate::vocabulary::{FindingId, TaskState};
+use crate::vocabulary::FindingId;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -17,14 +17,6 @@ pub struct Limits {
     pub growth: u64,
     /// A single file of this many bytes counts as runaway output.
     pub file: u64,
-    /// Seconds without a hook event before a session may be stuck.
-    pub stuck_after: u64,
-    /// Seconds a `merged` session may sit idle before it stops counting toward the In progress limit; `None` never frees it.
-    pub idle_free_merged: Option<u64>,
-    /// Seconds an `in_review` session may sit idle before it stops counting toward the In progress limit; `None` never frees it.
-    pub idle_free_review: Option<u64>,
-    /// Seconds a `working` session may sit quiet with nothing pending before the task is parked as a backlog item; `None` never parks it.
-    pub idle_park_working: Option<u64>,
     /// Seconds a spawning task may take to report `SessionStart`.
     pub spawn_timeout: u64,
     /// Seconds an ask may wait before each reminder.
@@ -69,16 +61,11 @@ impl Limits {
     pub fn from_config(watch: &WatchConfig) -> Self {
         let gib = |n: u32| u64::from(n) * GIB;
         let minutes = |n: u32| u64::from(n) * 60;
-        let optional = |n: u32| (n > 0).then(|| minutes(n));
         Self {
             disk_warn: gib(watch.disk_warn_gb),
             disk_stop: gib(watch.disk_stop_gb),
             growth: gib(watch.growth_limit_gb_per_min),
             file: gib(watch.file_limit_gb),
-            stuck_after: minutes(watch.stuck_after_min),
-            idle_free_merged: optional(watch.idle_free_merged_min),
-            idle_free_review: optional(watch.idle_free_review_min),
-            idle_park_working: optional(watch.idle_park_working_min),
             spawn_timeout: u64::from(watch.spawn_timeout_s),
             ask_remind: minutes(watch.ask_remind_min),
             merged_grace: minutes(watch.merged_grace_min),
@@ -155,80 +142,6 @@ pub fn runaway(
 #[must_use]
 pub const fn spawn_timed_out(age_s: u64, limits: &Limits) -> bool {
     age_s >= limits.spawn_timeout
-}
-
-/// What the stuck check makes of a working session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stuck {
-    /// Recently active, or a tool runs: nothing to do.
-    No,
-    /// Quiet for too long and no earlier look at its screen: look now and compare next time.
-    Sample,
-    /// Quiet for too long and the screen is unchanged since the last look.
-    Yes,
-}
-
-/// Decides the stuck check. `idle_s` is the time since the last hook event; `screen_unchanged` is `None` when the
-/// screen was not looked at before; `after_s` is how long a quiet session may sit before it counts.
-#[must_use]
-pub const fn stuck_after(
-    idle_s: Option<u64>,
-    screen_unchanged: Option<bool>,
-    after_s: u64,
-) -> Stuck {
-    let quiet = match idle_s {
-        Some(idle) => idle >= after_s,
-        None => false,
-    };
-    if !quiet {
-        return Stuck::No;
-    }
-    match screen_unchanged {
-        Some(true) => Stuck::Yes,
-        Some(false) | None => Stuck::Sample,
-    }
-}
-
-/// Seconds a `working` session may sit quiet with nothing pending before it is parked as a backlog item; `None` when
-/// the state never parks (or the limit is off).
-#[must_use]
-pub const fn idle_park_after(state: TaskState, limits: &Limits) -> Option<u64> {
-    match state {
-        TaskState::Working => limits.idle_park_working,
-        TaskState::Queued
-        | TaskState::Spawning
-        | TaskState::NeedsUser
-        | TaskState::InReview
-        | TaskState::Merged
-        | TaskState::Closing
-        | TaskState::Parking
-        | TaskState::Closed
-        | TaskState::Dropped
-        | TaskState::Failed
-        | TaskState::Interrupted
-        | TaskState::Parked => None,
-    }
-}
-
-/// Seconds a session in `state` may sit idle at its prompt before it stops counting toward the In progress limit; `None` when the state
-/// never frees one (or the limit is off).
-#[must_use]
-pub const fn idle_free_after(state: TaskState, limits: &Limits) -> Option<u64> {
-    match state {
-        TaskState::InReview => limits.idle_free_review,
-        TaskState::Merged => limits.idle_free_merged,
-        TaskState::Queued
-        | TaskState::Spawning
-        | TaskState::Working
-        | TaskState::NeedsUser
-        | TaskState::Closing
-        | TaskState::Parking
-        | TaskState::Closed
-        | TaskState::Dropped
-        | TaskState::Failed
-        | TaskState::Interrupted
-        | TaskState::Parked => None,
-    }
 }
 
 /// Whether an ask waiting `age_s` seconds, last notified `since_notified_s` seconds ago (none: never), is due a
@@ -417,10 +330,8 @@ pub enum TickStage {
     ReapStray,
     /// The ending of a session that writes a runaway file or whose volume is full.
     RunawayKill,
-    /// The line typed into a stuck session's pane.
-    Nudge,
-    /// The one line typed into a session that sat quiet at its prompt, and the one push when it stays quiet.
-    QuietNudge,
+    /// The one line typed into a quiet worker's pane and the pushes about it (`crate::quiet`).
+    Quiet,
     /// The close of dropped tasks, with their sessions and worktrees.
     DroppedClose,
     /// The ending of a session that never started within the spawn timeout.
@@ -431,16 +342,12 @@ pub enum TickStage {
 
 impl TickStage {
     /// Whether the stage acts: the closing stages do, being the same checked close `done` makes and touching only the task's
-    /// own session and worktree, and the two nudges, which type one line into an idle prompt; every other stage stays in
+    /// own session and worktree, and the quiet stage, which types one line into an idle prompt; every other stage stays in
     /// shadow mode.
     #[must_use]
     pub const fn acts(self) -> bool {
         match self {
-            Self::MergedGrace
-            | Self::ReportedDone
-            | Self::ClosingSession
-            | Self::Nudge
-            | Self::QuietNudge => true,
+            Self::MergedGrace | Self::ReportedDone | Self::ClosingSession | Self::Quiet => true,
             Self::ReapStray
             | Self::RunawayKill
             | Self::DroppedClose
@@ -527,8 +434,7 @@ mod tests {
             TickStage::MergedGrace,
             TickStage::ReportedDone,
             TickStage::ClosingSession,
-            TickStage::Nudge,
-            TickStage::QuietNudge,
+            TickStage::Quiet,
         ] {
             assert!(stage.acts(), "{stage:?} acts");
         }
@@ -571,10 +477,6 @@ mod tests {
         disk_stop: 5,
         growth: 100,
         file: 1000,
-        stuck_after: 60,
-        idle_free_merged: Some(120),
-        idle_free_review: None,
-        idle_park_working: None,
         spawn_timeout: 120,
         ask_remind: 600,
         merged_grace: 300,
@@ -629,67 +531,6 @@ Is this a project you created or one you trust?
     }
 
     #[test]
-    fn the_stuck_threshold_is_the_one_given() {
-        for (idle, same, after, expected) in [
-            (Some(59), Some(true), 60, Stuck::No),
-            (Some(60), Some(true), 60, Stuck::Yes),
-            (Some(60), None, 60, Stuck::Sample),
-            (Some(100), Some(true), 0, Stuck::Yes),
-            (None, Some(true), 0, Stuck::No),
-        ] {
-            assert_eq!(
-                stuck_after(idle, same, after),
-                expected,
-                "{idle:?} {same:?} {after}"
-            );
-        }
-    }
-
-    #[test]
-    fn only_working_parks_and_a_zero_limit_is_off() {
-        let limits = Limits::from_config(&WatchConfig::default());
-        assert_eq!(limits.idle_park_working, Some(7200), "default 120 min");
-        for state in TaskState::ALL {
-            let expected = (*state == TaskState::Working).then_some(7200);
-            assert_eq!(idle_park_after(*state, &limits), expected, "{state}");
-        }
-        let off = WatchConfig {
-            idle_park_working_min: 0,
-            ..WatchConfig::default()
-        };
-        assert_eq!(Limits::from_config(&off).idle_park_working, None, "off");
-    }
-
-    #[test]
-    fn only_merged_and_in_review_free_a_slot_when_idle() {
-        let limits = Limits {
-            idle_free_merged: Some(10),
-            idle_free_review: Some(20),
-            ..LIMITS
-        };
-        for state in TaskState::ALL {
-            let expected = if *state == TaskState::InReview {
-                Some(20)
-            } else if *state == TaskState::Merged {
-                Some(10)
-            } else {
-                None
-            };
-            assert_eq!(idle_free_after(*state, &limits), expected, "{state}");
-        }
-        assert_eq!(
-            idle_free_after(TaskState::Merged, &LIMITS),
-            Some(120),
-            "merged"
-        );
-        assert_eq!(
-            idle_free_after(TaskState::InReview, &LIMITS),
-            None,
-            "review off"
-        );
-    }
-
-    #[test]
     fn runaway_is_size_or_growth() {
         for (size, previous, elapsed, expected) in [
             (50, None, 60, None),
@@ -718,23 +559,6 @@ Is this a project you created or one you trust?
     fn the_spawn_timeout_is_inclusive() {
         assert!(!spawn_timed_out(119, &LIMITS), "just under");
         assert!(spawn_timed_out(120, &LIMITS), "at the limit");
-    }
-
-    #[test]
-    fn a_session_is_stuck_only_when_quiet_idle_and_unchanged() {
-        for (idle, same, expected) in [
-            (None, None, Stuck::No),
-            (Some(59), Some(true), Stuck::No),
-            (Some(60), None, Stuck::Sample),
-            (Some(60), Some(false), Stuck::Sample),
-            (Some(600), Some(true), Stuck::Yes),
-        ] {
-            assert_eq!(
-                stuck_after(idle, same, LIMITS.stuck_after),
-                expected,
-                "idle {idle:?}, unchanged {same:?}"
-            );
-        }
     }
 
     #[test]
@@ -806,7 +630,7 @@ Is this a project you created or one you trust?
             "0 tells once"
         );
         assert_eq!(
-            retell_after(&watch, FindingId::IdleSlot),
+            retell_after(&watch, FindingId::RulesStale),
             Some(6 * 3600),
             "others keep the default"
         );
@@ -819,16 +643,6 @@ Is this a project you created or one you trust?
     fn limits_convert_the_config_units() {
         let limits = Limits::from_config(&WatchConfig::default());
         assert_eq!(limits.disk_warn, 15 * GIB, "disk warning");
-        assert_eq!(limits.stuck_after, 30 * 60, "stuck after");
-        assert_eq!(limits.idle_free_merged, Some(30 * 60), "idle free merged");
-        assert_eq!(limits.idle_free_review, Some(60 * 60), "idle free review");
-        let off = Limits::from_config(&WatchConfig {
-            idle_free_merged_min: 0,
-            idle_free_review_min: 0,
-            ..WatchConfig::default()
-        });
-        assert_eq!(off.idle_free_merged, None, "merged off");
-        assert_eq!(off.idle_free_review, None, "review off");
         assert_eq!(limits.spawn_timeout, 120, "spawn timeout");
         assert_eq!(limits.ask_remind, 120 * 60, "ask reminder");
         assert_eq!(limits.merged_grace, 10 * 60, "merged grace");

@@ -20,8 +20,18 @@ enum Snapshot {
     Fresh,
 }
 
+/// What a test does while a screen is read, as a hook that runs at the same time would.
+struct DuringRead(Box<dyn FnOnce()>);
+
+impl std::fmt::Debug for DuringRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DuringRead")
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
+    during_read: Option<DuringRead>,
     next: u32,
     workspaces: Vec<Workspace>,
     trees: Vec<(WorkspaceId, PaneTree)>,
@@ -257,6 +267,11 @@ impl FakeHost {
     /// Makes reading this surface's screen fail from now on, as a host that errors on one pane does.
     pub fn fail_screen(&self, surface: &SurfaceId) {
         self.state.borrow_mut().unreadable.push(surface.clone());
+    }
+
+    /// Runs `action` once while the next screen is read: what happens between a caller's look and what it does then.
+    pub fn during_next_read(&self, action: impl FnOnce() + 'static) {
+        self.state.borrow_mut().during_read = Some(DuringRead(Box::new(action)));
     }
 
     /// Makes [`TerminalHost::session_deleted`] answer `deleted`.
@@ -670,6 +685,10 @@ impl TerminalHost for FakeHost {
 
     fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
         self.record(format!("read-screen {surface} {lines}"));
+        let during = self.state.borrow_mut().during_read.take();
+        if let Some(DuringRead(action)) = during {
+            action();
+        }
         if self.state.borrow().unreadable.contains(surface) {
             return Err(HostError::Failed {
                 command: format!("read-screen {surface}"),

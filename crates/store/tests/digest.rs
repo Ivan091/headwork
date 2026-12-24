@@ -490,18 +490,17 @@ fn closed_for_you_leaves_out_a_close_older_than_a_day_and_keeps_an_orphan_event_
 }
 
 #[test]
-fn a_stuck_finding_shows_its_cause_and_next_action_informational_or_not() {
+fn a_stuck_finding_shows_its_cause_and_next_action_whether_or_not_it_can_act() {
     let (mut store, config) = store();
     let task = task(&mut store, &config, "one");
-    for (key, informational) in [("stuck:a", false), ("stuck:b", true)] {
+    for (key, acts) in [("stuck:a", true), ("stuck:b", false)] {
         let verdict = headwork_core::stuck::StuckVerdict {
             word: "w".to_owned(),
             cause: "ended its turn".to_owned(),
             next_action: "nudge it".to_owned(),
-            informational,
-            needs_action: false,
-            told: None,
-            nudged: Vec::new(),
+            acts,
+            state: None,
+            stall: None,
         };
         store
             .raise_finding(

@@ -1,5 +1,7 @@
 # 2026-12-17: The tick types one line into a quiet session, then pushes once
 
+Superseded by `2026-12-24-one-tick-stage-for-quiet-workers.md`.
+
 Item #814, part 2 of the plan for #811 (workers sit quiet in a not-done state until the user types). Part 1 (#813,
 `2026-12-17-stop-gate-three-ways-out.md`) tightened the Stop gate. It cannot catch a turn that dies with no `Stop` hook,
 a stop the `MAX_BLOCKS` cap lets through, or a task in review whose worker waits for a word that nobody gives. The tick is

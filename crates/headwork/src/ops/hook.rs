@@ -294,7 +294,10 @@ pub fn run_hook(
     match event {
         HookEvent::SessionStart => session_start(store, &call),
         HookEvent::UserPromptSubmit => prompt(store, &call),
-        HookEvent::PreToolUse => pre_tool(store, &call),
+        HookEvent::PreToolUse => {
+            drop(end_stall(store, &call));
+            pre_tool(store, &call)
+        }
         HookEvent::PostToolUse => post_tool(store, &call),
         HookEvent::Stop => {
             let reply = stop(store, &call)?;
@@ -311,6 +314,24 @@ pub fn run_hook(
         }
         HookEvent::SessionEnd => session_end(store, &call),
     }
+}
+
+/// Logs the first tool call after a stall was put on record, so the tick sees that the session moved: most tools leave no
+/// event (`docs/quiet-workers.md`). A push logs its own. The caller
+/// ignores a failure: it costs at most one push too many, and must never keep the call from its guards.
+fn end_stall(store: &Store, call: &Call<'_>) -> Result<()> {
+    let tool = call.text("tool_name").unwrap_or_default();
+    if tool == "PushNotification" || !store.stall_unmoved(&call.session.id)? {
+        return Ok(());
+    }
+    store.append_event(
+        Actor::Hook,
+        call.session.task_id,
+        Some(&call.session.id),
+        EVENT_TOOL_PRE,
+        &json!({ "tool": tool }),
+    )?;
+    Ok(())
 }
 
 /// The event a hook of a nested `claude` logs: one that a session's tool started, whose `session_id` is neither the
@@ -748,8 +769,8 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let text = call.text("prompt").unwrap_or_default();
     let kind = Notice::of(text);
     let typed_comment = headwork_core::pr_comments::is_typed_line(text);
-    let quiet_line = headwork_core::ladder::is_headwork_line(text)
-        || headwork_core::ladder::is_terminal_reply(text);
+    let quiet_line = headwork_core::quiet::is_headwork_line(text)
+        || headwork_core::quiet::is_terminal_reply(text);
     let notification = kind.is_some() || typed_comment || quiet_line;
     let head = (kind.is_none() && text.trim_start().starts_with('<'))
         .then(|| text.trim_start().chars().take(120).collect::<String>());

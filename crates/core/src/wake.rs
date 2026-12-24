@@ -12,7 +12,7 @@ pub struct PartFacts {
     pub state: TaskState,
     /// The lead's open review, when the part is its current reviewer: the review's id and state.
     pub review: Option<(i64, ReviewState)>,
-    /// The part's live session had no hook event for [`crate::ladder::QUIET_NUDGE_S`], no ask of it is open, it does not
+    /// The part's live session had no hook event for [`crate::quiet::LINE_AFTER_S`], no ask of it is open, it does not
     /// wait on a dialog, and it runs no job, background work or shell.
     pub quiet: bool,
 }

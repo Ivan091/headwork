@@ -37,7 +37,7 @@ calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Five stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The other two type one line into an idle prompt and nothing more: the per-cause nudge and the quiet nudge (below). Reaping strays, runaway kills, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`, `docs/decisions/2026-12-17-tick-nudge-acts.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
+Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Four stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The fourth, `quiet`, types one line into an idle prompt and tells the user (`docs/quiet-workers.md`). Reaping strays, runaway kills, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -143,11 +143,11 @@ push = "failures"
 - `all` (the default): every finding that carries a notice pushes, as before.
 - `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
   disk stop, runaway file, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
-  and epic or item runner trouble. Every other finding (`stuck`, `idle-slot`, `merged-idle`, `rules-stale`,
+  and epic or item runner trouble. Every other finding (`merged-idle`, `rules-stale`,
   ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
   `finding_hours`, but pushes nothing.
 - Under both, asks and their reminders, the daily digest push (`push`), the stall push for a chain, the
-  push outbox and the update-failed notice are unchanged. A stuck session that needs action goes to the notifier as the `stuck` finding.
+  push outbox, the update-failed notice and the push about a quiet worker (`docs/quiet-workers.md`) are unchanged.
 
 The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
 
@@ -472,32 +472,9 @@ was the `Log` rule `stop-wait-unwatched` until 2026-12-17 (`docs/decisions/2026-
 `docs/decisions/2026-12-17-stop-gate-three-ways-out.md`).
 ## A quiet session: one line, then one push
 
-A worker whose turn ended with nothing running and no ask open sits at its prompt until the user types. The Stop gate
-(`docs/headwork-guard-rules.md`) refuses most such stops; the tick's `quiet_nudge` stage catches the rest (a turn that died
-with no `Stop` hook, the stop `MAX_BLOCKS` lets through, a task in review that waits for a word nobody gives). It is
-`TickStage::QuietNudge`, which acts (`docs/decisions/2026-12-17-tick-nudge-acts.md`).
-
-- After 20 minutes without a hook event the tick types one line and Enter into the pane and logs `quiet-nudge`: "headwork:
-  you stopped with nothing running and no ask open: carry on, ask with AskUserQuestion, or call done." With an open pull
-  request: "...: merge it (merge auto) or ask Review."
-- A lead with open parts none of which will wake it gets the `part-quiet` line instead: "headwork: `<part>` will not wake
-  you: `<why>`; message it or drop it with `part_drop`." A review that waits on the lead's answers, finished or failed gets
-  that cause's own line, unless a part will wake the lead. The quiet nudge and the per-cause nudge never type one cause
-  twice into one stall.
-- Which part wakes its lead is one rule, shared with the Stop gate (`core::wake`,
-  `docs/decisions/2026-12-24-a-part-that-wakes-its-lead.md`): the reviewer of an open review until its findings are
-  delivered, else any part that is not failed, dropped, interrupted or closing (a closing part counts once the lead's pull request merged and none is left open),
-  and not quiet (a failed or interrupted reviewer of an open review is never judged quiet). Quiet is 20 minutes without a hook event, no ask open, no dialog waiting, and no job,
-  background work or shell; a part with no live session or an unknown `claude` pid is never quiet.
-- It types only when the screen shows the empty idle prompt (no dialog, no draft, no busy phrase), no ask is open, the
-  session is not marked `session-waiting`, and the task is in `working`, `in_review` or `merged`, not a part and not
-  `keep`. The cause must be `nothing-pending`, `pr-open`, `part-quiet`, `review-findings`, `review-finished` or
-  `review-failed`; a running job, a live wait or shell, a part that will wake the lead and a review under way are never
-  nudged.
-- If the session is still quiet 20 minutes after the line, one push goes out through the `stuck` notifier naming the task and
-  the last line on the screen, and `quiet-push` is logged. One line and one push per stall; a session that worked after the
-  line and went quiet again starts a new stall.
-- Nothing ends or restarts a session that stays quiet after the push, and nothing fails its task (`docs/decisions/2026-12-24-restart-ladder-deleted.md`).
+The tick stage `quiet` types one line after 20 quiet minutes and tells the user at 40: `docs/quiet-workers.md` holds the table of
+causes, times and lines and every neighbouring clock. Which part wakes its lead is one rule, shared with the Stop gate
+(`core::wake`, `docs/decisions/2026-12-24-a-part-that-wakes-its-lead.md`).
 
 `headwork usage --stalls [--since 7d] [--json]` measures the same thing from the outside: each quiet gap of 30 minutes or
 more of a worker session with the task's state, what let the stop through and what ended it, and the gaps and hours per

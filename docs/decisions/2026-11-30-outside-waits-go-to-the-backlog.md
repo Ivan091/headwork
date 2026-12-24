@@ -1,5 +1,7 @@
 # A task that waits on an outside event goes to the backlog (2026-11-30)
 
+The tick bullet is superseded by `2026-12-24-one-tick-stage-for-quiet-workers.md`.
+
 Backlog #304, from `notes/stuck-agents-analysis-2026-11-30.md` (P7): 84 quiet hours in 8 days came from tasks whose
 rest waited on something the user does outside (an account, a clip, a platform review) with no ask open.
 
