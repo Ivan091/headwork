@@ -49,6 +49,7 @@ pub mod verdict;
 pub mod video_flow;
 pub mod vocabulary;
 pub mod wait;
+pub mod wake;
 pub mod watch;
 pub mod wip;
 

@@ -36,6 +36,7 @@ use headwork_core::numbers::reads_ticket_tables;
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
+use headwork_core::wake::LeadParts;
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
     TaskState,
@@ -2484,15 +2485,12 @@ fn close_after_done(store: &mut Store, call: &Call<'_>, facts: &StopFacts<'_>) -
         .map(|error| format!("{error:#}"))
 }
 
-/// Whether the task is a lead with a live part, or a part's lead whose review runs in a part.
-fn waits_for_part(store: &Store, task: Option<&Task>) -> Result<bool> {
-    Ok(match task {
-        Some(task) if task.shape.is_lead() => store.live_parts(task.id)? > 0,
-        Some(task) if super::review::reviewable(task) => store
-            .open_review(task.id)?
-            .is_some_and(|review| review.task_id == task.id && review.part_id.is_some()),
-        Some(_) | None => false,
-    })
+/// What the parts of the stopping session's task come to (`headwork_core::wake`).
+fn parts_of_task(store: &Store, call: &Call<'_>) -> Result<LeadParts> {
+    call.task.map_or_else(
+        || Ok(LeadParts::default()),
+        |task| super::wake::lead_parts(store, task, &|| call.env.slots.processes()),
+    )
 }
 
 /// Whether `claude` runs a shell for the session, read from the process tree only when the stop would otherwise be
@@ -2541,6 +2539,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Some(_) | None => (Vec::new(), 0),
     };
     let listed = (!fresh.is_empty()).then(|| super::pr_comments::describe(&fresh));
+    let parts = parts_of_task(store, call)?;
     let facts = StopFacts {
         role: call.session.role,
         task: call.task.map(|task| task.state),
@@ -2557,7 +2556,8 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             None => false,
         },
         background_live: turn.background,
-        waiting_part: waits_for_part(store, call.task)?,
+        waiting_part: parts.wakes,
+        stalled_part: parts.stalled.as_ref(),
         review_requested: match call.task {
             Some(task) if super::review::reviewable(task) => {
                 store.open_review(task.id)?.is_some_and(|review| {

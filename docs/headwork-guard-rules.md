@@ -22,12 +22,14 @@ These are the rules the user's machine already enforced.
 
 `stop-unfinished` lets a worker of an open task (working, in review or merged) end its turn by one of three ways out only:
 it is done (the `done` tool, or the close a `report done` runs at this stop), an ask of it or its task is open now (an `AskUserQuestion`, or the headwork `await_input` tool, which opens a free-text ask of kind `input` and notifies the user), or
-something running will wake it (a live `headwork wait`, a running job, a live part, or background work: a start since
+something running will wake it (a live `headwork wait`, a running job, a part that will wake it (`core::wake`,
+`docs/decisions/2026-12-24-a-part-that-wakes-its-lead.md`), or background work: a start since
 the session began whose final notification has not come, a subagent of the session that a `SendMessage` set running
 again included, or a shell `claude` runs for it). A turn-wide ask already
 answered, a `report blocked` and a user who typed lately are no ways out. Review parts, `keep` tasks, the desk and the
 console are exempt; explorers and analyzers are covered. Its refusal names the ways out (leaving a pull request
-open only when an open one is what the task waits on) and, when one exists, the first
+open only when an open one is what the task waits on), any open part that will not wake it with the reason and the way
+out (`review_resolve`, a message, `part_drop`) and, when one exists, the first
 target nothing watches with its `headwork wait` command (what `stop-wait-unwatched` said before it was folded in). After
 `MAX_BLOCKS` (3) refusals in a row the stop goes through. `stop-merged-not-done` is its refusal for a task whose pull
 request merged and that has no unwatched target left, and is enforced with it

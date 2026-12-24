@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::digest::age;
 use crate::vocabulary::{ReviewState, TaskState};
+use crate::wake::StalledPart;
 use crate::watch::{Screen, idle_prompt};
 use crate::{ChecksState, Mergeable};
 
@@ -32,8 +33,10 @@ pub struct StuckFacts {
     pub own_job: bool,
     /// The session has a background task or a shell of its own that runs.
     pub background_wait: bool,
-    /// The task has a part that is not closed.
+    /// The task has a part that will wake it (`crate::wake`).
     pub live_part: bool,
+    /// The task has open parts, none of which will wake it: the one to name.
+    pub stalled_part: Option<StalledPart>,
     /// The newest review the task leads, or the open review it is the reviewer part of.
     pub review: Option<ReviewView>,
     /// A recorded pull request of the task that was merged.
@@ -66,8 +69,10 @@ pub enum StuckCause {
     OwnJob,
     /// A background task or shell of the session runs.
     BackgroundWait,
-    /// A part of the task is alive.
+    /// A part of the task will wake it.
     LivePart,
+    /// The task has open parts and none will wake it.
+    PartQuiet(StalledPart),
     /// The reviewer part waits on its lead.
     ReviewerWaitsOnLead(i64),
     /// A review is under way.
@@ -154,8 +159,12 @@ impl StuckVerdict {
 }
 
 impl StuckCause {
-    /// Picks the cause in order: an open ask, a job or background wait, the review, a live part, the pull request, a job
-    /// that ended, a dependency that merged, a dependency still waited on.
+    /// The word of [`Self::PartQuiet`].
+    pub const PART_QUIET: &'static str = "part-quiet";
+
+    /// Picks the cause in order: an open ask, a job or background wait, a review the task must act on, parts that will not
+    /// wake it, the review under way, a part that will, the pull request, a job that ended, a dependency that merged, a
+    /// dependency still waited on.
     #[must_use]
     pub fn of(facts: &StuckFacts) -> Self {
         if let Some((ask, waiting_s)) = facts.open_ask {
@@ -167,10 +176,20 @@ impl StuckCause {
         if facts.background_wait {
             return Self::BackgroundWait;
         }
-        if let Some(cause) = facts
+        let review = facts
             .review
-            .and_then(|review| Self::of_review(review, facts.merged_pr.is_some()))
-        {
+            .and_then(|review| Self::of_review(review, facts.merged_pr.is_some()));
+        let waiting = matches!(
+            review,
+            Some(Self::ReviewRunning(_) | Self::ReviewerWaitsOnLead(_))
+        );
+        if !waiting && let Some(cause) = review.clone() {
+            return cause;
+        }
+        if let Some(part) = &facts.stalled_part {
+            return Self::PartQuiet(part.clone());
+        }
+        if let Some(cause) = review {
             return cause;
         }
         if facts.live_part {
@@ -246,6 +265,7 @@ impl StuckCause {
                 | Self::ReviewFindingsWait(_)
                 | Self::ReviewFinished(_)
                 | Self::ReviewFailed(_)
+                | Self::PartQuiet(_)
                 | Self::PrMerged(_)
                 | Self::PrConflicting(_)
                 | Self::PrChecksFailing(_)
@@ -261,6 +281,7 @@ impl StuckCause {
             Self::OwnJob => "own-job",
             Self::BackgroundWait => "background-wait",
             Self::LivePart => "live-part",
+            Self::PartQuiet(_) => Self::PART_QUIET,
             Self::ReviewerWaitsOnLead(_) => "reviewer-waits",
             Self::ReviewRunning(_) => "review-running",
             Self::ReviewNeverStarted(_) => "review-never-started",
@@ -297,6 +318,12 @@ impl StuckCause {
             Self::LivePart => (
                 "waiting on a live part".to_owned(),
                 "none: the part's report wakes it".to_owned(),
+            ),
+            Self::PartQuiet(part) => (
+                format!("{} will not wake it: {}", part.name, part.why),
+                part.way_out()
+                    .unwrap_or("wait for headwork to close it")
+                    .to_owned(),
             ),
             Self::ReviewerWaitsOnLead(id) => (
                 format!("review {id}: the reviewer waits on its lead's answers"),
@@ -412,6 +439,7 @@ impl StuckCause {
             | Self::OwnJob
             | Self::BackgroundWait
             | Self::LivePart
+            | Self::PartQuiet(_)
             | Self::ReviewerWaitsOnLead(_)
             | Self::ReviewRunning(_)
             | Self::ReviewNeverStarted(_)
@@ -430,6 +458,7 @@ impl StuckCause {
 )]
 mod tests {
     use super::*;
+    use crate::wake::NoWake;
 
     fn cause(facts: &StuckFacts) -> StuckCause {
         StuckCause::of(facts)
@@ -984,5 +1013,76 @@ mod tests {
                 .is_some_and(|line| line.contains("--force-with-lease")),
             "conflict"
         );
+    }
+
+    fn stalled() -> StalledPart {
+        StalledPart {
+            name: "demo-sand-review".to_owned(),
+            why: NoWake::Quiet,
+        }
+    }
+
+    #[test]
+    fn parts_that_will_not_wake_come_after_a_review_to_act_on_and_before_one_under_way() {
+        let with = |state, merged_pr| {
+            cause(&StuckFacts {
+                review: Some(lead(state, true)),
+                stalled_part: Some(stalled()),
+                merged_pr,
+                open_pr: Some(3),
+                ..StuckFacts::default()
+            })
+        };
+        assert_eq!(
+            with(ReviewState::Delivered, None),
+            StuckCause::ReviewFindingsWait(4),
+            "findings"
+        );
+        assert_eq!(
+            with(ReviewState::Done, None),
+            StuckCause::ReviewFinished(4),
+            "finished"
+        );
+        assert_eq!(
+            with(ReviewState::Failed, None),
+            StuckCause::ReviewFailed(4),
+            "failed"
+        );
+        for state in [ReviewState::Running, ReviewState::Rechecking] {
+            assert_eq!(
+                with(state, Some(3)),
+                StuckCause::PartQuiet(stalled()),
+                "{state}"
+            );
+        }
+        assert_eq!(
+            with(ReviewState::Done, Some(3)),
+            StuckCause::PartQuiet(stalled()),
+            "done and merged"
+        );
+        let asked = StuckFacts {
+            stalled_part: Some(stalled()),
+            open_ask: Some((1, 2)),
+            ..StuckFacts::default()
+        };
+        assert_eq!(cause(&asked).word(), "open-ask", "an ask first");
+        let background = StuckFacts {
+            stalled_part: Some(stalled()),
+            background_wait: true,
+            ..StuckFacts::default()
+        };
+        assert_eq!(
+            cause(&background),
+            StuckCause::BackgroundWait,
+            "background first"
+        );
+    }
+
+    #[test]
+    fn a_quiet_part_needs_action() {
+        let got = StuckCause::PartQuiet(stalled());
+        assert!(got.needs_action(), "action");
+        assert!(!got.informational(), "told");
+        assert_eq!(got.nudge(), None, "only the quiet nudge types it");
     }
 }

@@ -3002,7 +3002,7 @@ impl<'b> Run<'_, 'b> {
         let snapshot = std::cell::OnceCell::new();
         let slots = self.t.slots;
         let procs = || snapshot.get_or_init(|| slots.processes()).clone();
-        for state in [TaskState::Working, TaskState::InReview] {
+        for state in [TaskState::Working, TaskState::InReview, TaskState::Merged] {
             for id in self.store.tasks_in(state)? {
                 if let Err(error) = self.quiet_task(id, &procs) {
                     self.error(
@@ -3046,7 +3046,17 @@ impl<'b> Run<'_, 'b> {
         let busy =
             super::waiting::busy_facts(self.store, id, &session.id, session.claude_pid, procs)?;
         let (cause, _) = self.stuck_verdict(id, &session, busy)?;
-        if !ladder::quiet_nudges(cause.word()) {
+        if !ladder::quiet_nudges(cause.word())
+            || matches!(
+                cause,
+                StuckCause::ReviewFindingsWait(_)
+                    | StuckCause::ReviewFinished(_)
+                    | StuckCause::ReviewFailed(_)
+            ) && super::wake::lead_parts(self.store, &task, procs)?.wakes
+        {
+            return Ok(());
+        }
+        if step == QuietStep::Nudge && self.typed_in_stall(id, EVENT_NUDGE, cause.word(), idle_s)? {
             return Ok(());
         }
         let surface = SurfaceId(surface.to_owned());
@@ -3057,6 +3067,19 @@ impl<'b> Run<'_, 'b> {
             QuietStep::Nudge => self.type_quiet_line(&task, &session, &cause, &surface, &screen),
             QuietStep::Push => self.push_quiet(&task, &session, &cause, &screen),
         }
+    }
+
+    /// Whether the last line of `event` typed to the task named the cause `word` and the session has done nothing since:
+    /// the quiet nudge and the per-cause nudge never type one cause twice into one stall.
+    fn typed_in_stall(&self, id: TaskId, event: &str, word: &str, idle_s: u64) -> Result<bool> {
+        let Some(age) = self.store.seconds_since_event(id, event)? else {
+            return Ok(false);
+        };
+        Ok(idle_s.saturating_add(ladder::SAME_STALL_SLACK_S) >= age
+            && self
+                .store
+                .last_task_event_data(id, event)?
+                .is_some_and(|data| data["cause"] == word))
     }
 
     fn type_quiet_line(
@@ -3351,6 +3374,8 @@ impl<'b> Run<'_, 'b> {
             .iter()
             .rev()
             .find(|pr| pr.state == PullState::Open.as_str());
+        let slots = self.t.slots;
+        let parts = super::wake::lead_parts(self.store, &task, &|| slots.processes())?;
         let review = match self.store.open_review_of_part(id)? {
             Some(review) => Some((review, true)),
             None => self
@@ -3370,7 +3395,8 @@ impl<'b> Run<'_, 'b> {
             own_job: busy.running_job,
             background_wait: busy.background_work
                 || (busy.shell_running && session.claude_pid.is_some()),
-            live_part: busy.live_part,
+            live_part: parts.wakes,
+            stalled_part: parts.stalled,
             review,
             merged_pr,
             open_pr,
@@ -3408,6 +3434,12 @@ impl<'b> Run<'_, 'b> {
         if let Some(before) = previous {
             verdict.told = before.told;
             verdict.nudged = before.nudged;
+        }
+        if let Some(idle_s) = self.store.session_clock(&session.id)?.idle_age_s
+            && self.typed_in_stall(id, EVENT_QUIET_NUDGE, cause.word(), idle_s)?
+            && !verdict.nudged.iter().any(|word| word == cause.word())
+        {
+            verdict.nudged.push(cause.word().to_owned());
         }
         Ok((cause, verdict))
     }

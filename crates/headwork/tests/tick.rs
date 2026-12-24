@@ -7286,28 +7286,16 @@ mod nudges {
         run_tick(&mut w);
         assert_eq!(state(&w, &lead), TaskState::InReview, "in review");
         quiet_since_hours(&w, &session, 2);
-        run_tick(&mut w);
-        let report = run_tick(&mut w);
-        assert_nudged_once(
-            &w,
-            &surface,
-            "headwork: review 1 finished: read its result, then report and call done.",
-            "review-finished",
+        four_ticks(&mut w);
+        let line = "headwork: review 1 finished: read its result, then report and call done.";
+        assert_eq!(
+            typed(&w),
+            [format!("send {surface} {line}")],
+            "the quiet nudge and the per-cause nudge type one cause once"
         );
-        assert!(!idle_marked(&w, &session), "the slot is kept for the nudge");
-        assert!(
-            !report
-                .lines
-                .iter()
-                .any(|line| line.rule == FindingId::IdleSlot),
-            "{:?}",
-            report.lines
-        );
-        for _ in 0..4 {
-            run_tick(&mut w);
-        }
-        assert!(idle_marked(&w, &session), "freed once nudged");
-        assert_eq!(typed(&w).len(), 1, "not nudged again: {:?}", typed(&w));
+        assert_eq!(count(&w, "quiet-nudge"), 1, "the quiet nudge was first");
+        assert_eq!(count(&w, "nudge"), 0, "no second line");
+        assert!(idle_marked(&w, &session), "freed once typed");
     }
 
     #[test]
@@ -10934,6 +10922,201 @@ mod quiet_nudges {
         run_tick(&mut w);
         assert!(!notified(&w, "stayed quiet"), "{:?}", w.host.calls());
         assert_eq!(quiet_events(&w, "quiet-push"), 0);
+    }
+}
+
+mod quiet_parts {
+    use super::*;
+
+    const IDLE_SCREEN: &str = "────\n> \n────\n  ? for shortcuts";
+
+    struct Gap {
+        w: World,
+        lead: Task,
+        surface: SurfaceId,
+        part: Task,
+        part_session: String,
+        review: i64,
+    }
+
+    fn quiet_for(w: &World, session: &str, minutes: u32) {
+        db(w)
+            .execute(
+                &format!(
+                    "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE id = ?1"
+                ),
+                [session],
+            )
+            .unwrap();
+    }
+
+    fn set_state(w: &World, task: &Task, state: &str) {
+        db(w)
+            .execute(
+                "UPDATE tasks SET state = ?1 WHERE id = ?2",
+                rusqlite::params![state, task.id.0],
+            )
+            .unwrap();
+    }
+
+    fn gap(review_state: &str) -> Gap {
+        let mut w = world_extra(false, LEADS);
+        w.limits.stuck_after = 0;
+        w.limits.idle_free_merged = None;
+        let (lead, session) = working(&mut w, "sand");
+        let surface = stuck_surface(&w, &session);
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        let (part, part_session) = working_part(&mut w, &lead, "part");
+        let review = w
+            .store
+            .request_review(
+                lead.id,
+                "code",
+                headwork_core::review::Level::Standard,
+                "",
+                Actor::User,
+            )
+            .unwrap();
+        w.store
+            .set_review_target(review.id, Some(part.id), "base", "head", Actor::Tick)
+            .unwrap();
+        set_review_state(&w, review_state);
+        quiet_for(&w, &session, 21);
+        Gap {
+            w,
+            lead,
+            surface,
+            part,
+            part_session,
+            review: review.id,
+        }
+    }
+
+    fn typed(w: &World, surface: &SurfaceId) -> Vec<String> {
+        let start = format!("send {surface} headwork: ");
+        w.host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with(&start))
+            .collect()
+    }
+
+    fn quiet_line(gap: &Gap) -> String {
+        format!(
+            "send {} headwork: {} will not wake you: it has been quiet with nothing running; message it or drop it with \
+             `part_drop`.",
+            gap.surface, gap.part.name
+        )
+    }
+
+    #[test]
+    fn a_merged_lead_is_told_when_its_rechecking_reviewer_goes_quiet() {
+        let mut gap = gap("rechecking");
+        set_state(&gap.w, &gap.lead, "merged");
+        quiet_for(&gap.w, &gap.part_session, 5);
+        run_tick(&mut gap.w);
+        assert!(
+            typed(&gap.w, &gap.surface).is_empty(),
+            "an active reviewer wakes the lead"
+        );
+        quiet_for(&gap.w, &gap.part_session, 21);
+        run_tick(&mut gap.w);
+        run_tick(&mut gap.w);
+        assert_eq!(typed(&gap.w, &gap.surface), [quiet_line(&gap)]);
+    }
+
+    #[test]
+    fn a_quiet_part_waiting_on_the_user_or_running_work_is_not_quiet() {
+        let mut gap = gap("running");
+        quiet_for(&gap.w, &gap.part_session, 40);
+        open_ask(&mut gap.w, &gap.part, &gap.part_session);
+        run_tick(&mut gap.w);
+        assert!(typed(&gap.w, &gap.surface).is_empty(), "an ask");
+        db(&gap.w)
+            .execute("UPDATE asks SET state = 'answered'", [])
+            .unwrap();
+        set_state(&gap.w, &gap.part, "working");
+        let child = sleeper();
+        let argv = vec!["train".to_owned()];
+        gap.w
+            .store
+            .register_job(
+                &NewJob {
+                    task_id: Some(gap.part.id),
+                    session_id: Some(&gap.part_session),
+                    project: "demo",
+                    label: "training",
+                    park_policy: ParkPolicy::Finish,
+                    argv: &argv,
+                    cwd: ".",
+                    pid: Some(child.id()),
+                    identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                    checkpoint_path: None,
+                    gate: None,
+                    restart: false,
+                    log_path: "train.log",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        gap.w.children.push(child);
+        quiet_for(&gap.w, &gap.part_session, 40);
+        run_tick(&mut gap.w);
+        assert!(typed(&gap.w, &gap.surface).is_empty(), "a job");
+    }
+
+    #[test]
+    fn a_merged_lead_is_told_about_a_failed_part_beside_a_finished_review() {
+        let mut gap = gap("done");
+        set_state(&gap.w, &gap.lead, "merged");
+        set_state(&gap.w, &gap.part, "failed");
+        gap.w
+            .store
+            .record_pr(
+                gap.lead.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 9,
+                    url: "https://github.com/acme/demo/pull/9",
+                    state: "merged",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        run_tick(&mut gap.w);
+        let lines = typed(&gap.w, &gap.surface);
+        assert_eq!(
+            lines,
+            [format!(
+                "send {} headwork: {} will not wake you: it failed; message it or drop it with `part_drop`.",
+                gap.surface, gap.part.name
+            )]
+        );
+    }
+
+    #[test]
+    fn a_lead_whose_reviewer_is_closing_is_told_its_review_finished() {
+        let mut gap = gap("done");
+        set_state(&gap.w, &gap.part, "closing");
+        run_tick(&mut gap.w);
+        assert_eq!(
+            typed(&gap.w, &gap.surface),
+            [format!(
+                "send {} headwork: review {} finished: read its result, then report and call done.",
+                gap.surface, gap.review
+            )]
+        );
+    }
+
+    #[test]
+    fn a_finished_review_is_not_typed_while_a_part_will_wake_the_lead() {
+        let mut gap = gap("done");
+        run_tick(&mut gap.w);
+        assert!(
+            typed(&gap.w, &gap.surface).is_empty(),
+            "{:?}",
+            gap.w.host.calls()
+        );
     }
 }
 

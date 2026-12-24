@@ -4570,6 +4570,136 @@ fn a_lead_with_a_live_part_may_stop_and_wait() {
     );
 }
 
+fn reviewed_by_part(w: &mut World, state: &str) -> (i64, Task) {
+    let part = w.part("review");
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    w.store
+        .set_review_target(review.id, Some(part.id), "base", "head", Actor::Tick)
+        .unwrap();
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE reviews SET state = ?1 WHERE id = ?2",
+        rusqlite::params![state, review.id],
+    )
+    .unwrap();
+    (review.id, part)
+}
+
+fn set_task_state(w: &World, task: &Task, state: &str) {
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET state = ?1 WHERE id = ?2",
+            rusqlite::params![state, task.id.0],
+        )
+        .unwrap();
+}
+
+fn refused_stop(w: &mut World) -> Option<String> {
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" }));
+    let before = w.denies().len();
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "The part runs." }),
+    );
+    (w.denies().len() > before).then(|| {
+        w.events()
+            .into_iter()
+            .rfind(|event| event.kind == "deny" || event.kind == "would-deny")
+            .and_then(|event| event.data["reason"].as_str().map(str::to_owned))
+            .unwrap()
+    })
+}
+
+#[test]
+fn a_lead_whose_review_delivered_may_not_sit_and_wait() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let (review, part) = reviewed_by_part(&mut w, "delivered");
+    let reason = refused_stop(&mut w).unwrap();
+    assert!(
+        reason.contains(&format!(
+            "{} will not wake you: review {review} delivered its findings",
+            part.name
+        )) && reason.contains("review_resolve"),
+        "{reason}"
+    );
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" }));
+    w.hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "tool_name": "Agent",
+            "tool_input": { "run_in_background": true, "prompt": "fix the findings" },
+            "tool_response": { "agentId": "a1" },
+        }),
+    );
+    let before = w.denies().len();
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "The subagents fix them." }),
+    );
+    assert_eq!(
+        w.denies().len(),
+        before,
+        "fixing subagents in the background wake the lead"
+    );
+}
+
+#[test]
+fn a_failed_part_is_named_and_its_lead_may_drop_it() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let part = w.part("review");
+    set_task_state(&w, &part, "failed");
+    let reason = refused_stop(&mut w).unwrap();
+    assert!(
+        reason.contains(&format!("{} will not wake you: it failed", part.name))
+            && reason.contains("part_drop"),
+        "{reason}"
+    );
+    let (is_error, text) = w.tool(
+        worker_identity(&w),
+        "part_drop",
+        &json!({ "name": "review" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(w.store.task(part.id).unwrap().state, TaskState::Closed);
+}
+
+#[test]
+fn a_closing_reviewer_does_not_excuse_a_lead_with_an_open_pull_request() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let (_, part) = reviewed_by_part(&mut w, "done");
+    set_task_state(&w, &part, "closing");
+    w.store
+        .record_pr(
+            w.task.id,
+            &headwork_store::PrSeen {
+                repo: "acme/demo",
+                number: 9,
+                url: "https://github.com/acme/demo/pull/9",
+                state: "open",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    set_task_state(&w, &w.task, "in_review");
+    let reason = refused_stop(&mut w).unwrap();
+    assert!(
+        reason.contains("headwork wait") && !reason.contains("will not wake you"),
+        "{reason}"
+    );
+    set_task_state(&w, &w.task, "merged");
+    assert!(
+        refused_stop(&mut w).is_none(),
+        "a merged lead waits for its closing part"
+    );
+}
+
 #[test]
 fn the_rules_follow_the_tasks_shape() {
     let mut w = world(LEADS, false);
