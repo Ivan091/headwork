@@ -10943,6 +10943,7 @@ mod stall_report {
     use headwork_core::stalls::{LetThrough, PromptKind};
     use headwork_core::usage::UsageConfig;
 
+    /// Backdates from the session's start, not from `now`, so that the gaps between a session's events are exact.
     fn event_seconds_ago(
         w: &World,
         task: &Task,
@@ -10957,10 +10958,11 @@ mod stall_report {
         db(w)
             .execute(
                 &format!(
-                    "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds_ago} seconds')
+                    "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ',
+                         (SELECT started_at FROM sessions WHERE id = ?1), '-{seconds_ago} seconds')
                      WHERE id = (SELECT max(id) FROM events)"
                 ),
-                [],
+                [session],
             )
             .unwrap();
     }
