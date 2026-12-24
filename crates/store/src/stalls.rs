@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use headwork_core::TaskState;
 use headwork_core::stalls::{Activity, ActivityKind, PromptKind, SessionTrace, Span};
 
-use crate::{BACKGROUND_MAX_AGE, EVENT_OUTPUT_ADDED, EVENT_SESSION_END};
-use rusqlite::params;
+use crate::graph::SUPERSEDED_AT;
+use crate::hooks::EVENT_ASK_SUPERSEDED;
+use crate::{BACKGROUND_MAX_AGE, EVENT_DENY, EVENT_SESSION_END, EVENT_STOP, EVENT_WOULD_DENY};
+use rusqlite::{Row, params};
 
 use crate::{Store, StoreError};
 
@@ -40,11 +42,10 @@ fn activity_of(kind: &str, data: &serde_json::Value) -> Option<ActivityKind> {
                 && data.get("key").is_none_or(serde_json::Value::is_null),
         },
         "tool-pre" => ActivityKind::Tool { background: false },
-        "report" => ActivityKind::Report {
-            closing: matches!(
-                data.get("status").and_then(serde_json::Value::as_str),
-                Some("blocked" | "done")
-            ),
+        "report" => ActivityKind::Report,
+        EVENT_STOP => ActivityKind::Stopped,
+        EVENT_DENY | EVENT_WOULD_DENY => ActivityKind::Refused {
+            stop: data.get("hook").and_then(serde_json::Value::as_str) == Some("Stop"),
         },
         "ask-opened" => ActivityKind::AskOpened,
         "ask-answered" => ActivityKind::AskAnswered,
@@ -149,17 +150,23 @@ impl Store {
         )?)
     }
 
-    /// The activity of every worker session of a code, review, explore or plain task, with the intervals that hold a
-    /// session still: asks of the task, `headwork wait` runs of the session and jobs of the task.
+    /// The activity of every worker session of a code, explore or plain task, with the intervals that hold a session
+    /// still (asks of the task, `headwork wait` runs of the session and jobs of the task) and the states of its parts.
+    /// The sessions the Stop gate exempts are left out: review tasks and standing ones.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn stall_traces(&self) -> Result<Vec<SessionTrace>, StoreError> {
         let mut traces: BTreeMap<String, (i64, SessionTrace)> = BTreeMap::new();
+        let stops_since: Option<i64> = self.conn.query_row(
+            &format!("SELECT MIN({EPOCH}) FROM events WHERE type = ?1"),
+            params![EVENT_STOP],
+            |row| row.get(0),
+        )?;
         let mut sessions = self.conn.prepare(
             "SELECT s.id, t.id, t.project || '-' || t.slug FROM sessions s JOIN tasks t ON t.id = s.task_id
-             WHERE s.role = 'worker' AND t.kind IN ('code', 'review', 'explore', 'task')",
+             WHERE s.role = 'worker' AND t.kind IN ('code', 'explore', 'task') AND t.keep = 0",
         )?;
         for row in sessions.query_map([], |row| {
             Ok((
@@ -182,7 +189,8 @@ impl Store {
                         waits: Vec::new(),
                         jobs: Vec::new(),
                         background: Vec::new(),
-                        reports: Vec::new(),
+                        parts: Vec::new(),
+                        stops_since,
                     },
                 ),
             );
@@ -205,7 +213,8 @@ impl Store {
         let mut events = self.conn.prepare(&format!(
             "SELECT session_id, type, {EPOCH}, data FROM events
              WHERE session_id IS NOT NULL
-               AND type IN ('prompt', 'tool-used', 'tool-pre', 'report', 'ask-opened', 'ask-answered', 'session-end')
+               AND type IN ('prompt', 'tool-used', 'tool-pre', 'report', 'ask-opened', 'ask-answered', 'session-end',
+                            '{EVENT_STOP}', '{EVENT_DENY}', '{EVENT_WOULD_DENY}')
              ORDER BY id"
         ))?;
         for row in events.query_map([], |row| {
@@ -320,30 +329,6 @@ impl Store {
                 .max(start);
             close(traces, &session, start, end);
         }
-        self.add_reports(traces)
-    }
-
-    fn add_reports(
-        &self,
-        traces: &mut BTreeMap<String, (i64, SessionTrace)>,
-    ) -> Result<(), StoreError> {
-        let mut reports = self.conn.prepare(&format!(
-            "SELECT json_extract(data, '$.task'), {EPOCH} FROM events
-             WHERE type = '{EVENT_OUTPUT_ADDED}' AND json_extract(data, '$.kind') = 'report'
-               AND json_extract(data, '$.task') IS NOT NULL"
-        ))?;
-        let mut by_task: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
-        for row in
-            reports.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
-        {
-            let (task, at) = row?;
-            by_task.entry(task).or_default().push(at);
-        }
-        for (task, trace) in traces.values_mut() {
-            if let Some(times) = by_task.get(task) {
-                trace.reports.clone_from(times);
-            }
-        }
         Ok(())
     }
 
@@ -352,34 +337,31 @@ impl Store {
         traces: &mut BTreeMap<String, (i64, SessionTrace)>,
         by_task: &BTreeMap<i64, Vec<String>>,
     ) -> Result<(), StoreError> {
-        let mut states = self.conn.prepare(&format!(
-            "SELECT task_id, {EPOCH}, json_extract(data, '$.to') FROM events
-             WHERE type = 'transition' AND task_id IS NOT NULL ORDER BY id"
-        ))?;
-        for row in states.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })? {
-            let (task, at, to) = row?;
-            let Some(state) = to.and_then(|text| text.parse::<TaskState>().ok()) else {
-                continue;
-            };
-            for session in by_task.get(&task).into_iter().flatten() {
-                if let Some((_, trace)) = traces.get_mut(session) {
-                    trace.states.push((at, state));
-                }
-            }
+        let states = self.task_states()?;
+        let mut parts = self
+            .conn
+            .prepare("SELECT parent_id, id FROM tasks WHERE parent_id IS NOT NULL ORDER BY id")?;
+        let mut parts_of: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        for row in parts.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
+            let (parent, part) = row?;
+            parts_of.entry(parent).or_default().push(part);
         }
-        let mut asks = self.conn.prepare(
-            "SELECT task_id, CAST(strftime('%s', created_at) AS INTEGER),
-                    CASE WHEN answered_at IS NOT NULL THEN CAST(strftime('%s', answered_at) AS INTEGER)
-                         WHEN state IN ('pending', 'open') THEN NULL
-                         ELSE CAST(strftime('%s', created_at) AS INTEGER) END
-             FROM asks WHERE task_id IS NOT NULL",
-        )?;
+        for (task, trace) in traces.values_mut() {
+            trace.states = states.get(task).cloned().unwrap_or_default();
+            trace.parts = parts_of
+                .get(task)
+                .into_iter()
+                .flatten()
+                .filter_map(|part| states.get(part).cloned())
+                .collect();
+        }
+        let mut asks = self.conn.prepare(&format!(
+            "SELECT a.task_id, CAST(strftime('%s', a.created_at) AS INTEGER),
+                    CASE WHEN a.answered_at IS NOT NULL THEN CAST(strftime('%s', a.answered_at) AS INTEGER)
+                         WHEN a.state IN ('pending', 'open') THEN NULL
+                         ELSE CAST(strftime('%s', COALESCE({SUPERSEDED_AT}, a.created_at)) AS INTEGER) END
+             FROM asks a WHERE a.task_id IS NOT NULL",
+        ))?;
         let mut jobs = self.conn.prepare(
             "SELECT task_id, CAST(strftime('%s', started_at) AS INTEGER),
                     CASE WHEN ended_at IS NOT NULL THEN CAST(strftime('%s', ended_at) AS INTEGER)
@@ -387,15 +369,19 @@ impl Store {
                          ELSE NULL END
              FROM jobs WHERE task_id IS NOT NULL",
         )?;
-        for (statement, is_ask) in [(&mut asks, true), (&mut jobs, false)] {
-            for row in statement.query_map(params![], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            })? {
-                let (task, start, end) = row?;
+        let spans = |row: &Row<'_>| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        };
+        let asks = asks
+            .query_map(params![EVENT_ASK_SUPERSEDED], spans)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let jobs = jobs.query_map([], spans)?.collect::<Result<Vec<_>, _>>()?;
+        for (rows, is_ask) in [(asks, true), (jobs, false)] {
+            for (task, start, end) in rows {
                 let span = Span {
                     start,
                     end: end.unwrap_or(i64::MAX),
@@ -412,6 +398,27 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    fn task_states(&self) -> Result<BTreeMap<i64, Vec<(i64, TaskState)>>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT task_id, {EPOCH}, json_extract(data, '$.to') FROM events
+             WHERE type = 'transition' AND task_id IS NOT NULL ORDER BY id"
+        ))?;
+        let mut states: BTreeMap<i64, Vec<(i64, TaskState)>> = BTreeMap::new();
+        for row in statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })? {
+            let (task, at, to) = row?;
+            if let Some(state) = to.and_then(|text| text.parse::<TaskState>().ok()) {
+                states.entry(task).or_default().push((at, state));
+            }
+        }
+        Ok(states)
     }
 }
 

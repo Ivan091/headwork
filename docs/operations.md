@@ -478,9 +478,12 @@ with no `Stop` hook, the stop `MAX_BLOCKS` lets through, a task in review that w
 - The ladder's restart and Opus retry stay in shadow mode (`would-ladder`); `pr-open` never restarts.
 
 `headwork usage --stalls [--since 7d] [--json]` measures the same thing from the outside: each quiet gap of 30 minutes or
-more of a worker session with the task's state, what let the stop through (`user_present`, `in_review, log only`,
-`asked-answered`, `report blocked/done`, `merged, log only`, `other`) and what ended it, and the gaps and hours per cause.
-Gaps with an ask open, a live `headwork wait`, a running job or background work with no notification yet are left out.
+more of a worker session with the task's state, what let the stop through and what ended it, and the gaps and hours per
+cause. The causes, the first that applies: `lead, part open` (a part of the task was not closed when the gap began),
+`turn died` (no Stop let the turn end after the last prompt; only for gaps after the first Stop the store recorded),
+`3 refusals` (the Stop gate had refused three times in the turn) and `other`. A Stop and a refusal count as activity, so a
+long running turn is not quiet. Gaps with an ask open, a live `headwork wait`, a running job or background work with no
+notification yet are left out, and so are review parts and standing sessions, which the Stop gate exempts.
 
 ## Migration on this machine (step 0)
 

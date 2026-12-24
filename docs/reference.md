@@ -976,7 +976,7 @@ Tokens spent by every Claude session, read from Claude Code's transcripts: one l
 - `--backfill`: Read every transcript on disk from its start (safe to repeat: each response is stored once)
 - `--no-read`: Report what is stored without reading the transcripts first
 - `--gaps`: List what transcripts cannot show, so the totals are not read as complete
-- `--stalls`: List the quiet gaps of 30 min or more on worker sessions instead of tokens (`--since` defaults to 7d): what let the stop through and what ended the gap; gaps with an ask open, a live wait, background work or a job are left out
+- `--stalls`: List the quiet gaps of 30 min or more on worker sessions instead of tokens (`--since` defaults to 7d): what let the stop through and what ended the gap; gaps with an ask open, a live wait, background work or a job are left out, and so are review parts and standing sessions
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 

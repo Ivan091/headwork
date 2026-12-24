@@ -713,7 +713,8 @@ enum Command {
         #[arg(long)]
         gaps: bool,
         /// List the quiet gaps of 30 min or more on worker sessions instead of tokens (`--since` defaults to 7d): what let
-        /// the stop through and what ended the gap; gaps with an ask open, a live wait, background work or a job are left out.
+        /// the stop through and what ended the gap; gaps with an ask open, a live wait, background work or a job are left out,
+        /// and so are review parts and standing sessions.
         #[arg(long, conflicts_with_all = ["backfill", "gaps", "unmanaged", "task"])]
         stalls: bool,
         /// Print JSON instead of text.

@@ -2,20 +2,19 @@
 //!
 //! A stall is a stretch of at least [`MIN_GAP_S`] between a worker session's last activity and the prompt that ended it,
 //! on an open task, with no ask open, no `headwork wait`, no background work and no running job in it. Each stall names
-//! what let the stop through, as the Stop gate saw it, and what ended it. The functions are pure: the store hands over
-//! the events and intervals of each session.
+//! what let the stop through, by the Stop gate's rules, and what ended it. The sessions the gate exempts (review parts
+//! and standing sessions) are not handed over. The functions are pure: the store hands over the events and intervals of
+//! each session.
 
 use std::fmt;
 
 use serde::Serialize;
 
+use crate::guard::stop::MAX_BLOCKS;
 use crate::vocabulary::TaskState;
 
 /// The shortest quiet gap that counts, in seconds.
 pub const MIN_GAP_S: i64 = 1800;
-
-/// How long after the user's last prompt the user still counted as present, in seconds.
-pub const USER_PRESENT_S: i64 = 300;
 
 /// A prompt, by who sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -60,10 +59,14 @@ pub enum ActivityKind {
         /// The tool started background work.
         background: bool,
     },
-    /// The worker reported; whether the status was `blocked` or `done`.
-    Report {
-        /// The status was `blocked` or `done`.
-        closing: bool,
+    /// The worker reported.
+    Report,
+    /// The Stop gate let the turn end.
+    Stopped,
+    /// A hook refused something, or would have.
+    Refused {
+        /// The Stop hook refused to let the turn end.
+        stop: bool,
     },
     /// An ask was opened.
     AskOpened,
@@ -114,36 +117,32 @@ pub struct SessionTrace {
     pub jobs: Vec<Span>,
     /// When background work with an id ran: from its start to the notification, stop or session end that ended it.
     pub background: Vec<Span>,
-    /// When a report was stored on the task's ticket.
-    pub reports: Vec<i64>,
+    /// Every transition of each part of the task into a state, oldest first, one list per part.
+    pub parts: Vec<Vec<(i64, TaskState)>>,
+    /// When the store first recorded that a Stop let a turn end, in any session.
+    pub stops_since: Option<i64>,
 }
 
-/// What let the worker stop, as the Stop gate saw it.
+/// What let the worker stop, by the Stop gate's rules. The first that applies is named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LetThrough {
-    /// The user had typed within [`USER_PRESENT_S`].
-    UserPresent,
-    /// An ask was answered earlier in the turn.
-    AskedAnswered,
-    /// The worker reported `blocked` or `done` in the turn.
-    Reported,
-    /// The task was merged, where only a log rule fired.
-    Merged,
-    /// The task was in review, where only a log rule fired.
-    InReview,
+    /// The task is a lead and one of its parts was not closed when the gap began.
+    LeadPartOpen,
+    /// No Stop let the turn end between the last prompt and the end of the gap.
+    TurnDied,
+    /// The Stop gate had refused [`MAX_BLOCKS`] times in the turn.
+    ThreeRefusals,
     /// None of these.
     Other,
 }
 
 impl LetThrough {
     /// Every value, in print order.
-    pub const ALL: [Self; 6] = [
-        Self::UserPresent,
-        Self::InReview,
-        Self::AskedAnswered,
-        Self::Reported,
-        Self::Merged,
+    pub const ALL: [Self; 4] = [
+        Self::LeadPartOpen,
+        Self::TurnDied,
+        Self::ThreeRefusals,
         Self::Other,
     ];
 
@@ -151,11 +150,9 @@ impl LetThrough {
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
-            Self::UserPresent => "user_present",
-            Self::AskedAnswered => "asked-answered",
-            Self::Reported => "report blocked/done",
-            Self::Merged => "merged, log only",
-            Self::InReview => "in_review, log only",
+            Self::LeadPartOpen => "lead, part open",
+            Self::TurnDied => "turn died",
+            Self::ThreeRefusals => "3 refusals",
             Self::Other => "other",
         }
     }
@@ -214,48 +211,42 @@ fn turn_start(before: &[Activity]) -> usize {
         .map_or(0, |index| index + 1)
 }
 
-fn let_through(
-    trace: &SessionTrace,
-    before: &[Activity],
-    gap_start: i64,
-) -> (LetThrough, Option<TaskState>) {
-    let state = state_at(&trace.states, gap_start);
-    let last_user = before
+fn part_open(trace: &SessionTrace, at: i64) -> bool {
+    trace
+        .parts
         .iter()
-        .rposition(|a| a.kind == ActivityKind::Prompt(PromptKind::User));
-    let user_present =
-        last_user.is_some_and(|index| gap_start - before[index].at <= USER_PRESENT_S);
-    let first = turn_start(before);
-    let turn = &before[first..];
-    let turn_from = if first == 0 {
-        i64::MIN
-    } else {
-        before[first - 1].at
-    };
-    let asked = turn
+        .any(|states| state_at(states, at).is_some_and(|state| state != TaskState::Closed))
+}
+
+fn turn_died(trace: &SessionTrace, before: &[Activity], gap_start: i64) -> bool {
+    let prompted = before
         .iter()
-        .any(|a| matches!(a.kind, ActivityKind::AskOpened | ActivityKind::AskAnswered));
-    let reported = turn
-        .iter()
-        .any(|a| a.kind == ActivityKind::Report { closing: true })
-        || trace
-            .reports
+        .rposition(|a| matches!(a.kind, ActivityKind::Prompt(_)))
+        .map_or(0, |index| index + 1);
+    trace.stops_since.is_some_and(|first| gap_start > first)
+        && before[prompted..]
             .iter()
-            .any(|at| *at >= turn_from && *at <= gap_start);
-    let why = if user_present {
-        LetThrough::UserPresent
-    } else if asked {
-        LetThrough::AskedAnswered
-    } else if reported {
-        LetThrough::Reported
-    } else if state == Some(TaskState::Merged) {
-        LetThrough::Merged
-    } else if state == Some(TaskState::InReview) {
-        LetThrough::InReview
+            .all(|a| a.kind != ActivityKind::Stopped)
+}
+
+fn refused_out(before: &[Activity]) -> bool {
+    let refusals = before[turn_start(before)..]
+        .iter()
+        .filter(|a| a.kind == ActivityKind::Refused { stop: true })
+        .count();
+    u32::try_from(refusals).map_or(true, |refusals| refusals >= MAX_BLOCKS)
+}
+
+fn let_through(trace: &SessionTrace, before: &[Activity], gap_start: i64) -> LetThrough {
+    if part_open(trace, gap_start) {
+        LetThrough::LeadPartOpen
+    } else if turn_died(trace, before, gap_start) {
+        LetThrough::TurnDied
+    } else if refused_out(before) {
+        LetThrough::ThreeRefusals
     } else {
         LetThrough::Other
-    };
-    (why, state)
+    }
 }
 
 fn background_pending(trace: &SessionTrace, before: &[Activity], gap_start: i64) -> bool {
@@ -273,7 +264,9 @@ fn background_pending(trace: &SessionTrace, before: &[Activity], gap_start: i64)
             ActivityKind::Prompt(PromptKind::Notification) => pending -= 1,
             ActivityKind::Prompt(_)
             | ActivityKind::Tool { background: false }
-            | ActivityKind::Report { .. }
+            | ActivityKind::Report
+            | ActivityKind::Stopped
+            | ActivityKind::Refused { .. }
             | ActivityKind::AskOpened
             | ActivityKind::AskAnswered => {}
         }
@@ -300,14 +293,13 @@ pub fn stalls_of(trace: &SessionTrace, from: i64, to: i64) -> Vec<Stall> {
         if held || background_pending(trace, before, last.at) {
             continue;
         }
-        let (why, state) = let_through(trace, before, last.at);
         found.push(Stall {
             task: trace.task.clone(),
             session: trace.session.clone(),
             from: last.at,
             to: next.at,
-            state,
-            let_through: why,
+            state: state_at(&trace.states, last.at),
+            let_through: let_through(trace, before, last.at),
             ended_by,
         });
     }
@@ -368,7 +360,8 @@ mod tests {
             waits: Vec::new(),
             jobs: Vec::new(),
             background: Vec::new(),
-            reports: Vec::new(),
+            parts: Vec::new(),
+            stops_since: None,
         }
     }
 
@@ -384,39 +377,165 @@ mod tests {
         assert_eq!(stalls_of(&t, 0, i64::MAX).len(), 0);
     }
 
-    #[test]
-    fn the_user_just_present_let_the_stop_through() {
-        let t = trace(vec![user(0), tool(100, false), user(100 + 2 * H)]);
-        let stall = only(&t);
-        assert_eq!(stall.let_through, LetThrough::UserPresent);
-        assert_eq!(stall.seconds(), 2 * H);
-        assert_eq!(stall.ended_by, PromptKind::User);
+    fn stopped(at_s: i64) -> Activity {
+        at(at_s, ActivityKind::Stopped)
+    }
+
+    fn refused(at_s: i64) -> Activity {
+        at(at_s, ActivityKind::Refused { stop: true })
     }
 
     #[test]
-    fn an_answered_ask_a_report_and_the_state_are_told_apart() {
-        let work = tool(10_000, false);
-        let asked = trace(vec![
-            user(0),
-            at(5000, ActivityKind::AskAnswered),
-            work,
-            user(10_000 + H),
-        ]);
-        assert_eq!(only(&asked).let_through, LetThrough::AskedAnswered);
-        let reported = trace(vec![
-            user(0),
-            at(5000, ActivityKind::Report { closing: true }),
-            work,
-            user(10_000 + H),
-        ]);
-        assert_eq!(only(&reported).let_through, LetThrough::Reported);
-        let mut review = trace(vec![user(0), work, user(10_000 + H)]);
-        review.states.push((9000, TaskState::InReview));
-        assert_eq!(only(&review).let_through, LetThrough::InReview);
-        review.states.push((9500, TaskState::Merged));
-        assert_eq!(only(&review).let_through, LetThrough::Merged);
-        let plain = trace(vec![user(0), work, user(10_000 + H)]);
-        assert_eq!(only(&plain).let_through, LetThrough::Other);
+    fn a_gap_names_its_end_and_its_length() {
+        let t = trace(vec![user(0), tool(100, false), user(100 + 2 * H)]);
+        let stall = only(&t);
+        assert_eq!(stall.let_through, LetThrough::Other);
+        assert_eq!(stall.seconds(), 2 * H);
+        assert_eq!(stall.ended_by, PromptKind::User);
+        assert_eq!(stall.state, Some(TaskState::Working));
+    }
+
+    type Case = (
+        &'static str,
+        Vec<Vec<(i64, TaskState)>>,
+        Vec<Activity>,
+        LetThrough,
+    );
+
+    fn part_cases() -> Vec<Case> {
+        let open = vec![(0, TaskState::Working)];
+        let closed = vec![(0, TaskState::Working), (50, TaskState::Closed)];
+        let failed = vec![(0, TaskState::Working), (50, TaskState::Failed)];
+        let later = vec![(H, TaskState::Working)];
+        let ended = vec![user(0), tool(100, false), stopped(110)];
+        let died = vec![user(0), tool(100, false)];
+        let lead = LetThrough::LeadPartOpen;
+        let other = LetThrough::Other;
+        vec![
+            (
+                "open part",
+                vec![closed.clone(), open.clone()],
+                ended.clone(),
+                lead,
+            ),
+            ("failed part", vec![failed], ended.clone(), lead),
+            ("open part before a dead turn", vec![open], died, lead),
+            ("closed part", vec![closed], ended.clone(), other),
+            (
+                "part with no transition",
+                vec![Vec::new()],
+                ended.clone(),
+                other,
+            ),
+            ("part opened after the gap began", vec![later], ended, other),
+        ]
+    }
+
+    fn turn_cases() -> Vec<Case> {
+        let notified = at(25, ActivityKind::Prompt(PromptKind::Notification));
+        let denied = |at_s| at(at_s, ActivityKind::Refused { stop: false });
+        let dead = LetThrough::TurnDied;
+        let thrice = LetThrough::ThreeRefusals;
+        let other = LetThrough::Other;
+        let cases = [
+            ("dead turn", vec![user(0), tool(100, false)], dead),
+            (
+                "stop before the last prompt",
+                vec![user(0), stopped(10), notified, tool(30, false)],
+                dead,
+            ),
+            (
+                "dead turn before refusals",
+                vec![user(0), refused(10), refused(20), refused(30)],
+                dead,
+            ),
+            (
+                "three refusals",
+                vec![user(0), refused(10), refused(20), refused(30), stopped(40)],
+                thrice,
+            ),
+            (
+                "two refusals",
+                vec![user(0), refused(10), refused(20), stopped(40)],
+                other,
+            ),
+            (
+                "refusals of an earlier turn",
+                vec![
+                    user(0),
+                    refused(10),
+                    refused(20),
+                    refused(22),
+                    user(35),
+                    stopped(40),
+                ],
+                other,
+            ),
+            (
+                "a notification keeps the turn",
+                vec![
+                    user(0),
+                    refused(10),
+                    refused(20),
+                    notified,
+                    refused(30),
+                    stopped(40),
+                ],
+                thrice,
+            ),
+            (
+                "refused tools",
+                vec![user(0), denied(10), denied(20), denied(30), stopped(40)],
+                other,
+            ),
+        ];
+        cases
+            .into_iter()
+            .map(|(name, activity, expected)| (name, Vec::new(), activity, expected))
+            .collect()
+    }
+
+    #[test]
+    fn each_cause_is_named_and_the_first_that_applies_wins() {
+        for (name, parts, mut activity, expected) in part_cases().into_iter().chain(turn_cases()) {
+            let last = activity.last().map_or(0, |a| a.at);
+            activity.push(user(last + 2 * H));
+            let mut t = trace(activity);
+            t.parts = parts;
+            t.stops_since = Some(0);
+            assert_eq!(only(&t).let_through, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_turn_is_not_called_dead_before_the_first_recorded_stop() {
+        let mut t = trace(vec![user(0), tool(100, false), user(100 + 2 * H)]);
+        for (stops_since, expected) in [
+            (None, LetThrough::Other),
+            (Some(100), LetThrough::Other),
+            (Some(101), LetThrough::Other),
+            (Some(99), LetThrough::TurnDied),
+        ] {
+            t.stops_since = stops_since;
+            assert_eq!(only(&t).let_through, expected, "{stops_since:?}");
+        }
+    }
+
+    #[test]
+    fn a_later_stop_or_refusal_shrinks_a_gap() {
+        for last in [
+            stopped(2000),
+            refused(2000),
+            at(2000, ActivityKind::Refused { stop: false }),
+        ] {
+            let t = trace(vec![
+                user(0),
+                tool(100, false),
+                last,
+                user(2000 + MIN_GAP_S - 1),
+            ]);
+            assert_eq!(stalls_of(&t, 0, i64::MAX).len(), 0, "{last:?}");
+        }
     }
 
     #[test]
@@ -469,29 +588,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unanswered_ask_and_a_stored_report_let_the_stop_through_as_the_gate_counts_them() {
-        let mut asked = trace(vec![
-            user(0),
-            at(1000, ActivityKind::AskOpened),
-            user(1000 + 4 * H),
-        ]);
-        asked.states = vec![(0, TaskState::Working)];
-        assert_eq!(only(&asked).let_through, LetThrough::AskedAnswered);
-        let mut reported = trace(vec![user(0), tool(1000, false), user(1000 + 4 * H)]);
-        reported.reports = vec![500];
-        assert_eq!(only(&reported).let_through, LetThrough::Reported);
-    }
-
-    #[test]
     fn a_headwork_line_does_not_start_a_turn_and_keyed_background_work_holds_the_gap() {
         let mut headwork = trace(vec![
             user(0),
-            at(1000, ActivityKind::Report { closing: true }),
+            at(800, ActivityKind::Report),
+            refused(900),
+            refused(950),
+            refused(1000),
+            stopped(1010),
             at(1020, ActivityKind::Prompt(PromptKind::Headwork)),
             user(1020 + 4 * H),
         ]);
         headwork.states = vec![(0, TaskState::Working)];
-        assert_eq!(only(&headwork).let_through, LetThrough::Reported);
+        assert_eq!(only(&headwork).let_through, LetThrough::ThreeRefusals);
         let mut keyed = trace(vec![user(0), tool(60, false), user(60 + 4 * H)]);
         keyed.background = vec![Span {
             start: 30,

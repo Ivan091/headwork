@@ -10941,6 +10941,7 @@ mod stall_report {
     use super::*;
     use headwork::ops::usage::stalls;
     use headwork_core::stalls::{LetThrough, PromptKind};
+    use headwork_core::usage::UsageConfig;
 
     fn event_seconds_ago(
         w: &World,
@@ -10984,22 +10985,22 @@ mod stall_report {
     }
 
     #[test]
-    fn a_long_quiet_gap_after_the_user_spoke_is_listed_with_what_let_it_through() {
+    fn a_long_quiet_gap_is_listed_with_what_let_it_through() {
         let mut w = world();
         let (task, _) = gap(&mut w);
         let report = stalls(&w.store, Some("7d")).unwrap();
         assert_eq!(report.gaps, 1, "{report:?}");
         let stall = &report.stalls[0];
         assert_eq!(stall.task, task.name.to_string());
-        assert_eq!(stall.let_through, LetThrough::UserPresent);
+        assert_eq!(stall.let_through, LetThrough::Other);
         assert_eq!(stall.ended_by, PromptKind::User);
         assert!((report.hours - 2.0).abs() < 0.05, "{}", report.hours);
-        let user_present = report
+        let other = report
             .causes
             .iter()
-            .find(|cause| cause.let_through == LetThrough::UserPresent)
+            .find(|cause| cause.let_through == LetThrough::Other)
             .unwrap();
-        assert_eq!(user_present.gaps, 1);
+        assert_eq!(other.gaps, 1);
     }
 
     #[test]
@@ -11133,6 +11134,161 @@ mod stall_report {
             0,
             "an ask stood open"
         );
+    }
+
+    fn superseded_ask(w: &World, task: &Task, session: &str, superseded_seconds_ago: i64) {
+        db(w)
+            .execute(
+                "INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at)
+                 VALUES (?1, ?2, 'question', 'q', '[]', 'superseded', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 hours'))",
+                rusqlite::params![task.id.0, session],
+            )
+            .unwrap();
+        let ask = db(w)
+            .query_row("SELECT max(id) FROM asks", [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let data = serde_json::json!({ "ask": ask, "reason": "user-typed-past" });
+        event_seconds_ago(
+            w,
+            task,
+            session,
+            "ask-superseded",
+            &data,
+            superseded_seconds_ago,
+        );
+    }
+
+    #[test]
+    fn a_superseded_ask_was_open_until_it_closed() {
+        for (superseded_seconds_ago, gaps) in [(4 * 3600, 0), (6 * 3600 + 600, 1)] {
+            let mut w = world();
+            let (task, session) = gap(&mut w);
+            superseded_ask(&w, &task, &session, superseded_seconds_ago);
+            let report = stalls(&w.store, Some("7d")).unwrap();
+            assert_eq!(
+                report.gaps, gaps,
+                "superseded {superseded_seconds_ago} s ago: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_stop_events_and_refusals_name_the_cause_and_shrink_the_gap() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let h = 3600;
+        let store = |kind: &str, data: serde_json::Value, ago: i64| {
+            event_seconds_ago(&w, &task, &session, kind, &data, ago);
+        };
+        let stop_hook = serde_json::json!({ "hook": "Stop" });
+        let tool_hook = serde_json::json!({ "hook": "PreToolUse" });
+        let ended = serde_json::json!({});
+        store("prompt", user_prompt(), 40 * h);
+        store("turn-stopped", ended.clone(), 40 * h - 10);
+        store("prompt", user_prompt(), 36 * h);
+        store("deny", stop_hook.clone(), 36 * h - 10);
+        store("would-deny", stop_hook.clone(), 36 * h - 20);
+        store("deny", stop_hook, 36 * h - 30);
+        store("turn-stopped", ended.clone(), 36 * h - 40);
+        store("prompt", user_prompt(), 30 * h);
+        store(
+            "tool-used",
+            serde_json::json!({ "tool": "Bash" }),
+            30 * h - 10,
+        );
+        store("prompt", user_prompt(), 24 * h);
+        store("deny", tool_hook.clone(), 24 * h - 10);
+        store("deny", tool_hook.clone(), 24 * h - 20);
+        store("would-deny", tool_hook, 24 * h - 30);
+        store("turn-stopped", ended.clone(), 23 * h);
+        store("prompt", user_prompt(), 20 * h);
+        store("turn-stopped", ended, 20 * h - 600);
+        store("prompt", user_prompt(), 20 * h - 2000);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        let found: Vec<_> = report
+            .stalls
+            .iter()
+            .map(|stall| (stall.seconds(), stall.let_through))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (4 * h - 10, LetThrough::Other),
+                (6 * h - 40, LetThrough::ThreeRefusals),
+                (6 * h - 10, LetThrough::TurnDied),
+                (3 * h, LetThrough::Other),
+            ],
+            "the last Stop leaves under 30 minutes: {report:?}"
+        );
+    }
+
+    #[test]
+    fn a_review_part_and_a_standing_session_are_not_listed() {
+        for change in [
+            "UPDATE tasks SET kind = 'review' WHERE id = ?1",
+            "UPDATE tasks SET keep = 1 WHERE id = ?1",
+        ] {
+            let mut w = world();
+            let (task, _) = gap(&mut w);
+            db(&w)
+                .execute(change, rusqlite::params![task.id.0])
+                .unwrap();
+            assert_eq!(stalls(&w.store, Some("7d")).unwrap().gaps, 0, "{change}");
+        }
+    }
+
+    fn quiet(w: &World) -> (u64, f64) {
+        let report =
+            headwork::ops::numbers::report(&w.store, &UsageConfig::default(), None).unwrap();
+        report
+            .weeks
+            .iter()
+            .flat_map(|week| &week.projects)
+            .fold((0, 0.0), |(gaps, hours), project| {
+                (gaps + project.quiet_gaps, hours + project.quiet_hours)
+            })
+    }
+
+    #[test]
+    fn the_numbers_quiet_hours_leave_out_the_gap_of_a_review_part() {
+        let mut w = world();
+        let (task, _) = gap(&mut w);
+        let (gaps, hours) = quiet(&w);
+        assert_eq!(gaps, 1);
+        assert!((hours - 2.0).abs() < 0.11, "{hours}");
+        db(&w)
+            .execute(
+                "UPDATE tasks SET kind = 'review' WHERE id = ?1",
+                rusqlite::params![task.id.0],
+            )
+            .unwrap();
+        assert_eq!(quiet(&w).0, 0);
+    }
+
+    #[test]
+    fn a_lead_with_an_open_part_is_listed_as_such_and_the_review_part_is_not() {
+        let mut w = world();
+        let (part, part_session) = working(&mut w, "sand-review");
+        let (lead, _) = gap(&mut w);
+        db(&w)
+            .execute(
+                "UPDATE tasks SET parent_id = ?1, kind = 'review' WHERE id = ?2",
+                rusqlite::params![lead.id.0, part.id.0],
+            )
+            .unwrap();
+        db(&w)
+            .execute(
+                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 hours')
+                 WHERE type = 'transition' AND task_id = ?1",
+                rusqlite::params![part.id.0],
+            )
+            .unwrap();
+        event_seconds_ago(&w, &part, &part_session, "prompt", &user_prompt(), 6 * 3600);
+        event_seconds_ago(&w, &part, &part_session, "prompt", &user_prompt(), 4 * 3600);
+        let report = stalls(&w.store, Some("7d")).unwrap();
+        assert_eq!(report.gaps, 1, "{report:?}");
+        assert_eq!(report.stalls[0].task, lead.name.to_string());
+        assert_eq!(report.stalls[0].let_through, LetThrough::LeadPartOpen);
     }
 }
 
