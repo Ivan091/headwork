@@ -31,6 +31,7 @@ use serde::Serialize;
 
 use super::close::{RemovalMode, finish, removal_status, remove_worktree, surface_present};
 use super::exit::ExitTarget;
+use super::installs::InstallError;
 use super::lost::{self, LostCause, RUNNING};
 use super::resume::TaskOutcome;
 use super::rules;
@@ -706,13 +707,47 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         let settled = super::installs::settle(self.store, self.env(), self.t.git)?;
-        for (dep, message) in settled.errors {
-            let what = if dep == 0 {
-                message
-            } else {
-                format!("#{dep} is merged but not known to be installed: {message}")
-            };
-            self.error(&format!("installs:{dep}"), None, &what)?;
+        for (dep, error) in settled.errors {
+            let key = format!("installs:{dep}");
+            match error {
+                InstallError::Unreadable(message) if dep == 0 => {
+                    self.error(&key, None, &message)?;
+                }
+                InstallError::Unreadable(message) => {
+                    let what = format!("#{dep} is merged but not known to be installed: {message}");
+                    self.error(&key, None, &what)?;
+                }
+                InstallError::NoMergedPr { waiting } => {
+                    self.never_installable(&key, dep, &waiting)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Keeps the finding for a done dependency `dep` that has nothing to install, and tells the user once, when it first
+    /// appears, how to remove each edge of `waiting`.
+    fn never_installable(&mut self, key: &str, dep: i64, waiting: &[i64]) -> Result<()> {
+        let ways: Vec<String> = waiting
+            .iter()
+            .map(|id| format!("`headwork backlog undepend {id} --on {dep}`"))
+            .collect();
+        let items: Vec<String> = waiting.iter().map(|id| format!("#{id}")).collect();
+        let text = format!(
+            "#{dep} is done with no merged headwork pull request, so {} can never see it installed; remove the edge: {}",
+            items.join(", "),
+            ways.join(", ")
+        );
+        let is_new = self.standing(
+            &format!("tick-error:{key}"),
+            FindingId::TickError,
+            None,
+            Status::Standing,
+            &serde_json::json!({ "error": text }),
+            None,
+        )?;
+        if is_new {
+            self.tell_user(FindingId::TickError, &text)?;
         }
         Ok(())
     }

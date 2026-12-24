@@ -132,14 +132,14 @@ pub struct PendingInstall {
     pub item: i64,
     /// Its project.
     pub project: String,
-    /// The task that did it, if one is linked.
-    pub task: Option<TaskId>,
-    /// The merge commit read for it before, if any.
-    pub merge_commit: Option<String>,
+    /// The merge commits read for it before, one per merged pull request; empty when none was read.
+    pub merge_commits: Vec<String>,
     /// The installed commit it was last checked against, if any.
     pub checked_for: Option<String>,
     /// The error of a read that failed in the last ten minutes, if any: the read waits.
     pub recent_error: Option<String>,
+    /// The items whose edge waits for it, in ascending order.
+    pub waiting: Vec<i64>,
 }
 
 /// Where a new item sits: its kind, its epic, the items it waits for, and what its explorer planned for its spawn.
@@ -1253,7 +1253,7 @@ pub(crate) fn write_move_logged(
     if let Some(task) = task {
         link_item_task(tx, id, TaskId(task), Some(step.kind))?;
     }
-    if before.draft.status.kind() == ItemStatus::Done || step.to.kind() == ItemStatus::Done {
+    if (before.draft.status.kind() == ItemStatus::Done) != (step.to.kind() == ItemStatus::Done) {
         tx.execute(
             "UPDATE backlog_deps SET installed_at = NULL, merge_commit = NULL, checked_for = NULL, read_failed_at = NULL,
              read_error = NULL WHERE depends_on_id = ?1",
@@ -2484,8 +2484,8 @@ impl Store {
         Ok(item)
     }
 
-    /// The done items that an edge waiting for the install holds back, with their project and task, each once, in ascending
-    /// order: the ones whose merge commit [`Store::mark_dependency_installed`] is waiting to be told is installed.
+    /// The done items that an edge waiting for the install holds back, with their project, each once, in ascending order: the
+    /// ones whose merge commits [`Store::mark_dependency_installed`] is waiting to be told are installed.
     ///
     /// # Errors
     ///
@@ -2494,31 +2494,59 @@ impl Store {
         Ok(self
             .conn
             .prepare(
-                "SELECT t.id, t.project, t.task_id, max(d.merge_commit), max(d.checked_for), max(d.read_error),
-                        max(d.read_failed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes'))
+                "SELECT t.id, t.project, max(d.merge_commit), max(d.checked_for), max(d.read_error),
+                        max(d.read_failed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes')), group_concat(d.item_id)
                  FROM backlog_deps d JOIN backlog_items t ON t.id = d.depends_on_id
                  WHERE d.needs = 'installed' AND d.installed_at IS NULL AND t.status = 'done' GROUP BY t.id ORDER BY t.id",
             )?
             .query_map([], |row| {
+                let mut waiting: Vec<i64> = row
+                    .get::<_, String>(6)?
+                    .split(',')
+                    .filter_map(|id| id.parse().ok())
+                    .collect();
+                waiting.sort_unstable();
                 Ok(PendingInstall {
                     item: row.get(0)?,
                     project: row.get(1)?,
-                    task: row.get::<_, Option<i64>>(2)?.map(TaskId),
-                    merge_commit: row.get(3)?,
-                    checked_for: row.get(4)?,
+                    merge_commits: row
+                        .get::<_, Option<String>>(2)?
+                        .map(|commits| commits.lines().map(str::to_owned).collect())
+                        .unwrap_or_default(),
+                    checked_for: row.get(3)?,
                     recent_error: row
-                        .get::<_, Option<bool>>(6)?
+                        .get::<_, Option<bool>>(5)?
                         .unwrap_or(false)
-                        .then(|| row.get::<_, Option<String>>(5))
+                        .then(|| row.get::<_, Option<String>>(4))
                         .transpose()?
                         .flatten(),
+                    waiting,
                 })
             })?
             .collect::<Result<_, _>>()?)
     }
 
-    /// Records what was read for item `dep`: its merge commit when known, and the installed commit its merge was found not to
-    /// be in, so the tick reads it again only when the installed commit changes.
+    /// The URLs of the merged pull requests in `repo` (compared without regard to case) of the tasks that worked on item
+    /// `item` (analyzers and reviewers excluded), by number; one recorded by two tasks is listed once.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn merged_pr_urls(&self, item: i64, repo: &str) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT min(p.url) FROM item_tasks t JOIN prs p ON p.task_id = t.task_id
+                 WHERE t.item_id = ?1 AND t.role IN ('worker', 'respawn', 'replan') AND p.state = 'merged'
+                   AND lower(p.repo) = lower(?2)
+                 GROUP BY p.number ORDER BY p.number",
+            )?
+            .query_map(params![item, repo], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Records what was read for item `dep`: its merge commits when known, and the installed commit they were found not all to
+    /// be in, so the tick checks it again only when the installed commit changes.
     ///
     /// # Errors
     ///
@@ -2526,13 +2554,13 @@ impl Store {
     pub fn note_install_check(
         &mut self,
         dep: i64,
-        merge_commit: Option<&str>,
+        merge_commits: Option<&[String]>,
         checked_for: Option<&str>,
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE backlog_deps SET merge_commit = coalesce(?2, merge_commit), checked_for = ?3, read_failed_at = NULL,
              read_error = NULL WHERE depends_on_id = ?1 AND needs = 'installed' AND installed_at IS NULL",
-            params![dep, merge_commit, checked_for],
+            params![dep, merge_commits.map(|commits| commits.join("\n")), checked_for],
         )?;
         Ok(())
     }
