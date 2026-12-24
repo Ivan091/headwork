@@ -500,6 +500,7 @@ fn shows_at_once(kind: &str) -> bool {
         FindingId::ReportedIdle,
         FindingId::EpicChildStalled,
         FindingId::ItemHeldLong,
+        FindingId::ItemStranded,
         FindingId::UpdateAvailable,
     ]
     .iter()

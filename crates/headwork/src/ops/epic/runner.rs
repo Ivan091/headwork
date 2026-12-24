@@ -488,7 +488,7 @@ fn settle(
 }
 
 /// The note of a child whose spawn the user-only check refused: which item to fix and how, not the spawn's own hint.
-fn user_only_note(id: i64, error: Option<&anyhow::Error>) -> Option<String> {
+pub(crate) fn user_only_note(id: i64, error: Option<&anyhow::Error>) -> Option<String> {
     match error?.downcast_ref::<GoRefusal>()? {
         GoRefusal::NotMainOnly { pattern, .. } => Some(format!(
             "#{id}'s brief names `{pattern}`, a user-only command; edit the brief (console backlog_edit) to forbid \

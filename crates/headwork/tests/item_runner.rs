@@ -1161,3 +1161,33 @@ fn the_runner_stops_at_the_needs_you_limit_and_logs_one_wip_full_for_the_stretch
     assert_eq!(w.status(second), BacklogStatus::Backlog);
     assert_eq!(w.events("wip-full").len(), 2, "a new stretch logs again");
 }
+
+#[test]
+fn a_brief_naming_a_user_only_command_is_blocked_task_lost_without_a_runner_error() {
+    let mut w = world(&format!(
+        "user_only = [\"scripts/release.sh\"]\nmain_only = [\"release\"]\n\n{ITEMS}"
+    ));
+    let id = w.flagged("Quoting plan", true);
+    w.store
+        .edit_backlog_item(
+            id,
+            &BacklogEdit {
+                plan: ItemPlan {
+                    brief: Some(
+                        "Goal: fix\n\nThe user runs `scripts/release.sh` later.".to_owned(),
+                    ),
+                    ..ItemPlan::default()
+                },
+                ..BacklogEdit::default()
+            },
+            Actor::User,
+        )
+        .unwrap();
+    assert!(w.pump().is_empty(), "no task starts");
+    let item = w.store.backlog_item(id).unwrap();
+    let block = item.draft.status.block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::TaskLost, "{block:?}");
+    assert_eq!(w.events("item-start-failed").len(), 1);
+    let errors = w.events("item-runner-error");
+    assert!(errors.is_empty(), "{errors:?}");
+}

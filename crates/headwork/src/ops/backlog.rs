@@ -5,10 +5,10 @@ use std::fmt::Write as _;
 use anyhow::Result;
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
-    BacklogStatus, BlockReason, DepNeeds, ItemBrief, ItemKind, ItemStatus, LimitedField, MoveVia,
-    OutputKind, Relation, Target, TaskHolds, TooLong, analysis_brief, analysis_slug,
-    block_note_from_error, check_length, child_refusal, clean_note, item_brief, item_slug,
-    runner_brief,
+    BacklogStatus, BlockReason, DepNeeds, ItemBrief, ItemKind, ItemStatus, LimitedField,
+    LinkedTask, MoveVia, OutputKind, Relation, Target, TaskHolds, TooLong, analysis_brief,
+    analysis_slug, block_note_from_error, check_length, child_refusal, clean_note, item_brief,
+    item_slug, runner_brief,
 };
 use headwork_core::config::{ProjectConfig, REVIEW_KIND};
 use headwork_core::wip::ColumnKey;
@@ -24,7 +24,7 @@ use serde::Serialize;
 use super::Env;
 use super::epic::{
     BriefOf, DEFAULT_CHILD_KIND, PlanFields, PlannedDefaults, analysis_file, free_slug, go_checked,
-    planned_request, spawn_with_brief,
+    planned_request, spawn_with_brief, user_only_note,
 };
 use super::limits::Overshoot;
 use super::refusal::Refusal;
@@ -591,7 +591,8 @@ pub fn cancel(store: &mut Store, env: &Env<'_>, id: i64, reason: Option<&str>) -
 /// Starts an item (`docs/backlog.md`, section 15): backlog to in progress.
 ///
 /// It is [`start_item`], then for an analyzed epic of an agent the queue pump, so the epic runner starts its ready
-/// children.
+/// children. A refusal of the user-only check also blocks an item left in progress with no task (`block_stranded`);
+/// the item runner, which calls [`start_item`], blocks its own claims.
 ///
 /// # Errors
 ///
@@ -609,7 +610,12 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     };
     let mut change = match start_item(store, env, id) {
         Ok(change) => change,
-        Err(error) => return Err(explain_interrupted(store, id, error)),
+        Err(error) => {
+            if error.downcast_ref::<user_go::GoRefusal>().is_some() {
+                block_stranded(store, env, id, &error)?;
+            }
+            return Err(explain_interrupted(store, id, error));
+        }
     };
     if runs_epic {
         change.queue = super::spawn::pump(store, env)?;
@@ -1723,7 +1729,8 @@ pub fn approve_item(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change>
 /// The start of item `id` right after it left its analysis block, into `change`: the user's start from Review
 /// ([`approve_item`]) and the analyzer's Go at the grill (`analysis_finish`) alike. A plain item spawns its task from its
 /// stored plan ([`spawn_planned`]); a spawn that fails is said in [`Change::spawn_failed`], never returned, since the item
-/// has already moved. An epic only moved: its callers run the queue pump, whose epic runner starts its children.
+/// has already moved, and leaves it blocked ([`block_stranded`]). An epic only moved: its callers run the queue pump,
+/// whose epic runner starts its children.
 ///
 /// # Errors
 ///
@@ -1743,7 +1750,12 @@ pub(crate) fn start_analyzed(
             change.items = started.items;
             change.spawned = started.spawned;
         }
-        Err(error) => change.spawn_failed = Some(format!("{error:#}")),
+        Err(error) => {
+            change.spawn_failed = Some(format!("{error:#}"));
+            if let Some(blocked) = block_stranded(store, env, id, &error)? {
+                change.items = changed(&[blocked]).items;
+            }
+        }
     }
     Ok(())
 }
@@ -2194,6 +2206,39 @@ pub fn spawn_linked(
         pumped,
         unlinked,
     })
+}
+
+/// Blocks a plain item left in progress with no live task by a refused spawn as `task_lost`, the refusal as its note.
+/// Any other item is left alone and `None` is returned.
+///
+/// # Errors
+///
+/// Fails when the item cannot be read or the block is refused.
+pub(crate) fn block_stranded(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    error: &anyhow::Error,
+) -> Result<Option<BacklogItem>> {
+    let item = store.backlog_item(id)?;
+    let stranded = item.kind == ItemKind::Item
+        && item.draft.status == BacklogStatus::InProgress
+        && !item.task.as_ref().is_some_and(LinkedTask::is_live);
+    if !stranded {
+        return Ok(None);
+    }
+    let note =
+        user_only_note(id, Some(error)).unwrap_or_else(|| format!("spawn failed: {error:#}"));
+    let block = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some(block_note_from_error(&note)),
+        },
+        BacklogActor::Headwork,
+        env.actor,
+        true,
+    );
+    Ok(Some(store.move_backlog_item(id, &block)?))
 }
 
 /// Puts back an item a start by hand claimed ([`spawn_linked`]) when its spawn failed: no move leads from in progress to

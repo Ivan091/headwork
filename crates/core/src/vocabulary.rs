@@ -967,6 +967,9 @@ text_enum!(
         EpicChildStalled => "epic-child-stalled",
         /// An item a live task has held for longer than a day is still open with no task, key `item-held-long:<item>`.
         ItemHeldLong => "item-held-long",
+        /// A plain item of an agent has been `in_progress` for over an hour with no live task and no open pull request, key
+        /// `item-stranded:<item>`; it names the way out and moves nothing.
+        ItemStranded => "item-stranded",
         /// The item runner's newest pass failed (an `item-runner-error` event not followed by `item-runner-ok`), key
         /// `item-runner-error`.
         ItemRunnerError => "item-runner-error",

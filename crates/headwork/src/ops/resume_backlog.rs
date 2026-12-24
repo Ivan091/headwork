@@ -23,13 +23,14 @@ use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::Env;
-use super::backlog::spawn_linked;
+use super::backlog::{block_stranded, spawn_linked};
 use super::epic::{
     self, DEFAULT_CHILD_KIND, PlannedDefaults, planned_request, with_old_keep, write_new,
 };
 use super::refusal::Refusal;
 use super::resume::{ResumedTask, TaskOutcome};
 use super::spawn::{self, Outcome, Pumped, SpawnRequest};
+use headwork_core::user_go::GoRefusal;
 
 /// What settling the backlog at a resume did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,7 +375,15 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
             |task| resume_now(store, env, &item, task),
         ),
         Ok(RetryRoute::Respawn) => {
-            let done = respawn(store, env, &item, old_task)?;
+            let done = match respawn(store, env, &item, old_task) {
+                Ok(done) => done,
+                Err(error) => {
+                    if error.downcast_ref::<GoRefusal>().is_some() {
+                        block_stranded(store, env, id, &error)?;
+                    }
+                    return Err(error);
+                }
+            };
             Ok(Retried {
                 respawned: done.respawned,
                 queue: done.pumped,

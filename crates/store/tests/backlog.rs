@@ -6,6 +6,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::backlog::{
@@ -2403,4 +2405,157 @@ fn the_standing_cap_names_its_holders_and_frees_with_a_dropped_one() {
         request(&mut store, &config).is_ok(),
         "a dropped one frees it"
     );
+}
+
+fn age(path: &Path, minutes: u32) {
+    let at = format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes')");
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE events SET at = {at}; UPDATE tasks SET updated_at = {at};
+             UPDATE backlog_items SET created_at = {at}, updated_at = {at};"
+        ))
+        .unwrap();
+}
+
+fn stranded(store: &Store) -> Vec<i64> {
+    store
+        .stranded_items(3600)
+        .unwrap()
+        .iter()
+        .map(|stranded| stranded.item)
+        .collect()
+}
+
+#[test]
+fn only_an_agents_plain_item_in_progress_for_an_hour_with_no_task_and_no_open_pr_is_stranded() {
+    let (_, config) = store();
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+
+    let plain = store
+        .add_backlog_item(&draft("Plain"), Actor::User)
+        .unwrap()
+        .id;
+    by_user(&mut store, plain, Target::InProgress, None).unwrap();
+
+    let mut mine = draft("Mine");
+    mine.owner = BacklogOwner::User;
+    let mine = store.add_backlog_item(&mine, Actor::User).unwrap().id;
+    by_user(&mut store, mine, Target::InProgress, None).unwrap();
+
+    let epic = store
+        .add_backlog_item_shaped(
+            &draft("Epic"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                kind: Some(ItemKind::Epic),
+                ..ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id;
+    by_user(&mut store, epic, Target::InProgress, None).unwrap();
+
+    let worked = store
+        .add_backlog_item(&draft("Worked"), Actor::User)
+        .unwrap()
+        .id;
+    let live = task(&mut store, &config, "live");
+    link(&mut store, worked, live.id).unwrap();
+
+    let reviewed = store
+        .add_backlog_item(&draft("Reviewed"), Actor::User)
+        .unwrap()
+        .id;
+    let gone = task(&mut store, &config, "gone");
+    link(&mut store, reviewed, gone.id).unwrap();
+    merged_pr(&mut store, &gone, 7, "open");
+    store
+        .transition(gone.id, &Trigger::Drop, Actor::User)
+        .unwrap();
+    by_user(&mut store, reviewed, Target::Unblock, None).unwrap();
+    by_user(&mut store, reviewed, Target::InProgress, None).unwrap();
+
+    age(&path, 59);
+    assert_eq!(stranded(&store), Vec::<i64>::new(), "not before an hour");
+    age(&path, 61);
+    assert_eq!(stranded(&store), [plain]);
+
+    merged_pr(&mut store, &gone, 7, "closed");
+    age(&path, 61);
+    assert_eq!(
+        stranded(&store),
+        [plain, reviewed],
+        "no pull request is open"
+    );
+}
+
+fn set_tasks(path: &Path, set: &str, id: TaskId) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(&format!("UPDATE tasks SET {set} WHERE id = ?1"), [id.0])
+        .unwrap();
+}
+
+#[test]
+fn the_stranded_hour_counts_from_the_newer_of_the_last_move_and_the_tasks_last_change() {
+    let (_, config) = store();
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+
+    let moved = store
+        .add_backlog_item(&draft("Moved just now"), Actor::User)
+        .unwrap()
+        .id;
+    let ended = store
+        .add_backlog_item(&draft("Its task closed just now"), Actor::User)
+        .unwrap()
+        .id;
+    let closed = task(&mut store, &config, "closed");
+    link(&mut store, ended, closed.id).unwrap();
+    age(&path, 61);
+    by_user(&mut store, moved, Target::InProgress, None).unwrap();
+    set_tasks(
+        &path,
+        "state = 'closed', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        closed.id,
+    );
+
+    assert_eq!(stranded(&store), Vec::<i64>::new());
+    age(&path, 61);
+    assert_eq!(stranded(&store), [moved, ended]);
+}
+
+#[test]
+fn an_item_whose_linked_task_closed_or_failed_over_an_hour_ago_is_stranded() {
+    let (_, config) = store();
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+
+    let mut ids = Vec::new();
+    for state in ["closed", "failed"] {
+        let id = store
+            .add_backlog_item(&draft(state), Actor::User)
+            .unwrap()
+            .id;
+        let ended = task(&mut store, &config, state);
+        link(&mut store, id, ended.id).unwrap();
+        set_tasks(&path, &format!("state = '{state}'"), ended.id);
+        assert!(
+            store.backlog_item(id).unwrap().task.is_some(),
+            "{state}: the link is kept"
+        );
+        ids.push(id);
+    }
+    age(&path, 61);
+    assert_eq!(stranded(&store), ids);
 }

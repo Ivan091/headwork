@@ -50,6 +50,9 @@ use headwork_core::removal::RemovalDecision;
 /// How long a held item waits before `item-held-long` stands.
 const HELD_LONG_HOURS: u32 = 24;
 
+/// How long an item may be in progress with no task before `item-stranded` names it.
+const STRANDED_IDLE_S: u32 = 3600;
+
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 
 /// Why a merged task is still open: the guard's `refusal`, or, when the guard passes, that the close has not run yet
@@ -853,7 +856,28 @@ impl<'b> Run<'_, 'b> {
                 Some(&format!("the item runner fails: {error}")),
             )?;
         }
-        self.sweep(FindingId::ItemRunnerError)
+        self.sweep(FindingId::ItemRunnerError)?;
+        self.stranded_items()
+    }
+
+    /// Keeps `item-stranded` for each item in progress that nothing works on, with the way out; it moves no item.
+    fn stranded_items(&mut self) -> Result<()> {
+        for stranded in self.store.stranded_items(STRANDED_IDLE_S)? {
+            let item = stranded.item;
+            let why = format!(
+                "#{item} is in progress with no task: `headwork backlog retry {item}`; if that is refused, `headwork \
+                 backlog block {item} --reason decision --note <why>`, then `headwork backlog later {item}`"
+            );
+            self.standing(
+                &format!("item-stranded:{item}"),
+                FindingId::ItemStranded,
+                None,
+                Status::Standing,
+                &serde_json::json!({ "item": item, "why": why }),
+                Some(&why),
+            )?;
+        }
+        self.sweep(FindingId::ItemStranded)
     }
 
     /// Copies the store once a day (`docs/store-backup.md`); quiet unless a copy is made or fails.

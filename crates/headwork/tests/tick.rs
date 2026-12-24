@@ -12655,3 +12655,86 @@ fn a_full_pass_reads_the_host_listings_once_between_pane_changing_calls() {
         "host reads in a quiet pass of three running tasks (7 without the pass snapshot)"
     );
 }
+
+fn in_progress_item(w: &mut World) -> i64 {
+    use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogStatus, MoveVia, Target};
+    use headwork_store::BacklogMove;
+    let mut draft = BacklogDraft::from_line("demo", "Nothing works on it");
+    draft.status = BacklogStatus::Backlog;
+    let id = w.store.add_backlog_item(&draft, Actor::User).unwrap().id;
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    w.store.move_backlog_item(id, &start).unwrap();
+    id
+}
+
+fn headwork_output(w: &World, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(args)
+        .env("HEADWORK_HOME", w.home.root())
+        .env("HEADWORK_CLAUDE_JSON", w.home.root().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", w.home.root().join(".claude"))
+        .output_logged()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn an_item_in_progress_with_no_task_is_on_the_board_and_in_the_digest_until_a_task_starts() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world();
+    std::fs::write(w.home.root().join("config.toml"), &w.config_text).unwrap();
+    let id = in_progress_item(&mut w);
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::ItemStranded)
+            .unwrap()
+            .is_empty(),
+        "not before an hour"
+    );
+    db(&w)
+        .execute_batch(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 hours') WHERE type = 'backlog-moved';
+             UPDATE backlog_items SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 hours'),
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 hours');",
+        )
+        .unwrap();
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::ItemStranded, Status::Standing)),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::ItemStranded).unwrap(),
+        [format!("item-stranded:{id}")]
+    );
+    let way_out = format!("#{id} is in progress with no task: `headwork backlog retry {id}`");
+    for command in ["board", "digest"] {
+        let text = headwork_output(&w, &[command]);
+        assert!(text.contains(&way_out), "{command}: {text}");
+    }
+
+    let task = spawn_task(&mut w, "rescue");
+    let link = BacklogMove {
+        link: Some(task.id),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(id, &link).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::ItemStranded)
+            .unwrap()
+            .is_empty(),
+        "cleared once a task works on it"
+    );
+}

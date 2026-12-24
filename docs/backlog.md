@@ -200,7 +200,7 @@ Each item's status is stored. Every move goes through one pure guard, `transitio
 | Status | Meaning |
 |---|---|
 | `backlog` | Wanted, not started |
-| `in_progress` | Spun up: a task works on it, or is about to |
+| `in_progress` | Spun up: a task works on it, or is about to; a plain item left with none is named by the `item-stranded` finding (`docs/operations.md`, "Items with no task") |
 | `blocked` | Cannot move until something happens; `blocked_reason` is `depends`, `task_lost`, `partial`, `decision`, `event`, `dep_cancelled`, `paused` or `dep_paused`, with a note and the status to return to; `paused` and `dep_paused` are the user's deliberate pause, see Paused below |
 | `done` | Finished |
 | `cancelled` | Not wanted any more; kept in the store, never exported (it replaces `dropped`) |
@@ -940,7 +940,7 @@ the pick's move):
 
 | Pick | The item |
 |---|---|
-| Go | started (backlog #387, `docs/decisions/2026-12-04-auto-start-after-go.md`): unblocked back to `in_progress` by the analyzer's grill row `via grill`, which the guard allows unless the user parked it (`go_default`). After the commit headwork (`Actor::Hook`, since a worker links no task but its own) starts it through the helper the user's start from Review uses (`ops::backlog::start_analyzed`): a plain item spawns its task from its stored plan (`spawn_planned`: the plan's flags over the flag table, linked `via spawn`). An epic is only moved: the epic runner holds while a live task records the epic (`explorer_live`), so its children start at the queue pump after the analyzer's `done`. A spawn that fails after the move is said in `spawn_failed` and `next` and never fails the call: a plain item stays `in_progress` with no task, and `backlog start` spawns it |
+| Go | started (backlog #387, `docs/decisions/2026-12-04-auto-start-after-go.md`): unblocked back to `in_progress` by the analyzer's grill row `via grill`, which the guard allows unless the user parked it (`go_default`). After the commit headwork (`Actor::Hook`, since a worker links no task but its own) starts it through the helper the user's start from Review uses (`ops::backlog::start_analyzed`): a plain item spawns its task from its stored plan (`spawn_planned`: the plan's flags over the flag table, linked `via spawn`). An epic is only moved: the epic runner holds while a live task records the epic (`explorer_live`), so its children start at the queue pump after the analyzer's `done`. A spawn that fails after the move is said in `spawn_failed` and `next` and never fails the call: a plain item is blocked `task_lost` with the refusal as its note, never left `in_progress` with no task |
 | Park | back in the `backlog`, analyzed, by a `later` move `via grill` |
 | Drop | `cancelled` with the reason `dropped at the grill`, by a cancel `via grill`. Before it, each child of an epic that `core::backlog::drop_cancels_child` takes (open: in the backlog, in progress or blocked, and no live task works on it) is cancelled with the same reason by the analyzer's own grill row (`BacklogActor::Worker` `via grill` with its task, the fact `in_grilled_epic`: the child of an epic in an analysis block that task made); a done or cancelled child stays as it is, an open one a live task works on stays open, and `next` says how many were cancelled and how many stay open. A Drop is reversible: `headwork backlog reopen` |
 
@@ -1008,8 +1008,9 @@ drop, a session without the plugin) reaches this table.
   `backlog-moved` into the block is of kind `analysis` (`Store::analysis_blocked`), unblocks the item to `in_progress`,
   then an epic runs the queue pump, so the epic runner starts its ready children, and a plain item spawns its task from its
   stored plan (`ops::backlog::spawn_planned`, a relink with `via spawn`). A spawn that fails after the unblock is said in
-  the result (`spawn_failed`); the item stays `in_progress` and `spawn --backlog` links a task to it. Any other block
-  unblocks as before.
+  the result (`spawn_failed`), and a plain item is blocked `task_lost` with the refusal as its note
+  (`ops::backlog::block_stranded`): `backlog unblock` puts it in `backlog`, where `backlog start` starts it. Any other
+  block unblocks as before.
 - **Re-analyze** is `backlog analyze` of the item while it is blocked `decision`, `task_lost` or `partial`.
 - **Later** is `backlog later <id>` (`backlog_later`): a `decision` or `event` block, an analysis block included, to
   `backlog`, the link ended; refused while a live task is linked and for `task_lost`, `partial` and dependency blocks
@@ -1044,7 +1045,7 @@ respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) 
 `auto-resume` event is logged, so the tick's 12 h cap counts it. It is refused with the reason while dispatch is paused (or the machine is not
 in normal mode) or the project has no room; the refusal of `backlog start` ("task X already works on it") then also names that the task is
 interrupted, why it waits and when the tick resumes it (`resume_backlog::interrupted_note`). Retry is `headwork backlog retry <id>` and the console's `backlog_retry`; they call the same op and refuse as it
-does. An op's refusals are a typed `ops::refusal::Refusal`, which the console reports as a refusal; an error of any other type is a failure.
+does. A retry or a `backlog start` of a stranded item whose brief the user-only check refuses blocks it `task_lost` with the refusal. An op's refusals are a typed `ops::refusal::Refusal`, which the console reports as a refusal; an error of any other type is a failure.
 
 ### Item to epic
 

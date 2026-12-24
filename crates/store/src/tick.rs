@@ -38,6 +38,9 @@ pub struct OpenFinding {
     pub task: Option<String>,
     /// Seconds since it was first seen.
     pub open_s: u64,
+    /// The item and the way out, for an `item-stranded` finding, which names no task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// How old a session is and how long it has been quiet, as SQLite's clock sees them.
@@ -1160,17 +1163,19 @@ impl Store {
     /// Returns a read error.
     pub fn open_findings(&self) -> Result<Vec<OpenFinding>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT f.rule, f.task_id, t.project || '-' || t.slug, {}
+            "SELECT f.rule, f.task_id, t.project || '-' || t.slug, {},
+                    CASE WHEN f.rule = ?1 THEN json_extract(f.detail, '$.why') END
              FROM findings f LEFT JOIN tasks t ON t.id = f.task_id
              WHERE f.resolved_at IS NULL ORDER BY f.id",
             age_of("f.first_at")
         ))?;
-        let rows = statement.query_map([], |row| {
+        let rows = statement.query_map(params![FindingId::ItemStranded.as_str()], |row| {
             Ok(OpenFinding {
                 rule: row.get(0)?,
                 task_id: row.get::<_, Option<i64>>(1)?.map(TaskId),
                 task: row.get(2)?,
                 open_s: seconds(row.get(3)?),
+                why: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
