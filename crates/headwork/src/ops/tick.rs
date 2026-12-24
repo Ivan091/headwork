@@ -3052,7 +3052,7 @@ impl<'b> Run<'_, 'b> {
                 StuckCause::ReviewFindingsWait(_)
                     | StuckCause::ReviewFinished(_)
                     | StuckCause::ReviewFailed(_)
-            ) && super::wake::lead_parts(self.store, &task, procs)?.wakes
+            ) && self.stuck_facts(id, &session, busy)?.live_part
         {
             return Ok(());
         }
@@ -3375,7 +3375,9 @@ impl<'b> Run<'_, 'b> {
             .rev()
             .find(|pr| pr.state == PullState::Open.as_str());
         let slots = self.t.slots;
-        let parts = super::wake::lead_parts(self.store, &task, &|| slots.processes())?;
+        let parts = super::wake::lead_parts(self.store, &task, merged_pr.is_some(), &|| {
+            slots.processes()
+        })?;
         let review = match self.store.open_review_of_part(id)? {
             Some(review) => Some((review, true)),
             None => self

@@ -4572,6 +4572,11 @@ fn a_lead_with_a_live_part_may_stop_and_wait() {
 
 fn reviewed_by_part(w: &mut World, state: &str) -> (i64, Task) {
     let part = w.part("review");
+    (review_by(w, &part, state), part)
+}
+
+/// Opens a review of the world's task in this state with `part` as its reviewer and returns its id.
+fn review_by(w: &mut World, part: &Task, state: &str) -> i64 {
     let review = w
         .store
         .request_review(w.task.id, "code", Level::Light, "", Actor::User)
@@ -4585,7 +4590,7 @@ fn reviewed_by_part(w: &mut World, state: &str) -> (i64, Task) {
         rusqlite::params![state, review.id],
     )
     .unwrap();
-    (review.id, part)
+    review.id
 }
 
 fn set_task_state(w: &World, task: &Task, state: &str) {
@@ -4697,6 +4702,106 @@ fn a_closing_reviewer_does_not_excuse_a_lead_with_an_open_pull_request() {
     assert!(
         refused_stop(&mut w).is_none(),
         "a merged lead waits for its closing part"
+    );
+}
+
+/// Gives `part` a live session of the fake `claude` and returns the session's id.
+fn live_session(w: &mut World, part: &Task) -> String {
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    let session = w.store.session_of(part.id).unwrap().unwrap().id;
+    w.store
+        .session_launched(
+            &session,
+            std::process::id(),
+            headwork::ops::waiting::FAKE_CLAUDE,
+            "job",
+        )
+        .unwrap();
+    w.store
+        .transition(
+            part.id,
+            &Trigger::SessionStarted(headwork_core::lifecycle::SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Hook,
+        )
+        .unwrap();
+    session
+}
+
+fn quiet_for(w: &World, session: &str, minutes: u32) {
+    let changed = rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1) WHERE id = ?2",
+            rusqlite::params![format!("-{minutes} minutes"), session],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the session is aged");
+}
+
+#[test]
+fn a_quiet_reviewer_no_longer_excuses_its_lead() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let (_, part) = reviewed_by_part(&mut w, "rechecking");
+    let session = live_session(&mut w, &part);
+    quiet_for(&w, &session, 5);
+    assert_eq!(
+        refused_stop(&mut w),
+        None,
+        "the reviewer will wake the lead"
+    );
+    quiet_for(&w, &session, 21);
+    let reason = refused_stop(&mut w).unwrap();
+    assert!(
+        reason.contains(&format!(
+            "{} will not wake you: it has been quiet with nothing running; message it or drop it with `part_drop`.",
+            part.name
+        )),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_part_under_its_own_review_is_excused_only_while_the_reviewer_wakes_it() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let author = w.part("build");
+    let reviewer = w.part("review");
+    let session = live_session(&mut w, &author);
+    w.task = w.store.task(author.id).unwrap();
+    w.session = session;
+    w.start();
+    let review = review_by(&mut w, &reviewer, "rechecking");
+    assert_eq!(
+        refused_stop(&mut w),
+        None,
+        "the reviewer will wake the part"
+    );
+    set_task_state(&w, &reviewer, "failed");
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE reviews SET state = 'delivered' WHERE id = ?1",
+            rusqlite::params![review],
+        )
+        .unwrap();
+    let reason = refused_stop(&mut w).unwrap();
+    assert!(
+        reason.contains(&format!(
+            "{} will not wake you: review {review} delivered its findings",
+            reviewer.name
+        )) && reason.contains("review_resolve"),
+        "{reason}"
     );
 }
 

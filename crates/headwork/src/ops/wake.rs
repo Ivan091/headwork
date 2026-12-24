@@ -10,7 +10,8 @@ use headwork_store::{Store, Task};
 
 /// The parts that can wake `task`: every part of a lead that is not closed, or the reviewer part of a part's own review.
 ///
-/// `procs` is read only for a part whose session had no hook event for [`QUIET_NUDGE_S`].
+/// `pr_merged` says a pull request of the task merged, which the task's state may not show yet. `procs` is read only for a
+/// part whose session had no hook event for [`QUIET_NUDGE_S`].
 ///
 /// # Errors
 ///
@@ -18,6 +19,7 @@ use headwork_store::{Store, Task};
 pub(super) fn lead_parts(
     store: &Store,
     task: &Task,
+    pr_merged: bool,
     procs: &dyn Fn() -> Vec<Proc>,
 ) -> Result<LeadParts> {
     let lead = task.shape.is_lead();
@@ -32,7 +34,7 @@ pub(super) fn lead_parts(
     } else {
         review.iter().filter_map(|review| review.part_id).collect()
     };
-    let merged = task.state == TaskState::Merged;
+    let merged = pr_merged || task.state == TaskState::Merged;
     let mut parts = Vec::new();
     for id in ids {
         let part = store.task(id)?;

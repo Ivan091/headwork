@@ -179,7 +179,7 @@ pub const fn quiet_step(facts: &QuietFacts) -> Option<QuietStep> {
     }
 }
 
-/// The start of every line [`quiet_line`] types.
+/// The start of the lines [`quiet_line`] types for a stall with nothing pending or an open pull request.
 pub const QUIET_LINE_PREFIX: &str = "headwork: you stopped with nothing running and no ask open:";
 
 /// Whether the quiet nudge handles a stall of the cause with this [`StuckCause::word`].
@@ -200,7 +200,7 @@ pub fn quiet_nudges(word: &str) -> bool {
     .contains(&word)
 }
 
-/// Whether a prompt is a line [`quiet_line`] typed.
+/// Whether a prompt is a line [`quiet_line`] typed with [`QUIET_LINE_PREFIX`].
 #[must_use]
 pub fn is_quiet_line(prompt: &str) -> bool {
     prompt.trim_start().starts_with(QUIET_LINE_PREFIX)

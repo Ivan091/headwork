@@ -5721,3 +5721,47 @@ fn an_allowed_reserved_command_runs_inside_a_loop_as_outside() {
         "without it"
     );
 }
+
+#[test]
+fn a_merged_lead_is_told_which_part_is_still_open() {
+    let part = headwork_core::wake::StalledPart {
+        name: "demo-sand-review".to_owned(),
+        why: headwork_core::wake::NoWake::Failed,
+    };
+    let facts = StopFacts {
+        role: Role::Worker,
+        task: Some(TaskState::Merged),
+        blocked_in_row: 0,
+        asked: false,
+        ask_open: false,
+        reported: false,
+        reported_done: false,
+        close_refusal: None,
+        keep: false,
+        review_part: false,
+        running_job: false,
+        background_live: false,
+        waiting_part: false,
+        stalled_part: Some(&part),
+        review_requested: false,
+        reviewer_busy: false,
+        waiting_on: None,
+        merged_pr: true,
+        wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
+        last_message: None,
+    };
+    let decision = check_stop(&facts);
+    let (rule, reason) = decision
+        .verdict()
+        .map(|verdict| (verdict.rule, verdict.reason.clone()))
+        .unzip();
+    assert_eq!(rule, Some(RuleId::StopMergedNotDone), "{reason:?}");
+    let reason = reason.unwrap_or_default();
+    assert!(
+        reason.contains("demo-sand-review will not wake you: it failed")
+            && !reason.contains("nothing is left open"),
+        "{reason}"
+    );
+}

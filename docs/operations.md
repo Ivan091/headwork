@@ -475,8 +475,8 @@ with no `Stop` hook, the stop `MAX_BLOCKS` lets through, a task in review that w
 - Which part wakes its lead is one rule, shared with the Stop gate (`core::wake`,
   `docs/decisions/2026-12-24-a-part-that-wakes-its-lead.md`): the reviewer of an open review until its findings are
   delivered, else any part that is not failed, dropped, interrupted or closing (a closing part of a `merged` lead counts),
-  and in every case not quiet. Quiet is 20 minutes without a hook event, no ask open, no dialog waiting, and no job,
-  background work or shell; a part with no live session is never quiet.
+  and not quiet (a failed or interrupted reviewer of an open review is never judged quiet). Quiet is 20 minutes without a hook event, no ask open, no dialog waiting, and no job,
+  background work or shell; a part with no live session or an unknown `claude` pid is never quiet.
 - It types only when the screen shows the empty idle prompt (no dialog, no draft, no busy phrase), no ask is open, the
   session is not marked `session-waiting`, and the task is in `working`, `in_review` or `merged`, not a part and not
   `keep`. The cause must be `nothing-pending`, `pr-open`, `part-quiet`, `review-findings`, `review-finished` or

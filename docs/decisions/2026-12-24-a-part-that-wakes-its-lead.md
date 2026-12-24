@@ -7,8 +7,8 @@ The `Stop` gate and the tick counted every part that was not `closed` as somethi
 
 - The reviewer of the lead's open review wakes it until the findings are delivered, even failed or interrupted, since the
   review watch replaces it or tells the lead.
-- Any other part wakes it unless failed, dropped, interrupted or closing; a closing part of a `merged` lead still counts,
-  since the close follows.
+- Any other part wakes it unless failed, dropped, interrupted or closing; a closing part of a lead whose
+  pull request merged still counts, since the close follows.
 - A part that would count is quiet, and does not, after `QUIET_NUDGE_S` without a hook event with no ask open, no dialog
   waiting and no job, background work or shell. A part with no live session, or whose `claude` pid is unknown, is never
   quiet.

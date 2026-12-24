@@ -2486,10 +2486,10 @@ fn close_after_done(store: &mut Store, call: &Call<'_>, facts: &StopFacts<'_>) -
 }
 
 /// What the parts of the stopping session's task come to (`headwork_core::wake`).
-fn parts_of_task(store: &Store, call: &Call<'_>) -> Result<LeadParts> {
+fn parts_of_task(store: &Store, call: &Call<'_>, pr_merged: bool) -> Result<LeadParts> {
     call.task.map_or_else(
         || Ok(LeadParts::default()),
-        |task| super::wake::lead_parts(store, task, &|| call.env.slots.processes()),
+        |task| super::wake::lead_parts(store, task, pr_merged, &|| call.env.slots.processes()),
     )
 }
 
@@ -2539,7 +2539,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Some(_) | None => (Vec::new(), 0),
     };
     let listed = (!fresh.is_empty()).then(|| super::pr_comments::describe(&fresh));
-    let parts = parts_of_task(store, call)?;
+    let parts = parts_of_task(store, call, merged_pr)?;
     let facts = StopFacts {
         role: call.session.role,
         task: call.task.map(|task| task.state),

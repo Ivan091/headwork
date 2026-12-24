@@ -145,8 +145,8 @@ pub fn facts(
 
 /// What a session runs, with `waiting_ask` unset.
 ///
-/// It reads the task's jobs and parts, the session's background work and, when none shows, a shell of its `claude` (through
-/// `procs` only then). A `claude` that cannot be found counts as running a shell.
+/// It reads the task's jobs and parts, the session's background work and, when no job or background work shows, a shell of
+/// its `claude` (through `procs` only then). A `claude` that cannot be found counts as running a shell.
 ///
 /// # Errors
 ///
@@ -166,7 +166,11 @@ pub fn busy_facts(
         background_work: store.turn_so_far(session)?.background,
         ..WaitFacts::default()
     };
-    if facts.runs_nothing() || facts.runs_only_gated_jobs() {
+    let own = WaitFacts {
+        live_part: false,
+        ..facts
+    };
+    if own.runs_nothing() || own.runs_only_gated_jobs() {
         facts.shell_running = claude_runs_shell(&procs(), claude_pid) != Some(false);
     }
     Ok(facts)
