@@ -2827,6 +2827,91 @@ fn the_unwatched_stop_names_the_exact_command() {
     );
 }
 
+#[test]
+fn a_live_part_alone_keeps_a_reported_done_stop_from_closing() {
+    let done = StopFacts {
+        reported: true,
+        reported_done: true,
+        cause: &StuckCause::ReviewNeverStarted(4),
+        ..worker_facts()
+    };
+    assert!(closes_on_stop(&done), "nothing holds the close back");
+    let beside_a_part = StopFacts {
+        live_part: true,
+        ..done
+    };
+    assert_eq!(stop(beside_a_part), None, "the stop itself is allowed");
+    assert!(!closes_on_stop(&beside_a_part), "the part still works");
+}
+
+fn refusal(facts: StopFacts<'_>) -> String {
+    match check_stop(&facts) {
+        Decision::Deny(verdict) => verdict.reason,
+        Decision::Allow | Decision::Rewrite(_) => String::new(),
+    }
+}
+
+fn cause_line(cause: &StuckCause, merge: MergeMode) -> String {
+    let line = cause.line(false, merge).unwrap_or_default();
+    assert!(line.starts_with("headwork: "), "{cause:?} has a line");
+    line.replacen("headwork: ", "", 1)
+}
+
+#[test]
+fn the_refusal_leaves_out_the_line_the_pull_request_hint_already_says() {
+    for (cause, said_by_the_hint) in [
+        (StuckCause::PrOpen(157), true),
+        (StuckCause::PrMerged(157), true),
+        (StuckCause::ReviewFinished(4), true),
+        (StuckCause::PrChecksFailing(157), false),
+    ] {
+        let reason = refusal(StopFacts {
+            cause: &cause,
+            waiting_on: Some(PR_157),
+            ..worker_facts()
+        });
+        let line = cause_line(&cause, MergeMode::Auto);
+        assert_eq!(
+            reason.contains(&line),
+            !said_by_the_hint,
+            "{cause:?}: {reason}"
+        );
+        assert!(!reason.starts_with("headwork: "), "{cause:?}: {reason}");
+        assert!(reason.contains("pull request 157"), "{cause:?}: {reason}");
+    }
+}
+
+#[test]
+fn the_refusal_without_a_target_says_the_line_of_the_tasks_merge_mode() {
+    let cause = StuckCause::PrOpen(157);
+    for merge in [MergeMode::Auto, MergeMode::Ask] {
+        let reason = refusal(StopFacts {
+            cause: &cause,
+            merge,
+            ..worker_facts()
+        });
+        assert!(
+            reason.starts_with(&cause_line(&cause, merge)),
+            "{merge:?}: {reason}"
+        );
+    }
+}
+
+#[test]
+fn a_quiet_part_is_named_once_in_the_refusal() {
+    let part = headwork_core::wake::StalledPart {
+        name: "demo-sand-fix".to_owned(),
+        why: headwork_core::wake::NoWake::Quiet,
+    };
+    let cause = StuckCause::PartQuiet(part.clone());
+    let reason = refusal(StopFacts {
+        cause: &cause,
+        stalled_part: Some(&part),
+        ..worker_facts()
+    });
+    assert_eq!(reason.matches(&part.to_string()).count(), 1, "{reason}");
+}
+
 const COVERED_STATES: [TaskState; 3] = [TaskState::Working, TaskState::InReview, TaskState::Merged];
 
 fn unfinished_rule(state: TaskState) -> RuleId {

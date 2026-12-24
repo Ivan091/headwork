@@ -6,19 +6,28 @@ use headwork_core::PullState;
 use headwork_core::quiet::{ReviewView, StuckFacts};
 use headwork_core::reap::Proc;
 use headwork_core::slots::WaitFacts;
-use headwork_store::{Store, Task};
+use headwork_store::{RecordedPr, Store, Task};
 
 use super::wake;
 
 /// What the caller settled before the facts are read.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Seen {
+pub(super) struct Seen<'a> {
     /// The session's jobs and parts, from [`super::waiting::stored_busy_facts`] or [`super::waiting::busy_facts`].
     pub(super) busy: WaitFacts,
     /// Background work or a shell of the session runs, as the caller counts an unknown `claude`.
     pub(super) background_wait: bool,
-    /// A pull request of the task merged and none is left open; none leaves it to the store's records.
-    pub(super) lead_merged: Option<bool>,
+    /// The pull requests the git host says merged while the store still has them open; they count as merged.
+    pub(super) host_merged: &'a [i64],
+}
+
+/// The state of a recorded pull request, merged when the host says so before the store does.
+fn state_of<'a>(pr: &'a RecordedPr, host_merged: &[i64]) -> &'a str {
+    if host_merged.contains(&pr.number) {
+        PullState::Merged.as_str()
+    } else {
+        pr.state.as_str()
+    }
 }
 
 /// The facts of one quiet or stopping session of `task`; `procs` is read only for a part that has been quiet.
@@ -30,26 +39,20 @@ pub(super) fn stuck_facts(
     store: &Store,
     task: &Task,
     session: &str,
-    seen: Seen,
+    seen: Seen<'_>,
     procs: &dyn Fn() -> Vec<Proc>,
 ) -> Result<StuckFacts> {
     let id = task.id;
     let prs = store.recorded_prs(id)?;
-    let numbered = |state: PullState| {
+    let last = |state: PullState| {
         prs.iter()
             .rev()
-            .find(|pr| pr.state == state.as_str())
-            .map(|pr| pr.number)
+            .find(|pr| state_of(pr, seen.host_merged) == state.as_str())
     };
-    let merged_pr = numbered(PullState::Merged);
-    let open_pr = numbered(PullState::Open);
-    let open_row = prs
-        .iter()
-        .rev()
-        .find(|pr| pr.state == PullState::Open.as_str());
-    let lead_merged = seen
-        .lead_merged
-        .unwrap_or_else(|| merged_pr.is_some() && open_pr.is_none());
+    let merged_pr = last(PullState::Merged).map(|pr| pr.number);
+    let open_row = last(PullState::Open);
+    let open_pr = open_row.map(|pr| pr.number);
+    let lead_merged = merged_pr.is_some() && open_pr.is_none();
     let parts = wake::lead_parts(store, task, lead_merged, procs)?;
     let review = match store.open_review_of_part(id)? {
         Some(review) => Some((review, true)),

@@ -245,7 +245,7 @@ impl Run<'_, '_> {
             busy,
             background_wait: busy.background_work
                 || (busy.shell_running && session.claude_pid.is_some()),
-            lead_merged: None,
+            host_merged: &[],
         };
         let slots = self.t.slots;
         let facts =

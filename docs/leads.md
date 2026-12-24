@@ -198,7 +198,7 @@ whose it is, and the live-name uniqueness check stays as it is. Its tab shows on
   made itself with `git worktree add`: `docs/decisions/2026-11-27-self-made-worktrees.md`). A part has its own. The
   `worker-git-outside` and grant rules apply unchanged. The `stop-unfinished` rule treats a lead with a part that will
   wake it (`core::wake`) like a worker with background work: it may stop and wait for the part's message (a part is no
-  wait target; with no such part, the lead's own open pull request, running review or running job needs its own live `headwork wait`:
+  wait target; a running review or job lets the stop through by itself, and with none of these the lead's own open pull request needs a live `headwork wait`:
   `docs/operations.md`, "Waiting in the background").
   Once the lead's own pull request merged, `stop-merged-not-done` (enforced) tells it to call `done`.
 

@@ -8695,6 +8695,54 @@ fn a_refused_close_at_the_stop_tells_the_worker_to_call_done() {
     assert_eq!(reported_done_stops(&w), 3, "{:?}", w.denies());
 }
 
+fn done_review_world() -> World {
+    let mut w = world_of(NO_PRESENCE, "", false, "review");
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.reported();
+    w
+}
+
+fn stop_after_done(w: &mut World) -> HookReply {
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Done." }),
+    )
+}
+
+fn assert_left_working(w: &mut World) {
+    let reply = stop_after_done(w);
+    assert_eq!(reply.exit, 0, "the stop is allowed: {reply:?}");
+    assert_eq!(w.state(), TaskState::Working, "not closed under its work");
+    assert_eq!(reported_done_stops(w), 0, "{:?}", w.denies());
+}
+
+#[test]
+fn a_review_task_that_reported_done_closes_at_its_stop() {
+    let mut w = done_review_world();
+    assert_eq!(stop_after_done(&mut w).exit, 0, "the stop is allowed");
+    assert_eq!(w.state(), TaskState::Closing, "closing");
+}
+
+#[test]
+fn a_review_task_with_background_work_is_not_closed_at_its_stop() {
+    let mut w = done_review_world();
+    post_tool(
+        &mut w,
+        "Bash",
+        &json!({ "command": "sleep 99", "run_in_background": true }),
+        &json!({ "backgroundTaskId": "b1" }),
+    );
+    assert_left_working(&mut w);
+}
+
+#[test]
+fn a_review_task_with_a_running_job_is_not_closed_at_its_stop() {
+    let mut w = done_review_world();
+    running_job(&mut w);
+    assert_left_working(&mut w);
+}
+
 #[test]
 fn a_blocked_report_closes_nothing_at_the_stop() {
     let mut w = world(NO_PRESENCE, false);
@@ -9500,7 +9548,13 @@ fn a_merged_pull_request_beside_an_open_one_leaves_the_open_one_the_wait() {
     open_pr(&mut w, 158);
     w.git.merged_urls.borrow_mut().push(pr_url(158));
     let reason = stop_deny(&mut w, "go").unwrap();
-    assert!(reason.contains("157"), "{reason}");
+    assert!(reason.contains(&pr_url(157)), "{reason}");
+    assert!(
+        !reason.contains(&pr_url(158))
+            && !reason.contains("PR #158")
+            && !reason.contains("--checks 158"),
+        "the merged one is not waited for: {reason}"
+    );
     assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
 }
 

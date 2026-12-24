@@ -199,6 +199,11 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             ),
         );
     }
+    refuse_unfinished(facts)
+}
+
+/// The `stop-unfinished` refusal: the cause's line, the ways out, the target nothing watches and a part that will not wake.
+fn refuse_unfinished(facts: &StopFacts<'_>) -> Decision {
     let leave_open = if matches!(facts.waiting_on, Some(WaitTarget::Pr { .. })) {
         " To leave the pull request open: `item_block` (reason event), then `done` with outcome partial."
     } else {
@@ -215,9 +220,15 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
         .stalled_part
         .filter(|_| !matches!(facts.cause, StuckCause::PartQuiet(_)))
         .map_or_else(String::new, |part| format!(" {part}."));
+    let hint_says_it = matches!(facts.waiting_on, Some(WaitTarget::Pr { .. }))
+        && matches!(
+            facts.cause,
+            StuckCause::PrOpen(_) | StuckCause::PrMerged(_) | StuckCause::ReviewFinished(_)
+        );
     let line = facts
         .cause
         .line(facts.keep, facts.merge)
+        .filter(|_| !hint_says_it)
         .map_or_else(String::new, |line| {
             format!("{} ", line.strip_prefix("headwork: ").unwrap_or(&line))
         });

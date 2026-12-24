@@ -2485,12 +2485,24 @@ impl Waited {
     }
 }
 
+/// What [`unwatched_wait`] settles about the task's pull requests and waits.
+#[derive(Debug, Default)]
+struct Unwatched<'a> {
+    /// A pull request of the task is merged.
+    merged_pr: bool,
+    /// The first thing the task waits on that no live wait watches.
+    waiting_on: Option<WaitTarget<'a>>,
+    /// The pull requests the git host says merged while the store still has them open.
+    host_merged: Vec<i64>,
+}
+
 /// Whether a pull request of the task is merged, and the first thing the task waits on that no live wait watches.
 fn unwatched_wait<'a>(
     call: &Call<'_>,
     waited: Option<&'a Waited>,
     waited_on: &[WaitedOn],
-) -> (bool, Option<WaitTarget<'a>>) {
+) -> Unwatched<'a> {
+    let mut host_merged = Vec::new();
     let mut targets = waited.map(Waited::targets).unwrap_or_default();
     let mut merged_pr = waited.is_some_and(|waited| waited.merged)
         || call
@@ -2501,8 +2513,9 @@ fn unwatched_wait<'a>(
             break None;
         };
         match target {
-            WaitTarget::Pr { url, .. } if call.env.git.pr_merged(url) == Ok(true) => {
+            WaitTarget::Pr { url, number, .. } if call.env.git.pr_merged(url) == Ok(true) => {
                 merged_pr = true;
+                host_merged.push(number);
                 targets.retain(|other| *other != target);
             }
             WaitTarget::Pr { .. } | WaitTarget::Review(_) | WaitTarget::Job(_) => {
@@ -2510,7 +2523,11 @@ fn unwatched_wait<'a>(
             }
         }
     };
-    (merged_pr, waiting_on)
+    Unwatched {
+        merged_pr,
+        waiting_on,
+        host_merged,
+    }
 }
 
 /// The checked close of the `done` tool for a worker that reported `done` and stops; the refusal's text when it refuses.
@@ -2526,23 +2543,29 @@ fn close_after_done(store: &mut Store, call: &Call<'_>, facts: &StopFacts<'_>) -
 }
 
 /// The stopping session's facts as the tick stage `quiet` reads them, with no shell of its `claude` yet; the default for a
-/// session without a task and for a review part, which the gate does not hold as unfinished.
-fn facts_of_stop(
-    store: &Store,
-    call: &Call<'_>,
-    (merged_pr, waiting_on): (bool, Option<WaitTarget<'_>>),
-) -> Result<StuckFacts> {
-    let Some(task) = call.task.filter(|task| task.kind != REVIEW_KIND) else {
+/// session without a task. A review part, which the gate does not hold as unfinished, gets only what holds back the close
+/// of a task that reported `done`: its job, its background work and a part that will wake it.
+fn facts_of_stop(store: &Store, call: &Call<'_>, host_merged: &[i64]) -> Result<StuckFacts> {
+    let Some(task) = call.task else {
         return Ok(StuckFacts::default());
     };
     let busy = super::waiting::stored_busy_facts(store, task.id, &call.session.id)?;
     let seen = super::cause::Seen {
         busy,
         background_wait: busy.background_work,
-        lead_merged: Some(merged_pr && !matches!(waiting_on, Some(WaitTarget::Pr { .. }))),
+        host_merged,
     };
-    super::cause::stuck_facts(store, task, &call.session.id, seen, &|| {
+    let facts = super::cause::stuck_facts(store, task, &call.session.id, seen, &|| {
         call.env.slots.processes()
+    })?;
+    if task.kind != REVIEW_KIND {
+        return Ok(facts);
+    }
+    Ok(StuckFacts {
+        own_job: facts.own_job,
+        background_wait: facts.background_wait,
+        live_part: facts.live_part,
+        ..StuckFacts::default()
     })
 }
 
@@ -2602,7 +2625,11 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Some(task) if task.kind != REVIEW_KIND => Some(Waited::of(store, task, call.env.config)?),
         Some(_) | None => None,
     };
-    let (merged_pr, waiting_on) = unwatched_wait(call, waited.as_ref(), &waited_on);
+    let Unwatched {
+        merged_pr,
+        waiting_on,
+        host_merged,
+    } = unwatched_wait(call, waited.as_ref(), &waited_on);
     let (fresh, unanswered) = match call.task {
         Some(task) if takes_comments(task.state, &task.kind) => (
             store.new_pr_comments(task.id)?,
@@ -2611,7 +2638,7 @@ fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         Some(_) | None => (Vec::new(), 0),
     };
     let listed = (!fresh.is_empty()).then(|| super::pr_comments::describe(&fresh));
-    let stuck = facts_of_stop(store, call, (merged_pr, waiting_on))?;
+    let stuck = facts_of_stop(store, call, &host_merged)?;
     let cause = StuckCause::of(&stuck);
     let facts = StopFacts {
         role: call.session.role,
