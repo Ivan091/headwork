@@ -1609,6 +1609,7 @@ impl<'a> Server<'a> {
                 &json!({ "blocked-state": error }),
             )?;
         }
+        super::sidebar::send(self.store, self.env.config, self.env.host, session);
         if let Err(error) = self.env.host.notify(&format!("{}: {prompt}", task.name)) {
             self.store.append_event(
                 self.env.actor,

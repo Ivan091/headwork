@@ -93,6 +93,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod session_procs;
 pub mod shadow;
+pub mod sidebar;
 pub mod snapshot;
 pub mod spawn;
 pub mod standing;
@@ -250,14 +251,25 @@ fn build_host(
     config: &Config,
     home_root: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<Box<dyn TerminalHost>> {
-    Ok(Box::new(
-        Zellij::new(
-            ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
-            home_root()?.join("host/zellij"),
-        )
-        .with_project_sessions(config.machine.zellij_sessions == ZellijSessions::Project)
-        .with_shared_sessions(config.projects.keys().map(ProjectName::as_str)),
-    ))
+    let root = home_root()?;
+    let grouping = config.machine.zellij_sessions;
+    let zellij = Zellij::new(
+        ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
+        root.join("host/zellij"),
+    )
+    .with_project_sessions(grouping == ZellijSessions::Project)
+    .with_shared_sessions(config.projects.keys().map(ProjectName::as_str))
+    .with_sidebar(
+        config
+            .machine
+            .zellij_sidebar
+            .then(|| sidebar::of_home(&root)),
+    );
+    Ok(Box::new(if grouping == ZellijSessions::One {
+        zellij.with_one_session()
+    } else {
+        zellij
+    }))
 }
 
 /// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.

@@ -11702,3 +11702,22 @@ fn an_item_in_progress_with_no_task_is_on_the_board_and_in_the_digest_until_a_ta
         "cleared once a task works on it"
     );
 }
+
+#[test]
+fn a_fast_pass_sends_the_states_again_when_a_client_appears() {
+    let mut w = world();
+    w.config.machine.zellij_sidebar = true;
+    let (task, _) = working(&mut w, "sand");
+    let surface = w
+        .store
+        .session_of(task.id)
+        .unwrap()
+        .unwrap()
+        .host_surface
+        .unwrap();
+    w.host.set_clients(&surface, &[1]);
+    let mut cache = TickCache::default();
+    run_pass(&mut w, Pass::Fast, &mut cache);
+    run_pass(&mut w, Pass::Fast, &mut cache);
+    assert_eq!(w.host.shown_states().len(), 1);
+}

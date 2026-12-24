@@ -4,7 +4,9 @@
 //! again in a pane under the same title, continuing its conversation (`--continue-session`) or, with `fresh`, starting a
 //! new one. A close stops after the end. `restart_control` ends every desk and console, ends the host's control
 //! sessions (so a broken Zellij session or its server is made again, and desks and consoles still in the older
-//! `headwork-desk` and `headwork-console` sessions move into `headwork-control`), and opens each one again.
+//! `headwork-desk` and `headwork-console` sessions move into `headwork-control`), and opens each one again. With
+//! `zellij_sessions = "one"` the shared session `headwork-all` holds the workers too and is never ended: each desk and
+//! console closes its own pane and opens again in its tab or a new one.
 //!
 //! The session that asks may be one of those it ends, so the commands run detached ([`start_detached`]) as park and
 //! restart do. Task sessions are never touched.

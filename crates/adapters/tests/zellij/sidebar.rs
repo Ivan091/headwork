@@ -4,7 +4,7 @@ use crate::common;
 use crate::support::{
     CLIENTS_ONE, Recorder, host, json_pane, listing, projects, ready, surface, tabbed, tabs,
 };
-use headwork_adapters::host::zellij::{ALL_SESSION, Sidebar, Zellij};
+use headwork_adapters::host::zellij::{ALL_SESSION, Sidebar, Zellij, has_sidebar_pane};
 use headwork_adapters::host::{
     PaneId, PaneTree, SidebarState, SidebarStatus, SurfaceId, TerminalHost, WorkspaceId,
 };
@@ -278,4 +278,15 @@ fn the_tiled_sidebar_pane_is_no_surface_and_no_split_cell() {
         "{:?}",
         recorder.calls()
     );
+}
+
+#[test]
+fn the_sidebar_pane_is_told_by_its_url_or_title() {
+    let terminal = json_pane(0, "zj_radar", Some("x"), (0, 0, 40, 48), "Idle");
+    let by_url =
+        r#"{"id":3,"is_plugin":true,"title":"rail","plugin_url":"file:C:/h/zellij/zj_radar.wasm"}"#
+            .to_owned();
+    assert!(has_sidebar_pane(&listing(&[terminal.clone(), by_url])).unwrap());
+    assert!(has_sidebar_pane(&listing(&[rail(1, 0)])).unwrap());
+    assert!(!has_sidebar_pane(&listing(&[terminal])).unwrap());
 }

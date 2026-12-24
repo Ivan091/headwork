@@ -490,6 +490,11 @@ enum Command {
         #[command(subcommand)]
         action: GateAction,
     },
+    /// The zj-radar sidebar of the Zellij sessions (`[machine] zellij_sidebar`, `docs/zellij.md`, "Sidebar").
+    Sidebar {
+        #[command(subcommand)]
+        action: SidebarAction,
+    },
     /// Block until an event happens, so that a background run of it wakes the session that started it: a pull request
     /// merged, a pull request's checks settled, a review no longer worked, a job over, or every pull request of a task
     /// merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell, 3 when a comment of the
@@ -894,6 +899,13 @@ enum LeftoversAction {
         #[arg(long)]
         all: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SidebarAction {
+    /// Download the pinned plugin, check its SHA-256 and write it and its layout under `<home>/zellij/`. Safe to run
+    /// again. It grants the plugin no permission: that is done in the sidebar.
+    Install,
 }
 
 /// What `gate` does.
@@ -1596,8 +1608,8 @@ enum ControlAction {
         home: Option<PathBuf>,
     },
     /// Restart the whole `headwork-control` session: every desk and console comes back with its title and
-    /// conversation, and ones in the old `headwork-desk` and `headwork-console` sessions move into it. Task sessions are
-    /// left alone. Runs detached.
+    /// conversation, and ones in the old `headwork-desk` and `headwork-console` sessions move into it. With
+    /// `zellij_sessions = "one"` the session `headwork-all` is never ended. Task sessions are left alone. Runs detached.
     Restart {
         /// Run here and now instead of detached.
         #[arg(long, hide = true)]
@@ -1816,6 +1828,24 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
             Ok(ExitCode::from(EXIT_CANNOT_TELL))
         }
     }
+}
+
+fn sidebar_install_command(out: &mut impl Write) -> Result<ExitCode> {
+    let home = Home::locate()?;
+    let installed = headwork::ops::sidebar::install(home.root(), &Curl::default())?;
+    let plugin = if installed.downloaded {
+        "downloaded"
+    } else {
+        "already there"
+    };
+    writeln!(out, "plugin {plugin}: {}", installed.plugin.display())?;
+    writeln!(out, "layout: {}", installed.layout.display())?;
+    writeln!(
+        out,
+        "set `zellij_sidebar = true` under `[machine]`, restart the Zellij sessions, then grant the plugin its \
+         permissions once: in the sidebar press Alt+h, then y"
+    )?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn gate_command(action: GateAction, out: &mut impl Write) -> Result<ExitCode> {
@@ -2063,6 +2093,9 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
+        Command::Sidebar {
+            action: SidebarAction::Install,
+        } => return sidebar_install_command(out),
         Command::Wait(args) => return wait_command(&args, out),
         Command::Flow {
             action: FlowAction::Check { name, json },
@@ -2374,6 +2407,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Start { .. }
         | Command::Restore { .. }
         | Command::Gate { .. }
+        | Command::Sidebar { .. }
         | Command::Wait(_)
         | Command::Flow { .. }
         | Command::Config { .. }

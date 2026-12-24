@@ -291,7 +291,8 @@ pub fn run_hook(
         task: task.as_ref(),
         input,
     };
-    match event {
+    let changes_state = changes_shown_state(event, &call);
+    let reply = match event {
         HookEvent::SessionStart => session_start(store, &call),
         HookEvent::UserPromptSubmit => prompt(store, &call),
         HookEvent::PreToolUse => {
@@ -313,6 +314,21 @@ pub fn run_hook(
             Ok(reply)
         }
         HookEvent::SessionEnd => session_end(store, &call),
+    }?;
+    if changes_state {
+        super::sidebar::send(store, env.config, env.host, &session.id);
+    }
+    Ok(reply)
+}
+
+/// Whether a hook event can change what the sidebar shows for its session.
+fn changes_shown_state(event: HookEvent, call: &Call<'_>) -> bool {
+    match event {
+        HookEvent::UserPromptSubmit | HookEvent::Stop | HookEvent::SessionEnd => true,
+        HookEvent::PreToolUse | HookEvent::PostToolUse => {
+            call.text("tool_name") == Some("AskUserQuestion")
+        }
+        HookEvent::SessionStart => false,
     }
 }
 

@@ -1,12 +1,16 @@
 //! Doctor checks that run only of the Zellij host (`docs/zellij.md`). All of them read through
 //! [`Probe`](super::Probe) and the settings file, so tests run against fakes.
 
-use headwork_adapters::host::zellij::{parse_exited_sessions, parse_sessions};
+use std::collections::BTreeSet;
+
+use headwork_adapters::host::zellij::{has_sidebar_pane, parse_exited_sessions, parse_sessions};
 use headwork_core::Config;
 use headwork_core::config::ZellijSessions;
 use headwork_store::Store;
 
 use super::{Check, Doctor};
+use crate::ops::sidebar;
+use crate::ops::update::sha256_file;
 
 /// The oldest Zellij the adapter was checked against.
 const MIN_VERSION: [u32; 3] = [0, 46, 1];
@@ -18,6 +22,9 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
     let names = workspace_names(config, store);
     let (live, exited) = sessions(d, program);
     let mut found: Vec<Check> = key.into_iter().collect();
+    if config.machine.zellij_sidebar {
+        found.push(sidebar_check(d, program, store, &live));
+    }
     found.extend([
         version_check(d, program),
         exited_check(program, &names, &exited),
@@ -27,16 +34,77 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
     found
 }
 
-/// `[machine] zellij_sessions = "project"`: reports that a project's tasks open as tabs of one session, on every OS
+/// `[machine] zellij_sessions = "project"` or `"one"`: reports which tasks open as tabs of one session, on every OS
 /// (the hidden client is a console on Windows and a pty elsewhere). `None` when the key is unset or `"task"`.
 pub(super) fn sessions_key_check(config: &Config) -> Option<Check> {
-    if config.machine.zellij_sessions != ZellijSessions::Project {
-        return None;
+    let detail = match config.machine.zellij_sessions {
+        ZellijSessions::Task => return None,
+        ZellijSessions::Project => "a project's tasks open as tabs of one Zellij session",
+        ZellijSessions::One => {
+            "every task, desk and console opens as a tab of the Zellij session headwork-all"
+        }
+    };
+    Some(Check::ok("zellij-sessions", detail))
+}
+
+/// With the sidebar on: the pinned plugin file, the current layout, and the sidebar pane in each live session that
+/// holds a headwork session.
+fn sidebar_check(d: &Doctor<'_>, program: &str, store: Option<&Store>, live: &[String]) -> Check {
+    let installed = sidebar::of_home(d.home.root());
+    let fix = "run `headwork sidebar install`";
+    if !sha256_file(&installed.plugin()).is_ok_and(|found| found == sidebar::PLUGIN_SHA256) {
+        return Check::warn(
+            "zellij-sidebar",
+            format!(
+                "{} is missing or has another checksum",
+                installed.plugin().display()
+            ),
+            fix,
+        );
     }
-    Some(Check::ok(
-        "zellij-sessions",
-        "a project's tasks open as tabs of one Zellij session",
-    ))
+    let wanted = sidebar::layout_text(&installed.plugin());
+    if std::fs::read_to_string(installed.layout()).ok() != Some(wanted) {
+        return Check::warn(
+            "zellij-sidebar",
+            format!("{} is missing or old", installed.layout().display()),
+            fix,
+        );
+    }
+    let without: Vec<String> = headwork_sessions(store)
+        .into_iter()
+        .filter(|name| live.contains(name))
+        .filter(|name| {
+            d.probe
+                .run(
+                    program,
+                    &["-s", name, "action", "list-panes", "--json", "--all"],
+                )
+                .is_some_and(|text| has_sidebar_pane(&text).is_ok_and(|found| !found))
+        })
+        .collect();
+    if without.is_empty() {
+        Check::ok(
+            "zellij-sidebar",
+            "installed, and every headwork session has it",
+        )
+    } else {
+        Check::warn(
+            "zellij-sidebar",
+            format!("no sidebar pane in: {}", without.join(", ")),
+            "restart it to get the sidebar",
+        )
+    }
+}
+
+/// The host sessions that hold a live headwork session.
+fn headwork_sessions(store: Option<&Store>) -> BTreeSet<String> {
+    store
+        .and_then(|store| store.live_session_surfaces().ok())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|surface| surface.rsplit_once(':'))
+        .map(|(session, _)| session.to_owned())
+        .collect()
 }
 
 fn workspace_names(config: &Config, store: Option<&Store>) -> Vec<String> {

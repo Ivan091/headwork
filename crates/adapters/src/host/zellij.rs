@@ -952,6 +952,8 @@ pub struct ListedPane {
     attention: Option<RawAttention>,
     #[serde(default)]
     tab_id: Option<u32>,
+    #[serde(default)]
+    plugin_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1056,6 +1058,23 @@ impl ListedPane {
 /// Returns the parser's error.
 pub fn parse_panes(text: &str) -> Result<Vec<ListedPane>, serde_json::Error> {
     serde_json::from_str(text)
+}
+
+/// Whether `zellij action list-panes --json --all` of a session lists the sidebar plugin's pane.
+///
+/// # Errors
+///
+/// Returns the parser's error.
+pub fn has_sidebar_pane(text: &str) -> Result<bool, serde_json::Error> {
+    let name = SIDEBAR_PLUGIN_FILE.trim_end_matches(".wasm");
+    Ok(parse_panes(text)?.iter().any(|pane| {
+        pane.is_plugin
+            && (pane.title.contains(name)
+                || pane
+                    .plugin_url
+                    .as_deref()
+                    .is_some_and(|url| url.contains(name)))
+    }))
 }
 
 /// Cuts the lines of `zellij action dump-screen` into the pane's rows, `columns` cells each.
