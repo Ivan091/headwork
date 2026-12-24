@@ -29,6 +29,7 @@ pub mod platform;
 pub mod pr_comments;
 pub mod process;
 pub mod proposals;
+pub mod quiet;
 pub mod reap;
 pub mod release;
 pub mod removal;

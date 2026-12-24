@@ -2,10 +2,13 @@
 //!
 //! The nudge is pure: the tick reads the session's quiet time and asks [`quiet_step`] what is due.
 
+use crate::MergeMode;
+use crate::quiet::LINE_AFTER_S;
+pub use crate::quiet::QUIET_LINE_PREFIX;
 use crate::stuck::StuckCause;
 
 /// Seconds a session must sit quiet at its prompt before the tick types the one line.
-pub const QUIET_NUDGE_S: u64 = 1200;
+pub const QUIET_NUDGE_S: u64 = LINE_AFTER_S;
 
 /// Seconds a session must stay quiet after the line before the user gets the one push.
 pub const QUIET_PUSH_S: u64 = 1200;
@@ -66,9 +69,6 @@ pub const fn quiet_step(facts: &QuietFacts) -> Option<QuietStep> {
         }
     }
 }
-
-/// The start of the lines [`quiet_line`] types for a stall with nothing pending or an open pull request.
-pub const QUIET_LINE_PREFIX: &str = "headwork: you stopped with nothing running and no ask open:";
 
 /// Whether the quiet nudge handles a stall of the cause with this [`StuckCause::word`].
 ///
@@ -132,12 +132,13 @@ pub fn quiet_line(cause: &StuckCause) -> String {
     if matches!(cause, StuckCause::PrOpen(_)) {
         return format!("{QUIET_LINE_PREFIX} merge it (merge auto) or ask Review.");
     }
-    if let StuckCause::PartQuiet(part) = cause {
-        return format!("headwork: {part}.");
-    }
-    cause.nudge().unwrap_or_else(|| {
-        format!("{QUIET_LINE_PREFIX} carry on, ask with AskUserQuestion, or call done.")
-    })
+    let own = if matches!(cause, StuckCause::PartQuiet(_)) {
+        cause.line(false, MergeMode::Ask)
+    } else {
+        cause.nudge()
+    };
+    own.or_else(|| StuckCause::NothingPending.line(false, MergeMode::Ask))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

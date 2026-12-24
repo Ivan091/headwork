@@ -3,110 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::digest::age;
-use crate::vocabulary::{ReviewState, TaskState};
-use crate::wake::StalledPart;
+pub use crate::quiet::{ReviewView, StuckCause, StuckFacts};
 use crate::watch::{Screen, idle_prompt};
-use crate::{ChecksState, Mergeable};
+use crate::{MergeMode, TaskState};
 
 /// Seconds after which a stall that needs an action is told to the user again.
 pub const ESCALATED_RETELL_S: u64 = 3600;
-
-/// A review as the quiet session sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReviewView {
-    /// The review's id.
-    pub id: i64,
-    /// Where it is.
-    pub state: ReviewState,
-    /// Whether a reviewer part was ever started.
-    pub has_part: bool,
-    /// Whether the quiet session is the reviewer part, not the implementing lead.
-    pub as_reviewer: bool,
-}
-
-/// What the tick knows about a quiet session.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StuckFacts {
-    /// An open ask of the task or of its review part: its id and how long it has waited.
-    pub open_ask: Option<(i64, u64)>,
-    /// The task has a running job of its own.
-    pub own_job: bool,
-    /// The session has a background task or a shell of its own that runs.
-    pub background_wait: bool,
-    /// The task has a part that will wake it (`crate::wake`).
-    pub live_part: bool,
-    /// The task has open parts, none of which will wake it: the one to name.
-    pub stalled_part: Option<StalledPart>,
-    /// The newest review the task leads, or the open review it is the reviewer part of.
-    pub review: Option<ReviewView>,
-    /// A recorded pull request of the task that was merged.
-    pub merged_pr: Option<i64>,
-    /// The name of the task whose pull request this task still waits to be merged.
-    pub waits_on: Option<String>,
-    /// A job of the task that ended while the session sat quiet: its id and whether it failed.
-    pub ended_job: Option<(i64, bool)>,
-    /// The name of the task this task depended on, when its pull request merged while the session sat quiet.
-    pub merged_dependency: Option<String>,
-    /// The number of a recorded pull request of the task that is open.
-    pub open_pr: Option<i64>,
-    /// How the checks of that open pull request stood when the tick last looked.
-    pub open_pr_checks: Option<ChecksState>,
-    /// Whether that open pull request merged cleanly when the tick last looked.
-    pub open_pr_mergeable: Option<Mergeable>,
-}
-
-/// Why a session sits quiet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StuckCause {
-    /// An open ask waits on the user.
-    OpenAsk {
-        /// The ask.
-        ask: i64,
-        /// Seconds it has waited.
-        waiting_s: u64,
-    },
-    /// The task's own job runs.
-    OwnJob,
-    /// A background task or shell of the session runs.
-    BackgroundWait,
-    /// A part of the task will wake it.
-    LivePart,
-    /// The task has open parts and none will wake it.
-    PartQuiet(StalledPart),
-    /// The reviewer part waits on its lead.
-    ReviewerWaitsOnLead(i64),
-    /// A review is under way.
-    ReviewRunning(i64),
-    /// A review was requested and never started.
-    ReviewNeverStarted(i64),
-    /// A review delivered findings that the lead has not answered.
-    ReviewFindingsWait(i64),
-    /// A review finished.
-    ReviewFinished(i64),
-    /// A review failed.
-    ReviewFailed(i64),
-    /// A pull request merged.
-    PrMerged(i64),
-    /// A job of the task ended while the session sat quiet.
-    JobEnded {
-        /// The job.
-        job: i64,
-        /// Whether it failed.
-        failed: bool,
-    },
-    /// The task waits on another task's pull request.
-    DependencyPr(String),
-    /// The pull request of the task this task depended on merged while the session sat quiet.
-    DependencyMerged(String),
-    /// A pull request of the task is open and conflicts with its base.
-    PrConflicting(i64),
-    /// A pull request of the task is open and has failing checks.
-    PrChecksFailing(i64),
-    /// A pull request of the task is open: its checks and review run.
-    PrOpen(i64),
-    /// Nothing pending explains it.
-    NothingPending,
-}
 
 /// The cause and the next action of a finding, stored as its detail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,85 +61,6 @@ impl StuckVerdict {
 }
 
 impl StuckCause {
-    /// The word of [`Self::PartQuiet`].
-    pub const PART_QUIET: &'static str = "part-quiet";
-
-    /// Picks the cause in order: an open ask, a job or background wait, a review the task must act on, parts that will not
-    /// wake it, the review under way, a part that will, the pull request, a job that ended, a dependency that merged, a
-    /// dependency still waited on.
-    #[must_use]
-    pub fn of(facts: &StuckFacts) -> Self {
-        if let Some((ask, waiting_s)) = facts.open_ask {
-            return Self::OpenAsk { ask, waiting_s };
-        }
-        if facts.own_job {
-            return Self::OwnJob;
-        }
-        if facts.background_wait {
-            return Self::BackgroundWait;
-        }
-        let review = facts
-            .review
-            .and_then(|review| Self::of_review(review, facts.merged_pr.is_some()));
-        let waiting = matches!(
-            review,
-            Some(Self::ReviewRunning(_) | Self::ReviewerWaitsOnLead(_))
-        );
-        if !waiting && let Some(cause) = review.clone() {
-            return cause;
-        }
-        if let Some(part) = &facts.stalled_part {
-            return Self::PartQuiet(part.clone());
-        }
-        if let Some(cause) = review {
-            return cause;
-        }
-        if facts.live_part {
-            return Self::LivePart;
-        }
-        if let Some(number) = facts.merged_pr {
-            return Self::PrMerged(number);
-        }
-        if let Some((job, failed)) = facts.ended_job {
-            return Self::JobEnded { job, failed };
-        }
-        if let Some(name) = &facts.merged_dependency {
-            return Self::DependencyMerged(name.clone());
-        }
-        if let Some(name) = &facts.waits_on {
-            return Self::DependencyPr(name.clone());
-        }
-        if let Some(number) = facts.open_pr {
-            if facts.open_pr_mergeable == Some(Mergeable::Conflicting) {
-                return Self::PrConflicting(number);
-            }
-            if facts.open_pr_checks == Some(ChecksState::Failing) {
-                return Self::PrChecksFailing(number);
-            }
-            return Self::PrOpen(number);
-        }
-        Self::NothingPending
-    }
-
-    fn of_review(review: ReviewView, merged: bool) -> Option<Self> {
-        let id = review.id;
-        if review.as_reviewer {
-            return (review.state == ReviewState::Delivered)
-                .then_some(Self::ReviewerWaitsOnLead(id));
-        }
-        match review.state {
-            ReviewState::Requested if !review.has_part => Some(Self::ReviewNeverStarted(id)),
-            ReviewState::Requested
-            | ReviewState::Running
-            | ReviewState::Rechecking
-            | ReviewState::Asking => Some(Self::ReviewRunning(id)),
-            ReviewState::Delivered => Some(Self::ReviewFindingsWait(id)),
-            ReviewState::Done => (!merged).then_some(Self::ReviewFinished(id)),
-            ReviewState::Failed => (!merged).then_some(Self::ReviewFailed(id)),
-            ReviewState::Cancelled => None,
-        }
-    }
-
     /// Whether the session waits on something that is not a stall: the finding is logged and tells nobody until it has
     /// stood for the retell period.
     #[must_use]
@@ -271,32 +94,6 @@ impl StuckCause {
                 | Self::PrChecksFailing(_)
                 | Self::NothingPending
         )
-    }
-
-    /// A short word for the cause.
-    #[must_use]
-    pub const fn word(&self) -> &'static str {
-        match self {
-            Self::OpenAsk { .. } => "open-ask",
-            Self::OwnJob => "own-job",
-            Self::BackgroundWait => "background-wait",
-            Self::LivePart => "live-part",
-            Self::PartQuiet(_) => Self::PART_QUIET,
-            Self::ReviewerWaitsOnLead(_) => "reviewer-waits",
-            Self::ReviewRunning(_) => "review-running",
-            Self::ReviewNeverStarted(_) => "review-never-started",
-            Self::ReviewFindingsWait(_) => "review-findings",
-            Self::ReviewFinished(_) => "review-finished",
-            Self::ReviewFailed(_) => "review-failed",
-            Self::PrMerged(_) => "pr-merged",
-            Self::JobEnded { .. } => "job-ended",
-            Self::DependencyPr(_) => "dependency-pr",
-            Self::DependencyMerged(_) => "dependency-merged",
-            Self::PrConflicting(_) => "pr-conflicting",
-            Self::PrChecksFailing(_) => "pr-checks-failing",
-            Self::PrOpen(_) => "pr-open",
-            Self::NothingPending => "nothing-pending",
-        }
     }
 
     /// The cause, the next action and whether the finding is informational.
@@ -407,34 +204,15 @@ impl StuckCause {
     /// tells it to store the report and write a recap instead of calling `done`.
     #[must_use]
     pub fn nudge_for(&self, keep: bool) -> Option<String> {
-        let line = match self {
-            Self::ReviewFinished(id) => {
-                format!("review {id} finished: read its result, then report and call done")
-            }
-            Self::ReviewFailed(id) => format!(
-                "review {id} failed and was cancelled: request a new review with review_start, or report without one"
-            ),
-            Self::ReviewFindingsWait(id) => format!(
-                "your reviewer waits on your answers to review {id}: fix or dispute the findings, then call review_resolve"
-            ),
-            Self::PrMerged(number) if keep => {
-                format!("PR #{number} merged: store its report, write a recap and wait")
-            }
-            Self::PrMerged(number) => format!("PR #{number} merged: report and call done"),
-            Self::JobEnded { job, failed } => format!(
-                "job {job} ended ({}): read its log with job_status and carry on",
-                if *failed { "failed" } else { "done" }
-            ),
-            Self::DependencyMerged(name) => format!(
-                "{name} merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease"
-            ),
-            Self::PrConflicting(number) => format!(
-                "PR #{number} conflicts with its base: rebase onto the default branch (git fetch, git rebase) \
-                 and push with --force-with-lease"
-            ),
-            Self::PrChecksFailing(number) => format!(
-                "PR #{number} has failing checks: read them with gh pr checks, fix and push"
-            ),
+        match self {
+            Self::ReviewFinished(_)
+            | Self::ReviewFailed(_)
+            | Self::ReviewFindingsWait(_)
+            | Self::PrMerged(_)
+            | Self::JobEnded { .. }
+            | Self::DependencyMerged(_)
+            | Self::PrConflicting(_)
+            | Self::PrChecksFailing(_) => self.line(keep, MergeMode::Ask),
             Self::OpenAsk { .. }
             | Self::OwnJob
             | Self::BackgroundWait
@@ -445,9 +223,8 @@ impl StuckCause {
             | Self::ReviewNeverStarted(_)
             | Self::DependencyPr(_)
             | Self::PrOpen(_)
-            | Self::NothingPending => return None,
-        };
-        Some(format!("headwork: {line}."))
+            | Self::NothingPending => None,
+        }
     }
 }
 
@@ -458,7 +235,8 @@ impl StuckCause {
 )]
 mod tests {
     use super::*;
-    use crate::wake::NoWake;
+    use crate::wake::{NoWake, StalledPart};
+    use crate::{ChecksState, Mergeable, ReviewState};
 
     fn cause(facts: &StuckFacts) -> StuckCause {
         StuckCause::of(facts)
