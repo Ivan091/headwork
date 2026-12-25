@@ -397,7 +397,7 @@ pub fn label(task: &Task) -> String {
     format!("{}/{}", task.project(), task.slug())
 }
 
-/// Turns a time the user typed (`--since`, `--at`) into an instant in UTC: a span back from now (`90m`, `24h`, `7d`),
+/// Turns a time the user typed (`--since`) into an instant in UTC: a span back from now (`90m`, `24h`, `7d`),
 /// or an RFC 3339 date and time or a plain date.
 pub(crate) fn instant(store: &Store, text: &str) -> Result<String> {
     let text = text.trim();

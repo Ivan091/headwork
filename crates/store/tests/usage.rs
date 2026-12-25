@@ -553,12 +553,12 @@ fn meta(description: &str) -> AgentMeta {
 }
 
 /// An on-disk store, so a test can read the `agents` table over a connection of its own.
-fn file_store() -> (Store, PathBuf, tempfile::TempDir) {
+fn file_store() -> (tempfile::TempDir, Store, PathBuf) {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut store = Store::open(&path).unwrap();
     store.sync_projects(&config()).unwrap();
-    (store, path, dir)
+    (dir, store, path)
 }
 
 #[derive(Debug)]
@@ -593,7 +593,7 @@ fn agent_rows(path: &Path) -> Vec<AgentRow> {
 
 #[test]
 fn an_agent_keeps_its_earliest_and_latest_response_and_what_its_meta_said() {
-    let (mut store, path, _dir) = file_store();
+    let (_dir, mut store, path) = file_store();
     let config = config();
     let sand = task(&mut store, &config, "sand", TaskShape::Plain);
     session(&mut store, "s1", Some(sand.id), Role::Worker);
@@ -642,7 +642,7 @@ fn an_agent_keeps_its_earliest_and_latest_response_and_what_its_meta_said() {
 
 #[test]
 fn an_agent_with_no_responses_is_recorded_without_times() {
-    let (mut store, path, _dir) = file_store();
+    let (_dir, mut store, path) = file_store();
     record_with(&mut store, "s9", Some("a9"), Some(&meta("quiet")), &[]);
     let agents = agent_rows(&path);
     assert_eq!(
@@ -654,7 +654,7 @@ fn an_agent_with_no_responses_is_recorded_without_times() {
 
 #[test]
 fn an_agent_id_that_is_not_a_plain_word_is_not_recorded() {
-    let (mut store, path, _dir) = file_store();
+    let (_dir, mut store, path) = file_store();
     record_with(
         &mut store,
         "s1",
@@ -667,7 +667,7 @@ fn an_agent_id_that_is_not_a_plain_word_is_not_recorded() {
 
 #[test]
 fn an_agents_times_are_each_normalised_before_the_first_and_last_are_taken() {
-    let (mut store, path, _dir) = file_store();
+    let (_dir, mut store, path) = file_store();
     let lines = [
         line("m1", "2026-11-22T11:30:00+02:00", HAIKU, 1, 1),
         line("m2", "2026-11-22T10:00:00Z", HAIKU, 1, 1),
@@ -688,7 +688,7 @@ fn an_agents_times_are_each_normalised_before_the_first_and_last_are_taken() {
 
 #[test]
 fn a_nested_agent_keeps_its_parent() {
-    let (mut store, path, _dir) = file_store();
+    let (_dir, mut store, path) = file_store();
     let mut nested = meta("inner");
     nested.spawn_depth = Some(2);
     nested.parent_agent_id = Some("a1".to_owned());
