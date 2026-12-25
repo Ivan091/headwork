@@ -36,7 +36,7 @@ task, MCP probe), which git keeps.
 - An open review's reviewer is also reopened when its session ended by itself: other tasks leave that to the user, but here a lead waits.
 - A reviewer that reported it has no headwork tools (`headwork mcp-missing`) is ended and counts as lost.
 - The tick no longer starts a review left `requested`. The lead saw why its start failed and has `review_start`. The tick cancels a
-  review with nothing left to review, and fails one whose lead was `in_review`, and free to start it, for an hour.
+  review with nothing left to review, and fails one whose lead is `in_review`, waits on no answer and did nothing for an hour.
 - A machine loss lifts the 12 h cap once for each task it took, not for every later loss of the task.
 
 ## Kept from the files this replaces

@@ -5,7 +5,7 @@
 //! [`FINISHED_PART_GRACE_MIN`] minutes after the finish, the tick drops and closes it, so the lead's `done` stops
 //! refusing `lead-parts-live`. A review left `requested` with no reviewer part for [`UNSTARTED_AFTER_MIN`] minutes is
 //! cancelled once nothing is left to review (`headwork_core::review::cancels_unstarted`), and ends `failed` when its lead was
-//! `in_review` and free to start it for [`UNSTARTED_GIVE_UP_MIN`] minutes in a row, so the lead's `done` stops
+//! `in_review` and did nothing for [`UNSTARTED_GIVE_UP_MIN`] minutes, so the lead's `done` stops
 //! refusing `review-open`. The tick
 //! never starts one: the lead was told why its start failed, and has that long to start it with `review_start`.
 
@@ -145,20 +145,18 @@ fn close_part(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<Opt
     Ok(Some(ClosedPart { review, lead, part }))
 }
 
-/// Whether the lead had [`UNSTARTED_GIVE_UP_MIN`] minutes in a row to start its review: it is `in_review`, came back to that
-/// state (from work, a park, a loss or an answer) that long ago, and waits on no answer.
+/// Whether the lead let [`UNSTARTED_GIVE_UP_MIN`] minutes pass in which it could have started its review: it is `in_review`,
+/// waits on no answer, and its session did nothing for that long. Any prompt, answer or new session starts the time again.
 fn could_have_started(store: &Store, lead: &Task) -> Result<bool> {
-    if lead.state != TaskState::InReview {
+    let Some(session) = store.session_of(lead.id)? else {
         return Ok(false);
-    }
-    let asking = match store.session_of(lead.id)? {
-        Some(session) => store.open_ask_of(&session.id)?.is_some(),
-        None => false,
     };
-    Ok(!asking
+    Ok(lead.state == TaskState::InReview
+        && store.open_ask_of(&session.id)?.is_none()
         && store
-            .seconds_since_transition_to(lead.id, TaskState::InReview)?
-            .is_some_and(|age| age >= u64::from(UNSTARTED_GIVE_UP_MIN) * 60))
+            .session_clock(&session.id)?
+            .idle_age_s
+            .is_some_and(|idle| idle >= u64::from(UNSTARTED_GIVE_UP_MIN) * 60))
 }
 
 fn end_unstarted(

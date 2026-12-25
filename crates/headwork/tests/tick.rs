@@ -755,7 +755,7 @@ fn fake_claude(w: &World) -> PathBuf {
     {
         use std::os::unix::fs::PermissionsExt;
         let program = bin.join("claude");
-        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     bin
@@ -5505,12 +5505,11 @@ unsettled_timeout_min = 0
         );
     }
 
-    fn in_review_for(w: &World, lead: &Task, minutes: u32) {
+    fn idle_for(w: &World, lead: &Task, minutes: u32) {
         sql(
             w,
             &format!(
-                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE task_id = {} \
-                 AND type = 'transition' AND json_extract(data, '$.to') = 'in_review'",
+                "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE task_id = {}",
                 lead.id.0
             ),
         );
@@ -5525,25 +5524,39 @@ unsettled_timeout_min = 0
         let review = review_of(&w, &lead);
         assert_eq!(review.state, ReviewState::Requested, "the lead's to start");
         assert_eq!(review.part_id, None, "the tick starts no reviewer");
-        age_review(&w, 61);
+        age_review(&w, 200);
+        idle_for(&w, &lead, 5);
         run_tick(&mut w);
         assert_eq!(
             review_of(&w, &lead).state,
             ReviewState::Requested,
-            "the lead has been in review for a moment only"
+            "the lead did something five minutes ago"
         );
-        in_review_for(&w, &lead, 61);
         let session = newest_session(&w, &lead).id;
         let ask = session_ask(&mut w, &lead, &session);
-        in_review_for(&w, &lead, 61);
+        idle_for(&w, &lead, 120);
         run_tick(&mut w);
         assert_eq!(
             review_of(&w, &lead).state,
             ReviewState::Requested,
             "it waits on the user"
         );
-        w.store.answer_ask(ask, "yes", Actor::User).unwrap();
-        in_review_for(&w, &lead, 61);
+        w.store
+            .supersede_ask(
+                ask,
+                lead.id,
+                Actor::Hook,
+                headwork_store::SupersedeReason::QuestionGone,
+            )
+            .unwrap();
+        idle_for(&w, &lead, 0);
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Requested,
+            "the user just answered by typing"
+        );
+        idle_for(&w, &lead, 61);
         run_tick(&mut w);
         assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "over");
         let pane = surface(&w, &lead);
