@@ -448,7 +448,7 @@ through `timed` and the process tools; the loop prints `<hh:mm:ss> tick-pass: fu
 
 **One task's error stays with that task.** `tick_pass` records a stage that fails as `tick-error:stage:<name>` and goes on with
 the next stage. A stage that loops over tasks runs each through `Run::each_task` (`spawn_timeouts`, `launch_retries`,
-`lost_sessions`, `auto_resumes`, `merged_grace`, `merged_idle`, `reported_done`, `closing`, `parts`, `trust_prompts`, and
+`lost_sessions`, `auto_resumes`, `merged_grace`, `merged_idle`, `reported_done`, `closing`, `parts`, `pull_requests`, the typed lines and relaunches of `pr_comments`, `trust_prompts`, and
 `titles` through `title::reassert`): a task whose step fails is recorded as `tick-error:<stage>:<task id>`, with the stage named in
 kebab case, its open findings of the rules that stage itself sweeps are kept from that pass's sweep, and the next task is handled.
 The key is swept by the first full pass in which the step no longer fails. A store that cannot record

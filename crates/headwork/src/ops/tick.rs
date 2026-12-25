@@ -1873,26 +1873,32 @@ impl<'b> Run<'_, 'b> {
     fn pull_requests(&mut self) -> Result<()> {
         let urls = self.pr_urls_to_look_up()?;
         self.t.git.prefetch_prs(&urls);
-        for id in self.store.tasks_in(TaskState::Closing)? {
-            let task = self.store.task(id)?;
+        let closing = self.store.tasks_in(TaskState::Closing)?;
+        self.each_task("pr-items", &[], closing, |run, id| {
+            let task = run.store.task(id)?;
             if !task.in_main {
-                self.name_items(&task)?;
+                run.name_items(&task)?;
             }
-        }
+            Ok(())
+        })?;
         for state in super::prs::LOOKED_UP_STATES {
-            for id in self.store.tasks_in(state)? {
-                let task = self.store.task(id)?;
-                if task.in_main {
-                    continue;
-                }
-                if let Err(error) = self.reconcile_pr(&task) {
-                    self.error(
-                        &format!("pr:{}", task.name),
-                        Some(id),
-                        &format!("{error:#}"),
-                    )?;
-                }
-            }
+            let ids = self.store.tasks_in(state)?;
+            self.each_task("pull-requests", &[], ids, Self::pull_request)?;
+        }
+        Ok(())
+    }
+
+    fn pull_request(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        if task.in_main {
+            return Ok(());
+        }
+        if let Err(error) = self.reconcile_pr(&task) {
+            self.error(
+                &format!("pr:{}", task.name),
+                Some(id),
+                &format!("{error:#}"),
+            )?;
         }
         Ok(())
     }
@@ -1904,7 +1910,7 @@ impl<'b> Run<'_, 'b> {
         for state in super::prs::LOOKED_UP_STATES {
             ids.extend(self.store.tasks_in(state)?);
         }
-        super::prs::urls_to_look_up(self.store, &ids)
+        Ok(super::prs::urls_to_look_up(self.store, &ids))
     }
 
     fn pr_comments(&mut self) -> Result<()> {

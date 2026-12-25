@@ -575,87 +575,104 @@ fn hold(store: &Store, id: TaskId, actor: Actor, reason: HeldReason, detail: &st
 pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Typed> {
     let mut done = Typed::default();
     for id in store.tasks_with_new_pr_comments()? {
-        let task = store.task(id)?;
-        if !takes_comments(task.state, &task.kind) {
-            let detail = if task.kind == headwork_core::REVIEW_KIND {
-                "review".to_owned()
-            } else {
-                task.state.to_string()
-            };
-            hold(store, id, actor, HeldReason::State, &detail)?;
-            continue;
-        }
-        let Some(session) = store.session_of(id)? else {
-            hold(store, id, actor, HeldReason::NoSession, "")?;
-            continue;
-        };
-        if !park::session_alive(env.home, &session) {
-            hold(store, id, actor, HeldReason::SessionEnded, "")?;
-            continue;
-        }
-        let Some(surface) = session
-            .host_surface
-            .as_deref()
-            .map(|s| SurfaceId(s.to_owned()))
-        else {
-            hold(store, id, actor, HeldReason::NoSurface, "")?;
-            continue;
-        };
-        let failed = |message: String| Failure {
-            key: format!("pr-comment-line:{}", session.id),
-            task: Some(id),
-            message,
-        };
-        match env.host.read_screen(&surface, 60) {
-            Ok(screen) => match watch::prompt_state(&screen) {
-                watch::PromptState::Idle => {}
-                watch::PromptState::Busy => {
-                    let phrase = watch::busy_phrase(&screen).unwrap_or_default();
-                    hold(store, id, actor, HeldReason::Busy, phrase)?;
-                    continue;
-                }
-                watch::PromptState::Draft(text) => {
-                    let cut: String = text.chars().take(DRAFT_CHARS).collect();
-                    hold(store, id, actor, HeldReason::Draft, &cut)?;
-                    continue;
-                }
-                watch::PromptState::Absent | watch::PromptState::Trust => {
-                    hold(store, id, actor, HeldReason::NoPrompt, "")?;
-                    continue;
-                }
-            },
-            Err(error) => {
-                done.failures.push(failed(error.to_string()));
-                continue;
-            }
-        }
-        let mut comments = store.new_pr_comments(id)?;
-        comments.truncate(MAX_LINES);
-        for comment in comments {
-            if let Err(error) = env
-                .host
-                .send_text(&surface, &delivery(&comment).typed_line())
-            {
-                done.failures.push(failed(error.to_string()));
-                break;
-            }
-            let entered = env.host.send_key(&surface, Key::Enter);
-            store.mark_pr_comments_delivered(
-                std::slice::from_ref(&comment),
-                DeliveredVia::Line,
-                Some(&session.id),
-                actor,
-            )?;
-            done.typed += 1;
-            if let Err(error) = entered {
-                done.failures.push(failed(format!(
-                    "the comment line was typed but Enter failed: {error}"
-                )));
-                break;
-            }
+        if let Err(error) = type_for(store, env, actor, id, &mut done) {
+            done.failures.push(Failure {
+                key: format!("pr-comment-line-task:{id}"),
+                task: Some(id),
+                message: format!("{error:#}"),
+            });
         }
     }
     Ok(done)
+}
+
+fn type_for(
+    store: &mut Store,
+    env: &Env<'_>,
+    actor: Actor,
+    id: TaskId,
+    done: &mut Typed,
+) -> Result<()> {
+    let task = store.task(id)?;
+    if !takes_comments(task.state, &task.kind) {
+        let detail = if task.kind == headwork_core::REVIEW_KIND {
+            "review".to_owned()
+        } else {
+            task.state.to_string()
+        };
+        hold(store, id, actor, HeldReason::State, &detail)?;
+        return Ok(());
+    }
+    let Some(session) = store.session_of(id)? else {
+        hold(store, id, actor, HeldReason::NoSession, "")?;
+        return Ok(());
+    };
+    if !park::session_alive(env.home, &session) {
+        hold(store, id, actor, HeldReason::SessionEnded, "")?;
+        return Ok(());
+    }
+    let Some(surface) = session
+        .host_surface
+        .as_deref()
+        .map(|s| SurfaceId(s.to_owned()))
+    else {
+        hold(store, id, actor, HeldReason::NoSurface, "")?;
+        return Ok(());
+    };
+    let failed = |message: String| Failure {
+        key: format!("pr-comment-line:{}", session.id),
+        task: Some(id),
+        message,
+    };
+    match env.host.read_screen(&surface, 60) {
+        Ok(screen) => match watch::prompt_state(&screen) {
+            watch::PromptState::Idle => {}
+            watch::PromptState::Busy => {
+                let phrase = watch::busy_phrase(&screen).unwrap_or_default();
+                hold(store, id, actor, HeldReason::Busy, phrase)?;
+                return Ok(());
+            }
+            watch::PromptState::Draft(text) => {
+                let cut: String = text.chars().take(DRAFT_CHARS).collect();
+                hold(store, id, actor, HeldReason::Draft, &cut)?;
+                return Ok(());
+            }
+            watch::PromptState::Absent | watch::PromptState::Trust => {
+                hold(store, id, actor, HeldReason::NoPrompt, "")?;
+                return Ok(());
+            }
+        },
+        Err(error) => {
+            done.failures.push(failed(error.to_string()));
+            return Ok(());
+        }
+    }
+    let mut comments = store.new_pr_comments(id)?;
+    comments.truncate(MAX_LINES);
+    for comment in comments {
+        if let Err(error) = env
+            .host
+            .send_text(&surface, &delivery(&comment).typed_line())
+        {
+            done.failures.push(failed(error.to_string()));
+            break;
+        }
+        let entered = env.host.send_key(&surface, Key::Enter);
+        store.mark_pr_comments_delivered(
+            std::slice::from_ref(&comment),
+            DeliveredVia::Line,
+            Some(&session.id),
+            actor,
+        )?;
+        done.typed += 1;
+        if let Err(error) = entered {
+            done.failures.push(failed(format!(
+                "the comment line was typed but Enter failed: {error}"
+            )));
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// What one run of [`relaunch_ended`] did.
@@ -692,43 +709,62 @@ pub fn relaunch_ended(
         return Ok(done);
     }
     for id in store.tasks_with_new_pr_comments()? {
-        let task = store.task(id)?;
-        if task.state != TaskState::Interrupted
-            || task.state_before_park != Some(TaskState::InReview)
-            || task.kind == headwork_core::REVIEW_KIND
-        {
-            continue;
-        }
-        if !store.task_has_open_pr(id)?
-            || !store.pr_comment_relaunch_allowed(id, config.relaunch_per_day)?
-            || store.room_refusal(id)?.is_some()
-        {
-            continue;
-        }
-        let ids: Vec<i64> = store
-            .new_pr_comments(id)?
-            .iter()
-            .map(|comment| comment.id)
-            .collect();
-        let resumed = super::resume::resume_interrupted(store, env, &task, machine)?;
-        let detail = serde_json::json!({ "comments": ids, "outcome": resumed.outcome });
-        match resumed.outcome {
-            TaskOutcome::Fresh { .. } => {
-                store.append_event(actor, Some(id), None, EVENT_PR_COMMENT_RELAUNCH, &detail)?;
-                done.tasks.push(id);
-            }
-            TaskOutcome::Failed { error } => {
-                store.append_event(actor, Some(id), None, EVENT_PR_COMMENT_RELAUNCH, &detail)?;
-                done.failures.push(Failure {
-                    key: format!("pr-comment-relaunch:{}", task.name),
-                    task: Some(id),
-                    message: error,
-                });
-            }
-            TaskOutcome::Skipped { .. } | TaskOutcome::Dropped { .. } => {}
+        if let Err(error) = relaunch_one(store, env, config, actor, machine, id, &mut done) {
+            done.failures.push(Failure {
+                key: format!("pr-comment-relaunch-task:{id}"),
+                task: Some(id),
+                message: format!("{error:#}"),
+            });
         }
     }
     Ok(done)
+}
+
+fn relaunch_one(
+    store: &mut Store,
+    env: &Env<'_>,
+    config: &PrCommentsConfig,
+    actor: Actor,
+    machine: MachineMode,
+    id: TaskId,
+    done: &mut Relaunched,
+) -> Result<()> {
+    let task = store.task(id)?;
+    if task.state != TaskState::Interrupted
+        || task.state_before_park != Some(TaskState::InReview)
+        || task.kind == headwork_core::REVIEW_KIND
+    {
+        return Ok(());
+    }
+    if !store.task_has_open_pr(id)?
+        || !store.pr_comment_relaunch_allowed(id, config.relaunch_per_day)?
+        || store.room_refusal(id)?.is_some()
+    {
+        return Ok(());
+    }
+    let ids: Vec<i64> = store
+        .new_pr_comments(id)?
+        .iter()
+        .map(|comment| comment.id)
+        .collect();
+    let resumed = super::resume::resume_interrupted(store, env, &task, machine)?;
+    let detail = serde_json::json!({ "comments": ids, "outcome": resumed.outcome });
+    match resumed.outcome {
+        TaskOutcome::Fresh { .. } => {
+            store.append_event(actor, Some(id), None, EVENT_PR_COMMENT_RELAUNCH, &detail)?;
+            done.tasks.push(id);
+        }
+        TaskOutcome::Failed { error } => {
+            store.append_event(actor, Some(id), None, EVENT_PR_COMMENT_RELAUNCH, &detail)?;
+            done.failures.push(Failure {
+                key: format!("pr-comment-relaunch:{}", task.name),
+                task: Some(id),
+                message: error,
+            });
+        }
+        TaskOutcome::Skipped { .. } | TaskOutcome::Dropped { .. } => {}
+    }
+    Ok(())
 }
 
 /// What one run of [`follow_up`] did.

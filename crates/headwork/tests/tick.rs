@@ -8065,6 +8065,38 @@ mod comment_lines {
     }
 
     #[test]
+    fn a_typed_line_that_fails_for_one_task_still_types_the_next() {
+        let (mut w, sand, first) = comment_world();
+        let (clay, _) = working(&mut w, "clay");
+        w.git.set("clay", second_pr(PrState::Open));
+        run_tick(&mut w);
+        let second = SurfaceId(surface_of(&w, &clay));
+        w.host.set_screen(&first, BUSY_SCREEN);
+        w.host.set_screen(&second, BUSY_SCREEN);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        w.git.set_comments(
+            &second_pr(PrState::Open).url,
+            vec![remark("IC_2", "Ivan091", "and here")],
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.tasks_with_new_pr_comments().unwrap(),
+            [sand.id, clay.id],
+            "the failing task comes first"
+        );
+        w.host.set_screen(&first, IDLE_SCREEN);
+        w.host.set_screen(&second, IDLE_SCREEN);
+        corrupt_task(&w, &sand);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        assert_eq!(w.store.new_pr_comments(clay.id).unwrap().len(), 0);
+        assert_eq!(w.store.new_pr_comments(sand.id).unwrap().len(), 1);
+        assert_tick_error(&w, "pr-comment-line-task", &sand);
+    }
+
+    #[test]
     fn at_most_five_lines_are_typed_a_tick_and_the_rest_wait() {
         let (mut w, task, surface) = comment_world();
         w.host.set_screen(&surface, IDLE_SCREEN);
@@ -8213,6 +8245,43 @@ mod comment_sessions {
         end_newest_session(&mut w, &task);
         run_tick(&mut w);
         assert_eq!(count(&w, "pr-comment-relaunch"), 1, "once per burst");
+    }
+
+    #[test]
+    fn a_relaunch_that_fails_for_one_task_still_relaunches_the_next() {
+        let (mut w, sand) = interrupted_from_review("");
+        let (clay, session) = working(&mut w, "clay");
+        w.git.set("clay", second_pr(PrState::Open));
+        run_tick(&mut w);
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Tick)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(state(&w, &clay), TaskState::Interrupted);
+        w.store
+            .set_machine_mode(MachineMode::Parking, Actor::User)
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        w.git.set_comments(
+            &second_pr(PrState::Open).url,
+            vec![remark("IC_2", "Ivan091", "and here")],
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.tasks_with_new_pr_comments().unwrap(),
+            [sand.id, clay.id],
+            "the failing task comes first"
+        );
+        corrupt_task(&w, &sand);
+        w.store
+            .set_machine_mode(MachineMode::Normal, Actor::User)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 1);
+        assert_eq!(state(&w, &clay), TaskState::Spawning);
+        assert_tick_error(&w, "pr-comment-relaunch-task", &sand);
     }
 
     #[test]
@@ -12467,4 +12536,25 @@ fn a_title_that_fails_for_one_task_still_titles_the_next() {
     run_tick(&mut w);
     assert_eq!(renames(&w), before + 1, "{:?}", w.host.calls());
     assert_tick_error(&w, "titles", &sand);
+}
+
+#[test]
+fn a_pull_request_check_that_fails_for_one_task_still_looks_up_and_reconciles_the_next() {
+    let mut w = world();
+    let (sand, _) = working(&mut w, "sand");
+    let (rock, _) = working(&mut w, "rock");
+    w.git.set("sand", pr(PrState::Open));
+    w.git.set("rock", second_pr(PrState::Open));
+    run_tick(&mut w);
+    assert_eq!(state(&w, &rock), TaskState::InReview);
+    corrupt_task(&w, &sand);
+    w.git.set("rock", second_pr(PrState::Merged));
+    run_tick(&mut w);
+    assert_eq!(
+        w.git.prefetched().last().unwrap(),
+        &[second_pr(PrState::Open).url],
+        "the readable task's pull request is still looked up"
+    );
+    assert_eq!(state(&w, &rock), TaskState::Merged);
+    assert_tick_error(&w, "pull-requests", &sand);
 }
