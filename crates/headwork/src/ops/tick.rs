@@ -406,7 +406,7 @@ pub fn tick_pass(
     run.stage("lost_jobs", Run::lost_jobs)?;
     run.stage("orphan_panes", Run::orphan_panes)?;
     run.stage("session_touches", Run::session_touches)?;
-    run.stage("titles", |run| run.titles())?;
+    run.stage("titles", Run::titles)?;
     run.stage("pull_requests", Run::pull_requests)?;
     run.stage("pr_comments", Run::pr_comments)?;
     run.stage("merged_grace", Run::merged_grace)?;
@@ -644,27 +644,42 @@ impl<'b> Run<'_, 'b> {
         .map(drop)
     }
 
-    /// Runs `step` for each task of `stage`, so one task's failure never stops the others: it is recorded as that task's
-    /// `tick-error`, which clears once the step succeeds, and the task's open findings are kept from this pass's sweep. A
-    /// host session whose state is unknown is no task's error: [`Self::hidden_sessions`] reports it.
+    /// Runs `step` for each task of `stage`, so one task's failure never stops the others
+    /// ([`Self::settle_task`]). `rules` are the findings the stage sweeps.
     fn each_task(
         &mut self,
         stage: &str,
+        rules: &[FindingId],
         ids: impl IntoIterator<Item = TaskId>,
         mut step: impl FnMut(&mut Self, TaskId) -> Result<()>,
     ) -> Result<()> {
         for id in ids {
-            let Err(error) = step(self, id) else {
-                continue;
-            };
-            for (rule, key) in self.store.open_task_findings(id)? {
-                if rule != FindingId::TickError {
-                    self.seen.entry(rule).or_default().push(key);
-                }
+            let result = step(self, id);
+            self.settle_task(stage, rules, id, result)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the outcome of one task's step: a failure is recorded as that task's `tick-error`, which clears once the step
+    /// succeeds, and the task's open findings of `rules` are kept from this pass's sweep. A host session whose state is
+    /// unknown is no task's error: [`Self::hidden_sessions`] reports it.
+    fn settle_task(
+        &mut self,
+        stage: &str,
+        rules: &[FindingId],
+        id: TaskId,
+        result: Result<()>,
+    ) -> Result<()> {
+        let Err(error) = result else {
+            return Ok(());
+        };
+        for (rule, key) in self.store.open_task_findings(id)? {
+            if rules.contains(&rule) {
+                self.seen.entry(rule).or_default().push(key);
             }
-            if !super::is_unknown(&error) {
-                self.error(&format!("{stage}:{id}"), Some(id), &format!("{error:#}"))?;
-            }
+        }
+        if !super::is_unknown(&error) {
+            self.error(&format!("{stage}:{id}"), Some(id), &format!("{error:#}"))?;
         }
         Ok(())
     }
@@ -1133,7 +1148,7 @@ impl<'b> Run<'_, 'b> {
 
     fn spawn_timeouts(&mut self) -> Result<()> {
         let ids = self.store.tasks_in(TaskState::Spawning)?;
-        self.each_task("spawn-timeouts", ids, Self::spawn_timeout)
+        self.each_task("spawn-timeouts", &[], ids, Self::spawn_timeout)
     }
 
     fn spawn_timeout(&mut self, id: TaskId) -> Result<()> {
@@ -1188,7 +1203,9 @@ impl<'b> Run<'_, 'b> {
         }
         let loss = self.machine_loss_since()?;
         let ids = self.store.tasks_in(TaskState::Failed)?;
-        self.each_task("launch-retries", ids, |run, id| run.launch_retry(id, loss))
+        self.each_task("launch-retries", &[], ids, |run, id| {
+            run.launch_retry(id, loss)
+        })
     }
 
     fn launch_retry(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
@@ -1348,7 +1365,9 @@ impl<'b> Run<'_, 'b> {
                 .and_then(|task| task.shape.parent().map(|lead| (lead, id)))
         });
         let loss = self.machine_loss_since()?;
-        self.each_task("auto-resumes", ids, |run, id| run.auto_resume(id, loss))
+        self.each_task("auto-resumes", &[], ids, |run, id| {
+            run.auto_resume(id, loss)
+        })
     }
 
     fn auto_resume(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
@@ -1504,91 +1523,97 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         for (id, surface) in self.store.live_task_surfaces()? {
-            let Some(session) = self.store.session_of(id)? else {
-                continue;
-            };
-            let starting = session.state == SessionState::Starting
-                || (session.state == SessionState::Live
-                    && self.store.task(id)?.state == TaskState::Spawning);
-            let surface = SurfaceId(surface);
-            if !starting {
-                self.retire_trust_ask(id, &session.id, &surface)?;
-                continue;
-            }
-            let screen = match self.env().host.read_screen(&surface, 40) {
-                Ok(screen) => screen,
-                Err(error) if error.is_unknown() => continue,
-                Err(error) => {
-                    self.error(
-                        &format!("trust-screen:{}", session.id),
-                        Some(id),
-                        &error.to_string(),
-                    )?;
-                    continue;
-                }
-            };
-            if !watch::trust_prompt(&screen.text) {
-                self.retire_trust_ask(id, &session.id, &surface)?;
-                continue;
-            }
-            let ask = self.store.topic_ask(id, TRUST_TOPIC)?;
-            if let Some(ask) = &ask
-                && let (AskState::Answered, Some(answer)) = (ask.state, ask.answer.as_deref())
-            {
-                let key = if answer.starts_with("Trust") {
-                    '1'
-                } else {
-                    '2'
-                };
-                if let Err(error) = self.env().host.send_key(&surface, Key::Char(key)) {
-                    self.error(
-                        &format!("trust-key:{}", session.id),
-                        Some(id),
-                        &error.to_string(),
-                    )?;
-                    continue;
-                }
-                self.store.set_ask_topic(ask.id, TRUST_DONE)?;
-                drop(self.env().host.clear_blocked(&surface));
-                self.show_state(&session.id);
-                continue;
-            }
-            let name = self.name(id)?;
-            let dir = self.env().task_dir(&self.store.task(id)?)?;
-            let question = format!(
-                "{name} stopped at Claude Code's \"Do you trust this folder?\" prompt for {}. Trust it?",
-                slashed(&dir)
-            );
-            if !ask.as_ref().is_some_and(|ask| ask.state.is_waiting()) {
-                let options = [TRUST_FOLDER.to_owned(), DONT_TRUST_FOLDER.to_owned()];
-                let actor = self.actor();
-                self.store
-                    .open_topic_ask(id, TRUST_TOPIC, &question, &options, actor)?;
-                let choices = [
-                    Choice {
-                        id: "trust".to_owned(),
-                        label: format!("1 {TRUST_FOLDER}"),
-                        key: "1".to_owned(),
-                    },
-                    Choice {
-                        id: "exit".to_owned(),
-                        label: format!("2 {DONT_TRUST_FOLDER}"),
-                        key: "2".to_owned(),
-                    },
-                ];
-                drop(self.env().host.show_blocked(&surface, &question, &choices));
-                self.show_state(&session.id);
-            }
-            self.standing(
-                &format!("trust-prompt:{}", session.id),
-                FindingId::TrustPrompt,
-                Some(id),
-                Status::Standing,
-                &serde_json::json!({ "dir": slashed(&dir) }),
-                Some(&question),
-            )?;
+            let result = self.trust_prompt(id, surface);
+            self.settle_task("trust-prompts", &[FindingId::TrustPrompt], id, result)?;
         }
         self.sweep(FindingId::TrustPrompt)
+    }
+
+    fn trust_prompt(&mut self, id: TaskId, surface: String) -> Result<()> {
+        let Some(session) = self.store.session_of(id)? else {
+            return Ok(());
+        };
+        let starting = session.state == SessionState::Starting
+            || (session.state == SessionState::Live
+                && self.store.task(id)?.state == TaskState::Spawning);
+        let surface = SurfaceId(surface);
+        if !starting {
+            self.retire_trust_ask(id, &session.id, &surface)?;
+            return Ok(());
+        }
+        let screen = match self.env().host.read_screen(&surface, 40) {
+            Ok(screen) => screen,
+            Err(error) if error.is_unknown() => return Ok(()),
+            Err(error) => {
+                self.error(
+                    &format!("trust-screen:{}", session.id),
+                    Some(id),
+                    &error.to_string(),
+                )?;
+                return Ok(());
+            }
+        };
+        if !watch::trust_prompt(&screen.text) {
+            self.retire_trust_ask(id, &session.id, &surface)?;
+            return Ok(());
+        }
+        let ask = self.store.topic_ask(id, TRUST_TOPIC)?;
+        if let Some(ask) = &ask
+            && let (AskState::Answered, Some(answer)) = (ask.state, ask.answer.as_deref())
+        {
+            let key = if answer.starts_with("Trust") {
+                '1'
+            } else {
+                '2'
+            };
+            if let Err(error) = self.env().host.send_key(&surface, Key::Char(key)) {
+                self.error(
+                    &format!("trust-key:{}", session.id),
+                    Some(id),
+                    &error.to_string(),
+                )?;
+                return Ok(());
+            }
+            self.store.set_ask_topic(ask.id, TRUST_DONE)?;
+            drop(self.env().host.clear_blocked(&surface));
+            self.show_state(&session.id);
+            return Ok(());
+        }
+        let name = self.name(id)?;
+        let dir = self.env().task_dir(&self.store.task(id)?)?;
+        let question = format!(
+            "{name} stopped at Claude Code's \"Do you trust this folder?\" prompt for {}. Trust it?",
+            slashed(&dir)
+        );
+        if !ask.as_ref().is_some_and(|ask| ask.state.is_waiting()) {
+            let options = [TRUST_FOLDER.to_owned(), DONT_TRUST_FOLDER.to_owned()];
+            let actor = self.actor();
+            self.store
+                .open_topic_ask(id, TRUST_TOPIC, &question, &options, actor)?;
+            let choices = [
+                Choice {
+                    id: "trust".to_owned(),
+                    label: format!("1 {TRUST_FOLDER}"),
+                    key: "1".to_owned(),
+                },
+                Choice {
+                    id: "exit".to_owned(),
+                    label: format!("2 {DONT_TRUST_FOLDER}"),
+                    key: "2".to_owned(),
+                },
+            ];
+            drop(self.env().host.show_blocked(&surface, &question, &choices));
+            self.show_state(&session.id);
+        }
+        self.standing(
+            &format!("trust-prompt:{}", session.id),
+            FindingId::TrustPrompt,
+            Some(id),
+            Status::Standing,
+            &serde_json::json!({ "dir": slashed(&dir) }),
+            Some(&question),
+        )?;
+        Ok(())
     }
 
     fn show_state(&self, session: &str) {
@@ -1681,7 +1706,7 @@ impl<'b> Run<'_, 'b> {
         for state in RUNNING {
             ids.extend(self.store.tasks_in(state)?);
         }
-        let stepped = self.each_task("lost-sessions", ids, |run, id| {
+        let stepped = self.each_task("lost-sessions", &[], ids, |run, id| {
             run.lost_session(id, &mut lost_now)
         });
         if lost_now >= 2 {
@@ -1748,9 +1773,12 @@ impl<'b> Run<'_, 'b> {
         Ok(None)
     }
 
-    fn titles(&self) -> Result<()> {
-        if self.report.host_up {
-            super::title::reassert(self.store, self.env())?;
+    fn titles(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        for (id, error) in super::title::reassert(self.store, self.env())? {
+            self.settle_task("titles", &[], id, Err(error))?;
         }
         Ok(())
     }
@@ -2034,7 +2062,12 @@ impl<'b> Run<'_, 'b> {
 
     fn merged_grace(&mut self) -> Result<()> {
         let ids = self.store.tasks_in(TaskState::Merged)?;
-        self.each_task("merged-grace", ids, Self::merged_grace_one)?;
+        self.each_task(
+            "merged-grace",
+            &[FindingId::MergedGrace],
+            ids,
+            Self::merged_grace_one,
+        )?;
         self.sweep(FindingId::MergedGrace)
     }
 
@@ -2168,7 +2201,12 @@ impl<'b> Run<'_, 'b> {
     /// `reported-idle` with its reason.
     fn reported_done(&mut self) -> Result<()> {
         let ids = self.store.tasks_in(TaskState::Working)?;
-        self.each_task("reported-done", ids, Self::reported_done_one)?;
+        self.each_task(
+            "reported-done",
+            &[FindingId::ReportedIdle],
+            ids,
+            Self::reported_done_one,
+        )?;
         self.sweep(FindingId::ReportedIdle)
     }
 
@@ -2242,7 +2280,12 @@ impl<'b> Run<'_, 'b> {
     /// merged_idle_min` minutes ago and that is still open, with the reasons the merged-grace close did not take it.
     fn merged_idle(&mut self) -> Result<()> {
         let ids = self.store.tasks_in(TaskState::Merged)?;
-        self.each_task("merged-idle", ids, Self::merged_idle_one)?;
+        self.each_task(
+            "merged-idle",
+            &[FindingId::MergedIdle],
+            ids,
+            Self::merged_idle_one,
+        )?;
         self.sweep(FindingId::MergedIdle)
     }
 
@@ -2289,10 +2332,16 @@ impl<'b> Run<'_, 'b> {
                     id,
                 )
             });
-            self.each_task("dropped-close", dropped, Self::begin_dropped_close)?;
+            let rules = [FindingId::LeftoverProcess];
+            self.each_task("dropped-close", &rules, dropped, Self::begin_dropped_close)?;
         }
         let ids = self.store.tasks_in(TaskState::Closing)?;
-        self.each_task("closing", ids, Self::close_one)?;
+        self.each_task(
+            "closing",
+            &[FindingId::LeftoverProcess],
+            ids,
+            Self::close_one,
+        )?;
         self.sweep(FindingId::LeftoverProcess)
     }
 
@@ -2364,7 +2413,8 @@ impl<'b> Run<'_, 'b> {
                 ids.extend(self.store.tasks_in(*state)?);
             }
         }
-        self.each_task("parts", ids, Self::part)?;
+        let rules = [FindingId::OrphanPart, FindingId::StrayTab];
+        self.each_task("parts", &rules, ids, Self::part)?;
         self.sweep(FindingId::OrphanPart)?;
         self.sweep(FindingId::StrayTab)
     }

@@ -7,8 +7,7 @@ could not be listed stopped the listings for every task. #1003 had made only a r
 
 - A stage that loops over tasks records a task's error under that task and goes on. No stage changes what it decides.
 - A session whose listing fails for any reason is skipped, and a pane in it is unknown: never gone, never another's.
-- A close whose own pane is unknown while its processes are gone may finish. This replaces the part of
-  `2026-12-24-hidden-administrator-sessions.md` that left a task in a hidden session `closing`.
+- A close whose own pane is unknown while its processes are gone may finish.
 
 ## Choices
 
@@ -17,7 +16,7 @@ could not be listed stopped the listings for every task. #1003 had made only a r
    sessions, which changes every caller of `panes()`; `unread_sessions` names them instead.
 2. **A failed listing is kept for the pass.** A hung session costs one 60 s timeout a pass, not one per task.
 3. **A store error is not told apart.** An error that hits every task fails again when it is recorded, which ends the stage.
-4. **The sweep keeps a failed task's findings.** A step that failed said nothing about them; clearing them would raise and
+4. **The sweep keeps a failed task's findings** of the rules that stage sweeps. A step that failed said nothing about them; clearing them would raise and
    notify them again on the next pass.
 5. **A socket-id session that cannot be read may be any pane's**, as a refused one may: nothing is declared lost on its absence.
 6. **A launch retry asks about the recorded surface only.** A failed launch with no recorded pane is retried while some

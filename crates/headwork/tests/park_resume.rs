@@ -3963,3 +3963,45 @@ fn park_goes_on_when_the_pane_of_one_session_is_hidden() {
     assert_eq!(w.state(&sand), TaskState::Parked);
     assert_eq!(w.state(&mist), TaskState::Parked);
 }
+
+#[test]
+fn a_restored_pane_in_a_session_that_stops_reading_mid_ladder_counts_as_still_shown() {
+    let mut w = world();
+    let (session, surface) = w.unmanaged_session();
+    let (workspace, _) = w
+        .host
+        .ensure_workspace("Workspace 1", Path::new("."))
+        .unwrap();
+    w.host.fail_listing_once_typed(&workspace, "timed out");
+    resume_restored(&mut w, &session);
+    let closed = restored_pane_closed(&w);
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0]["exited"], false, "{closed:?}");
+    assert_eq!(closed[0]["surface"], surface, "{closed:?}");
+}
+
+#[test]
+fn a_resume_with_an_unread_session_records_that_its_panes_went_unchecked() {
+    let mut w = world();
+    let (session, _) = w.unmanaged_session();
+    let (other, _) = w
+        .host
+        .ensure_workspace("elsewhere", Path::new("."))
+        .unwrap();
+    w.host.fail_listing(&other, "timed out");
+    resume_restored(&mut w, &session);
+    let unchecked: Vec<serde_json::Value> = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "restored-panes-unchecked")
+        .map(|event| event.data)
+        .collect();
+    assert_eq!(unchecked.len(), 1, "{unchecked:?}");
+    assert_eq!(unchecked[0]["sessions"][0]["session"], other.as_str());
+    assert_eq!(unchecked[0]["sessions"][0]["reason"], "timed out");
+}

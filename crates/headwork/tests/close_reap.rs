@@ -15,7 +15,7 @@ use std::process::Command;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::clean::{BranchOutcome, CleanOptions, clean};
-use headwork::ops::close::{CLOSER_ASKS, SelfExit, close, reap, self_exit_after};
+use headwork::ops::close::{CLOSER_ASKS, SelfExit, close, finish, reap, self_exit_after};
 use headwork::ops::exit::{Asked, ExitTarget, ask};
 use headwork::ops::helpers::add as add_helper;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn_shaped};
@@ -2313,6 +2313,30 @@ fn a_close_whose_pane_is_in_an_unreadable_session_finishes_and_logs_it() {
     let kinds = event_kinds(&w.store, &task);
     assert!(
         kinds.iter().any(|kind| kind == "pane-left-unknown"),
+        "{kinds:?}"
+    );
+}
+
+#[test]
+fn a_close_waiting_on_its_worktree_logs_no_pane_left_unknown() {
+    let mut w = world_of("builtin", WORKSPACES);
+    let (task, workspace) = closing(&mut w, "sand");
+    w.store
+        .record_removal_failure(task.id, "error: Permission denied", Actor::User)
+        .unwrap();
+    w.host.fail_listing(&workspace, "timed out");
+    for _ in 0..2 {
+        let env = env!(w);
+        let report = finish(&mut w.store, &env, task.id).unwrap();
+        assert_eq!(report.state, TaskState::Closing, "{report:?}");
+        assert!(
+            report.pending.as_deref().unwrap().contains("next try in"),
+            "{report:?}"
+        );
+    }
+    let kinds = event_kinds(&w.store, &task);
+    assert!(
+        !kinds.iter().any(|kind| kind == "pane-left-unknown"),
         "{kinds:?}"
     );
 }

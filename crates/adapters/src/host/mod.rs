@@ -16,7 +16,14 @@ impl HostError {
     /// Whether the host did not answer in time: the pane may exist though the command failed.
     #[must_use]
     pub const fn is_timeout(&self) -> bool {
-        matches!(self, Self::TimedOut { .. })
+        matches!(
+            self,
+            Self::TimedOut { .. }
+                | Self::Unreadable {
+                    timed_out: true,
+                    ..
+                }
+        )
     }
 }
 
@@ -84,6 +91,8 @@ pub enum HostError {
         session: String,
         /// Why the listing failed.
         reason: String,
+        /// Whether the listing failed because the host did not answer in time.
+        timed_out: bool,
     },
     /// A session was to be created from an administrator console, which would hide it from ordinary processes.
     #[error(

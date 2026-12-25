@@ -51,6 +51,7 @@ struct State {
     stray_splits: bool,
     leave_on_exit: Vec<SurfaceId>,
     states_fail_once_typed: bool,
+    unread_once_typed: Option<(WorkspaceId, String)>,
     typed: bool,
     notify_error: Option<&'static str>,
     spawn_error: Option<&'static str>,
@@ -124,6 +125,7 @@ impl State {
                 Err(HostError::Unreadable {
                     session: workspace.as_str().to_owned(),
                     reason: reason.clone(),
+                    timed_out: false,
                 })
             })
     }
@@ -512,6 +514,12 @@ impl FakeHost {
     /// middle of an exit ladder.
     pub fn fail_states_once_typed(&self) {
         self.state.borrow_mut().states_fail_once_typed = true;
+    }
+
+    /// Makes listing the session of `workspace` fail as [`FakeHost::fail_listing`] does, from the first text typed into any
+    /// surface on, as a session that stops being readable in the middle of an exit ladder.
+    pub fn fail_listing_once_typed(&self, workspace: &WorkspaceId, reason: &str) {
+        self.state.borrow_mut().unread_once_typed = Some((workspace.clone(), reason.to_owned()));
     }
 
     /// How many times a read-only listing (workspaces, panes, surfaces, surface states) reached the host so far: inside
@@ -946,6 +954,9 @@ impl TerminalHost for FakeHost {
         }
         let mut state = self.state.borrow_mut();
         state.typed = true;
+        if let Some(unread) = state.unread_once_typed.take() {
+            state.unread.push(unread);
+        }
         if text == "/exit" && state.leave_on_exit.contains(surface) {
             state.states.retain(|s| &s.surface != surface);
         }

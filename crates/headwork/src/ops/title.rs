@@ -15,7 +15,7 @@ use headwork_core::config::TitleFacts;
 use headwork_core::lead::part_label;
 use headwork_core::names::shown_name;
 use headwork_core::{REVIEW_KIND, TaskShape};
-use headwork_store::{Store, Task};
+use headwork_store::{Store, Task, TaskId};
 use serde::Serialize;
 
 use super::{Env, effort};
@@ -147,15 +147,30 @@ pub fn set(store: &Store, env: &Env<'_>, task: &Task, surface: &SurfaceId) -> Re
 /// A surface that is no longer live is forgotten. A title the user changed by hand stays until `headwork retitle`
 /// sets it again.
 ///
+/// A task whose title cannot be worked out keeps its last one and is returned with its error; the others are still set.
+///
 /// # Errors
 ///
-/// Fails when the store fails; a surface the host refuses is left as it was.
-pub fn reassert(store: &Store, env: &Env<'_>) -> Result<()> {
+/// Fails when the store cannot list the surfaces; a surface the host refuses is left as it was.
+pub fn reassert(store: &Store, env: &Env<'_>) -> Result<Vec<(TaskId, anyhow::Error)>> {
     let known = load_titles(env);
     let mut titles = BTreeMap::new();
+    let mut failed = Vec::new();
     for (id, surface) in store.live_task_surfaces()? {
-        let task = store.task(id)?;
-        let title = title_of(store, env, &task)?;
+        let title = store
+            .task(id)
+            .map_err(anyhow::Error::from)
+            .and_then(|task| title_of(store, env, &task));
+        let title = match title {
+            Ok(title) => title,
+            Err(error) => {
+                if let Some(last) = known.get(&surface) {
+                    titles.insert(surface, last.clone());
+                }
+                failed.push((id, error));
+                continue;
+            }
+        };
         let unchanged = known.get(&surface) == Some(&title);
         if unchanged
             || env
@@ -169,7 +184,7 @@ pub fn reassert(store: &Store, env: &Env<'_>) -> Result<()> {
     if titles != known {
         save_titles(env, &titles);
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// Gives the surface of every live session of a task, or of every task when `only` is `None`, its title.

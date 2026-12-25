@@ -448,16 +448,20 @@ through `timed` and the process tools; the loop prints `<hh:mm:ss> tick-pass: fu
 
 **One task's error stays with that task.** `tick_pass` records a stage that fails as `tick-error:stage:<name>` and goes on with
 the next stage. A stage that loops over tasks runs each through `Run::each_task` (`spawn_timeouts`, `launch_retries`,
-`lost_sessions`, `auto_resumes`, `merged_grace`, `merged_idle`, `reported_done`, `closing`, `parts`): a task whose step fails is
-recorded as `tick-error:<stage>:<task id>`, with the stage named in kebab case, its open findings are kept from that pass's sweep,
-and the next task is handled. The key is swept by the first full pass in which the step no longer fails. A store that cannot record
+`lost_sessions`, `auto_resumes`, `merged_grace`, `merged_idle`, `reported_done`, `closing`, `parts`, `trust_prompts`, and
+`titles` through `title::reassert`): a task whose step fails is recorded as `tick-error:<stage>:<task id>`, with the stage named in
+kebab case, its open findings of the rules that stage itself sweeps are kept from that pass's sweep, and the next task is handled.
+The key is swept by the first full pass in which the step no longer fails. A store that cannot record
 the error still ends the stage. `lost_sessions` appends `machine-loss` for the tasks it marked whatever happened to the others, and
-`close::reap` treats each closing task the same way (`tick-error:reap:<task id>`).
+`close::reap` treats each closing task the same way (`tick-error:reap:<task id>`); it also runs from the CLI and MCP, so the next
+full pass resolves that key whether or not the step still fails.
 
 **Unknown panes.** A Zellij session whose pane listing fails for any reason is left out of `panes()` and `surface_states()`, asked
 once in a pass, and its panes are unknown (`HostError::is_unknown`): a refused access is `Unreachable` (`hidden-session`), every
 other failure `Unreadable` (`TerminalHost::unread_sessions`, the finding `tick-error:session:<name>`, raised by the stage
-`hidden_sessions`). An unknown pane is never gone, so no task is marked lost for it, and never another program's. A close whose
+`hidden_sessions`). An unknown pane is never gone, so no task is marked lost for it, and never another program's. A resume that closes
+restored panes counts it as still showing Claude, and logs `restored-panes-unchecked` with the unread `sessions` (or with the
+`error` when no surface state could be read at all). A close whose
 own pane is unknown finishes once the task's processes are gone and logs `pane-left-unknown`; while one runs the task stays
 `closing`. `orphan-pane` findings are not swept while a session is unread.
 

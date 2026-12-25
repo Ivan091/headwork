@@ -1064,18 +1064,6 @@ fn finish_claimed(
             .any(|record| session_procs::runs(env.home, record))
     });
     finalize_jobs(store, env, id)?;
-    if let Some((session, error)) = &pane_unknown {
-        pane_gone = processes_gone;
-        if processes_gone {
-            store.append_event(
-                env.actor,
-                Some(id),
-                Some(session),
-                EVENT_PANE_LEFT_UNKNOWN,
-                &serde_json::json!({ "error": error }),
-            )?;
-        }
-    }
     let worktree = if processes_gone {
         store.end_task_sessions(id, env.actor)?;
         super::reap::end_task_leftovers(store, env, id)?;
@@ -1101,12 +1089,21 @@ fn finish_claimed(
         WorktreeEnd::Present
     };
     let facts = CleanupFacts {
-        pane_gone,
+        pane_gone: pane_counts_as_gone(pane_gone, pane_unknown.is_some(), processes_gone),
         processes_gone,
         worktree,
     };
     match store.transition(id, &Trigger::Cleaned(facts), env.actor) {
         Ok(_) => {
+            if let Some((session, error)) = &pane_unknown {
+                store.append_event(
+                    env.actor,
+                    Some(id),
+                    Some(session),
+                    EVENT_PANE_LEFT_UNKNOWN,
+                    &serde_json::json!({ "error": error }),
+                )?;
+            }
             store.supersede_asks(id, env.actor, headwork_store::SupersedeReason::TaskClosed)?;
             record_usage_total(store, env, id);
             report(store, id, None)
@@ -1114,6 +1111,12 @@ fn finish_claimed(
         Err(StoreError::Refused { refusal, .. }) => report(store, id, Some(refusal.to_string())),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Whether a close counts the task's pane as gone: what closing it answered, or, for a pane in a session whose state is
+/// unknown, whether the task's processes are gone.
+const fn pane_counts_as_gone(closed: bool, unknown: bool, processes_gone: bool) -> bool {
+    if unknown { processes_gone } else { closed }
 }
 
 /// The event logged when a close finishes although the task's pane is in a session whose state is unknown: its processes
@@ -1762,5 +1765,26 @@ pub(super) fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> boo
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pane_counts_as_gone;
+
+    #[test]
+    fn a_pane_in_an_unknown_session_is_gone_only_once_the_processes_are() {
+        for (closed, unknown, processes_gone, gone) in [
+            (true, false, false, true),
+            (false, false, true, false),
+            (true, true, false, false),
+            (true, true, true, true),
+        ] {
+            assert_eq!(
+                pane_counts_as_gone(closed, unknown, processes_gone),
+                gone,
+                "closed {closed}, unknown {unknown}, processes gone {processes_gone}"
+            );
+        }
     }
 }

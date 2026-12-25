@@ -6,6 +6,9 @@ use std::time::Duration;
 use headwork_adapters::host::zellij::{Client, ListedPane, Runner, Zellij, parse_panes};
 use headwork_adapters::host::{HostError, PaneId, PaneTree, SurfaceId, WorkspaceId};
 
+/// A failure message the recorder answers as a command that did not finish in time.
+pub(crate) const TIMED_OUT: &str = "<timed out>";
+
 #[derive(Debug, Default)]
 pub(crate) struct Recorder {
     pub(crate) answers: RefCell<VecDeque<Result<String, String>>>,
@@ -62,6 +65,10 @@ impl Runner for &Recorder {
         let shown = pane.map_or_else(|| line.clone(), |pane| format!("[pane {pane}] {line}"));
         self.calls.borrow_mut().push(shown);
         match self.answers.borrow_mut().pop_front() {
+            Some(Err(message)) if message == TIMED_OUT => Err(HostError::TimedOut {
+                command: line,
+                message,
+            }),
             Some(Err(message)) => Err(HostError::Failed {
                 command: line,
                 message,

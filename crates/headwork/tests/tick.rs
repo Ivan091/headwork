@@ -12344,7 +12344,7 @@ fn a_close_in_an_unreadable_session_finishes_when_its_processes_are_gone() {
 }
 
 #[test]
-fn a_close_in_an_unreadable_session_waits_while_its_process_runs() {
+fn a_close_in_an_unreadable_session_is_left_alone_inside_the_hand_off_grace() {
     let mut w = world_extra(false, WORKSPACES);
     let mut child = sleeper();
     let task = closing_with(&mut w, "sand", child.id());
@@ -12355,4 +12355,116 @@ fn a_close_in_an_unreadable_session_waits_while_its_process_runs() {
     assert!(is_alive(child.id()).unwrap(), "inside the hand-off grace");
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn a_failed_task_keeps_no_open_finding_of_a_stage_that_did_not_fail() {
+    let mut w = world_extra(false, WORKSPACES);
+    let (task, _) = working(&mut w, "sand");
+    w.store
+        .raise_finding(
+            "merged-idle:demo-sand",
+            FindingId::MergedIdle,
+            Some(task.id),
+            &serde_json::json!({}),
+            Actor::Tick,
+        )
+        .unwrap();
+    w.host.fail_workspace(&workspace_of(&w, &task));
+    run_tick(&mut w);
+    assert_tick_error(&w, "lost-sessions", &task);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MergedIdle)
+            .unwrap()
+            .is_empty(),
+        "stale, so swept by its own stage"
+    );
+}
+
+#[test]
+fn an_orphan_pane_finding_stands_while_a_session_is_unread() {
+    let mut w = world_extra(false, WORKSPACES);
+    let (task, _) = working(&mut w, "sand");
+    let pane = w
+        .host
+        .add_foreign_pane("elsewhere", "demo/stray", FAKE_PID_BASE);
+    run_tick(&mut w);
+    let open = w.store.open_finding_keys(FindingId::OrphanPane).unwrap();
+    assert_eq!(open, [format!("orphan-pane:{}", pane.surface)]);
+    w.host.exit(&pane.agent);
+    let unread = workspace_of(&w, &task);
+    w.host.fail_listing(&unread, "timed out");
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::OrphanPane).unwrap(),
+        open,
+        "not swept"
+    );
+    w.host.heal_listing(&unread);
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::OrphanPane)
+            .unwrap()
+            .is_empty(),
+        "swept once every session reads"
+    );
+}
+
+#[test]
+fn a_trust_prompt_check_that_fails_for_one_task_still_asks_about_the_next() {
+    let mut w = world_extra(false, WORKSPACES);
+    let sand = spawn_task(&mut w, "sand");
+    let rock = spawn_task(&mut w, "rock");
+    for task in [&sand, &rock] {
+        let surface = trust_surface(&w, task);
+        w.host.set_screen(&surface, TRUST_SCREEN);
+    }
+    run_tick(&mut w);
+    let standing = w.store.open_finding_keys(FindingId::TrustPrompt).unwrap();
+    assert_eq!(standing.len(), 2, "{standing:?}");
+    let ask = w.store.topic_ask(rock.id, "trust").unwrap().unwrap();
+    w.store
+        .supersede_ask(
+            ask.id,
+            rock.id,
+            Actor::Tick,
+            headwork_store::SupersedeReason::QuestionGone,
+        )
+        .unwrap();
+    w.store.set_ask_topic(ask.id, "trust-done").unwrap();
+    corrupt_session(&w, &sand);
+    run_tick(&mut w);
+    assert!(
+        w.store.topic_ask(rock.id, "trust").unwrap().is_some(),
+        "asked again"
+    );
+    let mut open = w.store.open_finding_keys(FindingId::TrustPrompt).unwrap();
+    open.sort();
+    let mut expected = standing;
+    expected.sort();
+    assert_eq!(open, expected, "the failed task keeps its finding");
+    assert_tick_error(&w, "trust-prompts", &sand);
+}
+
+#[test]
+fn a_title_that_fails_for_one_task_still_titles_the_next() {
+    let mut w = world_extra(false, WORKSPACES);
+    let (sand, _) = working(&mut w, "sand");
+    let (rock, _) = working(&mut w, "rock");
+    let surface = trust_surface(&w, &rock);
+    std::fs::remove_file(w.home.root().join("titles.json")).unwrap();
+    let renames = |w: &World| {
+        w.host
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with(&format!("rename-surface {surface} ")))
+            .count()
+    };
+    let before = renames(&w);
+    corrupt_task(&w, &sand);
+    run_tick(&mut w);
+    assert_eq!(renames(&w), before + 1, "{:?}", w.host.calls());
+    assert_tick_error(&w, "titles", &sand);
 }
