@@ -106,7 +106,7 @@ const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
      ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
      ALTER TABLE backlog_deps DROP COLUMN read_error;
      ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes; ALTER TABLE machine DROP COLUMN runaway_sampled_at;
-     ALTER TABLE backlog_items DROP COLUMN keep;";
+     ALTER TABLE backlog_items DROP COLUMN keep; ALTER TABLE jobs DROP COLUMN park_cause;";
 
 #[test]
 fn the_migrations_seed_the_in_progress_and_needs_you_limits_at_five() {

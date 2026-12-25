@@ -2392,3 +2392,60 @@ fn the_users_close_of_a_queued_standing_session_releases_and_closes_it() {
         "the user"
     );
 }
+
+#[test]
+fn jobs_show_a_stopped_job_and_job_start_runs_it_by_id() {
+    let home = home_with_fixture();
+    assert!(headwork(home.path(), &["board"]).status.success());
+    let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    let argv = vec!["git".to_owned(), "--version".to_owned()];
+    let cwd = home.path().display().to_string();
+    let log = home.path().join("job.log").display().to_string();
+    let id = store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: None,
+                session_id: None,
+                project: "me-sim",
+                label: "train",
+                park_policy: headwork_core::config::ParkPolicy::Rerun,
+                argv: &argv,
+                cwd: &cwd,
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: true,
+                log_path: &log,
+            },
+            headwork_core::Actor::User,
+        )
+        .unwrap();
+    store
+        .set_job_state(
+            id,
+            headwork_core::JobMove::Parked(headwork_core::ParkCause::Stopped),
+            Some("stopped by its session"),
+            headwork_core::Actor::User,
+        )
+        .unwrap();
+    let listed = headwork(home.path(), &["jobs"]);
+    assert!(
+        stdout(&listed).contains("stopped on purpose, waiting for a start by hand"),
+        "{}",
+        stdout(&listed)
+    );
+    let started = headwork(home.path(), &["job", "start", &id.to_string()]);
+    assert!(started.status.success(), "{}", stderr(&started));
+    assert!(
+        stdout(&started).contains("runs as process"),
+        "{}",
+        stdout(&started)
+    );
+    let row = store.job(id).unwrap().unwrap();
+    assert_eq!(row.state, headwork_core::JobState::Running, "{row:?}");
+    assert_eq!(row.park_cause, None, "{row:?}");
+    let again = headwork(home.path(), &["job", "start", &id.to_string()]);
+    assert!(!again.status.success());
+    assert!(stderr(&again).contains("is running"), "{}", stderr(&again));
+}

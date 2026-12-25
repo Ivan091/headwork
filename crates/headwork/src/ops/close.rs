@@ -28,7 +28,7 @@ use headwork_core::lifecycle::{
     WorktreeEnd,
 };
 use headwork_core::removal::{RemovalDecision, RemovalFailure, classify, decide};
-use headwork_core::{Actor, Config, JobState, SessionState, TaskShape, TaskState};
+use headwork_core::{Actor, Config, JobMove, SessionState, TaskShape, TaskState};
 use headwork_store::{
     RemovalAttempts, SessionRow, Store, StoreError, Task, TaskId, UsageTotal, WorktreeRow,
 };
@@ -1147,7 +1147,7 @@ fn finalize_jobs(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<()> {
             || "the task closed".to_owned(),
             |left| format!("the task closed; {left}"),
         );
-        store.set_job_state(job.id, JobState::Done, Some(&note), env.actor)?;
+        store.set_job_state(job.id, JobMove::Done, Some(&note), env.actor)?;
     }
     Ok(())
 }

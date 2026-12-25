@@ -8599,7 +8599,7 @@ fn a_working_task_with_a_running_job_may_stop_until_the_job_ends() {
         "a running job is something running"
     );
     w.store
-        .set_job_state(job, headwork_core::JobState::Done, None, Actor::Worker)
+        .set_job_state(job, headwork_core::JobMove::Done, None, Actor::Worker)
         .unwrap();
     assert!(stop_deny(&mut w, "again").is_some(), "the job is over");
 }
@@ -8790,7 +8790,7 @@ fn a_merged_task_with_a_running_job_may_stop_until_the_job_ends() {
     assert_eq!(stop_deny(&mut w, "go"), None, "{:?}", w.denies());
     assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
     w.store
-        .set_job_state(job, headwork_core::JobState::Done, None, Actor::Worker)
+        .set_job_state(job, headwork_core::JobMove::Done, None, Actor::Worker)
         .unwrap();
     assert_eq!(stop_deny(&mut w, "again"), None, "{:?}", w.denies());
     assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
@@ -11811,4 +11811,86 @@ fn states_are_sent_again_only_when_a_new_client_appears() {
     assert_eq!(resend(), 2, "one left");
     w.host.set_clients(&surface, &[1, 2]);
     assert_eq!(resend(), 3, "it came back");
+}
+
+#[test]
+fn job_stop_holds_a_job_until_job_start_gets_its_id() {
+    let mut w = world("", false);
+    w.start();
+    let cwd = w.dir.path().display().to_string();
+    let call = |w: &mut World, name: &str, args: Value| {
+        let identity = worker_identity(w);
+        w.tool(identity, name, &args)
+    };
+    let (is_error, text) = call(
+        &mut w,
+        "job_start",
+        json!({ "label": "version check", "argv": ["git", "--version"], "cwd": cwd }),
+    );
+    assert!(!is_error, "{text}");
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (is_error, text) = call(&mut w, "job_start", json!({ "id": id }));
+    assert!(is_error && text.contains("is running"), "{text}");
+    let (is_error, text) = call(&mut w, "job_stop", json!({ "id": id }));
+    assert!(!is_error, "{text}");
+    let stopped: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(stopped["state"], "parked", "{stopped}");
+    assert_eq!(stopped["park_cause"], "stopped", "{stopped}");
+    let (is_error, text) = call(&mut w, "job_status", json!({}));
+    assert!(
+        !is_error && text.contains("stopped on purpose, waiting for a start by hand"),
+        "{text}"
+    );
+    let (is_error, text) = call(&mut w, "job_start", json!({ "id": id, "label": "x" }));
+    assert!(is_error && text.contains("leave out `label`"), "{text}");
+    let (is_error, text) = call(&mut w, "job_start", json!({ "label": "x" }));
+    assert!(is_error && text.contains("`id` alone"), "{text}");
+    let (is_error, text) = call(&mut w, "job_start", json!({ "id": id }));
+    assert!(!is_error, "{text}");
+    let started: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(started["id"], id, "{started}");
+    assert_eq!(started["state"], "running", "{started}");
+    assert_eq!(started["park_cause"], Value::Null, "{started}");
+    w.store
+        .set_job_state(id, headwork_core::JobMove::Done, None, Actor::Worker)
+        .unwrap();
+    for tool in ["job_stop", "job_start"] {
+        let (is_error, text) = call(&mut w, tool, json!({ "id": id }));
+        assert!(is_error && text.contains("done"), "{tool}: {text}");
+    }
+    let row = w.store.job(id).unwrap().unwrap();
+    assert_eq!(row.state, headwork_core::JobState::Done, "{row:?}");
+    let foreign = w
+        .store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: None,
+                session_id: None,
+                project: &row.project,
+                label: "foreign",
+                park_policy: row.park_policy,
+                argv: &row.argv,
+                cwd: &row.cwd,
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: true,
+                log_path: &row.log_path,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .set_job_state(
+            foreign,
+            headwork_core::JobMove::Parked(headwork_core::ParkCause::Stopped),
+            None,
+            Actor::User,
+        )
+        .unwrap();
+    let (is_error, text) = call(&mut w, "job_start", json!({ "id": foreign }));
+    assert!(is_error && text.contains("of yours"), "{text}");
 }

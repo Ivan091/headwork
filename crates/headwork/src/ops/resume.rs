@@ -26,7 +26,7 @@ use headwork_core::backlog::{BacklogSection, render_backlog_section};
 use headwork_core::config::{ResumeOccasion, own_surface as surface_from_env};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
-use headwork_core::{JobState, MachineMode, PermissionMode, RecapKind, Role, TaskState};
+use headwork_core::{JobState, MachineMode, ParkCause, PermissionMode, RecapKind, Role, TaskState};
 use headwork_store::{NewSession, SessionRow, Store, Task};
 use serde::Serialize;
 
@@ -94,6 +94,15 @@ pub struct RestartedJob {
     pub outcome: String,
 }
 
+/// A job a resume did not start: it was stopped on purpose and waits for a start by its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoppedJob {
+    /// The id it starts by.
+    pub id: i64,
+    /// Its label.
+    pub label: String,
+}
+
 /// What a resume did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResumeReport {
@@ -103,6 +112,8 @@ pub struct ResumeReport {
     pub tasks: Vec<ResumedTask>,
     /// The jobs.
     pub jobs: Vec<RestartedJob>,
+    /// The jobs left alone because their session stopped them on purpose.
+    pub stopped: Vec<StoppedJob>,
     /// The summary file.
     pub summary: String,
     /// Tasks started from the queue afterwards.
@@ -190,7 +201,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
 
     let (tasks, task_notes) = restore_tasks(store, env, opts)?;
 
-    let jobs = restart_jobs(store, env)?;
+    let (jobs, stopped) = restart_jobs(store, env)?;
     let summary = write_summary(
         store,
         env,
@@ -198,6 +209,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         was_parked,
         &tasks,
         &jobs,
+        &stopped,
     )?;
     store.finish_resume(
         park.as_ref().map(|p| p.id),
@@ -247,6 +259,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         park: park.map(|p| p.id),
         tasks,
         jobs,
+        stopped,
         summary: super::slashed(&summary),
         queue_started: pumped
             .iter()
@@ -277,6 +290,7 @@ impl ResumeReport {
             park: None,
             tasks: Vec::new(),
             jobs: Vec::new(),
+            stopped: Vec::new(),
             summary: String::new(),
             queue_started: 0,
             backlog: BacklogSection::default(),
@@ -693,21 +707,28 @@ fn open_pane(
     )
 }
 
-fn restart_jobs(store: &mut Store, env: &Env<'_>) -> Result<Vec<RestartedJob>> {
-    let parked = store
+/// Starts the parked jobs again, leaving those stopped on purpose, and returns both lists.
+fn restart_jobs(store: &mut Store, env: &Env<'_>) -> Result<(Vec<RestartedJob>, Vec<StoppedJob>)> {
+    let (stopped, parked): (Vec<_>, Vec<_>) = store
         .jobs_in(JobState::Parked, None)?
         .into_iter()
-        .filter(|job| job.restart)
+        .partition(|job| job.park_cause == Some(ParkCause::Stopped));
+    let parked = parked.into_iter().filter(|job| job.restart).collect();
+    let restarted = jobs::restart_parked(store, parked, &env.shell(), env.actor)?
+        .into_iter()
+        .map(|(job, outcome)| RestartedJob {
+            label: job.label,
+            outcome,
+        })
         .collect();
-    Ok(
-        jobs::restart_parked(store, parked, &env.shell(), env.actor)?
-            .into_iter()
-            .map(|(job, outcome)| RestartedJob {
-                label: job.label,
-                outcome,
-            })
-            .collect(),
-    )
+    let stopped = stopped
+        .into_iter()
+        .map(|job| StoppedJob {
+            id: job.id,
+            label: job.label,
+        })
+        .collect();
+    Ok((restarted, stopped))
 }
 
 fn write_summary(
@@ -717,6 +738,7 @@ fn write_summary(
     was_parked: bool,
     tasks: &[ResumedTask],
     jobs: &[RestartedJob],
+    stopped: &[StoppedJob],
 ) -> Result<PathBuf> {
     let dir = env.home.recaps_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -757,6 +779,15 @@ fn write_summary(
     }
     for job in jobs {
         let _ = writeln!(text, "- {}: {}", job.label, job.outcome);
+    }
+    for job in stopped {
+        let _ = writeln!(
+            text,
+            "- {} (job {}): {}",
+            job.label,
+            job.id,
+            jobs::STOPPED_ON_PURPOSE
+        );
     }
     let lost: Vec<String> = store
         .jobs_in(JobState::Failed, None)?

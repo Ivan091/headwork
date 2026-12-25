@@ -777,6 +777,15 @@ pub(crate) fn resumed(report: &ResumeReport) -> String {
     for job in &report.jobs {
         let _ = writeln!(text, "  job {}: {}", job.label, job.outcome);
     }
+    for job in &report.stopped {
+        let _ = writeln!(
+            text,
+            "  job {} ({}): {}",
+            job.label,
+            job.id,
+            headwork::ops::jobs::STOPPED_ON_PURPOSE
+        );
+    }
     if report.queue_started > 0 {
         let _ = writeln!(text, "  {} queued task(s) started", report.queue_started);
     }
@@ -824,6 +833,9 @@ pub(crate) fn jobs(jobs: &[headwork::ops::jobs::JobStatus]) -> String {
             job.label,
             job.argv.join(" ")
         );
+        if let Some(held) = status.held {
+            let _ = writeln!(text, "      {held}");
+        }
         if let Some(class) = status.waiting_for {
             let _ = writeln!(text, "      waiting for {class}");
         } else if let Some(class) = job.gate {

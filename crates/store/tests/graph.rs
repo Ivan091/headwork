@@ -15,8 +15,8 @@ use headwork_core::lifecycle::SessionFacts;
 use headwork_core::review::{Level, ReviewTrigger};
 use headwork_core::usage::{AgentMeta, Tokens, UsageLine};
 use headwork_core::{
-    Actor, AskKind, Config, JobState, PermissionMode, ProjectName, PullState, ReviewState, Role,
-    Slug, TaskRequest, TaskShape, Trigger,
+    Actor, AskKind, Config, JobMove, JobState, ParkCause, PermissionMode, ProjectName, PullState,
+    ReviewState, Role, Slug, TaskRequest, TaskShape, Trigger,
 };
 use headwork_store::{
     FileMark, MIGRATIONS, NewAsk, NewJob, NewPr, NewSession, NewTask, PrSeen, SpendOf, Store, Task,
@@ -524,7 +524,12 @@ fn the_writers_state_changes_are_read_per_row() {
         )
         .unwrap();
     store
-        .set_job_state(job, JobState::Parked, Some("park"), Actor::Tick)
+        .set_job_state(
+            job,
+            JobMove::Parked(ParkCause::Park),
+            Some("park"),
+            Actor::Tick,
+        )
         .unwrap();
     store.set_job_pid(job, 11, None, Actor::Tick).unwrap();
     store.forget_job(job, "gone", Actor::User).unwrap();

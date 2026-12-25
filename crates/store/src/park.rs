@@ -3,7 +3,7 @@
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::process::ProcessIdentity;
-use headwork_core::{Actor, JobState, MachineMode, RecapKind};
+use headwork_core::{Actor, JobMove, JobState, MachineMode, ParkCause, RecapKind};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -97,10 +97,13 @@ pub struct JobRow {
     pub gate: Option<GateClass>,
     /// It runs under a gate; kept for readers of the older JSON.
     pub heavy: bool,
-    /// Resume starts it again after a park.
+    /// It may be started again after a park or a host loss; a job [`ParkCause::Stopped`] parked waits for a start by
+    /// its id whatever this says.
     pub restart: bool,
     /// Where it is.
     pub state: JobState,
+    /// Why it is parked; present exactly when `state` is `parked`.
+    pub park_cause: Option<ParkCause>,
     /// Its output.
     pub log_path: String,
     /// When it was registered.
@@ -110,15 +113,11 @@ pub struct JobRow {
 }
 
 impl JobRow {
-    /// Whether a host or machine loss killed the job and it waits to be started again: `parked` with a note that starts
-    /// with [`LOST_NOTE_PREFIX`]. A job a park or `job_stop` parked is not lost, and the tick leaves it to `resume`.
+    /// Whether a host or machine loss killed the job and it waits to be started again ([`ParkCause::Lost`]). A job a
+    /// park parked is not lost and waits for `resume`; one stopped on purpose waits for a start by its id.
     #[must_use]
     pub fn is_lost(&self) -> bool {
-        self.state == JobState::Parked
-            && self
-                .note
-                .as_deref()
-                .is_some_and(|note| note.starts_with(LOST_NOTE_PREFIX))
+        self.park_cause == Some(ParkCause::Lost)
     }
 }
 
@@ -154,7 +153,7 @@ pub struct NewJob<'a> {
 }
 
 const JOB_COLUMNS: &str = "id, task_id, project, label, park_policy, argv, cwd, pid, checkpoint_path, heavy, restart, \
-                           state, log_path, started_at, note, pid_image, pid_started";
+                           state, log_path, started_at, note, pid_image, pid_started, park_cause";
 
 type RawJob = (
     i64,
@@ -173,6 +172,7 @@ type RawJob = (
     String,
     Option<String>,
     (Option<String>, Option<i64>),
+    Option<String>,
 );
 
 fn read_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawJob> {
@@ -193,6 +193,7 @@ fn read_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawJob> {
         row.get(13)?,
         row.get(14)?,
         (row.get(15)?, row.get(16)?),
+        row.get(17)?,
     ))
 }
 
@@ -214,7 +215,18 @@ fn into_job(raw: RawJob) -> Result<JobRow, StoreError> {
         started_at,
         note,
         (pid_image, pid_started),
+        park_cause,
     ) = raw;
+    let state: JobState = state.parse()?;
+    let park_cause = match state {
+        JobState::Parked => Some(
+            park_cause
+                .map(|word| word.parse())
+                .transpose()?
+                .unwrap_or(ParkCause::Park),
+        ),
+        JobState::Running | JobState::Stopping | JobState::Done | JobState::Failed => None,
+    };
     Ok(JobRow {
         id,
         task_id: task.map(TaskId),
@@ -231,7 +243,8 @@ fn into_job(raw: RawJob) -> Result<JobRow, StoreError> {
         gate: GateClass::from_job_code(heavy),
         heavy: GateClass::from_job_code(heavy).is_some(),
         restart,
-        state: state.parse()?,
+        state,
+        park_cause,
         log_path,
         started_at,
         note,
@@ -752,7 +765,8 @@ impl Store {
         rows.map(|raw| into_job(raw?)).collect()
     }
 
-    /// Moves a job to a state with a note, and logs it.
+    /// Moves a job to a state with a note, and logs it. The park cause is set by a move into `parked` and cleared by
+    /// every other.
     ///
     /// # Errors
     ///
@@ -760,18 +774,19 @@ impl Store {
     pub fn set_job_state(
         &mut self,
         id: i64,
-        state: JobState,
+        to: JobMove,
         note: Option<&str>,
         actor: Actor,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
+        let (state, cause) = (to.state(), to.cause());
         let over = matches!(state, JobState::Done | JobState::Failed);
         tx.execute(
             &format!(
                 "UPDATE jobs SET state = ?1, note = COALESCE(?2, note),
-                     ended_at = CASE WHEN ?3 THEN {NOW} ELSE ended_at END WHERE id = ?4"
+                     ended_at = CASE WHEN ?3 THEN {NOW} ELSE ended_at END, park_cause = ?5 WHERE id = ?4"
             ),
-            params![state.as_str(), note, over, id],
+            params![state.as_str(), note, over, id, cause.map(ParkCause::as_str)],
         )?;
         let task: Option<i64> = tx.query_row(
             "SELECT task_id FROM jobs WHERE id = ?1",
@@ -784,7 +799,7 @@ impl Store {
             task.map(TaskId),
             None,
             EVENT_JOB_STATE,
-            &serde_json::json!({ "job": id, "state": state, "note": note }),
+            &serde_json::json!({ "job": id, "state": state, "note": note, "cause": cause }),
         )?;
         tx.commit()?;
         Ok(())
@@ -805,7 +820,8 @@ impl Store {
         let (image, started) = identity_columns(identity)?;
         let tx = self.conn.transaction()?;
         tx.execute(
-            "UPDATE jobs SET pid = ?1, pid_image = ?2, pid_started = ?3, state = 'running', ended_at = NULL, note = NULL
+            "UPDATE jobs SET pid = ?1, pid_image = ?2, pid_started = ?3, state = 'running', ended_at = NULL, note = NULL,
+                 park_cause = NULL
              WHERE id = ?4",
             params![i64::from(pid), image, started, id],
         )?;
@@ -838,7 +854,7 @@ impl Store {
         let note = format!("forgotten: {reason}");
         let changed = tx.execute(
             &format!(
-                "UPDATE jobs SET state = 'done', note = ?1, ended_at = {NOW}
+                "UPDATE jobs SET state = 'done', note = ?1, ended_at = {NOW}, park_cause = NULL
                  WHERE id = ?2 AND state IN ('running', 'stopping', 'parked')"
             ),
             params![note, id],

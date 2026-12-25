@@ -799,6 +799,11 @@ enum DevAction {
 /// What `job` does.
 #[derive(Debug, Subcommand)]
 enum JobAction {
+    /// Start a parked job again with its stored command line, also one its session stopped on purpose.
+    Start {
+        /// The job's id, as `headwork jobs` lists it.
+        id: i64,
+    },
     /// Mark a job over without touching any process, for a job whose process ended unseen or whose pid another
     /// program now holds.
     Forget {
@@ -2237,6 +2242,20 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             out,
         ),
         Command::Jobs { json } => jobs_command(&store, &ctx, json, out),
+        Command::Job {
+            action: JobAction::Start { id },
+        } => {
+            let job = ctx.with_env(|env| headwork::ops::jobs::start_parked(&mut store, env, id))?;
+            let pid = job
+                .pid
+                .map_or_else(|| "-".to_owned(), |pid| pid.to_string());
+            writeln!(
+                out,
+                "job {} (`{}`) runs as process {pid}",
+                job.id, job.label
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Job {
             action: JobAction::Forget { id, reason },
         } => {

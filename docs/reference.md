@@ -251,6 +251,13 @@ Act on one registered job
 
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork job start`
+
+Start a parked job again with its stored command line, also one its session stopped on purpose
+
+- `<id>`: The job's id, as `headwork jobs` lists it
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork job forget`
 
 Mark a job over without touching any process, for a job whose process ended unseen or whose pid another program now holds

@@ -27,8 +27,8 @@ use headwork_adapters::proc::is_alive;
 use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::{
-    Actor, AskKind, Config, JobState, MachineMode, Model, PermissionMode, ProjectName, RecapKind,
-    Slug, TaskRequest, TaskShape, TaskState, Trigger,
+    Actor, AskKind, Config, JobMove, JobState, MachineMode, Model, ParkCause, PermissionMode,
+    ProjectName, RecapKind, Slug, TaskRequest, TaskShape, TaskState, Trigger,
 };
 use headwork_store::{EVENT_TOOL, EventFilter, NewAsk, NewRecap, NewTask, PrSeen, Store, Task};
 
@@ -3566,4 +3566,192 @@ fn a_lost_epic_child_keeps_the_keep_set_on_its_live_task() {
     assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
     let new = w.store.backlog_item(child).unwrap().task.unwrap();
     assert!(w.store.task(headwork_store::TaskId(new.id)).unwrap().keep);
+}
+
+fn stop_job(w: &mut World, id: i64, cause: ParkCause) {
+    let row = w.store.job(id).unwrap().unwrap();
+    headwork::ops::jobs::stop(
+        &mut w.store,
+        &row,
+        cause,
+        "stopped by its session",
+        Actor::Worker,
+    )
+    .unwrap();
+}
+
+fn rerun_job(w: &mut World, task: &Task, session: &str, label: &str) -> i64 {
+    let pid = w.sleeper();
+    let env = env!(w);
+    register(
+        &mut w.store,
+        &env,
+        task,
+        session,
+        &job(label, ParkPolicy::Rerun, pid, None),
+    )
+    .unwrap()
+    .id
+}
+
+fn park_and_resume(w: &mut World, session: &str) -> headwork::ops::resume::ResumeReport {
+    let env = env!(w);
+    park(&mut w.store, &env, quick(400)).unwrap();
+    std::fs::write(w.home.claude_json(), "{}").unwrap();
+    resume_report(w, &[session])
+}
+
+#[test]
+fn a_resume_leaves_a_job_stopped_on_purpose_and_starts_one_a_park_or_a_loss_parked() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let held = rerun_job(&mut w, &sand, &session, "held");
+    let parked = rerun_job(&mut w, &sand, &session, "parked");
+    let lost = rerun_job(&mut w, &sand, &session, "lost");
+    stop_job(&mut w, held, ParkCause::Stopped);
+    w.store
+        .set_job_state(
+            lost,
+            JobMove::Parked(ParkCause::Lost),
+            Some("lost: the host was lost"),
+            Actor::Tick,
+        )
+        .unwrap();
+    let env = env!(w);
+    let text = mechanical(&w.store, &env, &w.store.task(sand.id).unwrap(), "testing").unwrap();
+    assert!(
+        text.contains(&format!(
+            "- job `held` (rerun, id {held}, stopped on purpose, waiting for a start by hand)"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "do not start it without the user's go, then use `job_start` with `id` {held}"
+        )),
+        "{text}"
+    );
+    let report = park_and_resume(&mut w, &session);
+    let started: Vec<&str> = report.jobs.iter().map(|job| job.label.as_str()).collect();
+    assert_eq!(started, ["parked", "lost"], "{report:?}");
+    let stopped: Vec<(i64, &str)> = report
+        .stopped
+        .iter()
+        .map(|job| (job.id, job.label.as_str()))
+        .collect();
+    assert_eq!(stopped, [(held, "held")], "{report:?}");
+    let row = w.store.job(held).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.park_cause),
+        (JobState::Parked, Some(ParkCause::Stopped))
+    );
+    for id in [parked, lost] {
+        let row = w.store.job(id).unwrap().unwrap();
+        assert_eq!((row.state, row.park_cause), (JobState::Running, None));
+    }
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(
+        summary.contains(&format!(
+            "- held (job {held}): stopped on purpose, waiting for a start by hand"
+        )),
+        "{summary}"
+    );
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["stopped"][0]["id"], held, "{json}");
+}
+
+#[test]
+fn a_resume_with_only_a_stopped_job_still_lists_it() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let held = rerun_job(&mut w, &sand, &session, "held");
+    stop_job(&mut w, held, ParkCause::Stopped);
+    let report = park_and_resume(&mut w, &session);
+    assert!(report.jobs.is_empty(), "{report:?}");
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(
+        summary.contains("none were restarted")
+            && summary.contains(&format!("(job {held}): stopped")),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_stopped_job_started_by_id_keeps_its_row_and_is_restarted_by_a_later_resume() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let held = rerun_job(&mut w, &sand, &session, "held");
+    stop_job(&mut w, held, ParkCause::Stopped);
+    let before = w.store.job(held).unwrap().unwrap();
+    let env = env!(w);
+    let row = headwork::ops::jobs::start_parked(&mut w.store, &env, held).unwrap();
+    assert_eq!(
+        (row.id, row.state, row.park_cause),
+        (held, JobState::Running, None)
+    );
+    assert_eq!((row.argv, row.log_path), (before.argv, before.log_path));
+    let again = headwork::ops::jobs::start_parked(&mut w.store, &env, held).unwrap_err();
+    assert!(again.to_string().contains("is running"), "{again:#}");
+    w.store
+        .set_job_state(held, JobMove::Running, None, Actor::User)
+        .unwrap();
+    w.store
+        .set_job_state(
+            held,
+            JobMove::Parked(ParkCause::Park),
+            Some("park"),
+            Actor::User,
+        )
+        .unwrap();
+    let report = park_and_resume(&mut w, &session);
+    assert!(report.stopped.is_empty(), "{report:?}");
+    assert_eq!(report.jobs.len(), 1, "{report:?}");
+    assert_eq!(w.store.job(held).unwrap().unwrap().state, JobState::Running);
+}
+
+#[test]
+fn a_start_by_id_that_fails_leaves_the_job_parked_with_its_cause() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let env = env!(w);
+    let id = register(
+        &mut w.store,
+        &env,
+        &sand,
+        &session,
+        &Registration {
+            argv: vec!["no-such-program-headwork".to_owned()],
+            pid: None,
+            ..job("broken", ParkPolicy::Rerun, 1, None)
+        },
+    )
+    .unwrap()
+    .id;
+    w.store
+        .set_job_state(
+            id,
+            JobMove::Parked(ParkCause::Stopped),
+            Some("stopped by its session"),
+            Actor::Worker,
+        )
+        .unwrap();
+    headwork::ops::jobs::start_parked(&mut w.store, &env, id).unwrap_err();
+    let row = w.store.job(id).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.park_cause),
+        (JobState::Parked, Some(ParkCause::Stopped))
+    );
+}
+
+#[test]
+fn a_job_headwork_parked_then_stopped_by_its_session_is_left_by_a_resume() {
+    let mut w = world();
+    let (sand, session, _) = w.working("sand");
+    let id = rerun_job(&mut w, &sand, &session, "train");
+    stop_job(&mut w, id, ParkCause::Park);
+    stop_job(&mut w, id, ParkCause::Stopped);
+    let report = park_and_resume(&mut w, &session);
+    assert!(report.jobs.is_empty(), "{report:?}");
+    assert_eq!(report.stopped.len(), 1, "{report:?}");
+    assert_eq!(w.store.job(id).unwrap().unwrap().state, JobState::Parked);
 }
