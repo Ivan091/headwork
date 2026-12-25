@@ -182,13 +182,6 @@ struct OrderBody {
     before: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReopenBody {
-    #[serde(default)]
-    note: Option<String>,
-}
-
 impl WriteAction {
     /// The write `path` asks for with `body` (JSON; empty for a body-less verb). Pure.
     ///
@@ -326,13 +319,6 @@ impl WriteAction {
                 Ok(Self::Reanalyze {
                     id,
                     note: (!parts.is_empty()).then(|| parts.join("; ")),
-                })
-            }
-            WritePath::ReopenFinding { id } => {
-                let reopen: ReopenBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::ReopenFinding {
-                    id,
-                    note: words(reopen.note, LimitedField::Note)?,
                 })
             }
             WritePath::CancelTask { id } => {
@@ -618,48 +604,6 @@ mod tests {
         Ok(text
             .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|text| !text.is_empty()))
-    }
-
-    #[test]
-    fn a_finding_reopen_takes_an_optional_note_and_nothing_else() {
-        let path = WritePath::ReopenFinding { id: 4 };
-        assert_eq!(
-            WriteAction::parse(path, b""),
-            Ok(WriteAction::ReopenFinding { id: 4, note: None }),
-            "no body"
-        );
-        assert_eq!(
-            WriteAction::parse(path, br#"{"note":"  not\n so  "}"#),
-            Ok(WriteAction::ReopenFinding {
-                id: 4,
-                note: Some("not so".to_owned())
-            }),
-            "a note is one line"
-        );
-        for bad in [
-            br#"{"force":true}"#.as_slice(),
-            br#"{"note":1}"#,
-            b"[1]",
-            b"note",
-        ] {
-            let refused = WriteAction::parse(path, bad).unwrap_err();
-            assert_eq!(refused.status, 400, "{bad:?}");
-        }
-        let long = format!(
-            r#"{{"note":"{}"}}"#,
-            "x".repeat(LimitedField::Note.cap() + 1)
-        );
-        assert_eq!(
-            WriteAction::parse(path, long.as_bytes())
-                .unwrap_err()
-                .status,
-            400,
-            "a long note"
-        );
-        assert_eq!(
-            WriteAction::ReopenFinding { id: 4, note: None }.name(),
-            "reopen-finding"
-        );
     }
 
     #[test]

@@ -836,18 +836,6 @@ enum ReviewAction {
         #[arg(long)]
         json: bool,
     },
-    /// Reverse findings decided without you: a kept finding is dropped, an accepted dispute is kept and must be fixed.
-    Reopen {
-        /// The findings' numbers (see `review show`).
-        #[arg(required = true)]
-        findings: Vec<i64>,
-        /// Why; stored on the history of each finding.
-        #[arg(long)]
-        note: Option<String>,
-        /// Print as JSON.
-        #[arg(long)]
-        json: bool,
-    },
     /// Drop findings that still need an answer (open, rejected fix, kept, disputed, asked) of open reviews, as the user.
     Drop {
         /// The findings' numbers (see `review show`).
@@ -2277,14 +2265,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Command::Review {
             action:
-                ReviewAction::Reopen {
-                    findings,
-                    note,
-                    json,
-                },
-        } => reopen_command(&mut store, &ctx, &findings, note.as_deref(), json, out),
-        Command::Review {
-            action:
                 ReviewAction::Drop {
                     findings,
                     note,
@@ -3152,7 +3132,6 @@ fn backlog_command(
             let mut view = store.item_view(id)?;
             headwork::ops::outputs::mark_missing(&mut view.outputs);
             headwork::ops::dep_view::annotate(store, &mut view)?;
-            headwork::ops::review_reopen::annotate(store, &mut view.reviews)?;
             if json {
                 json_out(out, &view)?;
             } else {
@@ -3920,45 +3899,6 @@ fn comment_state_word(row: &headwork_store::PrCommentRow) -> String {
         },
         |reason| format!("dismissed ({reason})"),
     )
-}
-
-fn reopen_command(
-    store: &mut Store,
-    ctx: &Ctx<'_>,
-    findings: &[i64],
-    note: Option<&str>,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    let actor = Identity::resolve(ctx.home, store)?.actor();
-    let reopened = ctx.with_actor(actor, |env| {
-        headwork::ops::review_reopen::reopen(store, env, findings, note)
-    })?;
-    if json {
-        json_out(out, &reopened)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    for item in &reopened {
-        write!(
-            out,
-            "finding {} of review {}: {} -> {} ({})",
-            item.finding,
-            item.review,
-            item.from,
-            item.to,
-            match item.route {
-                headwork::ops::review_reopen::Route::InPlace => "review open: the lead is told",
-                headwork::ops::review_reopen::Route::ReviewReopened =>
-                    "review reopened: the lead must resolve it",
-                headwork::ops::review_reopen::Route::Backlog => "pull request merged or task over",
-            }
-        )?;
-        match item.backlog_item {
-            Some(id) => writeln!(out, "; backlog item #{id} files the fix")?,
-            None => writeln!(out)?,
-        }
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn drop_command(

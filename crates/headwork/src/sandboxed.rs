@@ -118,7 +118,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 ///
 /// Allowed: reading the store (`board`, `status`, `graph`, `log`, `digest`, `snapshot`, `recap`, `jobs`, `review show`,
 /// `shadow-report`, `usage` from what is stored, `restore` listing, `flow check`, `config show` and `reference`, `rule
-/// test`), changing it (`backlog` but the subcommands that spawn or ask git, `review reopen`), and `dev`. Over a sandbox home those run on
+/// test`), changing it (`backlog` but the subcommands that spawn or ask git), and `dev`. Over a sandbox home those run on
 /// the fake terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
@@ -151,7 +151,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
             action:
                 ReviewAction::Show { .. }
                 | ReviewAction::Yield { .. }
-                | ReviewAction::Reopen { .. }
                 | ReviewAction::Drop { .. }
                 | ReviewAction::End { .. },
         }
@@ -291,7 +290,6 @@ mod tests {
             ("usage --no-read", None),
             ("usage --backfill", Some("usage --backfill")),
             ("review show 1", None),
-            ("review reopen 1 2", None),
             ("restore", None),
             ("restore state-2026-12-01.db", Some("restore <copy>")),
             ("flow check", None),

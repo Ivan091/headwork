@@ -28,7 +28,6 @@ use super::clean::{self, CleanOptions};
 use super::reap::{self, ReapOptions};
 use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
-use super::review_reopen;
 use super::spawn::{Outcome, Pumped, pump};
 use super::unread;
 
@@ -80,11 +79,6 @@ pub enum WritePath {
     /// Analyze an item again with the user's note and answers.
     Reanalyze {
         /// The item.
-        id: i64,
-    },
-    /// Reverse a review finding decided without the user.
-    ReopenFinding {
-        /// The finding.
         id: i64,
     },
     /// An item verb without a body.
@@ -195,10 +189,9 @@ impl WritePath {
             Self::Block { .. } => 7,
             Self::CancelTask { .. } => 8,
             Self::Reanalyze { .. } => 9,
-            Self::ReopenFinding { .. } => 10,
-            Self::Item { .. } => 11,
-            Self::Action(_) => 12,
-            Self::ReadAll => 13,
+            Self::Item { .. } => 10,
+            Self::Action(_) => 11,
+            Self::ReadAll => 12,
         }
     }
 
@@ -224,15 +217,14 @@ impl WritePath {
                 | Self::Undepend { .. }
                 | Self::Block { .. }
                 | Self::CancelTask { .. }
-                | Self::Reanalyze { .. }
-                | Self::ReopenFinding { .. } => paths.push(kind),
+                | Self::Reanalyze { .. } => paths.push(kind),
             }
         }
         paths
     }
 
     /// How many kinds of write there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 13;
 
     /// One write of every kind, at the place of its [`Self::ordinal`].
     pub const KINDS: [Self; Self::COUNT] = [
@@ -246,7 +238,6 @@ impl WritePath {
         Self::Block { id: 1 },
         Self::CancelTask { id: 1 },
         Self::Reanalyze { id: 1 },
-        Self::ReopenFinding { id: 1 },
         Self::Item {
             id: 1,
             verb: ItemVerb::Start,
@@ -300,13 +291,6 @@ pub enum WriteAction {
         /// The item.
         id: i64,
         /// The note and answers.
-        note: Option<String>,
-    },
-    /// Reopen one review finding; `note` is the user's optional note.
-    ReopenFinding {
-        /// The finding.
-        id: i64,
-        /// The user's note.
         note: Option<String>,
     },
     /// Change an item's fields.
@@ -401,7 +385,6 @@ impl WriteAction {
             | Self::Block { .. }
             | Self::Order { .. }
             | Self::ReadAll
-            | Self::ReopenFinding { .. }
             | Self::Item {
                 verb: ItemVerb::Later | ItemVerb::Reopen | ItemVerb::Read | ItemVerb::Unread,
                 ..
@@ -426,7 +409,6 @@ impl WriteAction {
             Self::ReadAll => "read-all",
             Self::CancelTask { .. } => "cancel-task",
             Self::Reanalyze { .. } => "reanalyze",
-            Self::ReopenFinding { .. } => "reopen-finding",
             Self::Item { verb, .. } => verb.word(),
             Self::Action(action) => action.name(),
         }
@@ -448,18 +430,15 @@ impl WriteAction {
             | Self::Undepend { .. }
             | Self::Block { .. }
             | Self::Reanalyze { .. }
-            | Self::ReopenFinding { .. }
             | Self::Item { .. } => None,
         }
     }
 
     fn items(&self) -> Vec<i64> {
         match self {
-            Self::Add { .. }
-            | Self::ReadAll
-            | Self::ReopenFinding { .. }
-            | Self::CancelTask { .. }
-            | Self::Action(_) => Vec::new(),
+            Self::Add { .. } | Self::ReadAll | Self::CancelTask { .. } | Self::Action(_) => {
+                Vec::new()
+            }
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } => ids.clone(),
             Self::Reanalyze { id, .. }
             | Self::Item { id, .. }
@@ -872,10 +851,6 @@ fn act(
                 "dropped": report.dropped,
             });
             Ok(acted(Acted::of(&body)?.pumped(pump(store, env))))
-        }
-        WriteAction::ReopenFinding { id, note } => {
-            let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;
-            done(&reopened)
         }
         WriteAction::Item { id, verb } => {
             let id = *id;

@@ -4,14 +4,16 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
+use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Actor, Resolution, ReviewState};
-use headwork_store::{FindingBy, FindingRow, ReviewRow, Store};
+use headwork_store::{FindingBy, FindingRow, ReviewRow, Store, Task};
 use serde::Serialize;
 
-use super::Env;
 use super::refusal::Refusal;
-use super::review_reopen::{one_line, settle_open, type_line};
+use super::{Env, park};
+
+const SUMMARY_LIMIT: usize = 80;
 
 /// One finding the user dropped.
 #[derive(Debug, Clone, Serialize)]
@@ -75,7 +77,7 @@ fn plan(store: &Store, id: i64) -> Result<(FindingRow, ReviewRow)> {
     };
     if !review.state.is_open() {
         return Err(Refusal::wrong_state(format!(
-            "review {} is {}: finding {id} can no longer be dropped; `review reopen` reverses it",
+            "review {} is {}: finding {id} can no longer be dropped",
             review.id, review.state
         ))
         .into());
@@ -242,5 +244,57 @@ fn tell(store: &Store, env: &Env<'_>, review: i64, what: &str) {
     }
     if let Some(part) = row.part_id.and_then(|id| store.task(id).ok()) {
         type_line(store, env, &part, &line);
+    }
+}
+
+/// Moves an open review on after findings changed under it: a delivered review with nothing left for the lead goes to its
+/// re-check; a re-check with nothing left to verify and a finding waiting on the lead goes back to the lead.
+fn settle_open(store: &mut Store, env: &Env<'_>, review: i64) -> Result<()> {
+    let Some(row) = store.review(review)? else {
+        return Ok(());
+    };
+    let counts = store.finding_counts(&row)?;
+    match row.state {
+        ReviewState::Delivered if counts.awaiting_lead == 0 => {
+            store.move_review(review, ReviewTrigger::Resolve, true, false, env.actor)?;
+        }
+        ReviewState::Rechecking if counts.awaiting_verdict == 0 && counts.awaiting_lead > 0 => {
+            store.move_review(review, ReviewTrigger::Verdict, true, false, env.actor)?;
+        }
+        ReviewState::Requested
+        | ReviewState::Running
+        | ReviewState::Delivered
+        | ReviewState::Rechecking
+        | ReviewState::Asking
+        | ReviewState::Done
+        | ReviewState::Cancelled
+        | ReviewState::Failed => {}
+    }
+    Ok(())
+}
+
+fn one_line(text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() <= SUMMARY_LIMIT {
+        return words;
+    }
+    let cut: String = words.chars().take(SUMMARY_LIMIT).collect();
+    format!("{cut}...")
+}
+
+/// Types one line into the task's live pane and presses Enter; nothing happens when it has no live pane.
+pub(super) fn type_line(store: &Store, env: &Env<'_>, task: &Task, text: &str) {
+    let surface = store
+        .session_of(task.id)
+        .ok()
+        .flatten()
+        .filter(|session| park::session_alive(env.home, session))
+        .and_then(|session| session.host_surface)
+        .map(SurfaceId);
+    let Some(surface) = surface else {
+        return;
+    };
+    if env.host.send_text(&surface, text).is_ok() {
+        drop(env.host.send_key(&surface, Key::Enter));
     }
 }

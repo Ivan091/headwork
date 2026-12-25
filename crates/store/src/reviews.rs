@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::outputs::{NewOutput, add_output_in, task_items_in};
 use crate::queries::insert_event;
 use crate::records::TaskId;
-use crate::review_yield::{note_yield_end_in, note_yield_reopened_in, note_yield_start_in};
+use crate::review_yield::{note_yield_end_in, note_yield_start_in};
 use crate::{NOW, Store, StoreError};
 
 /// The event a new review logs.
@@ -1056,13 +1056,6 @@ impl Store {
         if review.state == ReviewState::Requested && to == ReviewState::Running {
             note_yield_start_in(&tx, &review)?;
         }
-        if trigger == ReviewTrigger::Reopen {
-            note_yield_reopened_in(&tx, id)?;
-            tx.execute(
-                "UPDATE reviews SET finished_at = NULL, outcome = NULL, summary = '' WHERE id = ?1",
-                params![id],
-            )?;
-        }
         insert_event(
             &tx,
             actor,
@@ -1377,22 +1370,6 @@ impl Store {
             .optional()?
             .map(into_finding)
             .transpose()
-    }
-
-    /// Whether the user answered one of the task's asks with a merge (an answer that names a merge and does not drop it)
-    /// at or after `since`: the merge may be under way. An empty `since` looks at every answer.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn merge_answered(&self, task: TaskId, since: &str) -> Result<bool, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = 'ask-answered' AND at >= ?2
-                            AND json_extract(data, '$.answer') LIKE '%merge%'
-                            AND json_extract(data, '$.answer') NOT LIKE 'drop%')",
-            params![task.0, since],
-            |row| row.get(0),
-        )?)
     }
 
     /// Every finding of a review, oldest first.

@@ -132,7 +132,7 @@ pub use tick::{
 };
 pub use ticket::{
     DecidedFinding, ItemAsk, ItemComment, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview,
-    ItemTaskView, ItemView, Reopen,
+    ItemTaskView, ItemView,
 };
 pub use unread::{EVENT_ITEM_READ, EVENT_ITEM_UNREAD};
 pub use usage::{

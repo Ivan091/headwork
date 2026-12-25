@@ -27,7 +27,7 @@ pub fn admin_hint(sub: &str) -> &'static str {
         "clean" => "use the `clean` tool (with `dry_run` first)",
         "answer" => "use the `answer` tool, after the user's pick in your own `AskUserQuestion`",
         "backlog" | "todo" => "use the `backlog_*` tools",
-        "review" => "use the `review_reopen` tool",
+        "review" => "`headwork review drop` and `headwork review end` are the user's own commands",
         "update" => {
             "when the user asks for an update, use the `update` tool; a rollback (`--to`) is the user's"
         }

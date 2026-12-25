@@ -84,7 +84,6 @@ pub mod resume_backlog;
 pub mod review;
 pub mod review_leftovers;
 pub mod review_loop;
-pub mod review_reopen;
 pub mod review_settle;
 pub mod review_show;
 pub mod review_watch;

@@ -711,8 +711,11 @@ fn decided_lines(decided: &[DecidedFact]) -> Vec<String> {
     lines
 }
 
-fn reopen_command(findings: &[String]) -> String {
-    format!("headwork review reopen {}", findings.join(" "))
+fn drop_command(findings: &[String]) -> String {
+    format!(
+        "headwork review drop {} --note \"<why>\"",
+        findings.join(" ")
+    )
 }
 
 fn reviewer_kept_line(fact: &DecidedFact, findings: &[String]) -> String {
@@ -722,40 +725,44 @@ fn reviewer_kept_line(fact: &DecidedFact, findings: &[String]) -> String {
         ("findings", "them")
     };
     format!(
-        "Review {} of {}: {noun} {} kept by the reviewer; {} fixes {pronoun}; to reverse: {}",
+        "Review {} of {}: {noun} {} kept by the reviewer; {} fixes {pronoun}; to drop: {}",
         fact.review,
         fact.lead,
         findings.join(", "),
         fact.lead,
-        reopen_command(findings)
+        drop_command(findings)
     )
 }
 
 fn decided_line(decided: &DecidedFact) -> String {
     if decided.by == DecidedBy::Cited {
         return format!(
-            "Review {} of {}: finding {} ({}) accepted on {}'s citation {}; to reverse: {}",
+            "Review {} of {}: finding {} ({}) accepted on {}'s citation {}",
             decided.review,
             decided.lead,
             decided.finding,
             shorten(&decided.summary, TEXT_LIMIT),
             decided.lead,
-            decided.citation.as_deref().unwrap_or("(none given)"),
-            reopen_command(&[decided.finding.to_string()])
+            decided.citation.as_deref().unwrap_or("(none given)")
         );
     }
-    let what = match decided.fallback {
-        UnsettledFallback::Accept => "dropped",
-        UnsettledFallback::Keep => "kept",
+    let (what, command) = match decided.fallback {
+        UnsettledFallback::Accept => ("dropped", String::new()),
+        UnsettledFallback::Keep => (
+            "kept",
+            format!(
+                "; to drop: {}",
+                drop_command(&[decided.finding.to_string()])
+            ),
+        ),
     };
     format!(
-        "review {} of {}: {what} finding {} ({}) after {}m with no answer; to reverse: {}",
+        "review {} of {}: {what} finding {} ({}) after {}m with no answer{command}",
         decided.review,
         decided.lead,
         decided.finding,
         shorten(&decided.summary, TEXT_LIMIT),
-        decided.waited_min,
-        reopen_command(&[decided.finding.to_string()])
+        decided.waited_min
     )
 }
 
@@ -937,14 +944,13 @@ mod tests {
         );
         assert!(text.contains("after 60m with no answer"), "{text}");
         assert!(
-            text.contains("to reverse: headwork review reopen 3"),
+            text.contains("to drop: headwork review drop 3 --note \"<why>\""),
             "{text}"
         );
         given.decided[0].fallback = UnsettledFallback::Accept;
         let text = build(&given).render();
         assert!(
-            text.contains("dropped finding 3")
-                && text.contains("to reverse: headwork review reopen 3"),
+            text.contains("dropped finding 3") && !text.contains("headwork review"),
             "{text}"
         );
     }
@@ -980,15 +986,12 @@ mod tests {
             digest.decided[0],
             concat!(
                 "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; demo-lead fixes them; ",
-                "to reverse: headwork review reopen 30 31"
+                "to drop: headwork review drop 30 31 --note \"<why>\""
             )
         );
         assert_eq!(
             digest.decided[1],
-            concat!(
-                "Review 12 of demo-lead: finding 33 (wrong layer) accepted on demo-lead's citation brief.md:4; ",
-                "to reverse: headwork review reopen 33"
-            )
+            "Review 12 of demo-lead: finding 33 (wrong layer) accepted on demo-lead's citation brief.md:4"
         );
     }
 

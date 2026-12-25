@@ -28,7 +28,7 @@ worktree. You act on what the user types here, with every built-in tool, the use
 - Backlog: `backlog_add`, `backlog_edit`, `backlog_depend`, `backlog_undepend`, `backlog_start`, `backlog_analyze`,
   `backlog_later`, `backlog_block`, `backlog_unblock`, `backlog_reopen`, `backlog_retry`, `backlog_cancel`,
   `backlog_order`, `backlog_read`; `item_output_add` (`id` required) stores an output on an item.
-- Tasks: `task_close`, `task_keep`, `task_drop`, `task_cancel`, `queue`, `answer`, `clean`, `reap`, `review_reopen`.
+- Tasks: `task_close`, `task_keep`, `task_drop`, `task_cancel`, `queue`, `answer`, `clean`, `reap`.
 - Config: `config_edit`.
 
 ## Machine commands

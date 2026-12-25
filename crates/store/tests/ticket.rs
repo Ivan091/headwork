@@ -498,7 +498,6 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
     assert_eq!(decided[0].resolution, "cited-accepted");
     assert_eq!(decided[0].summary, "one");
     assert_eq!(decided[0].citation.as_deref(), Some("src/a.rs:12 (fn foo)"));
-    assert_eq!(decided[0].reopen, None, "the binary fills the move in");
     store
         .resolve_finding(
             found[1],
@@ -518,7 +517,7 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
         .resolve_finding(
             found[0],
             headwork_core::Resolution::UserKept,
-            Some("reopened"),
+            Some("kept after all"),
             false,
             headwork_store::FindingBy::User,
             Actor::User,
@@ -527,7 +526,7 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
     assert_eq!(
         store.item_view(id).unwrap().reviews[0].decided[0].citation,
         None,
-        "a reopened finding drops the old citation"
+        "a finding the user kept drops the old citation"
     );
     assert_eq!(view.asks.len(), 1, "{:?}", view.asks);
     assert_eq!(view.asks[0].question, "Which way?");

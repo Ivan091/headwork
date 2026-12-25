@@ -232,7 +232,7 @@ in `<home>/rules/console.md`).
 - `/clear` in a console gives it a fresh context in the same tab, under the same title and Remote Control name: the row stays live, adopts the new conversation and gets the rules again (`docs/decisions/2026-12-15-fresh-desks.md`). The `console_open` tool starts another console from a console or a desk, which shows in the Claude app under its title.
 - `--continue` resumes the newest ended console conversation in the folder it ran in (`--project` with a different folder is refused), under the title the opener chose or, when a live console holds it, the lowest free one; without it every console starts fresh. Close it with `/exit`.
 - It has read tools (also `recap_show`, a task's newest recap, `review_show`, a review's findings, and `snapshot`, which writes the board and the backlog to `<home>/snapshots/<stamp>.md` and returns the path and text; the console hands the file on with `SendUserFile`), the backlog's tools
-  and the task actions (close, drop, cancel, queue, answer, clean, reap, review reopen), and no spawn: work starts from a
+  and the task actions (close, drop, cancel, queue, answer, clean, reap), and no spawn: work starts from a
   backlog item. `config_show` gives the text of `config.toml` and its check; `config_edit` (`old_text` to `new_text`, which
   must occur exactly once) copies the file to `config.toml.console-backup`, writes, runs the check and puts the file back
   when it fails, logging `config-edit` as actor `console`; the rules ask the user first. Park, resume, restart, `update --to`, `tick --install`, publishing and
@@ -765,7 +765,6 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `board`, `status`, `graph` | do not reconcile lost sessions (that reads the process table by the store's pids) |
 | `log`, `digest`, `recap`, `shadow-report`, `review show`, `flow check`, `config show`, `config reference` | as usual |
 | `jobs` | lists; does not refresh the jobs' liveness by their pids |
-| `review reopen` | as usual; a reopen tells the lead through the fake host |
 | `review drop`, `review end` | as usual; the lead and the reviewer are told through the fake host |
 | `usage` | reports what is stored; reads no transcripts (`--backfill` is refused) |
 | `restore` | lists the copies only |
