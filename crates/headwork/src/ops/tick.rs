@@ -482,8 +482,9 @@ impl<'b> Run<'_, 'b> {
         if let Some(text) = notice {
             if is_new {
                 self.notify_finding(rule, text);
-            } else if self.retell_due(key, rule)? {
-                self.notify_finding(rule, &format!("Still open: {text}"));
+            } else if self.retell_due(key, rule)?
+                && self.notify_finding(rule, &format!("Still open: {text}"))
+            {
                 self.store.note_finding_told(key, rule, task, actor)?;
             }
         }
@@ -512,15 +513,14 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Pushes a finding's notice unless `[notify] push` keeps that kind digest-only.
-    fn notify_finding(&self, rule: FindingId, text: &str) {
-        if self.env().config.notify.pushes(rule) {
-            self.notify(text);
-        }
+    /// Pushes a finding's notice unless `[notify] push` keeps that kind digest-only. `false` when the host cannot be run, so
+    /// the notice reached nobody.
+    fn notify_finding(&self, rule: FindingId, text: &str) -> bool {
+        !self.env().config.notify.pushes(rule) || self.notify(text)
     }
 
-    fn notify(&self, text: &str) {
-        drop(self.env().host.notify(text));
+    fn notify(&self, text: &str) -> bool {
+        !matches!(self.env().host.notify(text), Err(error) if error.cannot_run())
     }
 
     fn error(&mut self, key: &str, task: Option<TaskId>, message: &str) -> Result<()> {

@@ -2010,6 +2010,19 @@ fn a_standing_finding_is_told_again_after_the_retell_hours() {
 }
 
 #[test]
+fn a_retell_the_host_cannot_run_for_is_not_recorded_as_told() {
+    let mut w = low_disk_world("");
+    run_tick(&mut w);
+    age_findings(&w, 7);
+    w.host.set_unrunnable(true);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding-told"), 0, "nobody was told");
+    w.host.set_unrunnable(false);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding-told"), 1, "told once the host runs");
+}
+
+#[test]
 fn the_retell_hours_follow_the_kind_and_zero_tells_once() {
     let mut w = low_disk_world(
         "
