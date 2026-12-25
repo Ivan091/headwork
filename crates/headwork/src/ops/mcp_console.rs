@@ -196,7 +196,7 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_edit",
         description: "Change an item's fields. A null clears `section`, `not_before`, `due` and `parent`. \
-                      Never sets allowed commands or go.",
+                      Never sets go.",
         schema: || {
             object(
                 json!({
@@ -820,17 +820,12 @@ fn route(name: &str, args: &Value) -> Result<Option<(WritePath, Value)>> {
         };
     Ok(Some(match name {
         "backlog_add" => (WritePath::Add, args.clone()),
-        "backlog_edit" => {
-            if args.get("allow_ask").is_some() {
-                bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
-            }
-            (
-                WritePath::Edit {
-                    id: integer(args, "id")?,
-                },
-                without(args, &["id"]),
-            )
-        }
+        "backlog_edit" => (
+            WritePath::Edit {
+                id: integer(args, "id")?,
+            },
+            without(args, &["id"]),
+        ),
         "backlog_depend" => (
             WritePath::Depend {
                 id: integer(args, "id")?,

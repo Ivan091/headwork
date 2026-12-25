@@ -299,8 +299,6 @@ pub enum WriteAction {
         id: i64,
         /// The change.
         edit: Box<BacklogEdit>,
-        /// The allowed commands to set, replacing the earlier ones; none leaves them.
-        allow_ask: Option<Vec<String>>,
     },
     /// Make an item depend on others.
     Depend {
@@ -820,17 +818,7 @@ fn act(
                 .collect();
             cancelled(&outcomes)
         }
-        WriteAction::Edit {
-            id,
-            edit,
-            allow_ask,
-        } => changed(&backlog::edit_with_allow_ask(
-            store,
-            env,
-            *id,
-            edit,
-            allow_ask.as_deref(),
-        )?),
+        WriteAction::Edit { id, edit } => changed(&backlog::edit(store, env, *id, edit)?),
         WriteAction::Depend { id, on } => changed(&backlog::depend(store, env, *id, on)?),
         WriteAction::Undepend { id, on } => changed(&backlog::undepend(store, env, *id, *on)?),
         WriteAction::Block { id, reason, note } => {

@@ -11,9 +11,9 @@ use anyhow::{Result, anyhow, bail};
 use headwork_core::MergeMode;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
-    EpicLimits, EpicStep, ItemKind, ItemStatus, MoveVia, ReplanBrief, ReplanTrigger, Target,
-    TaskHolds, block_note_from_error, child_brief, child_id_prefix, child_refusal, child_slug,
-    epic_step, replan_brief, replan_stuck_note, runner_brief,
+    EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target, TaskHolds,
+    block_note_from_error, child_brief, child_id_prefix, child_refusal, child_slug, epic_step,
+    replan_brief, replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::user_go::GoRefusal;
@@ -494,7 +494,7 @@ pub(crate) fn user_only_note(id: i64, error: Option<&anyhow::Error>) -> Option<S
             "#{id}'s brief names `{pattern}`, a user-only command; edit the brief (console backlog_edit) to forbid \
              (\"never run `{pattern}`\") or drop it, then unblock #{id}"
         )),
-        GoRefusal::Malformed(_) | GoRefusal::NotUserOnly(_) | GoRefusal::NotLeadAllowed(_) => None,
+        GoRefusal::NotLeadAllowed(_) => None,
     }
 }
 
@@ -597,10 +597,9 @@ fn spawn_child(
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
     };
-    let spawned = spawn_on_item(store, env, &request, child.id, MoveVia::Spawn);
+    let spawned = spawn_on_item(store, env, &request, child.id);
     std::fs::remove_file(&file).ok();
     spawned.map_err(named)
 }

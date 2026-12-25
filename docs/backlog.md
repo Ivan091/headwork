@@ -57,7 +57,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # respawn an item that is blocked task_lost or partial, or stranded (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID] [--keep on|off]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--migration on|off] [--scene ID] [--keep on|off]   # the --model to --effort plan fields: the flag table fills those never set
 ```
 
 A list line is `#<id> [<project>/<section>] <text> (owner, status, dates, task <name>, <state>)`; the status is left out
@@ -872,7 +872,7 @@ analyzer's tool").
 
 | Tool | What it does |
 |---|---|
-| `analysis_brief` `{brief, kind?, model?, review?, merge?, close?, effort?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug) and the spawn's user-only check (`check_go` on the brief, the planned kind, the item's project and no allow-asks: a brief that names a user-only command for a kind that is not main-only, other than `explore`, is refused, so the analyzer forbids the name or drops it; `plan_add` and `plan_edit` run it too and, for an epic child, advise only forbidding or dropping the name, since the runner never starts a main-only kind), but not the epic runner's
+| `analysis_brief` `{brief, kind?, model?, review?, merge?, close?, effort?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug) and the spawn's user-only check (`check_go` on the brief, the planned kind, the item's project: a brief that names a user-only command for a kind that is not main-only, other than `explore`, is refused, so the analyzer forbids the name or drops it; `plan_add` and `plan_edit` run it too and, for an epic child, advise only forbidding or dropping the name, since the runner never starts a main-only kind), but not the epic runner's
 kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
 main-only kind runs in the main checkout, `kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
@@ -1409,27 +1409,6 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
 - **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
   ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
   `Writes:` report file as before.
-### Allowed commands
-
-`backlog_items.allow_ask` (migration 0051; a JSON array of strings, NULL when empty) holds the exact user-only commands the
-user allows the item's task to ask for (`docs/decisions/2026-12-07-start-holds.md`). Only the user sets it: `backlog edit
-<id> --allow-ask "<cmd>"` (repeatable, replacing the earlier ones) and `--no-allow-ask` with no managed `HEADWORK_SESSION`,
-and the `allow_ask` list of an item edit. `Store::set_item_allow_ask` refuses any actor but the user with
-"allowed commands are set only by the user" and logs `item-allow-ask` (`item`, `commands`); no MCP tool takes the field, and
-`backlog_add`, `backlog_edit`, `plan_add`, `plan_edit` and the `analysis_*` tools refuse a call that names `allow_ask` with
-that message. Each command is checked when set with the spawn's own rule (`user_go::check_allow_ask`): one line, no
-backtick, not blank, and it runs a configured user-only command. The commands show on the ticket (`allow_ask` in the
-`ItemView` JSON, `allowed command:` lines in `backlog show`). A start of the item (`start_now`, `spawn_planned`, the epic
-runner's child spawn, a respawn; never an analysis) passes them as the spawn's `--allow-ask`, so the task's first action is the `Allow`
-ask; so does `spawn --backlog N` and the MCP `spawn` with `backlog`. They are added after the request's own commands,
-without repeats, and only when the spawn's kind is main-only in the project (`headwork release`: also on any kind of the
-`[update]` project but `explore` and `review`; `may_ask_for` in `ops/backlog.rs`, for setting them too); otherwise they are left out, the event
-`item-allow-ask-skipped` is logged and the CLI or MCP result says so. An analyzer start takes none. Setting is refused
-when the item's planned kind (default `code`) is not main-only in its project, and a later edit that changes the kind or
-the project to one that is not main-only is refused while commands are stored, unless the edit clears them. The commands
-are checked before anything is written; the edit and the commands are written in two steps, not all-or-nothing. The flag
-table sees `allow_asks`, so the merge stays `ask`.
-
 ### Unread results
 
 A done item whose result the user has not looked at is unread (migration 0050, `backlog_items.results_read_at`). A result is a
@@ -1530,9 +1509,7 @@ analyzed item, an epic child, a respawn), from `spawn --migration --scene ID`, t
 a lead's `part_spawn` (`migration`, `scene`). A spawn linked to an item (`spawn --backlog N`, the MCP `spawn` with `backlog`,
 start now, an analyzed start, the epic runner, a respawn) takes the item's plan in one place: `migration` is OR-ed with the
 explicit flag; an explicit `scene` wins over the planned one, else the planned one is used; an explorer task takes no planned
-holds; an analyzer start takes no allowed commands. The item's allowed commands are added only for a main-only kind
-(section "Allowed commands"). The user-go and merge checks see the merged request; the holds are written in the task's
-INSERT (`NewTask.holds`).
+holds. The holds are written in the task's INSERT (`NewTask.holds`).
 
 - The rule is `core::backlog::start_hold`. A candidate is held by another live task (neither queued nor over) of the
   same project when both plan a migration, or when both name the same scene (compared trimmed). A lead and its parts

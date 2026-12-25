@@ -573,7 +573,6 @@ fn respawn(
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: plan.epic.map(spawn::Explored::Epic),
     };
     let spawned = spawn_linked(store, env, &request, Some(item.id), via);

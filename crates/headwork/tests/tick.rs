@@ -232,7 +232,6 @@ fn spawn_kind(w: &mut World, slug: &str, kind: &str, in_main: bool) -> Task {
         brief: &w.brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let env = Env {
@@ -2991,7 +2990,6 @@ fn a_dependency_closed_from_review_counts_merged_once_its_pull_request_merged() 
         brief: &w.brief,
         depends_on: Some(first.id),
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let second = spawn_shaped(&mut w.store, &env, &request, w.shape)
@@ -3449,7 +3447,6 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
         brief: &w.brief,
         depends_on: Some(gone.id),
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let env = Env {

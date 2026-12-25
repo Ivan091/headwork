@@ -170,7 +170,6 @@ pub(crate) fn spawn_with_brief(
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: explored,
     };
     let spawned = spawn_linked(store, env, &spawn, Some(item), via);
@@ -304,7 +303,7 @@ fn plannable(env: &Env<'_>, project: &str, kind: Option<&str>) -> Result<()> {
     }
 }
 
-/// Refuses a planned brief the spawn's user-only check would refuse ([`user_go::check_go`], no allow-asks), while the
+/// Refuses a planned brief the spawn's user-only check would refuse ([`user_go::check_go`]), while the
 /// planner can still forbid the command or drop it. For an epic's child the runner never starts a main-only kind, so the
 /// advice is to forbid or drop the name, not to pick another kind.
 pub(crate) fn go_checked(
@@ -327,11 +326,10 @@ pub(crate) fn go_checked(
         user_only: &env.config.all_allowable(),
         kind,
         brief,
-        allow_ask: &[],
         lead_allowed: None,
     });
     match (refusal, of) {
-        (Ok(_), _) => Ok(()),
+        (Ok(()), _) => Ok(()),
         (Err(GoRefusal::NotMainOnly { pattern, .. }), BriefOf::Child) => bail!(
             "the brief names `{pattern}`, a user-only command, and the epic runner never starts a main-only kind: forbid it \
              right before it, as in \"never run `{pattern}`\", or take it out; the worker rules already keep it the user's"

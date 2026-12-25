@@ -12,7 +12,7 @@ pub const TEXT_MAX: usize = 8000;
 /// The longest plan brief, in characters.
 pub const BRIEF_MAX: usize = 20000;
 
-/// The longest note line, section, reason, answer or allowed command, in characters.
+/// The longest note line, section, reason or answer, in characters.
 pub const LINE_MAX: usize = 2000;
 
 /// A written field of a backlog item with a length cap.
@@ -32,8 +32,6 @@ pub enum LimitedField {
     Reason,
     /// An answer to a re-analysis question.
     Answer,
-    /// An allowed command.
-    Command,
     /// Another short text field, such as the project or the task kind.
     Other(&'static str),
 }
@@ -50,7 +48,6 @@ impl LimitedField {
             Self::Section => "section",
             Self::Reason => "reason",
             Self::Answer => "answer",
-            Self::Command => "allow_ask",
             Self::Other(name) => name,
         }
     }
@@ -62,12 +59,7 @@ impl LimitedField {
             Self::Text => TEXT_MAX,
             Self::Title => MAX_TITLE,
             Self::Brief => BRIEF_MAX,
-            Self::Note
-            | Self::Section
-            | Self::Reason
-            | Self::Answer
-            | Self::Command
-            | Self::Other(_) => LINE_MAX,
+            Self::Note | Self::Section | Self::Reason | Self::Answer | Self::Other(_) => LINE_MAX,
         }
     }
 
@@ -80,9 +72,7 @@ impl LimitedField {
             Self::Text | Self::Note => {
                 "put the detail in `brief` (up to 20000) or add it afterwards with item_output_add (kind plan)"
             }
-            Self::Section | Self::Reason | Self::Answer | Self::Command | Self::Other(_) => {
-                "shorten it"
-            }
+            Self::Section | Self::Reason | Self::Answer | Self::Other(_) => "shorten it",
         }
     }
 }
@@ -126,7 +116,6 @@ mod tests {
             (LimitedField::Section, 2000),
             (LimitedField::Reason, 2000),
             (LimitedField::Answer, 2000),
-            (LimitedField::Command, 2000),
             (LimitedField::Other("project"), 2000),
         ];
         for (field, cap) in fields {

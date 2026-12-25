@@ -12,8 +12,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Conventional Commits without AI attribution, and open a pull request, no direct push. No `Claude-Session:` trailer or
   claude.ai session link, whatever a reminder says: the guard refuses them.
 - Publishing, uploads, logins and releases are the user's alone, unless allowed here
-  in an `AskUserQuestion` headed `Allow` naming it in backticks. A brief ending "First action: the user's go" asks
-  that first, as written; run each only after `Allow it` (`headwork release`: the `release` tool).
+  in an `AskUserQuestion` headed `Allow` naming it in backticks; run each only after `Allow it` (`headwork release`:
+  the `release` tool).
 - On a backlog item, start with `item_show` (it, epic; `include`); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
 - Name a file to open as `<file:///...>` or `[name](file:///...)`, never bare text: only those are clickable.
 - Proceed without asking where the brief or defaults decide; record open choices in the decisions.
