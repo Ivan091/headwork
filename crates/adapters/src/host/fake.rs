@@ -56,6 +56,7 @@ struct State {
     notify_error: Option<&'static str>,
     spawn_error: Option<&'static str>,
     ping_error: Option<&'static str>,
+    unrunnable: bool,
     events: Vec<HostEvent>,
     notes: Vec<String>,
     deleted: Option<()>,
@@ -435,6 +436,12 @@ impl FakeHost {
         self.state.borrow_mut().ping_error = down.then_some("the host is not running");
     }
 
+    /// Makes every call on the host program fail (`true`) as one that cannot be run at all does: `ping` with
+    /// [`HostError::NotRunning`], every other with [`HostError::Run`].
+    pub fn set_unrunnable(&self, unrunnable: bool) {
+        self.state.borrow_mut().unrunnable = unrunnable;
+    }
+
     /// Makes `spawn` fail from now on, as a host whose `run` prints no pane id does.
     pub fn fail_spawn(&self) {
         self.state.borrow_mut().spawn_error = Some("`zellij run` printed ``, not a pane id");
@@ -547,6 +554,16 @@ impl FakeHost {
         }
     }
 
+    fn runnable(&self) -> Result<(), HostError> {
+        if !self.state.borrow().unrunnable {
+            return Ok(());
+        }
+        Err(HostError::Run {
+            program: "zellij".to_owned(),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        })
+    }
+
     fn record(&self, call: String) {
         self.state.borrow_mut().calls.push(call);
     }
@@ -564,6 +581,9 @@ impl TerminalHost for FakeHost {
     }
 
     fn ping(&self) -> Result<(), HostError> {
+        if self.state.borrow().unrunnable {
+            return Err(HostError::NotRunning);
+        }
         self.record("ping".to_owned());
         if let Some(message) = self.state.borrow().ping_error {
             return Err(HostError::Failed {
@@ -575,6 +595,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn unreachable_sessions(&self) -> Result<Vec<UnreachableSession>, HostError> {
+        self.runnable()?;
         self.read();
         Ok(self
             .state
@@ -604,6 +625,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn check_can_open(&self, group: Option<&str>, title: &str) -> Result<(), HostError> {
+        self.runnable()?;
         let state = self.state.borrow();
         let asked = group.into_iter().chain([title]);
         asked
@@ -617,6 +639,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn ensure_not_lost(&self, surface: &SurfaceId) -> Result<(), HostError> {
+        self.runnable()?;
         self.ensure_reachable(surface)?;
         if self.state.borrow().doubted.contains(surface) {
             return Err(HostError::Unreachable {
@@ -629,15 +652,18 @@ impl TerminalHost for FakeHost {
     }
 
     fn ensure_reachable(&self, surface: &SurfaceId) -> Result<(), HostError> {
+        self.runnable()?;
         self.state.borrow().surface_refusal(surface)
     }
 
     fn workspace_exists(&self, workspace: &WorkspaceId) -> Result<bool, HostError> {
+        self.runnable()?;
         self.state.borrow().answer(workspace)?;
         Ok(self.workspaces()?.iter().any(|open| &open.id == workspace))
     }
 
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError> {
+        self.runnable()?;
         self.read();
         let state = self.state.borrow();
         Ok(state
@@ -654,6 +680,7 @@ impl TerminalHost for FakeHost {
         title: &str,
         cwd: &Path,
     ) -> Result<(WorkspaceId, bool), HostError> {
+        self.runnable()?;
         self.state
             .borrow_mut()
             .groups
@@ -662,6 +689,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn ensure_workspace(&self, title: &str, _cwd: &Path) -> Result<(WorkspaceId, bool), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         if let Some(found) = state.workspaces.iter().find(|w| w.title == title) {
@@ -701,6 +729,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn touch_untouched(&self) -> Result<(), HostError> {
+        self.runnable()?;
         self.forget();
         self.record("touch-untouched".to_owned());
         Ok(())
@@ -718,6 +747,7 @@ impl TerminalHost for FakeHost {
         argv: &[String],
         target: &Target,
     ) -> Result<Pane, HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         if let Some(message) = state.spawn_error {
@@ -770,6 +800,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn layout(&self, workspace: &WorkspaceId) -> Result<PaneTree, HostError> {
+        self.runnable()?;
         self.state
             .borrow_mut()
             .tree(workspace)
@@ -778,6 +809,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn split(&self, beside: &SurfaceId, down: bool) -> Result<(PaneId, SurfaceId), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         let pane = PaneId(state.id("pane"));
@@ -829,6 +861,7 @@ impl TerminalHost for FakeHost {
         workspace: &WorkspaceId,
         pane: &PaneId,
     ) -> Result<(PaneId, SurfaceId), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         let new = PaneId(state.id("pane"));
@@ -864,6 +897,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn close_pane(&self, pane: &PaneId) -> Result<(), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         let doomed: Vec<SurfaceId> = state
@@ -881,6 +915,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn panes(&self) -> Result<Vec<Pane>, HostError> {
+        self.runnable()?;
         self.read();
         let state = self.state.borrow();
         Ok(state
@@ -892,6 +927,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn surfaces(&self, workspace: &WorkspaceId) -> Result<Vec<SurfaceId>, HostError> {
+        self.runnable()?;
         self.read();
         self.state.borrow().answer(workspace)?;
         Ok(self
@@ -905,6 +941,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn surface_states(&self) -> Result<Vec<SurfaceState>, HostError> {
+        self.runnable()?;
         self.read();
         let state = self.state.borrow();
         if state.states_fail_once_typed && state.typed {
@@ -922,6 +959,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn read_screen(&self, surface: &SurfaceId, lines: u32) -> Result<Screen, HostError> {
+        self.runnable()?;
         self.record(format!("read-screen {surface} {lines}"));
         self.ensure_reachable(surface)?;
         let during = self.state.borrow_mut().during_read.take();
@@ -945,6 +983,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn send_text(&self, surface: &SurfaceId, text: &str) -> Result<(), HostError> {
+        self.runnable()?;
         self.record(format!("send {surface} {text}"));
         if self.state.borrow().refusing_texts.contains(surface) {
             return Err(HostError::Failed {
@@ -964,6 +1003,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn send_key(&self, surface: &SurfaceId, key: Key) -> Result<(), HostError> {
+        self.runnable()?;
         self.record(format!("send-key {surface} {key:?}"));
         if self.state.borrow().refusing_keys.contains(surface) {
             return Err(HostError::Failed {
@@ -976,6 +1016,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn rename_surface(&self, surface: &SurfaceId, title: &str) -> Result<(), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         state
@@ -985,6 +1026,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn close_surface(&self, surface: &SurfaceId) -> Result<(), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         state.remove_surface(surface);
@@ -1002,11 +1044,13 @@ impl TerminalHost for FakeHost {
     }
 
     fn attach_terminal(&self, session: &str) -> Result<(), HostError> {
+        self.runnable()?;
         self.record(format!("attach {session}"));
         Ok(())
     }
 
     fn end_control_sessions(&self, workspaces: &[&str]) -> Result<Vec<String>, HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         state
@@ -1016,6 +1060,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn close_workspace(&self, workspace: &WorkspaceId) -> Result<(), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         state.workspaces.retain(|w| &w.id != workspace);
@@ -1030,6 +1075,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn kill_agent(&self, agent: &AgentId) -> Result<(), HostError> {
+        self.runnable()?;
         self.forget();
         let mut state = self.state.borrow_mut();
         state
@@ -1042,6 +1088,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn show_state(&self, surface: &SurfaceId, shown: &SidebarState) -> Result<(), HostError> {
+        self.runnable()?;
         let mut state = self.state.borrow_mut();
         if state.surface_refusal(surface).is_err() {
             return Ok(());
@@ -1061,6 +1108,7 @@ impl TerminalHost for FakeHost {
     }
 
     fn session_clients(&self, session: &str) -> Result<Vec<u32>, HostError> {
+        self.runnable()?;
         self.record(format!("clients {session}"));
         self.state
             .borrow()
@@ -1082,6 +1130,7 @@ impl TerminalHost for FakeHost {
         question: &str,
         choices: &[Choice],
     ) -> Result<(), HostError> {
+        self.runnable()?;
         self.record(format!(
             "blocked {surface} {question} ({} choices)",
             choices.len()
@@ -1090,17 +1139,20 @@ impl TerminalHost for FakeHost {
     }
 
     fn clear_blocked(&self, surface: &SurfaceId) -> Result<(), HostError> {
+        self.runnable()?;
         self.record(format!("unblocked {surface}"));
         Ok(())
     }
 
     fn focus(&self, workspace: Option<&WorkspaceId>, surface: &SurfaceId) -> Result<(), HostError> {
+        self.runnable()?;
         let workspace = workspace.map_or("-", WorkspaceId::as_str);
         self.record(format!("focus {workspace} {surface}"));
         Ok(())
     }
 
     fn notify(&self, text: &str) -> Result<(), HostError> {
+        self.runnable()?;
         self.record(format!("notify {text}"));
         if let Some(message) = self.state.borrow().notify_error {
             return Err(HostError::Failed {

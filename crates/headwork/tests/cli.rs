@@ -332,11 +332,7 @@ fn tick_runs_on_an_empty_store() {
             "[machine]\nhost_bin = \"S:/no-such-host/zellij\"",
         )
         .replace("disk_warn_gb = 15", "disk_warn_gb = 2")
-        .replace("disk_stop_gb = 5", "disk_stop_gb = 1")
-        .replace(
-            "roots = [\"~/.claude/projects\", \"{temp}\", \"S:/Code\"]",
-            "roots = []",
-        );
+        .replace("disk_stop_gb = 5", "disk_stop_gb = 1");
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     let output = headwork(home.path(), &["tick", "--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -345,7 +341,6 @@ fn tick_runs_on_an_empty_store() {
         json.get("enforce").is_none(),
         "the report has no enforce switch"
     );
-    assert_eq!(json["host_up"], false, "the host is not there");
     assert!(home.path().join("tick.lock").exists(), "the lock file");
 }
 

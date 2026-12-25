@@ -20,5 +20,5 @@ The user's choices at the analysis:
 
 ## Dropped
 
-Session names, logging which session acted, a double-start guard, a change to `leftovers clear`, a board line, and a
+Session names, logging which session acted, a double-start guard, a board line, and a
 claim about what `--continue` does.

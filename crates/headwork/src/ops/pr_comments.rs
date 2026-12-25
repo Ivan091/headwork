@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use headwork_adapters::git::{
     COMMENTS_BATCH, GitHost, GitHostError, PrActivity, PrComment, number_of_url, repo_url_of,
 };
-use headwork_adapters::host::{Key, SurfaceId};
+use headwork_adapters::host::{HostError, Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, MoveVia};
 use headwork_core::config::PrCommentsConfig;
 use headwork_core::pr_comments::{
@@ -34,6 +34,8 @@ pub struct Failure {
     pub task: Option<TaskId>,
     /// What went wrong.
     pub message: String,
+    /// Whether it failed because the terminal host cannot be run at all.
+    pub host_cannot_run: bool,
 }
 
 /// What one run recorded.
@@ -55,6 +57,7 @@ fn users(
         key: "pr-comments:user".to_owned(),
         task: None,
         message,
+        host_cannot_run: false,
     };
     if !config.users.is_empty() {
         return Ok(config.users.clone());
@@ -84,6 +87,7 @@ fn failure_of(pr: &PolledPr, message: &str) -> Failure {
         key: format!("pr-comments:{}:{}", pr.task.0, pr.url),
         task: Some(pr.task),
         message: message.to_owned(),
+        host_cannot_run: false,
     }
 }
 
@@ -374,6 +378,7 @@ fn list_repos(
                 key: format!("pr-comments:list:{repo}"),
                 task: None,
                 message: error.to_string(),
+                host_cannot_run: false,
             }),
         }
     }
@@ -623,6 +628,7 @@ pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Typed>
             done.failures.push(Failure {
                 key: format!("pr-comment-line-task:{id}"),
                 task: Some(id),
+                host_cannot_run: super::host_cannot_run(&error),
                 message: format!("{error:#}"),
             });
         }
@@ -663,10 +669,11 @@ fn type_for(
         hold(store, id, actor, HeldReason::NoSurface, "")?;
         return Ok(());
     };
-    let failed = |message: String| Failure {
+    let failed = |error: &HostError, message: String| Failure {
         key: format!("pr-comment-line:{}", session.id),
         task: Some(id),
         message,
+        host_cannot_run: error.cannot_run(),
     };
     match env.host.read_screen(&surface, 60) {
         Ok(screen) => match watch::prompt_state(&screen) {
@@ -687,7 +694,7 @@ fn type_for(
             }
         },
         Err(error) => {
-            done.failures.push(failed(error.to_string()));
+            done.failures.push(failed(&error, error.to_string()));
             return Ok(());
         }
     }
@@ -698,7 +705,7 @@ fn type_for(
             .host
             .send_text(&surface, &delivery(&comment).typed_line())
         {
-            done.failures.push(failed(error.to_string()));
+            done.failures.push(failed(&error, error.to_string()));
             break;
         }
         let entered = env.host.send_key(&surface, Key::Enter);
@@ -710,9 +717,8 @@ fn type_for(
         )?;
         done.typed += 1;
         if let Err(error) = entered {
-            done.failures.push(failed(format!(
-                "the comment line was typed but Enter failed: {error}"
-            )));
+            let message = format!("the comment line was typed but Enter failed: {error}");
+            done.failures.push(failed(&error, message));
             break;
         }
     }
@@ -757,6 +763,7 @@ pub fn relaunch_ended(
             done.failures.push(Failure {
                 key: format!("pr-comment-relaunch-task:{id}"),
                 task: Some(id),
+                host_cannot_run: super::host_cannot_run(&error),
                 message: format!("{error:#}"),
             });
         }
@@ -791,6 +798,7 @@ fn relaunch_one(
         .iter()
         .map(|comment| comment.id)
         .collect();
+    env.host.ping()?;
     let resumed = super::resume::resume_interrupted(store, env, &task, machine)?;
     let detail = serde_json::json!({ "comments": ids, "outcome": resumed.outcome });
     match resumed.outcome {
@@ -804,6 +812,7 @@ fn relaunch_one(
                 key: format!("pr-comment-relaunch:{}", task.name),
                 task: Some(id),
                 message: error,
+                host_cannot_run: false,
             });
         }
         TaskOutcome::Skipped { .. } | TaskOutcome::Dropped { .. } => {}
@@ -874,6 +883,9 @@ pub fn follow_up(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Follo
     for row in store.orphaned_pr_comments()? {
         by_pr.entry(row.pr_url.clone()).or_default().push(row);
     }
+    if !by_pr.is_empty() {
+        env.host.ping()?;
+    }
     for (url, rows) in by_pr {
         match follow_up_one(store, env, actor, &url, &rows) {
             Ok(Some(Handled::Filed(item, routed))) => {
@@ -885,6 +897,7 @@ pub fn follow_up(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Follo
             Err(error) => done.failures.push(Failure {
                 key: format!("pr-comment-followup:{url}"),
                 task: rows.first().map(|row| row.task),
+                host_cannot_run: super::host_cannot_run(&error),
                 message: format!("{error:#}"),
             }),
         }

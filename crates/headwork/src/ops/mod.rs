@@ -47,7 +47,6 @@ pub mod jobs;
 pub mod kanban;
 pub mod launch;
 pub mod launchd;
-pub mod leftovers;
 pub mod limits;
 pub mod lost;
 pub mod mcp;
@@ -279,6 +278,18 @@ pub fn is_unknown(error: &anyhow::Error) -> bool {
         .chain()
         .filter_map(|cause| cause.downcast_ref::<HostError>())
         .any(HostError::is_unknown)
+}
+
+/// The key, after `tick-error:`, of the one finding about a terminal host that cannot be run.
+pub const HOST_ERROR: &str = "host";
+
+/// Whether the failure comes from a terminal host that cannot be run at all ([`HostError::cannot_run`]).
+#[must_use]
+pub fn host_cannot_run(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<HostError>())
+        .any(HostError::cannot_run)
 }
 
 /// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.

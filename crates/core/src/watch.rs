@@ -1,5 +1,5 @@
-//! The tick's decisions (design section 3.4), as pure functions over the facts it gathers: disk levels, runaway
-//! output, spawn timeouts, ask reminders and the merged grace.
+//! The tick's decisions (design section 3.4), as pure functions over the facts it gathers: disk levels, spawn timeouts,
+//! ask reminders and the merged grace.
 
 use crate::config::WatchConfig;
 use crate::vocabulary::FindingId;
@@ -13,10 +13,6 @@ pub struct Limits {
     pub disk_warn: u64,
     /// Free bytes below which the queue pauses.
     pub disk_stop: u64,
-    /// Bytes of growth per minute that count as runaway output.
-    pub growth: u64,
-    /// A single file of this many bytes counts as runaway output.
-    pub file: u64,
     /// Seconds a spawning task may take to report `SessionStart`.
     pub spawn_timeout: u64,
     /// Seconds an ask may wait before each reminder.
@@ -64,21 +60,12 @@ impl Limits {
         Self {
             disk_warn: gib(watch.disk_warn_gb),
             disk_stop: gib(watch.disk_stop_gb),
-            growth: gib(watch.growth_limit_gb_per_min),
-            file: gib(watch.file_limit_gb),
             spawn_timeout: u64::from(watch.spawn_timeout_s),
             ask_remind: minutes(watch.ask_remind_min),
             merged_grace: minutes(watch.merged_grace_min),
             merged_idle: minutes(watch.merged_idle_min),
             closing_grace: u64::from(watch.closing_grace_s),
         }
-    }
-
-    /// Files smaller than this are not sampled between ticks. A file seen for the first time gets no growth verdict
-    /// (only the size limit applies to it), so a file that crosses this floor is judged on growth from the next tick.
-    #[must_use]
-    pub const fn sample_floor(&self) -> u64 {
-        self.growth / 4
     }
 }
 
@@ -103,39 +90,6 @@ pub const fn disk_level(free: u64, limits: &Limits) -> DiskLevel {
     } else {
         DiskLevel::Ok
     }
-}
-
-/// Why a file counts as runaway output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Runaway {
-    /// It grows by this many bytes per minute since the last tick.
-    Growth(u64),
-    /// It is this many bytes large.
-    Size(u64),
-}
-
-/// The shortest interval growth is spread over: ticks closer together than this are judged as if a minute passed, so a
-/// manual tick seconds after the last does not turn a little growth into a huge rate.
-pub const MIN_INTERVAL_S: u64 = 60;
-
-/// Whether a file of `size` bytes is runaway.
-///
-/// `previous` is its size at the last tick, `None` when it was not sampled then, and `elapsed_s` the seconds since
-/// that tick. Growth is judged as a rate per minute, and only against a
-/// previous sample: a file first seen is judged on its size alone.
-#[must_use]
-pub fn runaway(
-    size: u64,
-    previous: Option<u64>,
-    elapsed_s: u64,
-    limits: &Limits,
-) -> Option<Runaway> {
-    if size >= limits.file {
-        return Some(Runaway::Size(size));
-    }
-    let grown = size.saturating_sub(previous?);
-    let per_minute = grown.saturating_mul(60) / elapsed_s.max(MIN_INTERVAL_S);
-    (per_minute >= limits.growth).then_some(Runaway::Growth(per_minute))
 }
 
 /// Whether a spawning task has waited for `SessionStart` for too long.
@@ -326,10 +280,6 @@ pub enum TickStage {
     ReportedDone,
     /// The ending of a closing task's own session and processes.
     ClosingSession,
-    /// The ending of what ended sessions left running and orphaned idle `tail` and `bash`.
-    ReapStray,
-    /// The ending of a session that writes a runaway file or whose volume is full.
-    RunawayKill,
     /// The one line typed into a quiet worker's pane and the pushes about it (`crate::quiet`).
     Quiet,
     /// The close of dropped tasks, with their sessions and worktrees.
@@ -348,11 +298,7 @@ impl TickStage {
     pub const fn acts(self) -> bool {
         match self {
             Self::MergedGrace | Self::ReportedDone | Self::ClosingSession | Self::Quiet => true,
-            Self::ReapStray
-            | Self::RunawayKill
-            | Self::DroppedClose
-            | Self::SpawnTimeout
-            | Self::ReviewWatch => false,
+            Self::DroppedClose | Self::SpawnTimeout | Self::ReviewWatch => false,
         }
     }
 }
@@ -475,8 +421,6 @@ mod tests {
     const LIMITS: Limits = Limits {
         disk_warn: 15,
         disk_stop: 5,
-        growth: 100,
-        file: 1000,
         spawn_timeout: 120,
         ask_remind: 600,
         merged_grace: 300,
@@ -527,31 +471,6 @@ Is this a project you created or one you trust?
             (99, DiskLevel::Ok),
         ] {
             assert_eq!(disk_level(free, &LIMITS), level, "{free} bytes free");
-        }
-    }
-
-    #[test]
-    fn runaway_is_size_or_growth() {
-        for (size, previous, elapsed, expected) in [
-            (50, None, 60, None),
-            (99, Some(0), 60, None),
-            (900, None, 60, None),
-            (1000, None, 60, Some(Runaway::Size(1000))),
-            (500, Some(350), 60, Some(Runaway::Growth(150))),
-            (500, Some(450), 60, None),
-            (1000, Some(1000), 60, Some(Runaway::Size(1000))),
-            (900, Some(950), 60, None),
-            (500, Some(350), 5, Some(Runaway::Growth(150))),
-            (500, Some(350), 0, Some(Runaway::Growth(150))),
-            (500, Some(200), 120, Some(Runaway::Growth(150))),
-            (500, Some(350), 120, None),
-            (900, Some(0), 3600, None),
-        ] {
-            assert_eq!(
-                runaway(size, previous, elapsed, &LIMITS),
-                expected,
-                "size {size}, before {previous:?}, {elapsed} s"
-            );
         }
     }
 
@@ -618,14 +537,14 @@ Is this a project you created or one you trust?
             "default"
         );
         watch.retell_after_h_by_rule.insert(FindingId::Stuck, 2);
-        watch.retell_after_h_by_rule.insert(FindingId::Runaway, 0);
+        watch.retell_after_h_by_rule.insert(FindingId::DiskStop, 0);
         assert_eq!(
             retell_after(&watch, FindingId::Stuck),
             Some(2 * 3600),
             "per kind"
         );
         assert_eq!(
-            retell_after(&watch, FindingId::Runaway),
+            retell_after(&watch, FindingId::DiskStop),
             None,
             "0 tells once"
         );
@@ -647,7 +566,6 @@ Is this a project you created or one you trust?
         assert_eq!(limits.ask_remind, 120 * 60, "ask reminder");
         assert_eq!(limits.merged_grace, 10 * 60, "merged grace");
         assert_eq!(limits.merged_idle, 60 * 60, "merged idle");
-        assert_eq!(limits.sample_floor(), GIB / 4, "sample floor");
     }
 
     #[test]

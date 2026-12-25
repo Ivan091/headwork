@@ -4,7 +4,7 @@ The ladder restarted a stalled session from its recap, retried it once on Opus a
 only in shadow mode (`would-ladder`). #815 measured it: it asked for a restart twice and was wrong both times, once for a
 session waiting on an open question and once for an expired login. The user accepted the deletion on 2026-12-24.
 
-The quiet line and its one push stay (`quiet_step`), as do auto-resume after a crash, `lost_sessions` and `host_loss`.
+The quiet line and its one push stay (`quiet_step`), as do auto-resume after a crash and `lost_sessions`.
 
 Choices:
 

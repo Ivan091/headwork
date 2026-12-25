@@ -3,7 +3,7 @@
 //!
 //! Recording what happened is bookkeeping and always runs: a spawn that timed out, a pane that vanished, a pull
 //! request that merged, the queue, answers to the tick's own asks. Ending things (processes, merged tasks past their
-//! grace, runaway writers) is enforcement and runs only for a [`TickStage`] that acts; in shadow mode the tick reports each as
+//! grace) is enforcement and runs only for a [`TickStage`] that acts; in shadow mode the tick reports each as
 //! a `shadow` finding and acts on none. The exceptions are the stages of [`TickStage`], fixed in code: the checked
 //! close of a merged task past its grace and the ending of a closing task's own session act; the others stay in shadow
 //! mode. A finding that stands is logged once and cleared when it ends.
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use headwork_adapters::disk::{Disks, large_files, volume_of};
+use headwork_adapters::disk::{Disks, volume_of};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{Choice, Key, SurfaceId, TerminalHost, WorkspaceId};
 use headwork_core::backlog::{BlockReason, ItemStatus, block_note_from_error};
@@ -21,7 +21,7 @@ use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
 use headwork_core::tick_cadence::Pass;
-use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, TickStage};
+use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, TickStage};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, PullState, SessionState, TaskShape, TaskState,
     Trigger, UnsettledFallback,
@@ -80,17 +80,10 @@ pub(super) const AUTO_RESUME_SETTLE_S: u64 = 600;
 /// Seconds after one automatic resume of a task during which the tick resumes it no more.
 pub(super) const AUTO_RESUME_CAP_S: u64 = 12 * 3600;
 
-/// The event of a notice for the user held while the host did not answer, with its `rule`
-/// and `text`.
-pub const EVENT_NOTICE_HELD: &str = "notice-held";
-
-/// The event of a held notice sent once the host answered, with the held event's `id`: the cursor of the held notices.
-pub const EVENT_NOTICE_SENT: &str = "notice-sent";
-
 /// Seconds an interrupted task must have been down before the tick resumes it after a machine-wide loss.
 const MACHINE_LOSS_SETTLE_S: u64 = 60;
 
-/// The event of a machine-wide loss: the host was down and came back, or two or more running tasks were lost in one pass.
+/// The event of a machine-wide loss: two or more running tasks were lost in one pass.
 ///
 /// Its `since_event` is the id of the newest event before the loss; a task interrupted after it was lost with the machine.
 pub const EVENT_MACHINE_LOSS: &str = "machine-loss";
@@ -112,12 +105,6 @@ impl Drop for HostPass<'_> {
     }
 }
 
-/// The event of the host found not answering, logged once until it answers again.
-const EVENT_HOST_DOWN: &str = "host-down";
-
-/// The event of the host answering again after a `host-down`.
-const EVENT_HOST_UP: &str = "host-up";
-
 /// Whether the task became interrupted because its session was lost (`process-lost`) and that session was not ended by
 /// the user: a `SessionEnd` leaves the session `ended`, a lost one `gone`.
 pub(super) fn lost_not_ended(store: &Store, id: TaskId) -> Result<bool> {
@@ -135,7 +122,7 @@ pub(super) fn lost_not_ended(store: &Store, id: TaskId) -> Result<bool> {
             .is_some_and(|session| session.state == SessionState::Gone))
 }
 
-/// The event of a job a host loss killed that the tick started again, with the `job`, its `label` and the `outcome`.
+/// The event of a job a machine loss killed that the tick started again, with the `job`, its `label` and the `outcome`.
 const EVENT_JOB_LOST_RESTART: &str = "job-lost-restart";
 
 /// The event of an automatic resume of an interrupted task, with its `outcome`.
@@ -258,8 +245,6 @@ pub struct Line {
 /// What one tick did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TickReport {
-    /// Whether the terminal host answered.
-    pub host_up: bool,
     /// The queue was held back because a disk is nearly full.
     pub queue_paused: bool,
     /// The findings of this run.
@@ -339,24 +324,10 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
 
 /// What a long-lived loop keeps from one pass to the next.
 ///
-/// A fast pass then asks nothing it already knows: whether the host answered and whether the queue was held back, both as
-/// the last full pass found them.
+/// A fast pass then asks nothing it already knows: whether the queue was held back, as the last full pass found it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TickCache {
-    host_up: Option<bool>,
     queue_paused: bool,
-    runaway_walked: bool,
-}
-
-/// How long the loop leaves between two walks of the watched folders for runaway files.
-pub const RUNAWAY_WALK_EVERY_S: u64 = 3600;
-
-impl TickCache {
-    /// Whether the loop has walked for runaway files since it started: the first walk after a start is never skipped.
-    #[must_use]
-    pub const fn has_walked_runaway(&self) -> bool {
-        self.runaway_walked
-    }
 }
 
 /// Runs one pass of the tick: every stage for [`Pass::Full`], only the fast stages (`headwork_core::tick_cadence`) for
@@ -372,22 +343,15 @@ pub fn tick_pass(
     cache: &mut TickCache,
 ) -> Result<TickReport> {
     let env = tick_env.env;
-    let host_up = match (pass, cache.host_up) {
-        (Pass::Fast, Some(true)) => true,
-        _ => env.host.ping().is_ok(),
-    };
-    let _snapshot = host_up.then(|| HostPass::begin(env.host));
+    let _snapshot = HostPass::begin(env.host);
     let mut run = Run {
         store,
         t: tick_env,
         limits: tick_env.limits,
         pass,
-        runaway_walked_before: cache.runaway_walked,
-        runaway_walked: false,
         seen: BTreeMap::new(),
         stopped: Vec::new(),
         report: TickReport {
-            host_up,
             queue_paused: pass == Pass::Fast && cache.queue_paused,
             lines: Vec::new(),
             started: Vec::new(),
@@ -397,7 +361,6 @@ pub fn tick_pass(
             stages: Vec::new(),
         },
     };
-    run.stage("host_loss", Run::host_loss)?;
     run.stage("rules", Run::rules)?;
     run.stage("hidden_sessions", Run::hidden_sessions)?;
     run.stage("trust_prompts", Run::trust_prompts)?;
@@ -419,8 +382,6 @@ pub fn tick_pass(
     run.stage("reviews", Run::reviews)?;
     run.stage("gates", Run::gates)?;
     run.stage("disks", Run::disks)?;
-    run.stage("runaway", Run::runaway)?;
-    run.stage("reap", Run::reap)?;
     run.stage("quiet", Run::quiet)?;
     run.stage("many_sessions", Run::many_sessions)?;
     run.stage("asks", Run::asks)?;
@@ -439,12 +400,9 @@ pub fn tick_pass(
     run.stage("feature_checks", Run::feature_checks)?;
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
-    run.stage("held_notices", Run::held_notices)?;
     run.stage("usage", Run::usage)?;
     run.stage("hooks", Run::hooks)?;
-    cache.host_up = Some(run.report.host_up);
     cache.queue_paused = run.report.queue_paused;
-    cache.runaway_walked |= run.runaway_walked;
     if pass == Pass::Full {
         run.sweep(FindingId::TickError)?;
         run.sweep(FindingId::TickHung)?;
@@ -464,8 +422,6 @@ struct Run<'a, 'b> {
     t: &'a TickEnv<'b>,
     limits: Limits,
     pass: Pass,
-    runaway_walked_before: bool,
-    runaway_walked: bool,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
     report: TickReport,
@@ -526,8 +482,9 @@ impl<'b> Run<'_, 'b> {
         if let Some(text) = notice {
             if is_new {
                 self.notify_finding(rule, text);
-            } else if self.report.host_up && self.retell_due(key, rule)? {
-                self.notify_finding(rule, &format!("Still open: {text}"));
+            } else if self.retell_due(key, rule)?
+                && self.notify_finding(rule, &format!("Still open: {text}"))
+            {
                 self.store.note_finding_told(key, rule, task, actor)?;
             }
         }
@@ -538,69 +495,6 @@ impl<'b> Run<'_, 'b> {
             detail: detail.to_string(),
         });
         Ok(is_new)
-    }
-
-    /// Tells the user `text` through the notifier, as a finding of `rule` (`[notify] push` decides whether it pushes). While
-    /// the host does not answer, a notice that would push is held as an [`EVENT_NOTICE_HELD`] event and sent by
-    /// [`Self::held_notices`] once it does.
-    fn tell_user(&self, rule: FindingId, text: &str) -> Result<bool> {
-        if self.report.host_up {
-            self.notify_finding(rule, text);
-        } else if self.env().config.notify.pushes(rule) {
-            self.hold_notice(rule, text)?;
-        }
-        Ok(true)
-    }
-
-    fn hold_notice(&self, rule: FindingId, text: &str) -> Result<()> {
-        self.store.append_event(
-            self.actor(),
-            None,
-            None,
-            EVENT_NOTICE_HELD,
-            &serde_json::json!({ "rule": rule, "text": text }),
-        )?;
-        Ok(())
-    }
-
-    /// Notifies the user of `text` whatever `[notify] push` says; a notice the host does not take is held as
-    /// [`Self::tell_user`] holds one.
-    fn push_or_hold(&self, rule: FindingId, text: &str) -> Result<()> {
-        if self.report.host_up && self.env().host.notify(text).is_ok() {
-            return Ok(());
-        }
-        self.hold_notice(rule, text)
-    }
-
-    /// Sends the notices held while the host did not answer, oldest first, once it does. The
-    /// cursor is the id of the last held event sent, kept as [`EVENT_NOTICE_SENT`]; it moves after each notification, so a
-    /// notice is sent once.
-    fn held_notices(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
-        let after = self
-            .store
-            .last_event_id_field(EVENT_NOTICE_SENT)?
-            .and_then(|id| id.parse::<i64>().ok())
-            .unwrap_or(0);
-        let held = self
-            .store
-            .events_of_kind_after(EVENT_NOTICE_HELD, after, 100)?;
-        let actor = self.actor();
-        for event in held {
-            if let Some(text) = event.data.get("text").and_then(serde_json::Value::as_str) {
-                self.notify(text);
-            }
-            self.store.append_event(
-                actor,
-                None,
-                None,
-                EVENT_NOTICE_SENT,
-                &serde_json::json!({ "id": event.id.to_string() }),
-            )?;
-        }
-        Ok(())
     }
 
     fn retell_due(&self, key: &str, rule: FindingId) -> Result<bool> {
@@ -619,17 +513,14 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Pushes a finding's notice unless `[notify] push` keeps that kind digest-only.
-    fn notify_finding(&self, rule: FindingId, text: &str) {
-        if self.env().config.notify.pushes(rule) {
-            self.notify(text);
-        }
+    /// Pushes a finding's notice unless `[notify] push` keeps that kind digest-only. `false` when the host cannot be run, so
+    /// the notice reached nobody.
+    fn notify_finding(&self, rule: FindingId, text: &str) -> bool {
+        !self.env().config.notify.pushes(rule) || self.notify(text)
     }
 
-    fn notify(&self, text: &str) {
-        if self.report.host_up {
-            drop(self.env().host.notify(text));
-        }
+    fn notify(&self, text: &str) -> bool {
+        !matches!(self.env().host.notify(text), Err(error) if error.cannot_run())
     }
 
     fn error(&mut self, key: &str, task: Option<TaskId>, message: &str) -> Result<()> {
@@ -679,9 +570,34 @@ impl<'b> Run<'_, 'b> {
             }
         }
         if !super::is_unknown(&error) {
-            self.error(&format!("{stage}:{id}"), Some(id), &format!("{error:#}"))?;
+            let cannot_run = super::host_cannot_run(&error);
+            let message = format!("{error:#}");
+            self.failed(&format!("{stage}:{id}"), Some(id), cannot_run, &message)?;
         }
         Ok(())
+    }
+
+    /// Records a failed look as a tick error under `key`. A host that cannot be run at all goes under the one key
+    /// [`super::HOST_ERROR`] instead, whatever stage, task or session met it, and stays one line however many did.
+    fn failed(
+        &mut self,
+        key: &str,
+        task: Option<TaskId>,
+        host_cannot_run: bool,
+        message: &str,
+    ) -> Result<()> {
+        if !host_cannot_run {
+            return self.error(key, task, message);
+        }
+        let host = format!("tick-error:{}", super::HOST_ERROR);
+        let listed = self
+            .seen
+            .get(&FindingId::TickError)
+            .is_some_and(|keys| keys.contains(&host));
+        if listed {
+            return Ok(());
+        }
+        self.error(super::HOST_ERROR, None, message)
     }
 
     /// Turns the hook journal into events, then keeps the standing finding `hook-failing` while a `hook-failed` event falls in
@@ -792,7 +708,7 @@ impl<'b> Run<'_, 'b> {
             None,
         )?;
         if is_new {
-            self.tell_user(FindingId::TickError, &text)?;
+            self.notify_finding(FindingId::TickError, &text);
         }
         Ok(())
     }
@@ -968,33 +884,36 @@ impl<'b> Run<'_, 'b> {
         let opened = super::feature_check::open_due(self.store, env, now_s)?;
         for (item, error) in opened.errors {
             let what = format!("the check of #{item} was not opened: {error:#}");
-            self.error(&format!("feature-checks:{item}"), None, &what)?;
+            let cannot_run = super::host_cannot_run(&error);
+            self.failed(&format!("feature-checks:{item}"), None, cannot_run, &what)?;
         }
         Ok(())
     }
 
     /// Pushes the "Needs you" digest once a day (`docs/backlog.md`) through the host notification the findings use. A host
-    /// that is down sends nothing and logs nothing, so the next tick tries again.
+    /// that cannot be run sends nothing and logs nothing, so the next tick tries again.
     fn digest(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         let env = self.env();
         let actor = self.actor();
-        super::digest::push_due(self.store, env.config, actor, |text| self.notify(text)).map(drop)
+        super::digest::push_due(self.store, env.config, actor, |text| {
+            match env.host.notify(text) {
+                Err(error) if error.cannot_run() => Err(error.into()),
+                Ok(()) | Err(_) => Ok(()),
+            }
+        })
+        .map(drop)
     }
 
     /// Pushes each new line of me-studio's push outbox (`[machine] push_outbox`, `docs/video-flow.md`) to the phone: the
     /// host notification. The cursor is the id of the last line sent, kept as the event `push-outbox-sent`; it moves only
     /// after the host notification went out, so a failure retries that line at the next tick: delivery is at least once, a
-    /// line may be told twice, never lost. A missing file is quiet; a host that is down sends nothing and moves nothing.
+    /// line may be told twice, never lost. A missing file is quiet; a host that cannot be run sends nothing and moves nothing.
     fn push_outbox(&mut self) -> Result<()> {
         let env = self.env();
         let Some(path) = env.config.machine.push_outbox.as_deref() else {
             return Ok(());
         };
-        if env.config.machine.push == headwork_core::config::PushMode::None || !self.report.host_up
-        {
+        if env.config.machine.push == headwork_core::config::PushMode::None {
             return Ok(());
         }
         let content = match std::fs::read(path) {
@@ -1009,10 +928,10 @@ impl<'b> Run<'_, 'b> {
         for entry in headwork_core::video_flow::new_entries(&content, last.as_deref()) {
             let text = entry.text();
             if let Err(error) = env.host.notify(&text) {
-                bail!(
-                    "the push of outbox line {} failed: {error}; it is retried by the next tick",
+                return Err(anyhow::Error::from(error).context(format!(
+                    "the push of outbox line {} failed; it is retried by the next tick",
                     entry.id
-                );
+                )));
             }
             self.store.append_event(
                 actor,
@@ -1097,20 +1016,29 @@ impl<'b> Run<'_, 'b> {
         });
         match result {
             Ok(()) => Ok(()),
-            Err(error) => self.error(&format!("stage:{name}"), None, &format!("{error:#}")),
+            Err(error) => self.failed(
+                &format!("stage:{name}"),
+                None,
+                super::host_cannot_run(&error),
+                &format!("{error:#}"),
+            ),
         }
     }
 
     /// Climbs the [`ExitMode::Outside`] ladder for a session whose `claude` still runs in a known pane, before the tick
-    /// ends it. Returns whether `claude` left on its own; `false` when there was no one to ask or the host is down.
-    fn exit_claude(&self, id: TaskId, session: &SessionRow) -> Result<bool> {
-        if !self.report.host_up {
-            return Ok(false);
-        }
+    /// ends it. Returns whether `claude` left on its own; `false` when there was no one to ask or the host cannot be run.
+    fn exit_claude(&mut self, id: TaskId, session: &SessionRow) -> Result<bool> {
         let Some(target) = ExitTarget::of_session(self.env().home, Some(id), session) else {
             return Ok(false);
         };
-        Ok(super::exit::ask_one(self.store, self.env(), ExitMode::Outside, &target)?.left())
+        match super::exit::ask_one(self.store, self.env(), ExitMode::Outside, &target) {
+            Ok(asked) => Ok(asked.left()),
+            Err(error) if super::host_cannot_run(&error) => {
+                self.failed("exit", Some(id), true, &format!("{error:#}"))?;
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Whether the tick runs over a sandbox home, where the stages that reach outside the store (git in a checkout, the
@@ -1183,10 +1111,10 @@ impl<'b> Run<'_, 'b> {
             serde_json::json!({ "after_s": age }),
         )?;
         let name = self.name(id)?;
-        self.tell_user(
+        self.notify_finding(
             FindingId::SpawnTimeout,
             &format!("the tick failed {name}: its session did not start within {age} s."),
-        )?;
+        );
         Ok(())
     }
 
@@ -1196,9 +1124,6 @@ impl<'b> Run<'_, 'b> {
     /// and is told to the user. Resumes (`state_before_park` set) and failures older than `LAUNCH_RETRY_UNTIL_S`
     /// are left alone.
     fn launch_retries(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         let loss = self.machine_loss_since()?;
         let ids = self.store.tasks_in(TaskState::Failed)?;
         self.each_task("launch-retries", &[], ids, |run, id| {
@@ -1241,10 +1166,10 @@ impl<'b> Run<'_, 'b> {
                 Some(id),
                 serde_json::json!({ "skipped": "pane exists" }),
             )?;
-            self.tell_user(FindingId::LaunchRetry, &format!(
+            self.notify_finding(FindingId::LaunchRetry, &format!(
                     "a pane for {name} exists though its launch timed out; the tick did not retry it, \
                      someone should look."
-                ))?;
+                ));
             return Ok(());
         }
         match self.store.retry_launch(id, actor, &failure) {
@@ -1254,10 +1179,10 @@ impl<'b> Run<'_, 'b> {
                     Some(id),
                     serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
                 )?;
-                self.tell_user(
+                self.notify_finding(
                     FindingId::LaunchRetry,
                     &format!("the tick retried the launch of {name} after a host timeout."),
-                )?;
+                );
             }
             Ok(LaunchRetry::ItemRespawned) => {
                 self.applied(
@@ -1265,10 +1190,10 @@ impl<'b> Run<'_, 'b> {
                     Some(id),
                     serde_json::json!({ "skipped": "item respawned" }),
                 )?;
-                self.tell_user(FindingId::LaunchRetry, &format!(
+                self.notify_finding(FindingId::LaunchRetry, &format!(
                         "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
                          did not retry it."
-                    ))?;
+                    ));
             }
             Err(error) => self.error(
                 &format!("launch-retry:{id}"),
@@ -1349,10 +1274,7 @@ impl<'b> Run<'_, 'b> {
     /// skipped without a trace and tried again on a later tick. The machine mode is read again before each task, so a
     /// park that starts meanwhile stops the loop.
     fn auto_resumes(&mut self) -> Result<()> {
-        if self.over_sandbox()
-            || !self.report.host_up
-            || !ResumeOccasion::Tick.resumes_after_crash()
-        {
+        if self.over_sandbox() || !ResumeOccasion::Tick.resumes_after_crash() {
             return Ok(());
         }
         let mut ids = self.store.tasks_by_age(TaskState::Interrupted)?;
@@ -1398,6 +1320,7 @@ impl<'b> Run<'_, 'b> {
         if !settled || capped || self.store.room_refusal(id)?.is_some() {
             return Ok(());
         }
+        self.env().host.ping()?;
         let resumed = super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
         let word = match &resumed.outcome {
             TaskOutcome::Skipped { .. } => return Ok(()),
@@ -1409,25 +1332,21 @@ impl<'b> Run<'_, 'b> {
         self.store
             .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
         self.applied(FindingId::AutoResume, Some(id), detail)?;
-        self.tell_user(
+        self.notify_finding(
             FindingId::AutoResume,
             &format!(
                 "the tick {word} {} after its session was lost.",
                 resumed.name
             ),
-        )?;
+        );
         Ok(())
     }
 
-    /// Settles running jobs whose process is gone and starts again the ones a host loss killed.
+    /// Settles running jobs whose process is gone and starts again the ones a machine loss killed.
     ///
-    /// Waits while the host does not answer, so a job is never judged before the loss that killed it is logged by
-    /// `host_loss`, and while the machine is not in normal mode, which a park or resume owns. See `jobs::refresh`.
+    /// Waits while the machine is not in normal mode, which a park or resume owns. See `jobs::refresh`.
     fn lost_jobs(&mut self) -> Result<()> {
-        if self.over_sandbox()
-            || !self.report.host_up
-            || self.store.machine_mode()? != MachineMode::Normal
-        {
+        if self.over_sandbox() || self.store.machine_mode()? != MachineMode::Normal {
             return Ok(());
         }
         super::jobs::note_survivors(self.store, self.actor())?;
@@ -1446,13 +1365,13 @@ impl<'b> Run<'_, 'b> {
                 serde_json::json!({ "job": job.id, "label": job.label, "outcome": outcome });
             self.store
                 .append_event(self.actor(), task, None, EVENT_JOB_LOST_RESTART, &detail)?;
-            self.tell_user(
+            self.notify_finding(
                 FindingId::AutoResume,
                 &format!(
-                    "the tick tried to start job `{}` again after the host loss: {outcome}.",
+                    "the tick tried to start job `{}` again after the machine loss: {outcome}.",
                     job.label
                 ),
-            )?;
+            );
         }
         Ok(())
     }
@@ -1463,42 +1382,6 @@ impl<'b> Run<'_, 'b> {
             .store
             .last_global_event(EVENT_MACHINE_LOSS)?
             .and_then(|(_, data)| data.get("since_event").and_then(serde_json::Value::as_i64)))
-    }
-
-    /// Notes a host that does not answer once, and when it answers again after that logs a `machine-loss` that reaches back
-    /// to the moment it was first found down.
-    fn host_loss(&mut self) -> Result<()> {
-        let down = self.store.last_global_event(EVENT_HOST_DOWN)?;
-        let up = self.store.last_global_event(EVENT_HOST_UP)?;
-        let down_now = match (&down, &up) {
-            (Some((down, _)), Some((up, _))) => down > up,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        let actor = self.actor();
-        if !self.report.host_up {
-            if !down_now {
-                self.store.append_event(
-                    actor,
-                    None,
-                    None,
-                    EVENT_HOST_DOWN,
-                    &serde_json::json!({}),
-                )?;
-            }
-        } else if let (true, Some((down_id, _))) = (down_now, down) {
-            let since = down_id.saturating_sub(1);
-            self.store
-                .append_event(actor, None, None, EVENT_HOST_UP, &serde_json::json!({}))?;
-            self.store.append_event(
-                actor,
-                None,
-                None,
-                EVENT_MACHINE_LOSS,
-                &serde_json::json!({ "cause": "host-back", "since_event": since }),
-            )?;
-        }
-        Ok(())
     }
 
     /// Whether the task became interrupted because its session was lost (`process-lost`) and that session was not ended by
@@ -1521,9 +1404,6 @@ impl<'b> Run<'_, 'b> {
     /// the spawn timeout meanwhile. Once the dialog is gone the ask is retired; an answer given through the store is
     /// carried out by sending the dialog's key.
     fn trust_prompts(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         for (id, surface) in self.store.live_task_surfaces()? {
             let result = self.trust_prompt(id, surface);
             self.settle_task("trust-prompts", &[FindingId::TrustPrompt], id, result)?;
@@ -1546,6 +1426,7 @@ impl<'b> Run<'_, 'b> {
         let screen = match self.env().host.read_screen(&surface, 40) {
             Ok(screen) => screen,
             Err(error) if error.is_unknown() => return Ok(()),
+            Err(error) if error.cannot_run() => return Err(error.into()),
             Err(error) => {
                 self.error(
                     &format!("trust-screen:{}", session.id),
@@ -1569,9 +1450,10 @@ impl<'b> Run<'_, 'b> {
                 '2'
             };
             if let Err(error) = self.env().host.send_key(&surface, Key::Char(key)) {
-                self.error(
+                self.failed(
                     &format!("trust-key:{}", session.id),
                     Some(id),
+                    error.cannot_run(),
                     &error.to_string(),
                 )?;
                 return Ok(());
@@ -1623,13 +1505,12 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn sidebar(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         let env = self.env();
         let failed = super::sidebar::resend(self.store, env.config, env.host, env.home.root())?;
         for (session, error) in failed {
-            self.error(&format!("sidebar:{session}"), None, &format!("{error:#}"))?;
+            let cannot_run = super::host_cannot_run(&error);
+            let message = format!("{error:#}");
+            self.failed(&format!("sidebar:{session}"), None, cannot_run, &message)?;
         }
         Ok(())
     }
@@ -1657,7 +1538,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn end_session(
-        &self,
+        &mut self,
         id: TaskId,
         shape: TaskShape<TaskId>,
         session: &SessionRow,
@@ -1677,11 +1558,13 @@ impl<'b> Run<'_, 'b> {
                 .map(|w| WorkspaceId(w.to_owned()));
             let surface = SurfaceId(surface.to_owned());
             let task = self.store.task(id)?;
-            if self.report.host_up
-                && let Err(error) = self.close_place(&task, shape, workspace.as_ref(), &surface)
+            if let Err(error) = self.close_place(&task, shape, workspace.as_ref(), &surface)
                 && !super::is_unknown(&error)
             {
-                return Err(error);
+                if !super::host_cannot_run(&error) {
+                    return Err(error);
+                }
+                self.failed("close-place", Some(id), true, &format!("{error:#}"))?;
             }
         }
         Ok(())
@@ -1745,23 +1628,21 @@ impl<'b> Run<'_, 'b> {
             serde_json::json!({ "from": state, "lost": cause.as_str() }),
         )?;
         let name = self.name(id)?;
-        self.tell_user(
+        self.notify_finding(
             FindingId::PaneLost,
             &format!(
                 "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
                 cause.as_str()
             ),
-        )?;
+        );
         Ok(())
     }
 
-    fn lost_cause(&self, id: TaskId, session: &SessionRow) -> Result<Option<LostCause>> {
+    fn lost_cause(&mut self, id: TaskId, session: &SessionRow) -> Result<Option<LostCause>> {
         if let Some(cause) = lost::local_cause(self.env().home, session) {
             return Ok(Some(cause));
         }
-        if self.report.host_up
-            && let Some(surface) = session.host_surface.as_deref()
-        {
+        if let Some(surface) = session.host_surface.as_deref() {
             let part = self.store.task(id)?.shape.is_part();
             let workspace = session
                 .host_workspace
@@ -1773,6 +1654,9 @@ impl<'b> Run<'_, 'b> {
                 Ok(false) => return Ok(Some(LostCause::Pane)),
                 Ok(true) => {}
                 Err(error) if super::is_unknown(&error) => {}
+                Err(error) if super::host_cannot_run(&error) => {
+                    self.failed("lost", Some(id), true, &format!("{error:#}"))?;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1780,9 +1664,6 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn titles(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         for (id, error) in super::title::reassert(self.store, self.env())? {
             self.settle_task("titles", &[], id, Err(error))?;
         }
@@ -1792,9 +1673,6 @@ impl<'b> Run<'_, 'b> {
     /// Lets the host touch every session headwork made that no client has attached to yet, and records what the host
     /// did as events. Hosts with nothing to touch do nothing.
     fn session_touches(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         let env = self.env();
         let touched = env.host.touch_untouched();
         super::place::record_host_events(self.store, env.host, env.actor, None)?;
@@ -1805,9 +1683,6 @@ impl<'b> Run<'_, 'b> {
     /// Keeps one `hidden-session` finding per host session this process cannot reach, naming the live sessions recorded
     /// in it, and tells the user once.
     fn hidden_sessions(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         for unread in self.env().host.unread_sessions()? {
             self.error(
                 &format!("session:{}", unread.session),
@@ -1831,16 +1706,13 @@ impl<'b> Run<'_, 'b> {
                 None,
             )?;
             if is_new {
-                self.tell_user(FindingId::HiddenSession, &detail.notice())?;
+                self.notify_finding(FindingId::HiddenSession, &detail.notice());
             }
         }
         self.sweep(FindingId::HiddenSession)
     }
 
     fn orphan_panes(&mut self) -> Result<()> {
-        if !self.report.host_up {
-            return Ok(());
-        }
         let owned = self.store.owned_surfaces()?;
         for pane in self.env().host.panes()? {
             if !pane.running || owned.iter().any(|s| s == pane.surface.as_str()) {
@@ -1900,9 +1772,10 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         if let Err(error) = self.reconcile_pr(&task) {
-            self.error(
+            self.failed(
                 &format!("pr:{}", task.name),
                 Some(id),
+                super::host_cannot_run(&error),
                 &format!("{error:#}"),
             )?;
         }
@@ -1922,26 +1795,30 @@ impl<'b> Run<'_, 'b> {
     fn pr_comments(&mut self) -> Result<()> {
         let config = &self.env().config.pr_comments;
         let polled = super::pr_comments::poll(self.store, self.t.git, config, self.actor())?;
-        for failure in polled.failures {
-            self.error(&failure.key, failure.task, &failure.message)?;
-        }
+        self.comment_failures(polled.failures)?;
         let env = self.env();
         let actor = self.actor();
         let typed = super::pr_comments::type_new(self.store, env, actor)?;
-        for failure in typed.failures {
-            self.error(&failure.key, failure.task, &failure.message)?;
-        }
-        if self.over_sandbox() || !self.report.host_up {
+        self.comment_failures(typed.failures)?;
+        if self.over_sandbox() {
             return Ok(());
         }
         let config = &env.config.pr_comments;
         let relaunched = super::pr_comments::relaunch_ended(self.store, env, config, actor)?;
-        for failure in relaunched.failures {
-            self.error(&failure.key, failure.task, &failure.message)?;
-        }
+        self.comment_failures(relaunched.failures)?;
         let followed = super::pr_comments::follow_up(self.store, env, actor)?;
-        for failure in followed.failures {
-            self.error(&failure.key, failure.task, &failure.message)?;
+        self.comment_failures(followed.failures)?;
+        Ok(())
+    }
+
+    fn comment_failures(&mut self, failures: Vec<super::pr_comments::Failure>) -> Result<()> {
+        for failure in failures {
+            self.failed(
+                &failure.key,
+                failure.task,
+                failure.host_cannot_run,
+                &failure.message,
+            )?;
         }
         Ok(())
     }
@@ -2163,13 +2040,13 @@ impl<'b> Run<'_, 'b> {
             Some(id),
             serde_json::json!({ "age_s": age }),
         )?;
-        self.tell_user(
+        self.notify_finding(
             FindingId::MergedGrace,
             &format!(
                 "the tick began closing {} after its pull request merged and the grace ran out.",
                 task.name
             ),
-        )?;
+        );
         Ok(())
     }
 
@@ -2260,13 +2137,13 @@ impl<'b> Run<'_, 'b> {
                     Some(id),
                     serde_json::json!({ "age_s": age }),
                 )?;
-                self.tell_user(
+                self.notify_finding(
                     FindingId::ReportedDone,
                     &format!(
                         "the tick began closing {} after it reported done and went idle.",
                         task.name
                     ),
-                )?;
+                );
             }
             Err(error) => {
                 let why = format!("{error:#}");
@@ -2450,7 +2327,7 @@ impl<'b> Run<'_, 'b> {
                 )),
             )?;
         }
-        if self.report.host_up && RUNNING.contains(&part.state) {
+        if RUNNING.contains(&part.state) {
             self.stray_tab(&part, parent)?;
         }
         Ok(())
@@ -2464,7 +2341,12 @@ impl<'b> Run<'_, 'b> {
         let watched =
             super::review_watch::watch(self.store, env, self.acts(TickStage::ReviewWatch))?;
         for (id, error) in &watched.errors {
-            self.error(&format!("review-watch:{id}"), None, error)?;
+            self.failed(
+                &format!("review-watch:{id}"),
+                None,
+                super::host_cannot_run(error),
+                &format!("{error:#}"),
+            )?;
         }
         for action in watched.actions {
             let detail = serde_json::json!({
@@ -2548,7 +2430,12 @@ impl<'b> Run<'_, 'b> {
     fn review_leftovers(&mut self, env: &Env<'_>) -> Result<()> {
         let leftovers = super::review_leftovers::tidy(self.store, env)?;
         for (id, error) in &leftovers.errors {
-            self.error(&format!("review-leftovers:{id}"), None, error)?;
+            self.failed(
+                &format!("review-leftovers:{id}"),
+                None,
+                super::host_cannot_run(error),
+                &format!("{error:#}"),
+            )?;
         }
         for closed in leftovers.closed {
             let text = closed.notice();
@@ -2582,14 +2469,18 @@ impl<'b> Run<'_, 'b> {
     fn asking_reviews(&mut self, env: &Env<'_>) -> Result<()> {
         let watched = super::review_watch::settle_asking(self.store, env)?;
         for (id, error) in &watched.errors {
-            self.error(&format!("review-asking:{id}"), None, error)?;
+            self.failed(
+                &format!("review-asking:{id}"),
+                None,
+                super::host_cannot_run(error),
+                &format!("{error:#}"),
+            )?;
         }
         for settled in watched.settled {
             if let Some(surface) = self
                 .store
                 .session_of(settled.part.id)?
                 .and_then(|session| session.host_surface)
-                .filter(|_| self.report.host_up)
             {
                 drop(env.host.clear_blocked(&SurfaceId(surface)));
             }
@@ -2641,9 +2532,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn tell_lead(&self, lead: &Task, text: &str) {
-        if self.report.host_up {
-            super::review_settle::type_line(self.store, self.env(), lead, text);
-        }
+        super::review_settle::type_line(self.store, self.env(), lead, text);
     }
 
     fn stray_tab(&mut self, part: &Task, lead: TaskId) -> Result<()> {
@@ -2754,8 +2643,8 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// The folders of the tasks that hold or may hold one; a task whose folder cannot be worked out is left out and recorded
-    /// as `tick-error:live-dirs:<id>`, its findings of `rules` kept.
-    fn live_dirs(&mut self, rules: &[FindingId]) -> Result<Vec<(PathBuf, Task)>> {
+    /// as `tick-error:live-dirs:<id>`.
+    fn live_dirs(&mut self) -> Result<Vec<(PathBuf, Task)>> {
         let mut out = Vec::new();
         for state in [
             TaskState::Spawning,
@@ -2767,7 +2656,7 @@ impl<'b> Run<'_, 'b> {
         .chain(RUNNING)
         {
             let ids = self.store.tasks_in(state)?;
-            self.each_task("live-dirs", rules, ids, |run, id| {
+            self.each_task("live-dirs", &[], ids, |run, id| {
                 let task = run.store.task(id)?;
                 if !task.in_main {
                     out.push((run.env().task_dir(&task)?, task));
@@ -2915,7 +2804,7 @@ impl<'b> Run<'_, 'b> {
                 .values()
                 .map(|p| env.home.expand(&p.main)),
         );
-        paths.extend(self.live_dirs(&[])?.into_iter().map(|(dir, _)| dir));
+        paths.extend(self.live_dirs()?.into_iter().map(|(dir, _)| dir));
         let mut volumes: BTreeMap<String, PathBuf> = BTreeMap::new();
         for path in paths.into_iter().filter(|p| p.exists()) {
             volumes.entry(volume_of(&path)).or_insert(path);
@@ -2961,153 +2850,6 @@ impl<'b> Run<'_, 'b> {
             }
         }
         Ok(())
-    }
-
-    /// Finds what ended sessions left running and orphaned idle `tail` and `bash` (`headwork reap`). Under `TickStage::ReapStray`
-    /// it ends them and tells each as an applied `reap-stray` finding; otherwise each stands as a shadow finding
-    /// `reap-stray:<pid>` and nothing is ended.
-    fn reap(&mut self) -> Result<()> {
-        if self.over_sandbox() {
-            return Ok(());
-        }
-        let (procs, shells_known) = self.t.slots.snapshot();
-        let options = super::reap::ReapOptions {
-            dry_run: !self.acts(TickStage::ReapStray),
-        };
-        let report =
-            super::reap::reap_snapshot(self.store, self.env(), options, &procs, shells_known)?;
-        for reaped in report.ended {
-            let detail = serde_json::json!({
-                "pid": reaped.pid,
-                "image": reaped.image,
-                "why": reaped.why,
-                "outcome": reaped.outcome,
-            });
-            match reaped.outcome {
-                super::reap::Outcome::WouldEnd => {
-                    self.standing(
-                        &format!("reap-stray:{}", reaped.pid),
-                        FindingId::ReapStray,
-                        None,
-                        Status::Shadow,
-                        &detail,
-                        None,
-                    )?;
-                }
-                super::reap::Outcome::Ended => {
-                    self.applied(FindingId::ReapStray, None, detail)?;
-                }
-                super::reap::Outcome::Gone => {}
-                super::reap::Outcome::Failed { error } => {
-                    self.error(&format!("reap:{}", reaped.pid), None, &error)?;
-                }
-            }
-        }
-        self.sweep(FindingId::ReapStray)
-    }
-
-    fn runaway(&mut self) -> Result<()> {
-        let sampled_s = self.store.file_samples_age_s()?;
-        let due =
-            !self.runaway_walked_before || sampled_s.is_none_or(|age| age >= RUNAWAY_WALK_EVERY_S);
-        if !due {
-            return Ok(());
-        }
-        let dirs = self.live_dirs(&[FindingId::Runaway])?;
-        let mut roots: Vec<PathBuf> = self
-            .env()
-            .config
-            .watch
-            .roots
-            .iter()
-            .map(|root| {
-                self.env()
-                    .home
-                    .expand(&root.replace("{temp}", &slashed(self.t.temp)))
-            })
-            .chain(dirs.iter().map(|(dir, _)| dir.clone()))
-            .filter(|root| root.is_dir())
-            .collect();
-        roots.sort();
-        roots.dedup();
-        let before = self.store.file_samples()?;
-        let elapsed = sampled_s.unwrap_or(watch::MIN_INTERVAL_S);
-        let mut after = BTreeMap::new();
-        for root in &roots {
-            for (path, size) in large_files(root, self.limits.sample_floor()) {
-                after.insert(slashed(&path), size);
-            }
-        }
-        for (path, size) in &after {
-            let Some(why) = watch::runaway(*size, before.get(path).copied(), elapsed, &self.limits)
-            else {
-                continue;
-            };
-            self.runaway_file(path, why, &dirs)?;
-        }
-        self.store.replace_file_samples(&after)?;
-        self.runaway_walked = true;
-        self.sweep(FindingId::Runaway)
-    }
-
-    fn runaway_file(&mut self, path: &str, why: Runaway, dirs: &[(PathBuf, Task)]) -> Result<()> {
-        let lower = path.to_lowercase();
-        let owner = dirs.iter().find(|(dir, _)| {
-            let dir = slashed(dir).to_lowercase();
-            lower.starts_with(&format!("{}/", dir.trim_end_matches('/')))
-        });
-        let volume_stopped = self.stopped.contains(&volume_of(Path::new(path)));
-        let (live, task) = owner.map_or((false, None), |(_, task)| {
-            (
-                RUNNING.contains(&task.state) || task.state == TaskState::Spawning,
-                Some(task.clone()),
-            )
-        });
-        let wants_end = task.is_some() && (!live || volume_stopped);
-        let (status, ended) = match (&task, wants_end, self.acts(TickStage::RunawayKill)) {
-            (Some(task), true, true) => match self.end_runaway_writer(task.id) {
-                Ok(Some(any)) => (Status::Applied, any),
-                Ok(None) => (Status::Standing, false),
-                Err(error) => {
-                    self.error(
-                        &format!("runaway:{}", task.id),
-                        Some(task.id),
-                        &format!("{error:#}"),
-                    )?;
-                    (Status::Standing, false)
-                }
-            },
-            (Some(_), true, false) => (Status::Shadow, false),
-            _ => (Status::Standing, false),
-        };
-        let (kind, bytes) = match why {
-            Runaway::Growth(bytes) => ("growth", bytes),
-            Runaway::Size(bytes) => ("size", bytes),
-        };
-        let detail = serde_json::json!({
-            "path": path, "kind": kind, "bytes": bytes, "ended_processes": ended,
-            "task": task.as_ref().map(|t| t.name.to_string()),
-        });
-        let notice = format!(
-            "Runaway file {path}: {kind} of {} MB",
-            bytes / (1024 * 1024)
-        );
-        self.standing(
-            &format!("runaway:{path}"),
-            FindingId::Runaway,
-            task.as_ref().map(|t| t.id),
-            status,
-            &detail,
-            Some(&notice),
-        )
-        .map(drop)
-    }
-
-    fn end_runaway_writer(&self, id: TaskId) -> Result<Option<bool>> {
-        self.store
-            .session_of(id)?
-            .map(|session| self.end_processes(Some(id), &session))
-            .transpose()
     }
 
     fn many_sessions(&mut self) -> Result<()> {
@@ -3207,15 +2949,21 @@ impl<'b> Run<'_, 'b> {
 
     /// Restarts each quiet desk and console that runs an older build than the installed one (`docs/hot-reload.md`).
     fn desk_reload(&mut self) -> Result<()> {
-        if !self.report.host_up || self.over_sandbox() {
+        if self.over_sandbox() {
             return Ok(());
         }
         let env = self.env();
         for outcome in
             super::desk_reload::restart_stale(self.store, env, self.t.updates, updates::now_ms())?
         {
-            if let super::desk_reload::Outcome::Failed { session, message } = outcome {
-                self.error(&format!("desk-restart:{session}"), None, &message)?;
+            if let super::desk_reload::Outcome::Failed {
+                session,
+                message,
+                host_cannot_run,
+            } = outcome
+            {
+                let key = format!("desk-restart:{session}");
+                self.failed(&key, None, host_cannot_run, &message)?;
             }
         }
         Ok(())
@@ -3285,14 +3033,14 @@ impl<'b> Run<'_, 'b> {
                 super::prs::refresh_dependencies(self.store, self.env(), self.t.git)?;
             }
             self.report.started = pump(self.store, self.env())?;
-            let errored: Vec<(TaskId, String)> = self
+            let errored: Vec<(TaskId, String, bool)> = self
                 .report
                 .started
                 .iter()
                 .filter_map(|pumped| pumped.outcome.errored())
                 .collect();
-            for (id, error) in errored {
-                self.error(&format!("queue:{id}"), Some(id), &error)?;
+            for (id, error, cannot_run) in errored {
+                self.failed(&format!("queue:{id}"), Some(id), cannot_run, &error)?;
             }
         }
         Ok(())

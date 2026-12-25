@@ -6,6 +6,7 @@
 //! exists (`headwork_core::user_go`). A brief of kind `explore` without a `Writes:` path under `[hooks] brief_writable` is
 //! refused as `explore-no-report`, unless the task is a part of an exploration.
 
+use std::cell::OnceCell;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -85,15 +86,21 @@ pub enum Outcome {
         task: TaskId,
         /// Why.
         error: String,
+        /// Whether the terminal host cannot be run at all, so the task stays queued.
+        host_cannot_run: bool,
     },
 }
 
 impl Outcome {
-    /// The task and error of [`Outcome::Errored`].
+    /// The task, the error and whether the host cannot be run, of [`Outcome::Errored`].
     #[must_use]
-    pub fn errored(&self) -> Option<(TaskId, String)> {
+    pub fn errored(&self) -> Option<(TaskId, String, bool)> {
         match self {
-            Self::Errored { task, error } => Some((*task, error.clone())),
+            Self::Errored {
+                task,
+                error,
+                host_cannot_run,
+            } => Some((*task, error.clone(), *host_cannot_run)),
             Self::Started { .. } | Self::Waiting { .. } | Self::Failed { .. } => None,
         }
     }
@@ -305,8 +312,9 @@ pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
 /// Starts every queued task the start guard lets through, in queue order, and opens its pane.
 ///
 /// A task whose pane cannot be opened becomes `failed`, and one whose start cannot be judged or recorded comes back
-/// [`Outcome::Errored`]; the rest of the queue still runs. A spawn runs only this, so the runner's own spawns never run the
-/// runner again.
+/// [`Outcome::Errored`]; the rest of the queue still runs. While the terminal host cannot be run at all, a task that would
+/// start stays queued and comes back [`Outcome::Errored`]; the host is asked only when there is such a task. A spawn runs only
+/// this, so the runner's own spawns never run the runner again.
 ///
 /// # Errors
 ///
@@ -314,14 +322,16 @@ pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
 pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
     super::sandbox::refuse_outside(env.home, "starting queued tasks")?;
     let mut out = Vec::new();
+    let host = OnceCell::new();
     for id in store.queued()? {
-        let pumped = pump_one(store, env, id).unwrap_or_else(|error| Pumped {
+        let pumped = pump_one(store, env, id, &host).unwrap_or_else(|error| Pumped {
             name: store
                 .task(id)
                 .map_or_else(|_| format!("task {id}"), |task| task.name.to_string()),
             outcome: Outcome::Errored {
                 task: id,
                 error: format!("{error:#}"),
+                host_cannot_run: super::host_cannot_run(&error),
             },
         });
         out.push(pumped);
@@ -329,13 +339,31 @@ pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
     Ok(out)
 }
 
-fn pump_one(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<Pumped> {
+/// `host` keeps why the host cannot be run, once it was asked.
+fn pump_one(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    host: &OnceCell<Option<String>>,
+) -> Result<Pumped> {
     let task = store.task(id)?;
     let name = task.name.to_string();
     if let Some(reason) = place::refused(store, env, &task) {
         return Ok(Pumped {
             name,
             outcome: Outcome::Waiting { reason },
+        });
+    }
+    if store.start_would_pass(id)?
+        && let Some(error) = host.get_or_init(|| unrunnable(env))
+    {
+        return Ok(Pumped {
+            name,
+            outcome: Outcome::Errored {
+                task: id,
+                error: error.clone(),
+                host_cannot_run: true,
+            },
         });
     }
     let outcome = match store.start_task(id, env.actor) {
@@ -362,6 +390,15 @@ fn pump_one(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<Pumped> {
         Err(error) => return Err(error.into()),
     };
     Ok(Pumped { name, outcome })
+}
+
+/// Why the terminal host cannot be run at all, if it cannot.
+fn unrunnable(env: &Env<'_>) -> Option<String> {
+    env.host
+        .ping()
+        .err()
+        .filter(headwork_adapters::host::HostError::cannot_run)
+        .map(|error| error.to_string())
 }
 
 /// Ends what a task whose launch failed already started: its recorded processes, so a pane that opened despite the

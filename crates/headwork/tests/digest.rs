@@ -144,12 +144,14 @@ fn the_push_goes_out_once_a_day_through_the_notification_and_is_logged() {
     let mut sent = Vec::new();
     let nothing = digest::push_due(&store, &config, Actor::Tick, |text| {
         sent.push(text.to_owned());
+        Ok(())
     })
     .unwrap();
     assert!(nothing.is_none(), "nothing waits, nothing is pushed");
     m.add_user_item("Check the invented mail");
     let text = digest::push_due(&store, &config, Actor::Tick, |text| {
         sent.push(text.to_owned());
+        Ok(())
     })
     .unwrap()
     .unwrap();
@@ -157,6 +159,7 @@ fn the_push_goes_out_once_a_day_through_the_notification_and_is_logged() {
     assert_eq!(sent, [text], "sent through the notification");
     let again = digest::push_due(&store, &config, Actor::Tick, |text| {
         sent.push(text.to_owned());
+        Ok(())
     })
     .unwrap();
     assert!(again.is_none(), "once today");
@@ -173,7 +176,11 @@ fn a_disabled_push_sends_nothing() {
     m.add_user_item("Check the invented mail");
     let (store, config) = (m.store(), m.config());
     let mut sent = 0;
-    let pushed = digest::push_due(&store, &config, Actor::Tick, |_| sent += 1).unwrap();
+    let pushed = digest::push_due(&store, &config, Actor::Tick, |_| {
+        sent += 1;
+        Ok(())
+    })
+    .unwrap();
     assert!(pushed.is_none() && sent == 0, "off");
 }
 
@@ -183,7 +190,7 @@ fn a_push_hour_not_reached_sends_nothing() {
     m.add_user_item("Check the invented mail");
     let (store, config) = (m.store(), m.config());
     let reached = store.digest_push_due(23).unwrap();
-    let pushed = digest::push_due(&store, &config, Actor::Tick, |_| ()).unwrap();
+    let pushed = digest::push_due(&store, &config, Actor::Tick, |_| Ok(())).unwrap();
     assert_eq!(pushed.is_some(), reached, "only from the hour on");
 }
 

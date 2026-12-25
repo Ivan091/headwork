@@ -1582,6 +1582,7 @@ mod tests {
                 outcome: Outcome::Errored {
                     task: TaskId(1),
                     error: "bad row".to_owned(),
+                    host_cannot_run: false,
                 },
             },
             Pumped {
@@ -1589,6 +1590,7 @@ mod tests {
                 outcome: Outcome::Errored {
                     task: TaskId(2),
                     error: "bad row".to_owned(),
+                    host_cannot_run: false,
                 },
             },
         ];

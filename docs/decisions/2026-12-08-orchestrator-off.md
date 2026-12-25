@@ -12,9 +12,7 @@ after a period with it off.
 - `headwork orchestrator` refuses (`ops::launch::ORCHESTRATOR_OFF`) and points at the dashboard.
 - The tick's orchestrator sinks use only the notifier. `tell_orchestrator` takes the finding it reports (spawn timeout,
   launch retry, night resume, lost pane, merged grace, review failed) and sends the text through `notify_finding`, so
-  `[notify] push` decides whether it pushes; no notice is left in `update.json`. While the host does not answer, a
-  notice that would push is held as a `notice-held` event and sent once it answers (stage `held_notices`, cursor
-  `notice-sent`), so a lost session while wmux is down still reaches the user. A failed review respawn is told by its
+  `[notify] push` decides whether it pushes; no notice is left in `update.json`. A failed review respawn is told by its
   standing `review-failed` finding alone, so it pushes once. `wake_orchestrator` keeps its
   `notify_finding(stuck)` and types nothing into a pane. `push_outbox`'s host notification is the whole delivery. A
   tick-raised ask's reminder names `headwork` as the asker.
@@ -70,7 +68,7 @@ dashboard (one already running keeps running). Nothing is stored differently whi
 | Model ladder, Opus retry | Code: the flag table (`core::flags`, #367) and `[models.by_kind]`; the Opus retry is a rung of the failure ladder (#371) |
 | board, log, close, force-close | Dashboard task actions (#374, `2026-12-07-dashboard-task-actions.md`) and the CLI |
 | `clean` | Dashboard Clean (dry run first) and `headwork clean` |
-| `reap` | Tick stage `reap` (#481, `2026-12-07-reap-as-tick-stage.md`) and dashboard Reap |
+| `reap` | `headwork reap` and dashboard Reap |
 | `tick --install` only after an `Allow` | Unchanged: the user's CLI; the worker rules keep the line |
 | How to ask the user; never answer a worker's ask | Retired with the role; workers have their own ask rules and nobody relays |
 | Tick-raised asks: ask, pass on the pick with `answer` | Dashboard Answer button (#374) and `headwork answer` |

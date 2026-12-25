@@ -164,7 +164,7 @@ enum Command {
         #[command(subcommand)]
         action: CommentAction,
     },
-    /// Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, runaway files, stuck
+    /// Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, stuck
     /// sessions and asks. Meant to run every few minutes from a scheduler.
     Tick {
         #[arg(long, conflicts_with = "uninstall", help = Platform::current().tick_install_help())]
@@ -643,18 +643,6 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List the Remote Control leftovers: ended sessions that did not leave through `/exit`, which the Claude app may
-    /// still list and only the user can archive there (`docs/decisions/2026-11-27-rc-leftovers.md`).
-    Leftovers {
-        /// List every leftover, not only those of the last `[watch] leftover_days` days.
-        #[arg(long)]
-        all: bool,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-        #[command(subcommand)]
-        action: Option<LeftoversAction>,
-    },
     /// Show, set or clear the WIP limits of the board's columns (`docs/decisions/2026-12-10-column-wip-limits.md`).
     Limit {
         /// Print JSON instead of text (for `show`).
@@ -859,20 +847,6 @@ enum LimitAction {
     Clear {
         /// `analyze`, `todo`, `in_progress`, `needs_you`, `on_hold`, `paused` or `standing`.
         column: headwork_core::wip::ColumnKey,
-    },
-}
-
-/// What `leftovers` does besides listing.
-#[derive(Debug, Subcommand)]
-enum LeftoversAction {
-    /// Record that you archived leftovers in the Claude app, so they are no longer listed or counted.
-    Clear {
-        /// Remote Control names or session ids.
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
-        names: Vec<String>,
-        /// Clear every leftover, of all time.
-        #[arg(long)]
-        all: bool,
     },
 }
 
@@ -2113,8 +2087,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Numbers { .. }
         | Command::Clean { .. }
         | Command::Reap { .. }
-        | Command::Limit { .. }
-        | Command::Leftovers { .. }) => other,
+        | Command::Limit { .. }) => other,
     };
     let home = Home::locate()?;
     let config = home.load_config()?;
@@ -2321,9 +2294,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Command::Reap { dry_run, json } => {
             reap_command(&mut store, &ctx, ReapOptions { dry_run }, json, out)
-        }
-        Command::Leftovers { all, json, action } => {
-            leftovers_command(&mut store, &ctx, all, json, action, out)
         }
         Command::Launch { .. }
         | Command::Park { .. }
@@ -2734,7 +2704,6 @@ fn board(
                 &board,
                 &ctx.config.usage,
                 headwork::ops::gate::board_line(ctx.home, &ctx.config.gates).as_deref(),
-                headwork::ops::leftovers::count(store, ctx.config).unwrap_or(0),
                 &render::stage_names(&kanban),
             )
             .as_bytes(),
@@ -4937,33 +4906,6 @@ fn reap_command(
     } else {
         ExitCode::SUCCESS
     })
-}
-
-fn leftovers_command(
-    store: &mut Store,
-    ctx: &Ctx<'_>,
-    all: bool,
-    json: bool,
-    action: Option<LeftoversAction>,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    use headwork::ops::leftovers;
-    if let Some(LeftoversAction::Clear { names, all }) = action {
-        let cleared = leftovers::clear(store, &names, all)?;
-        if json {
-            json_out(out, &serde_json::json!({ "cleared": cleared }))?;
-        } else {
-            writeln!(out, "cleared {cleared} leftovers")?;
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-    let found = leftovers::list(store, ctx.config, all)?;
-    if json {
-        json_out(out, &found)?;
-    } else {
-        out.write_all(render::leftovers(&found).as_bytes())?;
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn shadow_command(

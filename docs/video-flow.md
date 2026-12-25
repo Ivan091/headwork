@@ -21,7 +21,7 @@ The tick stage `push_outbox` reads the file and takes every parseable line after
 Each new line goes out as the host notification (the notice the orchestrator's next prompt carried, and its `PushNotification` path, were removed on 2026-12-08). The cursor is the event `push-outbox-sent`,
 whose `id` field is the last line sent, so no migration is needed. It moves only after the host notification
 went out: a failure (a host error, the update lock busy) retries that line at the next tick, so delivery is at least
-once. With the host down the cursor stays and the backlog goes out when it is back.
+once. While the host cannot be run the cursor stays and the backlog goes out when it is back.
 
 ## 2. The done check
 

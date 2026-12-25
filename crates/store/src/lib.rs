@@ -16,7 +16,6 @@ mod history;
 mod holds;
 mod hooks;
 mod items;
-mod leftovers;
 mod migrate;
 mod migrations;
 mod numbers;
@@ -91,7 +90,6 @@ pub use hooks::{
     RulesVersion, SupersedeReason, TurnSoFar,
 };
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
-pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use numbers::{

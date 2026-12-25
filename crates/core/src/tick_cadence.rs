@@ -34,8 +34,7 @@ impl Pass {
 }
 
 /// The stages in run order with their cadence. A stage missing here is slow.
-pub const STAGES: [(&str, Cadence); 45] = [
-    ("host_loss", Cadence::Fast),
+pub const STAGES: [(&str, Cadence); 41] = [
     ("rules", Cadence::Slow),
     ("hidden_sessions", Cadence::Slow),
     ("trust_prompts", Cadence::Slow),
@@ -57,8 +56,6 @@ pub const STAGES: [(&str, Cadence); 45] = [
     ("reviews", Cadence::Slow),
     ("gates", Cadence::Slow),
     ("disks", Cadence::Slow),
-    ("runaway", Cadence::Slow),
-    ("reap", Cadence::Slow),
     ("quiet", Cadence::Slow),
     ("many_sessions", Cadence::Slow),
     ("asks", Cadence::Fast),
@@ -77,7 +74,6 @@ pub const STAGES: [(&str, Cadence); 45] = [
     ("feature_checks", Cadence::Slow),
     ("digest", Cadence::Fast),
     ("push_outbox", Cadence::Fast),
-    ("held_notices", Cadence::Fast),
     ("usage", Cadence::Slow),
     ("hooks", Cadence::Slow),
 ];
@@ -123,19 +119,11 @@ mod tests {
             "store_backup",
             "update",
             "migration_check",
-            "reap",
-            "runaway",
             "titles",
         ] {
             assert_eq!(cadence_of(stage), Cadence::Slow, "{stage}");
         }
         assert_eq!(cadence_of("unknown"), Cadence::Slow, "unknown");
-    }
-
-    #[test]
-    fn the_host_check_runs_in_every_pass_and_comes_first() {
-        assert_eq!(cadence_of("host_loss"), Cadence::Fast, "host_loss");
-        assert_eq!(STAGES[0].0, "host_loss", "the host check is first");
     }
 
     #[test]

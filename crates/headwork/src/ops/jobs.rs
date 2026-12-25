@@ -327,7 +327,7 @@ pub fn running_job_id(store: &Store, task: TaskId) -> Result<Option<i64>> {
 
 /// Settles every running job whose process is gone, or whose pid another program now holds.
 ///
-/// A job whose process vanished after a `host-down` or `machine-loss` event logged since it started was killed with
+/// A job whose process vanished after a `machine-loss` event logged since it started was killed with
 /// the host, not finished. A restartable one (`restart`, policy `rerun` or `checkpoint`) becomes `parked` as
 /// [`ParkCause::Lost`] with a `lost:` note, which [`restart_lost`] starts again; any other becomes `failed` with the
 /// same note. Without such an event the job is `done`.
@@ -395,7 +395,7 @@ fn settle_gone(store: &mut Store, job: &JobRow, actor: Actor) -> Result<bool> {
     Ok(true)
 }
 
-/// Starts again every job a host loss killed (see [`refresh`]), `checkpoint` jobs first, and returns each with what
+/// Starts again every job a machine loss killed (see [`refresh`]), `checkpoint` jobs first, and returns each with what
 /// happened. A job that cannot start is recorded `failed`.
 ///
 /// The stored command line runs unchanged, so a delayed job (`sleep 14400; ...`) sleeps its full delay again; a job that
@@ -460,7 +460,7 @@ pub fn restart_parked(
 
 /// Records that running jobs survived a loss.
 ///
-/// Every running job whose process still lives and for which a `host-down` or `machine-loss` event was
+/// Every running job whose process still lives and for which a `machine-loss` event was
 /// logged since it started gets `job-survived`: it survived that loss (event `job-survived`), so its later normal end is `done`.
 ///
 /// # Errors

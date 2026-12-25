@@ -432,12 +432,6 @@ pub struct WatchConfig {
     /// Free space that pauses the queue.
     #[serde(skip_serializing)]
     pub disk_stop_gb: u32,
-    /// Growth per minute that counts as runaway output.
-    #[serde(skip_serializing)]
-    pub growth_limit_gb_per_min: u32,
-    /// A single file this large counts as runaway output.
-    #[serde(skip_serializing)]
-    pub file_limit_gb: u32,
     /// More live sessions than this raise the standing finding `many-sessions`; 0 turns it off. It refuses nothing.
     #[serde(skip_serializing)]
     pub many_sessions: u32,
@@ -461,18 +455,12 @@ pub struct WatchConfig {
     /// killed process never does, so a killed session stays listed in the Claude app.
     #[serde(skip_serializing)]
     pub exit_grace_s: u32,
-    /// Days back that `headwork leftovers`, `doctor` and `board` look for Remote Control leftovers: sessions that ended
-    /// without `/exit` and may still be listed in the Claude app. 0 looks at all time.
-    #[serde(skip_serializing)]
-    pub leftover_days: u32,
     /// Hours a standing tick finding stays silent before the user is told of it again; 0 tells each finding once.
     #[serde(skip_serializing)]
     pub retell_after_h: u32,
     /// Per finding kind, hours before it is told again, replacing `retell_after_h` (0 tells that kind once).
     #[serde(skip_serializing)]
     pub retell_after_h_by_rule: BTreeMap<FindingId, u32>,
-    /// Folders the runaway check watches; `{temp}` stands for the temp folder, and folders of live tasks are always watched.
-    pub roots: Vec<String>,
 }
 
 impl Default for WatchConfig {
@@ -480,8 +468,6 @@ impl Default for WatchConfig {
         Self {
             disk_warn_gb: 15,
             disk_stop_gb: 5,
-            growth_limit_gb_per_min: 1,
-            file_limit_gb: 20,
             many_sessions: 20,
             spawn_timeout_s: 120,
             ask_remind_min: 120,
@@ -489,10 +475,8 @@ impl Default for WatchConfig {
             merged_idle_min: 60,
             closing_grace_s: 60,
             exit_grace_s: 15,
-            leftover_days: 7,
             retell_after_h: 6,
             retell_after_h_by_rule: BTreeMap::new(),
-            roots: Vec::new(),
         }
     }
 }
@@ -864,6 +848,26 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         since: "2026-12-03",
         replacement: None,
     },
+    RetiredKey {
+        path: "watch.growth_limit_gb_per_min",
+        since: "2026-12-25",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.file_limit_gb",
+        since: "2026-12-25",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.roots",
+        since: "2026-12-25",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.leftover_days",
+        since: "2026-12-25",
+        replacement: None,
+    },
 ];
 
 /// The tuning knobs that became constants in code (`docs/decisions/2026-12-03-tuning-knobs-are-constants.md`): stripped like
@@ -876,16 +880,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "watch.disk_stop_gb",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.growth_limit_gb_per_min",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.file_limit_gb",
         since: "2026-12-03",
         replacement: None,
     },
@@ -921,11 +915,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "watch.exit_grace_s",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.leftover_days",
         since: "2026-12-03",
         replacement: None,
     },

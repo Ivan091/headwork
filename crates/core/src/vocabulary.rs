@@ -949,8 +949,6 @@ text_enum!(
         DiskWarn => "disk-warn",
         /// Free disk space fell below the stop level.
         DiskStop => "disk-stop",
-        /// A file grew too fast or is too large.
-        Runaway => "runaway",
         /// A working session made no move for too long.
         Stuck => "stuck",
         /// A queued task waits on a dependency that will never be merged.
@@ -1028,9 +1026,6 @@ text_enum!(
         /// A task whose pull request merged is still open after `[watch] merged_idle_min` minutes, because the tick's
         /// merged-grace close cannot take it (an ask, a job, a live part, a missing go, `keep`), key `merged-idle:<task>`.
         MergedIdle => "merged-idle",
-        /// A process an ended session left running, or an orphaned idle `tail` or `bash`, was found by the `reap` stage; under
-        /// `TickStage::ReapStray` acts the tick ended it, otherwise it stands as a shadow finding, key `reap-stray:<pid>`.
-        ReapStray => "reap-stray",
         /// Dispatch has been paused for longer than `ops::dispatch::PAUSE_FINDING_DAYS` days, key `dispatch-paused-long`; it stands
         /// until dispatch resumes.
         DispatchPausedLong => "dispatch-paused-long",
@@ -1051,7 +1046,6 @@ impl FindingId {
                 | Self::PaneLost
                 | Self::WorktreeRefused
                 | Self::DiskStop
-                | Self::Runaway
                 | Self::DeadDependency
                 | Self::TrustPrompt
                 | Self::ReviewFailed

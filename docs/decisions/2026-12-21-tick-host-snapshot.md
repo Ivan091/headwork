@@ -3,7 +3,7 @@
 Backlog #123, item #126. A full pass made 37 Zellij spawns: `list-sessions` 9 times and `list-panes --json --all` 28 times,
 22 of them in `lost_sessions` alone (`surface_present` and `workspace_exists` per running task).
 
-- Choice: `TerminalHost::begin_pass` and `end_pass`. `tick_pass` calls `begin_pass` once the host answered its ping and
+- Choice: `TerminalHost::begin_pass` and `end_pass`. `tick_pass` calls `begin_pass` when a pass starts and
   `end_pass` when the pass ends however it ends (`HostPass`, a drop guard). Between them `Zellij` answers `session_list` and
   `list_panes` from what it read first (`PassSnapshot`: the session list, and the panes of each session, taken lazily on
   first use). No state outlives the pass; outside a pass nothing is cached.

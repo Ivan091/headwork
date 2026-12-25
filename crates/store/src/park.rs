@@ -97,7 +97,7 @@ pub struct JobRow {
     pub gate: Option<GateClass>,
     /// It runs under a gate; kept for readers of the older JSON.
     pub heavy: bool,
-    /// It may be started again after a park or a host loss; a job [`ParkCause::Stopped`] parked waits for a start by
+    /// It may be started again after a park or a machine loss; a job [`ParkCause::Stopped`] parked waits for a start by
     /// its id whatever this says.
     pub restart: bool,
     /// Where it is.
@@ -704,7 +704,7 @@ impl Store {
             .transpose()
     }
 
-    /// Whether a `host-down` or `machine-loss` event was logged after the job was registered,
+    /// Whether a `machine-loss` event was logged after the job was registered,
     /// last started or last seen alive after a loss, so a process of it
     /// that has vanished since was most likely killed with the host and did not finish.
     ///
@@ -713,7 +713,7 @@ impl Store {
     /// Returns a read error.
     pub fn host_lost_since_job_start(&self, id: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE type IN ('host-down', 'machine-loss') AND id >
+            "SELECT EXISTS (SELECT 1 FROM events WHERE type = 'machine-loss' AND id >
                  COALESCE((SELECT MAX(id) FROM events WHERE type IN ('job-registered', 'job-started', 'job-survived')
                            AND json_valid(data) AND json_extract(data, '$.job') = ?1), 0))",
             params![id],

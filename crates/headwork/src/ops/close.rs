@@ -1612,8 +1612,10 @@ fn delete_empty_branch(store: &Store, env: &Env<'_>, task: &Task, branch: &str) 
     Ok(())
 }
 
-/// Finishes every `closing` task whose launcher is gone, such as one that closed itself. A task that fails is recorded
-/// as its own `tick-error` and the others are still finished.
+/// Finishes every `closing` task whose launcher is gone, such as one that closed itself.
+///
+/// A task that fails is recorded as its own `tick-error` and the others are still finished; a terminal host that cannot
+/// be run at all is recorded once, as `tick-error:host`.
 ///
 /// # Errors
 ///
@@ -1626,10 +1628,15 @@ pub fn reap(store: &mut Store, env: &Env<'_>) -> Result<Vec<CloseReport>> {
             Ok(report) => out.extend(report),
             Err(error) if super::is_unknown(&error) => {}
             Err(error) => {
+                let (key, task) = if super::host_cannot_run(&error) {
+                    (format!("tick-error:{}", super::HOST_ERROR), None)
+                } else {
+                    (format!("tick-error:reap:{id}"), Some(id))
+                };
                 store.raise_finding(
-                    &format!("tick-error:reap:{id}"),
+                    &key,
                     headwork_core::FindingId::TickError,
-                    Some(id),
+                    task,
                     &serde_json::json!({ "error": format!("{error:#}") }),
                     env.actor,
                 )?;

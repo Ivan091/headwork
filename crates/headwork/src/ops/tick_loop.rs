@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn the_costly_stages_are_those_that_spawned_or_took_a_tenth_of_a_second() {
         let stages = [
-            timed("host_loss", 3, 0),
+            timed("rules", 3, 0),
             timed("titles", 40, 2),
             timed("items", 100, 0),
             timed("hooks", 99, 0),

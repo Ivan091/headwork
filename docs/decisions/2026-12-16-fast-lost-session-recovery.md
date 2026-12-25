@@ -18,8 +18,8 @@ minutes. The fast pass (`fast_s` = 60) never looked.
   that needs the host answer.
 - `auto_resumes` reads the store (`tasks_by_age`, transitions, events, `may_dispatch`, `slot_refusal`) and starts a process only when a task is due
   to resume, which is what any fast stage with something due does (`queue`, `spawn_timeouts`). Its recap comes from `lost::mark`, which writes the
-  mechanical interrupted recap in the pass that marks the task, so nothing else is needed from a slow stage. It needs `host_up`, which the fast
-  pass takes from the cache (`ping` of Zellij is `zellij --version`, so a dead server does not turn it down; resuming starts a new session).
+  mechanical interrupted recap in the pass that marks the task, so nothing else is needed from a slow stage. It asks the host
+  to `ping` before it resumes; `ping` of Zellij is `zellij --version`, so a dead server does not fail it, and resuming starts a new session.
 - The `SessionEnd` hook and the launcher's `exited` already move a task at once when `claude` exits normally. They cannot run when the whole tree
   is killed, which is the case in question, so a nudge from them does not help.
 
@@ -67,7 +67,7 @@ The 600 s settle (`AUTO_RESUME_SETTLE_S`) was written when detection took minute
 a user closing a pane or a `claude` that crashes at once show themselves before a resume. With a fast pass:
 
 - A crash loop is already stopped by the cap of one automatic resume per 12 h, not by the settle.
-- The host coming back is the machine-loss rule's job (`host-down` then up).
+- Several sessions lost at once are the machine-loss rule's job.
 - The user closing a session by hand ends it through `SessionEnd` (state `Ended`, never resumed).
 
 So the settle only has to cover the time between marking and a stable process table. The decision is 120 s (two fast passes), a constant, not a

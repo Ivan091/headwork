@@ -237,7 +237,7 @@ fn spawn_makes_the_worktree_the_workspace_and_the_launcher_pane() {
         "brief copied"
     );
     let calls = w.host.calls();
-    assert_eq!(calls.first().unwrap(), "new-workspace demo", "{calls:?}");
+    assert_eq!(calls[..2], ["ping", "new-workspace demo"], "{calls:?}");
     assert_eq!(
         w.host.groups(),
         [(Some("demo".to_owned()), "demo".to_owned())],
@@ -245,10 +245,10 @@ fn spawn_makes_the_worktree_the_workspace_and_the_launcher_pane() {
     );
     assert!(
         calls
-            .get(1)
+            .get(2)
             .unwrap()
             .starts_with("spawn ws-1 demo/sand in ")
-            && calls.get(1).unwrap().ends_with(" pane pane-2"),
+            && calls.get(2).unwrap().ends_with(" pane pane-2"),
         "{calls:?}"
     );
     let pane = w.host.panes().unwrap().into_iter().next().unwrap();

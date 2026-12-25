@@ -13,4 +13,4 @@ merged task closes. The user's choices at the analysis:
 - An `installed` edge on an epic is refused when it is set.
 
 The notice is sent only when the finding is new, not passed to `Run::standing`, which would tell it again every
-`retell_after_h` hours. It goes through `tell_user`, so it is held while the host does not answer.
+`retell_after_h` hours. It goes through `notify_finding`.

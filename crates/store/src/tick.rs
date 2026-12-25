@@ -1,8 +1,6 @@
 //! What the tick reads and remembers: session clocks, asks that wait too long, pull requests, findings it already
 //! reported, screens and file sizes it compared.
 
-use std::collections::BTreeMap;
-
 use headwork_core::{Actor, AskKind, AskState, FindingId, PrFacts, TaskState, Trigger};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -1285,63 +1283,6 @@ impl Store {
         Ok(())
     }
 
-    /// The file sizes of the last tick.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn file_samples(&self) -> Result<BTreeMap<String, u64>, StoreError> {
-        let mut statement = self.conn.prepare("SELECT path, size FROM file_samples")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })?;
-        rows.map(|row| {
-            row.map(|(path, size)| (path, seconds(size)))
-                .map_err(Into::into)
-        })
-        .collect()
-    }
-
-    /// Replaces the remembered file sizes.
-    ///
-    /// # Errors
-    ///
-    /// Returns the SQLite error.
-    pub fn replace_file_samples(
-        &mut self,
-        samples: &BTreeMap<String, u64>,
-    ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM file_samples", [])?;
-        for (path, size) in samples {
-            let size = i64::try_from(*size).unwrap_or(i64::MAX);
-            tx.execute(
-                "INSERT INTO file_samples (path, size) VALUES (?1, ?2)",
-                params![path, size],
-            )?;
-        }
-        tx.execute(
-            &format!("UPDATE machine SET runaway_sampled_at = {NOW} WHERE id = 1"),
-            [],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Seconds since the remembered file sizes were taken, `None` when none were.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn file_samples_age_s(&self) -> Result<Option<u64>, StoreError> {
-        let sql = format!(
-            "SELECT {} FROM machine WHERE id = 1",
-            age_of("runaway_sampled_at")
-        );
-        let age: Option<i64> = self.conn.query_row(&sql, [], |row| row.get(0))?;
-        Ok(age.map(seconds))
-    }
-
     /// Seconds since the last finished tick, `None` when no tick ever ran.
     ///
     /// # Errors
@@ -1560,7 +1501,7 @@ mod kind_event_tests {
                     Actor::Tick,
                     None,
                     None,
-                    "notice-held",
+                    "sample-kind",
                     &serde_json::json!({ "text": text }),
                 )
                 .unwrap();
@@ -1568,14 +1509,14 @@ mod kind_event_tests {
                 .append_event(Actor::Tick, None, None, "other", &serde_json::json!({}))
                 .unwrap();
         }
-        let all = store.events_of_kind_after("notice-held", 0, 10).unwrap();
+        let all = store.events_of_kind_after("sample-kind", 0, 10).unwrap();
         let texts: Vec<&str> = all
             .iter()
             .map(|event| event.data["text"].as_str().unwrap())
             .collect();
         assert_eq!(texts, ["a", "b"], "only the kind, oldest first");
         let rest = store
-            .events_of_kind_after("notice-held", all[0].id, 10)
+            .events_of_kind_after("sample-kind", all[0].id, 10)
             .unwrap();
         assert_eq!(rest.len(), 1, "after the cursor");
         assert_eq!(rest[0].data["text"], "b");

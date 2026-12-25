@@ -38,8 +38,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Keep design yourself. Haiku for lookups and polling, Sonnet by default, Opus only
   for architecture, security, concurrency, audits, plans, with `Opus because: <why>` on its own prompt line. Never `fork` for work.
 - Open a helper agent session with `helper_tab` (a tab, never a split); `Agent` needs none.
-- Processes an ended session left running ({stray}) are ended by headwork's `reap` stage:
-  `headwork reap --dry-run` shows what it would end; never run {kill} on them. Never run
+- Processes an ended session left running ({stray}) are ended when its task closes;
+  `headwork reap --dry-run` shows the rest; never run {kill} on them. Never run
   `headwork tick --install` or `--uninstall` without an `Allow` ask.
 - Start a long-running process (a training run, a render) with `job_start`, never as a background
   shell, so a restart can stop it at a checkpoint and start it again. Write a stand-alone `recap` (a restart

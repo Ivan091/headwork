@@ -103,7 +103,6 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Doctor { .. }
         | Command::Clean { .. }
         | Command::Reap { .. }
-        | Command::Leftovers { .. }
         | Command::ShadowReport { .. }
         | Command::Usage { .. }
         | Command::Numbers { .. }
@@ -216,7 +215,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Start { .. } => Some("start"),
         Command::Clean { .. } => Some("clean"),
         Command::Reap { .. } => Some("reap"),
-        Command::Leftovers { .. } => Some("leftovers"),
         Command::Launch { .. } => Some("launch"),
     }
 }
@@ -347,7 +345,6 @@ mod tests {
             ("doctor", Some("doctor")),
             ("clean --dry-run", Some("clean")),
             ("reap --dry-run", Some("reap")),
-            ("leftovers", Some("leftovers")),
             ("launch --task 1", Some("launch")),
         ];
         for (args, expected) in table {

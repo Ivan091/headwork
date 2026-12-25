@@ -22,12 +22,6 @@ pub trait SlotProbe: fmt::Debug {
     /// The machine's processes, with the parents the system recorded.
     fn processes(&self) -> Vec<Proc>;
 
-    /// Every process with its CPU time and working folder, and whether Git Bash's own process list was read; what the
-    /// tick's `reap` stage decides on. Without that list no shell counts as orphaned.
-    fn snapshot(&self) -> (Vec<Proc>, bool) {
-        (self.processes(), false)
-    }
-
     /// Starts `headwork queue` detached, so a freed slot is taken without waiting for the tick.
     ///
     /// # Errors
@@ -50,10 +44,6 @@ impl SlotProbe for LiveSlots<'_> {
         proc::processes()
     }
 
-    fn snapshot(&self) -> (Vec<Proc>, bool) {
-        proc::snapshot()
-    }
-
     fn pump(&self) -> Result<()> {
         use super::update::UpdateStarter;
         super::update::Detached {
@@ -71,7 +61,6 @@ impl SlotProbe for LiveSlots<'_> {
 pub struct CachedSlots<'a> {
     inner: &'a dyn SlotProbe,
     processes: std::cell::OnceCell<Vec<Proc>>,
-    snapshot: std::cell::OnceCell<(Vec<Proc>, bool)>,
 }
 
 impl<'a> CachedSlots<'a> {
@@ -81,7 +70,6 @@ impl<'a> CachedSlots<'a> {
         Self {
             inner,
             processes: std::cell::OnceCell::new(),
-            snapshot: std::cell::OnceCell::new(),
         }
     }
 }
@@ -91,10 +79,6 @@ impl SlotProbe for CachedSlots<'_> {
         self.processes
             .get_or_init(|| self.inner.processes())
             .clone()
-    }
-
-    fn snapshot(&self) -> (Vec<Proc>, bool) {
-        self.snapshot.get_or_init(|| self.inner.snapshot()).clone()
     }
 
     fn pump(&self) -> Result<()> {
@@ -317,13 +301,6 @@ impl FakeSlots {
             *held = procs;
         }
     }
-
-    /// Replaces the machine's processes.
-    pub fn set_processes(&self, procs: Vec<Proc>) {
-        if let Ok(mut held) = self.procs.lock() {
-            *held = procs;
-        }
-    }
 }
 
 /// The pid of the fake `claude`.
@@ -335,10 +312,6 @@ impl SlotProbe for FakeSlots {
             .lock()
             .map(|procs| procs.clone())
             .unwrap_or_default()
-    }
-
-    fn snapshot(&self) -> (Vec<Proc>, bool) {
-        (self.processes(), true)
     }
 
     fn pump(&self) -> Result<()> {

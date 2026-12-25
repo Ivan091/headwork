@@ -26,18 +26,18 @@ run is a `tick-loop-run` event in `headwork log`. When the installed program is 
 schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build: the Windows launcher, at once, and launchd.
 
 The loop runs two kinds of pass. A full pass (every stage) runs every `[tick] every_s`; a fast pass runs only the stages that start no
-child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
+child process when nothing is due (`asks`, `waiting`, `queue`, `digest`, `push_outbox`, `spawn_timeouts`,
 `launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
 `headwork tick --nudge` does it, and so do the stop and session-end hooks and a console write that starts a task or answers an ask.
-A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
-pass starts none in a quiet state. `runaway` keeps dividing by the time since its own last walk, which runs at most once an hour and on the first pass after a start.
+Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
+pass starts none in a quiet state.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`), and inside a stage one task's failure does not stop the other tasks (`docs/internals.md`, "The tick loop"). `gh` and Zellij
 calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Four stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The fourth, `quiet`, types one line into an idle prompt and tells the user (`docs/quiet-workers.md`). Reaping strays, runaway kills, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
+Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Four stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The fourth, `quiet`, types one line into an idle prompt and tells the user (`docs/quiet-workers.md`). The closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -158,7 +158,7 @@ push = "failures"
 
 - `all` (the default): every finding that carries a notice pushes, as before.
 - `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
-  disk stop, runaway file, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
+  disk stop, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
   and epic or item runner trouble. Every other finding (`merged-idle`, `rules-stale`,
   ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
   `finding_hours`, but pushes nothing.
@@ -237,7 +237,7 @@ in `<home>/rules/console.md`).
   must occur exactly once) copies the file to `config.toml.console-backup`, writes, runs the check and puts the file back
   when it fails, logging `config-edit` as actor `console`; the rules ask the user first. Park, resume, restart, `update --to`, `tick --install`, publishing and
   logins stay the user's; its `update` and `release` tools start `headwork update` and `headwork release` when the user asks for it in their own words: type them in its pane as `! headwork park`.
-- Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` and `leftovers` treat
+- Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` treats
   it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork
   board` shows them under "sessions without a task".
 
@@ -293,7 +293,7 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
   backlog item. While the newest prompt is one the user typed, the desk also runs `git pull --ff-only` in a project's main
   checkout and `headwork migrate apply` and `mark` (`docs/decisions/2026-12-23-desk-machine-commands.md`). The stop rule's
   plain-question check applies. Rules: `rules/desk.md` (override `<home>/rules/desk.md`).
-- **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` and `leftovers` treat it as any managed session.
+- **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` treats it as any managed session.
 - **Listings.** `headwork board` shows live desks under "sessions without a task" (and `desk` in its JSON), `headwork doctor`
   has a `desk` check (information only), `headwork usage --by role` shows `desk`.
 
@@ -366,11 +366,16 @@ recovery and nobody may be there to answer. A task with no free room (no slot, f
 later tick. Launch retry: a task that failed at its first start on a host timeout or a spawn timeout is requeued once, 60 s to 1 h later
 (`docs/internals.md`).
 
-Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when the host was found down (event `host-down`, once) and answers again, or when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
+A terminal host that cannot be run at all (`zellij` fails to start, or `ping` finds it not running) is one tick error,
+`tick-error:host`, however many stages, tasks and sessions met it. It marks no task lost on the host's word; a session whose
+process is gone is still marked lost. Automatic resumes, pull request comment relaunches and desk restarts `ping` the host
+first and do nothing while it cannot be run.
 
-Jobs and a host loss: a running job whose process vanished after a `host-down` or `machine-loss` event logged since the job was registered, last started or last seen
-alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox, while the host does not answer, so `host_loss` has
-logged the loss before any job is judged, and while the machine is not normal) first logs `job-survived` for every running job that still lives after a loss, so
+Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
+
+Jobs and a machine loss: a running job whose process vanished after a `machine-loss` event logged since the job was registered, last started or last seen
+alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox and while the
+machine is not normal) first logs `job-survived` for every running job that still lives after a loss, so
 its later normal end is `done`, then settles the gone ones: `parked` as lost (with a `lost: ` note) when it has `restart` and policy `rerun` or `checkpoint`, otherwise `failed`
 with the same note. Only the tick and a park settle gone jobs; `job_status` and `headwork jobs` show the stored state, at most a minute behind. While dispatch is
 paused lost jobs wait. The stage then starts every lost job again from its stored command line, `checkpoint` jobs first (`jobs::restart_parked`, shared with `resume`),
@@ -777,7 +782,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `release`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
-`clean`, `reap`, `leftovers`, `job start`, `job forget`, `config check` (it loads the config), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout).
+`clean`, `reap`, `job start`, `job forget`, `config check` (it loads the config), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout).
 
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
 (`headwork_adapters::git::FakeGit`, no pull requests), so no pane is touched and nothing asks GitHub. The actor is the
@@ -817,7 +822,7 @@ store. Left out over a sandbox, because they read or act outside the store: work
 (`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, and `Env::worktrees` refuses every
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` stage and the daily `migration_check` stage (the synced
-repository and the migration repositories), the `reap` stage (it reads and ends machine processes), `queue` and `auto_resumes` (they start sessions). The stages that write files
+repository and the migration repositories), `queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.
 
 ## PR comments with no live session

@@ -80,10 +80,10 @@ fn now_s() -> u64 {
 }
 
 impl Run<'_, '_> {
-    /// One look at every running session. Nothing is judged while the host is down: a push due by then goes out on the first
-    /// pass after it answers.
+    /// One look at every running session. A session whose screen a host that cannot be run does not give is not judged: a
+    /// push due by then goes out on the first pass after the host runs again.
     pub(super) fn quiet(&mut self) -> Result<()> {
-        if !self.report.host_up || !self.acts(TickStage::Quiet) {
+        if !self.acts(TickStage::Quiet) {
             return Ok(());
         }
         let snapshot = std::cell::OnceCell::new();
@@ -179,7 +179,8 @@ impl Run<'_, '_> {
     }
 
     /// The screen of the session's pane; none when it has no pane or the pane cannot be read, which is a tick error. Such
-    /// a session takes no line, but its stall goes on and the user is told.
+    /// a session takes no line, but its stall goes on and the user is told. A host that cannot be run is the caller's
+    /// failure.
     fn screen_of(&mut self, look: &Look) -> Result<Option<Screen>> {
         let Some(surface) = look.surface.clone().map(SurfaceId) else {
             return Ok(None);
@@ -187,6 +188,7 @@ impl Run<'_, '_> {
         match self.env().host.read_screen(&surface, 60) {
             Ok(screen) => Ok(Some(screen)),
             Err(error) if error.is_unknown() => Ok(None),
+            Err(error) if error.cannot_run() => Err(error.into()),
             Err(error) => {
                 self.error(
                     &format!("stuck-screen:{}", look.session),
@@ -303,7 +305,7 @@ impl Run<'_, '_> {
         if let Err(error) = host.send_text(&surface, &line) {
             stall.line_at_s = None;
             self.record_stall(look, stall)?;
-            return self.error(&key, Some(id), &error.to_string());
+            return self.failed(&key, Some(id), error.cannot_run(), &error.to_string());
         }
         let entered = host.send_key(&surface, Key::Enter);
         self.store.append_event(
@@ -316,9 +318,10 @@ impl Run<'_, '_> {
             }),
         )?;
         if let Err(error) = entered {
-            self.error(
+            self.failed(
                 &key,
                 Some(id),
+                error.cannot_run(),
                 &format!("the line was typed but Enter failed: {error}"),
             )?;
         }
@@ -358,7 +361,8 @@ impl Run<'_, '_> {
             EVENT_QUIET_PUSH,
             &serde_json::json!({ "cause": look.cause.word(), "text": text, "again": again }),
         )?;
-        self.push_or_hold(FindingId::Stuck, &text)
+        self.notify(&text);
+        Ok(())
     }
 
     /// Writes the stall into the open `stuck` finding of the session, raising it on the first look.
