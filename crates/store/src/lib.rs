@@ -124,7 +124,7 @@ pub use reviews::{
     FindingBy, FindingCounts, FindingEvent, FindingRow, NewFinding, ReviewError, ReviewRow,
     ReviewSummary,
 };
-pub use sessions::{EndedSession, Launched, LivePids, Place};
+pub use sessions::{EVENT_PLACE_TAKEN, EndedSession, Launched, LivePids, LivePlace, Place};
 pub use stalled::{EVENT_CHILD_SKIPPED, StalledItem};
 pub use tick::{
     EVENT_FINDING_TOLD, KindEvent, LaunchFailure, OpenFinding, PrSeen, RecentEvent, SessionClock,

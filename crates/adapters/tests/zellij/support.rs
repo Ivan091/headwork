@@ -13,6 +13,8 @@ pub(crate) struct Recorder {
     pub(crate) attached: RefCell<Vec<String>>,
     pub(crate) no_hidden_client: bool,
     pub(crate) touch_error: Option<String>,
+    pub(crate) would_hide: bool,
+    pub(crate) cached: Vec<(String, String)>,
 }
 
 impl Recorder {
@@ -44,6 +46,17 @@ impl Recorder {
 }
 
 impl Runner for &Recorder {
+    fn would_hide_sessions(&self) -> bool {
+        self.would_hide
+    }
+
+    fn cached_session_name(&self, id: &str) -> Option<String> {
+        self.cached
+            .iter()
+            .find(|(cached, _)| cached == id)
+            .map(|(_, name)| name.clone())
+    }
+
     fn run(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
         let line = args.join(" ");
         let shown = pane.map_or_else(|| line.clone(), |pane| format!("[pane {pane}] {line}"));

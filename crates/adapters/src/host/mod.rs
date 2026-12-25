@@ -63,6 +63,77 @@ pub enum HostError {
     /// Something the host should have made cannot be found.
     #[error("{0}")]
     Missing(String),
+    /// A host session exists that this process may not reach: an administrator console started it.
+    #[error(
+        "the Zellij session `{session}`{} cannot be reached: it was started from an administrator console. End it from an \
+         administrator terminal with `{command}`, then run this again",
+        .id.as_ref().map_or_else(String::new, |id| format!(" (listed as `{id}`)"))
+    )]
+    Unreachable {
+        /// The session's name.
+        session: String,
+        /// The name `zellij list-sessions` shows it under when that is its socket id.
+        id: Option<String>,
+        /// The command that ends it from an administrator terminal.
+        command: String,
+    },
+    /// A session was to be created from an administrator console, which would hide it from ordinary processes.
+    #[error(
+        "not creating the Zellij session `{session}` from an administrator console, where ordinary processes could not \
+         reach it: run this from an ordinary terminal"
+    )]
+    Elevated {
+        /// The session that was not created.
+        session: String,
+    },
+}
+
+impl HostError {
+    /// Whether the session exists but may not be reached from this process.
+    #[must_use]
+    pub const fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Unreachable { .. })
+    }
+
+    /// Whether no other session may be opened instead: one would be hidden or a duplicate.
+    #[must_use]
+    pub const fn forbids_fallback(&self) -> bool {
+        matches!(self, Self::Unreachable { .. } | Self::Elevated { .. })
+    }
+}
+
+/// The command that ends the session `program list-sessions` shows as `listed`, from an administrator terminal.
+#[must_use]
+pub fn end_session_command(program: &str, listed: &str) -> String {
+    format!("{program} delete-session --force {listed}")
+}
+
+/// A host session that exists and may not be reached from this process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnreachableSession {
+    /// The name the host lists it under: its name, or its socket id.
+    pub listed: String,
+    /// Its name when it is listed under its socket id and the host's cache tells it.
+    pub cached_name: Option<String>,
+    /// Whether a session that can be reached carries the same name, so their recorded places cannot be told apart.
+    pub shares_name: bool,
+    /// The command that ends it from an administrator terminal.
+    pub command: String,
+}
+
+impl UnreachableSession {
+    /// Its name as far as it is known.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.cached_name.as_deref().unwrap_or(&self.listed)
+    }
+
+    /// Whether the workspace or surface `place` (`<session>`, `<session>#<tab>` or `<session>:<n>`) lies in it.
+    #[must_use]
+    pub fn holds(&self, place: &str) -> bool {
+        let session = place.split(['#', ':']).next().unwrap_or(place);
+        session == self.name() || session == self.listed
+    }
 }
 
 macro_rules! host_id {
@@ -318,6 +389,53 @@ pub trait TerminalHost: fmt::Debug {
     /// Returns [`HostError::NotRunning`] or the failure.
     fn ping(&self) -> Result<(), HostError>;
 
+    /// The sessions that exist but may not be reached from this process. The listings over all sessions leave them out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn unreachable_sessions(&self) -> Result<Vec<UnreachableSession>, HostError> {
+        Ok(Vec::new())
+    }
+
+    /// Whether a session this process created would be hidden from ordinary processes, so that nothing may be ended
+    /// that would have to be created again.
+    fn would_hide_sessions(&self) -> bool {
+        false
+    }
+
+    /// Fails, changing nothing, when [`TerminalHost::ensure_workspace_in`] with these arguments would refuse because the
+    /// session cannot be reached or may not be created from this process.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostError::Unreachable`], [`HostError::Elevated`] or the host's failure.
+    fn check_can_open(&self, group: Option<&str>, title: &str) -> Result<(), HostError> {
+        let _ = (group, title);
+        Ok(())
+    }
+
+    /// Fails with [`HostError::Unreachable`] when the session holding `surface` may not be reached, so that a surface
+    /// missing from a listing is not taken for a closed one.
+    ///
+    /// # Errors
+    ///
+    /// Returns that error, or the host's failure.
+    fn ensure_reachable(&self, surface: &SurfaceId) -> Result<(), HostError> {
+        let _ = surface;
+        Ok(())
+    }
+
+    /// [`TerminalHost::ensure_reachable`] before a pane's task is declared lost, which also fails while a session that
+    /// cannot be reached and may be the pane's stands beside a reachable one of its name.
+    ///
+    /// # Errors
+    ///
+    /// As [`TerminalHost::ensure_reachable`].
+    fn ensure_not_lost(&self, surface: &SurfaceId) -> Result<(), HostError> {
+        self.ensure_reachable(surface)
+    }
+
     /// Every workspace.
     ///
     /// # Errors
@@ -402,7 +520,7 @@ pub trait TerminalHost: fmt::Debug {
     }
 
     /// Tells the sidebar in the session of `surface` what that surface's Claude session does now. A host with no
-    /// sidebar does nothing.
+    /// sidebar does nothing, and a session that cannot be reached is skipped.
     ///
     /// # Errors
     ///

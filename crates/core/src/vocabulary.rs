@@ -977,6 +977,9 @@ text_enum!(
         ReviewNeverStarted => "review-never-started",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",
+        /// A host session an administrator console started cannot be reached, key `hidden-session:<name>`; it stands until
+        /// the session is gone.
+        HiddenSession => "hidden-session",
         /// A part's tab runs outside its lead's workspace (the user moved it).
         StrayTab => "stray-tab",
         /// The tick could not look at something it checks, such as the git host or a volume.
@@ -1053,6 +1056,7 @@ impl FindingId {
                 | Self::TrustPrompt
                 | Self::ReviewFailed
                 | Self::TickError
+                | Self::HiddenSession
                 | Self::TickHung
                 | Self::UpdateFailed
                 | Self::ReleaseFailed

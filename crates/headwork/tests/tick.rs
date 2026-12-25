@@ -26,7 +26,9 @@ use headwork::ops::update::{ReleaseWatch, Started, UpdateLock, UpdateStarter, Up
 use headwork_adapters::disk::{FakeDisks, volume_of};
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::{FAKE_PID_BASE, FakeHost};
-use headwork_adapters::host::{SidebarStatus, SurfaceId, TerminalHost};
+use headwork_adapters::host::{
+    SidebarStatus, SurfaceId, TerminalHost, UnreachableSession, WorkspaceId,
+};
 use headwork_adapters::proc::is_alive;
 use headwork_core::TaskShape;
 use headwork_core::config::ParkPolicy;
@@ -6091,6 +6093,21 @@ fn sql_for(w: &World, statement: &str) {
     db(w).execute(statement, []).unwrap();
 }
 
+/// Spawns `other` on the surface the host numbers like `task`'s, then writes `task`'s place back, as a row holds it
+/// when the store has not seen the newer pane take it.
+fn spawn_over(w: &mut World, task: &Task, other: &str) -> Task {
+    let row = w.store.session_of(task.id).unwrap().unwrap();
+    w.host.reset_numbering("elsewhere");
+    let other = spawn_task(w, other);
+    db(w)
+        .execute(
+            "UPDATE sessions SET host_workspace = ?1, host_surface = ?2 WHERE id = ?3",
+            rusqlite::params![row.host_workspace, row.host_surface, row.id],
+        )
+        .unwrap();
+    other
+}
+
 fn fail_launch(w: &mut World, task: &Task, error: &str, age_s: u32) {
     w.store
         .append_event(
@@ -6655,8 +6672,7 @@ fn stale_events(w: &World, task: &Task) -> usize {
 fn a_launch_retry_does_not_take_another_tasks_pane_on_a_renumbered_surface_for_its_own() {
     let mut w = world();
     let sand = spawn_task(&mut w, "sand");
-    w.host.reset_numbering("elsewhere");
-    let rock = spawn_task(&mut w, "rock");
+    let rock = spawn_over(&mut w, &sand, "rock");
     let sand_surface = w.store.session_of(sand.id).unwrap().unwrap().host_surface;
     let rock_surface = w.store.session_of(rock.id).unwrap().unwrap().host_surface;
     assert_eq!(sand_surface, rock_surface, "the host numbered them alike");
@@ -6671,8 +6687,7 @@ fn a_launch_retry_does_not_take_another_tasks_pane_on_a_renumbered_surface_for_i
 fn the_spawn_timeout_cleanup_leaves_a_pane_alone_that_another_task_holds_now() {
     let mut w = world_with(true);
     let sand = spawn_task(&mut w, "sand");
-    w.host.reset_numbering("elsewhere");
-    let rock = spawn_task(&mut w, "rock");
+    let rock = spawn_over(&mut w, &sand, "rock");
     sql_for(
         &w,
         &format!(
@@ -11831,4 +11846,230 @@ fn a_fast_pass_sends_the_states_again_when_a_client_appears() {
     run_pass(&mut w, Pass::Fast, &mut cache);
     run_pass(&mut w, Pass::Fast, &mut cache);
     assert_eq!(w.host.shown_states().len(), 1);
+}
+
+#[test]
+fn a_hidden_session_is_one_finding_and_its_tasks_are_not_lost() {
+    let mut w = world_extra(false, LEADS);
+    let lead = spawn_task(&mut w, "plan");
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    start(&mut w, &lead, pid, pid);
+    let (part, _) = working_part(&mut w, &lead, "review");
+    let quiet = run_tick(&mut w);
+    assert!(quiet.lines.is_empty(), "{:?}", quiet.lines);
+    let row = w.store.session_of(lead.id).unwrap().unwrap();
+    let workspace = row.host_workspace.unwrap();
+    let names = [
+        row.rc_name,
+        w.store.session_of(part.id).unwrap().unwrap().rc_name,
+    ];
+    w.host.hide(
+        &WorkspaceId(workspace.clone()),
+        UnreachableSession {
+            listed: "0123456789ab".to_owned(),
+            cached_name: Some(workspace.clone()),
+            shares_name: false,
+            command: "zellij delete-session --force 0123456789ab".to_owned(),
+        },
+    );
+    for pass in 0..2 {
+        let report = run_tick(&mut w);
+        assert_eq!(
+            rules(&report),
+            [(FindingId::HiddenSession, Status::Standing)],
+            "pass {pass}: {:?}",
+            report.lines
+        );
+        let detail = &report.lines[0].detail;
+        assert!(
+            names.iter().all(|name| detail.contains(name.as_str())),
+            "{names:?} in {detail}"
+        );
+        assert_eq!(
+            state(&w, &lead),
+            TaskState::Working,
+            "pass {pass}: the lead"
+        );
+        assert_eq!(
+            state(&w, &part),
+            TaskState::Working,
+            "pass {pass}: the part"
+        );
+    }
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::HiddenSession).unwrap(),
+        [format!("hidden-session:{workspace}")]
+    );
+    assert_eq!(told(&w, "administrator console"), 1, "{:?}", w.host.calls());
+    assert_eq!(count(&w, "tick-error"), 0, "no stage failed");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::TickError)
+            .unwrap()
+            .is_empty(),
+        "no tick error"
+    );
+    w.host.end_hidden();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::HiddenSession)
+            .unwrap()
+            .is_empty(),
+        "cleared"
+    );
+    assert_ne!(state(&w, &lead), TaskState::Working, "now it is gone");
+}
+
+fn hide_pane_of(w: &World, task: &Task) {
+    let workspace = w
+        .store
+        .session_of(task.id)
+        .unwrap()
+        .unwrap()
+        .host_workspace
+        .unwrap();
+    w.host.hide(
+        &WorkspaceId(workspace.clone()),
+        UnreachableSession {
+            listed: "0123456789ab".to_owned(),
+            cached_name: Some(workspace),
+            shares_name: false,
+            command: "zellij delete-session --force 0123456789ab".to_owned(),
+        },
+    );
+}
+
+fn assert_no_tick_error(w: &World) {
+    assert_eq!(count(w, "tick-error"), 0, "no stage failed");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::TickError)
+            .unwrap()
+            .is_empty(),
+        "no tick error"
+    );
+}
+
+#[test]
+fn a_trust_prompt_read_of_a_hidden_pane_is_no_tick_error() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let surface = trust_surface(&w, &task);
+    hide_pane_of(&w, &task);
+    run_tick(&mut w);
+    let read = format!("read-screen {surface} 40");
+    assert!(w.host.calls().contains(&read), "{:?}", w.host.calls());
+    assert_no_tick_error(&w);
+    assert_eq!(state(&w, &task), TaskState::Spawning);
+}
+
+#[test]
+fn a_stuck_read_of_a_hidden_pane_is_no_tick_error() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    let surface = trust_surface(&w, &task);
+    later(&w, 21);
+    hide_pane_of(&w, &task);
+    run_tick(&mut w);
+    let read = format!("read-screen {surface} 60");
+    assert!(w.host.calls().contains(&read), "{:?}", w.host.calls());
+    assert_no_tick_error(&w);
+    assert_eq!(state(&w, &task), TaskState::Working);
+}
+
+#[test]
+fn a_launch_retry_skips_a_hidden_pane_and_still_handles_a_later_task() {
+    let mut w = world_extra(false, "\n[layout]\nmode = \"workspaces\"\n");
+    let sand = spawn_task(&mut w, "sand");
+    let rock = spawn_task(&mut w, "rock");
+    close_pane(&w, &rock);
+    hide_pane_of(&w, &sand);
+    time_out_spawn(&mut w, &sand, 90);
+    time_out_spawn(&mut w, &rock, 90);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &sand), TaskState::Failed, "skipped");
+    assert_ne!(state(&w, &rock), TaskState::Failed, "retried");
+    let retries = events_named(&w, "launch-retry");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0].task_id, Some(rock.id), "{retries:?}");
+    assert_no_tick_error(&w);
+}
+
+#[test]
+fn the_spawn_timeout_cleanup_of_a_hidden_place_is_no_error_and_leaves_it() {
+    let mut w = world_with(true);
+    let task = spawn_task(&mut w, "sand");
+    hide_pane_of(&w, &task);
+    w.limits.spawn_timeout = 0;
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed);
+    assert!(
+        rules(&report).contains(&(FindingId::SpawnTimeout, Status::Applied)),
+        "{:?}",
+        report.lines
+    );
+    assert_no_tick_error(&w);
+    assert!(
+        !w.host.calls().iter().any(|call| call.starts_with("close-")),
+        "left alone: {:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn closing_finishes_a_gone_pane_that_a_hidden_session_of_unknown_name_might_hold() {
+    let mut w = world_extra(false, "\n[layout]\nmode = \"workspaces\"\n");
+    let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
+    let surface = w
+        .store
+        .session_of(task.id)
+        .unwrap()
+        .unwrap()
+        .host_surface
+        .unwrap();
+    let surface = SurfaceId(surface);
+    w.host.close_surface(&surface).unwrap();
+    w.host.doubt(&surface);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    assert_no_tick_error(&w);
+}
+
+#[test]
+fn closing_goes_on_past_a_task_in_a_hidden_session() {
+    let mut w = world_extra(false, "\n[layout]\nmode = \"workspaces\"\n");
+    let hidden = closing_with(&mut w, "sand", FAKE_PID_BASE);
+    let later_task = closing_with(&mut w, "snow", FAKE_PID_BASE + 2);
+    hide_pane_of(&w, &hidden);
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &hidden),
+        TaskState::Closing,
+        "waits for its session"
+    );
+    assert_eq!(state(&w, &later_task), TaskState::Closed, "closed");
+    assert_no_tick_error(&w);
+}
+
+#[test]
+fn a_new_client_sends_the_states_of_the_reachable_sessions_past_a_hidden_one() {
+    let mut w = world_extra(false, "\n[layout]\nmode = \"workspaces\"\n");
+    w.config.machine.zellij_sidebar = true;
+    let (hidden, _) = working(&mut w, "sand");
+    let (seen, _) = working(&mut w, "snow");
+    let surface = trust_surface(&w, &seen);
+    hide_pane_of(&w, &hidden);
+    w.host.set_clients(surface.as_str(), &[1]);
+    run_pass(&mut w, Pass::Fast, &mut TickCache::default());
+    let shown: Vec<SurfaceId> = w
+        .host
+        .shown_states()
+        .into_iter()
+        .map(|(surface, _)| surface)
+        .collect();
+    assert_eq!(shown, [surface]);
+    assert_no_tick_error(&w);
 }

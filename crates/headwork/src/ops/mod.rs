@@ -35,6 +35,7 @@ pub mod gate;
 pub mod graph;
 pub mod groom;
 pub mod helpers;
+mod hidden;
 pub mod holds;
 pub mod home_lock;
 pub mod hook;
@@ -118,9 +119,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::git::{FakeGit, Gh, GitHost};
-use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::zellij::{Cli as ZellijCli, Zellij};
+use headwork_adapters::host::{HostError, TerminalHost};
 use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::{ProjectConfig, TaskVars, ZellijSessions};
 use headwork_core::names::ProjectName;
@@ -270,6 +271,28 @@ fn build_host(
     } else {
         zellij
     }))
+}
+
+/// Whether `error` comes from a host session this process may not reach, which the `hidden-session` finding reports.
+#[must_use]
+pub fn is_unreachable(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<HostError>())
+        .any(HostError::is_unreachable)
+}
+
+/// `None` for a failure of a host session this process may not reach, so a loop over tasks skips that task and goes on.
+///
+/// # Errors
+///
+/// Returns every other failure.
+pub fn unless_unreachable<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if is_unreachable(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.

@@ -12,6 +12,7 @@ use headwork_core::config::ZellijSessions;
 use headwork_store::Store;
 
 use super::{Check, Doctor, Probe};
+use crate::ops::hidden::HiddenSession;
 use crate::ops::sidebar;
 use crate::ops::update::sha256_file;
 
@@ -39,9 +40,50 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
         version_check(d, program),
         exited_check(program, &names, &exited),
         client_check(d, program, &names, &live),
+        hidden_check(d, config, store),
         quit_key_check(config_text().as_deref()),
     ]);
     found
+}
+
+/// Names every session this process cannot reach, with the command that ends it.
+fn hidden_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check {
+    const ID: &str = "zellij-hidden";
+    let hidden = match (d.host)(config)
+        .and_then(|host| host.unreachable_sessions().map_err(anyhow::Error::from))
+    {
+        Ok(hidden) => hidden,
+        Err(error) => {
+            return Check::warn(
+                ID,
+                format!("cannot tell whether a Zellij session is hidden: {error:#}"),
+                "see the `host` check",
+            );
+        }
+    };
+    if hidden.is_empty() {
+        return Check::ok(ID, "every live Zellij session can be reached");
+    }
+    let places = store
+        .and_then(|store| store.live_places().ok())
+        .unwrap_or_default();
+    let found: Vec<HiddenSession> = hidden
+        .iter()
+        .map(|session| HiddenSession::of(session, &places))
+        .collect();
+    Check::warn(
+        ID,
+        found
+            .iter()
+            .map(HiddenSession::what)
+            .collect::<Vec<_>>()
+            .join("; "),
+        found
+            .iter()
+            .map(HiddenSession::fix)
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
 }
 
 /// `[machine] zellij_sessions = "project"` or `"one"`: reports which tasks open as tabs of one session, on every OS

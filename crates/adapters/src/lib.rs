@@ -5,6 +5,7 @@
 
 pub mod branches;
 pub mod disk;
+pub mod elevation;
 pub mod gate;
 pub mod git;
 pub mod gitfiles;

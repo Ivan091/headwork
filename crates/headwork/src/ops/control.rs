@@ -13,8 +13,8 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use headwork_adapters::host::{Key, SurfaceId};
+use anyhow::{Context, Result, bail, ensure};
+use headwork_adapters::host::{Key, SurfaceId, TerminalHost, WorkspaceId};
 use headwork_adapters::proc;
 use headwork_adapters::runtime::ENV_SESSION;
 use headwork_core::exit::ExitMode;
@@ -312,14 +312,51 @@ pub fn close(
     })
 }
 
+/// Fails, before anything is ended, when the host session a desk or console of `role` opens in cannot be reached or may
+/// not be created from this process. From an administrator console any failure to tell counts; elsewhere it does not, so
+/// a broken session can still be restarted.
+fn ensure_can_reopen(host: &dyn TerminalHost, role: Role) -> Result<()> {
+    let session = host
+        .control_session()
+        .unwrap_or_else(|| Profile::of(role).workspace.to_owned());
+    match host.check_can_open(None, &session) {
+        Err(error) if error.forbids_fallback() || host.would_hide_sessions() => {
+            Err(error).context("nothing was ended")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the host session `row` opens in again is still there once its pane closes: that session holds another pane, or
+/// is the shared control session while the pane lies in another one.
+fn keeps_its_session(host: &dyn TerminalHost, row: &SessionRow) -> Result<bool> {
+    let (Some(workspace), Some(surface)) = (&row.host_workspace, &row.host_surface) else {
+        return Ok(false);
+    };
+    let session = workspace
+        .split_once('#')
+        .map_or(workspace.as_str(), |(session, _)| session);
+    if host
+        .control_session()
+        .is_some_and(|shared| shared != session)
+    {
+        return Ok(true);
+    }
+    Ok(host
+        .surfaces(&WorkspaceId(session.to_owned()))?
+        .iter()
+        .any(|other| other.as_str() != surface))
+}
+
 /// Restarts `row` of `role` in a pane with the same title, continuing its conversation unless `fresh`.
 ///
 /// The model and effort are the configured ones (`[desk]`, `[console]`), not what the old session was started with.
 ///
 /// # Errors
 ///
-/// Fails when the host is down (nothing is ended then), the session could not be ended (it keeps running, so no second
-/// one is opened on its conversation), or it ended and could not be opened again.
+/// Fails when the host is down or the session cannot be opened again from this process (nothing is ended then), the
+/// session could not be ended (it keeps running, so no second one is opened on its conversation), or it ended and could
+/// not be opened again.
 pub fn restart(
     store: &mut Store,
     env: &Env<'_>,
@@ -331,6 +368,13 @@ pub fn restart(
     env.host
         .ping()
         .context("the terminal host is not running; nothing was restarted")?;
+    ensure_can_reopen(env.host, role)?;
+    ensure!(
+        !env.host.would_hide_sessions() || keeps_its_session(env.host, row)?,
+        "not restarting {} from an administrator console, where a session opened again would be hidden: run this from \
+         an ordinary terminal; nothing was ended",
+        row.rc_name
+    );
     let mut problems = Vec::new();
     let ended = end(store, env, ending, std::slice::from_ref(row), &mut problems)?;
     if ended.is_empty() {
@@ -361,11 +405,17 @@ pub fn restart(
 ///
 /// # Errors
 ///
-/// Fails when the host is down (nothing is ended then) or the store fails.
+/// Fails when the host is down or the sessions cannot be opened again from this process (nothing is ended then), or the
+/// store fails.
 pub fn restart_control(store: &mut Store, env: &Env<'_>, ending: Ending<'_>) -> Result<Restarted> {
     env.host
         .ping()
         .context("the terminal host is not running; nothing was restarted")?;
+    ensure!(
+        !env.host.would_hide_sessions(),
+        "not restarting from an administrator console, where the sessions opened again would be hidden: run this from \
+         an ordinary terminal; nothing was ended"
+    );
     let mut rows = Vec::new();
     for role in [Role::Desk, Role::Console] {
         rows.extend(
@@ -374,6 +424,9 @@ pub fn restart_control(store: &mut Store, env: &Env<'_>, ending: Ending<'_>) -> 
                 .rev()
                 .map(|row| (role, row)),
         );
+    }
+    for (role, _) in &rows {
+        ensure_can_reopen(env.host, *role)?;
     }
     let mut problems = Vec::new();
     let only: Vec<SessionRow> = rows.iter().map(|(_, row)| row.clone()).collect();

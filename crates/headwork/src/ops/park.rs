@@ -504,8 +504,11 @@ fn stop_session(
         return Ok(None);
     };
     let id = task.id;
-    let mut problem =
-        (!close_pane(store, env, task, session)?).then(|| "the pane is still open".to_owned());
+    let mut problem = match close_pane(store, env, task, session) {
+        Ok(closed) => (!closed).then(|| "the pane is still open".to_owned()),
+        Err(error) if super::is_unreachable(&error) => Some(format!("{error:#}")),
+        Err(error) => return Err(error),
+    };
     let records = session.processes();
     super::session_procs::end(env.home, &records)?.log(store, env.actor, Some(id), &session.id)?;
     let gone = wait_until(Duration::from_secs(10), || {

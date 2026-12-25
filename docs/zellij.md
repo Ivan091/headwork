@@ -25,7 +25,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 |---|---|---|
 | `ping` | `zellij --version` **[V]** | Zellij has no always-on server; failing to run it is `NotRunning` |
 | `workspaces` | `list-sessions -n` **[V]**; with project sessions also `action list-tabs -j` per session **[V]** | lines marked `EXITED` are ignored; "No active zellij sessions found." (exit 1) is an empty list; with project sessions every session is listed whole and with each tab (`<session>#<tab_id>`, titled with the tab name less ` · needs you`) |
-| `ensure_workspace` | live session of that name, else (after `delete-session <name>` when an `EXITED` one of that name exists **[V]**) `attach -b <name>` in `cwd` with a cleaned environment, the server outside the caller's Job Object **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
+| `ensure_workspace` | live session of that name, else (see "Administrator consoles"; after `delete-session <name>` when an `EXITED` one of that name exists **[V]**) `attach -b <name>` in `cwd` with a cleaned environment, the server outside the caller's Job Object **[V]** | then waits for the first pane, and closes the floating first-run `about` plugin pane, which makes every split fail with "Cannot split a pane while floating panes are visible" **[V]** |
 | `workspace_exists` | `list-sessions -n`, and `action list-tabs -j` for a tab id, whatever `zellij_sessions` says | so tabs recorded under `"project"` are found after a switch back to `"task"` |
 | `ensure_control_tab` | with project sessions: the tab of that title in `headwork-control`, as `ensure_workspace_in`; else `ensure_workspace` of the role's workspace | desk and consoles |
 | `end_control_sessions` | `list-sessions -n`, then `kill-session` and `delete-session` for each of `headwork-control` (project sessions only) and the sessions of the workspace names the caller passes (`headwork desk`, `headwork console`) that is live or `EXITED`; returns the names ended; a failure on one is reported after the others were tried, naming those ended | `headwork control restart` only; task and project sessions are never named; "not found" is ignored; tests `the_control_sessions_and_the_older_desk_and_console_sessions_are_ended_and_nothing_else`, `no_control_session_means_nothing_to_end`. Other hosts end nothing |
@@ -254,6 +254,42 @@ A killed session stays listed as `EXITED` (once Zellij has serialized it, about 
 that name resurrects it with its old panes. `ensure_workspace` runs `delete-session <name>` first when such a session
 exists, removes the session's label files, and records a note (`TerminalHost::take_notes`) that `place::workspace_for`
 stores as the event `host-session-reset` **[V]**: after kill and a new `ensure_workspace`, the session had no old pane.
+
+## Administrator consoles
+
+A session made by an elevated process has an elevated server. An ordinary process gets `cannot connect to the session:
+Access is denied. (os error 5)` and "A session started from an administrator console can only be reached from another
+administrator console." `list-sessions` shows such a session under its name or under its 12-digit socket id (both were seen
+for one session on 0.46.2; why it changes is not known).
+
+- **No new hidden session.** Before `ensure_workspace` creates a session, or deletes an `EXITED` one, it asks
+  `Runner::would_hide_sessions`: on Windows, whether `%SystemRoot%\System32\whoami.exe /groups /fo csv /nh` shows the high or
+  system integrity level and `EnableLUA` is not 0. If so it fails with `HostError::Elevated` and changes nothing. Using a
+  session that exists and can be reached is allowed. When elevation cannot be read, nothing is refused.
+- **No duplicate.** A refused access is `HostError::Unreachable`, and `project_tab_or_session` opens no fallback session on it.
+  When the wanted name is not live, the sessions listed by an id are probed, and the name of each unreachable one is read
+  from `%LOCALAPPDATA%/Zellij/cache/contract_version_1/session_info/<id>/session-metadata.kdl`, a Zellij internal file. A
+  match stops the command; another or an unreadable name is noted and the session is made. Before a pane's
+  task is declared lost (`ensure_not_lost`), an unreachable session of unknown name, or one sharing the pane's session name,
+  counts as possibly holding it, even beside a reachable one of that name. Closing a pane (`ensure_reachable`) takes a
+  reachable session's answer, and an absent one is possibly the unknown one. Opening a workspace counts only a name that
+  matches. A probe
+  that fails for another reason is an error, not "not hidden".
+- **Refused before anything changes.** A queued task stays queued and a parked or interrupted one stays as it is
+  (`TerminalHost::check_can_open`); `headwork control restart` from an administrator console ends nothing, and neither it nor
+  a restart of one desk or console ends anything while the session it would open in is hidden. From an administrator
+  console one restarts only when that session is live and stays without its pane. A park goes on
+  past a hidden session and reports it as that session's problem; the tick skips that task and goes on to the next.
+- **The one session too.** With `zellij_sessions = "one"` the same rules hold for `headwork-all`, with the sidebar's layout or
+  without, whether a task, the desk or a console asks: `check_can_open` and `ensure_workspace_in` take the session from the
+  same place (`shared_tab`). While it is hidden no task, desk or console opens. An elevated `headwork control` does not
+  attach to a session that is not live, since an attach resurrects an `EXITED` one.
+- **One hidden session blinds nothing.** `panes`, `surface_states`, `notify` and `workspaces` leave it out, and a sidebar
+  state for it is skipped. A question about
+  that one session (`workspace_exists`, `surfaces`, `ensure_reachable`, a key, a screen, a close) answers `Unreachable`, so
+  its workers are never taken for closed or lost.
+- **Reported.** The tick keeps the finding `hidden-session:<name>` and tells the user once; `doctor` has the check
+  `zellij-hidden`. Both name the command that ends the session (`docs/operations.md`, "A hidden Zellij session").
 
 ## Session lifetime on a switch away
 

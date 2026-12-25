@@ -4,6 +4,20 @@ use headwork_core::process::ProcessIdentity;
 use headwork_core::{Actor, PermissionMode, PlaceKind, Role, SessionState};
 use rusqlite::{OptionalExtension, Transaction, params};
 
+/// The event of a session whose recorded place a newer one took.
+pub const EVENT_PLACE_TAKEN: &str = "session-place-taken";
+
+/// A session that has not ended, with where it was last put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivePlace {
+    /// The name it is shown under.
+    pub name: String,
+    /// Its workspace.
+    pub workspace: Option<String>,
+    /// Its surface.
+    pub surface: Option<String>,
+}
+
 /// Where the host put a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place<'a> {
@@ -550,11 +564,30 @@ impl Store {
             "UPDATE sessions SET host_workspace = ?1, host_surface = ?2, host_pane = ?3, host_place = ?4 WHERE id = ?5",
             params![place.workspace, place.surface, place.pane, kind, id],
         )?;
+        let displaced: Vec<(String, Option<i64>)> = tx
+            .prepare(
+                "SELECT id, task_id FROM sessions
+                 WHERE id <> ?1 AND host_surface = ?2 AND state IN ('starting', 'live')",
+            )?
+            .query_map(params![id, place.surface], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
         tx.execute(
             "UPDATE sessions SET host_workspace = NULL, host_surface = NULL, host_pane = NULL, host_place = NULL
-             WHERE id <> ?1 AND host_surface = ?2 AND state NOT IN ('starting', 'live')",
+             WHERE id <> ?1 AND host_surface = ?2",
             params![id, place.surface],
         )?;
+        for (older, task) in displaced {
+            insert_event(
+                &tx,
+                actor,
+                task.map(TaskId),
+                Some(&older),
+                EVENT_PLACE_TAKEN,
+                &serde_json::json!({ "surface": place.surface, "by": id }),
+            )?;
+        }
         let data = serde_json::json!({
             "workspace": place.workspace,
             "surface": place.surface,
@@ -594,6 +627,8 @@ impl Store {
     /// Records the host surface a session runs in when only the surface is known, such as a session started by
     /// hand in a pane the host told it about. The workspace and pane stay as they were.
     ///
+    /// A surface a newer `starting` or `live` session holds stays with it; older ones lose it.
+    ///
     /// # Errors
     ///
     /// Returns the SQLite error.
@@ -609,6 +644,20 @@ impl Store {
             params![id],
             |row| row.get(0),
         )?;
+        let held_by_newer: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE host_surface = ?1 AND state IN ('starting', 'live')
+             AND (started_at, rowid) > (SELECT started_at, rowid FROM sessions WHERE id = ?2))",
+            params![surface, id],
+            |row| row.get(0),
+        )?;
+        if held_by_newer {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE sessions SET host_workspace = NULL, host_surface = NULL, host_pane = NULL, host_place = NULL
+             WHERE id <> ?1 AND host_surface = ?2",
+            params![id, surface],
+        )?;
         tx.execute(
             "UPDATE sessions SET host_surface = ?1 WHERE id = ?2",
             params![surface, id],
@@ -623,6 +672,29 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Each session that has not ended and has a recorded place: its name, workspace and surface, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn live_places(&self) -> Result<Vec<LivePlace>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT rc_name, host_workspace, host_surface FROM sessions
+             WHERE state IN ('starting', 'live') AND (host_workspace IS NOT NULL OR host_surface IS NOT NULL)
+             ORDER BY started_at, rowid",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(LivePlace {
+                    name: row.get(0)?,
+                    workspace: row.get(1)?,
+                    surface: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// The host surfaces of every session that has not ended.

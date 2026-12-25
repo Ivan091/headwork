@@ -1180,6 +1180,8 @@ pub(super) fn close_pane(
         .map(|w| WorkspaceId(w.to_owned()));
     if surface_present(host, workspace.as_ref(), &surface)? {
         close_surface_or_workspace(env, task.shape, workspace.as_ref(), &surface)?;
+    } else {
+        host.ensure_reachable(&surface)?;
     }
     for pane in host.panes()? {
         if pane.surface == surface && pane.running {
@@ -1240,6 +1242,20 @@ pub(super) fn skip_foreign(
 
 /// The event logged when a task's recorded surface holds another task's program and is left alone.
 pub const EVENT_STALE_PLACE_SKIPPED: &str = "stale-place-skipped";
+
+/// [`surface_present`] for a surface that would be called gone on this answer alone: it fails instead of answering no
+/// while a session that cannot be reached may hold the surface.
+pub(super) fn surface_not_lost(
+    host: &dyn TerminalHost,
+    workspace: Option<&WorkspaceId>,
+    surface: &SurfaceId,
+) -> Result<bool> {
+    let present = surface_present(host, workspace, surface)?;
+    if !present {
+        host.ensure_not_lost(surface)?;
+    }
+    Ok(present)
+}
 
 pub(super) fn surface_present(
     host: &dyn TerminalHost,
