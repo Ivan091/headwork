@@ -32,7 +32,6 @@ pub mod feature_check;
 pub mod flags;
 pub mod flows;
 pub mod gate;
-pub mod graph;
 pub mod groom;
 pub mod helpers;
 mod hidden;

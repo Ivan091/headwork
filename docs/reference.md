@@ -81,16 +81,6 @@ One line per top-level task, rolled up from its parts: working, needs you, in re
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
-### `headwork graph`
-
-The agents working together as a graph: tasks, leads and parts, subagents, helpers, jobs, pull requests, reviews and asks, with who spawned, called, messaged, reported to and asked whom
-
-- `--at`: Draw the graph as it stood then: an RFC 3339 date and time, a date `YYYY-MM-DD`, or a span back from now such as `90m`, `24h`, `7d`
-- `--all`: Include closed and dropped tasks
-- `--task`: Only this task with its lead and parts, as `<project>-<slug>`
-- `--json`: Print JSON instead of text
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
 ### `headwork log`
 
 Show the event log, all of it or one task's

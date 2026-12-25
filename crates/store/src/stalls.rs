@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use headwork_core::TaskState;
 use headwork_core::stalls::{Activity, ActivityKind, PromptKind, SessionTrace, Span};
 
-use crate::graph::SUPERSEDED_AT;
 use crate::hooks::EVENT_ASK_SUPERSEDED;
 use crate::{BACKGROUND_MAX_AGE, EVENT_DENY, EVENT_SESSION_END, EVENT_STOP, EVENT_WOULD_DENY};
 use rusqlite::{Row, params};
@@ -13,6 +12,10 @@ use rusqlite::{Row, params};
 use crate::{Store, StoreError};
 
 const EPOCH: &str = "CAST(strftime('%s', at) AS INTEGER)";
+
+/// When the ask `a.id` was first superseded, as SQL for a query over `asks a` that binds the event type as `?1`.
+const SUPERSEDED_AT: &str = "(SELECT MIN(e.at) FROM events e
+     WHERE e.type = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.ask') = a.id)";
 
 fn prompt_kind(data: &serde_json::Value) -> PromptKind {
     let flag = |key: &str| data.get(key).and_then(serde_json::Value::as_bool) == Some(true);

@@ -5,7 +5,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
-use std::path::Path;
+mod common;
+
+use std::path::{Path, PathBuf};
 
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::usage::{AgentMeta, Tokens, UsageLine};
@@ -14,8 +16,8 @@ use headwork_core::{
     UsageGroup, UsageRole,
 };
 use headwork_store::{
-    FileMark, NewSession, NewTask, Store, Task, TaskId, UsageBatch, UsageQuery, UsageTag,
-    all_models,
+    FileMark, MIGRATIONS, NewSession, NewTask, Store, Task, TaskId, UsageBatch, UsageQuery,
+    UsageTag, all_models, migrate,
 };
 
 fn config() -> Config {
@@ -90,20 +92,30 @@ fn line(id: &str, at: &str, model: &str, input: u64, output: u64) -> UsageLine {
 }
 
 fn record(store: &mut Store, session: &str, agent: Option<&str>, lines: &[UsageLine]) -> usize {
-    let tag = store
-        .usage_tag(session)
-        .unwrap()
-        .unwrap_or(UsageTag::UNMANAGED);
     let meta = AgentMeta {
         agent_type: Some("Explore".to_owned()),
         ..AgentMeta::default()
     };
+    record_with(store, session, agent, agent.map(|_| &meta), lines)
+}
+
+fn record_with(
+    store: &mut Store,
+    session: &str,
+    agent: Option<&str>,
+    meta: Option<&AgentMeta>,
+    lines: &[UsageLine],
+) -> usize {
+    let tag = store
+        .usage_tag(session)
+        .unwrap()
+        .unwrap_or(UsageTag::UNMANAGED);
     store
         .record_usage(&UsageBatch {
             path: &format!("{session}-{agent:?}.jsonl"),
             session_id: session,
             agent_id: agent,
-            agent_meta: agent.map(|_| &meta),
+            agent_meta: meta,
             tag,
             dir: "S:/Code/x",
             lines,
@@ -525,4 +537,221 @@ fn delegation_until_leaves_out_the_instant_it_names_and_what_follows() {
         "one second later it is in"
     );
     assert_eq!(until(None), 3, "no upper bound");
+}
+
+const HAIKU: &str = "claude-haiku-5-5";
+
+fn meta(description: &str) -> AgentMeta {
+    AgentMeta {
+        agent_type: Some("Explore".to_owned()),
+        description: Some(description.to_owned()),
+        model: Some("haiku".to_owned()),
+        spawn_depth: Some(1),
+        parent_agent_id: None,
+        finished: None,
+    }
+}
+
+/// An on-disk store, so a test can read the `agents` table over a connection of its own.
+fn file_store() -> (Store, PathBuf, tempfile::TempDir) {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config()).unwrap();
+    (store, path, dir)
+}
+
+#[derive(Debug)]
+struct AgentRow {
+    session: String,
+    description: Option<String>,
+    parent: Option<String>,
+    first_at: Option<String>,
+    last_at: Option<String>,
+}
+
+fn agent_rows(path: &Path) -> Vec<AgentRow> {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .prepare(
+            "SELECT session_id, description, parent_agent_id, first_at, last_at FROM agents ORDER BY agent_id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok(AgentRow {
+                session: row.get(0)?,
+                description: row.get(1)?,
+                parent: row.get(2)?,
+                first_at: row.get(3)?,
+                last_at: row.get(4)?,
+            })
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn an_agent_keeps_its_earliest_and_latest_response_and_what_its_meta_said() {
+    let (mut store, path, _dir) = file_store();
+    let config = config();
+    let sand = task(&mut store, &config, "sand", TaskShape::Plain);
+    session(&mut store, "s1", Some(sand.id), Role::Worker);
+    let first = meta("find the hook");
+    record_with(
+        &mut store,
+        "s1",
+        Some("a1"),
+        Some(&first),
+        &[line("m1", "2026-11-22T10:00:00.000Z", HAIKU, 1, 1)],
+    );
+    record_with(
+        &mut store,
+        "s1",
+        Some("a1"),
+        None,
+        &[line("m2", "2026-11-22T12:00:00.000Z", HAIKU, 1, 1)],
+    );
+    record_with(
+        &mut store,
+        "s1",
+        Some("a1"),
+        None,
+        &[line("m0", "2026-11-22T09:00:00.000Z", HAIKU, 1, 1)],
+    );
+    record_with(&mut store, "s1", Some("a1"), None, &[]);
+    let agents = agent_rows(&path);
+    assert_eq!(agents.len(), 1, "one agent");
+    let agent = &agents[0];
+    assert_eq!(
+        (
+            agent.first_at.as_deref(),
+            agent.last_at.as_deref(),
+            agent.description.as_deref(),
+            agent.session.as_str()
+        ),
+        (
+            Some("2026-11-22T09:00:00.000Z"),
+            Some("2026-11-22T12:00:00.000Z"),
+            Some("find the hook"),
+            "s1"
+        ),
+        "times widen both ways, a batch without meta keeps what was known"
+    );
+}
+
+#[test]
+fn an_agent_with_no_responses_is_recorded_without_times() {
+    let (mut store, path, _dir) = file_store();
+    record_with(&mut store, "s9", Some("a9"), Some(&meta("quiet")), &[]);
+    let agents = agent_rows(&path);
+    assert_eq!(
+        (agents[0].first_at.as_deref(), agents[0].last_at.as_deref()),
+        (None, None),
+        "no times"
+    );
+}
+
+#[test]
+fn an_agent_id_that_is_not_a_plain_word_is_not_recorded() {
+    let (mut store, path, _dir) = file_store();
+    record_with(
+        &mut store,
+        "s1",
+        Some("a/../b"),
+        Some(&meta("odd")),
+        &[line("m1", "2026-11-22T10:00:00.000Z", HAIKU, 1, 1)],
+    );
+    assert!(agent_rows(&path).is_empty(), "not recorded");
+}
+
+#[test]
+fn an_agents_times_are_each_normalised_before_the_first_and_last_are_taken() {
+    let (mut store, path, _dir) = file_store();
+    let lines = [
+        line("m1", "2026-11-22T11:30:00+02:00", HAIKU, 1, 1),
+        line("m2", "2026-11-22T10:00:00Z", HAIKU, 1, 1),
+        line("m3", "t", HAIKU, 1, 1),
+    ];
+    record_with(&mut store, "s1", Some("a5"), None, &lines);
+    let agents = agent_rows(&path);
+    let agent = &agents[0];
+    assert_eq!(
+        (agent.first_at.as_deref(), agent.last_at.as_deref()),
+        (
+            Some("2026-11-22T09:30:00.000Z"),
+            Some("2026-11-22T10:00:00.000Z")
+        ),
+        "the offset time is the earlier one, and the garbage one is dropped"
+    );
+}
+
+#[test]
+fn a_nested_agent_keeps_its_parent() {
+    let (mut store, path, _dir) = file_store();
+    let mut nested = meta("inner");
+    nested.spawn_depth = Some(2);
+    nested.parent_agent_id = Some("a1".to_owned());
+    record_with(
+        &mut store,
+        "s1",
+        Some("a2"),
+        Some(&nested),
+        &[line("m1", "2026-11-22T10:00:00.000Z", HAIKU, 1, 1)],
+    );
+    record_with(&mut store, "s1", Some("a2"), Some(&meta("again")), &[]);
+    let agents = agent_rows(&path);
+    assert_eq!(
+        agents[0].parent.as_deref(),
+        Some("a1"),
+        "kept when a later meta names none"
+    );
+}
+
+#[test]
+fn migration_0020_seeds_agents_from_the_usage_rows_already_read() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let before = MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("CREATE TABLE agents"))
+        .unwrap();
+    for (number, sql) in MIGRATIONS.iter().take(before).enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
+            .unwrap();
+    }
+    for (id, agent, at) in [
+        ("m1", Some("a1"), "2026-11-22T10:00:00.000Z"),
+        ("m2", Some("a1"), "2026-11-22T11:00:00.000Z"),
+        ("m3", None, "2026-11-22T12:00:00.000Z"),
+        ("m4", Some("x y"), "2026-11-22T12:00:00.000Z"),
+    ] {
+        conn.execute(
+            "INSERT INTO usage (message_id, session_id, agent_id, agent_type, role, dir, at, model, input, cache_write_5m,
+                 cache_write_1h, cache_read, output, thinking, web_searches, web_fetches)
+             VALUES (?1, 's1', ?2, 'Explore', 'unmanaged', 'd', ?3, 'm', 0, 0, 0, 0, 0, 0, 0, 0)",
+            rusqlite::params![id, agent, at],
+        )
+        .unwrap();
+    }
+    migrate(&mut conn).unwrap();
+    let rows: Vec<(String, String, String, String)> = conn
+        .prepare("SELECT agent_id, agent_type, first_at, last_at FROM agents")
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            "a1".to_owned(),
+            "Explore".to_owned(),
+            "2026-11-22T10:00:00.000Z".to_owned(),
+            "2026-11-22T11:00:00.000Z".to_owned()
+        )],
+        "one agent with its times; plain sessions and odd ids left out"
+    );
 }

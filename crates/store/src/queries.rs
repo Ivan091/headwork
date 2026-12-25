@@ -1718,6 +1718,19 @@ impl Store {
             .optional()?)
     }
 
+    /// The newest event's id; 0 for an empty log.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_event_id(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     /// The newest events, oldest first.
     ///
     /// # Errors

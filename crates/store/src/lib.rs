@@ -11,7 +11,6 @@ mod digest;
 mod dispatch;
 mod epics;
 mod error;
-mod graph;
 mod grill;
 mod history;
 mod holds;
@@ -82,7 +81,6 @@ pub use epics::{
     EVENT_EPIC_RUNNER_ERROR, EVENT_EPIC_RUNNER_OK, EpicClaim, NewReplan, ReplanRow,
 };
 pub use error::StoreError;
-pub use graph::{EventMark, EventRange, SpendOf};
 pub use grill::{
     EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PARK_REQUESTED, EVENT_ANALYSIS_PICKED, GoAnswer,
     GrillReply,

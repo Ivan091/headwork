@@ -1,7 +1,7 @@
 # headwork internals
 
 The per-feature detail that used to follow the layout tree in `CLAUDE.md`, unchanged: the MCP server, close and exit
-ladders, leads, review flows, explorations, the delivery policy, the agent graph, migration notes, the
+ladders, leads, review flows, explorations, the delivery policy, migration notes, the
 backlog, gates, jobs, park and resume hooks, and token usage.
 
 The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the worker tools (the orchestrator's tools went with the orchestrator on 2026-12-08; an explorer, a worker of kind `explore`, and a lead also get `backlog_add`; every role gets `backlog_list`) (board, inbox, item_show, item_output_add, item_output_show, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), pr_reply, recap, item_block, item_unblock, await_input, job_start,
@@ -222,13 +222,9 @@ later round of a flow with an `every_round` node reviews only the fix commits (`
 `every_round` nodes, the nodes that had an important finding fixed and verify. Migration 0030: commits that land in the
 lead's folder while a round runs are flagged at delivery (`reviews.late_commits`) and earn exactly one more fix-scoped
 round (`round_due`'s `late` case).
-The agent graph (`docs/history/dashboard.md`, retired) started with D1: `headwork graph` (`ops/graph.rs`) draws the tasks,
-leads and parts, subagents, helpers, jobs, pull requests, reviews and asks, with who spawned, called, messaged,
-reported to and asked whom, now or at a past instant (`--at`). The pure build is `core/src/graph/` (`Facts` in,
-`Graph` out, `change_at` for replay); `Store::graph_facts` (`store/src/graph.rs`) reads them in one transaction. The
-`agents` table (migration 0020) holds each subagent's type, description, model, depth, parent agent and first and last response,
-filled by the usage reader with the usage rows; the `SendMessage` `tool-used` event carries `to` and a short `summary`.
-The web page that drew the graph (D2 to D4) was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`); `headwork graph [--json] [--at T]` is what remains, over the same pure build.
+The `agents` table (migration 0020) holds each subagent's type, description, model, depth, parent agent and first and last
+response, filled by the usage reader with the usage rows; the `SendMessage` `tool-used` event carries `to` and a short
+`summary`.
 Store migration numbers (`crates/store/migrations/`) are checked by `scripts/migration-numbers.sh` in `check.sh`: no duplicate or skipped number, the `include_str!` list in `migrate.rs` in step, and no number that `origin/master` already has (fetched first; a missing ref only prints a note); the message says what to renumber to (`docs/decisions/2026-11-30-migration-numbers-checked-not-renamed.md`).
 
 Migration notes (`docs/migrations.md`) tell another machine what a change asks of it: one TOML file per note in a repository's

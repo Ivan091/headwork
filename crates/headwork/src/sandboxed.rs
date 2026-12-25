@@ -66,7 +66,6 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         Command::Board { .. }
         | Command::Status { .. }
         | Command::Limit { .. }
-        | Command::Graph { .. }
         | Command::Log { .. }
         | Command::Spawn(_)
         | Command::Comment { .. }
@@ -116,7 +115,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// The name of `command` when it acts outside the store, so it does not run over a sandbox home; `None` for one that
 /// stays inside it. Pure.
 ///
-/// Allowed: reading the store (`board`, `status`, `graph`, `log`, `digest`, `snapshot`, `recap`, `jobs`, `review show`,
+/// Allowed: reading the store (`board`, `status`, `log`, `digest`, `snapshot`, `recap`, `jobs`, `review show`,
 /// `shadow-report`, `usage` from what is stored, `restore` listing, `flow check`, `config show` and `reference`, `rule
 /// test`), changing it (`backlog` but the subcommands that spawn or ask git, `review reopen`), and `dev`. Over a sandbox home those run on
 /// the fake terminal and git hosts, as the user, with every folder they write to inside the home.
@@ -131,7 +130,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Board { .. }
         | Command::Status { .. }
         | Command::Limit { .. }
-        | Command::Graph { .. }
         | Command::Log { .. }
         | Command::Jobs { .. }
         | Command::Digest { .. }
@@ -281,7 +279,6 @@ mod tests {
             ("board", None),
             ("board --json", None),
             ("status", None),
-            ("graph --json", None),
             ("log", None),
             ("digest", None),
             ("recap demo-app-search", None),

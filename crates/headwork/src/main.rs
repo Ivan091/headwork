@@ -23,7 +23,6 @@ use headwork::ops::close::{
 use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
-use headwork::ops::graph::{GraphQuery, Which};
 use headwork::ops::hook::{
     Git, HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for,
 };
@@ -100,23 +99,6 @@ enum Command {
         /// Include closed tasks.
         #[arg(long)]
         all: bool,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// The agents working together as a graph: tasks, leads and parts, subagents, helpers, jobs,
-    /// pull requests, reviews and asks, with who spawned, called, messaged, reported to and asked whom.
-    Graph {
-        /// Draw the graph as it stood then: an RFC 3339 date and time, a date `YYYY-MM-DD`, or a span back from now
-        /// such as `90m`, `24h`, `7d`.
-        #[arg(long)]
-        at: Option<String>,
-        /// Include closed and dropped tasks.
-        #[arg(long)]
-        all: bool,
-        /// Only this task with its lead and parts, as `<project>-<slug>`.
-        #[arg(long, conflicts_with = "all")]
-        task: Option<String>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2155,7 +2137,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         } => return self_exit_command(&Home::at(home)?, TaskId(task), &session, after, out),
         other @ (Command::Board { .. }
         | Command::Status { .. }
-        | Command::Graph { .. }
         | Command::Log { .. }
         | Command::Spawn(_)
         | Command::Backlog(_)
@@ -2205,19 +2186,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Board { all, json, items } => board(&mut store, &ctx, all, json, items, out),
         Command::Status { all, json } => status_command(&mut store, &ctx, all, json, out),
         Command::Limit { json, action } => limit_command(&mut store, json, action, out),
-        Command::Graph {
-            at,
-            all,
-            task,
-            json,
-        } => {
-            let which = match (task, all) {
-                (Some(name), _) => Which::Task(name),
-                (None, true) => Which::All,
-                (None, false) => Which::Live,
-            };
-            graph_command(&mut store, &ctx, &GraphQuery { at, which }, json, out)
-        }
         Command::Log { name, limit, json } => log(&store, &ctx, name, limit, json, out),
         Command::Spawn(args) => spawn_command(&mut store, &ctx, args, out),
         Command::Backlog(args) => backlog_command(&mut store, &ctx, args, out),
@@ -2893,25 +2861,6 @@ fn status_command(
             "{}",
             headwork::ops::limits::line(&headwork::ops::kanban::wip(store)?)
         )?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn graph_command(
-    store: &mut Store,
-    ctx: &Ctx<'_>,
-    query: &GraphQuery,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    if query.at.is_none() {
-        ctx.reconcile_lost(store)?;
-    }
-    let graph = headwork::ops::graph::graph(store, query)?;
-    if json {
-        json_out(out, &graph)?;
-    } else {
-        out.write_all(render::graph(&graph).as_bytes())?;
     }
     Ok(ExitCode::SUCCESS)
 }

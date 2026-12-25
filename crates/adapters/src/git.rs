@@ -40,7 +40,7 @@ pub enum GitHostError {
     },
 }
 
-/// Where a pull request is: the one vocabulary the store and the graph use too.
+/// Where a pull request is: the one vocabulary the store uses too.
 pub use headwork_core::PullState as PrState;
 
 pub use headwork_core::PrFacts;

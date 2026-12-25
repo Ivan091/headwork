@@ -211,7 +211,7 @@ pub const fn is_unsafe_char(character: char) -> bool {
         )
 }
 
-/// Agent-written `text` kept for the store and the graph: trimmed, without [`is_unsafe_char`] characters and cut to
+/// Agent-written `text` kept for the store: trimmed, without [`is_unsafe_char`] characters and cut to
 /// `limit` characters; none when nothing is left.
 #[must_use]
 pub fn kept_text(text: &str, limit: usize) -> Option<String> {

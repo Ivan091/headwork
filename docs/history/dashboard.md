@@ -1,6 +1,6 @@
 > **History.** Describes the web dashboard, removed on 2026-12-12. Current docs: `docs/overview.md`.
 
-> **Retired.** The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`). This document is kept as history; `headwork graph`, the console tools and the `headwork backlog` commands replace what it describes.
+> **Retired.** The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`). This document is kept as history; the console tools and the `headwork backlog` commands replace what it describes (`headwork graph` was deleted on 2026-12-25).
 
 # Dashboard: a live graph of the agents working together
 

@@ -175,7 +175,7 @@ fn read_count(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| StoreError::OutOfRange(value))
 }
 
-/// Records the batch's subagent for the agent graph, or refreshes it, in the batch's own transaction: its first and
+/// Records the batch's subagent in `agents`, or refreshes it, in the batch's own transaction: its first and
 /// last times widen to take in the batch's responses (written in the store's own time format, so they compare with
 /// it), and a meta field the batch lacks keeps what was known.
 fn upsert_agent(

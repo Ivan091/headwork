@@ -115,7 +115,7 @@ fn dev_init_makes_a_seeded_home_under_the_checkouts_target() {
 fn the_store_commands_run_over_a_sandbox_home_and_show_the_demo_data() {
     let checkout = Checkout::new();
     let home = checkout.init(&["demo"]);
-    let table: [(&[&str], &str); 6] = [
+    let table: [(&[&str], &str); 5] = [
         (&["board"], "demo-app-search"),
         (&["status"], "demo-docs-getting-started"),
         (&["backlog", "list"], "Search across every page"),
@@ -127,7 +127,6 @@ fn the_store_commands_run_over_a_sandbox_home_and_show_the_demo_data() {
             &["digest"],
             "Should the login form remember the last user name?",
         ),
-        (&["graph", "--json"], "demo-app-search-index"),
     ];
     for (args, shown) in table {
         let output = checkout.run(Some(&home), args);
@@ -138,12 +137,6 @@ fn the_store_commands_run_over_a_sandbox_home_and_show_the_demo_data() {
             stdout(&output)
         );
     }
-    let graph: serde_json::Value =
-        serde_json::from_slice(&checkout.run(Some(&home), &["graph", "--json"]).stdout).unwrap();
-    assert!(
-        graph["nodes"].as_array().unwrap().len() > 5,
-        "the graph has the demo's nodes"
-    );
     let review = checkout.run(Some(&home), &["review", "show", "1"]);
     assert!(
         stdout(&review).contains("2 finding(s)"),

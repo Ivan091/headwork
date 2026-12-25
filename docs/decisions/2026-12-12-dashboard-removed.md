@@ -17,7 +17,7 @@ headwork has no web dashboard. The console (`headwork console`, also through the
 
 | Dashboard view | Now |
 |---|---|
-| Live agent graph with replay | `headwork graph [--json] [--at T]`, `headwork log`; no picture |
+| Live agent graph with replay | `headwork graph [--json] [--at T]`, `headwork log`; no picture (the command was deleted later: `2026-12-25-graph-command-deleted.md`) |
 | Kanban board, epic colours | `backlog list`, `board`, `status`, `limit` |
 | Ticket panel | `backlog show <id>`, the console's `item_show` |
 | Backlog tab (ideas, Go, Analyze, Start, Cancel) | `backlog list`, `add`, `edit --go on`, `analyze`, `start`, `cancel` and the console's `backlog_*` tools |

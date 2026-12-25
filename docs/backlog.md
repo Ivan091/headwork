@@ -473,8 +473,7 @@ item dependencies `--after` still works.
 ### Out of scope
 
 The epic explorer and its `plan_*` tools came with P4 (section 12), and the epic runner that spawns children when their
-dependencies are done with P5 (section 13), and the part-by-part merge rule with section 16. `headwork graph` draws item
-nodes and edges.
+dependencies are done with P5 (section 13), and the part-by-part merge rule with section 16.
 
 ## 12. The epic explorer (P4)
 
