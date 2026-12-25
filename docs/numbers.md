@@ -28,6 +28,8 @@ does. It runs the same on Windows and macOS (the date arithmetic is in `headwork
 | (c) quiet hours with open work | `quiet_gaps`, `quiet_hours` | The quiet gaps of `headwork usage --stalls` (`headwork_core::stalls`: 30 minutes or more on a worker session with no ask, wait, background work or job open, review parts and standing sessions left out), by the week the gap ended in. Computed from events on each run, so past weeks follow the report's current rules. |
 | (d) lost tasks | `lost_tasks` | `transition` events with `trigger` `process-lost`, once per task and week. |
 | (d) lost sessions | `lost_sessions` | `session-state` events with `state` `gone`, once per session and week. |
+| (d) long waits | `long_waits` | `transition` events with `to` `interrupted`, `failed`, `closing` or `spawning` whose task's next `transition` event is more than 30 minutes later, or that have none and are more than 30 minutes old. Each counts once, in the week the wait began (the number of epic #1009). |
+| (d) long waits with an ask | `long_waits_asked` (JSON only) | Those of them with a row of `asks` for the same task created while the wait lasted. |
 | (e) spend in sessions headwork did not start | `spend.unmanaged_pct`, `last_7_days.unmanaged_pct` | The `usage` rows of role `unmanaged`, over every role, priced as `headwork usage` prices them (API list prices, never a bill). |
 | (f) estimate per merged item | `micros_per_item` | The estimate of every task linked to the item (`item_tasks`, any role) with its parts, from `usage`, over the items merged in the week. |
 | (g) Opus share of subagent cost | `spend.worker_subagent_opus_pct`, `spend.task_subagent_opus_pct` | The `usage` rows of subagents (`agent_id` set), priced; the share of them on `claude-opus*` models. |
@@ -44,7 +46,7 @@ through a script file the command only runs is not seen, a refused command is co
 start leave no event.
 
 Project and week of a merged item are its backlog item's project and the week of its merge; a stall belongs to the project
-of its task; a lost task or session to its task's project. Figures in millionths of a dollar are `*_micros`.
+of its task; a lost task, lost session or long wait to its task's project. Figures in millionths of a dollar are `*_micros`.
 
 ### Touches (b)
 

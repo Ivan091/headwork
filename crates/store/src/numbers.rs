@@ -1,5 +1,5 @@
 //! The events `headwork numbers` counts (`docs/numbers.md`): merged code items with their touches and asks, lost
-//! tasks and lost sessions. Weeks are ISO weeks in UTC, named by their Monday.
+//! tasks, lost sessions and long waits. Weeks are ISO weeks in UTC, named by their Monday.
 
 use rusqlite::params;
 
@@ -18,6 +18,12 @@ const MANUAL_TRIGGERS: &str = "'force-close', 'drop', 'begin-closing', 'resume',
 
 /// The actors that are the user: the CLI and the two surfaces.
 const USER_ACTORS: &str = "'user', 'desk', 'console'";
+
+/// The states a task is not expected to stay in: a wait in one of them needs somebody to notice.
+const WAITING_STATES: &str = "'interrupted', 'failed', 'closing', 'spawning'";
+
+/// A wait in one of those states counts when it lasts more than this many milliseconds.
+const LONG_WAIT_MS: i64 = 30 * 60 * 1000;
 
 /// One merged code item with what the user did on it before it merged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +61,21 @@ pub struct Loss {
     pub week: String,
     /// The task, or the session id.
     pub subject: String,
+}
+
+/// One wait of a task that lasted over 30 minutes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LongWait {
+    /// The task's project.
+    pub project: String,
+    /// The Monday of the ISO week the wait began in.
+    pub week: String,
+    /// The task.
+    pub subject: String,
+    /// The state it waited in.
+    pub state: String,
+    /// An ask of the task was raised while the wait lasted.
+    pub asked: bool,
 }
 
 /// One full pass of the tick as it was recorded.
@@ -242,6 +263,45 @@ impl Store {
             ),
             since,
         )
+    }
+
+    /// The waits over 30 minutes that began at or after `since`, oldest first: from a `transition` to `interrupted`,
+    /// `failed`, `closing` or `spawning` to the task's next `transition`, or to the stored instant `now` without one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn long_waits(&self, since: &str, now: &str) -> Result<Vec<LongWait>, StoreError> {
+        let week = week_of("w.began");
+        let sql = format!(
+            "WITH moves AS (
+                 SELECT id, task_id, at AS began, json_extract(data, '$.to') AS state,
+                        LEAD(at) OVER (PARTITION BY task_id ORDER BY id) AS ended
+                 FROM events
+                 WHERE type = 'transition' AND task_id IS NOT NULL
+             )
+             SELECT t.project, {week}, t.project || '-' || t.slug, w.state,
+                 EXISTS (SELECT 1 FROM asks a
+                         WHERE a.task_id = w.task_id AND a.created_at >= w.began AND a.created_at <= COALESCE(w.ended, ?2))
+             FROM moves w JOIN tasks t ON t.id = w.task_id
+             WHERE w.state IN ({WAITING_STATES}) AND w.began >= ?1
+               AND CAST(ROUND(julianday(COALESCE(w.ended, ?2)) * 86400000) AS INTEGER)
+                   - CAST(ROUND(julianday(w.began) * 86400000) AS INTEGER) > {LONG_WAIT_MS}
+             ORDER BY w.began, w.id"
+        );
+        Ok(self
+            .conn
+            .prepare(&sql)?
+            .query_map(params![since, now], |row| {
+                Ok(LongWait {
+                    project: row.get(0)?,
+                    week: row.get(1)?,
+                    subject: row.get(2)?,
+                    state: row.get(3)?,
+                    asked: row.get(4)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Records one full pass of the tick that finished now, and drops the passes older than 120 days.
@@ -528,6 +588,118 @@ mod tests {
             .expect("sessions");
         assert_eq!(sessions.len(), 1, "only the gone session");
         assert_eq!(sessions[0].subject, "s9", "which one");
+    }
+
+    fn moved(store: &Store, at: &str, task: i64, to: &str) {
+        let data = format!(r#"{{"to":"{to}"}}"#);
+        event(store, at, "tick", task, "", "transition", &data);
+    }
+
+    fn asked_at(store: &Store, task: i64, at: &str) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO asks (task_id, kind, question, options, state, created_at)
+                     VALUES (?1, 'question', 'q', '[]', 'open', ?2)",
+                params![task, at],
+            )
+            .expect("an ask");
+    }
+
+    fn waits(store: &Store, now: &str) -> Vec<(String, String, String, bool)> {
+        store
+            .long_waits("2026-12-07T00:00:00.000Z", now)
+            .expect("the waits")
+            .into_iter()
+            .map(|wait| (wait.week, wait.subject, wait.state, wait.asked))
+            .collect()
+    }
+
+    fn wait(week: &str, subject: &str, state: &str, asked: bool) -> (String, String, String, bool) {
+        (week.to_owned(), subject.to_owned(), state.to_owned(), asked)
+    }
+
+    #[test]
+    fn a_wait_that_ended_counts_only_over_30_minutes_in_the_four_states() {
+        let store = store();
+        for (at, to) in [
+            ("2026-12-09T10:00:00.000Z", "interrupted"),
+            ("2026-12-09T10:31:00.000Z", "spawning"),
+            ("2026-12-09T11:01:00.000Z", "failed"),
+            ("2026-12-09T11:31:00.001Z", "working"),
+            ("2026-12-09T13:00:00.000Z", "closing"),
+            ("2026-12-09T13:10:00.000Z", "closed"),
+        ] {
+            moved(&store, at, 1, to);
+        }
+        event(
+            &store,
+            "2026-12-09T10:05:00.000Z",
+            "tick",
+            1,
+            "",
+            "prompt",
+            "{}",
+        );
+        assert_eq!(
+            waits(&store, "2026-12-20T00:00:00.000Z"),
+            [
+                wait("2026-12-07", "demo-a", "interrupted", false),
+                wait("2026-12-07", "demo-a", "failed", false),
+            ],
+            "31 minutes and a millisecond over 30 count, exactly 30 and 10 do not, other events end nothing"
+        );
+    }
+
+    #[test]
+    fn an_open_wait_counts_up_to_now() {
+        let store = store();
+        moved(&store, "2026-12-09T10:00:00.000Z", 2, "closing");
+        assert!(
+            waits(&store, "2026-12-09T10:30:00.000Z").is_empty(),
+            "exactly 30 minutes so far"
+        );
+        assert_eq!(
+            waits(&store, "2026-12-09T10:30:00.001Z"),
+            [wait("2026-12-07", "demo-b", "closing", false)]
+        );
+    }
+
+    #[test]
+    fn a_wait_across_a_weeks_end_counts_in_the_week_it_began() {
+        let store = store();
+        moved(&store, "2026-12-13T23:50:00.000Z", 1, "interrupted");
+        moved(&store, "2026-12-14T00:40:00.000Z", 1, "working");
+        assert_eq!(
+            waits(&store, "2026-12-20T00:00:00.000Z"),
+            [wait("2026-12-07", "demo-a", "interrupted", false)]
+        );
+        assert!(
+            store
+                .long_waits("2026-12-14T00:00:00.000Z", "2026-12-20T00:00:00.000Z")
+                .expect("the waits")
+                .is_empty(),
+            "it began before the window"
+        );
+    }
+
+    #[test]
+    fn a_wait_is_asked_when_an_ask_of_its_task_was_raised_while_it_lasted() {
+        let store = store();
+        for task in [1, 2] {
+            moved(&store, "2026-12-09T10:00:00.000Z", task, "failed");
+            moved(&store, "2026-12-09T11:00:00.000Z", task, "working");
+        }
+        asked_at(&store, 1, "2026-12-09T10:20:00.000Z");
+        asked_at(&store, 2, "2026-12-09T09:59:00.000Z");
+        asked_at(&store, 2, "2026-12-09T11:01:00.000Z");
+        assert_eq!(
+            waits(&store, "2026-12-20T00:00:00.000Z"),
+            [
+                wait("2026-12-07", "demo-a", "failed", true),
+                wait("2026-12-07", "demo-b", "failed", false),
+            ]
+        );
     }
 
     fn seed_other_tasks(store: &Store) {
