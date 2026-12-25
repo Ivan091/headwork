@@ -8102,6 +8102,30 @@ mod comment_sessions {
     }
 
     #[test]
+    fn no_follow_up_is_filed_for_a_closed_task_while_the_host_cannot_run() {
+        let mut w = world();
+        closed_with_merged_pr(&mut w);
+        w.git.set_comments(
+            PR_URL,
+            vec![remark("IC_1", "Ivan091", "the retry is wrong")],
+        );
+        let opened = w.host.calls().len();
+        w.host.set_unrunnable(true);
+        run_tick(&mut w);
+        assert_eq!(items(&w).len(), 0, "no follow-up item");
+        assert_eq!(count(&w, "pr-comment-followup"), 0);
+        assert_eq!(w.host.calls().len(), opened, "nothing opened");
+        assert_eq!(tick_error_keys(&w), ["tick-error:host"]);
+        w.host.set_unrunnable(false);
+        run_tick(&mut w);
+        assert_eq!(
+            count(&w, "pr-comment-followup"),
+            1,
+            "filed once the host runs"
+        );
+    }
+
+    #[test]
     fn a_comment_on_a_pr_of_a_task_that_is_not_closed_files_nothing() {
         let mut w = world();
         let (task, _) = working(&mut w, "sand");
