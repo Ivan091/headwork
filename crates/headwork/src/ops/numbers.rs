@@ -63,6 +63,10 @@ pub struct ProjectWeek {
     pub lost_tasks: u64,
     /// Sessions that were lost.
     pub lost_sessions: u64,
+    /// Waits over 30 minutes in `interrupted`, `failed`, `closing` or `spawning` that began this week.
+    pub long_waits: u64,
+    /// Those with an ask of the task raised while they lasted.
+    pub long_waits_asked: u64,
 }
 
 /// What agents did with the item and board tools in one window.
@@ -153,6 +157,8 @@ struct Cell {
     seconds: i64,
     lost_tasks: u64,
     lost_sessions: u64,
+    long_waits: u64,
+    long_waits_asked: u64,
 }
 
 fn micros_of(prices: &UsageConfig, models: &ByModel, keep: impl Fn(&str) -> bool) -> u64 {
@@ -321,6 +327,11 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
     }
     count_losses(&mut cells, &store.lost_tasks(&from)?, false);
     count_losses(&mut cells, &store.lost_sessions(&from)?, true);
+    for wait in store.long_waits(&from, &now)? {
+        let cell = cells.entry((wait.week, wait.project)).or_default();
+        cell.long_waits += 1;
+        cell.long_waits_asked += u64::from(wait.asked);
+    }
 
     let mut passes: BTreeMap<String, Vec<PassFact>> = BTreeMap::new();
     for pass in store.tick_passes(&from)? {
@@ -345,6 +356,8 @@ pub fn report(store: &Store, prices: &UsageConfig, since: Option<&str>) -> Resul
                 quiet_hours: hours(cell.seconds),
                 lost_tasks: cell.lost_tasks,
                 lost_sessions: cell.lost_sessions,
+                long_waits: cell.long_waits,
+                long_waits_asked: cell.long_waits_asked,
             })
             .collect();
         weeks.push(Week {
@@ -434,16 +447,16 @@ pub fn week_markdown(week: &Week) -> String {
         if week.partial { ", partial" } else { "" }
     );
     if week.projects.is_empty() {
-        text.push_str("Nothing merged, quiet or lost.\n\n");
+        text.push_str("Nothing merged, quiet, lost or waiting.\n\n");
     } else {
         text.push_str(
-            "| project | merged | untouched | touches/item | asks/item | quiet h | lost tasks | lost sessions | $/item |\n\
-             |---|---|---|---|---|---|---|---|---|\n",
+            "| project | merged | untouched | touches/item | asks/item | quiet h | lost tasks | lost sessions | long waits | $/item |\n\
+             |---|---|---|---|---|---|---|---|---|---|\n",
         );
         for project in &week.projects {
             let _ = writeln!(
                 text,
-                "| {} | {} | {} of {} ({}) | {} | {} | {:.1} ({} gaps) | {} | {} | {} |",
+                "| {} | {} | {} of {} ({}) | {} | {} | {:.1} ({} gaps) | {} | {} | {} | {} |",
                 project.project,
                 project.items.merged,
                 project.items.untouched,
@@ -455,6 +468,7 @@ pub fn week_markdown(week: &Week) -> String {
                 project.quiet_gaps,
                 project.lost_tasks,
                 project.lost_sessions,
+                project.long_waits,
                 project
                     .items
                     .micros_per_item
@@ -649,6 +663,45 @@ mod tests {
         assert_eq!(
             json["tick"]["tick_ms_per_hour"], 140_000,
             "both ran in one hour"
+        );
+    }
+
+    #[test]
+    fn long_waits_show_per_project_and_week_in_json_and_text() {
+        let dir = crate::test_tmp::tempdir();
+        let path = dir.path().join("state.db");
+        let store = Store::open(&path).expect("a store");
+        rusqlite::Connection::open(&path)
+            .expect("a second connection")
+            .execute_batch(
+                "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');
+                 INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+                     VALUES (1, 'demo', 'a', 'code', 'failed', 'sonnet', 'b.md', 'now', 'now');
+                 INSERT INTO events (at, actor, task_id, type, data)
+                     VALUES ('2026-12-09T10:00:00.000Z', 'tick', 1, 'transition', '{\"to\":\"failed\"}'),
+                            ('2026-12-09T11:00:00.000Z', 'tick', 1, 'transition', '{\"to\":\"closing\"}'),
+                            ('2026-12-09T12:00:00.000Z', 'tick', 1, 'transition', '{\"to\":\"closed\"}');
+                 INSERT INTO asks (task_id, kind, question, options, state, created_at)
+                     VALUES (1, 'question', 'q', '[]', 'open', '2026-12-09T10:10:00.000Z');",
+            )
+            .expect("the rows");
+        let found = report(&store, &UsageConfig::default(), None).expect("a report");
+        let week = found
+            .weeks
+            .iter()
+            .find(|week| week.monday == "2026-12-07")
+            .expect("the week of the wait");
+        let json = serde_json::to_value(week).expect("json");
+        assert_eq!(json["projects"][0]["long_waits"], 2, "both waits");
+        assert_eq!(
+            json["projects"][0]["long_waits_asked"], 1,
+            "only the first has an ask"
+        );
+        let text = week_markdown(week);
+        assert!(text.contains("| lost sessions | long waits |"), "{text}");
+        assert!(
+            text.contains("| demo | 0 | 0 of 0 (-) | - | - | 0.0 (0 gaps) | 0 | 0 | 2 | - |"),
+            "{text}"
         );
     }
 
