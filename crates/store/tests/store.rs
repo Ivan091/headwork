@@ -3475,6 +3475,39 @@ fn the_installed_commit_is_read_from_the_newest_update_event() {
 }
 
 #[test]
+fn the_runaway_and_reap_migration_resolves_their_open_findings_only() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "INSERT INTO findings (key, rule, detail, first_at) VALUES
+             ('runaway:a', 'runaway', '{}', 'now'), ('reap-stray:1', 'reap-stray', '{}', 'now'),
+             ('disk-warn:c', 'disk-warn', '{}', 'now');
+         ALTER TABLE machine ADD COLUMN runaway_sampled_at TEXT; PRAGMA user_version = 82;",
+    )
+    .unwrap();
+    drop(conn);
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let texts = |sql: &str| -> Vec<String> {
+        let mut statement = conn.prepare(sql).unwrap();
+        let rows = statement.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(
+        texts("SELECT key FROM findings WHERE resolved_at IS NULL"),
+        ["disk-warn:c"]
+    );
+    assert_eq!(
+        texts(
+            "SELECT json_extract(data, '$.key') FROM events WHERE type = 'finding-cleared' ORDER BY id"
+        ),
+        ["runaway:a", "reap-stray:1"]
+    );
+}
+
+#[test]
 fn the_ask_kind_migration_keeps_every_ask_and_allows_input() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
