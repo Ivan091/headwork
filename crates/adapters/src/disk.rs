@@ -1,13 +1,10 @@
-//! Disks: free space of a volume and the size of files under a folder, for the tick's disk and runaway checks.
+//! Disks: free space of a volume, for the tick's disk check.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::path::{Component, Path, PathBuf};
-
-/// The most directory entries one scan visits, so a huge tree cannot stall a tick.
-pub const SCAN_LIMIT: usize = 1_000_000;
+use std::path::{Component, Path};
 
 /// Free space of volumes.
 pub trait Disks: fmt::Debug {
@@ -75,36 +72,4 @@ pub fn volume_of(path: &Path) -> String {
         Some(Component::Prefix(prefix)) => prefix.as_os_str().to_string_lossy().to_uppercase(),
         Some(_) | None => "/".to_owned(),
     }
-}
-
-/// Every file under `root` of at least `floor` bytes, with its size. Links are not followed, unreadable entries are
-/// skipped, and at most [`SCAN_LIMIT`] entries are visited.
-#[must_use]
-pub fn large_files(root: &Path, floor: u64) -> Vec<(PathBuf, u64)> {
-    let mut found = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    let mut visited = 0_usize;
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            visited += 1;
-            if visited > SCAN_LIMIT {
-                return found;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file()
-                && let Ok(meta) = entry.metadata()
-                && meta.len() >= floor
-            {
-                found.push((entry.path(), meta.len()));
-            }
-        }
-    }
-    found
 }

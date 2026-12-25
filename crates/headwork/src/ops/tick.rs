@@ -3,7 +3,7 @@
 //!
 //! Recording what happened is bookkeeping and always runs: a spawn that timed out, a pane that vanished, a pull
 //! request that merged, the queue, answers to the tick's own asks. Ending things (processes, merged tasks past their
-//! grace, runaway writers) is enforcement and runs only for a [`TickStage`] that acts; in shadow mode the tick reports each as
+//! grace) is enforcement and runs only for a [`TickStage`] that acts; in shadow mode the tick reports each as
 //! a `shadow` finding and acts on none. The exceptions are the stages of [`TickStage`], fixed in code: the checked
 //! close of a merged task past its grace and the ending of a closing task's own session act; the others stay in shadow
 //! mode. A finding that stands is logged once and cleared when it ends.
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use headwork_adapters::disk::{Disks, large_files, volume_of};
+use headwork_adapters::disk::{Disks, volume_of};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{Choice, Key, SurfaceId, TerminalHost, WorkspaceId};
 use headwork_core::backlog::{BlockReason, ItemStatus, block_note_from_error};
@@ -21,7 +21,7 @@ use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
 use headwork_core::tick_cadence::Pass;
-use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, TickStage};
+use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, TickStage};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, PullState, SessionState, TaskShape, TaskState,
     Trigger, UnsettledFallback,
@@ -345,18 +345,6 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
 pub struct TickCache {
     host_up: Option<bool>,
     queue_paused: bool,
-    runaway_walked: bool,
-}
-
-/// How long the loop leaves between two walks of the watched folders for runaway files.
-pub const RUNAWAY_WALK_EVERY_S: u64 = 3600;
-
-impl TickCache {
-    /// Whether the loop has walked for runaway files since it started: the first walk after a start is never skipped.
-    #[must_use]
-    pub const fn has_walked_runaway(&self) -> bool {
-        self.runaway_walked
-    }
 }
 
 /// Runs one pass of the tick: every stage for [`Pass::Full`], only the fast stages (`headwork_core::tick_cadence`) for
@@ -382,8 +370,6 @@ pub fn tick_pass(
         t: tick_env,
         limits: tick_env.limits,
         pass,
-        runaway_walked_before: cache.runaway_walked,
-        runaway_walked: false,
         seen: BTreeMap::new(),
         stopped: Vec::new(),
         report: TickReport {
@@ -419,7 +405,6 @@ pub fn tick_pass(
     run.stage("reviews", Run::reviews)?;
     run.stage("gates", Run::gates)?;
     run.stage("disks", Run::disks)?;
-    run.stage("runaway", Run::runaway)?;
     run.stage("reap", Run::reap)?;
     run.stage("quiet", Run::quiet)?;
     run.stage("many_sessions", Run::many_sessions)?;
@@ -444,7 +429,6 @@ pub fn tick_pass(
     run.stage("hooks", Run::hooks)?;
     cache.host_up = Some(run.report.host_up);
     cache.queue_paused = run.report.queue_paused;
-    cache.runaway_walked |= run.runaway_walked;
     if pass == Pass::Full {
         run.sweep(FindingId::TickError)?;
         run.sweep(FindingId::TickHung)?;
@@ -464,8 +448,6 @@ struct Run<'a, 'b> {
     t: &'a TickEnv<'b>,
     limits: Limits,
     pass: Pass,
-    runaway_walked_before: bool,
-    runaway_walked: bool,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
     report: TickReport,
@@ -2754,8 +2736,8 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// The folders of the tasks that hold or may hold one; a task whose folder cannot be worked out is left out and recorded
-    /// as `tick-error:live-dirs:<id>`, its findings of `rules` kept.
-    fn live_dirs(&mut self, rules: &[FindingId]) -> Result<Vec<(PathBuf, Task)>> {
+    /// as `tick-error:live-dirs:<id>`.
+    fn live_dirs(&mut self) -> Result<Vec<(PathBuf, Task)>> {
         let mut out = Vec::new();
         for state in [
             TaskState::Spawning,
@@ -2767,7 +2749,7 @@ impl<'b> Run<'_, 'b> {
         .chain(RUNNING)
         {
             let ids = self.store.tasks_in(state)?;
-            self.each_task("live-dirs", rules, ids, |run, id| {
+            self.each_task("live-dirs", &[], ids, |run, id| {
                 let task = run.store.task(id)?;
                 if !task.in_main {
                     out.push((run.env().task_dir(&task)?, task));
@@ -2915,7 +2897,7 @@ impl<'b> Run<'_, 'b> {
                 .values()
                 .map(|p| env.home.expand(&p.main)),
         );
-        paths.extend(self.live_dirs(&[])?.into_iter().map(|(dir, _)| dir));
+        paths.extend(self.live_dirs()?.into_iter().map(|(dir, _)| dir));
         let mut volumes: BTreeMap<String, PathBuf> = BTreeMap::new();
         for path in paths.into_iter().filter(|p| p.exists()) {
             volumes.entry(volume_of(&path)).or_insert(path);
@@ -3004,110 +2986,6 @@ impl<'b> Run<'_, 'b> {
             }
         }
         self.sweep(FindingId::ReapStray)
-    }
-
-    fn runaway(&mut self) -> Result<()> {
-        let sampled_s = self.store.file_samples_age_s()?;
-        let due =
-            !self.runaway_walked_before || sampled_s.is_none_or(|age| age >= RUNAWAY_WALK_EVERY_S);
-        if !due {
-            return Ok(());
-        }
-        let dirs = self.live_dirs(&[FindingId::Runaway])?;
-        let mut roots: Vec<PathBuf> = self
-            .env()
-            .config
-            .watch
-            .roots
-            .iter()
-            .map(|root| {
-                self.env()
-                    .home
-                    .expand(&root.replace("{temp}", &slashed(self.t.temp)))
-            })
-            .chain(dirs.iter().map(|(dir, _)| dir.clone()))
-            .filter(|root| root.is_dir())
-            .collect();
-        roots.sort();
-        roots.dedup();
-        let before = self.store.file_samples()?;
-        let elapsed = sampled_s.unwrap_or(watch::MIN_INTERVAL_S);
-        let mut after = BTreeMap::new();
-        for root in &roots {
-            for (path, size) in large_files(root, self.limits.sample_floor()) {
-                after.insert(slashed(&path), size);
-            }
-        }
-        for (path, size) in &after {
-            let Some(why) = watch::runaway(*size, before.get(path).copied(), elapsed, &self.limits)
-            else {
-                continue;
-            };
-            self.runaway_file(path, why, &dirs)?;
-        }
-        self.store.replace_file_samples(&after)?;
-        self.runaway_walked = true;
-        self.sweep(FindingId::Runaway)
-    }
-
-    fn runaway_file(&mut self, path: &str, why: Runaway, dirs: &[(PathBuf, Task)]) -> Result<()> {
-        let lower = path.to_lowercase();
-        let owner = dirs.iter().find(|(dir, _)| {
-            let dir = slashed(dir).to_lowercase();
-            lower.starts_with(&format!("{}/", dir.trim_end_matches('/')))
-        });
-        let volume_stopped = self.stopped.contains(&volume_of(Path::new(path)));
-        let (live, task) = owner.map_or((false, None), |(_, task)| {
-            (
-                RUNNING.contains(&task.state) || task.state == TaskState::Spawning,
-                Some(task.clone()),
-            )
-        });
-        let wants_end = task.is_some() && (!live || volume_stopped);
-        let (status, ended) = match (&task, wants_end, self.acts(TickStage::RunawayKill)) {
-            (Some(task), true, true) => match self.end_runaway_writer(task.id) {
-                Ok(Some(any)) => (Status::Applied, any),
-                Ok(None) => (Status::Standing, false),
-                Err(error) => {
-                    self.error(
-                        &format!("runaway:{}", task.id),
-                        Some(task.id),
-                        &format!("{error:#}"),
-                    )?;
-                    (Status::Standing, false)
-                }
-            },
-            (Some(_), true, false) => (Status::Shadow, false),
-            _ => (Status::Standing, false),
-        };
-        let (kind, bytes) = match why {
-            Runaway::Growth(bytes) => ("growth", bytes),
-            Runaway::Size(bytes) => ("size", bytes),
-        };
-        let detail = serde_json::json!({
-            "path": path, "kind": kind, "bytes": bytes, "ended_processes": ended,
-            "task": task.as_ref().map(|t| t.name.to_string()),
-        });
-        let notice = format!(
-            "Runaway file {path}: {kind} of {} MB",
-            bytes / (1024 * 1024)
-        );
-        self.standing(
-            &format!("runaway:{path}"),
-            FindingId::Runaway,
-            task.as_ref().map(|t| t.id),
-            status,
-            &detail,
-            Some(&notice),
-        )
-        .map(drop)
-    }
-
-    fn end_runaway_writer(&self, id: TaskId) -> Result<Option<bool>> {
-        self.store
-            .session_of(id)?
-            .map(|session| self.end_processes(Some(id), &session))
-            .transpose()
     }
 
     fn many_sessions(&mut self) -> Result<()> {

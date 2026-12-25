@@ -30,14 +30,14 @@ child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `dig
 `launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
 `headwork tick --nudge` does it, and so do the stop and session-end hooks and a console write that starts a task or answers an ask.
 A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
-pass starts none in a quiet state. `runaway` keeps dividing by the time since its own last walk, which runs at most once an hour and on the first pass after a start.
+pass starts none in a quiet state.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`), and inside a stage one task's failure does not stop the other tasks (`docs/internals.md`, "The tick loop"). `gh` and Zellij
 calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Four stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The fourth, `quiet`, types one line into an idle prompt and tells the user (`docs/quiet-workers.md`). Reaping strays, runaway kills, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
+Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Four stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The fourth, `quiet`, types one line into an idle prompt and tells the user (`docs/quiet-workers.md`). Reaping strays, the closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -158,7 +158,7 @@ push = "failures"
 
 - `all` (the default): every finding that carries a notice pushes, as before.
 - `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
-  disk stop, runaway file, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
+  disk stop, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
   and epic or item runner trouble. Every other finding (`merged-idle`, `rules-stale`,
   ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
   `finding_hours`, but pushes nothing.

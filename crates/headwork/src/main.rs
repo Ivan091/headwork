@@ -164,7 +164,7 @@ enum Command {
         #[command(subcommand)]
         action: CommentAction,
     },
-    /// Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, runaway files, stuck
+    /// Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, stuck
     /// sessions and asks. Meant to run every few minutes from a scheduler.
     Tick {
         #[arg(long, conflicts_with = "uninstall", help = Platform::current().tick_install_help())]

@@ -6,7 +6,7 @@ Epic #604, part 5. The user decided on 2026-12-11 that every guard rule and ever
   stripped and warns once per config hash. `HooksConfig::enforces(rule)` is `rule.mode() == Enforce`.
 - The tick's acting stages each have a mode in code, `TickStage::acts` in `crates/core/src/watch.rs`. `MergedGrace`,
   `ReportedDone` and `ClosingSession` act, as `docs/decisions/2026-12-09-tick-stage-modes-in-code.md` fixed. The stages that read
-  `enforce` before keep today's default (`enforce = false`) as an explicit shadow mode: `ReapStray`, `RunawayKill`,
+  `enforce` before keep today's default (`enforce = false`) as an explicit shadow mode: `ReapStray`,
   `StuckLadder`, `Nudge`, `DroppedClose`, `SpawnTimeout` and `ReviewWatch`. No decision record named any of them acting.
 - `doctor` drops the `enforce` switch and its wording. The tick checks (`tick`, `tick-agent`, `tick-task`, `tick-loop`) warn when
   the tick is missing or stale in every case, because the closing stages always act and need it; they said "not needed in shadow

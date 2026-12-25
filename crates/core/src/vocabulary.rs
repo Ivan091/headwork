@@ -949,8 +949,6 @@ text_enum!(
         DiskWarn => "disk-warn",
         /// Free disk space fell below the stop level.
         DiskStop => "disk-stop",
-        /// A file grew too fast or is too large.
-        Runaway => "runaway",
         /// A working session made no move for too long.
         Stuck => "stuck",
         /// A queued task waits on a dependency that will never be merged.
@@ -1051,7 +1049,6 @@ impl FindingId {
                 | Self::PaneLost
                 | Self::WorktreeRefused
                 | Self::DiskStop
-                | Self::Runaway
                 | Self::DeadDependency
                 | Self::TrustPrompt
                 | Self::ReviewFailed

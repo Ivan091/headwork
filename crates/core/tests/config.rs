@@ -269,6 +269,20 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
 }
 
 #[test]
+fn a_config_naming_a_deleted_rule_and_its_keys_still_loads() {
+    let text = "[watch]
+growth_limit_gb_per_min = 1
+file_limit_gb = 20
+roots = [\"{temp}\"]
+[watch.retell_after_h_by_rule]
+runaway = 1
+";
+    let (config, hits) = Config::parse_reporting(text, "old").unwrap();
+    assert!(config.watch.retell_after_h_by_rule.is_empty(), "stripped");
+    assert_eq!(hits.len(), 4, "{hits:?}");
+}
+
+#[test]
 fn unknown_keys_are_refused() {
     let error = Config::parse("[machine]\nmax_kids = 3\n", "typo").unwrap_err();
     assert!(matches!(error, ConfigError::Parse { .. }), "{error}");

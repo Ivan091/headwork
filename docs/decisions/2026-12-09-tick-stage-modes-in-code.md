@@ -4,8 +4,8 @@ Backlog #522 (merged tasks stayed open). The user's choices of 2026-12-08.
 
 - The tick's acting stages get a mode fixed in code, like `RuleId::mode` (`docs/decisions/2026-12-04-guard-rule-modes-in-code.md`):
   `TickStage::acts(enforce)` in `crates/core/src/watch.rs`. `MergedGrace` (the checked close of a merged, clean, idle task past its
-  grace) and `ClosingSession` (`close_one` ending a closing task's own session and processes) always act. Reaping strays, runaway
-  kills, nudges and the closing of dropped tasks stay behind `[hooks] enforce`, which is off on this machine.
+  grace) and `ClosingSession` (`close_one` ending a closing task's own session and processes) always act. Reaping strays,
+  nudges and the closing of dropped tasks stay behind `[hooks] enforce`, which is off on this machine.
 - Reason: both stages are the same checked close `done` makes and touch only the task's own session and worktree. With `enforce` off
   four clean merged tasks sat on `merged-grace` shadow findings for a day.
 - A grace close that is refused only for `ReportMissing` first stores the merged pull request's URL, title, body and commit

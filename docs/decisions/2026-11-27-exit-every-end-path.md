@@ -43,6 +43,5 @@ Choices taken:
   counts a session gone once the host no longer shows it in that pane (a host that stops answering counts as showing
   it), then closes the panes as before; `restored-pane-closed` records `exited`. A restored pane thus costs up to one
   ladder at resume.
-- Not covered: a runaway file on a stopped volume still ends the owning session at once, since waiting up to 45 s while
-  a disk fills is the worse harm; helper tabs (`helper_tab`) run whatever the worker asked for, usually no Remote
+- Not covered: helper tabs (`helper_tab`) run whatever the worker asked for, usually no Remote
   Control session, and are closed as before.

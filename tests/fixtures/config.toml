@@ -1,9 +1,6 @@
 [machine]
 push = "claude"
 
-[watch]
-roots = ["~/.claude/projects", "{temp}", "S:/Code"]
-
 [project.me-sim]
 main = "S:/Code/me-sim/me-sim"
 worktree_new = "scripts/worktree.sh new {slug}"
