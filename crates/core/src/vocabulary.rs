@@ -960,7 +960,8 @@ text_enum!(
         AskStale => "ask-stale",
         /// A starting session stopped at Claude Code's folder trust prompt and the user is asked.
         TrustPrompt => "trust-prompt",
-        /// A review ended `failed` because its reviewer part could not be started or reopened; it stands while the lead is open and no newer review
+        /// A review ended `failed` because its reviewer part could not be started or reopened; it stands while the
+        /// lead is open and no newer review
         /// exists.
         ReviewFailed => "review-failed",
         /// A disputed finding was settled without the user: kept, or accepted on a citation, by the reviewer, or by the tick in

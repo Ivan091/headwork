@@ -939,7 +939,8 @@ impl Aftermath {
 }
 
 /// A change that moved its item but whose spawn failed, whose task runs unlinked or whose task's start errored answers
-/// 500 with the change and why; a start that is not confirmed yet is no failure. A change with no task of its own (an epic's start, whose pump starts its
+/// 500 with the change and why; a start that is not confirmed yet is no failure. A change with no task of its own
+/// (an epic's start, whose pump starts its
 /// children) only warns of errored starts.
 fn changed(change: &Change) -> Result<WriteAnswer> {
     let mut after = Aftermath::default();
