@@ -53,8 +53,8 @@ back. A `keep` task gives up its place only while nothing but gated jobs runs. N
   counts as typed even when Enter then fails, which is a `tick-error` (`quiet-line:<session>`); a pane that refuses the text is
   tried again. A session with no pane or one that cannot be read gets no line, but the push. The event is `nudge` (older builds also wrote `quiet-nudge`).
 - The push names the task, the cause and the next action, and is logged as `quiet-push`. It goes out whatever `[notify] push`
-  says. While the host is down nothing is judged and a push that falls due goes out once the host answers; a push the host does
-  not take is held like other notices.
+  says. While the host cannot be run no session with a pane is judged and a push that falls due goes out once it runs again; a
+  push the host does not take is not repeated before the next one is due.
 - A `merged` task and one that hangs in `closing` get the push and no line. A `closing` task keeps its place.
 
 ## The times beside it

@@ -341,7 +341,6 @@ fn tick_runs_on_an_empty_store() {
         json.get("enforce").is_none(),
         "the report has no enforce switch"
     );
-    assert_eq!(json["host_up"], false, "the host is not there");
     assert!(home.path().join("tick.lock").exists(), "the lock file");
 }
 

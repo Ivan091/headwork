@@ -103,7 +103,7 @@ pub struct Leftovers {
     /// Reviews left `requested` that were started or cancelled.
     pub unstarted: Vec<UnstartedAction>,
     /// A review the look could not handle, with why; the others were handled all the same.
-    pub errors: Vec<(i64, String)>,
+    pub errors: Vec<(i64, anyhow::Error)>,
 }
 
 /// Closes the reviewer parts finished reviews left open, and starts or cancels the reviews left `requested`.
@@ -121,7 +121,7 @@ pub fn tidy(store: &mut Store, env: &Env<'_>) -> Result<Leftovers> {
         match close_part(store, env, review) {
             Ok(Some(closed)) => leftovers.closed.push(closed),
             Ok(None) => {}
-            Err(error) => leftovers.errors.push((id, format!("{error:#}"))),
+            Err(error) => leftovers.errors.push((id, error)),
         }
     }
     let given_up: Vec<i64> = store
@@ -134,7 +134,7 @@ pub fn tidy(store: &mut Store, env: &Env<'_>) -> Result<Leftovers> {
         match settle_unstarted(store, env, review, given_up.contains(&id)) {
             Ok(Some(action)) => leftovers.unstarted.push(action),
             Ok(None) => {}
-            Err(error) => leftovers.errors.push((id, format!("{error:#}"))),
+            Err(error) => leftovers.errors.push((id, error)),
         }
     }
     Ok(leftovers)

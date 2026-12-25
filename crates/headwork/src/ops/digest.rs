@@ -79,12 +79,12 @@ pub fn section(store: &Store, config: &Config) -> String {
 ///
 /// # Errors
 ///
-/// Returns the store's failure.
+/// Returns the store's or `notify`'s failure; a digest `notify` refused is not logged, so it is tried again.
 pub fn push_due(
     store: &Store,
     config: &Config,
     actor: Actor,
-    notify: impl FnOnce(&str),
+    notify: impl FnOnce(&str) -> Result<()>,
 ) -> Result<Option<String>> {
     if !config.digest.push || !store.digest_push_due(config.digest.push_hour)? {
         return Ok(None);
@@ -94,7 +94,7 @@ pub fn push_due(
         return Ok(None);
     }
     let text = digest.render();
-    notify(&text);
+    notify(&text)?;
     store.append_event(
         actor,
         None,

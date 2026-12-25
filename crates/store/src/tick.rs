@@ -1501,7 +1501,7 @@ mod kind_event_tests {
                     Actor::Tick,
                     None,
                     None,
-                    "notice-held",
+                    "sample-kind",
                     &serde_json::json!({ "text": text }),
                 )
                 .unwrap();
@@ -1509,14 +1509,14 @@ mod kind_event_tests {
                 .append_event(Actor::Tick, None, None, "other", &serde_json::json!({}))
                 .unwrap();
         }
-        let all = store.events_of_kind_after("notice-held", 0, 10).unwrap();
+        let all = store.events_of_kind_after("sample-kind", 0, 10).unwrap();
         let texts: Vec<&str> = all
             .iter()
             .map(|event| event.data["text"].as_str().unwrap())
             .collect();
         assert_eq!(texts, ["a", "b"], "only the kind, oldest first");
         let rest = store
-            .events_of_kind_after("notice-held", all[0].id, 10)
+            .events_of_kind_after("sample-kind", all[0].id, 10)
             .unwrap();
         assert_eq!(rest.len(), 1, "after the cursor");
         assert_eq!(rest[0].data["text"], "b");

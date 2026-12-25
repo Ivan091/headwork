@@ -6779,54 +6779,6 @@ fn an_outbox_line_is_pushed_once_with_no_notice() {
     assert_eq!(pushed(&w), 1, "not sent again");
 }
 
-#[test]
-fn a_notice_made_while_the_host_is_down_is_sent_once_it_answers() {
-    let mut w = world_off();
-    let task = spawn_task(&mut w, "sand");
-    run_tick(&mut w);
-    w.host.set_down(true);
-    w.limits.spawn_timeout = 0;
-    let report = run_tick(&mut w);
-    assert!(!report.host_up, "the host is down");
-    assert_eq!(
-        state(&w, &task),
-        TaskState::Failed,
-        "the timeout is recorded"
-    );
-    assert!(!notified(&w, "demo-sand"), "nothing to send it through yet");
-    assert_eq!(count(&w, headwork::ops::tick::EVENT_NOTICE_HELD), 1, "held");
-    w.host.set_down(false);
-    run_tick(&mut w);
-    assert_eq!(
-        told(&w, "demo-sand: its session did not start"),
-        1,
-        "sent once the host answers"
-    );
-    run_tick(&mut w);
-    assert_eq!(
-        told(&w, "demo-sand: its session did not start"),
-        1,
-        "sent once"
-    );
-}
-
-#[test]
-fn a_fast_pass_pings_a_host_cached_down_and_logs_it_coming_back() {
-    let mut w = world_off();
-    let mut cache = TickCache::default();
-    w.host.set_down(true);
-    let report = run_pass(&mut w, Pass::Full, &mut cache);
-    assert!(!report.host_up, "down at the full pass");
-    assert_eq!(count(&w, "host-down"), 1, "logged down");
-    w.host.set_down(false);
-    let report = run_pass(&mut w, Pass::Fast, &mut cache);
-    assert!(report.host_up, "the fast pass asked again");
-    assert_eq!(count(&w, "host-up"), 1, "logged back");
-    let before = outside_calls(&w);
-    run_pass(&mut w, Pass::Fast, &mut cache);
-    assert_eq!(outside_calls(&w), before, "a host cached up is not asked");
-}
-
 fn running_epic_with_skipped_child(w: &mut World) -> (i64, i64) {
     use headwork_core::backlog::{
         BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, Target,
@@ -7028,9 +6980,8 @@ fn a_fast_pass_asks_the_host_and_github_nothing_and_leaves_the_slow_stages() {
     let stamp = w.store.last_tick_age_s().unwrap();
     assert!(stamp.is_some(), "the full pass stamps the tick");
     let before = outside_calls(&w);
-    let report = run_pass(&mut w, Pass::Fast, &mut cache);
+    run_pass(&mut w, Pass::Fast, &mut cache);
     assert_eq!(outside_calls(&w), before, "no host call and no lookup");
-    assert!(report.host_up, "the host answer of the full pass is reused");
     assert_eq!(
         state(&w, &task),
         after_full,
@@ -8417,15 +8368,15 @@ mod comment_sessions {
     }
 
     #[test]
-    fn nothing_is_relaunched_or_filed_while_the_host_is_down() {
+    fn nothing_is_relaunched_or_filed_while_the_host_cannot_run() {
         let (mut w, task) = interrupted_from_review("");
         w.git
             .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
-        w.host.set_down(true);
+        w.host.set_unrunnable(true);
         run_tick(&mut w);
-        assert_eq!(count(&w, "pr-comment-relaunch"), 0, "host down");
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0, "the host cannot run");
         assert_eq!(state(&w, &task), TaskState::Interrupted, "not failed");
-        w.host.set_down(false);
+        w.host.set_unrunnable(false);
         run_tick(&mut w);
         assert_eq!(count(&w, "pr-comment-relaunch"), 1, "back up");
     }
@@ -8581,29 +8532,78 @@ fn lose_two(w: &mut World) -> (Task, Task) {
 }
 
 #[test]
-fn a_host_that_comes_back_is_a_machine_loss_and_its_lost_task_resumes_over_the_cap() {
-    let mut w = world();
-    let (task, _) = working(&mut w, "sand");
-    w.host.set_down(true);
+fn a_host_that_cannot_run_is_one_tick_error_and_loses_and_fails_no_task() {
+    let mut w = world_with(true);
+    w.limits.closing_grace = 0;
+    let (first, _) = working(&mut w, "sand");
+    let (second, _) = working(&mut w, "clay");
+    let (third, _) = working(&mut w, "snow");
+    let (fourth, _) = working(&mut w, "hail");
+    close_pane(&w, &third);
+    close_pane(&w, &fourth);
     run_tick(&mut w);
-    run_tick(&mut w);
-    assert_eq!(count(&w, "host-down"), 1, "told once");
-    assert_eq!(count(&w, "machine-loss"), 0, "still down");
-    close_pane(&w, &task);
-    w.host.set_down(false);
-    run_tick(&mut w);
-    assert_eq!(count(&w, "machine-loss"), 1, "host back");
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "interrupted");
-    recent_auto_resume(&w, &task);
-    interrupted_for(&w, &task, 100);
-    run_tick(&mut w);
+    for task in [&third, &fourth] {
+        assert_eq!(state(&w, task), TaskState::Interrupted);
+        interrupted_for(&w, task, 3600);
+    }
+    let spawning = [spawn_task(&mut w, "rain"), spawn_task(&mut w, "mist")];
+    let child = sleeper();
+    let lingering = child.id();
+    w.children.push(child);
+    let closing = [
+        ("mud", lingering),
+        ("dew", FAKE_PID_BASE),
+        ("fog", FAKE_PID_BASE + 1),
+    ]
+    .map(|(slug, pid)| closing_with(&mut w, slug, pid));
+    let losses = count(&w, "machine-loss");
+    w.host.set_unrunnable(true);
+    let report = run_tick(&mut w);
     assert_eq!(
-        state(&w, &task),
-        TaskState::Spawning,
-        "resumed over the cap"
+        w.store.open_finding_keys(FindingId::TickError).unwrap(),
+        ["tick-error:host"]
     );
+    let errors = rules(&report)
+        .into_iter()
+        .filter(|(rule, _)| *rule == FindingId::TickError)
+        .count();
+    assert_eq!(errors, 1, "{:?}", report.lines);
+    assert_eq!(state(&w, &first), TaskState::Working);
+    assert_eq!(state(&w, &second), TaskState::Working);
+    for task in [&third, &fourth] {
+        assert_eq!(state(&w, task), TaskState::Interrupted, "not failed");
+    }
+    for task in &spawning {
+        assert_eq!(state(&w, task), TaskState::Spawning);
+    }
+    for task in &closing {
+        assert_ne!(state(&w, task), TaskState::Failed);
+    }
+    assert_eq!(count(&w, "machine-loss"), losses, "none added");
+    w.host.set_unrunnable(false);
     run_tick(&mut w);
-    assert_eq!(count(&w, "machine-loss"), 1, "logged once");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::TickError)
+            .unwrap()
+            .is_empty(),
+        "cleared once the host runs"
+    );
+    for task in [&third, &fourth] {
+        assert_eq!(state(&w, task), TaskState::Spawning, "resumed then");
+    }
+}
+
+#[test]
+fn local_evidence_still_marks_a_task_lost_while_the_host_cannot_run() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    w.store
+        .set_session_state(&session, SessionState::Ended, Actor::Tick)
+        .unwrap();
+    w.host.set_unrunnable(true);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted);
 }
 
 #[test]
@@ -9288,19 +9288,19 @@ mod quiet_stage {
         let mut w = world();
         let (task, _, _) = quiet_session(&mut w, "sand");
         after(&mut w, 21);
-        w.host.set_down(true);
+        w.host.set_unrunnable(true);
         after(&mut w, 20);
         run_tick(&mut w);
         assert!(pushes(&w, &task).is_empty(), "{:?}", w.host.calls());
         assert_eq!(open_stalls(&w), 1, "the stall is kept");
-        w.host.set_down(false);
+        w.host.set_unrunnable(false);
         run_tick(&mut w);
         run_tick(&mut w);
         assert_eq!(pushes(&w, &task).len(), 1, "{:?}", w.host.calls());
     }
 
     #[test]
-    fn a_push_the_host_does_not_take_is_held_and_told_once() {
+    fn a_push_the_host_does_not_take_is_not_repeated_every_pass() {
         let mut w = world();
         let (task, _, _) = quiet_session(&mut w, "sand");
         after(&mut w, 21);
@@ -9309,9 +9309,8 @@ mod quiet_stage {
         for _ in 0..3 {
             run_tick(&mut w);
         }
-        assert_eq!(count(&w, "notice-held"), 1, "held once");
         assert_eq!(count(&w, "quiet-push"), 1, "one push");
-        assert_eq!(pushes(&w, &task).len(), 2, "tried, then sent as held");
+        assert_eq!(pushes(&w, &task).len(), 1, "{:?}", w.host.calls());
     }
 
     #[test]
@@ -10854,7 +10853,7 @@ fn lost_candidate(w: &mut World, task: &Task, session: &str, label: &str, restar
 }
 
 #[test]
-fn a_host_loss_that_kills_a_job_has_the_tick_start_it_again_but_a_job_that_finished_before_stays_done()
+fn a_machine_loss_that_kills_a_job_has_the_tick_start_it_again_but_a_job_that_finished_before_stays_done()
  {
     let mut w = world();
     let (task, session) = working(&mut w, "sand");
@@ -10863,18 +10862,19 @@ fn a_host_loss_that_kills_a_job_has_the_tick_start_it_again_but_a_job_that_finis
     assert_eq!(
         w.store.job(finished).unwrap().unwrap().state,
         headwork_core::JobState::Done,
-        "ended with the host up: done"
+        "ended with no loss: done"
     );
     let killed = lost_candidate(&mut w, &task, &session, "killed", true);
     let once = lost_candidate(&mut w, &task, &session, "once", false);
-    w.host.set_down(true);
-    run_tick(&mut w);
-    assert_eq!(
-        w.store.job(killed).unwrap().unwrap().state,
-        headwork_core::JobState::Running,
-        "not judged while the host is down"
-    );
-    w.host.set_down(false);
+    w.store
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            "machine-loss",
+            &serde_json::json!({}),
+        )
+        .unwrap();
     run_tick(&mut w);
     let row = w.store.job(killed).unwrap().unwrap();
     assert_eq!(
@@ -10904,7 +10904,13 @@ fn the_lost_jobs_stage_holds_off_while_dispatch_is_paused_or_the_machine_is_not_
     let (task, session) = working(&mut w, "sand");
     let job = lost_candidate(&mut w, &task, &session, "killed", true);
     w.store
-        .append_event(Actor::Tick, None, None, "host-down", &serde_json::json!({}))
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            "machine-loss",
+            &serde_json::json!({}),
+        )
         .unwrap();
     w.store
         .set_machine_mode(MachineMode::Parked, Actor::User)
@@ -10934,7 +10940,13 @@ fn a_lost_job_of_an_interrupted_task_waits_for_the_task() {
     let (task, session) = working(&mut w, "sand");
     let job = lost_candidate(&mut w, &task, &session, "killed", true);
     w.store
-        .append_event(Actor::Tick, None, None, "host-down", &serde_json::json!({}))
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            "machine-loss",
+            &serde_json::json!({}),
+        )
         .unwrap();
     headwork::ops::jobs::refresh(&mut w.store, Actor::Tick).unwrap();
     w.store

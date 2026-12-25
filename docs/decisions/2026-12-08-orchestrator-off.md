@@ -12,9 +12,7 @@ after a period with it off.
 - `headwork orchestrator` refuses (`ops::launch::ORCHESTRATOR_OFF`) and points at the dashboard.
 - The tick's orchestrator sinks use only the notifier. `tell_orchestrator` takes the finding it reports (spawn timeout,
   launch retry, night resume, lost pane, merged grace, review failed) and sends the text through `notify_finding`, so
-  `[notify] push` decides whether it pushes; no notice is left in `update.json`. While the host does not answer, a
-  notice that would push is held as a `notice-held` event and sent once it answers (stage `held_notices`, cursor
-  `notice-sent`), so a lost session while wmux is down still reaches the user. A failed review respawn is told by its
+  `[notify] push` decides whether it pushes; no notice is left in `update.json`. A failed review respawn is told by its
   standing `review-failed` finding alone, so it pushes once. `wake_orchestrator` keeps its
   `notify_finding(stuck)` and types nothing into a pane. `push_outbox`'s host notification is the whole delivery. A
   tick-raised ask's reminder names `headwork` as the asker.

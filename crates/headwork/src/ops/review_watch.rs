@@ -112,7 +112,7 @@ pub struct Watched {
     /// The reviews whose reviewer part is gone, with what was done.
     pub actions: Vec<Action>,
     /// A review the watch could not handle, with why; the others were handled all the same.
-    pub errors: Vec<(i64, String)>,
+    pub errors: Vec<(i64, anyhow::Error)>,
 }
 
 /// Looks at every open review with a reviewer part and replaces or fails the ones whose part is gone.
@@ -131,7 +131,7 @@ pub fn watch(store: &mut Store, env: &Env<'_>, enforce: bool) -> Result<Watched>
         match inspect(store, env, review, enforce) {
             Ok(Some(action)) => watched.actions.push(action),
             Ok(None) => {}
-            Err(error) => watched.errors.push((id, format!("{error:#}"))),
+            Err(error) => watched.errors.push((id, error)),
         }
     }
     Ok(watched)
@@ -160,7 +160,7 @@ pub struct AskingWatch {
     pub settled: Vec<Settled>,
     /// A review the watch could not handle, with why; it is tried again on the next tick, and the others were handled
     /// all the same.
-    pub errors: Vec<(i64, String)>,
+    pub errors: Vec<(i64, anyhow::Error)>,
 }
 
 /// Settles every open review left in `asking` by an older build, at once.
@@ -181,7 +181,7 @@ pub fn settle_asking(store: &mut Store, env: &Env<'_>) -> Result<AskingWatch> {
         match settle_asked(store, env, review) {
             Ok(Some(done)) => watch.settled.push(done),
             Ok(None) => {}
-            Err(error) => watch.errors.push((id, format!("{error:#}"))),
+            Err(error) => watch.errors.push((id, error)),
         }
     }
     Ok(watch)

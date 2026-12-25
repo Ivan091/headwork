@@ -212,7 +212,6 @@ fn tick_over_a_sandbox_home_runs_reports_and_writes_nothing_outside_the_home() {
     assert!(output.status.success(), "tick: {}", stderr(&output));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["lines"].is_array(), "a report: {report}");
-    assert_eq!(report["host_up"], true, "the fake host answers");
     assert!(
         report["usage"].is_null(),
         "no transcript was read: {report}"

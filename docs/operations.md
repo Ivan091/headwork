@@ -26,10 +26,10 @@ run is a `tick-loop-run` event in `headwork log`. When the installed program is 
 schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build: the Windows launcher, at once, and launchd.
 
 The loop runs two kinds of pass. A full pass (every stage) runs every `[tick] every_s`; a fast pass runs only the stages that start no
-child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `digest`, `push_outbox`, `held_notices`, `spawn_timeouts`,
+child process when nothing is due (`asks`, `waiting`, `queue`, `digest`, `push_outbox`, `spawn_timeouts`,
 `launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
 `headwork tick --nudge` does it, and so do the stop and session-end hooks and a console write that starts a task or answers an ask.
-A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
+Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state.
 
 A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`), and inside a stage one task's failure does not stop the other tasks (`docs/internals.md`, "The tick loop"). `gh` and Zellij
@@ -366,11 +366,16 @@ recovery and nobody may be there to answer. A task with no free room (no slot, f
 later tick. Launch retry: a task that failed at its first start on a host timeout or a spawn timeout is requeued once, 60 s to 1 h later
 (`docs/internals.md`).
 
-Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when the host was found down (event `host-down`, once) and answers again, or when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
+A terminal host that cannot be run at all (`zellij` fails to start, or `ping` finds it not running) is one tick error,
+`tick-error:host`, however many stages, tasks and sessions met it. It marks no task lost on the host's word; a session whose
+process is gone is still marked lost. Automatic resumes, pull request comment relaunches and desk restarts `ping` the host
+first and do nothing while it cannot be run.
 
-Jobs and a host loss: a running job whose process vanished after a `host-down` or `machine-loss` event logged since the job was registered, last started or last seen
-alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox, while the host does not answer, so `host_loss` has
-logged the loss before any job is judged, and while the machine is not normal) first logs `job-survived` for every running job that still lives after a loss, so
+Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
+
+Jobs and a machine loss: a running job whose process vanished after a `machine-loss` event logged since the job was registered, last started or last seen
+alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox and while the
+machine is not normal) first logs `job-survived` for every running job that still lives after a loss, so
 its later normal end is `done`, then settles the gone ones: `parked` as lost (with a `lost: ` note) when it has `restart` and policy `rerun` or `checkpoint`, otherwise `failed`
 with the same note. Only the tick and a park settle gone jobs; `job_status` and `headwork jobs` show the stored state, at most a minute behind. While dispatch is
 paused lost jobs wait. The stage then starts every lost job again from its stored command line, `checkpoint` jobs first (`jobs::restart_parked`, shared with `resume`),

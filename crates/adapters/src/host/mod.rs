@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 pub use headwork_core::watch::{Cursor, Screen};
 
 impl HostError {
+    /// Whether the host program cannot be run at all, so no call on it can succeed.
+    #[must_use]
+    pub const fn cannot_run(&self) -> bool {
+        matches!(self, Self::Run { .. } | Self::NotRunning)
+    }
+
     /// Whether the host did not answer in time: the pane may exist though the command failed.
     #[must_use]
     pub const fn is_timeout(&self) -> bool {

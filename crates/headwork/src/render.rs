@@ -544,9 +544,6 @@ fn describe(event: &EventRecord) -> String {
 pub(crate) fn ticked(report: &TickReport, at: Option<&str>) -> String {
     let mut text = at.map_or_else(String::new, |time| format!("{time} "));
     text.push_str("tick");
-    if !report.host_up {
-        text.push_str(", terminal host not running");
-    }
     if report.queue_paused {
         text.push_str(", queue paused: disk nearly full");
     }

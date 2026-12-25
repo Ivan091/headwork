@@ -43,6 +43,8 @@ pub enum Outcome {
         session: String,
         /// What went wrong, naming the session.
         message: String,
+        /// Whether it failed because the terminal host cannot be run at all.
+        host_cannot_run: bool,
     },
 }
 
@@ -71,6 +73,7 @@ pub fn restart_stale(
             match restart_one(store, env, starter, now_ms, role, &row) {
                 Ok(outcome) => outcomes.extend(outcome),
                 Err(error) => outcomes.push(Outcome::Failed {
+                    host_cannot_run: super::host_cannot_run(&error),
                     message: format!("the restart of {} was not judged: {error:#}", row.rc_name),
                     session: row.id,
                 }),
@@ -115,6 +118,7 @@ fn restart_one(
             .unwrap_or_else(|| "it still runs the older build".to_owned());
         return Ok(Some(Outcome::Failed {
             session: row.id.clone(),
+            host_cannot_run: false,
             message: format!(
                 "the restart of {} onto the installed build did not work: {why}; it is not tried again for this build",
                 row.rc_name
@@ -134,6 +138,7 @@ fn restart_one(
     if silent_s < silence_needed {
         return Ok(None);
     }
+    env.host.ping()?;
     let args = detached_args(role, &row.id, Verb::Restart { fresh: false });
     let result = starter.start(&args);
     let outcome = match &result {
@@ -163,6 +168,7 @@ fn restart_one(
         Err(error) => Outcome::Failed {
             message: format!("the restart of {} did not start: {error:#}", row.rc_name),
             session: row.id.clone(),
+            host_cannot_run: false,
         },
     }))
 }

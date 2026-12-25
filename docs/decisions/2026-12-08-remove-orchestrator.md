@@ -13,7 +13,7 @@ left to do, so the code, rules, skills and docs that name it are deleted. It lan
   `Unmanaged` (usage roles). `Role` keeps its one variant `Worker`. The column `parks.orchestrator_session` and its
   migration stay; no destructive schema change.
 - The `update.json` notices and the digest injected at session start went with the orchestrator: the notifier and the
-  dashboard carry what they said. `tick` tells only the user (`tell_user`).
+  dashboard carry what they said. `tick` tells only the user (`notify_finding`).
 - A worker reports through `item_output_add` and `report`; a lead proposes backlog items with `backlog_add`. The rule
   placeholder `{parent}` names a part's lead.
 - The keys `[orchestrator]`, `hooks.orchestrator_writable` and `hooks.orchestrator_repos` are retired keys (ignored with
