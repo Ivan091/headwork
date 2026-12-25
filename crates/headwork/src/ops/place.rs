@@ -123,6 +123,7 @@ pub fn release(
     surface: &SurfaceId,
 ) -> Result<()> {
     let host = env.host;
+    host.ensure_reachable(surface)?;
     if let (Some(workspace), false) = (workspace, shape.is_part()) {
         sweep(host, workspace)?;
         let surfaces = host.surfaces(workspace)?;

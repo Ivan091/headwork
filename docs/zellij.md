@@ -274,7 +274,8 @@ for one session on 0.46.2; why it changes is not known).
   counts as possibly holding it, even beside a reachable one of that name. Closing a pane (`ensure_reachable`) takes a
   reachable session's answer, and an absent one is possibly the unknown one. Opening a workspace counts only a name that
   matches. A probe
-  that fails for another reason is an error, not "not hidden".
+  that fails for another reason is `HostError::Unreadable`, not "not hidden": the session and its panes are unknown, listings
+  over all sessions leave it out, and the tick reports it (`docs/internals.md`, "The tick loop").
 - **Refused before anything changes.** A queued task stays queued and a parked or interrupted one stays as it is
   (`TerminalHost::check_can_open`); `headwork control restart` from an administrator console ends nothing, and neither it nor
   a restart of one desk or console ends anything while the session it would open in is hidden. From an administrator

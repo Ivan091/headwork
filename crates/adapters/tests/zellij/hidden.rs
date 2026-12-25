@@ -317,32 +317,46 @@ fn the_workspaces_leave_out_a_hidden_session_in_both_modes() {
     }
 }
 
+fn assert_unread_for_boom<T: std::fmt::Debug>(result: &Result<T, HostError>) {
+    assert!(
+        matches!(result, Err(HostError::Unreadable { session, reason }) if session == "hw" && reason.contains("boom")),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn a_probe_that_fails_otherwise_is_returned_not_read_as_reachable() {
     let labels = common::tempdir();
     let listing = live(&[HIDDEN_ID]).text();
 
-    let recorder = Recorder::answering(&[&listing]).then_failing("boom");
-    let made = host(&recorder, labels.path()).ensure_workspace("hw", Path::new("."));
+    let recorder = Recorder::answering(&[&listing])
+        .then_failing("boom")
+        .then_answering(&ready())
+        .then_answering(&ready());
+    let zellij = host(&recorder, labels.path());
+    let (_, created) = zellij.ensure_workspace("hw", Path::new(".")).unwrap();
+    assert!(created, "an unreadable id of unknown name does not block");
+    let notes = zellij.take_notes();
     assert!(
-        matches!(&made, Err(HostError::Failed { message, .. }) if message == "boom"),
-        "{made:?}"
+        notes.iter().any(|note| note.contains(HIDDEN_ID)),
+        "{notes:?}"
     );
-    assert!(recorder.attached.borrow().is_empty(), "nothing is attached");
+
+    let recorder = cached_as(Recorder::answering(&[&listing]).then_failing("boom"), "hw");
+    let refused = host(&recorder, labels.path()).ensure_workspace("hw", Path::new("."));
+    assert_unreachable(&refused, Some(HIDDEN_ID));
+    assert!(recorder.attached.borrow().is_empty(), "no duplicate");
 
     let recorder = Recorder::answering(&[&listing]).then_failing("boom");
     let asked = host(&recorder, labels.path()).workspace_exists(&WorkspaceId("hw".to_owned()));
     assert!(
-        matches!(&asked, Err(HostError::Failed { message, .. }) if message == "boom"),
-        "{asked:?}"
+        matches!(&asked, Ok(false)),
+        "another id's failure: {asked:?}"
     );
 
     let recorder = Recorder::answering(&[&live(&["hw"]).text()]).then_failing("boom");
     let asked = host(&recorder, labels.path()).workspace_exists(&WorkspaceId("hw".to_owned()));
-    assert!(
-        matches!(&asked, Err(HostError::Failed { message, .. }) if message == "boom"),
-        "{asked:?}"
-    );
+    assert_unread_for_boom(&asked);
 }
 
 #[test]

@@ -190,7 +190,7 @@ impl Run<'_, '_> {
         };
         match self.env().host.read_screen(&surface, 60) {
             Ok(screen) => Ok(Some(screen)),
-            Err(error) if error.is_unreachable() => Ok(None),
+            Err(error) if error.is_unknown() => Ok(None),
             Err(error) => {
                 self.error(
                     &format!("stuck-screen:{}", look.session),

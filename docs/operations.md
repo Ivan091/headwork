@@ -32,7 +32,7 @@ child process when nothing is due (`host_loss`, `asks`, `waiting`, `queue`, `dig
 A host cached down is pinged again in every fast pass. Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state. `runaway` keeps dividing by the time since its own last walk, which runs at most once an hour and on the first pass after a start.
 
-A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh` and Zellij
+A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`), and inside a stage one task's failure does not stop the other tasks (`docs/internals.md`, "The tick loop"). `gh` and Zellij
 calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.

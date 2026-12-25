@@ -446,6 +446,21 @@ answer, re-asked in a fast pass while it is down, and `queue_paused` of the last
 once per pass. `ops/tick_wake.rs` is the nudge file `<home>/tick.wake`. `adapters/src/spawns.rs` counts child processes started
 through `timed` and the process tools; the loop prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` per pass (the three slowest stages, from `TickReport::stages`), and a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms` (`-` for a stage the pass skipped), and the `tick` header line of the pass carries the time the pass began. The `pull_requests` stage first tells the host which pull requests it will look up (`GitHost::prefetch_prs`, `ops::prs::urls_to_look_up`), and `Gh::snapshotting()` reads exactly those in one aliased query per repository instead of listing the repository (`docs/decisions/2026-12-19-targeted-pull-request-snapshot.md`). `host_loss` is the first stage and fast.
 
+**One task's error stays with that task.** `tick_pass` records a stage that fails as `tick-error:stage:<name>` and goes on with
+the next stage. A stage that loops over tasks runs each through `Run::each_task` (`spawn_timeouts`, `launch_retries`,
+`lost_sessions`, `auto_resumes`, `merged_grace`, `merged_idle`, `reported_done`, `closing`, `parts`): a task whose step fails is
+recorded as `tick-error:<stage>:<task id>`, with the stage named in kebab case, its open findings are kept from that pass's sweep,
+and the next task is handled. The key is swept by the first full pass in which the step no longer fails. A store that cannot record
+the error still ends the stage. `lost_sessions` appends `machine-loss` for the tasks it marked whatever happened to the others, and
+`close::reap` treats each closing task the same way (`tick-error:reap:<task id>`).
+
+**Unknown panes.** A Zellij session whose pane listing fails for any reason is left out of `panes()` and `surface_states()`, asked
+once in a pass, and its panes are unknown (`HostError::is_unknown`): a refused access is `Unreachable` (`hidden-session`), every
+other failure `Unreadable` (`TerminalHost::unread_sessions`, the finding `tick-error:session:<name>`, raised by the stage
+`hidden_sessions`). An unknown pane is never gone, so no task is marked lost for it, and never another program's. A close whose
+own pane is unknown finishes once the task's processes are gone and logs `pane-left-unknown`; while one runs the task stays
+`closing`. `orphan-pane` findings are not swept while a session is unread.
+
 ## Desks and consoles after an install
 
 `ops/desk_reload.rs`, tick stage `desk_reload` (slow, skipped while the host is down and on a sandbox home). A desk or console records

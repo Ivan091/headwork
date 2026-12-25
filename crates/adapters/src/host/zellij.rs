@@ -25,8 +25,8 @@ use crate::timed::{self, TimedError};
 
 use super::{
     AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen,
-    SidebarState, SurfaceId, SurfaceState, Target, TerminalHost, UnreachableSession, Workspace,
-    WorkspaceId, command_line, end_session_command,
+    SidebarState, SurfaceId, SurfaceState, Target, TerminalHost, UnreachableSession, UnreadSession,
+    Workspace, WorkspaceId, command_line, end_session_command,
 };
 
 /// Runs Zellij commands and returns what they printed.
@@ -1517,6 +1517,7 @@ fn is_gone(error: &HostError) -> bool {
         | HostError::NotRunning
         | HostError::Missing(_)
         | HostError::Unreachable { .. }
+        | HostError::Unreadable { .. }
         | HostError::Elevated { .. } => false,
     }
 }
@@ -1525,10 +1526,25 @@ fn is_no_client(error: &HostError) -> bool {
     matches!(error, HostError::Failed { message, .. } if message.contains(NO_CLIENT))
 }
 
-/// `None` for a session that is gone or cannot be reached, which a listing over all sessions leaves out.
+/// The failure of a listing of the panes of `session` as [`HostError::Unreadable`], so that it counts as unknown. A
+/// session that is gone, refused or behind a host that does not run keeps its own error.
+fn unreadable(session: &str, error: HostError) -> HostError {
+    if is_gone(&error)
+        || error.is_unknown()
+        || matches!(error, HostError::NotRunning | HostError::Elevated { .. })
+    {
+        return error;
+    }
+    HostError::Unreadable {
+        session: session.to_owned(),
+        reason: error.to_string(),
+    }
+}
+
+/// `None` for a session that is gone, cannot be reached or cannot be read, which a listing over all sessions leaves out.
 fn unless_absent<T>(result: Result<T, HostError>) -> Result<Option<T>, HostError> {
     match result {
-        Err(error) if error.is_unreachable() => Ok(None),
+        Err(error) if error.is_unknown() => Ok(None),
         other => unless_gone(other),
     }
 }
@@ -1616,6 +1632,7 @@ pub struct Zellij<R> {
 struct PassSnapshot {
     sessions: Option<SessionList>,
     panes: std::collections::HashMap<String, Vec<ListedPane>>,
+    unread: std::collections::HashMap<String, String>,
 }
 
 /// Whether a Zellij command only reads: it leaves the pass snapshot as it is.
@@ -1710,7 +1727,7 @@ impl<R: Runner> Zellij<R> {
         }
         let list = self.session_list()?;
         Err(self
-            .hidden_under_id(&list, session, Match::ByName)?
+            .hidden_under_id(&list, session, Match::ByName)
             .map_or(error, |id| self.unreachable(session, Some(id))))
     }
 
@@ -1725,33 +1742,29 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
-    /// The sessions listed under a socket id that cannot be reached, with the name the cache gives each.
-    fn unreachable_ids(
-        &self,
-        list: &SessionList,
-    ) -> Result<Vec<(String, Option<String>)>, HostError> {
-        let mut found = Vec::new();
-        for id in list.live.iter().filter(|listed| is_session_id(listed)) {
-            if self.is_unreachable(id)? {
-                found.push((id.clone(), self.runner.cached_session_name(id)));
-            }
-        }
-        Ok(found)
+    /// The sessions listed under a socket id that cannot be reached or read, with the name the cache gives each.
+    fn unreachable_ids(&self, list: &SessionList) -> Vec<(String, Option<String>)> {
+        list.live
+            .iter()
+            .filter(|listed| is_session_id(listed))
+            .filter(|id| {
+                matches!(
+                    self.is_unreachable(id),
+                    Ok(true) | Err(HostError::Unreadable { .. })
+                )
+            })
+            .map(|id| (id.clone(), self.runner.cached_session_name(id)))
+            .collect()
     }
 
     /// The socket id of an unreachable session that is `name`. [`Match::ByName`] answers for opening a workspace: only a
     /// cached name equal to `name`, and nothing while `name` is live. [`Match::Possibly`] answers for calling something
     /// gone: a session of unknown name counts too, and so does one that shares its name with a live session.
-    fn hidden_under_id(
-        &self,
-        list: &SessionList,
-        name: &str,
-        matching: Match,
-    ) -> Result<Option<String>, HostError> {
+    fn hidden_under_id(&self, list: &SessionList, name: &str, matching: Match) -> Option<String> {
         if matching == Match::ByName && list.is_live(name) {
-            return Ok(None);
+            return None;
         }
-        let mut ids = self.unreachable_ids(list)?;
+        let mut ids = self.unreachable_ids(list);
         let found = ids
             .iter()
             .position(|(_, cached)| cached.as_deref() == Some(name))
@@ -1760,14 +1773,14 @@ impl<R: Runner> Zellij<R> {
                     .then(|| ids.iter().position(|(_, cached)| cached.is_none()))
                     .flatten()
             });
-        Ok(found.map(|at| ids.swap_remove(at).0))
+        found.map(|at| ids.swap_remove(at).0)
     }
 
     /// Refuses to create the session `name` while an unreachable one of that name is listed under its socket id, and
     /// returns a note for each unreachable one whose name is another or unknown.
     fn refuse_duplicate(&self, list: &SessionList, name: &str) -> Result<Vec<String>, HostError> {
         let mut notes = Vec::new();
-        for (id, cached) in self.unreachable_ids(list)? {
+        for (id, cached) in self.unreachable_ids(list) {
             if cached.as_deref() == Some(name) {
                 return Err(self.unreachable(name, Some(id)));
             }
@@ -1973,7 +1986,7 @@ impl<R: Runner> Zellij<R> {
         if clients.is_empty() {
             return Ok(false);
         }
-        let Some(listed) = unless_gone(self.list_terminal_panes(session))? else {
+        let Some(listed) = unless_absent(self.list_terminal_panes(session))? else {
             return Ok(false);
         };
         let Some(pane) = listed.first().map(|pane| pane.id) else {
@@ -2097,7 +2110,20 @@ impl<R: Runner> Zellij<R> {
         {
             return Ok(listed);
         }
-        self.list_panes_afresh(session)
+        if let Some(Some(reason)) = self.with_pass(|snapshot| snapshot.unread.get(session).cloned())
+        {
+            return Err(HostError::Unreadable {
+                session: session.to_owned(),
+                reason,
+            });
+        }
+        let listed = self
+            .list_panes_afresh(session)
+            .map_err(|error| unreadable(session, error));
+        if let Err(HostError::Unreadable { reason, .. }) = &listed {
+            self.with_pass(|snapshot| snapshot.unread.insert(session.to_owned(), reason.clone()));
+        }
+        listed
     }
 
     /// The panes of `session` asked of Zellij, never taken from the pass snapshot, which keeps the answer. A wait for a
@@ -2556,7 +2582,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         let list = self.session_list()?;
         let mut found = Vec::new();
         for listed in &list.live {
-            if !self.is_unreachable(listed)? {
+            if !matches!(self.is_unreachable(listed), Ok(true)) {
                 continue;
             }
             let cached_name = is_session_id(listed)
@@ -2573,6 +2599,20 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             });
         }
         Ok(found)
+    }
+
+    fn unread_sessions(&self) -> Result<Vec<UnreadSession>, HostError> {
+        let list = self.session_list()?;
+        Ok(list
+            .live
+            .iter()
+            .filter_map(|listed| match self.is_unreachable(listed) {
+                Err(HostError::Unreadable { session, reason }) => {
+                    Some(UnreadSession { session, reason })
+                }
+                Ok(_) | Err(_) => None,
+            })
+            .collect())
     }
 
     fn would_hide_sessions(&self) -> bool {
@@ -2602,7 +2642,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             }
             return Ok(());
         }
-        self.hidden_under_id(&list, session, Match::Possibly)?
+        self.hidden_under_id(&list, session, Match::Possibly)
             .map_or(Ok(()), |id| Err(self.unreachable(session, Some(id))))
     }
 
@@ -2613,7 +2653,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         if !list.is_live(session) {
             return Ok(());
         }
-        self.hidden_under_id(&list, session, Match::Possibly)?
+        self.hidden_under_id(&list, session, Match::Possibly)
             .map_or(Ok(()), |id| Err(self.unreachable(session, Some(id))))
     }
 
@@ -3053,7 +3093,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         let list = self.session_list()?;
         if !list.is_live(session) {
             return self
-                .hidden_under_id(&list, session, Match::ByName)?
+                .hidden_under_id(&list, session, Match::ByName)
                 .map_or(Ok(false), |id| Err(self.unreachable(session, Some(id))));
         }
         if tab.is_none() && self.is_unreachable(session)? {
@@ -3147,10 +3187,9 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         self.labels.join(session).is_dir()
             && !sessions.is_live(session)
             && !sessions.is_exited(session)
-            && matches!(
-                self.hidden_under_id(&sessions, session, Match::Possibly),
-                Ok(None)
-            )
+            && self
+                .hidden_under_id(&sessions, session, Match::Possibly)
+                .is_none()
     }
 
     fn notify(&self, text: &str) -> Result<(), HostError> {
@@ -3159,18 +3198,21 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             return Ok(());
         }
         let mut delivered = false;
+        let mut failed = None;
         for session in &sessions {
-            if self.notify_session(session, text)? {
-                delivered = true;
+            match self.notify_session(session, text) {
+                Ok(true) => delivered = true,
+                Ok(false) => {}
+                Err(error) => failed = Some(error),
             }
         }
         if delivered {
             return Ok(());
         }
-        Err(HostError::Failed {
+        Err(failed.unwrap_or_else(|| HostError::Failed {
             command: "prompt notify".to_owned(),
             message: format!("{NO_CLIENT} to any session to answer the prompt"),
-        })
+        }))
     }
 }
 

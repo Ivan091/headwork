@@ -519,7 +519,7 @@ impl<'b> Run<'_, 'b> {
         detail: &serde_json::Value,
         notice: Option<&str>,
     ) -> Result<bool> {
-        let name = task.map(|id| self.name(id)).transpose()?;
+        let name = task.and_then(|id| self.name(id).ok());
         self.seen.entry(rule).or_default().push(key.to_owned());
         let actor = self.actor();
         let is_new = self.store.raise_finding(key, rule, task, detail, actor)?;
@@ -642,6 +642,31 @@ impl<'b> Run<'_, 'b> {
             None,
         )
         .map(drop)
+    }
+
+    /// Runs `step` for each task of `stage`, so one task's failure never stops the others: it is recorded as that task's
+    /// `tick-error`, which clears once the step succeeds, and the task's open findings are kept from this pass's sweep. A
+    /// host session whose state is unknown is no task's error: [`Self::hidden_sessions`] reports it.
+    fn each_task(
+        &mut self,
+        stage: &str,
+        ids: impl IntoIterator<Item = TaskId>,
+        mut step: impl FnMut(&mut Self, TaskId) -> Result<()>,
+    ) -> Result<()> {
+        for id in ids {
+            let Err(error) = step(self, id) else {
+                continue;
+            };
+            for (rule, key) in self.store.open_task_findings(id)? {
+                if rule != FindingId::TickError {
+                    self.seen.entry(rule).or_default().push(key);
+                }
+            }
+            if !super::is_unknown(&error) {
+                self.error(&format!("{stage}:{id}"), Some(id), &format!("{error:#}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Turns the hook journal into events, then keeps the standing finding `hook-failing` while a `hook-failed` event falls in
@@ -1107,45 +1132,48 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn spawn_timeouts(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Spawning)? {
-            if self.waiting_on_trust(id)? {
-                continue;
-            }
-            let session = self.store.session_of(id)?;
-            let age = match &session {
-                Some(session) => self.store.session_clock(&session.id)?.started_age_s,
-                None => self.store.task_age_s(id)?,
-            };
-            if !watch::spawn_timed_out(age, &self.limits) {
-                continue;
-            }
-            let actor = self.actor();
-            if self
-                .store
-                .transition(id, &Trigger::SpawnTimedOut, actor)
-                .is_err()
-            {
-                continue;
-            }
-            if let Some(session) = &session {
-                self.store
-                    .set_session_state(&session.id, SessionState::Gone, actor)?;
-                if self.acts(TickStage::SpawnTimeout) {
-                    let shape = self.store.task(id)?.shape;
-                    self.end_session(id, shape, session)?;
-                }
-            }
-            self.applied(
-                FindingId::SpawnTimeout,
-                Some(id),
-                serde_json::json!({ "after_s": age }),
-            )?;
-            let name = self.name(id)?;
-            self.tell_user(
-                FindingId::SpawnTimeout,
-                &format!("the tick failed {name}: its session did not start within {age} s."),
-            )?;
+        let ids = self.store.tasks_in(TaskState::Spawning)?;
+        self.each_task("spawn-timeouts", ids, Self::spawn_timeout)
+    }
+
+    fn spawn_timeout(&mut self, id: TaskId) -> Result<()> {
+        if self.waiting_on_trust(id)? {
+            return Ok(());
         }
+        let session = self.store.session_of(id)?;
+        let age = match &session {
+            Some(session) => self.store.session_clock(&session.id)?.started_age_s,
+            None => self.store.task_age_s(id)?,
+        };
+        if !watch::spawn_timed_out(age, &self.limits) {
+            return Ok(());
+        }
+        let actor = self.actor();
+        if self
+            .store
+            .transition(id, &Trigger::SpawnTimedOut, actor)
+            .is_err()
+        {
+            return Ok(());
+        }
+        if let Some(session) = &session {
+            self.store
+                .set_session_state(&session.id, SessionState::Gone, actor)?;
+            if self.acts(TickStage::SpawnTimeout) {
+                let shape = self.store.task(id)?.shape;
+                self.end_session(id, shape, session)?;
+            }
+        }
+        self.applied(
+            FindingId::SpawnTimeout,
+            Some(id),
+            serde_json::json!({ "after_s": age }),
+        )?;
+        let name = self.name(id)?;
+        self.tell_user(
+            FindingId::SpawnTimeout,
+            &format!("the tick failed {name}: its session did not start within {age} s."),
+        )?;
         Ok(())
     }
 
@@ -1159,81 +1187,79 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         let loss = self.machine_loss_since()?;
-        for id in self.store.tasks_in(TaskState::Failed)? {
-            let task = self.store.task(id)?;
-            let after_loss = match loss {
-                Some(since) => self
-                    .store
-                    .transition_event_id(id, TaskState::Failed)?
-                    .is_some_and(|failed| failed > since),
-                None => false,
-            };
-            if (task.state_before_park.is_some() && !after_loss)
-                || self
-                    .store
-                    .seconds_since_event(id, EVENT_LAUNCH_RETRY)?
-                    .is_some()
-            {
-                continue;
-            }
-            let Some(failure) = self.retryable_failure(&task, after_loss)? else {
-                continue;
-            };
-            let actor = self.actor();
-            let name = task.name.to_string();
-            let exists = match self.pane_exists(&task) {
-                Ok(exists) => exists,
-                Err(error) if super::is_unreachable(&error) => continue,
-                Err(error) => return Err(error),
-            };
-            if exists {
-                self.store.append_event(
-                    actor,
-                    Some(id),
-                    None,
-                    EVENT_LAUNCH_RETRY,
-                    &serde_json::json!({ "skipped": "pane exists", "error": failure.error }),
-                )?;
-                self.applied(
-                    FindingId::LaunchRetry,
-                    Some(id),
-                    serde_json::json!({ "skipped": "pane exists" }),
-                )?;
-                self.tell_user(FindingId::LaunchRetry, &format!(
+        let ids = self.store.tasks_in(TaskState::Failed)?;
+        self.each_task("launch-retries", ids, |run, id| run.launch_retry(id, loss))
+    }
+
+    fn launch_retry(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
+        let task = self.store.task(id)?;
+        let after_loss = match loss {
+            Some(since) => self
+                .store
+                .transition_event_id(id, TaskState::Failed)?
+                .is_some_and(|failed| failed > since),
+            None => false,
+        };
+        if (task.state_before_park.is_some() && !after_loss)
+            || self
+                .store
+                .seconds_since_event(id, EVENT_LAUNCH_RETRY)?
+                .is_some()
+        {
+            return Ok(());
+        }
+        let Some(failure) = self.retryable_failure(&task, after_loss)? else {
+            return Ok(());
+        };
+        let actor = self.actor();
+        let name = task.name.to_string();
+        if self.pane_exists(&task)? {
+            self.store.append_event(
+                actor,
+                Some(id),
+                None,
+                EVENT_LAUNCH_RETRY,
+                &serde_json::json!({ "skipped": "pane exists", "error": failure.error }),
+            )?;
+            self.applied(
+                FindingId::LaunchRetry,
+                Some(id),
+                serde_json::json!({ "skipped": "pane exists" }),
+            )?;
+            self.tell_user(FindingId::LaunchRetry, &format!(
                     "a pane for {name} exists though its launch timed out; the tick did not retry it, \
                      someone should look."
                 ))?;
-                continue;
+            return Ok(());
+        }
+        match self.store.retry_launch(id, actor, &failure) {
+            Ok(LaunchRetry::Requeued { relinked }) => {
+                self.applied(
+                    FindingId::LaunchRetry,
+                    Some(id),
+                    serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
+                )?;
+                self.tell_user(
+                    FindingId::LaunchRetry,
+                    &format!("the tick retried the launch of {name} after a host timeout."),
+                )?;
             }
-            match self.store.retry_launch(id, actor, &failure) {
-                Ok(LaunchRetry::Requeued { relinked }) => {
-                    self.applied(
-                        FindingId::LaunchRetry,
-                        Some(id),
-                        serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
-                    )?;
-                    self.tell_user(
-                        FindingId::LaunchRetry,
-                        &format!("the tick retried the launch of {name} after a host timeout."),
-                    )?;
-                }
-                Ok(LaunchRetry::ItemRespawned) => {
-                    self.applied(
-                        FindingId::LaunchRetry,
-                        Some(id),
-                        serde_json::json!({ "skipped": "item respawned" }),
-                    )?;
-                    self.tell_user(FindingId::LaunchRetry, &format!(
+            Ok(LaunchRetry::ItemRespawned) => {
+                self.applied(
+                    FindingId::LaunchRetry,
+                    Some(id),
+                    serde_json::json!({ "skipped": "item respawned" }),
+                )?;
+                self.tell_user(FindingId::LaunchRetry, &format!(
                         "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
                          did not retry it."
                     ))?;
-                }
-                Err(error) => self.error(
-                    &format!("launch-retry:{id}"),
-                    Some(id),
-                    &format!("the launch of {name} was not retried: {error}"),
-                )?,
             }
+            Err(error) => self.error(
+                &format!("launch-retry:{id}"),
+                Some(id),
+                &format!("the launch of {name} was not retried: {error}"),
+            )?,
         }
         Ok(())
     }
@@ -1314,68 +1340,65 @@ impl<'b> Run<'_, 'b> {
         {
             return Ok(());
         }
-        let mut tasks = Vec::new();
-        for id in self.store.tasks_by_age(TaskState::Interrupted)? {
-            tasks.push(self.store.task(id)?);
-        }
-        tasks.sort_by_key(|task| task.shape.parent().map(|lead| (lead, task.id)));
-        let loss = self.machine_loss_since()?;
-        for task in tasks {
-            let id = task.id;
-            let machine = self.store.machine_mode()?;
-            if !super::dispatch::may_dispatch(self.store)? {
-                break;
-            }
-            if !self.lost_not_ended(id)? {
-                continue;
-            }
-            let lost_with_machine = match loss {
-                Some(since) => self
-                    .store
-                    .transition_event_id(id, TaskState::Interrupted)?
-                    .is_some_and(|interrupted| interrupted > since),
-                None => false,
-            };
-            let settle = if lost_with_machine {
-                MACHINE_LOSS_SETTLE_S
-            } else {
-                AUTO_RESUME_SETTLE_S
-            };
-            let settled = self
-                .store
-                .seconds_since_transition_to(id, TaskState::Interrupted)?
-                .is_none_or(|age| age >= settle);
-            let capped = !lost_with_machine
-                && self
-                    .store
-                    .seconds_since_event(id, EVENT_AUTO_RESUME)?
-                    .is_some_and(|age| age < AUTO_RESUME_CAP_S);
-            if !settled || capped {
-                continue;
-            }
-            if self.store.room_refusal(id)?.is_some() {
-                continue;
-            }
-            let resumed =
-                super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
-            let word = match &resumed.outcome {
-                TaskOutcome::Skipped { .. } => continue,
-                TaskOutcome::Fresh { .. } => "resumed",
-                TaskOutcome::Failed { .. } => "failed to resume",
-                TaskOutcome::Dropped { .. } => "dropped",
-            };
-            let detail = serde_json::to_value(&resumed.outcome)?;
+        let mut ids = self.store.tasks_by_age(TaskState::Interrupted)?;
+        ids.sort_by_cached_key(|&id| {
             self.store
-                .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
-            self.applied(FindingId::AutoResume, Some(id), detail)?;
-            self.tell_user(
-                FindingId::AutoResume,
-                &format!(
-                    "the tick {word} {} after its session was lost.",
-                    resumed.name
-                ),
-            )?;
+                .task(id)
+                .ok()
+                .and_then(|task| task.shape.parent().map(|lead| (lead, id)))
+        });
+        let loss = self.machine_loss_since()?;
+        self.each_task("auto-resumes", ids, |run, id| run.auto_resume(id, loss))
+    }
+
+    fn auto_resume(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
+        let task = self.store.task(id)?;
+        let machine = self.store.machine_mode()?;
+        if !super::dispatch::may_dispatch(self.store)? || !self.lost_not_ended(id)? {
+            return Ok(());
         }
+        let lost_with_machine = match loss {
+            Some(since) => self
+                .store
+                .transition_event_id(id, TaskState::Interrupted)?
+                .is_some_and(|interrupted| interrupted > since),
+            None => false,
+        };
+        let settle = if lost_with_machine {
+            MACHINE_LOSS_SETTLE_S
+        } else {
+            AUTO_RESUME_SETTLE_S
+        };
+        let settled = self
+            .store
+            .seconds_since_transition_to(id, TaskState::Interrupted)?
+            .is_none_or(|age| age >= settle);
+        let capped = !lost_with_machine
+            && self
+                .store
+                .seconds_since_event(id, EVENT_AUTO_RESUME)?
+                .is_some_and(|age| age < AUTO_RESUME_CAP_S);
+        if !settled || capped || self.store.room_refusal(id)?.is_some() {
+            return Ok(());
+        }
+        let resumed = super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
+        let word = match &resumed.outcome {
+            TaskOutcome::Skipped { .. } => return Ok(()),
+            TaskOutcome::Fresh { .. } => "resumed",
+            TaskOutcome::Failed { .. } => "failed to resume",
+            TaskOutcome::Dropped { .. } => "dropped",
+        };
+        let detail = serde_json::to_value(&resumed.outcome)?;
+        self.store
+            .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
+        self.applied(FindingId::AutoResume, Some(id), detail)?;
+        self.tell_user(
+            FindingId::AutoResume,
+            &format!(
+                "the tick {word} {} after its session was lost.",
+                resumed.name
+            ),
+        )?;
         Ok(())
     }
 
@@ -1494,7 +1517,7 @@ impl<'b> Run<'_, 'b> {
             }
             let screen = match self.env().host.read_screen(&surface, 40) {
                 Ok(screen) => screen,
-                Err(error) if error.is_unreachable() => continue,
+                Err(error) if error.is_unknown() => continue,
                 Err(error) => {
                     self.error(
                         &format!("trust-screen:{}", session.id),
@@ -1625,7 +1648,7 @@ impl<'b> Run<'_, 'b> {
             let task = self.store.task(id)?;
             if self.report.host_up
                 && let Err(error) = self.close_place(&task, shape, workspace.as_ref(), &surface)
-                && !super::is_unreachable(&error)
+                && !super::is_unknown(&error)
             {
                 return Err(error);
             }
@@ -1654,30 +1677,13 @@ impl<'b> Run<'_, 'b> {
         }
         let before = self.store.last_event_id()?;
         let mut lost_now = 0_usize;
+        let mut ids = Vec::new();
         for state in RUNNING {
-            for id in self.store.tasks_in(state)? {
-                let Some(session) = self.store.session_of(id)? else {
-                    continue;
-                };
-                let Some(cause) = self.lost_cause(id, &session)? else {
-                    continue;
-                };
-                if !lost::mark(self.store, self.env(), id, &session, cause)? {
-                    continue;
-                }
-                lost_now += 1;
-                self.applied(
-                    FindingId::PaneLost,
-                    Some(id),
-                    serde_json::json!({ "from": state, "lost": cause.as_str() }),
-                )?;
-                let name = self.name(id)?;
-                self.tell_user(FindingId::PaneLost, &format!(
-                    "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
-                    cause.as_str()
-                ))?;
-            }
+            ids.extend(self.store.tasks_in(state)?);
         }
+        let stepped = self.each_task("lost-sessions", ids, |run, id| {
+            run.lost_session(id, &mut lost_now)
+        });
         if lost_now >= 2 {
             self.store.append_event(
                 self.actor(),
@@ -1687,6 +1693,34 @@ impl<'b> Run<'_, 'b> {
                 &serde_json::json!({ "cause": "tasks-lost", "lost": lost_now, "since_event": before }),
             )?;
         }
+        stepped
+    }
+
+    fn lost_session(&mut self, id: TaskId, lost_now: &mut usize) -> Result<()> {
+        let Some(session) = self.store.session_of(id)? else {
+            return Ok(());
+        };
+        let Some(cause) = self.lost_cause(id, &session)? else {
+            return Ok(());
+        };
+        let state = self.store.task(id)?.state;
+        if !lost::mark(self.store, self.env(), id, &session, cause)? {
+            return Ok(());
+        }
+        *lost_now += 1;
+        self.applied(
+            FindingId::PaneLost,
+            Some(id),
+            serde_json::json!({ "from": state, "lost": cause.as_str() }),
+        )?;
+        let name = self.name(id)?;
+        self.tell_user(
+            FindingId::PaneLost,
+            &format!(
+                "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
+                cause.as_str()
+            ),
+        )?;
         Ok(())
     }
 
@@ -1707,7 +1741,7 @@ impl<'b> Run<'_, 'b> {
             match surface_not_lost(self.env().host, workspace.as_ref(), &surface) {
                 Ok(false) => return Ok(Some(LostCause::Pane)),
                 Ok(true) => {}
-                Err(error) if super::is_unreachable(&error) => {}
+                Err(error) if super::is_unknown(&error) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -1739,6 +1773,16 @@ impl<'b> Run<'_, 'b> {
     fn hidden_sessions(&mut self) -> Result<()> {
         if !self.report.host_up {
             return Ok(());
+        }
+        for unread in self.env().host.unread_sessions()? {
+            self.error(
+                &format!("session:{}", unread.session),
+                None,
+                &format!(
+                    "the Zellij session `{}` cannot be read: {}",
+                    unread.session, unread.reason
+                ),
+            )?;
         }
         let hidden = self.env().host.unreachable_sessions()?;
         let places = self.store.live_places()?;
@@ -1792,7 +1836,10 @@ impl<'b> Run<'_, 'b> {
                 )),
             )?;
         }
-        self.sweep(FindingId::OrphanPane)
+        if self.env().host.unread_sessions()?.is_empty() {
+            self.sweep(FindingId::OrphanPane)?;
+        }
+        Ok(())
     }
 
     fn pull_requests(&mut self) -> Result<()> {
@@ -1986,92 +2033,99 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn merged_grace(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Merged)? {
-            let task = self.store.task(id)?;
-            let age = self.store.task_age_s(id)?;
-            let session = match self.store.session_of(id)? {
-                Some(session)
-                    if matches!(session.state, SessionState::Starting | SessionState::Live) =>
-                {
-                    let clock = self.store.session_clock(&session.id)?;
-                    MergedSession::Live {
-                        idle_s: clock.idle_age_s,
-                    }
-                }
-                Some(_) | None => MergedSession::Gone,
-            };
-            if task.keep || !watch::merged_grace_over(age, session, &self.limits) {
-                continue;
-            }
-            let mut facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
-            let key = format!("merged-grace:{}", task.name);
-            if !self.acts(TickStage::MergedGrace) {
-                let ready = headwork_core::apply(&task.snapshot(), &Trigger::Close(facts)).is_ok();
-                if ready {
-                    self.standing(
-                        &key,
-                        FindingId::MergedGrace,
-                        Some(id),
-                        Status::Shadow,
-                        &serde_json::json!({ "would": "close", "age_s": age }),
-                        None,
-                    )?;
-                }
-                continue;
-            }
-            let only_report_missing = !facts.report_sent
-                && headwork_core::apply(
-                    &task.snapshot(),
-                    &Trigger::Close(CloseFacts {
-                        report_sent: true,
-                        ..facts
-                    }),
-                )
-                .is_ok();
-            if only_report_missing {
-                if let Err(error) = self.report_from_pr(&task) {
-                    self.error(
-                        &format!("merged-grace-report:{}", task.name),
-                        Some(id),
-                        &format!("{error:#}"),
-                    )?;
-                    continue;
-                }
-                facts.report_sent = true;
-            }
-            let actor = self.actor();
-            if self
-                .store
-                .transition(id, &Trigger::Close(facts), actor)
-                .is_err()
+        let ids = self.store.tasks_in(TaskState::Merged)?;
+        self.each_task("merged-grace", ids, Self::merged_grace_one)?;
+        self.sweep(FindingId::MergedGrace)
+    }
+
+    fn merged_grace_one(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        let age = self.store.task_age_s(id)?;
+        let session = match self.store.session_of(id)? {
+            Some(session)
+                if matches!(session.state, SessionState::Starting | SessionState::Live) =>
             {
-                continue;
-            }
-            drop(super::close::note_auto_close(self.store, self.env(), &task));
-            if let Some(session) = self.store.session_of(id)?
-                && !self.exit_claude(id, &session)?
-                && let Some(target) = session.claude().or_else(|| session.launcher())
-            {
-                match session_procs::end(self.env().home, &[target]) {
-                    Ok(ended) => ended.log(self.store, actor, Some(id), &session.id)?,
-                    Err(error) => self.error(
-                        &format!("merged-grace-kill:{}", task.name),
-                        Some(id),
-                        &format!("{error:#}"),
-                    )?,
+                let clock = self.store.session_clock(&session.id)?;
+                MergedSession::Live {
+                    idle_s: clock.idle_age_s,
                 }
             }
-            self.applied(
-                FindingId::MergedGrace,
-                Some(id),
-                serde_json::json!({ "age_s": age }),
-            )?;
-            self.tell_user(FindingId::MergedGrace, &format!(
+            Some(_) | None => MergedSession::Gone,
+        };
+        if task.keep || !watch::merged_grace_over(age, session, &self.limits) {
+            return Ok(());
+        }
+        let mut facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
+        let key = format!("merged-grace:{}", task.name);
+        if !self.acts(TickStage::MergedGrace) {
+            let ready = headwork_core::apply(&task.snapshot(), &Trigger::Close(facts)).is_ok();
+            if ready {
+                self.standing(
+                    &key,
+                    FindingId::MergedGrace,
+                    Some(id),
+                    Status::Shadow,
+                    &serde_json::json!({ "would": "close", "age_s": age }),
+                    None,
+                )?;
+            }
+            return Ok(());
+        }
+        let only_report_missing = !facts.report_sent
+            && headwork_core::apply(
+                &task.snapshot(),
+                &Trigger::Close(CloseFacts {
+                    report_sent: true,
+                    ..facts
+                }),
+            )
+            .is_ok();
+        if only_report_missing {
+            if let Err(error) = self.report_from_pr(&task) {
+                self.error(
+                    &format!("merged-grace-report:{}", task.name),
+                    Some(id),
+                    &format!("{error:#}"),
+                )?;
+                return Ok(());
+            }
+            facts.report_sent = true;
+        }
+        let actor = self.actor();
+        if self
+            .store
+            .transition(id, &Trigger::Close(facts), actor)
+            .is_err()
+        {
+            return Ok(());
+        }
+        drop(super::close::note_auto_close(self.store, self.env(), &task));
+        if let Some(session) = self.store.session_of(id)?
+            && !self.exit_claude(id, &session)?
+            && let Some(target) = session.claude().or_else(|| session.launcher())
+        {
+            match session_procs::end(self.env().home, &[target]) {
+                Ok(ended) => ended.log(self.store, actor, Some(id), &session.id)?,
+                Err(error) => self.error(
+                    &format!("merged-grace-kill:{}", task.name),
+                    Some(id),
+                    &format!("{error:#}"),
+                )?,
+            }
+        }
+        self.applied(
+            FindingId::MergedGrace,
+            Some(id),
+            serde_json::json!({ "age_s": age }),
+        )?;
+        self.tell_user(
+            FindingId::MergedGrace,
+            &format!(
                 "the tick began closing {} after its pull request merged and the grace ran out.",
                 task.name
-            ))?;
-        }
-        self.sweep(FindingId::MergedGrace)
+            ),
+        )?;
+        Ok(())
     }
 
     /// Stores the merged pull request's title, body and commit messages as the ticket's `report` output of a task that
@@ -2113,136 +2167,150 @@ impl<'b> Run<'_, 'b> {
     /// idled for `[watch] merged_grace_min` minutes with no pull request or review open; a refusal stands as the finding
     /// `reported-idle` with its reason.
     fn reported_done(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Working)? {
-            let task = self.store.task(id)?;
-            if task.keep || !self.acts(TickStage::ReportedDone) {
-                continue;
-            }
-            let Some(age) = self.store.done_report_age_s(id)? else {
-                continue;
-            };
-            let open_pr = self
-                .store
-                .recorded_prs(id)?
-                .iter()
-                .any(|pr| pr.state == PullState::Open.as_str());
-            if open_pr || self.store.open_review(id)?.is_some() {
-                continue;
-            }
-            let session = match self.store.session_of(id)? {
-                Some(session)
-                    if matches!(session.state, SessionState::Starting | SessionState::Live) =>
-                {
-                    let clock = self.store.session_clock(&session.id)?;
-                    MergedSession::Live {
-                        idle_s: clock.idle_age_s,
-                    }
+        let ids = self.store.tasks_in(TaskState::Working)?;
+        self.each_task("reported-done", ids, Self::reported_done_one)?;
+        self.sweep(FindingId::ReportedIdle)
+    }
+
+    fn reported_done_one(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        if task.keep || !self.acts(TickStage::ReportedDone) {
+            return Ok(());
+        }
+        let Some(age) = self.store.done_report_age_s(id)? else {
+            return Ok(());
+        };
+        let open_pr = self
+            .store
+            .recorded_prs(id)?
+            .iter()
+            .any(|pr| pr.state == PullState::Open.as_str());
+        if open_pr || self.store.open_review(id)?.is_some() {
+            return Ok(());
+        }
+        let session = match self.store.session_of(id)? {
+            Some(session)
+                if matches!(session.state, SessionState::Starting | SessionState::Live) =>
+            {
+                let clock = self.store.session_clock(&session.id)?;
+                MergedSession::Live {
+                    idle_s: clock.idle_age_s,
                 }
-                Some(_) | None => MergedSession::Gone,
-            };
-            if !watch::merged_grace_over(age, session, &self.limits) {
-                continue;
             }
-            let env = self.env();
-            match super::close::begin_own_close(self.store, env, self.t.git, id) {
-                Ok(()) => {
-                    self.applied(
-                        FindingId::ReportedDone,
-                        Some(id),
-                        serde_json::json!({ "age_s": age }),
-                    )?;
-                    self.tell_user(
-                        FindingId::ReportedDone,
-                        &format!(
-                            "the tick began closing {} after it reported done and went idle.",
-                            task.name
-                        ),
-                    )?;
-                }
-                Err(error) => {
-                    let why = format!("{error:#}");
-                    let text = format!(
-                        "{} reported done {} min ago and is still open ({why})",
-                        task.name,
-                        age / 60
-                    );
-                    self.standing(
-                        &format!("reported-idle:{}", task.name),
-                        FindingId::ReportedIdle,
-                        Some(id),
-                        Status::Standing,
-                        &serde_json::json!({ "age_s": age, "why": why }),
-                        Some(&text),
-                    )?;
-                }
+            Some(_) | None => MergedSession::Gone,
+        };
+        if !watch::merged_grace_over(age, session, &self.limits) {
+            return Ok(());
+        }
+        let env = self.env();
+        match super::close::begin_own_close(self.store, env, self.t.git, id) {
+            Ok(()) => {
+                self.applied(
+                    FindingId::ReportedDone,
+                    Some(id),
+                    serde_json::json!({ "age_s": age }),
+                )?;
+                self.tell_user(
+                    FindingId::ReportedDone,
+                    &format!(
+                        "the tick began closing {} after it reported done and went idle.",
+                        task.name
+                    ),
+                )?;
+            }
+            Err(error) => {
+                let why = format!("{error:#}");
+                let text = format!(
+                    "{} reported done {} min ago and is still open ({why})",
+                    task.name,
+                    age / 60
+                );
+                self.standing(
+                    &format!("reported-idle:{}", task.name),
+                    FindingId::ReportedIdle,
+                    Some(id),
+                    Status::Standing,
+                    &serde_json::json!({ "age_s": age, "why": why }),
+                    Some(&text),
+                )?;
             }
         }
-        self.sweep(FindingId::ReportedIdle)
+        Ok(())
     }
 
     /// Raises the standing finding `merged-idle` for each task whose pull request merged more than `[watch]
     /// merged_idle_min` minutes ago and that is still open, with the reasons the merged-grace close did not take it.
     fn merged_idle(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Merged)? {
-            let age = self.store.merged_age_s(id)?;
-            if age < self.limits.merged_idle {
-                continue;
-            }
-            let task = self.store.task(id)?;
-            if task.keep {
-                continue;
-            }
-            let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
-            let reasons = merged_idle_reason(
-                self.acts(TickStage::MergedGrace),
-                headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
-                    .err()
-                    .map(|refusal| refusal.to_string()),
-            );
-            let text = format!(
-                "{} merged {} min ago and is still open ({reasons})",
-                task.name,
-                age / 60
-            );
-            self.standing(
-                &format!("merged-idle:{}", task.name),
-                FindingId::MergedIdle,
-                Some(id),
-                Status::Standing,
-                &serde_json::json!({ "age_s": age, "why": reasons }),
-                Some(&text),
-            )?;
-        }
+        let ids = self.store.tasks_in(TaskState::Merged)?;
+        self.each_task("merged-idle", ids, Self::merged_idle_one)?;
         self.sweep(FindingId::MergedIdle)
     }
 
+    fn merged_idle_one(&mut self, id: TaskId) -> Result<()> {
+        let age = self.store.merged_age_s(id)?;
+        if age < self.limits.merged_idle {
+            return Ok(());
+        }
+        let task = self.store.task(id)?;
+        if task.keep {
+            return Ok(());
+        }
+        let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
+        let reasons = merged_idle_reason(
+            self.acts(TickStage::MergedGrace),
+            headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
+                .err()
+                .map(|refusal| refusal.to_string()),
+        );
+        let text = format!(
+            "{} merged {} min ago and is still open ({reasons})",
+            task.name,
+            age / 60
+        );
+        self.standing(
+            &format!("merged-idle:{}", task.name),
+            FindingId::MergedIdle,
+            Some(id),
+            Status::Standing,
+            &serde_json::json!({ "age_s": age, "why": reasons }),
+            Some(&text),
+        )?;
+        Ok(())
+    }
+
     fn closing(&mut self) -> Result<()> {
-        let actor = self.actor();
         if self.acts(TickStage::DroppedClose) {
-            let dropped = self.store.tasks_in(TaskState::Dropped)?;
-            let mut parts_first = Vec::with_capacity(dropped.len());
-            for id in dropped {
-                parts_first.push((!self.store.task(id)?.shape.is_part(), id));
-            }
-            parts_first.sort();
-            for (_, id) in parts_first {
-                if self
-                    .store
-                    .transition(id, &Trigger::BeginClosing, actor)
-                    .is_ok()
-                {
-                    self.applied(
-                        FindingId::LeftoverProcess,
-                        Some(id),
-                        serde_json::json!({ "dropped": true }),
-                    )?;
-                }
-            }
+            let mut dropped = self.store.tasks_in(TaskState::Dropped)?;
+            dropped.sort_by_cached_key(|&id| {
+                (
+                    self.store
+                        .task(id)
+                        .map_or(true, |task| !task.shape.is_part()),
+                    id,
+                )
+            });
+            self.each_task("dropped-close", dropped, Self::begin_dropped_close)?;
         }
-        for id in self.store.tasks_in(TaskState::Closing)? {
-            super::unless_unreachable(self.close_one(id))?;
-        }
+        let ids = self.store.tasks_in(TaskState::Closing)?;
+        self.each_task("closing", ids, Self::close_one)?;
         self.sweep(FindingId::LeftoverProcess)
+    }
+
+    fn begin_dropped_close(&mut self, id: TaskId) -> Result<()> {
+        self.store.task(id)?;
+        let actor = self.actor();
+        if self
+            .store
+            .transition(id, &Trigger::BeginClosing, actor)
+            .is_ok()
+        {
+            self.applied(
+                FindingId::LeftoverProcess,
+                Some(id),
+                serde_json::json!({ "dropped": true }),
+            )?;
+        }
+        Ok(())
     }
 
     fn close_one(&mut self, id: TaskId) -> Result<()> {
@@ -2290,36 +2358,40 @@ impl<'b> Run<'_, 'b> {
     /// Parts that lost their lead (`orphan-part`) and parts whose tab the user moved out of the lead's workspace
     /// (`stray-tab`). Both are reported, never acted on: headwork does not move a tab back.
     fn parts(&mut self) -> Result<()> {
+        let mut ids = Vec::new();
         for state in TaskState::ALL {
-            if matches!(state, TaskState::Closing | TaskState::Closed) {
-                continue;
-            }
-            for id in self.store.tasks_in(*state)? {
-                let part = self.store.task(id)?;
-                let TaskShape::Part { parent } = part.shape else {
-                    continue;
-                };
-                let lead = self.store.task(parent)?;
-                if headwork_core::lead::orphaned(part.state, lead.state) {
-                    self.standing(
-                        &format!("orphan-part:{}", part.name),
-                        FindingId::OrphanPart,
-                        Some(id),
-                        Status::Standing,
-                        &serde_json::json!({ "lead": lead.name.to_string(), "lead_state": lead.state }),
-                        Some(&format!(
-                            "Part {} is still open while its lead {} is {}: close or drop it",
-                            part.name, lead.name, lead.state
-                        )),
-                    )?;
-                }
-                if self.report.host_up && RUNNING.contains(&part.state) {
-                    super::unless_unreachable(self.stray_tab(&part, parent))?;
-                }
+            if !matches!(state, TaskState::Closing | TaskState::Closed) {
+                ids.extend(self.store.tasks_in(*state)?);
             }
         }
+        self.each_task("parts", ids, Self::part)?;
         self.sweep(FindingId::OrphanPart)?;
         self.sweep(FindingId::StrayTab)
+    }
+
+    fn part(&mut self, id: TaskId) -> Result<()> {
+        let part = self.store.task(id)?;
+        let TaskShape::Part { parent } = part.shape else {
+            return Ok(());
+        };
+        let lead = self.store.task(parent)?;
+        if headwork_core::lead::orphaned(part.state, lead.state) {
+            self.standing(
+                &format!("orphan-part:{}", part.name),
+                FindingId::OrphanPart,
+                Some(id),
+                Status::Standing,
+                &serde_json::json!({ "lead": lead.name.to_string(), "lead_state": lead.state }),
+                Some(&format!(
+                    "Part {} is still open while its lead {} is {}: close or drop it",
+                    part.name, lead.name, lead.state
+                )),
+            )?;
+        }
+        if self.report.host_up && RUNNING.contains(&part.state) {
+            self.stray_tab(&part, parent)?;
+        }
+        Ok(())
     }
 
     /// Replaces the reviewer part of an open review once when it died or went silent, and fails the review the second time

@@ -1042,9 +1042,16 @@ fn finish_claimed(
     }
     let session = store.session_of(id)?;
     let mut pane_gone = true;
+    let mut pane_unknown = None;
     if let Some(session) = &session {
         super::exit::ask_session(store, env, ExitMode::Outside, Some(id), session)?;
-        pane_gone = close_pane(store, env, &task, session)?;
+        match close_pane(store, env, &task, session) {
+            Ok(gone) => pane_gone = gone,
+            Err(error) if super::is_unknown(&error) => {
+                pane_unknown = Some((session.id.clone(), format!("{error:#}")));
+            }
+            Err(error) => return Err(error),
+        }
         session_procs::end_all(env.home, session)?.log(store, env.actor, Some(id), &session.id)?;
     }
     let records = session
@@ -1057,6 +1064,18 @@ fn finish_claimed(
             .any(|record| session_procs::runs(env.home, record))
     });
     finalize_jobs(store, env, id)?;
+    if let Some((session, error)) = &pane_unknown {
+        pane_gone = processes_gone;
+        if processes_gone {
+            store.append_event(
+                env.actor,
+                Some(id),
+                Some(session),
+                EVENT_PANE_LEFT_UNKNOWN,
+                &serde_json::json!({ "error": error }),
+            )?;
+        }
+    }
     let worktree = if processes_gone {
         store.end_task_sessions(id, env.actor)?;
         super::reap::end_task_leftovers(store, env, id)?;
@@ -1096,6 +1115,10 @@ fn finish_claimed(
         Err(error) => Err(error.into()),
     }
 }
+
+/// The event logged when a close finishes although the task's pane is in a session whose state is unknown: its processes
+/// are gone, so the pane is left to the host.
+pub const EVENT_PANE_LEFT_UNKNOWN: &str = "pane-left-unknown";
 
 /// The event a closed task's token total is logged in.
 pub const EVENT_USAGE_TOTAL: &str = "usage-total";
@@ -1171,6 +1194,7 @@ pub(super) fn close_pane(
     else {
         return Ok(true);
     };
+    host.ensure_reachable(&surface)?;
     if skip_foreign(store, env, task, &surface)? {
         return Ok(true);
     }
@@ -1180,8 +1204,6 @@ pub(super) fn close_pane(
         .map(|w| WorkspaceId(w.to_owned()));
     if surface_present(host, workspace.as_ref(), &surface)? {
         close_surface_or_workspace(env, task.shape, workspace.as_ref(), &surface)?;
-    } else {
-        host.ensure_reachable(&surface)?;
     }
     for pane in host.panes()? {
         if pane.surface == surface && pane.running {
@@ -1587,7 +1609,8 @@ fn delete_empty_branch(store: &Store, env: &Env<'_>, task: &Task, branch: &str) 
     Ok(())
 }
 
-/// Finishes every `closing` task whose launcher is gone, such as one that closed itself.
+/// Finishes every `closing` task whose launcher is gone, such as one that closed itself. A task that fails is recorded
+/// as its own `tick-error` and the others are still finished.
 ///
 /// # Errors
 ///
@@ -1596,15 +1619,32 @@ pub fn reap(store: &mut Store, env: &Env<'_>) -> Result<Vec<CloseReport>> {
     super::sandbox::refuse_outside(env.home, "finishing closing tasks")?;
     let mut out = Vec::new();
     for id in store.tasks_in(TaskState::Closing)? {
-        let launcher_alive = store
-            .session_of(id)?
-            .and_then(|s| s.launcher())
-            .is_some_and(|launcher| session_procs::runs(env.home, &launcher));
-        if !launcher_alive {
-            out.push(finish(store, env, id)?);
+        match reap_one(store, env, id) {
+            Ok(report) => out.extend(report),
+            Err(error) if super::is_unknown(&error) => {}
+            Err(error) => {
+                store.raise_finding(
+                    &format!("tick-error:reap:{id}"),
+                    headwork_core::FindingId::TickError,
+                    Some(id),
+                    &serde_json::json!({ "error": format!("{error:#}") }),
+                    env.actor,
+                )?;
+            }
         }
     }
     Ok(out)
+}
+
+fn reap_one(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<Option<CloseReport>> {
+    let launcher_alive = store
+        .session_of(id)?
+        .and_then(|s| s.launcher())
+        .is_some_and(|launcher| session_procs::runs(env.home, &launcher));
+    if launcher_alive {
+        return Ok(None);
+    }
+    finish(store, env, id).map(Some)
 }
 
 /// The launcher's part of a close, once `claude` has exited and the task is `closing`.

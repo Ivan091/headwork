@@ -938,6 +938,16 @@ fn close_restored_panes(store: &Store, env: &Env<'_>) -> Result<()> {
             return Ok(());
         }
     };
+    let unread = env.host.unread_sessions().unwrap_or_default();
+    if !unread.is_empty() {
+        store.append_event(
+            env.actor,
+            None,
+            None,
+            "restored-panes-unchecked",
+            &serde_json::json!({ "sessions": unread }),
+        )?;
+    }
     let restored: Vec<(String, SurfaceId)> = states
         .into_iter()
         .filter_map(|state| {
@@ -974,14 +984,15 @@ fn close_restored_panes(store: &Store, env: &Env<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Whether the host still shows the Claude session `session` in `surface`; a host that does not answer counts as
-/// showing it.
+/// Whether the host still shows the Claude session `session` in `surface`; a host that does not answer, or a session
+/// of the host whose state is unknown, counts as showing it.
 fn shows(env: &Env<'_>, surface: &SurfaceId, session: &str) -> bool {
-    env.host.surface_states().map_or(true, |states| {
-        states
-            .iter()
-            .any(|state| &state.surface == surface && state.session_id.as_deref() == Some(session))
-    })
+    env.host.ensure_reachable(surface).is_err()
+        || env.host.surface_states().map_or(true, |states| {
+            states.iter().any(|state| {
+                &state.surface == surface && state.session_id.as_deref() == Some(session)
+            })
+        })
 }
 
 /// The line a resume under a dispatch pause prints for what it left alone.

@@ -77,6 +77,14 @@ pub enum HostError {
         /// The command that ends it from an administrator terminal.
         command: String,
     },
+    /// A host session exists and listing its panes failed, so nothing about them is known.
+    #[error("the Zellij session `{session}` cannot be read: {reason}")]
+    Unreadable {
+        /// The session's name.
+        session: String,
+        /// Why the listing failed.
+        reason: String,
+    },
     /// A session was to be created from an administrator console, which would hide it from ordinary processes.
     #[error(
         "not creating the Zellij session `{session}` from an administrator console, where ordinary processes could not \
@@ -95,11 +103,30 @@ impl HostError {
         matches!(self, Self::Unreachable { .. })
     }
 
+    /// Whether the state of the session is unknown: it may not be reached or cannot be read. A pane in such a session
+    /// is never taken for gone or for another program's.
+    #[must_use]
+    pub const fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unreachable { .. } | Self::Unreadable { .. })
+    }
+
     /// Whether no other session may be opened instead: one would be hidden or a duplicate.
     #[must_use]
     pub const fn forbids_fallback(&self) -> bool {
-        matches!(self, Self::Unreachable { .. } | Self::Elevated { .. })
+        matches!(
+            self,
+            Self::Unreachable { .. } | Self::Unreadable { .. } | Self::Elevated { .. }
+        )
     }
+}
+
+/// A host session whose listing failed, so that listings over all sessions leave it out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnreadSession {
+    /// The session's name.
+    pub session: String,
+    /// Why the listing failed.
+    pub reason: String,
 }
 
 /// The command that ends the session `program list-sessions` shows as `listed`, from an administrator terminal.
@@ -398,6 +425,16 @@ pub trait TerminalHost: fmt::Debug {
         Ok(Vec::new())
     }
 
+    /// The sessions whose listing fails for a reason other than a refused access. The listings over all sessions leave
+    /// them out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's failure.
+    fn unread_sessions(&self) -> Result<Vec<UnreadSession>, HostError> {
+        Ok(Vec::new())
+    }
+
     /// Whether a session this process created would be hidden from ordinary processes, so that nothing may be ended
     /// that would have to be created again.
     fn would_hide_sessions(&self) -> bool {
@@ -415,8 +452,8 @@ pub trait TerminalHost: fmt::Debug {
         Ok(())
     }
 
-    /// Fails with [`HostError::Unreachable`] when the session holding `surface` may not be reached, so that a surface
-    /// missing from a listing is not taken for a closed one.
+    /// Fails with [`HostError::Unreachable`] or [`HostError::Unreadable`] when the session holding `surface` may not be
+    /// reached or read, so that a surface missing from a listing is not taken for a closed one.
     ///
     /// # Errors
     ///

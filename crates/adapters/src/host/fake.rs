@@ -9,8 +9,8 @@ use std::path::Path;
 
 use super::{
     AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen,
-    SidebarState, SurfaceId, SurfaceState, Target, TerminalHost, UnreachableSession, Workspace,
-    WorkspaceId, command_line,
+    SidebarState, SurfaceId, SurfaceState, Target, TerminalHost, UnreachableSession, UnreadSession,
+    Workspace, WorkspaceId, command_line,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +67,8 @@ struct State {
     refuses_open: Vec<String>,
     doubted: Vec<SurfaceId>,
     hidden: Vec<(WorkspaceId, UnreachableSession)>,
+    unread: Vec<(WorkspaceId, String)>,
+    broken: Vec<WorkspaceId>,
     snapshot: Snapshot,
     reads: u32,
 }
@@ -84,22 +86,46 @@ impl State {
             .map(|(_, tree)| tree)
     }
 
-    fn hidden_surface(&self, surface: &SurfaceId) -> Option<&UnreachableSession> {
+    fn holds(&self, workspace: &WorkspaceId, surface: &SurfaceId) -> bool {
+        self.trees
+            .iter()
+            .any(|(ws, tree)| ws == workspace && surfaces_of(tree).contains(surface))
+    }
+
+    fn surface_refusal(&self, surface: &SurfaceId) -> Result<(), HostError> {
         self.hidden
             .iter()
-            .find(|(hidden, _)| {
-                self.trees
-                    .iter()
-                    .any(|(ws, tree)| ws == hidden && surfaces_of(tree).contains(surface))
-            })
-            .map(|(_, session)| session)
+            .map(|(workspace, _)| workspace)
+            .chain(self.unread.iter().map(|(workspace, _)| workspace))
+            .find(|workspace| self.holds(workspace, surface))
+            .map_or(Ok(()), |workspace| self.refusal(workspace))
+    }
+
+    fn answer(&self, workspace: &WorkspaceId) -> Result<(), HostError> {
+        self.refusal(workspace)?;
+        if self.broken.contains(workspace) {
+            return Err(HostError::Failed {
+                command: format!("list-surfaces {workspace}"),
+                message: "the workspace does not answer".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     fn refusal(&self, workspace: &WorkspaceId) -> Result<(), HostError> {
         self.hidden
             .iter()
             .find(|(hidden, _)| hidden == workspace)
-            .map_or(Ok(()), |(_, session)| Err(unreachable_error(session)))
+            .map_or(Ok(()), |(_, session)| Err(unreachable_error(session)))?;
+        self.unread
+            .iter()
+            .find(|(unread, _)| unread == workspace)
+            .map_or(Ok(()), |(_, reason)| {
+                Err(HostError::Unreadable {
+                    session: workspace.as_str().to_owned(),
+                    reason: reason.clone(),
+                })
+            })
     }
 
     fn add_to_first_pane(&mut self, workspace: &WorkspaceId, surface: SurfaceId) {
@@ -236,6 +262,31 @@ impl FakeHost {
             .borrow_mut()
             .hidden
             .push((workspace.clone(), session));
+    }
+
+    /// Makes listing the session of `workspace` fail, as a timeout or output that does not parse does: listings leave it
+    /// out, questions about it are [`HostError::Unreadable`] and [`TerminalHost::unread_sessions`] names it.
+    pub fn fail_listing(&self, workspace: &WorkspaceId, reason: &str) {
+        self.forget();
+        self.state
+            .borrow_mut()
+            .unread
+            .push((workspace.clone(), reason.to_owned()));
+    }
+
+    /// Makes the listing of `workspace` work again after `fail_listing`.
+    pub fn heal_listing(&self, workspace: &WorkspaceId) {
+        self.forget();
+        self.state
+            .borrow_mut()
+            .unread
+            .retain(|(unread, _)| unread != workspace);
+    }
+
+    /// Makes asking whether `workspace` exists, or which surfaces it holds, fail with an ordinary [`HostError`], as a
+    /// failure that concerns one task's place only does.
+    pub fn fail_workspace(&self, workspace: &WorkspaceId) {
+        self.state.borrow_mut().broken.push(workspace.clone());
     }
 
     /// Answers as an administrator console does: a session created now would be hidden.
@@ -526,6 +577,20 @@ impl TerminalHost for FakeHost {
             .collect())
     }
 
+    fn unread_sessions(&self) -> Result<Vec<UnreadSession>, HostError> {
+        self.read();
+        Ok(self
+            .state
+            .borrow()
+            .unread
+            .iter()
+            .map(|(workspace, reason)| UnreadSession {
+                session: workspace.as_str().to_owned(),
+                reason: reason.clone(),
+            })
+            .collect())
+    }
+
     fn would_hide_sessions(&self) -> bool {
         self.state.borrow().hides
     }
@@ -556,14 +621,11 @@ impl TerminalHost for FakeHost {
     }
 
     fn ensure_reachable(&self, surface: &SurfaceId) -> Result<(), HostError> {
-        self.state
-            .borrow()
-            .hidden_surface(surface)
-            .map_or(Ok(()), |session| Err(unreachable_error(session)))
+        self.state.borrow().surface_refusal(surface)
     }
 
     fn workspace_exists(&self, workspace: &WorkspaceId) -> Result<bool, HostError> {
-        self.state.borrow().refusal(workspace)?;
+        self.state.borrow().answer(workspace)?;
         Ok(self.workspaces()?.iter().any(|open| &open.id == workspace))
     }
 
@@ -816,14 +878,14 @@ impl TerminalHost for FakeHost {
         Ok(state
             .panes
             .iter()
-            .filter(|pane| state.hidden_surface(&pane.surface).is_none())
+            .filter(|pane| state.surface_refusal(&pane.surface).is_ok())
             .cloned()
             .collect())
     }
 
     fn surfaces(&self, workspace: &WorkspaceId) -> Result<Vec<SurfaceId>, HostError> {
         self.read();
-        self.state.borrow().refusal(workspace)?;
+        self.state.borrow().answer(workspace)?;
         Ok(self
             .state
             .borrow()
@@ -846,7 +908,7 @@ impl TerminalHost for FakeHost {
         Ok(state
             .states
             .iter()
-            .filter(|shown| state.hidden_surface(&shown.surface).is_none())
+            .filter(|shown| state.surface_refusal(&shown.surface).is_ok())
             .cloned()
             .collect())
     }
@@ -970,7 +1032,7 @@ impl TerminalHost for FakeHost {
 
     fn show_state(&self, surface: &SurfaceId, shown: &SidebarState) -> Result<(), HostError> {
         let mut state = self.state.borrow_mut();
-        if state.hidden_surface(surface).is_some() {
+        if state.surface_refusal(surface).is_err() {
             return Ok(());
         }
         state.calls.push(format!(
