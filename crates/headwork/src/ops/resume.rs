@@ -26,12 +26,13 @@ use headwork_core::backlog::{BacklogSection, render_backlog_section};
 use headwork_core::config::{ResumeOccasion, own_surface as surface_from_env};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
-use headwork_core::{JobState, MachineMode, ParkCause, PermissionMode, RecapKind, Role, TaskState};
-use headwork_store::{NewSession, SessionRow, Store, Task};
+use headwork_core::{JobState, MachineMode, ParkCause, PermissionMode, TaskState};
+use headwork_store::{Store, Task};
 use serde::Serialize;
 
 use super::exit::ExitTarget;
-use super::place::{self, Opening};
+use super::open::{self, Opened};
+use super::place;
 use super::{Env, jobs, resume_backlog, spawn};
 
 /// How a resume runs.
@@ -61,7 +62,12 @@ pub enum TaskOutcome {
         /// Why.
         reason: String,
     },
-    /// The pane could not be opened; the task is `failed`.
+    /// The start answered with an error; the task stays `spawning` until the tick looks for its session.
+    Unconfirmed {
+        /// Why.
+        error: String,
+    },
+    /// It cannot be started at all (its folder is gone); the task is `failed`.
     Failed {
         /// Why.
         error: String,
@@ -155,12 +161,6 @@ pub fn last_mode(text: &str) -> Option<PermissionMode> {
         .and_then(|word| word.parse().ok())
 }
 
-/// The permission mode a session comes back in: its transcript's last, else the one its hooks last reported.
-fn parked_mode(opts: &ResumeOptions, session: Option<&SessionRow>) -> Option<PermissionMode> {
-    let session = session?;
-    transcript_mode(&opts.claude_dir, &session.id).or(session.permission_mode)
-}
-
 /// Waits for the host to answer, up to `wait`.
 fn wait_for_host(host: &dyn TerminalHost, wait: Duration) -> Result<()> {
     let start = Instant::now();
@@ -181,7 +181,7 @@ fn wait_for_host(host: &dyn TerminalHost, wait: Duration) -> Result<()> {
 /// # Errors
 ///
 /// Fails when the machine is parking, the host does not answer, or the store fails. A task whose pane cannot be
-/// opened is reported as failed and does not stop the rest.
+/// opened is reported as unconfirmed and does not stop the rest.
 pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<ResumeReport> {
     if let Some(why) = headwork_core::vocabulary::resume_refusal(store.machine_mode()?) {
         bail!("{why}");
@@ -231,6 +231,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         .extend(tasks.iter().filter_map(|task| match &task.outcome {
             TaskOutcome::Dropped { reason } => Some(format!("{}: {reason}", task.name)),
             TaskOutcome::Fresh { .. }
+            | TaskOutcome::Unconfirmed { .. }
             | TaskOutcome::Skipped { .. }
             | TaskOutcome::Failed { .. } => None,
         }));
@@ -432,7 +433,7 @@ fn restore_one(
             open_question: None,
         });
     }
-    resume_task(store, env, (opts, machine), (task, crash))
+    resume_task(store, env, (opts, machine), task)
 }
 
 /// Brings one interrupted task back as a crash resume does.
@@ -443,7 +444,7 @@ fn restore_one(
 ///
 /// # Errors
 ///
-/// Fails when the store fails; a pane that cannot be opened is reported as `failed`.
+/// Fails when the store fails; a pane that cannot be opened is reported as `unconfirmed`.
 pub fn resume_interrupted(
     store: &mut Store,
     env: &Env<'_>,
@@ -487,7 +488,7 @@ fn to_resume(store: &Store) -> Result<Vec<(Task, bool)>> {
 }
 
 /// Why a part waits instead of resuming: its lead is not back.
-fn waiting_for_lead(store: &Store, task: &Task) -> Result<Option<String>> {
+pub(super) fn waiting_for_lead(store: &Store, task: &Task) -> Result<Option<String>> {
     let Some(parent) = task.shape.parent() else {
         return Ok(None);
     };
@@ -504,7 +505,7 @@ fn resume_task(
     store: &mut Store,
     env: &Env<'_>,
     (opts, machine): (&ResumeOptions, MachineMode),
-    (task, crash): (&Task, bool),
+    task: &Task,
 ) -> Result<ResumedTask> {
     let name = task.name.to_string();
     let open_question = store.latest_recap(task.id)?.and_then(|recap| {
@@ -513,18 +514,6 @@ fn resume_task(
                 .map(str::to_owned)
         })
     });
-    let dir = env.task_dir(task)?;
-    if !dir.is_dir() {
-        store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
-        store.transition(task.id, &Trigger::LaunchFailed, env.actor)?;
-        return Ok(ResumedTask {
-            name,
-            outcome: TaskOutcome::Failed {
-                error: format!("the folder {} is gone", dir.display()),
-            },
-            open_question,
-        });
-    }
     if let Some(reason) = place::refused(store, env, task) {
         return Ok(ResumedTask {
             name,
@@ -534,184 +523,19 @@ fn resume_task(
     }
     store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
     store.supersede_dead_session_asks_of(task.id, env.actor)?;
-    let mode = parked_mode(opts, store.session_of(task.id)?.as_ref());
-    end_earlier_sessions(store, env, task.id)?;
-    let prepared =
-        ensure_handoff(store, env, task, crash).and_then(|()| session_for(store, env, task));
-    let (session_id, fresh_reason) = match prepared {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            store.append_event(
-                env.actor,
-                Some(task.id),
-                None,
-                "launch-error",
-                &super::launch::launch_error_data(&error),
-            )?;
-            store.transition(task.id, &Trigger::LaunchFailed, env.actor)?;
-            return Ok(ResumedTask {
-                name,
-                outcome: TaskOutcome::Failed {
-                    error: format!("{error:#}"),
-                },
-                open_question,
-            });
-        }
-    };
-    if let Some(mode) = mode {
-        store.set_session_mode(&session_id, mode, env.actor)?;
-    }
-    let flags: &[&str] = if crash {
-        &["--fresh", "--crash"]
-    } else {
-        &["--fresh"]
-    };
-    let opened = open_or_retry(store, env, task, &dir, (&session_id, flags));
-    Ok(match opened {
-        Ok(surface) => ResumedTask {
-            name,
-            outcome: TaskOutcome::Fresh {
-                surface,
-                reason: fresh_reason,
-            },
-            open_question,
+    let outcome = match open::open(store, env, task, &opts.claude_dir)? {
+        Opened::Pane { surface } => TaskOutcome::Fresh {
+            surface,
+            reason: FRESH_REASON.to_owned(),
         },
-        Err(error) => {
-            store.session_ended(&session_id, None)?;
-            store.append_event(
-                env.actor,
-                Some(task.id),
-                Some(&session_id),
-                "launch-error",
-                &super::launch::launch_error_data(&error),
-            )?;
-            store.transition(task.id, &Trigger::LaunchFailed, env.actor)?;
-            ResumedTask {
-                name,
-                outcome: TaskOutcome::Failed {
-                    error: format!("{error:#}"),
-                },
-                open_question,
-            }
-        }
+        Opened::Unconfirmed { error } => TaskOutcome::Unconfirmed { error },
+        Opened::Failed { error } => TaskOutcome::Failed { error },
+    };
+    Ok(ResumedTask {
+        name,
+        outcome,
+        open_question,
     })
-}
-
-/// Opens the pane, and once more when the first try failed, unless a launcher of the task already runs: the host may
-/// have made the pane though it answered with an error, and a second pane would start a second worker.
-fn open_or_retry(
-    store: &mut Store,
-    env: &Env<'_>,
-    task: &Task,
-    dir: &Path,
-    (session_id, flags): (&str, &[&str]),
-) -> Result<String> {
-    let first = match open_pane(store, env, task, dir, session_id, flags) {
-        Ok(surface) => return Ok(surface),
-        Err(first) => first,
-    };
-    if let Some(running) = super::launch::running_other_session(env.home, store, task.id, 0)? {
-        store.append_event(
-            env.actor,
-            Some(task.id),
-            Some(session_id),
-            "resume-retry-skipped",
-            &serde_json::json!({ "error": format!("{first:#}"), "running_session": running.id }),
-        )?;
-        return Ok(running.host_surface.unwrap_or_default());
-    }
-    store.append_event(
-        env.actor,
-        Some(task.id),
-        Some(session_id),
-        "resume-retry",
-        &serde_json::json!({ "error": format!("{first:#}") }),
-    )?;
-    open_pane(store, env, task, dir, session_id, flags)
-}
-
-/// Ends the processes of every earlier session of the task that still run as themselves, so the new session is the
-/// task's only worker and the handoff reads the branch after the last of them stopped committing; logs
-/// `earlier-session-ended` for each.
-fn end_earlier_sessions(store: &Store, env: &Env<'_>, task: headwork_store::TaskId) -> Result<()> {
-    for earlier in store.sessions_of_task(task)? {
-        if !super::session_procs::any_runs(env.home, &earlier) {
-            continue;
-        }
-        let ended = super::session_procs::end_all(env.home, &earlier)?;
-        ended.log(store, env.actor, Some(task), &earlier.id)?;
-        store.append_event(
-            env.actor,
-            Some(task),
-            Some(&earlier.id),
-            "earlier-session-ended",
-            &serde_json::json!({ "ended": ended.any }),
-        )?;
-    }
-    Ok(())
-}
-
-/// Makes sure the file the new session reads holds what the old one knew. A park wrote it; after a crash (or when it is
-/// missing) it is built now from the task's newest recap and the facts the store and the worktree still hold.
-fn ensure_handoff(store: &Store, env: &Env<'_>, task: &Task, crash: bool) -> Result<()> {
-    if !crash && env.home.handoff_path(&task.name).is_file() {
-        return Ok(());
-    }
-    let own = store
-        .latest_recap_of_kind(task.id, RecapKind::Session)?
-        .map(|recap| {
-            format!(
-                "(written by the session before the restart, at {})
-
-{}",
-                recap.created_at, recap.body
-            )
-        });
-    let facts = super::recap::mechanical(
-        store,
-        env,
-        task,
-        if crash {
-            "resumed after a crash"
-        } else {
-            "resumed with no recap on file"
-        },
-    )?;
-    super::recap::write_handoff(env, task, own.as_deref(), &facts)?;
-    Ok(())
-}
-
-fn open_pane(
-    store: &mut Store,
-    env: &Env<'_>,
-    task: &Task,
-    dir: &Path,
-    session: &str,
-    flags: &[&str],
-) -> Result<String> {
-    let main = env.main_path(task)?;
-    super::trust::before_start(store, env, task)?;
-    let (workspace, fresh) = place::workspace_for(store, env, task, &main)?;
-    let mut argv = vec![
-        env.exe.display().to_string(),
-        "launch".to_owned(),
-        "--task".to_owned(),
-        task.id.to_string(),
-    ];
-    argv.extend(flags.iter().map(|flag| (*flag).to_owned()));
-    argv.extend(["--home".to_owned(), env.home.root().display().to_string()]);
-    place::open(
-        store,
-        env,
-        &Opening {
-            task,
-            session,
-            workspace: &workspace,
-            fresh,
-            dir,
-            argv: &argv,
-        },
-    )
 }
 
 /// Starts the parked jobs again, leaving those stopped on purpose, and returns both lists.
@@ -771,6 +595,7 @@ fn write_summary(
             TaskOutcome::Fresh { surface, reason } => {
                 format!("new session in pane {surface} from its brief and recap: {reason}")
             }
+            TaskOutcome::Unconfirmed { error } => format!("start not confirmed yet: {error}"),
             TaskOutcome::Skipped { reason } => format!("not resumed: {reason}"),
             TaskOutcome::Failed { error } => format!("could not be resumed: {error}"),
             TaskOutcome::Dropped { reason } => format!("dropped, not resumed: {reason}"),
@@ -821,24 +646,6 @@ fn chrono_free_stamp() -> u64 {
 /// Why every resumed session is a new one.
 pub const FRESH_REASON: &str =
     "a resume always opens a new session so its context is fresh; the recap carries what it knew";
-
-/// The new session a task comes back as, and why it is new.
-fn session_for(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<(String, String)> {
-    let id = uuid::Uuid::new_v4().to_string();
-    store.record_session(
-        &NewSession {
-            id: id.clone(),
-            task_id: Some(task.id),
-            role: Role::Worker,
-            rc_name: super::title::shown_of(store, task)?,
-            host: "zellij".to_owned(),
-            host_workspace: None,
-            host_surface: None,
-        },
-        env.actor,
-    )?;
-    Ok((id, FRESH_REASON.to_owned()))
-}
 
 /// Whether a resume started now would close the host surface `surface`.
 ///

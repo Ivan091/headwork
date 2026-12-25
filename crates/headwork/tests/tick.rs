@@ -191,11 +191,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     }
 }
 
-const ACTING_STAGES: &[TickStage] = &[
-    TickStage::DroppedClose,
-    TickStage::SpawnTimeout,
-    TickStage::ReviewWatch,
-];
+const ACTING_STAGES: &[TickStage] = &[TickStage::DroppedClose];
 
 fn world() -> World {
     world_with(false)
@@ -375,51 +371,539 @@ fn a_quiet_world_reports_nothing_and_asecond_tick_adds_no_events() {
     assert_eq!(count(&w, "finding"), events, "idempotent");
 }
 
+/// The task's running panes, as the host lists them.
+fn panes_of(w: &World, task: &Task) -> Vec<headwork_adapters::host::Pane> {
+    let label = format!("{}/{}", task.project(), task.slug());
+    w.host
+        .panes()
+        .unwrap()
+        .into_iter()
+        .filter(|pane| pane.running && pane.label == label)
+        .collect()
+}
+
+fn newest_session(w: &World, task: &Task) -> headwork_store::SessionRow {
+    w.store.session_of(task.id).unwrap().unwrap()
+}
+
+/// Runs a tick for which every session that is still starting has had its time.
+fn overdue_tick(w: &mut World) -> TickReport {
+    let limit = std::mem::replace(&mut w.limits.spawn_timeout, 0);
+    let report = run_tick(w);
+    w.limits.spawn_timeout = limit;
+    report
+}
+
+fn applied(report: &TickReport, rule: FindingId) -> bool {
+    rules(report).contains(&(rule, Status::Applied))
+}
+
 #[test]
-fn a_session_that_never_starts_fails_after_the_spawn_timeout() {
+fn a_session_that_never_starts_is_started_once_more_then_the_task_fails() {
     let mut w = world();
     let task = spawn_task(&mut w, "sand");
+    let first = newest_session(&w, &task);
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Spawning, "inside the timeout");
-    w.limits.spawn_timeout = 0;
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "after the timeout");
+    assert_eq!(count(&w, "launch-retry"), 0, "nothing done yet");
+
+    let report = overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "started again");
     assert_eq!(
         rules(&report),
-        [(FindingId::SpawnTimeout, Status::Applied)],
+        [(FindingId::LaunchRetry, Status::Applied)],
         "finding"
     );
-    assert!(
-        !w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with("close-workspace")),
-        "shadow mode leaves the pane alone: {:?}",
-        w.host.calls()
-    );
+    let second = newest_session(&w, &task);
+    assert_ne!(second.id, first.id, "a new session");
     assert_eq!(
-        told(&w, "demo-sand"),
-        1,
-        "the user is told: {:?}",
-        w.host.calls()
+        w.store.session(&first.id).unwrap().unwrap().0.state,
+        SessionState::Gone,
+        "the first is over"
+    );
+    let panes = panes_of(&w, &task);
+    assert_eq!(panes.len(), 1, "the first pane was closed: {panes:?}");
+    assert!(
+        panes[0]
+            .command
+            .contains(&format!("--session {}", second.id)),
+        "{panes:?}"
+    );
+    assert!(
+        !panes[0].command.contains("--fresh"),
+        "no recap to read: {panes:?}"
+    );
+    assert_eq!(told(&w, "started demo-sand again"), 1, "told");
+
+    run_tick(&mut w);
+    assert_eq!(
+        newest_session(&w, &task).id,
+        second.id,
+        "the second start has its own time"
+    );
+    let report = overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "the second failed too");
+    assert!(applied(&report, FindingId::SpawnTimeout), "{report:?}");
+    assert!(panes_of(&w, &task).is_empty(), "nothing is left");
+    assert_eq!(told(&w, "failed demo-sand"), 1, "told");
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "never a third start");
+    assert_eq!(count(&w, "launch-retry"), 1, "one retry");
+}
+
+#[test]
+fn a_start_the_host_answers_with_an_error_is_judged_by_its_session_alone() {
+    let mut w = world();
+    w.host.answer_spawn_late();
+    let task = spawn_task(&mut w, "sand");
+    assert_eq!(state(&w, &task), TaskState::Spawning, "not written off");
+    assert_eq!(count(&w, "launch-error"), 1, "the error is logged");
+    assert_eq!(panes_of(&w, &task).len(), 1, "the host made the pane");
+    let session = newest_session(&w, &task).id;
+    run_tick(&mut w);
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    start(&mut w, &task, pid, pid);
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Working, "it came up late");
+    assert_eq!(newest_session(&w, &task).id, session, "the same session");
+    assert_eq!(count(&w, "launch-retry"), 0, "no second start");
+}
+
+#[test]
+fn a_pane_the_host_never_named_is_closed_before_the_second_start() {
+    let mut w = world();
+    w.host.answer_spawn_late();
+    let task = spawn_task(&mut w, "sand");
+    let session = newest_session(&w, &task);
+    assert_eq!(session.host_surface, None, "the host named no pane");
+    let left = panes_of(&w, &task)[0].surface.clone();
+    overdue_tick(&mut w);
+    let panes = panes_of(&w, &task);
+    assert_eq!(panes.len(), 1, "one pane: {panes:?}");
+    assert_ne!(panes[0].surface, left, "the new one");
+}
+
+#[test]
+fn a_start_the_host_refuses_twice_fails_and_says_why() {
+    let mut w = world();
+    w.host.fail_spawn();
+    let task = spawn_task(&mut w, "sand");
+    assert_eq!(state(&w, &task), TaskState::Spawning, "looked at later");
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "tried again");
+    let retries = events_named(&w, "launch-retry");
+    assert!(
+        retries[0].data["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("not a pane id")),
+        "{retries:?}"
+    );
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "twice is enough");
+    let why = w
+        .host
+        .calls()
+        .iter()
+        .filter(|call| call.contains("failed demo-sand") && call.contains("not a pane id"))
+        .count();
+    assert_eq!(why, 1, "the user learns why: {:?}", w.host.calls());
+}
+
+#[test]
+fn a_start_that_fails_once_works_the_second_time_and_keeps_its_item() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand"]);
+    w.host.fail_spawn();
+    let task = spawn_task(&mut w, "sand");
+    link_item(&mut w, ids[0], &task);
+    w.host.heal_spawn();
+    overdue_tick(&mut w);
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    start(&mut w, &task, pid, pid);
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Working, "it runs");
+    let item = w.store.backlog_item(ids[0]).unwrap();
+    assert_eq!(
+        item.draft.status,
+        headwork_core::backlog::BacklogStatus::InProgress,
+        "never blocked"
+    );
+    assert_eq!(item.task.map(|t| t.id), Some(task.id.0), "still linked");
+}
+
+#[test]
+fn a_second_start_waits_while_dispatch_is_paused_or_the_machine_parks() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let first = newest_session(&w, &task).id;
+    w.store
+        .set_machine_mode(MachineMode::Parking, Actor::User)
+        .unwrap();
+    overdue_tick(&mut w);
+    assert_eq!(newest_session(&w, &task).id, first, "parking");
+    w.store
+        .set_machine_mode(MachineMode::Normal, Actor::User)
+        .unwrap();
+    headwork::ops::dispatch::pause(&mut w.store, None, Actor::User).unwrap();
+    overdue_tick(&mut w);
+    assert_eq!(newest_session(&w, &task).id, first, "paused");
+    assert_eq!(state(&w, &task), TaskState::Spawning, "held, not failed");
+    assert_eq!(count(&w, "launch-retry"), 0, "the retry is not used up");
+}
+
+#[test]
+fn a_host_that_cannot_run_uses_up_no_retry() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    w.host.set_unrunnable(true);
+    overdue_tick(&mut w);
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "held");
+    assert_eq!(count(&w, "launch-retry"), 0, "not tried");
+    w.host.set_unrunnable(false);
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "tried once the host runs");
+}
+
+/// Takes a queued task to `spawning` and stops there, as a start whose worktree is still being made does.
+fn preparing(w: &mut World, slug: &str) -> Task {
+    let task = queued_task(w, slug, None);
+    w.store.start_task(task.id, Actor::User).unwrap();
+    task
+}
+
+fn age_start(w: &World, task: &Task, seconds: u32) {
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds} seconds') WHERE task_id = {} AND
+             type = 'transition' AND json_extract(data, '$.to') = 'spawning'",
+            task.id.0
+        ),
     );
 }
 
 #[test]
-fn enforcing_the_spawn_timeout_closes_the_pane() {
-    let mut w = world_with(true);
-    let task = spawn_task(&mut w, "sand");
-    w.limits.spawn_timeout = 0;
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "failed");
-    assert!(
-        w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with("close-workspace")),
-        "{:?}",
-        w.host.calls()
+fn a_start_whose_worktree_is_still_being_made_is_left_alone() {
+    let mut w = world();
+    let task = preparing(&mut w, "sand");
+    age_start(&w, &task, 590);
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "still being made");
+    assert_eq!(count(&w, "launch-retry"), 0, "no second start beside it");
+    age_start(&w, &task, 610);
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "its maker is gone");
+    assert_eq!(
+        count(&w, "launch-retry"),
+        0,
+        "a half-made folder is not used"
     );
+    assert_eq!(told(&w, "worktree was never finished"), 1, "told");
+}
+
+#[test]
+fn a_session_of_an_earlier_start_says_nothing_about_a_start_that_is_being_made() {
+    let mut w = world();
+    let task = lost_task(&mut w, "sand");
+    w.store
+        .transition(
+            task.id,
+            &Trigger::Resume {
+                machine: MachineMode::Normal,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    overdue_tick(&mut w);
+    assert_eq!(
+        count(&w, "launch-retry"),
+        0,
+        "the old session is not judged"
+    );
+    assert_eq!(state(&w, &task), TaskState::Spawning, "left alone");
+}
+
+#[test]
+fn a_pane_the_host_never_named_is_recorded_by_its_launcher() {
+    let mut w = world();
+    w.host.answer_spawn_late();
+    let task = spawn_task(&mut w, "sand");
+    let session = newest_session(&w, &task);
+    assert!(session.host_workspace.is_some(), "where it was to open");
+    let pane = panes_of(&w, &task)[0].surface.clone();
+    headwork::ops::launch::record_own_surface(&mut w.store, &session, Some(pane.as_str())).unwrap();
+    assert_eq!(surface_of(&w, &task), pane.0, "its own pane");
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    start(&mut w, &task, pid, pid);
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::OrphanPane),
+        "{report:?}"
+    );
+    let known = newest_session(&w, &task);
+    headwork::ops::launch::record_own_surface(&mut w.store, &known, Some("elsewhere:9")).unwrap();
+    assert_eq!(surface_of(&w, &task), pane.0, "a known pane stays");
+}
+
+#[test]
+fn a_session_that_starts_while_another_is_handled_is_not_ended() {
+    let mut w = world();
+    let first = spawn_task(&mut w, "sand");
+    let second = spawn_task(&mut w, "rock");
+    for task in [&first, &second] {
+        let child = sleeper();
+        let session = newest_session(&w, task).id;
+        w.store
+            .session_launched(&session, child.id(), child.id(), "job")
+            .unwrap();
+        w.children.push(child);
+    }
+    let path = w.home.store_path();
+    let id = second.id.0;
+    let began = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute("UPDATE tasks SET state = 'working' WHERE id = ?1", [id])
+            .unwrap();
+    });
+    w.limits.spawn_timeout = 0;
+    run_pass(&mut w, Pass::Fast, &mut TickCache::default());
+    began.join().unwrap();
+    assert_eq!(count(&w, "launch-retry"), 1, "only the first");
+    assert_eq!(state(&w, &second), TaskState::Working, "it runs");
+    assert_eq!(
+        newest_session(&w, &second).state,
+        SessionState::Live,
+        "its session was not touched"
+    );
+    assert_eq!(panes_of(&w, &second).len(), 1, "nor its pane");
+}
+
+#[test]
+fn a_session_that_ended_at_the_trust_prompt_holds_nothing_back() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let surface = trust_surface(&w, &task);
+    w.host.set_screen(&surface, TRUST_SCREEN);
+    overdue_tick(&mut w);
+    assert!(w.store.topic_ask(task.id, "trust").unwrap().is_some());
+    assert_eq!(count(&w, "launch-retry"), 0, "held while asked");
+    let session = newest_session(&w, &task).id;
+    w.store
+        .session_exited(&session, Some(1), SessionState::Ended)
+        .unwrap();
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "started again");
+    assert!(
+        w.store.topic_ask(task.id, "trust").unwrap().is_none(),
+        "the ask is retired"
+    );
+}
+
+#[test]
+fn a_start_given_up_while_claude_started_ends_its_own_claude_only() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let first = newest_session(&w, &task).id;
+    let (mut late, current) = (sleeper(), sleeper());
+    w.store
+        .session_launched(&first, late.id(), late.id(), "job")
+        .unwrap();
+    headwork::ops::launch::end_if_superseded(&w.home, &w.store, &task, &first).unwrap();
+    assert!(late.try_wait().unwrap().is_none(), "the newest one runs on");
+    let second = headwork_store::NewSession {
+        id: "the-second-start".to_owned(),
+        task_id: Some(task.id),
+        role: headwork_core::Role::Worker,
+        rc_name: "demo-sand".to_owned(),
+        host: "zellij".to_owned(),
+        host_workspace: None,
+        host_surface: None,
+    };
+    w.store.record_session(&second, Actor::Tick).unwrap();
+    w.store
+        .session_launched(&second.id, current.id(), current.id(), "job")
+        .unwrap();
+    let error =
+        headwork::ops::launch::end_if_superseded(&w.home, &w.store, &task, &first).unwrap_err();
+    assert!(format!("{error:#}").contains("given up"), "{error:#}");
+    assert!(wait_dead(late.id()), "the late claude is ended");
+    late.wait().unwrap();
+    assert!(!wait_dead(current.id()), "the second start's runs on");
+    assert_eq!(count(&w, "late-launch-refused"), 1, "logged");
+    w.children.push(current);
+}
+
+/// Puts a program named `claude` alone in a folder: a script that stays, or on Windows a copy of the test build, which
+/// leaves at once over arguments it does not know.
+fn fake_claude(w: &World) -> PathBuf {
+    let bin = w.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(env!("CARGO_BIN_EXE_headwork"), bin.join("claude.exe")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let program = bin.join("claude");
+        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+#[test]
+fn a_launcher_whose_start_is_given_up_as_claude_starts_ends_that_claude() {
+    let mut w = world();
+    std::fs::write(w.home.root().join("config.toml"), &w.config_text).unwrap();
+    let task = spawn_task(&mut w, "sand");
+    let first = newest_session(&w, &task).id;
+    sql_for(
+        &w,
+        &format!(
+            "CREATE TRIGGER second_start AFTER UPDATE OF claude_pid ON sessions WHEN NEW.id = '{first}' BEGIN
+             INSERT INTO sessions (id, task_id, role, rc_name, runtime, host, state, started_at)
+             VALUES ('the-second-start', {}, 'worker', 'demo-sand', 'pane', 'zellij', 'starting', '2999-01-01T00:00:00.000Z');
+             END",
+            task.id.0
+        ),
+    );
+    let mut paths = vec![fake_claude(&w)];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["launch", "--task", &task.id.to_string()])
+        .args(["--session", &first, "--home"])
+        .arg(w.home.root())
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("HEADWORK_CLAUDE_JSON", w.home.root().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", w.home.root().join(".claude"))
+        .output_logged()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "refused: {error}");
+    assert!(error.contains("its claude was ended"), "{error}");
+    let late = w.store.session(&first).unwrap().unwrap().0;
+    assert!(
+        wait_dead(late.claude_pid.unwrap()),
+        "claude had started, and is gone"
+    );
+    assert_eq!(count(&w, "late-launch-refused"), 1, "logged");
+}
+
+#[test]
+fn a_part_is_not_started_again_before_its_lead_is_back() {
+    let mut w = world_extra(false, LEADS);
+    let (lead, _) = working(&mut w, "plan");
+    let (part, _) = working_part(&mut w, &lead, "part");
+    sql_for(
+        &w,
+        &format!(
+            "UPDATE tasks SET state = 'spawning' WHERE id = {}",
+            part.id.0
+        ),
+    );
+    sql_for(
+        &w,
+        &format!(
+            "UPDATE tasks SET state = 'interrupted' WHERE id = {}",
+            lead.id.0
+        ),
+    );
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 0, "its lead is not back");
+}
+
+#[test]
+fn a_resume_that_did_not_start_is_started_again_from_its_recap() {
+    let mut w = world();
+    let task = lost_task(&mut w, "sand");
+    w.store
+        .add_recap(
+            &headwork_store::NewRecap {
+                task_id: Some(task.id),
+                session_id: None,
+                kind: headwork_core::RecapKind::Session,
+                body: "the dunes are half done",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    interrupted_for(&w, &task, 700);
+    w.host.fail_spawn();
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "not confirmed");
+    assert_eq!(
+        auto_resume_events(&w)[0].data["outcome"],
+        "unconfirmed",
+        "logged as such"
+    );
+    w.host.heal_spawn();
+    let handoff = w.home.handoff_path(&task.name);
+    std::fs::remove_file(&handoff).unwrap();
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "started again");
+    let panes = panes_of(&w, &task);
+    assert!(
+        panes[0].command.contains("--fresh --crash"),
+        "from the brief and the recap: {panes:?}"
+    );
+    let text = std::fs::read_to_string(&handoff).unwrap();
+    assert!(text.contains("the dunes are half done"), "{text}");
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    start(&mut w, &task, pid, pid);
+    close_pane(&w, &task);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "lost once more");
+}
+
+#[test]
+fn every_start_of_a_task_has_its_own_retry() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "the first start");
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    start(&mut w, &task, pid, pid);
+    close_pane(&w, &task);
+    run_tick(&mut w);
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "resumed");
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 2, "the resume has one too");
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "and no more");
+}
+
+#[test]
+fn a_declined_trust_prompt_is_not_asked_again() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let surface = trust_surface(&w, &task);
+    w.host.set_screen(&surface, TRUST_SCREEN);
+    run_tick(&mut w);
+    let ask = w.store.topic_ask(task.id, "trust").unwrap().unwrap();
+    w.store
+        .answer_ask(ask.id, headwork::ops::tick::DONT_TRUST_FOLDER, Actor::User)
+        .unwrap();
+    run_tick(&mut w);
+    w.host.set_screen(&surface, "");
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "the user said no");
+    assert_eq!(count(&w, "launch-retry"), 0, "not started again");
 }
 
 #[test]
@@ -2416,8 +2900,8 @@ fn a_trust_prompt_on_a_starting_pane_becomes_an_ask_and_holds_the_spawn_timeout(
         w.host.calls()
     );
     assert_eq!(
-        state(&w, &task),
-        TaskState::Failed,
+        count(&w, "launch-retry"),
+        1,
         "the spawn timeout applies again"
     );
 }
@@ -2940,8 +3424,8 @@ fn a_part_whose_lead_failed_is_reported_orphaned_once() {
         "a spawning lead is no orphan maker: {:?}",
         quiet.lines
     );
-    w.limits.spawn_timeout = 0;
-    let report = run_tick(&mut w);
+    overdue_tick(&mut w);
+    let report = overdue_tick(&mut w);
     assert_eq!(state(&w, &lead), TaskState::Failed, "the lead failed");
     let line = report
         .lines
@@ -3777,7 +4261,7 @@ fn a_spawn_timeout_climbs_the_ladder_before_it_closes_the_pane() {
     let surface = surface_of(&w, &task);
     w.limits.spawn_timeout = 0;
     run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "timed out");
+    assert_eq!(count(&w, "launch-retry"), 1, "timed out");
     assert_eq!(typed_into(&w, &surface), outside_ladder(), "every step");
     let calls = w.host.calls();
     let last_key = calls
@@ -4281,18 +4765,6 @@ mod review_part_failure {
         .unwrap();
     }
 
-    fn age_tasks(w: &World, part: &Task, minutes: u32) {
-        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
-        db.execute(
-            &format!(
-                "UPDATE tasks SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE id = {}",
-                part.id.0
-            ),
-            [],
-        )
-        .unwrap();
-    }
-
     fn sql(w: &World, statement: &str) {
         let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
         db.execute(statement, []).unwrap();
@@ -4585,61 +5057,64 @@ unsettled_timeout_min = 0
         );
     }
 
+    /// Starts the part twice in vain, which leaves it `failed`.
+    fn starts_in_vain(w: &mut World) {
+        overdue_tick(w);
+        overdue_tick(w);
+    }
+
+    fn lost_part(w: &mut World, part: &Task) {
+        started_part(w, part);
+        lose_pane(w, part);
+        run_tick(w);
+        assert_eq!(state(w, part), TaskState::Interrupted, "the pane is gone");
+    }
+
+    /// Lets the reviewer die once and come back, then die again.
+    fn dies_twice(w: &mut World, part: &Task) {
+        lost_part(w, part);
+        interrupted_for(w, part, 700);
+        run_tick(w);
+        assert_eq!(state(w, part), TaskState::Spawning, "reopened");
+        lost_part_again(w, part);
+    }
+
+    fn lost_part_again(w: &mut World, part: &Task) {
+        started_part(w, part);
+        lose_pane(w, part);
+        run_tick(w);
+    }
+
     #[test]
-    fn a_part_that_failed_at_launch_is_respawned_once_then_the_review_fails() {
+    fn a_reviewer_that_did_not_start_is_started_once_more_as_the_same_part() {
         let mut w = world_extra(false, REVIEWS);
-        let (lead, review, part) = running_review(&mut w);
-        assert_eq!(review.state, ReviewState::Running, "started");
-        fail_launch(&mut w, &part);
+        let (lead, _, part) = running_review(&mut w);
+        overdue_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Spawning, "started again");
+        let review = review_of(&w, &lead);
+        assert_eq!(review.state, ReviewState::Running, "the review goes on");
+        assert_eq!(review.part_id, Some(part.id), "the same part");
+        assert_eq!(w.store.live_parts(lead.id).unwrap(), 1, "one reviewer");
+        started_part(&mut w, &part);
+        overdue_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Working, "it works");
+    }
 
-        let report = run_tick(&mut w);
-        let again = review_of(&w, &lead);
-        assert_eq!(again.state, ReviewState::Running, "the review goes on");
-        assert_eq!(again.respawns, 1, "one respawn");
-        let new_part = again.part_id.unwrap();
-        assert_ne!(new_part, part.id, "a new part runs it");
-        assert_eq!(
-            w.store.task(new_part).unwrap().name.to_string(),
-            "demo-plan-review-2",
-            "the next free slug"
-        );
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.rule == FindingId::ReviewRespawned
-                    && line.status == Status::Applied),
-            "{:?}",
-            report.lines
-        );
-        assert_eq!(count(&w, "review-respawned"), 1, "logged");
-        assert!(
-            matches!(
-                w.store.task(part.id).unwrap().state,
-                TaskState::Closing | TaskState::Closed
-            ),
-            "the replaced failed part is closed, not left to block the lead's done"
-        );
-        assert!(
-            w.store.open_review(lead.id).unwrap().is_some(),
-            "the lead still waits on the review"
-        );
-
-        let second = w.store.task(new_part).unwrap();
-        fail_launch(&mut w, &second);
-        let report = run_tick(&mut w);
+    #[test]
+    fn a_reviewer_that_cannot_be_started_fails_its_review_and_the_lead_is_told_once() {
+        let mut w = world_extra(false, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        overdue_tick(&mut w);
+        let report = overdue_tick(&mut w);
         let failed = review_of(&w, &lead);
-        assert_eq!(failed.state, ReviewState::Failed, "second death ends it");
+        assert_eq!(failed.state, ReviewState::Failed, "the review is over");
         assert!(failed.finished_at.is_some(), "finished");
         assert!(
             w.store.open_review(lead.id).unwrap().is_none(),
             "the lead's done no longer waits"
         );
-        assert_eq!(
-            notices_with(&w, "review 1 of demo-plan failed"),
-            1,
-            "the user was told"
-        );
+        assert_eq!(state(&w, &part), TaskState::Closed, "the part is closed");
+        assert_eq!(w.store.live_parts(lead.id).unwrap(), 0, "no other part");
         assert_eq!(
             w.store.open_finding_keys(FindingId::ReviewFailed).unwrap(),
             [format!("review-failed:{}", failed.id)],
@@ -4650,30 +5125,23 @@ unsettled_timeout_min = 0
             "{:?}",
             report.lines
         );
-        run_tick(&mut w);
-        assert_eq!(
-            notices_with(&w, "review 1 of demo-plan failed"),
-            1,
-            "told once"
+        let pane = surface(&w, &lead);
+        let line = format!("send {pane} headwork: review 1 of demo-plan failed");
+        let typed = |w: &World| {
+            w.host
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with(&line) && call.contains("could not be started"))
+                .count()
+        };
+        assert_eq!(typed(&w), 1, "{:?}", w.host.calls());
+        assert!(
+            w.host.calls().contains(&format!("send-key {pane} Enter")),
+            "{:?}",
+            w.host.calls()
         );
-        assert_eq!(review_of(&w, &lead).respawns, 1, "no third try");
-    }
-
-    #[test]
-    fn a_failed_review_pushes_once() {
-        let mut w = world_extra(false, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        fail_launch(&mut w, &part);
         run_tick(&mut w);
-        let again = review_of(&w, &lead);
-        let second = w.store.task(again.part_id.unwrap()).unwrap();
-        fail_launch(&mut w, &second);
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).state,
-            ReviewState::Failed,
-            "second death ends it"
-        );
+        assert_eq!(typed(&w), 1, "told once");
         let pushes = w
             .host
             .calls()
@@ -4683,12 +5151,127 @@ unsettled_timeout_min = 0
                     && call.to_lowercase().contains("review 1 of demo-plan failed")
             })
             .count();
-        assert_eq!(
-            pushes,
-            1,
-            "the standing finding alone pushes: {:?}",
-            w.host.calls()
+        assert_eq!(pushes, 1, "pushed once: {:?}", w.host.calls());
+    }
+
+    #[test]
+    fn a_reviewer_that_dies_once_is_reopened_and_takes_its_running_nodes_again() {
+        let mut w = world_extra(false, REVIEWS);
+        let (lead, review, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        sql(
+            &w,
+            &format!(
+                "INSERT INTO review_nodes (review_id, round, node, item, state, started_at) VALUES \
+                 ({}, 1, 'correctness', 0, 'running', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                review.id
+            ),
         );
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Running, "waits");
+        interrupted_for(&w, &part, 700);
+        run_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Spawning, "reopened");
+        let after = review_of(&w, &lead);
+        assert_eq!(
+            (after.state, after.part_id),
+            (ReviewState::Running, Some(part.id)),
+            "the same review and part"
+        );
+        assert!(
+            w.store
+                .review_progress(&after)
+                .unwrap()
+                .instances
+                .is_empty(),
+            "the running node of the dead session was forgotten"
+        );
+        assert_eq!(w.store.live_parts(lead.id).unwrap(), 1, "one reviewer");
+    }
+
+    #[test]
+    fn a_reviewer_that_dies_twice_fails_its_review_and_is_closed() {
+        let mut w = world_extra(false, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        dies_twice(&mut w, &part);
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "failed");
+        assert_eq!(notices_with(&w, "was lost again after"), 1, "told");
+        assert!(
+            !state(&w, &part).has_session() && state(&w, &part) != TaskState::Interrupted,
+            "the part waits for nothing: {:?}",
+            state(&w, &part)
+        );
+        run_tick(&mut w);
+        assert_eq!(notices_with(&w, "was lost again after"), 1, "told once");
+        assert_eq!(count(&w, "auto-resume"), 1, "reopened once");
+    }
+
+    #[test]
+    fn an_old_machine_loss_does_not_reopen_a_dying_reviewer_for_ever() {
+        let mut w = world_extra(false, REVIEWS);
+        w.store
+            .append_event(
+                Actor::Tick,
+                None,
+                None,
+                "machine-loss",
+                &serde_json::json!({ "cause": "tasks-lost", "since_event": 1 }),
+            )
+            .unwrap();
+        let (lead, _, part) = running_review(&mut w);
+        dies_twice(&mut w, &part);
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "failed");
+        assert_eq!(count(&w, "auto-resume"), 1, "reopened once");
+    }
+
+    #[test]
+    fn a_reviewer_whose_session_ended_mid_review_is_reopened_once_too() {
+        let mut w = world_extra(false, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        let session = newest_session(&w, &part).id;
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Hook)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Interrupted, "ended");
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Running, "waits");
+        interrupted_for(&w, &part, 700);
+        run_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Spawning, "reopened");
+    }
+
+    #[test]
+    fn a_dead_reviewer_of_a_finished_review_is_not_reopened() {
+        let mut w = world_extra(false, REVIEWS);
+        let (_, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        let session = newest_session(&w, &part).id;
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Hook)
+            .unwrap();
+        finish_review(&w, 2);
+        run_tick(&mut w);
+        interrupted_for(&w, &part, 700);
+        run_tick(&mut w);
+        assert_eq!(
+            state(&w, &part),
+            TaskState::Interrupted,
+            "left to its close"
+        );
+    }
+
+    #[test]
+    fn a_lost_reviewer_waits_while_dispatch_is_paused_and_its_review_goes_on() {
+        let mut w = world_extra(false, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        lost_part(&mut w, &part);
+        interrupted_for(&w, &part, 700);
+        headwork::ops::dispatch::pause(&mut w.store, None, Actor::User).unwrap();
+        run_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Interrupted, "paused");
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Running, "waits");
     }
 
     fn probe_event(w: &World, part: &Task, ok: bool) {
@@ -4717,201 +5300,70 @@ unsettled_timeout_min = 0
             .unwrap();
     }
 
-    fn age_session(w: &World, part: &Task, minutes: u32) {
-        sql(
-            w,
-            &format!(
-                "UPDATE sessions SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE task_id = {}",
-                part.id.0
-            ),
-        );
-    }
-
     #[test]
-    fn a_part_that_could_not_reach_the_mcp_server_is_respawned_once_then_the_review_fails_whatever_enforce_says()
-     {
+    fn a_reviewer_without_the_headwork_tools_counts_as_lost_and_the_second_time_fails_the_review() {
         let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
+        let first = newest_session(&w, &part).id;
         run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "no probe, no finding");
+        assert_eq!(state(&w, &part), TaskState::Working, "no probe, no finding");
         probe_event(&w, &part, false);
         run_tick(&mut w);
-        let again = review_of(&w, &lead);
-        assert_eq!(again.respawns, 1, "respawned");
-        assert_ne!(again.part_id, Some(part.id), "a new part");
-
-        let second = w.store.task(again.part_id.unwrap()).unwrap();
-        started_part(&mut w, &second);
-        probe_event(&w, &second, false);
+        assert_eq!(state(&w, &part), TaskState::Interrupted, "ended");
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Running, "waits");
+        interrupted_for(&w, &part, 700);
         run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).state,
-            ReviewState::Failed,
-            "second time fails"
-        );
-        assert_eq!(
-            notices_with(&w, "could not reach the headwork MCP server"),
-            1,
-            "one notice names the cause"
-        );
+        assert_eq!(state(&w, &part), TaskState::Spawning, "reopened");
+        assert_ne!(newest_session(&w, &part).id, first, "a new session");
+        started_part(&mut w, &part);
+        probe_event(&w, &part, false);
         run_tick(&mut w);
-        assert_eq!(
-            notices_with(&w, "could not reach the headwork MCP server"),
-            1,
-            "told once"
-        );
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "twice");
     }
 
     #[test]
-    fn a_part_whose_probe_succeeded_is_left_alone() {
+    fn a_reviewer_that_reached_the_tools_is_left_alone() {
+        for (ok, connects) in [(true, false), (false, true)] {
+            let mut w = world_extra(true, REVIEWS);
+            let (lead, _, part) = running_review(&mut w);
+            started_part(&mut w, &part);
+            probe_event(&w, &part, ok);
+            if connects {
+                connect_event(&w, &part);
+            }
+            run_tick(&mut w);
+            assert_eq!(state(&w, &part), TaskState::Working, "{ok} {connects}");
+            assert_eq!(review_of(&w, &lead).state, ReviewState::Running);
+        }
+    }
+
+    #[test]
+    fn a_live_reviewer_keeps_its_review_however_old_it_is() {
         let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
-        probe_event(&w, &part, true);
+        age_review(&w, 120);
         run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "reachable");
+        assert_eq!(state(&w, &part), TaskState::Working, "still working");
+        assert_eq!(review_of(&w, &lead).part_id, Some(part.id), "same part");
     }
 
     #[test]
-    fn a_part_that_never_called_review_next_is_respawned_under_enforce_and_stalled_without() {
-        let mut w = world_extra(false, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
+    fn a_dropped_part_is_left_to_the_close_path() {
+        let mut w = world_extra(true, REVIEWS);
+        let (_, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "started a moment ago");
-        age_session(&w, &part, 11);
+        w.store.drop_task(part.id, Actor::User).unwrap();
         let report = run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "shadow mode only reports");
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.rule == FindingId::ReviewRespawned
-                    && line.status == Status::Shadow
-                    && line.detail.contains("never called `review_next`")),
-            "{:?}",
-            report.lines
-        );
-
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        age_session(&w, &part, 11);
-        run_tick(&mut w);
-        let again = review_of(&w, &lead);
-        assert_eq!(again.respawns, 1, "respawned under enforce");
-        assert_ne!(again.part_id, Some(part.id), "a new part");
-    }
-
-    #[test]
-    fn a_part_that_connected_is_left_alone() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        connect_event(&w, &part);
-        age_session(&w, &part, 120);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "it called review_next");
-    }
-
-    #[test]
-    fn a_part_that_answered_the_probe_late_is_not_replaced_for_it() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        probe_event(&w, &part, false);
-        connect_event(&w, &part);
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).respawns,
-            0,
-            "connected after the failed probe"
-        );
-    }
-
-    #[test]
-    fn a_part_waiting_on_the_user_never_counts_as_unconnected() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        age_session(&w, &part, 120);
-        sql(
-            &w,
-            &format!(
-                "UPDATE tasks SET state = 'needs_user' WHERE id = {}",
-                part.id.0
-            ),
-        );
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "needs_user");
-    }
-
-    #[test]
-    fn a_connection_of_an_earlier_session_does_not_count() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        w.store
-            .append_event(
-                Actor::Worker,
-                Some(part.id),
-                Some("an-older-session"),
-                "reviewer-connected",
-                &serde_json::json!({ "review": 1, "session": "an-older-session" }),
-            )
-            .unwrap();
-        age_session(&w, &part, 11);
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).respawns,
-            1,
-            "this session never connected"
-        );
-    }
-
-    #[test]
-    fn node_activity_since_the_session_started_proves_a_session_without_the_event() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, review, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        age_session(&w, &part, 11);
-        sql(
-            &w,
-            &format!(
-                "INSERT INTO review_nodes (review_id, round, node, item, state, started_at) \
-                 VALUES ({}, 1, 'design', 0, 'running', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes'))",
-                review.id
-            ),
-        );
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).respawns,
-            0,
-            "a node ran in this session"
-        );
-    }
-
-    #[test]
-    fn a_zero_connect_window_never_times_out() {
-        let mut w = world_extra(true, &format!("{REVIEWS}connect_within_min = 0\n"));
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        age_session(&w, &part, 600);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "off");
+        assert!(!applied(&report, FindingId::ReviewFailed), "{report:?}");
     }
 
     #[test]
     fn a_review_failed_finding_clears_when_the_lead_is_gone() {
         let mut w = world_extra(false, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        fail_launch(&mut w, &part);
-        run_tick(&mut w);
-        let second = review_of(&w, &lead).part_id.unwrap();
-        let second = w.store.task(second).unwrap();
-        fail_launch(&mut w, &second);
-        run_tick(&mut w);
+        let (lead, _, _) = running_review(&mut w);
+        starts_in_vain(&mut w);
         assert_eq!(
             w.store
                 .open_finding_keys(FindingId::ReviewFailed)
@@ -4928,337 +5380,6 @@ unsettled_timeout_min = 0
                 .unwrap()
                 .is_empty(),
             "swept once the lead is dropped"
-        );
-    }
-
-    #[test]
-    fn a_silent_part_is_respawned_after_the_stall_window_only() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        lose_pane(&w, &part);
-        run_tick(&mut w);
-        assert_eq!(state(&w, &part), TaskState::Interrupted, "the pane is gone");
-        assert_eq!(review_of(&w, &lead).respawns, 0, "the review just moved");
-
-        age_review(&w, 10);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "within the window");
-
-        age_review(&w, 120);
-        age_tasks(&w, &part, 120);
-        run_tick(&mut w);
-        let after = review_of(&w, &lead);
-        assert_eq!(
-            (after.state, after.respawns),
-            (ReviewState::Running, 1),
-            "{after:?}"
-        );
-        assert_ne!(after.part_id, Some(part.id), "a new part");
-        assert!(
-            w.store.open_review(lead.id).unwrap().is_some(),
-            "the review was not cancelled by ending the old part"
-        );
-    }
-
-    #[test]
-    fn a_stall_is_only_reported_in_shadow_mode() {
-        let mut w = world_extra(false, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        lose_pane(&w, &part);
-        run_tick(&mut w);
-        age_review(&w, 120);
-        age_tasks(&w, &part, 120);
-        let report = run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "nothing acted");
-        assert!(
-            report.lines.iter().any(
-                |line| line.rule == FindingId::ReviewRespawned && line.status == Status::Shadow
-            ),
-            "{:?}",
-            report.lines
-        );
-    }
-
-    #[test]
-    fn a_starting_part_never_stalls() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        assert_eq!(state(&w, &part), TaskState::Spawning, "starting");
-        age_review(&w, 120);
-        w.limits.spawn_timeout = 100_000;
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "a starting part waits");
-        assert_eq!(review_of(&w, &lead).part_id, Some(part.id), "same part");
-    }
-
-    #[test]
-    fn a_zero_stall_window_never_times_out() {
-        let mut w = world_extra(true, &format!("{REVIEWS}stall_after_min = 0\n"));
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        lose_pane(&w, &part);
-        run_tick(&mut w);
-        age_review(&w, 6000);
-        age_tasks(&w, &part, 6000);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "no timeout");
-        assert_eq!(
-            review_of(&w, &lead).state,
-            ReviewState::Running,
-            "still running"
-        );
-    }
-
-    #[test]
-    fn a_zero_stall_window_still_handles_a_dead_part() {
-        let mut w = world_extra(true, &format!("{REVIEWS}stall_after_min = 0\n"));
-        let (lead, _, part) = running_review(&mut w);
-        fail_launch(&mut w, &part);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 1, "a dead part is respawned");
-    }
-
-    #[test]
-    fn a_dropped_part_is_left_to_the_close_path() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        w.store.drop_task(part.id, Actor::User).unwrap();
-        age_review(&w, 120);
-        age_tasks(&w, &part, 120);
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).respawns,
-            0,
-            "no respawn of a dropped part"
-        );
-    }
-
-    #[test]
-    fn a_part_interrupted_for_a_moment_is_not_silent() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        lose_pane(&w, &part);
-        run_tick(&mut w);
-        assert_eq!(state(&w, &part), TaskState::Interrupted, "interrupted");
-        age_review(&w, 120);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 0, "interrupted just now");
-        age_tasks(&w, &part, 120);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).respawns, 1, "interrupted long enough");
-    }
-
-    #[test]
-    fn only_a_running_or_rechecking_review_stalls() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        lose_pane(&w, &part);
-        run_tick(&mut w);
-        age_review(&w, 120);
-        age_tasks(&w, &part, 120);
-        sql(&w, "UPDATE reviews SET state = 'delivered'");
-        run_tick(&mut w);
-        let review = review_of(&w, &lead);
-        assert_eq!(
-            (review.respawns, review.state.as_str()),
-            (0, "delivered"),
-            "delivered never stalls"
-        );
-        sql(&w, "UPDATE reviews SET state = 'rechecking'");
-        run_tick(&mut w);
-        let review = review_of(&w, &lead);
-        assert_eq!(
-            (review.respawns, review.state),
-            (1, ReviewState::Rechecking),
-            "{review:?}"
-        );
-    }
-
-    #[test]
-    fn a_live_part_is_not_silent_however_old_its_review() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        age_review(&w, 120);
-        age_tasks(&w, &part, 120);
-        run_tick(&mut w);
-        assert_eq!(state(&w, &part), TaskState::Working, "still working");
-        assert_eq!(
-            review_of(&w, &lead).respawns,
-            0,
-            "a live reviewer keeps its review"
-        );
-    }
-
-    #[test]
-    fn node_activity_resets_the_stall_clock() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, review, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        lose_pane(&w, &part);
-        run_tick(&mut w);
-        age_review(&w, 120);
-        age_tasks(&w, &part, 120);
-        sql(
-            &w,
-            &format!(
-                "INSERT INTO review_nodes (review_id, round, node, item, state, started_at) VALUES ({}, 1, 'correctness', 0, 'running', \
-                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes'))",
-                review.id
-            ),
-        );
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).respawns,
-            0,
-            "a node moved five minutes ago"
-        );
-        sql(
-            &w,
-            "UPDATE review_nodes SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 minutes')",
-        );
-        run_tick(&mut w);
-        let after = review_of(&w, &lead);
-        assert_eq!(after.respawns, 1, "the node went quiet too");
-        assert!(
-            w.store
-                .review_progress(&after)
-                .unwrap()
-                .instances
-                .is_empty(),
-            "the running node of the dead reviewer was forgotten"
-        );
-    }
-
-    #[test]
-    fn a_respawn_in_a_narrowed_round_reviews_only_the_fix_commits() {
-        let mut w = world_extra(false, REVIEWS);
-        let (lead, review, part) = running_review(&mut w);
-        let main = w.dir.path().join("demo");
-        let rev = |dir: &Path| {
-            let out = Command::new("git")
-                .args(["rev-parse", "HEAD"])
-                .current_dir(dir)
-                .output_logged()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
-        let head = review.head_sha.unwrap();
-        git(&main, &["commit", "-q", "--allow-empty", "-m", "later"]);
-        let other = rev(&main);
-        assert_ne!(other, head, "a second commit");
-        sql(
-            &w,
-            &format!(
-                "UPDATE reviews SET round = 2, base_sha = '{other}', round_base_sha = '{head}'"
-            ),
-        );
-        fail_launch(&mut w, &part);
-        run_tick(&mut w);
-        let after = review_of(&w, &lead);
-        assert_eq!(after.respawns, 1, "respawned");
-        let new_part = w.store.task(after.part_id.unwrap()).unwrap();
-        let brief = std::fs::read_to_string(&new_part.brief_path).unwrap();
-        assert!(
-            brief.contains(&format!("base `{head}`")),
-            "the brief starts at the head the round before reviewed: {brief}"
-        );
-        assert!(
-            !brief.contains(&format!("base `{other}`")),
-            "not at the whole branch's base: {brief}"
-        );
-    }
-
-    #[test]
-    fn a_respawn_that_cannot_start_fails_the_review_and_cleans_its_checkout() {
-        let mut w = world_extra(false, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        let incoming = w.home.root().join("incoming");
-        std::fs::remove_dir_all(&incoming).ok();
-        std::fs::write(&incoming, "in the way").unwrap();
-        fail_launch(&mut w, &part);
-        run_tick(&mut w);
-        let after = review_of(&w, &lead);
-        assert_eq!(after.state, ReviewState::Failed, "the review failed");
-        assert_eq!(after.respawns, 0, "no respawn was recorded");
-        assert!(w.store.open_review(lead.id).unwrap().is_none(), "not open");
-        let checkout = w.dir.path().join("demo-plan-review-2");
-        assert!(!checkout.exists(), "the new checkout was removed again");
-        assert!(
-            notices_with(&w, "its replacement could not start") == 1,
-            "the notice says why: {:?}",
-            w.host.calls()
-        );
-    }
-
-    #[test]
-    fn a_stale_checkout_in_the_way_fails_the_review() {
-        let mut w = world_extra(false, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        let stale = w.dir.path().join("demo-plan-review-2");
-        std::fs::create_dir(&stale).unwrap();
-        fail_launch(&mut w, &part);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "failed");
-        assert!(stale.exists(), "what was in the way is left alone");
-        assert_eq!(
-            notices_with(&w, "exists already"),
-            1,
-            "the notice names the cause"
-        );
-    }
-
-    #[test]
-    fn the_failure_notice_is_typed_into_the_leads_live_pane() {
-        let mut w = world_extra(false, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        fail_launch(&mut w, &part);
-        run_tick(&mut w);
-        let second = w.store.task(review_of(&w, &lead).part_id.unwrap()).unwrap();
-        fail_launch(&mut w, &second);
-        run_tick(&mut w);
-        let pane = surface(&w, &lead);
-        let calls = w.host.calls();
-        assert!(
-            calls
-                .iter()
-                .any(|call| call.starts_with(&format!(
-                    "send {pane} headwork: review 1 of demo-plan failed"
-                )) && call.contains("after headwork had already replaced it once")),
-            "{calls:?}"
-        );
-        assert!(
-            calls
-                .iter()
-                .any(|call| call.starts_with(&format!("send-key {pane} Enter"))),
-            "{calls:?}"
-        );
-    }
-
-    #[test]
-    fn a_review_that_fails_ends_an_interrupted_reviewer_part() {
-        let mut w = world_extra(true, REVIEWS);
-        let (lead, _, part) = running_review(&mut w);
-        started_part(&mut w, &part);
-        lose_pane(&w, &part);
-        run_tick(&mut w);
-        sql(&w, "UPDATE reviews SET respawns = 1");
-        age_review(&w, 120);
-        age_tasks(&w, &part, 120);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "failed");
-        assert!(
-            !matches!(
-                state(&w, &part),
-                TaskState::Interrupted | TaskState::Working
-            ),
-            "the part no longer waits for a resume: {:?}",
-            state(&w, &part)
         );
     }
 
@@ -5384,24 +5505,63 @@ unsettled_timeout_min = 0
         );
     }
 
+    /// Lets `minutes` pass for everything the store logged about the lead.
+    fn lead_waits(w: &World, lead: &Task, minutes: u32) {
+        sql(
+            w,
+            &format!(
+                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', at, '-{minutes} minutes') WHERE task_id = {}",
+                lead.id.0
+            ),
+        );
+    }
+
     #[test]
-    fn a_review_requested_long_ago_is_started_when_the_lead_is_in_review() {
+    fn a_review_that_never_got_a_reviewer_fails_after_an_hour_and_its_lead_is_told() {
         let mut w = world_extra(false, REVIEWS);
         let lead = in_review_lead(&mut w);
-        requested_review(&mut w, &lead, 31);
-        let report = run_tick(&mut w);
-        let review = review_of(&w, &lead);
-        assert_eq!(review.state, ReviewState::Running, "{:?}", report.lines);
-        assert!(review.part_id.is_some(), "it has a reviewer part");
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.rule == FindingId::ReviewNeverStarted
-                    && line.status == Status::Applied),
-            "{:?}",
-            report.lines
+        requested_review(&mut w, &lead, 200);
+        let tick_leaves_it = |w: &mut World, why: &str| {
+            run_tick(w);
+            let review = review_of(w, &lead);
+            assert_eq!(review.state, ReviewState::Requested, "{why}");
+            assert_eq!(review.part_id, None, "the tick starts no reviewer");
+        };
+        lead_waits(&w, &lead, 59);
+        tick_leaves_it(&mut w, "in review for 59 minutes");
+        let session = newest_session(&w, &lead).id;
+        session_ask(&mut w, &lead, &session);
+        lead_waits(&w, &lead, 120);
+        tick_leaves_it(&mut w, "it waits on the user");
+        let closed = w
+            .store
+            .supersede_session_asks(
+                &session,
+                Actor::Hook,
+                headwork_store::SupersedeReason::UserTypedPast,
+            )
+            .unwrap();
+        assert_eq!(closed, 1, "the user answered by typing");
+        tick_leaves_it(&mut w, "it was answered just now");
+        lead_waits(&w, &lead, 61);
+        sql(
+            &w,
+            "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
         );
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Failed,
+            "a turn that headwork's own line started holds nothing"
+        );
+        let pane = surface(&w, &lead);
+        let told = format!("send {pane} headwork: review 1 never started and is failed");
+        assert!(
+            w.host.calls().iter().any(|call| call.starts_with(&told)),
+            "{:?}",
+            w.host.calls()
+        );
+        assert!(w.store.open_review(lead.id).unwrap().is_none(), "not open");
     }
 
     #[test]
@@ -5547,27 +5707,6 @@ unsettled_timeout_min = 0
         let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
         requested_review(&mut w, &lead, 61);
-        let report = run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).state,
-            ReviewState::Cancelled,
-            "{:?}",
-            report.lines
-        );
-    }
-
-    #[test]
-    fn a_review_with_nothing_to_review_is_cancelled_at_once() {
-        let mut w = world_extra(false, REVIEWS);
-        let lead = spawn_task(&mut w, "plan");
-        let child = sleeper();
-        let pid = child.id();
-        w.children.push(child);
-        start(&mut w, &lead, pid, pid);
-        w.git.set("plan", pr(PrState::Open));
-        run_tick(&mut w);
-        assert_eq!(state(&w, &lead), TaskState::InReview, "in review");
-        requested_review(&mut w, &lead, 31);
         let report = run_tick(&mut w);
         assert_eq!(
             review_of(&w, &lead).state,
@@ -5937,9 +6076,6 @@ fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_res
     assert_eq!(read.data["closed"], serde_json::json!([plain]), "{read:?}");
 }
 
-const HOST_TIMEOUT: &str = "`list-workspaces` failed: workspace.list timed out: zellij sent no reply. \
-    The command may still have completed.";
-
 fn sql_for(w: &World, statement: &str) {
     db(w).execute(statement, []).unwrap();
 }
@@ -5959,223 +6095,11 @@ fn spawn_over(w: &mut World, task: &Task, other: &str) -> Task {
     other
 }
 
-fn fail_launch(w: &mut World, task: &Task, error: &str, age_s: u32) {
-    w.store
-        .append_event(
-            Actor::Tick,
-            Some(task.id),
-            None,
-            "launch-error",
-            &serde_json::json!({ "error": error, "host_timeout": error == HOST_TIMEOUT }),
-        )
-        .unwrap();
-    w.store
-        .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
-        .unwrap();
-    sql_for(
-        w,
-        &format!(
-            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{age_s} seconds') WHERE task_id = {} AND
-             (type = 'launch-error' OR (type = 'transition' AND json_extract(data, '$.to') = 'failed'))",
-            task.id.0
-        ),
-    );
-}
-
 fn close_pane(w: &World, task: &Task) {
     let session = w.store.session_of(task.id).unwrap().unwrap();
     w.host
         .close_surface(&SurfaceId(session.host_surface.unwrap()))
         .unwrap();
-}
-
-fn failed_launch(w: &mut World, slug: &str, error: &str, age_s: u32) -> Task {
-    let task = spawn_task(w, slug);
-    close_pane(w, &task);
-    fail_launch(w, &task, error, age_s);
-    task
-}
-
-fn retried(report: &TickReport) -> bool {
-    rules(report).contains(&(FindingId::LaunchRetry, Status::Applied))
-}
-
-#[test]
-fn a_launch_that_timed_out_on_the_host_is_retried_after_sixtyseconds() {
-    let mut w = world();
-    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 30);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "too soon");
-    assert!(!retried(&report), "{:?}", report.lines);
-    assert_eq!(count(&w, "launch-retry"), 0, "nothing logged");
-    sql_for(
-        &w,
-        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-61 seconds')
-         WHERE type = 'launch-error' OR (type = 'transition' AND json_extract(data, '$.to') = 'failed')",
-    );
-    let report = run_tick(&mut w);
-    assert!(retried(&report), "{:?}", report.lines);
-    assert_eq!(count(&w, "launch-retry"), 1, "logged once");
-    assert_ne!(
-        state(&w, &task),
-        TaskState::Failed,
-        "queued, then started by the same tick"
-    );
-    assert_eq!(report.started.len(), 1, "{:?}", report.started);
-    assert!(
-        notified(&w, "retried the launch of demo-sand"),
-        "{:?}",
-        w.host.calls()
-    );
-}
-
-#[test]
-fn a_launch_is_retried_only_once() {
-    let mut w = world();
-    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 90);
-    run_tick(&mut w);
-    assert_ne!(state(&w, &task), TaskState::Failed, "retried");
-    close_pane(&w, &task);
-    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
-    assert!(!retried(&report), "{:?}", report.lines);
-    assert_eq!(count(&w, "launch-retry"), 1, "one attempt ever");
-}
-
-#[test]
-fn a_launch_that_failed_another_way_is_not_retried() {
-    let mut w = world();
-    let task = failed_launch(&mut w, "sand", "the folder is gone", 90);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
-    assert!(!retried(&report), "{:?}", report.lines);
-}
-
-#[test]
-fn a_launch_failure_older_than_an_hour_is_left_alone() {
-    let mut w = world();
-    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 3700);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "too old");
-    assert!(!retried(&report), "{:?}", report.lines);
-}
-
-#[test]
-fn a_failed_resume_is_not_retried() {
-    let mut w = world();
-    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 90);
-    sql_for(
-        &w,
-        &format!(
-            "UPDATE tasks SET state_before_park = 'working' WHERE id = {}",
-            task.id.0
-        ),
-    );
-    let report = run_tick(&mut w);
-    assert_eq!(
-        state(&w, &task),
-        TaskState::Failed,
-        "a resume would lose its recap"
-    );
-    assert!(!retried(&report), "{:?}", report.lines);
-}
-
-#[test]
-fn a_launch_is_not_retried_while_a_pane_for_the_task_exists() {
-    let mut w = world();
-    let task = spawn_task(&mut w, "sand");
-    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
-    assert!(
-        retried(&report),
-        "the skipped attempt is told: {:?}",
-        report.lines
-    );
-    let events = w
-        .store
-        .events(EventFilter {
-            task: Some(task.id),
-            limit: 1000,
-        })
-        .unwrap();
-    let skipped = events.iter().find(|e| e.kind == "launch-retry").unwrap();
-    assert_eq!(skipped.data["skipped"], "pane exists", "{skipped:?}");
-    run_tick(&mut w);
-    assert_eq!(count(&w, "launch-retry"), 1, "counted as the one attempt");
-    assert!(
-        notified(&w, "a pane for demo-sand exists"),
-        "{:?}",
-        w.host.calls()
-    );
-}
-
-fn time_out_spawn(w: &mut World, task: &Task, age_s: u32) {
-    w.store
-        .transition(task.id, &Trigger::SpawnTimedOut, Actor::Tick)
-        .unwrap();
-    sql_for(
-        w,
-        &format!(
-            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{age_s} seconds') WHERE task_id = {} AND
-             type = 'transition' AND json_extract(data, '$.to') = 'failed'",
-            task.id.0
-        ),
-    );
-}
-
-#[test]
-fn a_spawn_timeout_is_retried_once() {
-    let mut w = world();
-    let task = spawn_task(&mut w, "sand");
-    close_pane(&w, &task);
-    time_out_spawn(&mut w, &task, 90);
-    let report = run_tick(&mut w);
-    assert!(retried(&report), "{:?}", report.lines);
-    assert_ne!(state(&w, &task), TaskState::Failed, "requeued");
-    assert_eq!(count(&w, "launch-retry"), 1, "logged once");
-    close_pane(&w, &task);
-    time_out_spawn(&mut w, &task, 90);
-    let report = run_tick(&mut w);
-    assert_eq!(
-        state(&w, &task),
-        TaskState::Failed,
-        "second timeout stays failed"
-    );
-    assert!(!retried(&report), "{:?}", report.lines);
-    assert_eq!(count(&w, "launch-retry"), 1, "one attempt ever");
-}
-
-#[test]
-fn a_spawn_timeout_is_not_retried_too_soon_or_too_late() {
-    let mut w = world();
-    let soon = spawn_task(&mut w, "sand");
-    close_pane(&w, &soon);
-    time_out_spawn(&mut w, &soon, 30);
-    let late = spawn_task(&mut w, "rock");
-    close_pane(&w, &late);
-    time_out_spawn(&mut w, &late, 3700);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &soon), TaskState::Failed, "too soon");
-    assert_eq!(state(&w, &late), TaskState::Failed, "too old");
-    assert!(!retried(&report), "{:?}", report.lines);
-}
-
-#[test]
-fn a_spawn_timeout_with_a_pane_left_is_skipped_and_told() {
-    let mut w = world();
-    let task = spawn_task(&mut w, "sand");
-    time_out_spawn(&mut w, &task, 90);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
-    assert!(retried(&report), "{:?}", report.lines);
-    assert_eq!(count(&w, "launch-retry"), 1, "the skip counts");
-    assert!(
-        notified(&w, "a pane for demo-sand exists"),
-        "{:?}",
-        w.host.calls()
-    );
 }
 
 fn lost_task(w: &mut World, slug: &str) -> Task {
@@ -6239,43 +6163,6 @@ fn a_lost_task_is_not_resumed_while_the_machine_parks_or_is_parked() {
     }
 }
 
-#[test]
-fn a_retried_launch_takes_its_backlog_item_back_linked_to_the_task() {
-    let mut w = world();
-    let ids = add_demo_items(&mut w, &["Sand"]);
-    let task = spawn_task(&mut w, "sand");
-    let claim = headwork_store::BacklogMove {
-        link: Some(task.id),
-        ..headwork_store::BacklogMove::new(
-            headwork_core::backlog::Target::InProgress,
-            headwork_core::backlog::BacklogActor::User,
-            Actor::User,
-            true,
-        )
-        .with_via(headwork_core::backlog::MoveVia::Spawn)
-    };
-    w.store.move_backlog_item(ids[0], &claim).unwrap();
-    close_pane(&w, &task);
-    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
-    let blocked = w.store.backlog_item(ids[0]).unwrap();
-    assert!(
-        matches!(
-            blocked.draft.status,
-            headwork_core::backlog::BacklogStatus::Blocked(_)
-        ),
-        "{blocked:?}"
-    );
-    assert!(blocked.task.is_none(), "unlinked by the failure");
-    run_tick(&mut w);
-    let item = w.store.backlog_item(ids[0]).unwrap();
-    assert_eq!(
-        item.draft.status,
-        headwork_core::backlog::BacklogStatus::InProgress,
-        "{item:?}"
-    );
-    assert_eq!(item.task.map(|t| t.id), Some(task.id.0), "linked again");
-}
-
 fn events_named(w: &World, kind: &str) -> Vec<headwork_store::EventRecord> {
     w.store
         .events(EventFilter {
@@ -6300,95 +6187,6 @@ fn link_item(w: &mut World, item: i64, task: &Task) {
         .with_via(headwork_core::backlog::MoveVia::Spawn)
     };
     w.store.move_backlog_item(item, &claim).unwrap();
-}
-
-#[test]
-fn a_launch_is_not_retried_when_its_item_was_respawned_and_the_skip_counts_as_the_attempt() {
-    let mut w = world();
-    let ids = add_demo_items(&mut w, &["Sand"]);
-    let task = spawn_task(&mut w, "sand");
-    link_item(&mut w, ids[0], &task);
-    close_pane(&w, &task);
-    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
-    let other = spawn_task(&mut w, "other");
-    link_item(&mut w, ids[0], &other);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
-    assert!(retried(&report), "{:?}", report.lines);
-    let retries = events_named(&w, "launch-retry");
-    assert_eq!(retries.len(), 1, "{retries:?}");
-    assert_eq!(retries[0].data["skipped"], "item respawned");
-    let item = w.store.backlog_item(ids[0]).unwrap();
-    assert_eq!(item.task.map(|t| t.id), Some(other.id.0), "the new task's");
-    run_tick(&mut w);
-    assert_eq!(count(&w, "launch-retry"), 1, "once only");
-}
-
-#[test]
-fn a_pane_found_by_its_label_alone_stops_the_retry() {
-    let mut w = world();
-    let task = spawn_task(&mut w, "sand");
-    sql_for(
-        &w,
-        &format!(
-            "UPDATE sessions SET host_surface = NULL WHERE task_id = {}",
-            task.id.0
-        ),
-    );
-    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
-    assert!(retried(&report), "{:?}", report.lines);
-    let retries = events_named(&w, "launch-retry");
-    assert_eq!(retries[0].data["skipped"], "pane exists", "{retries:?}");
-}
-
-#[test]
-fn the_pane_of_a_part_is_found_whatever_workspace_its_session_names() {
-    let mut w = world_extra(false, LEADS);
-    let (lead, _) = working(&mut w, "plan");
-    let new = headwork_store::NewTask {
-        request: TaskRequest {
-            project: ProjectName::new("demo").unwrap(),
-            slug: Slug::new("plan-part").unwrap(),
-            kind: "task".to_owned(),
-            model: Some(Model::Haiku),
-            effort: None,
-            in_main: false,
-            keep: false,
-            close: headwork_core::CloseMode::Confirm,
-            review: None,
-            decision: None,
-            merge: headwork_core::MergeMode::Ask,
-        },
-        brief_path: w.brief.display().to_string(),
-        depends_on: None,
-        permission_mode: PermissionMode::Auto,
-        shape: TaskShape::Part { parent: lead.id },
-        holds: headwork_core::backlog::TaskHolds::default(),
-    };
-    let part = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new("S:/bin/headwork.exe"),
-        actor: Actor::User,
-    };
-    headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
-    sql_for(
-        &w,
-        &format!(
-            "UPDATE sessions SET host_workspace = 'workspace-of-nobody' WHERE task_id = {}",
-            part.id.0
-        ),
-    );
-    fail_launch(&mut w, &part, HOST_TIMEOUT, 90);
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &part), TaskState::Failed, "left failed");
-    assert!(retried(&report), "{:?}", report.lines);
-    let retries = events_named(&w, "launch-retry");
-    assert_eq!(retries[0].data["skipped"], "pane exists", "{retries:?}");
 }
 
 fn auto_resume_events(w: &World) -> Vec<headwork_store::EventRecord> {
@@ -6465,6 +6263,10 @@ fn a_retry_resumes_the_interrupted_task_of_an_item_at_once_and_starts_the_cap() 
         TaskState::Spawning,
         "a fresh session starts"
     );
+    assert!(
+        panes_of(&w, &task)[0].command.contains("--fresh --crash"),
+        "from the brief and the recap"
+    );
     assert_eq!(count(&w, "auto-resume"), 1, "the tick's cap counts it");
     interrupted_for(&w, &task, 700);
     run_tick(&mut w);
@@ -6520,22 +6322,7 @@ fn stale_events(w: &World, task: &Task) -> usize {
 }
 
 #[test]
-fn a_launch_retry_does_not_take_another_tasks_pane_on_a_renumbered_surface_for_its_own() {
-    let mut w = world();
-    let sand = spawn_task(&mut w, "sand");
-    let rock = spawn_over(&mut w, &sand, "rock");
-    let sand_surface = w.store.session_of(sand.id).unwrap().unwrap().host_surface;
-    let rock_surface = w.store.session_of(rock.id).unwrap().unwrap().host_surface;
-    assert_eq!(sand_surface, rock_surface, "the host numbered them alike");
-    time_out_spawn(&mut w, &sand, 90);
-    run_tick(&mut w);
-    let retries = events_named(&w, "launch-retry");
-    assert_eq!(retries.len(), 1, "{retries:?}");
-    assert_ne!(retries[0].data["skipped"], "pane exists", "{retries:?}");
-}
-
-#[test]
-fn the_spawn_timeout_cleanup_leaves_a_pane_alone_that_another_task_holds_now() {
+fn a_second_start_leaves_a_pane_alone_that_another_task_holds_now() {
     let mut w = world_with(true);
     let sand = spawn_task(&mut w, "sand");
     let rock = spawn_over(&mut w, &sand, "rock");
@@ -6547,7 +6334,7 @@ fn the_spawn_timeout_cleanup_leaves_a_pane_alone_that_another_task_holds_now() {
         ),
     );
     run_tick(&mut w);
-    assert_eq!(state(&w, &sand), TaskState::Failed, "sand timed out");
+    assert_eq!(count(&w, "launch-retry"), 1, "sand timed out");
     assert_eq!(state(&w, &rock), TaskState::Spawning, "rock did not");
     assert_eq!(stale_events(&w, &sand), 1, "{:?}", w.host.calls());
     assert!(
@@ -6638,8 +6425,11 @@ fn launchers_that_lose_several_tasks_at_once_are_a_machine_loss() {
     let mut lost = Vec::new();
     for slug in ["sand", "clay", "silt"] {
         let (task, session) = working(&mut w, slug);
-        launcher_exited(&w, &task, &session, 1);
-        lost.push(task);
+        recent_auto_resume(&w, &task);
+        lost.push((task, session));
+    }
+    for (task, session) in &lost {
+        launcher_exited(&w, task, session, 1);
     }
     assert_eq!(count(&w, "machine-loss"), 1, "one covers all");
     let event = w
@@ -6649,12 +6439,11 @@ fn launchers_that_lose_several_tasks_at_once_are_a_machine_loss() {
         .unwrap()
         .1;
     assert_eq!(event["cause"], "launchers-lost");
-    for task in &lost {
-        recent_auto_resume(&w, task);
+    for (task, _) in &lost {
         interrupted_for(&w, task, 100);
     }
     run_tick(&mut w);
-    for task in &lost {
+    for (task, _) in &lost {
         assert_eq!(state(&w, task), TaskState::Spawning, "resumed after 60 s");
     }
 }
@@ -6750,26 +6539,6 @@ fn a_session_stalled_for_hours_is_neither_ended_nor_restarted() {
 
 fn world_off() -> World {
     world_extra(false, "")
-}
-
-#[test]
-fn a_spawn_timeout_goes_to_the_notifier_and_leaves_no_notice() {
-    let mut w = world_off();
-    let task = spawn_task(&mut w, "sand");
-    run_tick(&mut w);
-    w.limits.spawn_timeout = 0;
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed, "after the timeout");
-    assert_eq!(
-        rules(&report),
-        [(FindingId::SpawnTimeout, Status::Applied)],
-        "the same finding"
-    );
-    assert!(
-        notified(&w, "demo-sand"),
-        "the notifier tells the user: {:?}",
-        w.host.calls()
-    );
 }
 
 #[test]
@@ -7928,6 +7697,12 @@ mod comment_sessions {
         let after = w.store.session_of(task.id).unwrap().unwrap();
         assert_ne!(after.id, before, "a new session");
         assert_eq!(state(&w, &task), TaskState::Spawning);
+        assert!(
+            panes_of(&w, &task).iter().any(|pane| pane
+                .command
+                .contains(&format!("--session {} --fresh", after.id))),
+            "from the brief and the recap"
+        );
         end_newest_session(&mut w, &task);
         run_tick(&mut w);
         assert_eq!(count(&w, "pr-comment-relaunch"), 1, "once per burst");
@@ -8559,15 +8334,6 @@ fn recent_auto_resume(w: &World, task: &Task) {
         .unwrap();
 }
 
-fn lose_two(w: &mut World) -> (Task, Task) {
-    let (first, _) = working(w, "sand");
-    let (second, _) = working(w, "clay");
-    close_pane(w, &first);
-    close_pane(w, &second);
-    run_tick(w);
-    (first, second)
-}
-
 #[test]
 fn a_host_that_cannot_run_is_one_tick_error_and_loses_and_fails_no_task() {
     let mut w = world_with(true);
@@ -8667,10 +8433,14 @@ fn local_evidence_still_marks_a_task_lost_while_the_host_cannot_run() {
 #[test]
 fn two_tasks_lost_in_one_pass_are_a_machine_loss_and_both_resume_after_a_minute() {
     let mut w = world();
-    let (first, second) = lose_two(&mut w);
+    let (first, _) = working(&mut w, "sand");
+    let (second, _) = working(&mut w, "clay");
+    for task in [&first, &second] {
+        recent_auto_resume(&w, task);
+        close_pane(&w, task);
+    }
+    run_tick(&mut w);
     assert_eq!(count(&w, "machine-loss"), 1, "two lost");
-    recent_auto_resume(&w, &first);
-    recent_auto_resume(&w, &second);
     run_tick(&mut w);
     assert_eq!(state(&w, &first), TaskState::Interrupted, "settling");
     interrupted_for(&w, &first, 100);
@@ -8718,29 +8488,6 @@ fn a_session_the_user_ended_is_not_resumed_after_a_machine_loss() {
         TaskState::Spawning,
         "the lost one resumes"
     );
-}
-
-#[test]
-fn a_resume_that_failed_after_a_machine_loss_is_retried_once_at_any_age() {
-    let mut w = world();
-    let (first, second) = lose_two(&mut w);
-    interrupted_for(&w, &first, 100);
-    interrupted_for(&w, &second, 100);
-    std::fs::remove_dir_all(w.dir.path().join("demo-sand")).unwrap();
-    run_tick(&mut w);
-    assert_eq!(state(&w, &first), TaskState::Failed, "the resume failed");
-    sql_for(
-        &w,
-        &format!(
-            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7200 seconds') WHERE task_id = {} AND
-             type = 'transition' AND json_extract(data, '$.to') = 'failed'",
-            first.id.0
-        ),
-    );
-    run_tick(&mut w);
-    assert_eq!(count(&w, "launch-retry"), 1, "retried");
-    run_tick(&mut w);
-    assert_eq!(count(&w, "launch-retry"), 1, "once");
 }
 
 /// Lets `minutes` pass: everything the store holds about sessions, events and findings becomes that much older.
@@ -11908,42 +11655,17 @@ fn a_stuck_read_of_a_hidden_pane_is_no_tick_error() {
 }
 
 #[test]
-fn a_launch_retry_skips_a_hidden_pane_and_still_handles_a_later_task() {
-    let mut w = world_extra(false, "\n[layout]\nmode = \"workspaces\"\n");
+fn a_task_in_a_hidden_session_waits_for_its_second_start_and_a_later_task_gets_its_own() {
+    let mut w = world_extra(false, WORKSPACES);
     let sand = spawn_task(&mut w, "sand");
     let rock = spawn_task(&mut w, "rock");
-    close_pane(&w, &rock);
     hide_pane_of(&w, &sand);
-    time_out_spawn(&mut w, &sand, 90);
-    time_out_spawn(&mut w, &rock, 90);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &sand), TaskState::Failed, "skipped");
-    assert_ne!(state(&w, &rock), TaskState::Failed, "retried");
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &sand), TaskState::Spawning, "held");
     let retries = events_named(&w, "launch-retry");
     assert_eq!(retries.len(), 1, "{retries:?}");
     assert_eq!(retries[0].task_id, Some(rock.id), "{retries:?}");
     assert_no_tick_error(&w);
-}
-
-#[test]
-fn the_spawn_timeout_cleanup_of_a_hidden_place_is_no_error_and_leaves_it() {
-    let mut w = world_with(true);
-    let task = spawn_task(&mut w, "sand");
-    hide_pane_of(&w, &task);
-    w.limits.spawn_timeout = 0;
-    let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Failed);
-    assert!(
-        rules(&report).contains(&(FindingId::SpawnTimeout, Status::Applied)),
-        "{:?}",
-        report.lines
-    );
-    assert_no_tick_error(&w);
-    assert!(
-        !w.host.calls().iter().any(|call| call.starts_with("close-")),
-        "left alone: {:?}",
-        w.host.calls()
-    );
 }
 
 #[test]
@@ -12048,30 +11770,20 @@ fn assert_tick_error(w: &World, stage: &str, task: &Task) {
 }
 
 #[test]
-fn a_spawn_timeout_that_fails_for_one_task_still_handles_the_next() {
+fn a_second_start_that_fails_for_one_task_still_handles_the_next() {
     let mut w = world_extra(true, WORKSPACES);
     let sand = spawn_task(&mut w, "sand");
     let rock = spawn_task(&mut w, "rock");
     let theirs = workspace_of(&w, &rock);
     w.host.fail_workspace(&workspace_of(&w, &sand));
-    w.limits.spawn_timeout = 0;
-    run_tick(&mut w);
-    assert_eq!(state(&w, &rock), TaskState::Failed);
+    overdue_tick(&mut w);
     let close = format!("close-workspace {theirs}");
     assert!(w.host.calls().contains(&close), "{:?}", w.host.calls());
-    assert_tick_error(&w, "spawn-timeouts", &sand);
-}
-
-#[test]
-fn a_launch_retry_that_fails_for_one_task_still_handles_the_next() {
-    let mut w = world_extra(false, WORKSPACES);
-    let sand = failed_launch(&mut w, "sand", HOST_TIMEOUT, 90);
-    let rock = failed_launch(&mut w, "rock", HOST_TIMEOUT, 90);
-    w.host.fail_workspace(&workspace_of(&w, &sand));
-    run_tick(&mut w);
-    assert_eq!(state(&w, &sand), TaskState::Failed);
-    assert_ne!(state(&w, &rock), TaskState::Failed, "retried");
-    assert_tick_error(&w, "launch-retries", &sand);
+    let retries = events_named(&w, "launch-retry");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0].task_id, Some(rock.id), "{retries:?}");
+    assert_eq!(state(&w, &sand), TaskState::Spawning, "tried next time");
+    assert_tick_error(&w, "starts", &sand);
 }
 
 #[test]
@@ -12203,7 +11915,9 @@ fn a_part_check_that_fails_for_one_part_still_reports_the_next() {
     let lead = spawn_task(&mut w, "plan");
     let (first, _) = working_part(&mut w, &lead, "one");
     let (second, _) = working_part(&mut w, &lead, "two");
-    time_out_spawn(&mut w, &lead, 3700);
+    w.store
+        .transition(lead.id, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
     corrupt_task(&w, &first);
     run_tick(&mut w);
     assert_eq!(

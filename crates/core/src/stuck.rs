@@ -83,7 +83,7 @@ impl StuckCause {
                 "read its result, then report and close".to_owned(),
             ),
             Self::ReviewFailed(id) => (
-                format!("review {id} failed: its reviewer part died"),
+                format!("review {id} failed: its reviewer could not be started or brought back"),
                 "request a new review or report without one".to_owned(),
             ),
             Self::PrMerged(number) => (

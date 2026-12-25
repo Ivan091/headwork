@@ -80,8 +80,8 @@ from the user's word or from a plan: since 2026-11-23 the user or a lead may pla
 started and tells the lead to keep working and wait for the findings, and `done` is refused with a note that the review
 runs and `done` waits for it. When the start fails, the note falls back to "call `review_start`" with the reason. A task with nothing to review does not deadlock there (`docs/decisions/2026-12-11-empty-planned-review.md`): when no commit
 lies between base and head (`review-empty`), `done` cancels the task's requested review, or clears the plan when no pull
-request is recorded, logs `review-empty-dropped` and goes on to the checked close. The tick cancels an unstarted review
-whose start fails with `review-empty` at once, and one of a `working` lead with no recorded pull request after 60 minutes.
+request is recorded, logs `review-empty-dropped` and goes on to the checked close. The tick also cancels an unstarted review of a
+`working` lead with no recorded pull request after 60 minutes (section 17).
 The follow-up task a user's pull request comment files plans no review (`review` 0). The
 lead's own `review_start` keeps the `review-dirty` refusal. The user's words win: `review N` replaces the plan and
 `no review` clears it. A part is reviewed as a lead is (since 2026-12-06): its planned review starts at its own first
@@ -228,7 +228,7 @@ a `command` node (run `scripts/check.sh` in the review worktree) and a `gate` no
 
 ## 7. Store: migration 0019
 
-Migration 0036 adds the state `failed` and `reviews.respawns` (section 15).
+Migration 0036 adds the state `failed` and the unused column `reviews.respawns` (section 15).
 
 ```sql
 CREATE TABLE reviews (
@@ -280,7 +280,7 @@ its shape.
 `core/src/review/` holds the pure parts: the command parser, the flow model and its validation, which nodes are ready
 given the level and the finished ones, the review's state machine (`requested` → `running` → `delivered` →
 `rechecking` → `running` (round 2) or `delivered` or `done` (`asking` only for a review an older build left there); `cancelled` from any open state when the lead closes or the user
-drops the part; `failed` from any open state when the reviewer part died and its one respawn failed too, trigger `fail`, section 15), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
+drops the part; `failed` from any open state when headwork could not keep the reviewer part alive, trigger `fail`, section 15), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
 completions (a plain node never runs before its inputs, an `each` instance never before the input its group comes
 from; a review never delivers with a ready node).
 
@@ -327,9 +327,8 @@ Rules:
 ## 10. Config
 
 Everything else is a constant in code (`ReviewsConfig::default`): the reviewer lead's model (`sonnet`), the default flow
-(`code`), 6 nodes at once per review, the `doubt` severity floor, at most 20 findings per round and 40 per task, 30 minutes
-before a silent reviewer part is replaced and 10 before one that never called `review_next` is. Section 13 explains the
-three caps, section 15 the stall limit, section 16 the last two.
+(`code`), 6 nodes at once per review, the `doubt` severity floor, and at most 20 findings per round and 40 per task.
+Section 13 explains the three caps.
 
 ## 11. Board, status, log
 
@@ -339,7 +338,7 @@ reviewer lead and its subagents spent; not repeated on its parts), `status` ends
 2)`, or `review requested (level 2)` while the review has not started (`in review (level 2, 2.4M review tokens)` once
 the review spent tokens, `reviews 2.4M tokens` after it), and the event log carries `review-requested`, `review-start`,
 `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`, `review-cancel`,
-`review-fail`, `review-respawned`, `review-unsettled` (a disputed finding kept or accepted on a citation without the user) and `review-refused` (a refused trigger).
+`review-fail`, `review-unsettled` (a disputed finding kept or accepted on a citation without the user) and `review-refused` (a refused trigger).
 
 `status --json` gives each task's entry a `review` field: `null` when no review is open, else
 `{"level": 2, "flow": "code", "round": 1, "state": "running", "focus": "", "findings_awaiting_lead": 0}`
@@ -430,64 +429,37 @@ Level 1 (no verify node, one round) is unchanged, byte for byte, unless commits 
   findings the lead answers `review_resolve` with no items, which moves the head, and the reviewer's empty
   `review_verdict` starts that round (`docs/decisions/2026-11-27-review-auto-start.md`).
 
-## 15. When the reviewer part dies (2026-11-29)
+## 15. When the reviewer part dies
 
-A review lives as long as its reviewer part, a task of kind `review`. Review 83 stayed `running` for 13.5 hours after
-its part went `spawning` to `failed` (`launch-failed`): nothing tied a dead part back to its review, and the lead's `done`
-waited on it. The tick stage `reviews` (after `parts`; `ops/review_watch.rs`) now looks at every open review that has a
-part:
+A review lives as long as its reviewer part, a task of kind `review`. The part's session opens, is retried and is resumed like
+any other (`docs/decisions/2026-12-25-one-way-to-open-a-task.md`):
 
-- The part is dead when its task is `failed`. A part the user or the lead dropped, or that is closing or closed, is
-  not dead: the close path cancels its review, and a tick between the drop and the close must not respawn it.
-- The part is silent when the review is `running` or `rechecking`, the part is `interrupted` for at least
-  `stall_after_min` minutes (so a reboot without a park does not spend the only respawn before resume brings the original
-  back) or `working` or `needs_user` with no live session, and the review made no progress (the latest node start or
-  finish, review event or, failing those, its request) for `stall_after_min` minutes (30; 0 never times out). A
-  part that is `queued`, `spawning`, `parking` or `parked` is never silent: queue waits and parks are legitimate.
+- A start whose session does not begin within `[watch] spawn_timeout_s` is retried once; the second time the part is `failed`.
+- A lost part is reopened once per 12 h, and once more per machine loss, as an automatic resume, also when its session ended by itself, since its lead waits on it. It is
+  the same part with the same review. The nodes its dead session had running are forgotten, so it takes them again with
+  `review_next`; finished nodes and findings stay.
 
-The first time a part is dead or silent, the review is respawned: the old part is dropped and closed (a silent one;
-the review is let go of it first, so its close does not cancel the review), a new reviewer part for the same review
-starts on the next free slug (`<lead>-review-2`) in a fresh detached worktree at the pinned head, with the brief the
-round start builds (`target_of`: only the fix commits in a narrowed later round), and `reviews.part_id` and `reviews.respawns` are updated (event `review-respawned`,
-finding rule `review-respawned`). The review keeps its state, round, nodes and findings. It continues the review the user
-ordered, so it does not go through `review-unrequested`. Nodes the dead reviewer lead had running are forgotten, so the
-new one takes them again with `review_next`; finished nodes and findings stay.
+The tick stage `reviews` (after `parts`; `ops/review_watch.rs`) looks at every open review that has a part. When the part is
+`failed`, or `interrupted` and not to be reopened again, the review moves to `failed` (trigger `fail`, event `review-fail`,
+`finished_at` set). A part that still holds a session is then dropped and closed, so a resume never relaunches it on a finished
+review. A part the user or the lead dropped, or that is closing or closed, is left to the close path, which cancels its review.
+This acts whatever `[hooks] enforce` says.
 
-The second time, or when the replacement cannot start, the review moves to `failed` (trigger `fail`, event
-`review-fail`, `finished_at` set); a dead part that still holds a session (an interrupted one) is then dropped and closed, so a resume
-never relaunches it on a finished review. One message goes to the implementing lead (typed into its live pane, else left in the
-event log) and to the user (the standing `review-failed` finding, through the notifier): "headwork: review N of LEAD failed: its reviewer part PART failed at
-launch after headwork had already replaced it once. The review is over; your `done` no longer waits on it. Ask the user whether to request a new review
-(`review <level>` in your tab) or go on without one." A standing finding `review-failed:<review id>` tells the user,
-while the lead is still open and has no newer review; it clears when either changes.
+One message goes to the implementing lead (typed into its live pane, else left in the event log): "headwork: review N of LEAD
+failed: its reviewer part PART could not be started. The review is over; your `done` no longer waits on it. Ask the user whether
+to request a new review (`review <level>` in your tab) or go on without one." For a lost part the cause reads "was lost again after
+headwork had reopened it once". A standing finding `review-failed:<review id>` tells the user, through the notifier, while the
+lead is still open and has no newer review; it clears when either changes.
 
-Dead parts are handled whatever `[hooks] enforce` says, as a spawn timeout is; a silent part is respawned only when
-enforcement is on (in shadow mode the tick reports a `shadow` line). `docs/decisions/2026-11-29-review-part-failure.md`
-gives the reasons.
+### 15.1 The MCP server unreachable
 
-### 15.1 The MCP server unreachable (2026-11-30, #299)
+A reviewer part whose headwork MCP server is unreachable has no `review_next` and would idle. Its brief and the SessionStart
+hint name the fallback: it runs `<program path> mcp-missing`, which logs an `mcp-probe` event with `ok` false
+(`docs/operations.md`, "The MCP tool hint"). While the review is `running` or `rechecking` and the part is `working` or
+`needs_user`, the stage ends that session and marks it lost, so section 15 applies. A later `reviewer-connected` event, which the
+MCP server logs on the part's task (`{review, session}`) at the session's first `review_next`, shows the tools came back.
 
-Reviews 103 and 104: reviewer parts started with the headwork MCP server unreachable, had no `review_next`, and idled for
-hours. Two more causes feed the same respawn-once, fail-the-second-time path:
-
-- `NoMcp` ("could not reach the headwork MCP server"): the part's current session logged an `mcp-probe` event with `ok`
-  false (the session's own `headwork mcp-missing`; the SessionStart probe was dropped on 2026-12-18, `docs/operations.md`, "The MCP tool hint"), the
-  review is `running` or `rechecking`, the part is `working`, `needs_user` or `interrupted`, and the session logged no
-  `reviewer-connected` after that probe (a later connection shows the tools came back). A hard fact, so it is handled
-  whatever `[hooks] enforce` says, like a dead part.
-- `NeverConnected` ("never called `review_next` within the connect window"): the review is `running`, the part is `working`
-  (not `needs_user`) with a live session that started at least `connect_within_min` minutes ago (10; 0 never
-  times out), and that session has not connected: it logged no `reviewer-connected` event and no node of the review
-  started or finished at or after the session's start (the node check covers reviewers already running when the event
-  was introduced). The MCP server logs `reviewer-connected` on the part's
-  task (`{review, session}`) at the session's first `review_next`; the name avoids the `review-` prefix because the
-  review's activity clock counts those. It is a judgment about a quiet session, so it is respawned only when enforcement is
-  on; otherwise the tick reports a `shadow` line, as for a silent part.
-
-The failed notice words the cause: "its reviewer part PART could not reach the headwork MCP server after headwork had
-already replaced it once", or "never called `review_next` within the connect window". The reviewer's brief also names the
-fallback: when its headwork tools are missing it runs `<program path> mcp-missing` (the same full path the hook names), which records the same `mcp-probe` event.
-`docs/decisions/2026-11-30-mcp-probe.md` gives the reasons; `docs/decisions/2026-12-18-drop-mcp-probe.md` dropped the probe, so a reviewer part with no server is found by `NeverConnected` within 10 minutes or by its own `mcp-missing`.
+A reviewer that never calls `review_next` and never reports this is not looked for.
 
 ## 16. Disputes never ask the user (2026-11-29, #290, #291)
 
@@ -532,19 +504,17 @@ states `asking` and the trigger `answer` remain only for this; nothing new enter
 Two review states held merged leads open (`notes/stuck-agents-analysis-2026-11-30.md`, P6): a reviewer part that
 finished its review but never called `done`, so the lead's `done` refused `lead-parts-live`, and a review left
 `requested` that never started, so it refused `review-open`. The tick stage `reviews` (`ops/review_leftovers.rs`)
-resolves both on every tick, whatever `[hooks] enforce` says, as it handles a dead part:
+resolves both on every tick, whatever `[hooks] enforce` says, as the dead-part watch of section 15 does:
 
 - A `done` review whose reviewer part is not over 10 minutes after `finished_at`: the part is dropped and closed
   (`close_dropped_part`), the applied finding `review-part-closed` is logged on the lead and the lead's pane is told.
   Which part states qualify is `closes_finished_part` in `headwork_core::review`: every state but queued, spawning,
   parking, parked, closing and closed, so a `failed` or `dropped` part is closed too.
-- A `requested` review with no part, requested 30 minutes ago or more, follows `unstarted_step`: cancelled when the
-  lead is `merged`, or a recorded pull request of it merged and none is open; started with the automatic start
-  (committed `HEAD`, as at `report review`) when the lead is `in_review`; left alone in every other state, since a
-  `working` lead may still be fixing CI or feedback, and a lead that is over cancels the review as it closes. Each
-  logs the applied finding `review-never-started` (detail `started` or `cancelled`) and tells the lead. A start that
-  fails records the tick error and is tried again on the next tick; once the review was requested 60 minutes ago, a
-  failing start cancels it.
+- A `requested` review with no part, requested 30 minutes ago or more, is cancelled once nothing is left to review
+  (`cancels_unstarted`): the lead is `merged`, or a recorded pull request of it merged and none is open, or a `working` lead
+  has no recorded pull request 60 minutes after the request. It logs the applied finding `review-never-started` and tells the
+  lead. The tick never starts a review: the lead was told why its start failed and has `review_start`. A lead that is
+  `in_review`, waits on no answer and had 60 minutes since it came back to that state or had an ask closed did not start it: the review moves to `failed` and the lead is told.
 
 A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
 

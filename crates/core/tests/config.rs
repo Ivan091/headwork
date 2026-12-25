@@ -641,7 +641,6 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
         config.hooks.push_settle_ms <= headwork_core::config::PUSH_SETTLE_MS_MAX,
         "below the hook timeout"
     );
-    assert_eq!(config.reviews.connect_within_min, 10, "review connect");
     assert_eq!(config.epics.max_parallel, 3, "epic parallel");
     assert!(
         config

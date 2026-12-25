@@ -26,9 +26,7 @@ use headwork_core::{
     Actor, AskState, FindingId, MachineMode, PullState, SessionState, TaskShape, TaskState,
     Trigger, UnsettledFallback,
 };
-use headwork_store::{
-    EVENT_LAUNCH_RETRY, LaunchRetry, ReviewRow, SessionRow, Store, Task, TaskId, WaitingAsk,
-};
+use headwork_store::{EVENT_LAUNCH_RETRY, ReviewRow, SessionRow, Store, Task, TaskId, WaitingAsk};
 use serde::Serialize;
 
 use super::close::{
@@ -38,6 +36,7 @@ use super::exit::ExitTarget;
 use super::hidden::HiddenSession;
 use super::installs::InstallError;
 use super::lost::{self, LostCause, RUNNING};
+use super::open::Opened;
 use super::resume::TaskOutcome;
 use super::rules;
 use super::session_procs;
@@ -68,11 +67,9 @@ pub fn merged_idle_reason(stage_acts: bool, refusal: Option<String>) -> String {
     })
 }
 
-/// Seconds a launch failure must stand before the tick retries it, so a host that is only slow can settle.
-const LAUNCH_RETRY_AFTER_S: u64 = 60;
-
-/// Seconds after which a launch failure is too old to retry; older failures are left to the user.
-const LAUNCH_RETRY_UNTIL_S: u64 = 3600;
+/// Seconds a start may take before it records its session, which it does once its worktree stands: two worktree commands at
+/// their own limit.
+const PREPARE_LIMIT_S: u64 = 2 * headwork_adapters::worktree::COMMAND_TIMEOUT.as_secs();
 
 /// Seconds a task must have been interrupted before the tick resumes it by itself.
 pub(super) const AUTO_RESUME_SETTLE_S: u64 = 600;
@@ -120,6 +117,51 @@ pub(super) fn lost_not_ended(store: &Store, id: TaskId) -> Result<bool> {
         && store
             .session_of(id)?
             .is_some_and(|session| session.state == SessionState::Gone))
+}
+
+/// Whether the tick reopens an interrupted task by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reopening {
+    /// No: its session was ended, or the tick reopened it already within [`AUTO_RESUME_CAP_S`].
+    Never,
+    /// Once it has been down for its settle time.
+    Settling,
+    /// Now, when dispatch runs and its project has room.
+    Due,
+}
+
+/// How the tick treats the interrupted `task`: a lost session is reopened once per [`AUTO_RESUME_CAP_S`], after
+/// [`AUTO_RESUME_SETTLE_S`]; one lost with the whole machine after [`MACHINE_LOSS_SETTLE_S`], whatever the cap says, once per
+/// machine loss. A session that ended stays ended, except a reviewer's while its review is open, since its lead waits on it.
+pub(super) fn reopening(store: &Store, task: &Task) -> Result<Reopening> {
+    let id = task.id;
+    if !lost_not_ended(store, id)? && store.open_review_of_part(id)?.is_none() {
+        return Ok(Reopening::Never);
+    }
+    let loss = store
+        .last_global_event(EVENT_MACHINE_LOSS)?
+        .and_then(|(_, data)| data.get("since_event").and_then(serde_json::Value::as_i64));
+    let lost_with_machine = loss.is_some()
+        && store.transition_event_id(id, TaskState::Interrupted)? > loss
+        && store.last_task_event_id(id, EVENT_AUTO_RESUME)? <= loss;
+    let settle = if lost_with_machine {
+        MACHINE_LOSS_SETTLE_S
+    } else if store
+        .seconds_since_event(id, EVENT_AUTO_RESUME)?
+        .is_some_and(|age| age < AUTO_RESUME_CAP_S)
+    {
+        return Ok(Reopening::Never);
+    } else {
+        AUTO_RESUME_SETTLE_S
+    };
+    let settled = store
+        .seconds_since_transition_to(id, TaskState::Interrupted)?
+        .is_none_or(|age| age >= settle);
+    Ok(if settled {
+        Reopening::Due
+    } else {
+        Reopening::Settling
+    })
 }
 
 /// The event of a job a machine loss killed that the tick started again, with the `job`, its `label` and the `outcome`.
@@ -364,8 +406,7 @@ pub fn tick_pass(
     run.stage("rules", Run::rules)?;
     run.stage("hidden_sessions", Run::hidden_sessions)?;
     run.stage("trust_prompts", Run::trust_prompts)?;
-    run.stage("spawn_timeouts", Run::spawn_timeouts)?;
-    run.stage("launch_retries", Run::launch_retries)?;
+    run.stage("starts", Run::starts)?;
     run.stage("lost_sessions", Run::lost_sessions)?;
     run.stage("auto_resumes", Run::auto_resumes)?;
     run.stage("lost_jobs", Run::lost_jobs)?;
@@ -1072,207 +1113,192 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::RulesStale)
     }
 
-    fn spawn_timeouts(&mut self) -> Result<()> {
+    /// Starts once more every task whose session did not start in time, and fails one whose second start did not either.
+    ///
+    /// The session is the one test: an error the host or the launcher gave before decides nothing. What the first start
+    /// left is ended, and gone, before the second begins. While dispatch may not run, the lead of a part is not back or the
+    /// host does not answer, the task waits as it is.
+    fn starts(&mut self) -> Result<()> {
         let ids = self.store.tasks_in(TaskState::Spawning)?;
-        self.each_task("spawn-timeouts", &[], ids, Self::spawn_timeout)
+        self.each_task("starts", &[], ids, Self::start)
     }
 
-    fn spawn_timeout(&mut self, id: TaskId) -> Result<()> {
-        if self.waiting_on_trust(id)? {
+    fn start(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        if task.state != TaskState::Spawning {
             return Ok(());
         }
-        let session = self.store.session_of(id)?;
-        let age = match &session {
-            Some(session) => self.store.session_clock(&session.id)?.started_age_s,
-            None => self.store.task_age_s(id)?,
+        let session = self.current_start(id)?;
+        let Some(session) = session else {
+            return self.preparing(&task);
         };
+        let age = self.store.session_clock(&session.id)?.started_age_s;
+        if self.waiting_on_trust(id)? {
+            if lost::local_cause(self.env().home, &session).is_none() {
+                return Ok(());
+            }
+            let surface = SurfaceId(session.host_surface.clone().unwrap_or_default());
+            self.retire_trust_ask(id, &session.id, &surface)?;
+        }
         if !watch::spawn_timed_out(age, &self.limits) {
             return Ok(());
         }
-        let actor = self.actor();
-        if self
-            .store
-            .transition(id, &Trigger::SpawnTimedOut, actor)
-            .is_err()
+        let last_try = self.over_sandbox() || self.trust_declined(id)? || self.start_retried(id)?;
+        if !last_try
+            && (!super::dispatch::may_dispatch(self.store)?
+                || super::resume::waiting_for_lead(self.store, &task)?.is_some()
+                || super::place::refused(self.store, self.env(), &task).is_some())
         {
             return Ok(());
         }
-        if let Some(session) = &session {
-            self.store
-                .set_session_state(&session.id, SessionState::Gone, actor)?;
-            if self.acts(TickStage::SpawnTimeout) {
-                let shape = self.store.task(id)?.shape;
-                self.end_session(id, shape, session)?;
+        self.env().host.ping()?;
+        if self.store.task(id)?.state != TaskState::Spawning {
+            return Ok(());
+        }
+        self.end_start(&task, &session)?;
+        if self.store.task(id)?.state != TaskState::Spawning {
+            return Ok(());
+        }
+        let error = self
+            .store
+            .session_event(&session.id, "launch-error")?
+            .and_then(|data| data.get("error")?.as_str().map(str::to_owned));
+        if last_try {
+            return self.start_failed(&task, age, error.as_deref());
+        }
+        self.start_again(&task, age, error.as_deref())
+    }
+
+    /// The session of the task's current start: its newest, unless that is from before the start or its retry began, which
+    /// means the worktree is still being made.
+    fn current_start(&self, id: TaskId) -> Result<Option<SessionRow>> {
+        let began = self
+            .store
+            .transition_event_id(id, TaskState::Spawning)?
+            .max(self.store.last_task_event_id(id, EVENT_LAUNCH_RETRY)?);
+        let Some(session) = self.store.session_of(id)? else {
+            return Ok(None);
+        };
+        let recorded = self
+            .store
+            .session_event_id(&session.id, "session-recorded")?;
+        Ok((recorded > began).then_some(session))
+    }
+
+    /// Fails a task whose start recorded no session within [`PREPARE_LIMIT_S`]: whoever made its worktree is gone. It gets
+    /// no second start, which would trust a half-made folder.
+    fn preparing(&mut self, task: &Task) -> Result<()> {
+        let age = self
+            .store
+            .seconds_since_transition_to(task.id, TaskState::Spawning)?
+            .unwrap_or_default();
+        let age = self
+            .store
+            .seconds_since_event(task.id, EVENT_LAUNCH_RETRY)?
+            .map_or(age, |retried| retried.min(age));
+        if age < PREPARE_LIMIT_S {
+            return Ok(());
+        }
+        self.start_failed(task, age, Some("its worktree was never finished"))
+    }
+
+    /// Whether the task's current start is its second: a `launch-retry` was logged since it last moved to `spawning`.
+    fn start_retried(&self, id: TaskId) -> Result<bool> {
+        Ok(self.store.last_task_event_id(id, EVENT_LAUNCH_RETRY)?
+            > self.store.transition_event_id(id, TaskState::Spawning)?)
+    }
+
+    /// Whether the user answered the trust ask of the task with [`DONT_TRUST_FOLDER`], which ends the session on purpose.
+    fn trust_declined(&self, id: TaskId) -> Result<bool> {
+        Ok(self
+            .store
+            .topic_ask(id, TRUST_DONE)?
+            .is_some_and(|ask| ask.answer.as_deref() == Some(DONT_TRUST_FOLDER)))
+    }
+
+    /// Ends what a start without a session left: its processes, its recorded pane, and any pane that carries the task's
+    /// label, since a host that answered with an error may have made one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a process of the start still runs afterwards, so the task is never started beside it.
+    fn end_start(&mut self, task: &Task, session: &SessionRow) -> Result<()> {
+        self.end_session(task.id, task.shape, session)?;
+        if !super::close::wait_until(LAUNCHER_AFTER_EXIT, || {
+            !session_procs::any_runs(self.env().home, session)
+        }) {
+            bail!(
+                "{} was not started again: a process of its first start still runs",
+                task.name
+            );
+        }
+        let actor = self.actor();
+        self.store
+            .set_session_state(&session.id, SessionState::Gone, actor)?;
+        let label = super::label(task);
+        for pane in self.env().host.panes()? {
+            if pane.running && pane.label == label {
+                self.env().host.close_surface(&pane.surface)?;
             }
         }
-        self.applied(
-            FindingId::SpawnTimeout,
-            Some(id),
-            serde_json::json!({ "after_s": age }),
+        Ok(())
+    }
+
+    fn start_again(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
+        let detail = serde_json::json!({ "after_s": age, "error": error });
+        self.store.append_event(
+            self.actor(),
+            Some(task.id),
+            None,
+            EVENT_LAUNCH_RETRY,
+            &detail,
         )?;
-        let name = self.name(id)?;
+        let opened = super::open::open(self.store, self.env(), task, self.env().home.claude_dir())?;
+        let answer = match opened {
+            Opened::Pane { .. } => String::new(),
+            Opened::Unconfirmed { error } => format!(" The second start answered: {error}"),
+            Opened::Failed { error } => return self.tell_start_failed(task, age, Some(&error)),
+        };
+        self.applied(FindingId::LaunchRetry, Some(task.id), detail)?;
         self.notify_finding(
-            FindingId::SpawnTimeout,
-            &format!("the tick failed {name}: its session did not start within {age} s."),
+            FindingId::LaunchRetry,
+            &format!(
+                "the tick started {} again: its session did not start within {age} s.{answer}",
+                task.name
+            ),
         );
         Ok(())
     }
 
-    /// A task whose first launch failed on a host timeout, or whose session did not start in time (`spawn-timeout`), may
-    /// have had its pane opened all the same, so it is put back in the queue once, after `LAUNCH_RETRY_AFTER_S`, when no
-    /// pane for it exists. A pane that exists counts as the attempt
-    /// and is told to the user. Resumes (`state_before_park` set) and failures older than `LAUNCH_RETRY_UNTIL_S`
-    /// are left alone.
-    fn launch_retries(&mut self) -> Result<()> {
-        let loss = self.machine_loss_since()?;
-        let ids = self.store.tasks_in(TaskState::Failed)?;
-        self.each_task("launch-retries", &[], ids, |run, id| {
-            run.launch_retry(id, loss)
-        })
-    }
-
-    fn launch_retry(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
-        let task = self.store.task(id)?;
-        let after_loss = match loss {
-            Some(since) => self
-                .store
-                .transition_event_id(id, TaskState::Failed)?
-                .is_some_and(|failed| failed > since),
-            None => false,
-        };
-        if (task.state_before_park.is_some() && !after_loss)
-            || self
-                .store
-                .seconds_since_event(id, EVENT_LAUNCH_RETRY)?
-                .is_some()
-        {
-            return Ok(());
-        }
-        let Some(failure) = self.retryable_failure(&task, after_loss)? else {
-            return Ok(());
-        };
+    fn start_failed(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
         let actor = self.actor();
-        let name = task.name.to_string();
-        if self.pane_exists(&task)? {
-            self.store.append_event(
-                actor,
-                Some(id),
-                None,
-                EVENT_LAUNCH_RETRY,
-                &serde_json::json!({ "skipped": "pane exists", "error": failure.error }),
-            )?;
-            self.applied(
-                FindingId::LaunchRetry,
-                Some(id),
-                serde_json::json!({ "skipped": "pane exists" }),
-            )?;
-            self.notify_finding(FindingId::LaunchRetry, &format!(
-                    "a pane for {name} exists though its launch timed out; the tick did not retry it, \
-                     someone should look."
-                ));
-            return Ok(());
-        }
-        match self.store.retry_launch(id, actor, &failure) {
-            Ok(LaunchRetry::Requeued { relinked }) => {
-                self.applied(
-                    FindingId::LaunchRetry,
-                    Some(id),
-                    serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
-                )?;
-                self.notify_finding(
-                    FindingId::LaunchRetry,
-                    &format!("the tick retried the launch of {name} after a host timeout."),
-                );
-            }
-            Ok(LaunchRetry::ItemRespawned) => {
-                self.applied(
-                    FindingId::LaunchRetry,
-                    Some(id),
-                    serde_json::json!({ "skipped": "item respawned" }),
-                )?;
-                self.notify_finding(FindingId::LaunchRetry, &format!(
-                        "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
-                         did not retry it."
-                    ));
-            }
-            Err(error) => self.error(
-                &format!("launch-retry:{id}"),
-                Some(id),
-                &format!("the launch of {name} was not retried: {error}"),
-            )?,
-        }
+        self.store
+            .transition(task.id, &Trigger::SpawnTimedOut, actor)?;
+        self.tell_start_failed(task, age, error)
+    }
+
+    fn tell_start_failed(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
+        self.applied(
+            FindingId::SpawnTimeout,
+            Some(task.id),
+            serde_json::json!({ "after_s": age, "error": error }),
+        )?;
+        let why = error.map_or_else(String::new, |error| format!(" ({error})"));
+        self.notify_finding(
+            FindingId::SpawnTimeout,
+            &format!(
+                "the tick failed {}: its session did not start within {age} s{why}.",
+                task.name
+            ),
+        );
         Ok(())
-    }
-
-    /// The failure of a task the tick may retry: a host timeout, aged `LAUNCH_RETRY_AFTER_S` to `LAUNCH_RETRY_UNTIL_S`,
-    /// or, after a machine loss, one of any age, a failed resume included.
-    fn retryable_failure(
-        &self,
-        task: &Task,
-        after_loss: bool,
-    ) -> Result<Option<headwork_store::LaunchFailure>> {
-        let id = task.id;
-        let resume = task.state_before_park.is_some();
-        let failure = match self.store.launch_failure(id)? {
-            Some(failure) => failure,
-            None => match self.store.spawn_timeout_failure(id)? {
-                Some(failure) => failure,
-                None if after_loss && resume => {
-                    match self
-                        .store
-                        .seconds_since_transition_to(id, TaskState::Failed)?
-                    {
-                        Some(failed_age_s) => headwork_store::LaunchFailure {
-                            error: "resume-failed".to_owned(),
-                            host_timeout: false,
-                            failed_age_s,
-                        },
-                        None => return Ok(None),
-                    }
-                }
-                None => return Ok(None),
-            },
-        };
-        let retryable = if after_loss {
-            failure.host_timeout || resume
-        } else {
-            failure.host_timeout
-                && (LAUNCH_RETRY_AFTER_S..=LAUNCH_RETRY_UNTIL_S).contains(&failure.failed_age_s)
-        };
-        Ok(retryable.then_some(failure))
-    }
-
-    /// Whether the host holds a pane of the task: its newest session's surface, or any running pane with the task's label.
-    fn pane_exists(&self, task: &Task) -> Result<bool> {
-        if let Some(session) = self.store.session_of(task.id)?
-            && let Some(surface) = session.host_surface.as_deref()
-        {
-            let workspace = session
-                .host_workspace
-                .as_deref()
-                .filter(|_| !task.shape.is_part())
-                .map(|w| WorkspaceId(w.to_owned()));
-            let surface = SurfaceId(surface.to_owned());
-            if super::close::foreign_label(self.env().host, task, &surface)?.is_none()
-                && surface_not_lost(self.env().host, workspace.as_ref(), &surface)?
-            {
-                return Ok(true);
-            }
-        }
-        let label = super::label(task);
-        Ok(self
-            .env()
-            .host
-            .panes()?
-            .iter()
-            .any(|pane| pane.running && pane.label == label))
     }
 
     /// At any hour, with the machine in normal mode, an interrupted task is resumed at most once per 12 h as a crash
     /// resume does, so a lost session does not wait for the user. Only a session found gone is resumed: one the user ended
-    /// (its `SessionEnd`) stays as it is. Leads and plain tasks come before parts; a part whose lead is not back is
-    /// skipped without a trace and tried again on a later tick. The machine mode is read again before each task, so a
-    /// park that starts meanwhile stops the loop.
+    /// (its `SessionEnd`) stays as it is, unless it is a reviewer whose review is still open. Leads and plain
+    /// tasks come before parts; a part whose lead is not back is skipped without a trace and tried again on a later tick.
+    /// The machine mode is read again before each task, so a park that starts meanwhile stops the loop.
     fn auto_resumes(&mut self) -> Result<()> {
         if self.over_sandbox() || !ResumeOccasion::Tick.resumes_after_crash() {
             return Ok(());
@@ -1284,40 +1310,16 @@ impl<'b> Run<'_, 'b> {
                 .ok()
                 .and_then(|task| task.shape.parent().map(|lead| (lead, id)))
         });
-        let loss = self.machine_loss_since()?;
-        self.each_task("auto-resumes", &[], ids, |run, id| {
-            run.auto_resume(id, loss)
-        })
+        self.each_task("auto-resumes", &[], ids, Self::auto_resume)
     }
 
-    fn auto_resume(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
+    fn auto_resume(&mut self, id: TaskId) -> Result<()> {
         let task = self.store.task(id)?;
         let machine = self.store.machine_mode()?;
-        if !super::dispatch::may_dispatch(self.store)? || !self.lost_not_ended(id)? {
-            return Ok(());
-        }
-        let lost_with_machine = match loss {
-            Some(since) => self
-                .store
-                .transition_event_id(id, TaskState::Interrupted)?
-                .is_some_and(|interrupted| interrupted > since),
-            None => false,
-        };
-        let settle = if lost_with_machine {
-            MACHINE_LOSS_SETTLE_S
-        } else {
-            AUTO_RESUME_SETTLE_S
-        };
-        let settled = self
-            .store
-            .seconds_since_transition_to(id, TaskState::Interrupted)?
-            .is_none_or(|age| age >= settle);
-        let capped = !lost_with_machine
-            && self
-                .store
-                .seconds_since_event(id, EVENT_AUTO_RESUME)?
-                .is_some_and(|age| age < AUTO_RESUME_CAP_S);
-        if !settled || capped || self.store.room_refusal(id)?.is_some() {
+        if !super::dispatch::may_dispatch(self.store)?
+            || reopening(self.store, &task)? != Reopening::Due
+            || self.store.room_refusal(id)?.is_some()
+        {
             return Ok(());
         }
         self.env().host.ping()?;
@@ -1325,6 +1327,7 @@ impl<'b> Run<'_, 'b> {
         let word = match &resumed.outcome {
             TaskOutcome::Skipped { .. } => return Ok(()),
             TaskOutcome::Fresh { .. } => "resumed",
+            TaskOutcome::Unconfirmed { .. } => "is resuming",
             TaskOutcome::Failed { .. } => "failed to resume",
             TaskOutcome::Dropped { .. } => "dropped",
         };
@@ -1374,20 +1377,6 @@ impl<'b> Run<'_, 'b> {
             );
         }
         Ok(())
-    }
-
-    /// The `since_event` of the newest `machine-loss`, none when there was none.
-    fn machine_loss_since(&self) -> Result<Option<i64>> {
-        Ok(self
-            .store
-            .last_global_event(EVENT_MACHINE_LOSS)?
-            .and_then(|(_, data)| data.get("since_event").and_then(serde_json::Value::as_i64)))
-    }
-
-    /// Whether the task became interrupted because its session was lost (`process-lost`) and that session was not ended by
-    /// the user: a `SessionEnd` leaves the session `ended`, a lost one `gone`.
-    fn lost_not_ended(&self, id: TaskId) -> Result<bool> {
-        lost_not_ended(self.store, id)
     }
 
     fn waiting_on_trust(&self, id: TaskId) -> Result<bool> {
@@ -2333,13 +2322,12 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Replaces the reviewer part of an open review once when it died or went silent, and fails the review the second time
-    /// (`docs/review-flows.md`, "When the reviewer part dies"). A failed review of a lead that is still open stands as
-    /// `review-failed` until the lead gets a newer review or ends.
+    /// Fails every open review whose reviewer part could not be started or reopened (`docs/review-flows.md`, "When the
+    /// reviewer part dies"), and tells its lead. A failed review of a lead that is still open stands as `review-failed`
+    /// until the lead gets a newer review or ends.
     fn reviews(&mut self) -> Result<()> {
         let env = self.env();
-        let watched =
-            super::review_watch::watch(self.store, env, self.acts(TickStage::ReviewWatch))?;
+        let watched = super::review_watch::watch(self.store, env)?;
         for (id, error) in &watched.errors {
             self.failed(
                 &format!("review-watch:{id}"),
@@ -2348,40 +2336,15 @@ impl<'b> Run<'_, 'b> {
                 &format!("{error:#}"),
             )?;
         }
-        for action in watched.actions {
+        for failed in watched.failed {
+            let text = failed.notice();
             let detail = serde_json::json!({
-                "review": action.review.id,
-                "part": action.part.name.to_string(),
-                "cause": action.cause.phrase(),
+                "review": failed.review.id,
+                "part": failed.part.name.to_string(),
+                "message": text,
             });
-            match &action.outcome {
-                super::review_watch::Outcome::Respawned { part } => {
-                    let mut detail = detail;
-                    detail["new_part"] = serde_json::json!(part);
-                    self.applied(FindingId::ReviewRespawned, Some(action.lead.id), detail)?;
-                }
-                super::review_watch::Outcome::Failed { error } => {
-                    let text = super::review_watch::failed_notice(&action);
-                    let mut detail = detail;
-                    detail["message"] = serde_json::json!(text);
-                    detail["respawn_error"] = serde_json::json!(error);
-                    self.applied(FindingId::ReviewFailed, Some(action.lead.id), detail)?;
-                    self.tell_lead(&action.lead, &text);
-                }
-                super::review_watch::Outcome::Stalled => {
-                    let rule = if action.review.respawns == 0 {
-                        FindingId::ReviewRespawned
-                    } else {
-                        FindingId::ReviewFailed
-                    };
-                    self.report.lines.push(Line {
-                        rule,
-                        task: Some(action.lead.name.to_string()),
-                        status: Status::Shadow,
-                        detail: detail.to_string(),
-                    });
-                }
-            }
+            self.applied(FindingId::ReviewFailed, Some(failed.lead.id), detail)?;
+            self.tell_lead(&failed.lead, &text);
         }
         self.asking_reviews(env)?;
         self.review_leftovers(env)?;
@@ -2417,7 +2380,7 @@ impl<'b> Run<'_, 'b> {
             Status::Standing,
             &serde_json::json!({ "review": review.id, "lead": lead.name.to_string() }),
             Some(&format!(
-                "Review {} of {} failed: its reviewer part died and could not be brought back. Ask for a new review \
+                "Review {} of {} failed: its reviewer could not be started or brought back. Ask for a new review \
                  or go on without one",
                 review.id, lead.name
             )),
@@ -2425,8 +2388,8 @@ impl<'b> Run<'_, 'b> {
         .map(drop)
     }
 
-    /// Closes the reviewer parts of finished reviews that did not close themselves, and starts or cancels the reviews left
-    /// `requested` too long, so neither holds the lead's `done` (`review_leftovers`).
+    /// Closes the reviewer parts of finished reviews that did not close themselves, and ends the reviews left `requested`
+    /// too long, so neither holds the lead's `done` (`review_leftovers`).
     fn review_leftovers(&mut self, env: &Env<'_>) -> Result<()> {
         let leftovers = super::review_leftovers::tidy(self.store, env)?;
         for (id, error) in &leftovers.errors {
@@ -2447,19 +2410,16 @@ impl<'b> Run<'_, 'b> {
             self.applied(FindingId::ReviewPartClosed, Some(closed.lead.id), detail)?;
             self.tell_lead(&closed.lead, &text);
         }
-        for action in leftovers.unstarted {
-            let text = action.notice();
-            let mut detail = serde_json::json!({ "review": action.review.id, "message": text });
-            match &action.outcome {
-                super::review_leftovers::Unstarted::Started { part } => {
-                    detail["started"] = serde_json::json!(part);
-                }
-                super::review_leftovers::Unstarted::Cancelled { why } => {
-                    detail["cancelled"] = serde_json::json!(why);
-                }
-            }
-            self.applied(FindingId::ReviewNeverStarted, Some(action.lead.id), detail)?;
-            self.tell_lead(&action.lead, &text);
+        for ended in leftovers.ended {
+            let text = ended.notice();
+            let detail = serde_json::json!({
+                "review": ended.review.id,
+                "message": text,
+                "outcome": ended.outcome,
+                "why": ended.why,
+            });
+            self.applied(FindingId::ReviewNeverStarted, Some(ended.lead.id), detail)?;
+            self.tell_lead(&ended.lead, &text);
         }
         Ok(())
     }

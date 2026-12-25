@@ -1,7 +1,7 @@
 //! What the tick reads and remembers: session clocks, asks that wait too long, pull requests, findings it already
 //! reported, screens and file sizes it compared.
 
-use headwork_core::{Actor, AskKind, AskState, FindingId, PrFacts, TaskState, Trigger};
+use headwork_core::{Actor, AskKind, AskState, FindingId, PrFacts, TaskState};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -50,17 +50,6 @@ pub struct SessionClock {
     pub idle_age_s: Option<u64>,
     /// The rules version it last received.
     pub rules_seen: i64,
-}
-
-/// Why a task's launch failed and how long ago it failed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LaunchFailure {
-    /// The text of the `launch-error` event the failing transition followed.
-    pub error: String,
-    /// Whether the host timed out, so the pane may or may not exist (`host_timeout` of the event).
-    pub host_timeout: bool,
-    /// Seconds since the task moved to `failed`.
-    pub failed_age_s: u64,
 }
 
 /// An ask that waits on the user.
@@ -381,59 +370,6 @@ impl Store {
             .flatten())
     }
 
-    /// The `launch-error` that caused the task's newest move to `failed`: the error logged right before that transition,
-    /// with no other transition between. None when the task failed another way (a spawn timeout) or never failed.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn launch_failure(&self, task: TaskId) -> Result<Option<LaunchFailure>, StoreError> {
-        let sql = format!(
-            "SELECT json_extract(l.data, '$.error'), COALESCE(json_extract(l.data, '$.host_timeout'), 0), {}
-             FROM events f JOIN events l ON l.task_id = f.task_id AND l.type = 'launch-error' AND l.id < f.id
-             WHERE f.id = (SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = 'transition'
-                           AND json_extract(data, '$.to') = 'failed')
-               AND NOT EXISTS (SELECT 1 FROM events t WHERE t.task_id = f.task_id AND t.type = 'transition'
-                               AND t.id > l.id AND t.id < f.id)
-             ORDER BY l.id DESC LIMIT 1",
-            age_of("f.at")
-        );
-        let found: Option<(Option<String>, bool, i64)> = self
-            .conn
-            .query_row(&sql, params![task.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .optional()?;
-        Ok(found.map(|(error, host_timeout, age)| LaunchFailure {
-            error: error.unwrap_or_default(),
-            host_timeout,
-            failed_age_s: seconds(age),
-        }))
-    }
-
-    /// The failure of a task whose newest move to `failed` came from a spawn timeout, as a retryable failure: the pane may
-    /// still exist, so `host_timeout` is set and the error is `spawn-timeout`. None for any other way of failing.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn spawn_timeout_failure(&self, task: TaskId) -> Result<Option<LaunchFailure>, StoreError> {
-        if self
-            .trigger_of_transition_to(task, TaskState::Failed)?
-            .as_deref()
-            != Some(Trigger::SpawnTimedOut.name())
-        {
-            return Ok(None);
-        }
-        Ok(self
-            .seconds_since_transition_to(task, TaskState::Failed)?
-            .map(|failed_age_s| LaunchFailure {
-                error: "spawn-timeout".to_owned(),
-                host_timeout: true,
-                failed_age_s,
-            }))
-    }
-
     /// Whether the user answered the task's `Close` ask "keep it open" after the newest go (or without any go).
     ///
     /// # Errors
@@ -477,6 +413,22 @@ impl Store {
             .query_row(&sql, params![task.0, kind], |row| row.get(0))
             .optional()?;
         Ok(age.map(seconds))
+    }
+
+    /// The id of the newest event of `kind` of the task, when there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_task_event_id(&self, task: TaskId, kind: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM events WHERE task_id = ?1 AND type = ?2 ORDER BY id DESC LIMIT 1",
+                params![task.0, kind],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// The data of the newest event of `kind` of the task, when there is one.

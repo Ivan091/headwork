@@ -236,24 +236,6 @@ fn target_of(
     target_in(env, part, &dir, review, loaded, narrowed)
 }
 
-/// What a replacement reviewer's round reviews: the target [`target_of`] gives the running part, with the checkout at
-/// `dir` and the narrowing the round's progress says.
-///
-/// # Errors
-///
-/// Fails when the store or the flow does, or when the round's changed files cannot be read.
-pub(super) fn respawn_target(
-    store: &Store,
-    env: &Env<'_>,
-    task: &Task,
-    dir: &Path,
-    review: &ReviewRow,
-    loaded: &LoadedFlow,
-) -> Result<ReviewTarget> {
-    let narrowed = progress_of(store, env, loaded, review)?.active.is_some();
-    target_in(env, task, dir, review, loaded, narrowed)
-}
-
 fn target_in(
     env: &Env<'_>,
     task: &Task,

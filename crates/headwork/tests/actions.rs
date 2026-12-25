@@ -2297,7 +2297,7 @@ fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
 }
 
 #[test]
-fn an_analysis_whose_launch_fails_leaves_the_item_in_the_backlog_and_can_be_retried() {
+fn an_unconfirmed_analysis_holds_the_item_until_its_start_times_out_and_can_be_retried() {
     let mut w = analysis_world();
     let idea = add_item(&mut w, "Weigh me");
     w.host.fail_spawn();
@@ -2306,12 +2306,24 @@ fn an_analysis_whose_launch_fails_leaves_the_item_in_the_backlog_and_can_be_retr
         note: None,
         park: false,
     };
-    let failed = write(&mut w, &analyze);
-    assert_ne!(failed.status, 200, "{}", failed.body);
+    let started = write(&mut w, &analyze);
+    assert_eq!(started.status, 200, "{}", started.body);
+    assert!(started.body.get("warning").is_none(), "{}", started.body);
+    assert_eq!(
+        started.body["results"][0]["spawned"]["queue"][0]["outcome"]["outcome"], "unconfirmed",
+        "{}",
+        started.body
+    );
+    assert_eq!(status(&w, idea), BacklogStatus::InProgress);
+    let task = headwork_store::TaskId(w.store.backlog_item(idea).unwrap().task.unwrap().id);
+    assert_eq!(task_state(&w, task), headwork_core::TaskState::Spawning);
+    w.store
+        .transition(task, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
     assert_ne!(
         status(&w, idea),
         BacklogStatus::InProgress,
-        "a failed launch must not hold the item in progress"
+        "a failed task must not hold the item in progress"
     );
     let again = write(&mut w, &analyze);
     assert!(

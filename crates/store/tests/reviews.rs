@@ -656,29 +656,11 @@ fn the_failed_state_migration_keeps_reviews_nodes_and_findings() {
 }
 
 #[test]
-fn a_respawn_swaps_the_part_counts_and_logs_and_a_failed_review_finishes() {
+fn a_failed_review_finishes_and_is_no_longer_open() {
     let (mut store, task) = store_with_task();
     let review = store
         .request_review(task, "code", Level::Standard, "", Actor::Hook)
         .unwrap();
-    let respawned = store
-        .record_review_respawn(review.id, task, Actor::Tick)
-        .unwrap();
-    assert_eq!(
-        (respawned.part_id, respawned.respawns, respawned.state),
-        (Some(task), 1, ReviewState::Requested),
-        "{respawned:?}"
-    );
-    let events = store
-        .events(EventFilter {
-            task: Some(task),
-            limit: 100,
-        })
-        .unwrap();
-    assert!(
-        events.iter().any(|event| event.kind == "review-respawned"),
-        "logged"
-    );
     let failed = store
         .move_review(review.id, ReviewTrigger::Fail, false, false, Actor::Tick)
         .unwrap();
@@ -687,55 +669,100 @@ fn a_respawn_swaps_the_part_counts_and_logs_and_a_failed_review_finishes() {
     assert!(store.open_review(task).unwrap().is_none(), "no longer open");
 }
 
-#[test]
-fn a_respawn_forgets_running_nodes_and_keeps_done_nodes_and_findings() {
+fn instance(node: &str) -> Instance {
+    Instance {
+        node: NodeId::new(node).unwrap(),
+        item: 0,
+    }
+}
+
+fn review_with_a_done_and_a_running_node() -> (Store, TaskId, i64) {
     let (mut store, task) = store_with_task();
     let review = store
         .request_review(task, "code", Level::Standard, "", Actor::Hook)
         .unwrap();
+    store
+        .set_review_target(review.id, Some(task), "base", "head", Actor::Tick)
+        .unwrap();
     let review = store
         .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
         .unwrap();
-    let done = Instance {
-        node: NodeId::new("correctness").unwrap(),
-        item: 0,
-    };
-    let running = Instance {
-        node: NodeId::new("tests").unwrap(),
-        item: 0,
-    };
     store
-        .take_review_nodes(&review, &[done.clone(), running.clone()])
+        .take_review_nodes(&review, &[instance("correctness"), instance("tests")])
         .unwrap();
-    let ids = store
+    store
         .finish_review_node(
             &review,
-            &done,
+            &instance("correctness"),
             NodeState::Done,
             &[finding("race")],
             &[],
             Actor::Worker,
         )
         .unwrap();
-    store
-        .record_review_respawn(review.id, task, Actor::Tick)
-        .unwrap();
+    (store, task, review.id)
+}
+
+fn node_states(store: &Store, review: i64) -> (Option<NodeState>, Option<NodeState>) {
+    let review = store.review(review).unwrap().unwrap();
     let progress = store.review_progress(&review).unwrap();
+    (
+        progress.instances.get(&instance("correctness")).copied(),
+        progress.instances.get(&instance("tests")).copied(),
+    )
+}
+
+#[test]
+fn forgetting_the_running_nodes_of_a_part_keeps_done_nodes_and_findings() {
+    let (store, part, review) = review_with_a_done_and_a_running_node();
+    store
+        .forget_running_review_nodes(TaskId(part.0 + 1))
+        .unwrap();
     assert_eq!(
-        progress.instances.get(&done),
-        Some(&NodeState::Done),
-        "a done node stays"
+        node_states(&store, review),
+        (Some(NodeState::Done), Some(NodeState::Running)),
+        "a task that reviews nothing changes nothing"
+    );
+    store.forget_running_review_nodes(part).unwrap();
+    assert_eq!(
+        node_states(&store, review),
+        (Some(NodeState::Done), None),
+        "the running node is forgotten, the done one stays"
     );
     assert_eq!(
-        progress.instances.get(&running),
-        None,
-        "a running node is forgotten, so the new reviewer takes it again"
-    );
-    assert_eq!(
-        store.review_findings(review.id).unwrap().len(),
-        ids.len(),
+        store.review_findings(review).unwrap().len(),
+        1,
         "findings stay"
     );
+}
+
+#[test]
+fn a_closed_review_keeps_its_running_nodes_and_has_no_reviewer_at_work() {
+    for trigger in [ReviewTrigger::Cancel, ReviewTrigger::Fail] {
+        let (mut store, part, review) = review_with_a_done_and_a_running_node();
+        assert!(
+            store.open_review_of_part(part).unwrap().is_some(),
+            "open: {trigger:?}"
+        );
+        assert!(
+            store
+                .open_review_of_part(TaskId(part.0 + 1))
+                .unwrap()
+                .is_none(),
+            "another task reviews nothing: {trigger:?}"
+        );
+        store
+            .move_review(review, trigger, false, false, Actor::Tick)
+            .unwrap();
+        let before = node_states(&store, review);
+        assert_eq!(before.1, Some(NodeState::Running), "{trigger:?}");
+        store.forget_running_review_nodes(part).unwrap();
+        assert_eq!(node_states(&store, review), before, "{trigger:?}");
+        assert!(
+            store.open_review_of_part(part).unwrap().is_none(),
+            "closed: {trigger:?}"
+        );
+    }
 }
 
 fn review_with_one_finding() -> (Store, TaskId, i64, i64) {

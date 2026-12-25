@@ -35,6 +35,9 @@ pub(crate) fn pumped(pumped: &[Pumped]) -> String {
         let _ = match &item.outcome {
             Outcome::Started { surface } => writeln!(text, "  {} started in {surface}", item.name),
             Outcome::Waiting { reason } => writeln!(text, "  {} waits: {reason}", item.name),
+            Outcome::Unconfirmed { error } => {
+                writeln!(text, "  {} start not confirmed yet: {error}", item.name)
+            }
             Outcome::Failed { error } => writeln!(text, "  {} failed: {error}", item.name),
             Outcome::Errored { error, .. } => writeln!(text, "  {} errored: {error}", item.name),
         };
@@ -737,6 +740,7 @@ fn outcome_line(outcome: &TaskOutcome) -> String {
         TaskOutcome::Fresh { surface, reason } => {
             format!("started fresh in {surface} ({reason})")
         }
+        TaskOutcome::Unconfirmed { error } => format!("start not confirmed yet: {error}"),
         TaskOutcome::Skipped { reason } => format!("skipped: {reason}"),
         TaskOutcome::Failed { error } => format!("FAILED: {error}"),
         TaskOutcome::Dropped { reason } => format!("dropped: {reason}"),

@@ -17,7 +17,7 @@ minutes. The fast pass (`fast_s` = 60) never looked.
   without asking the host. A session that is gone while its launcher lives (a pane closed by hand that the launcher survives) is the only case
   that needs the host answer.
 - `auto_resumes` reads the store (`tasks_by_age`, transitions, events, `may_dispatch`, `slot_refusal`) and starts a process only when a task is due
-  to resume, which is what any fast stage with something due does (`queue`, `spawn_timeouts`). Its recap comes from `lost::mark`, which writes the
+  to resume, which is what any fast stage with something due does (`queue`, `starts`). Its recap comes from `lost::mark`, which writes the
   mechanical interrupted recap in the pass that marks the task, so nothing else is needed from a slow stage. It asks the host
   to `ping` before it resumes; `ping` of Zellij is `zellij --version`, so a dead server does not fail it, and resuming starts a new session.
 - The `SessionEnd` hook and the launcher's `exited` already move a task at once when `claude` exits normally. They cannot run when the whole tree
@@ -38,7 +38,7 @@ minutes. The fast pass (`fast_s` = 60) never looked.
 - `lost_sessions` and `auto_resumes` become `Cadence::Fast`. In a fast pass `lost_cause` stops after `local_cause` (recorded state, launcher,
   `claude`); the host question (`LostCause::Pane`) is asked only in a full pass, so the quiet fast pass starts no child process. The full pass
   stays the backstop for a pane that vanished under a living launcher.
-- Order in the table stays: `lost_sessions` before `auto_resumes`, after `launch_retries`, so a loss found in a pass can resume in the same
+- Order in the table stays: `lost_sessions` before `auto_resumes`, after `starts`, so a loss found in a pass can resume in the same
   pass when its settle has passed.
 - `lost_sessions` tolerates a session that vanishes mid-pass: a host `is_gone` error from the full-pass check counts as the session being gone, not
   as a `tick-error` (the 18:47:45 error came from `panes()` listing a session that died during the call; `panes()` already skips gone sessions in

@@ -7,7 +7,7 @@ user's decision: after a timeout with no answer the finding is kept, so the revi
 fixes it.
 
 `[reviews] unsettled_timeout_min` (60; 0 never) and `unsettled_fallback` (`keep`, the default, or `accept`) are shared
-`[reviews]` keys, so `config sync` carries them like the others. The timeout is in minutes, like `stall_after_min`, so the
+`[reviews]` keys, so `config sync` carries them like the others. The timeout is in minutes, so the
 key keeps the `_min` suffix instead of the bare `unsettled_timeout` of the brief. The tick applies the fallback through
 `answer_disputes`, the code of the user's own answer, so the state machine, the finding resolutions and the next step
 are the ones an answer takes; `keep` becomes `user-kept` (the lead must fix it) and `accept` becomes `user-dropped`.

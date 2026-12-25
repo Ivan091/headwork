@@ -21,7 +21,7 @@ pub use flow::{
     After, DisputeRule, Each, EachChoice, Flow, FlowError, FlowName, LevelSpec, ModelChoice, Node,
     NodeId, Target, Unsettled,
 };
-pub use leftover::{UnstartedFacts, UnstartedStep, closes_finished_part, unstarted_step};
+pub use leftover::{UnstartedFacts, cancels_unstarted, closes_finished_part};
 pub use policy::{
     Candidate, Limits, ListReason, Seen, Selection, is_repeat, meets_floor, normalize, repeat_of,
     select, weight,

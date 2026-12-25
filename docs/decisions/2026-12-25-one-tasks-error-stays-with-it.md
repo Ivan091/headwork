@@ -19,8 +19,8 @@ could not be listed stopped the listings for every task. #1003 had made only a r
 4. **The sweep keeps a failed task's findings** of the rules that stage sweeps. A step that failed said nothing about them; clearing them would raise and
    notify them again on the next pass.
 5. **A socket-id session that cannot be read may be any pane's**, as a refused one may: nothing is declared lost on its absence.
-6. **A launch retry asks about the recorded surface only.** A failed launch with no recorded pane is retried while some
-   session is unreadable; `end_launched` has already ended the launched processes, and waiting would stop unrelated retries.
+6. **The retry of a start waits only for its own task's session.** It is held while the task's Zellij session is hidden,
+   not while some other session is unreadable (`2026-12-25-one-way-to-open-a-task.md`).
 7. **The rule covers every loop a pass runs**, parts of modules included; `docs/internals.md`, "One task's error stays with that
    task", lists what is covered and where each error is recorded.
 8. **Left on purpose:** list queries that parse all rows at once, loops whose only fallible step is the tick's own bookkeeping,

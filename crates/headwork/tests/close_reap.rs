@@ -2000,6 +2000,7 @@ fn a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged() {
     let error = headwork::ops::launch::launch(
         &w.home,
         task.id,
+        &session.id,
         headwork::ops::launch::StartMode::Fresh { crash: true },
     )
     .unwrap_err();

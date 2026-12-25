@@ -435,7 +435,7 @@ pub struct WatchConfig {
     /// More live sessions than this raise the standing finding `many-sessions`; 0 turns it off. It refuses nothing.
     #[serde(skip_serializing)]
     pub many_sessions: u32,
-    /// Seconds a spawning task may take to report `SessionStart` before it counts as failed.
+    /// Seconds a spawning task may take to report `SessionStart` before it is started once more, then fails.
     #[serde(skip_serializing)]
     pub spawn_timeout_s: u32,
     /// Minutes an ask may wait on the user before the next reminder.
@@ -1421,14 +1421,6 @@ pub struct ReviewsConfig {
     /// At most this many findings delivered over every review of one task; the rest are listed. 0 is no cap.
     #[serde(skip_serializing)]
     pub max_task_findings: u32,
-    /// A running or rechecking review whose reviewer part is interrupted or has no live session, and which made no node
-    /// progress for this many minutes, gets its reviewer respawned once, then fails. 0 never times out.
-    #[serde(skip_serializing)]
-    pub stall_after_min: u32,
-    /// A running review whose reviewer part has a live session for this many minutes and never called `review_next` gets
-    /// its reviewer respawned once, then fails (`docs/review-flows.md`, section 15). 0 never times out.
-    #[serde(skip_serializing)]
-    pub connect_within_min: u32,
 }
 
 /// What a decided finding's outcome is.
@@ -1469,8 +1461,6 @@ impl Default for ReviewsConfig {
             floor: Severity::Doubt,
             max_round_findings: 20,
             max_task_findings: 40,
-            stall_after_min: 30,
-            connect_within_min: 10,
         }
     }
 }

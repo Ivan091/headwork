@@ -21,20 +21,8 @@ pub(crate) const EVENT_TRANSITION: &str = "transition";
 /// The event of a new task; its actor is who created it.
 pub(crate) const EVENT_TASK_CREATED: &str = "task-created";
 
-/// The event of a launch retry, or of a retry skipped.
+/// The event of a task's second start, logged before it: `after_s` and the first start's `error`.
 pub const EVENT_LAUNCH_RETRY: &str = "launch-retry";
-
-/// What [`Store::retry_launch`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LaunchRetry {
-    /// The task is queued again and these backlog items are in progress again, linked to it.
-    Requeued {
-        /// The items relinked, in id order.
-        relinked: Vec<i64>,
-    },
-    /// An item behind the task was respawned meanwhile; the task stays failed and the skip is logged.
-    ItemRespawned,
-}
 
 /// The event a change of a task's close mode or planned review logs.
 pub const EVENT_FLAGS_SET: &str = "flags-set";
@@ -1209,63 +1197,6 @@ impl Store {
                 Err(log_refusal(&self.conn, &task, trigger, actor, refusal)?)
             }
         }
-    }
-
-    /// Puts a task whose launch failed back in the queue, in one transaction: logs `launch-retry`, applies
-    /// [`Trigger::RetryLaunch`], ends its open session rows and moves the items its failure blocked `task_lost` back to in
-    /// progress, linked to it. When an item behind it was respawned meanwhile the task stays failed and only the skip is
-    /// logged, so the retry stays once-only.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError::Refused`] when the task may not be requeued (logged as `refused`), the backlog guard's refusal
-    /// when an item cannot be relinked, or a read or write error; nothing changes then.
-    pub fn retry_launch(
-        &mut self,
-        id: TaskId,
-        actor: Actor,
-        failure: &crate::LaunchFailure,
-    ) -> Result<LaunchRetry, StoreError> {
-        let tx = self.conn.transaction()?;
-        if let Err((task, refusal)) = apply_in(&tx, id, &Trigger::RetryLaunch, actor)? {
-            drop(tx);
-            return Err(log_refusal(
-                &self.conn,
-                &task,
-                &Trigger::RetryLaunch,
-                actor,
-                refusal,
-            )?);
-        }
-        let items = match crate::backlog::retry_items(&tx, id)? {
-            crate::backlog::RetryItems::Relink(items) => items,
-            crate::backlog::RetryItems::Respawned => {
-                drop(tx);
-                insert_event(
-                    &self.conn,
-                    actor,
-                    Some(id),
-                    None,
-                    EVENT_LAUNCH_RETRY,
-                    &serde_json::json!({ "skipped": "item respawned", "error": failure.error }),
-                )?;
-                return Ok(LaunchRetry::ItemRespawned);
-            }
-        };
-        crate::sessions::end_sessions_in(&tx, id, actor)?;
-        for item in &items {
-            crate::backlog::relink_to(&tx, *item, id, actor)?;
-        }
-        insert_event(
-            &tx,
-            actor,
-            Some(id),
-            None,
-            EVENT_LAUNCH_RETRY,
-            &serde_json::json!({ "after_s": failure.failed_age_s, "error": failure.error, "relinked": items }),
-        )?;
-        tx.commit()?;
-        Ok(LaunchRetry::Requeued { relinked: items })
     }
 
     /// Drops a task, and for a lead every part of it that may still be dropped, in one transaction: a lead's drop

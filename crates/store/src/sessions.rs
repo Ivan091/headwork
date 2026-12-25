@@ -481,28 +481,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Whether a node of the review started or finished at or after the session started: proof that a reviewer session
-    /// that predates the `reviewer-connected` event reached the headwork tools.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn review_node_since_session(
-        &self,
-        review: i64,
-        session: &str,
-    ) -> Result<bool, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (
-                 SELECT 1 FROM review_nodes n, sessions s
-                 WHERE s.id = ?2 AND n.review_id = ?1
-                   AND (julianday(n.started_at) >= julianday(s.started_at)
-                        OR julianday(n.finished_at) >= julianday(s.started_at)))",
-            params![review, session],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Seconds since the session started; 0 for an unknown session.
     ///
     /// # Errors
@@ -622,6 +600,19 @@ impl Store {
                     OR substr(host_workspace, 1, length(?1) + 1) = ?1 || '#')",
             params![name],
         )?)
+    }
+
+    /// Records the host workspace a session is about to open in, before its surface is known.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn set_session_workspace(&self, id: &str, workspace: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET host_workspace = ?1 WHERE id = ?2",
+            params![workspace, id],
+        )?;
+        Ok(())
     }
 
     /// Records the host surface a session runs in when only the surface is known, such as a session started by

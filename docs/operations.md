@@ -26,8 +26,7 @@ run is a `tick-loop-run` event in `headwork log`. When the installed program is 
 schema is newer than this build knows, it records `tick-loop-restart` and exits 75; whoever started it starts the new build: the Windows launcher, at once, and launchd.
 
 The loop runs two kinds of pass. A full pass (every stage) runs every `[tick] every_s`; a fast pass runs only the stages that start no
-child process when nothing is due (`asks`, `waiting`, `queue`, `digest`, `push_outbox`, `spawn_timeouts`,
-`launch_retries`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
+child process when nothing is due (`asks`, `waiting`, `queue`, `digest`, `push_outbox`, `starts`) every `[tick] fast_s` seconds (60). Touching `<home>/tick.wake` makes the loop run a fast pass within one 10 s slice:
 `headwork tick --nudge` does it, and so do the stop and session-end hooks and a console write that starts a task or answers an ask.
 Each pass prints `<hh:mm:ss> tick-pass: full|fast <n> spawns <ms> ms; slowest <stage> <spawns>/<ms> ms, ...` to `tick.log` (a full pass line always ends with `; github pull_requests <spawns>/<ms> ms, pr_comments <spawns>/<ms> ms`), and the `tick` line of a pass starts with the time it began; the spawns of an hour are those of the full passes, a fast
 pass starts none in a quiet state.
@@ -37,7 +36,7 @@ calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Four stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The fourth, `quiet`, types one line into an idle prompt and tells the user (`docs/quiet-workers.md`). The closing of dropped tasks, the spawn-timeout session end and the handling of a silent review part stay in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
+Each stage that acts on the machine has a mode in code (`TickStage::acts` in `crates/core/src/watch.rs`); a stage in shadow mode reports a `shadow` finding and changes nothing. Four stages act. Three are the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close, the close of a reported-done task and the ending of a closing task's own session and processes (`docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). The fourth, `quiet`, types one line into an idle prompt and tells the user (`docs/quiet-workers.md`). Only the closing of dropped tasks stays in shadow mode (`docs/decisions/2026-12-11-retire-hooks-enforce.md`). A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -194,8 +193,8 @@ The orchestrator session was removed on 2026-12-08 (`docs/decisions/2026-12-08-r
 preceded it is `docs/decisions/2026-12-08-orchestrator-off.md`, which maps each standing orchestrator rule to the code
 that replaced it). The console (`headwork console`, from the PC or through the Claude app with Remote Control on the phone) and the CLI are where tickets are made, analyzed, started and answered; the tick's notifications are how failures reach the user. The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`).
 
-- What the tick reports (a spawn that timed out, a launch it retried, a lost session, a close after the merge grace, a
-  failed review respawn, a stall) goes to the notifier under its finding, so `[notify] push` decides what pushes; the
+- What the tick reports (a spawn that timed out, a start it retried, a lost session, a close after the merge grace, a
+  failed review, a stall) goes to the notifier under its finding, so `[notify] push` decides what pushes; the
   me-studio push outbox goes out as the host notification alone.
 - Workers' rules name `headwork` where a parent is named and carry a "No orchestrator" section: the report on the ticket
   and the `report` tool are what reach the user.
@@ -361,17 +360,17 @@ is refused, in any mode, instead of starting a second process. The park process 
 
 Automatic resume, at any hour: while the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an
 `interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
-interrupted and at most once per 12 h (event `auto-resume`). The retired `machine.resume_after_crash` no longer changes it: `ask` does not stop the resume, because the user asked for unattended
+interrupted and at most once per 12 h (event `auto-resume`). One exception: the reviewer part of an open review is reopened the same
+way after its session ended by itself or was ended, since its lead waits on it. The retired `machine.resume_after_crash` no longer changes it: `ask` does not stop the resume, because the user asked for unattended
 recovery and nobody may be there to answer. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
-later tick. Launch retry: a task that failed at its first start on a host timeout or a spawn timeout is requeued once, 60 s to 1 h later
-(`docs/internals.md`).
+later tick. A resume that does not start in time is retried once like any start (`docs/internals.md`).
 
 A terminal host that cannot be run at all (`zellij` fails to start, or `ping` finds it not running) is one tick error,
 `tick-error:host`, however many stages, tasks and sessions met it. It marks no task lost on the host's word; a session whose
 process is gone is still marked lost. Automatic resumes, pull request comment relaunches and desk restarts `ping` the host
 first and do nothing while it cannot be run.
 
-Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted whatever its last `auto-resume` was; the other checks (user-ended sessions stay down, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Launch retry after a `machine-loss` also takes a host-timeout or resume failure recorded since it, of any age, once (`launch-retry`). Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
+Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted even within the 12 h cap, once per machine loss; the other checks (user-ended sessions stay down, except an open review's reviewer, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
 
 Jobs and a machine loss: a running job whose process vanished after a `machine-loss` event logged since the job was registered, last started or last seen
 alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox and while the
@@ -701,7 +700,7 @@ MCP server's `tools/list` and the hook use, so the hint names exactly what the s
   fallback of the `report` and `recap` tools: they run the same code as the MCP server for the session `HEADWORK_SESSION`
   names (role from the store, own task only), and the hint line lists them (`done` has no CLI form, `docs/decisions/2026-12-07-cli-fallback-report-recap.md`).
   The Bash guard needs no row for them: neither word is an admin command.
-- For a reviewer part a failed `mcp-probe` (now only from `headwork mcp-missing`) makes the tick respawn the part once and fail the review the second time
+- A reviewer part that runs `headwork mcp-missing` is ended by the tick and counts as lost, so it is reopened once
   (`docs/review-flows.md`, section 15.1).
 
 ## Retired config keys

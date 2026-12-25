@@ -163,32 +163,3 @@ fn a_part_that_waited_logs_how_long_when_it_starts() {
     let seconds = logged[0]["queued_s"].as_i64().unwrap();
     assert!((89..=93).contains(&seconds), "{seconds}");
 }
-
-#[test]
-fn a_respawned_part_logs_its_own_figure() {
-    let mut f = fixture();
-    let review = f
-        .store
-        .request_review(f.lead.id, "code", Level::Standard, "", Actor::Hook)
-        .unwrap();
-    let first = review_part(&mut f, "feature-review");
-    f.store.start_task(first.id, Actor::Tick).unwrap();
-    f.store
-        .set_review_target(review.id, Some(first.id), "base", "head", Actor::Tick)
-        .unwrap();
-    let second = review_part(&mut f, "feature-review-2");
-    f.db.execute(
-        "UPDATE tasks SET queued_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-40 seconds') WHERE id = ?1",
-        [second.id.0],
-    )
-    .unwrap();
-    f.store.start_task(second.id, Actor::Tick).unwrap();
-    f.store
-        .record_review_respawn(review.id, second.id, Actor::Tick)
-        .unwrap();
-    let logged = queued_events(&f);
-    assert_eq!(logged.len(), 2, "{logged:?}");
-    assert_eq!(logged[0]["part"], first.id.0, "{logged:?}");
-    assert_eq!(logged[1]["part"], second.id.0, "{logged:?}");
-    assert!(logged[1]["queued_s"].as_i64().unwrap() >= 39, "{logged:?}");
-}

@@ -802,7 +802,7 @@ fn relaunch_one(
     let resumed = super::resume::resume_interrupted(store, env, &task, machine)?;
     let detail = serde_json::json!({ "comments": ids, "outcome": resumed.outcome });
     match resumed.outcome {
-        TaskOutcome::Fresh { .. } => {
+        TaskOutcome::Fresh { .. } | TaskOutcome::Unconfirmed { .. } => {
             store.append_event(actor, Some(id), None, EVENT_PR_COMMENT_RELAUNCH, &detail)?;
             done.tasks.push(id);
         }

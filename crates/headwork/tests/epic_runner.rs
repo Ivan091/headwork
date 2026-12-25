@@ -1006,7 +1006,7 @@ const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktr
     extra_writable = [{ path = \"@DIR@/shared\", kinds = [\"code\"] }]\n";
 
 #[test]
-fn a_child_whose_pane_cannot_open_is_blocked_as_failed_to_start() {
+fn a_child_whose_worktree_cannot_be_made_is_blocked_as_failed_to_start() {
     let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
     let epic = rig.epic_in("broken", "Broken epic");
     let piece = rig.child(epic, "Broken piece", &[]);
