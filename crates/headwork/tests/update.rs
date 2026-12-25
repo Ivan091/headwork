@@ -1308,9 +1308,10 @@ fn copy_named(rig: &Rig, folder: &str, name: &str, schema_version: usize) -> Pat
     let store = Store::open(&live_path(rig)).unwrap();
     store.copy_to(&path).unwrap();
     drop(store);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.pragma_update(None, "user_version", i64::try_from(schema_version).unwrap())
-        .unwrap();
+    if let Some(undone) = MIGRATIONS.get(schema_version) {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        headwork_store::testing::rewind_before(&conn, undone.name).unwrap();
+    }
     path
 }
 

@@ -1,34 +1,49 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: scripts/migration-numbers.sh [<migrations-dir> <migrate.rs> [<base-ref>]]'
+usage='usage: scripts/migration-numbers.sh [<migrations-dir> [<base-ref>]]'
+if (($# > 2)); then
+  echo "$usage" >&2
+  exit 2
+fi
 dir=${1:-crates/store/migrations}
-list=${2:-crates/store/src/migrate.rs}
-base=${3:-origin/master}
+base=${2:-origin/master}
+export LC_ALL=C
+
+stamp() {
+  local at=$(($(date +%s) + $1))
+  date -u -d "@$at" +%Y%m%dt%H%M 2> /dev/null || date -u -r "$at" +%Y%m%dt%H%M
+}
+
+hints=0
+hint() {
+  echo "rename it: git mv $dir/$1 $dir/$(stamp $((hints * 60)))_$2" >&2
+  hints=$((hints + 1))
+}
 
 fail=0
-numbers=()
+numbered=''
+timed=''
 for f in "$dir"/*.sql; do
   name=$(basename "$f")
-  if ! [[ "$name" =~ ^[0-9]{4}_[a-z0-9_]+\.sql$ ]]; then
-    echo "store migration '$name' is not named NNNN_slug.sql" >&2
+  if [[ "$name" =~ ^[0-9]{4}_[a-z0-9_]+\.sql$ ]]; then
+    numbered+="$name"$'\n'
+  elif [[ "$name" =~ ^[0-9]{8}t[0-9]{4}_[a-z0-9_]+\.sql$ ]]; then
+    timed+="$name"$'\n'
+  else
+    echo "store migration '$name' is not named <YYYYMMDD>t<HHMM>_<slug>.sql (UTC, lower case)" >&2
     exit 1
   fi
-  numbers+=("${name:0:4}")
 done
 
-dups=$(printf '%s\n' "${numbers[@]}" | sort | uniq -d)
-if [[ -n "$dups" ]]; then
-  for n in $dups; do
-    echo "store migration number $n is used twice: $(cd "$dir" && ls "$n"_*.sql | tr '\n' ' ')" >&2
-  done
-  next=$(printf '%s\n' "${numbers[@]}" | sort | tail -1)
-  echo "renumber the newer one to $(printf '%04d' $((10#$next + 1))) (file name and the include_str! line in $list), then push again" >&2
+numbers=$(printf '%s' "$numbered" | cut -c1-4 | sort)
+for n in $(uniq -d <<< "$numbers"); do
+  echo "store migration number $n is used twice: $(grep "^${n}_" <<< "$numbered" | tr '\n' ' ')" >&2
   fail=1
-fi
+done
 
 expected=1
-for n in $(printf '%s\n' "${numbers[@]}" | sort -u); do
+for n in $(uniq <<< "$numbers"); do
   if ((10#$n != expected)); then
     echo "store migrations skip from $(printf '%04d' $((expected - 1))) to $n; numbers must be contiguous" >&2
     fail=1
@@ -37,42 +52,36 @@ for n in $(printf '%s\n' "${numbers[@]}" | sort -u); do
   expected=$((expected + 1))
 done
 
-listed=$(grep -o 'include_str!("[^"]*migrations/[0-9]\{4\}_[a-z0-9_]*\.sql")' "$list" | sed 's|.*migrations/||; s|")$||' || true)
-present=$(cd "$dir" && LC_ALL=C ls ./*.sql | sed 's|^\./||')
-if [[ "$listed" != "$present" ]]; then
-  echo "the include_str! list in $list does not match the files in $dir, in order:" >&2
-  diff <(printf '%s
-' "$listed") <(printf '%s
-' "$present") >&2 || true
-  fail=1
+if ! git rev-parse --verify -q "$base" > /dev/null 2>&1; then
+  echo "note: $base not found, so names are not compared with the base branch (git fetch origin, outside the gate)" >&2
+  exit "$fail"
 fi
-
-if [[ "$base" == origin/* ]] && git rev-parse --verify -q "$base" > /dev/null 2>&1; then
+if [[ "$base" == origin/* ]]; then
   echo "note: comparing with $base as it is here, last updated $(git log -1 --format=%cr "$base"); no fetch, CI checks the base out" >&2
 fi
 
-if ! git rev-parse --verify -q "$base" > /dev/null 2>&1; then
-  echo "note: $base not found, so numbers are not compared with the base branch (git fetch origin, outside the gate)" >&2
-elif ! added=$(git diff --name-only --no-renames --diff-filter=A "$base"...HEAD -- "$dir/" 2> /dev/null); then
-  echo "note: no common history with $base, so numbers are not compared with the base branch" >&2
-else
-  top=$(git ls-tree --name-only "$base" -- "$dir/" | sed 's|.*/||' | sort | tail -1)
-  mine=$(printf '%s
-' "${numbers[@]}" | sort | tail -1)
-  next=$((10#${top:0:4}))
-  if ((10#$mine > next)); then next=$((10#$mine)); fi
-  while read -r path; do
-    [[ -z "$path" ]] && continue
-    name=$(basename "$path")
-    n=${name:0:4}
-    taken=$(git ls-tree --name-only "$base" -- "$dir/" | grep "/$n"_ || true)
-    if [[ -n "$taken" && "$(basename "$taken")" != "$name" ]]; then
-      next=$((next + 1))
-      echo "$path takes number $n, which $base already has as $(basename "$taken")" >&2
-      echo "renumber it to $(printf '%04d' "$next") and rebase; do not wait for the other pull request to merge" >&2
-      fail=1
-    fi
-  done <<< "$added"
-fi
+on_base=$(git ls-tree --name-only "$base" -- "$dir/" | sed 's|.*/||')
+newest=$(grep -E '^[0-9]{8}t' <<< "$on_base" | sort | tail -1 || true)
+latest_allowed=$(stamp 3600)
+
+while read -r name; do
+  if [[ -z "$name" ]] || grep -qxF "$name" <<< "$on_base"; then continue; fi
+  echo "$dir/$name is new, and new store migrations are named by their UTC creation time, not by a number" >&2
+  hint "$name" "${name#*_}"
+  fail=1
+done <<< "$numbered"
+
+while read -r name; do
+  if [[ -z "$name" ]] || grep -qxF "$name" <<< "$on_base"; then continue; fi
+  if [[ "$name" < "$newest" ]]; then
+    echo "$dir/$name sorts before $newest, which $base already has" >&2
+  elif [[ "${name%%_*}" > "$latest_allowed" ]]; then
+    echo "$dir/$name is dated in the future (UTC), so every later migration would sort before it" >&2
+  else
+    continue
+  fi
+  hint "$name" "${name#*_}"
+  fail=1
+done <<< "$timed"
 
 exit "$fail"

@@ -114,15 +114,7 @@ fn the_migration_backfills_titles_the_way_derive_title_does() {
     let long = "word ".repeat(40);
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    let before = headwork_store::MIGRATIONS
-        .iter()
-        .position(|sql| sql.contains("ADD COLUMN title"))
-        .unwrap();
-    for (number, sql) in headwork_store::MIGRATIONS.iter().take(before).enumerate() {
-        conn.execute_batch(sql).unwrap();
-        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
-            .unwrap();
-    }
+    headwork_store::testing::store_before(&mut conn, "0041_pr_facts").unwrap();
     conn.execute_batch(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');",
     )

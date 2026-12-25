@@ -226,7 +226,7 @@ round (`round_due`'s `late` case).
 The `agents` table (migration 0020) holds each subagent's type, description, model, depth, parent agent and first and last
 response, filled by the usage reader with the usage rows; the `SendMessage` `tool-used` event carries `to` and a short
 `summary`.
-Store migration numbers (`crates/store/migrations/`) are checked by `scripts/migration-numbers.sh` in `check.sh`: no duplicate or skipped number, the `include_str!` list in `migrate.rs` in step, and no number that `origin/master` already has (fetched first; a missing ref only prints a note); the message says what to renumber to (`docs/decisions/2026-11-30-migration-numbers-checked-not-renamed.md`).
+Store migrations have their own section below.
 
 Migration notes (`docs/migrations.md`) tell another machine what a change asks of it: one TOML file per note in a repository's
 `migrations/`, read from the remote default branch (`adapters/src/notes.rs`: fetch in batch ssh mode, `git show`, never the working
@@ -646,12 +646,35 @@ event, newest error and its build) and clears after 30 quiet minutes; it is a fa
 the last 24 hours, and lists the 7 days by build version and kind with the `hook-slow` count and the journal lines still
 waiting (`docs/decisions/2026-12-18-hook-failures-journal.md`).
 
+## Store migrations
+
+A store migration is one file in `crates/store/migrations/`: 0001 to 0083 are `NNNN_<slug>.sql`, every later one is
+`<YYYYMMDD>t<HHMM>_<slug>.sql`, its UTC creation time (`date -u +%Y%m%dt%H%M`). `crates/store/build.rs` lists the folder into
+`MIGRATIONS` (name and SQL), numbered ones first, then by name; a name of another shape or a number used twice fails the
+build. Nothing else is edited to add one, unless it rebuilds a table other tables reference: then `REBUILDS` in
+`store/src/migrate.rs` names it.
+
+The table `schema_migrations` (`name`, `applied_at`) records each applied migration in the transaction that runs it and
+raises `user_version`, which is the count of applied migrations. A store from before the names has only the count N; the
+first open records the first N numbered names, with an empty `applied_at` and an unchanged version, so the release before
+still opens it. `migrate` applies every known migration without a row, in list order, so one that landed late with an
+earlier name still runs. `schema N` in `--version`, `doctor`, update, rollback and the backup names compare counts: releases
+follow `master` and migrations are never removed or renamed once merged, so a later release always knows more.
+
+`scripts/migration-numbers.sh` in `check.sh` checks the numbered files (no duplicate, no gap) and, against the local
+`origin/master` (a missing ref only prints a note), refuses a new numbered file, a new timed one that sorts before the
+newest there, and one dated in the future, and prints the `git mv`. Two migrations can still clash in meaning: a table
+rebuild with a fixed column list drops a column another task just added, with no text conflict. Tests build a store of an
+earlier version with `headwork_store::testing::store_before(conn, "<name>")`
+(`docs/decisions/2026-12-26-store-migrations-by-name.md`).
+
 ## Opening the store
 
 `Store::open` migrates a store behind its schema (after a copy to `backups/`); `Store::open_with(path, Migrate::Refuse)`
-reads `user_version` through a read-only connection first and returns `StoreError::MigrationRefused { found, known }`
-when the store is behind, before the copy, before WAL and before any write; a store at the schema opens, a newer one fails
-`SchemaTooNew`, a missing file is created. `Home::open_store` picks the policy with `home::migration_policy(default home,
+reads the version through a read-only connection first and returns `StoreError::MigrationRefused { found, known }`
+when the store is behind, before the copy, before WAL and before any write; a store at the schema opens, a missing file is
+created. A store with a higher count, or with the name of a migration this build does not know at any count, fails
+`SchemaTooNew` in every open, before the copy and any write. `Home::open_store` picks the policy with `home::migration_policy(default home,
 sandbox, test scratch, running is installed)`: `Refuse` only for the default home (`~/.headwork`, compared as resolved
 paths) run by a program that is not the installed one (`~/.local/bin/headwork`, compared with `install::same_file`).
 Every opener of the live store goes through it (`ops/gate.rs` too); `open_read_only` and `Store::schema_of` never migrate.

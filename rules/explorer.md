@@ -62,7 +62,7 @@
   Split so each task is safe on master alone and the user-visible switch is wired last.
 - In project `headwork` each task's brief carries one line `Number: <figure of headwork numbers> from <baseline> to <target>`, or
   `Number: none (fix)`, `none (deletion)` or `none (docs)`; `analysis_finish` refuses a plan without it (`docs/feature-test.md`).
-- Plan `migration` (true when the task adds a numbered store migration) and `scene` (the me-sim scene id it works on) for
+- Plan `migration` (true when the task adds a store migration) and `scene` (the me-sim scene id it works on) for
   each task that does; headwork holds a second such task of the project until the first closes.
 - Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.

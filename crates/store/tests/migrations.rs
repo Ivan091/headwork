@@ -110,10 +110,7 @@ fn migration_0061_drops_the_integration_tables_and_column_of_a_database_that_has
     use rusqlite::Connection;
 
     let mut conn = Connection::open_in_memory().unwrap();
-    for sql in &MIGRATIONS[..60] {
-        conn.execute_batch(sql).unwrap();
-    }
-    conn.pragma_update(None, "user_version", 60).unwrap();
+    headwork_store::testing::store_before(&mut conn, "0061_drop_epic_integration").unwrap();
     conn.pragma_update(None, "foreign_keys", false).unwrap();
     conn.execute_batch(
         "INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at, integration)
@@ -192,10 +189,7 @@ fn migration_0070_rewrites_the_retired_spellings_and_drops_the_backlog_file_tabl
     use rusqlite::Connection;
 
     let mut conn = Connection::open_in_memory().unwrap();
-    for sql in &MIGRATIONS[..69] {
-        conn.execute_batch(sql).unwrap();
-    }
-    conn.pragma_update(None, "user_version", 69).unwrap();
+    headwork_store::testing::store_before(&mut conn, "0070_retired_spellings").unwrap();
     conn.execute_batch(
         "INSERT INTO events (at, actor, type, data) VALUES ('t', 'orchestrator', 'x', '{\"role\":\"orchestrator\"}');
          INSERT INTO events (at, actor, type, data) VALUES ('t', 'root', 'x', '{\"role\":\"root\"}');
@@ -274,20 +268,17 @@ fn migration_0070_rewrites_the_retired_spellings_and_drops_the_backlog_file_tabl
 
 #[test]
 fn migration_0072_gives_each_edge_a_merged_need_and_refuses_other_words() {
-    use headwork_store::MIGRATIONS;
     use rusqlite::Connection;
 
-    let conn = Connection::open_in_memory().unwrap();
-    for sql in &MIGRATIONS[..71] {
-        conn.execute_batch(sql).unwrap();
-    }
+    let mut conn = Connection::open_in_memory().unwrap();
+    headwork_store::testing::store_before(&mut conn, "0072_backlog_deps_needs").unwrap();
     conn.execute_batch(
         "INSERT INTO backlog_items (id, project, text, status, owner, created_at, updated_at, position)
          VALUES (1, 'p', 'a', 'backlog', 'agent', 't', 't', 1), (2, 'p', 'b', 'backlog', 'agent', 't', 't', 2);
          INSERT INTO backlog_deps (item_id, depends_on_id, created_at) VALUES (2, 1, 't');",
     )
     .unwrap();
-    conn.execute_batch(MIGRATIONS[71]).unwrap();
+    headwork_store::migrate(&mut conn).unwrap();
     let (needs, installed_at): (String, Option<String>) = conn
         .query_row(
             "SELECT needs, installed_at FROM backlog_deps WHERE item_id = 2",
@@ -308,15 +299,7 @@ fn migration_0072_gives_each_edge_a_merged_need_and_refuses_other_words() {
 #[test]
 fn the_migration_that_retires_four_finding_rules_resolves_their_open_findings_only() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    let applying = headwork_store::MIGRATIONS
-        .iter()
-        .position(|sql| sql.contains("'epic-merged-early'"))
-        .unwrap();
-    for (number, sql) in headwork_store::MIGRATIONS.iter().take(applying).enumerate() {
-        conn.execute_batch(sql).unwrap();
-        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
-            .unwrap();
-    }
+    headwork_store::testing::store_before(&mut conn, "0079_resolve_retired_findings").unwrap();
     for (key, rule, resolved) in [
         ("config-stale", "config-stale", None),
         ("config-drift", "config-drift", None),
@@ -357,15 +340,7 @@ fn the_migration_that_retires_four_finding_rules_resolves_their_open_findings_on
 #[test]
 fn migration_0081_plans_every_existing_item_without_keep() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    let applying = headwork_store::MIGRATIONS
-        .iter()
-        .position(|sql| sql.contains("backlog_items ADD COLUMN keep"))
-        .unwrap();
-    for (number, sql) in headwork_store::MIGRATIONS.iter().take(applying).enumerate() {
-        conn.execute_batch(sql).unwrap();
-        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
-            .unwrap();
-    }
+    headwork_store::testing::store_before(&mut conn, "0081_backlog_keep").unwrap();
     conn.execute(
         "INSERT INTO backlog_items (project, text, status, owner, position, kind, created_at, updated_at)
          VALUES ('demo', 'Old item', 'backlog', 'agent', 1, 'item', 'now', 'now')",

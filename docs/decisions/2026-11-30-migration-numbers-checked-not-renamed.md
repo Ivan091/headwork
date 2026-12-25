@@ -1,5 +1,9 @@
 # Store migration numbers are checked, not renamed at merge (2026-11-30)
 
+Replaced by `2026-12-26-store-migrations-by-name.md`: new migrations are named by time, the list in `migrate.rs` is
+generated, and there is no number to take. Still true: the names are checked in `check.sh`, and nothing is renamed at the
+merge.
+
 Backlog #305, from `notes/stuck-agents-analysis-2026-11-30.md` (P9): two pull requests that each add the next store
 migration clash, and the second one waited 8.1 h for the first to merge.
 

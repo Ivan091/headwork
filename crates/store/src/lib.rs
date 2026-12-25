@@ -17,6 +17,8 @@ mod holds;
 mod hooks;
 mod items;
 mod migrate;
+#[cfg(test)]
+mod migration_names;
 mod migrations;
 mod numbers;
 mod outputs;
@@ -36,6 +38,7 @@ mod stalled;
 mod stalls;
 #[cfg(test)]
 mod test_tmp;
+pub mod testing;
 mod tick;
 mod ticket;
 mod unread;
@@ -90,7 +93,7 @@ pub use hooks::{
     RulesVersion, SupersedeReason, TurnSoFar,
 };
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
-pub use migrate::{MIGRATIONS, migrate};
+pub use migrate::{MIGRATIONS, Migration, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use numbers::{
     EVENT_ITEM_TOOL_CALL, EVENT_TICKET_DB_READ, LongWait, Loss, MergedItem, TickPass, ToolCounts,
@@ -185,14 +188,14 @@ pub enum Migrate {
     Refuse,
 }
 
-/// The `user_version` of the store file at `path`, read through a read-only connection.
-fn peek_schema(path: &Path) -> Result<i64, StoreError> {
+/// A connection to the store file at `path` that cannot write it.
+fn read_only(path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    Ok(conn)
 }
 
 /// An open store.
@@ -205,6 +208,8 @@ pub struct Store {
 
 impl Store {
     /// Opens or creates the store at `path`, in WAL mode, and migrates it.
+    ///
+    /// A store with a migration this build does not know is refused before anything is written, the copy below included.
     ///
     /// Before migrating an existing store older than this build, it copies it to [`BACKUP_DIR`] beside `path`
     /// (`state-<from>-to-<to>-<millis>-<pid>.db`, the newest [`BACKUPS_KEPT`] kept); [`Store::backup`] tells what
@@ -226,16 +231,16 @@ impl Store {
     /// [`Store::open`] with a migration policy.
     ///
     /// With [`Migrate::Refuse`] an existing store behind this build is refused with
-    /// [`StoreError::MigrationRefused`] after one read-only look at its `user_version`: no backup, no WAL switch, no
-    /// write. A store at this build's schema opens as usual, a newer one fails with [`StoreError::SchemaTooNew`], and a
-    /// missing or empty file is created as a new store.
+    /// [`StoreError::MigrationRefused`] after one read-only look at its version: no backup, no WAL switch, no write. A
+    /// store at this build's schema opens as usual (and gets the names of its migrations when it has only their count), a
+    /// newer one fails with [`StoreError::SchemaTooNew`], and a missing or empty file is created as a new store.
     ///
     /// # Errors
     ///
     /// As [`Store::open`], and [`StoreError::MigrationRefused`] under [`Migrate::Refuse`].
-    pub fn open_with(path: &Path, migrate: Migrate) -> Result<Self, StoreError> {
-        if migrate == Migrate::Refuse && path.is_file() {
-            let found = peek_schema(path)?;
+    pub fn open_with(path: &Path, policy: Migrate) -> Result<Self, StoreError> {
+        if policy == Migrate::Refuse && path.is_file() {
+            let found = Self::schema_of(path)?;
             if found > 0 && usize::try_from(found).is_ok_and(|applied| applied < MIGRATIONS.len()) {
                 return Err(StoreError::MigrationRefused {
                     found,
@@ -245,6 +250,7 @@ impl Store {
         }
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        migrate::schema_version(&conn)?;
         enter_wal(&conn)?;
         let backup = backup::before_migrating(&conn, path);
         let mut store = Self::prepare(conn)?;
@@ -260,19 +266,11 @@ impl Store {
     /// Returns a [`StoreError`] when the file cannot be opened, or its schema is newer
     /// ([`StoreError::SchemaTooNew`]) or older ([`StoreError::SchemaBehind`]) than this build knows.
     pub fn open_read_only(path: &Path) -> Result<Self, StoreError> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let conn = read_only(path)?;
         conn.pragma_update(None, "query_only", true)?;
-        let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let found = migrate::schema_version(&conn)?;
         let known = MIGRATIONS.len();
-        let applied = usize::try_from(found).map_err(|_| StoreError::OutOfRange(found))?;
-        if applied > known {
-            return Err(StoreError::SchemaTooNew { found, known });
-        }
-        if applied < known {
+        if usize::try_from(found).is_ok_and(|applied| applied < known) {
             return Err(StoreError::SchemaBehind { found, known });
         }
         Ok(Self {
@@ -287,20 +285,10 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns a [`StoreError`] when the file cannot be opened as a store, or its schema is newer than this build knows
+    /// Returns a [`StoreError`] when the file cannot be opened as a store, or it has a migration this build does not know
     /// ([`StoreError::SchemaTooNew`]).
     pub fn schema_of(path: &Path) -> Result<i64, StoreError> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let known = MIGRATIONS.len();
-        let applied = usize::try_from(found).map_err(|_| StoreError::OutOfRange(found))?;
-        if applied > known {
-            return Err(StoreError::SchemaTooNew { found, known });
-        }
-        Ok(found)
+        migrate::schema_version(&read_only(path)?)
     }
 
     /// Opens a fresh store in memory, for tests.
@@ -342,7 +330,7 @@ impl Store {
         Ok(())
     }
 
-    /// The schema version.
+    /// The schema version: how many migrations the store has.
     ///
     /// # Errors
     ///

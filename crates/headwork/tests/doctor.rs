@@ -22,6 +22,7 @@ use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{TerminalHost, UnreachableSession, WorkspaceId};
 use headwork_core::config::HooksConfig;
 use headwork_core::{Actor, Config, Platform, Role};
+use headwork_store::testing::{newest_migration, store_before};
 use headwork_store::{EVENT_WOULD_DENY, NewSession, Place};
 use serde_json::json;
 
@@ -1159,20 +1160,16 @@ fn a_live_desk_is_reported_as_an_ok_check_and_its_absence_too() {
 #[test]
 fn a_store_behind_this_build_is_reported_and_never_migrated() {
     let install = install();
-    let path = install.home.root().join("state.db");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let behind = i64::try_from(headwork_store::MIGRATIONS.len() - 1).unwrap();
-    conn.pragma_update(None, "user_version", behind).unwrap();
-    drop(conn);
+    let behind = replace_with_old_store(&install, true);
     let report = run(&install, &FakeProbe::default());
     assert_eq!(status(&report, "store"), Status::Fail);
     let text = detail(&report, "store");
     assert!(text.contains("does not migrate"), "{text}");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let after: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(after, behind, "doctor left the schema alone");
+    assert_eq!(
+        user_version(&install),
+        behind,
+        "doctor left the schema alone"
+    );
     assert!(
         !install.home.root().join("backups").exists(),
         "and took no backup"
@@ -1199,23 +1196,21 @@ fn user_version(install: &Install) -> i64 {
         .unwrap()
 }
 
-fn replace_with_old_store(install: &Install, tables: bool) -> i64 {
+/// Puts a store one migration behind this build in place, one that cannot be migrated unless `migrates`.
+fn replace_with_old_store(install: &Install, migrates: bool) -> i64 {
     let root = install.home.root();
     for name in ["state.db", "state.db-wal", "state.db-shm"] {
         drop(std::fs::remove_file(root.join(name)));
     }
-    let version = headwork_store::MIGRATIONS.len() - 1;
-    let conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
-    if tables {
-        conn.pragma_update(None, "foreign_keys", true).unwrap();
-        for sql in &headwork_store::MIGRATIONS[..version] {
-            conn.execute_batch(sql).unwrap();
-        }
-    } else {
-        drop(conn.execute_batch(headwork_store::MIGRATIONS[version]));
+    let mut conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    let version = store_before(&mut conn, newest_migration().unwrap()).unwrap();
+    if !migrates {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY NOT NULL, applied_at TEXT);
+             CREATE TRIGGER refuse BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
     }
-    let version = i64::try_from(version).unwrap();
-    conn.pragma_update(None, "user_version", version).unwrap();
     version
 }
 

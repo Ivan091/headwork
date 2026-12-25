@@ -12,8 +12,8 @@ use headwork_core::backlog::{
 };
 use headwork_core::{Actor, AskKind, Config, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{
-    AskId, BacklogMove, EVENT_ITEM_READ, EVENT_ITEM_UNREAD, EventFilter, ItemShape, MIGRATIONS,
-    NewAsk, NewOutput, NewTask, Store, Task,
+    AskId, BacklogMove, EVENT_ITEM_READ, EVENT_ITEM_UNREAD, EventFilter, ItemShape, NewAsk,
+    NewOutput, NewTask, Store, Task,
 };
 
 fn config() -> Config {
@@ -91,11 +91,6 @@ fn ids(store: &Store) -> Vec<i64> {
         .iter()
         .map(|result| result.item)
         .collect()
-}
-
-#[test]
-fn the_fifty_second_migration_is_listed() {
-    assert!(MIGRATIONS.len() >= 52, "the go migration is listed");
 }
 
 #[test]

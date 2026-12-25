@@ -210,21 +210,19 @@ fn a_review_cancelled_before_it_started_still_gets_a_record() {
 fn reviews_from_before_the_record_are_backfilled_and_marked() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let (mut store, task) = fixture(Store::open(&path).unwrap());
-    let id = run_review(&mut store, task, Level::Standard);
-    finish_with_findings(&mut store, id);
-    drop(store);
-    let conn = rusqlite::Connection::open(&path).unwrap();
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    headwork_store::testing::store_before(&mut conn, "0069_review_yield").unwrap();
     conn.execute_batch(
-        "DROP TABLE review_yield; DROP TABLE pr_listing_marks; ALTER TABLE backlog_deps DROP COLUMN needs;
-     ALTER TABLE backlog_deps DROP COLUMN installed_at;
-     ALTER TABLE backlog_deps DROP COLUMN merge_commit;
-     ALTER TABLE backlog_deps DROP COLUMN checked_for;
-     ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
-     ALTER TABLE backlog_deps DROP COLUMN read_error;
-     ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;
-         ALTER TABLE backlog_items DROP COLUMN keep;
-         ALTER TABLE jobs DROP COLUMN park_cause; PRAGMA user_version = 68;",
+        "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
+         INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+             VALUES (1, 'me-sim', 'feature', 'scene', 'working', 'opus', 'b.md', 't', 't');
+         INSERT INTO reviews (id, task_id, flow, level, state, requested_at, finished_at)
+             VALUES (1, 1, 'code', 2, 'cancelled', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+         INSERT INTO review_findings (review_id, round, node, severity, summary, scenario, resolution)
+             VALUES (1, 1, 'scan', 'important', 'a', 'x', 'fix-accepted'),
+                    (1, 1, 'scan', 'important', 'b', 'x', 'user-dropped'),
+                    (1, 1, 'scan', 'nit', 'c', 'x', 'user-dropped');",
     )
     .unwrap();
     drop(conn);

@@ -9,9 +9,7 @@ mod common;
 
 use headwork_core::usage::{Tokens, UsageLine};
 use headwork_core::{Actor, Role, UsageGroup, UsageRole};
-use headwork_store::{
-    FileMark, MIGRATIONS, NewSession, SessionRow, Store, UsageBatch, UsageQuery, UsageTag,
-};
+use headwork_store::{FileMark, NewSession, SessionRow, Store, UsageBatch, UsageQuery, UsageTag};
 
 fn session(id: &str, role: Role, name: &str) -> NewSession {
     NewSession {
@@ -62,12 +60,8 @@ fn usage_line(message: &str) -> UsageLine {
 fn a_store_made_before_the_desk_upgrades_and_then_takes_desk_rows() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let before = 62;
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.pragma_update(None, "foreign_keys", true).unwrap();
-    for sql in &MIGRATIONS[..before] {
-        conn.execute_batch(sql).unwrap();
-    }
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    headwork_store::testing::store_before(&mut conn, "0063_desk_role").unwrap();
     conn.execute(
         "INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at)
          VALUES ('old-console', 'console', 'console', 'pane', 'zellij', 'live', datetime('now'))",
@@ -80,8 +74,6 @@ fn a_store_made_before_the_desk_upgrades_and_then_takes_desk_rows() {
         [],
     );
     assert!(refused.is_err(), "the old schema does not know the desk");
-    conn.pragma_update(None, "user_version", i64::try_from(before).unwrap())
-        .unwrap();
     drop(conn);
 
     let mut store = Store::open(&path).unwrap();

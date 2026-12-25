@@ -9,7 +9,7 @@ use std::fmt;
 /// What a task plans that can collide with another task: a store migration, a me-sim scene.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskHolds {
-    /// The task adds a numbered store migration.
+    /// The task adds a store migration.
     pub migration: bool,
     /// The me-sim scene the task works on.
     pub scene: Option<String>,

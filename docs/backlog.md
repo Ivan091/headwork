@@ -1436,7 +1436,7 @@ Removed on 2026-12-25 (`docs/decisions/2026-12-25-delete-refine-and-groom.md`).
 
 ## 22. Start holds
 
-Two plan facts keep tasks of one project from colliding: `migration` (the task adds a numbered store migration) and
+Two plan facts keep tasks of one project from colliding: `migration` (the task adds a store migration) and
 `scene` (the me-sim scene id it works on). The analyzer and an epic's explorer plan them with `analysis_brief`,
 `plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the console's `backlog_edit` set them too. A scene has one rule in core (`check_scene`, `parse_scene`)
 for every input path (CLI, console, MCP; the store only trims): trimmed, at most 100 characters, no control characters;

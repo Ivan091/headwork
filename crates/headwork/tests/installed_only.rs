@@ -13,16 +13,12 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use headwork_store::MIGRATIONS;
+use headwork_store::testing::{newest_migration, store_before};
+use headwork_store::{MIGRATIONS, Store};
 
-fn old_store(path: &Path, version: usize) {
-    let conn = rusqlite::Connection::open(path).unwrap();
-    conn.pragma_update(None, "foreign_keys", true).unwrap();
-    for sql in &MIGRATIONS[..version] {
-        conn.execute_batch(sql).unwrap();
-    }
-    conn.pragma_update(None, "user_version", i64::try_from(version).unwrap())
-        .unwrap();
+fn old_store(path: &Path) -> i64 {
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    store_before(&mut conn, newest_migration().unwrap()).unwrap()
 }
 
 fn user_version(path: &Path) -> i64 {
@@ -48,7 +44,7 @@ fn behind(user: &Path) -> PathBuf {
     let home = user.join(".headwork");
     std::fs::create_dir_all(&home).unwrap();
     let store = home.join("state.db");
-    old_store(&store, MIGRATIONS.len() - 1);
+    old_store(&store);
     write_config(&home);
     store
 }
@@ -125,7 +121,7 @@ fn a_build_that_is_not_installed_opens_a_store_at_its_schema() {
     let user = common::tempdir();
     let home = user.path().join(".headwork");
     std::fs::create_dir_all(&home).unwrap();
-    old_store(&home.join("state.db"), MIGRATIONS.len());
+    drop(Store::open(&home.join("state.db")).unwrap());
     write_config(&home);
     let output = run(
         Path::new(env!("CARGO_BIN_EXE_headwork")),
@@ -176,7 +172,7 @@ fn a_build_that_is_not_installed_migrates_a_home_that_is_not_the_default_one() {
     let user = common::tempdir();
     let other = user.path().join("elsewhere");
     std::fs::create_dir_all(&other).unwrap();
-    old_store(&other.join("state.db"), MIGRATIONS.len() - 1);
+    old_store(&other.join("state.db"));
     write_config(&other);
     let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
         .arg("board")

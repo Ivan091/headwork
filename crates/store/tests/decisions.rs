@@ -296,15 +296,7 @@ fn a_review_end_stores_outcome_and_summary_on_the_review_and_the_item() {
 fn migration_0042_backfills_decisions_and_review_outcomes() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    let before = headwork_store::MIGRATIONS
-        .iter()
-        .position(|sql| sql.contains("ADD COLUMN outcome"))
-        .unwrap();
-    for (number, sql) in headwork_store::MIGRATIONS.iter().take(before).enumerate() {
-        conn.execute_batch(sql).unwrap();
-        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
-            .unwrap();
-    }
+    headwork_store::testing::store_before(&mut conn, "0042_decisions_reviews").unwrap();
     let run = |sql: &str| conn.execute_batch(sql).unwrap();
     run("INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');
          INSERT INTO tasks (project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -385,15 +377,7 @@ fn migration_0042_backfill_outcomes_follow_the_findings_and_the_item_link_falls_
 {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    let before = headwork_store::MIGRATIONS
-        .iter()
-        .position(|sql| sql.contains("ADD COLUMN outcome"))
-        .unwrap();
-    for (number, sql) in headwork_store::MIGRATIONS.iter().take(before).enumerate() {
-        conn.execute_batch(sql).unwrap();
-        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
-            .unwrap();
-    }
+    headwork_store::testing::store_before(&mut conn, "0042_decisions_reviews").unwrap();
     conn.execute_batch(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');
          INSERT INTO tasks (project, slug, kind, state, model, brief_path, queued_at, updated_at)

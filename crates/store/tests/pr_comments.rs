@@ -13,7 +13,7 @@ use headwork_core::pr_comments::{CommentKind, CommentState, Counting, DeliveredV
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, PrFacts, ProjectName, Slug, TaskRequest,
 };
-use headwork_store::{EventFilter, MIGRATIONS, NewPr, NewTask, PrSeen, SeenComment, Store, Task};
+use headwork_store::{EventFilter, NewPr, NewTask, PrSeen, SeenComment, Store, Task};
 
 fn setup() -> (Store, Config) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
@@ -818,14 +818,9 @@ fn the_migration_keeps_every_row_marks_old_rows_unread_and_accepts_unaddressed()
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        let before = MIGRATIONS.len() - 1;
-        for sql in &MIGRATIONS[..before] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", i64::try_from(before).unwrap())
-            .unwrap();
+        headwork_store::testing::store_before(&mut conn, "0077_pr_comments_addressed").unwrap();
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
