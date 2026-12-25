@@ -339,6 +339,27 @@ fn session_start_marks_the_task_working_and_injects_the_rules() {
 }
 
 #[test]
+fn a_session_whose_start_was_given_up_does_not_take_the_task_over() {
+    let mut w = world("", false);
+    w.store
+        .record_session(
+            &NewSession {
+                id: "the-second-start".to_owned(),
+                task_id: Some(w.task.id),
+                role: Role::Worker,
+                rc_name: "demo-sand".to_owned(),
+                host: "zellij".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    w.start();
+    assert_eq!(w.state(), TaskState::Spawning, "the newest one decides");
+}
+
+#[test]
 fn hooks_record_the_permission_mode_the_session_is_in() {
     let mut w = world("", false);
     w.start();

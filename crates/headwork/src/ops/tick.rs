@@ -1250,9 +1250,9 @@ impl<'b> Run<'_, 'b> {
 
     /// At any hour, with the machine in normal mode, an interrupted task is resumed at most once per 12 h as a crash
     /// resume does, so a lost session does not wait for the user. Only a session found gone is resumed: one the user ended
-    /// (its `SessionEnd`) stays as it is, unless it is a reviewer whose review is still open. Leads and plain tasks come before parts; a part whose lead is not back is
-    /// skipped without a trace and tried again on a later tick. The machine mode is read again before each task, so a
-    /// park that starts meanwhile stops the loop.
+    /// (its `SessionEnd`) stays as it is, unless it is a reviewer whose review is still open. Leads and plain
+    /// tasks come before parts; a part whose lead is not back is skipped without a trace and tried again on a later tick.
+    /// The machine mode is read again before each task, so a park that starts meanwhile stops the loop.
     fn auto_resumes(&mut self) -> Result<()> {
         if self.over_sandbox() || !ResumeOccasion::Tick.resumes_after_crash() {
             return Ok(());

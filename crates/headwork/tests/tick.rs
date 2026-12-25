@@ -5961,6 +5961,10 @@ fn a_retry_resumes_the_interrupted_task_of_an_item_at_once_and_starts_the_cap() 
         TaskState::Spawning,
         "a fresh session starts"
     );
+    assert!(
+        panes_of(&w, &task)[0].command.contains("--fresh --crash"),
+        "from the brief and the recap"
+    );
     assert_eq!(count(&w, "auto-resume"), 1, "the tick's cap counts it");
     interrupted_for(&w, &task, 700);
     run_tick(&mut w);
@@ -7389,6 +7393,12 @@ mod comment_sessions {
         let after = w.store.session_of(task.id).unwrap().unwrap();
         assert_ne!(after.id, before, "a new session");
         assert_eq!(state(&w, &task), TaskState::Spawning);
+        assert!(
+            panes_of(&w, &task).iter().any(|pane| pane
+                .command
+                .contains(&format!("--session {} --fresh", after.id))),
+            "from the brief and the recap"
+        );
         end_newest_session(&mut w, &task);
         run_tick(&mut w);
         assert_eq!(count(&w, "pr-comment-relaunch"), 1, "once per burst");

@@ -1,7 +1,7 @@
 //! `open`: the one way a task's session opens, whoever asks for it.
 //!
 //! The queue start, the tick's one retry of a start, `resume`, the tick's automatic resume, the relaunch for a pull request
-//! comment and `backlog retry` on an interrupted task all call [`open`]; each keeps its own conditions (dispatch pause,
+//! comment and `backlog retry` on an interrupted task all call `open::open`; each keeps its own conditions (dispatch pause,
 //! parking, room, a lead before its parts) and moves the task to `spawning` first.
 //!
 //! An error here decides nothing: the host may have made the pane all the same, and a working `claude` may appear in it

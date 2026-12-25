@@ -1065,7 +1065,8 @@ fn pump_planned(
     PlannedAdded { item, reply }
 }
 
-/// What became of planned item `item` after the pump: `#<id> started <task>`, `#<id> start of <task> not confirmed yet: <error>`, `#<id> failed: <error>` or `#<id> waits: <why>`.
+/// What became of planned item `item` after the pump: `#<id> started <task>`, `#<id> start of <task> not confirmed yet:
+/// <error>`, `#<id> failed: <error>` or `#<id> waits: <why>`.
 fn planned_status(
     store: &Store,
     env: &Env<'_>,

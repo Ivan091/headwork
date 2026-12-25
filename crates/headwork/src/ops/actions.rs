@@ -586,8 +586,8 @@ pub struct ItemOutcome {
 /// What a write answers: its HTTP status and its JSON body.
 ///
 /// The status is 200 done; 409 refused by the guard or an op; 500 when the store, the disk, the config, the terminal host
-/// or another adapter failed under it, a spawn failed, the pane of the write's own task could not be opened, or a task
-/// was spawned and not linked; 503 while another write holds the lock. A failure of another task the queue pump touched
+/// or another adapter failed under it, a spawn failed, the start of the write's own task could not be judged or recorded,
+/// or a task was spawned and not linked; 503 while another write holds the lock. A failure of another task the queue pump touched
 /// is a `warning`, not a failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteAnswer {
@@ -938,9 +938,9 @@ impl Aftermath {
     }
 }
 
-/// A change that moved its item but whose spawn failed, whose task runs unlinked or whose task's pane could not be opened
-/// answers 500 with the change and why. A change with no task of its own (an epic's start, whose pump starts its
-/// children) only warns of failed panes.
+/// A change that moved its item but whose spawn failed, whose task runs unlinked or whose task's start errored answers
+/// 500 with the change and why; a start that is not confirmed yet is no failure. A change with no task of its own (an epic's start, whose pump starts its
+/// children) only warns of errored starts.
 fn changed(change: &Change) -> Result<WriteAnswer> {
     let mut after = Aftermath::default();
     after.problems.extend(change.spawn_failed.iter().cloned());
@@ -959,8 +959,8 @@ fn changed(change: &Change) -> Result<WriteAnswer> {
     Ok(after.answer(serde_json::to_value(change)?, 200))
 }
 
-/// A retry whose task runs unlinked or whose task's pane could not be opened answers 500; an uncounted respawn and another
-/// task's failed pane are warnings.
+/// A retry whose task runs unlinked or whose task's start errored answers 500; an uncounted respawn and another task's
+/// errored start are warnings.
 fn retried(retried: &Retried) -> Result<WriteAnswer> {
     let mut after = Aftermath::default();
     after.problems.extend(retried.unlinked.iter().cloned());
@@ -969,8 +969,8 @@ fn retried(retried: &Retried) -> Result<WriteAnswer> {
     Ok(after.answer(serde_json::to_value(retried)?, 200))
 }
 
-/// An analysis answers 409 when no analyzer started; 500 when one runs unlinked or the pane of one this write spawned
-/// could not be opened; a lost note and another task's failed pane are warnings.
+/// An analysis answers 409 when no analyzer started; 500 when one runs unlinked or the start of one this write spawned
+/// errored; a lost note and another task's errored start are warnings.
 fn analyzed(analyses: &[AnalyzeResult]) -> Result<WriteAnswer> {
     let own: Vec<&str> = analyses
         .iter()
