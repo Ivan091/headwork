@@ -106,7 +106,6 @@ mod tests {
                 false,
             ),
             (WriteAction::CancelTask { id: 1 }, true),
-            (WriteAction::ReopenFinding { id: 1, note: None }, false),
         ];
         for (action, spawns) in table {
             assert_eq!(action.spawns(), spawns, "{action:?}");

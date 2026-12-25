@@ -2497,7 +2497,7 @@ impl<'b> Run<'_, 'b> {
 
     fn tell_lead(&self, lead: &Task, text: &str) {
         if self.report.host_up {
-            super::review_reopen::type_line(self.store, self.env(), lead, text);
+            super::review_settle::type_line(self.store, self.env(), lead, text);
         }
     }
 

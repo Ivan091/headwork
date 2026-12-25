@@ -169,7 +169,6 @@ fn a_desk_session_lists_exactly_the_console_tool_set() {
         "answer",
         "clean",
         "reap",
-        "review_reopen",
         "recap_show",
         "review_show",
         "config_show",

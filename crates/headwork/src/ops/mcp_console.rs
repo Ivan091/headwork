@@ -54,7 +54,6 @@ pub const CONSOLE_TOOL_NAMES: &[&str] = &[
     "answer",
     "clean",
     "reap",
-    "review_reopen",
     "recap_show",
     "review_show",
     "config_show",
@@ -451,16 +450,6 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
         schema: || object(json!({ "dry_run": { "type": "boolean" } }), &["dry_run"]),
     },
     ToolDef {
-        name: "review_reopen",
-        description: "Reverse a review finding decided without the user.",
-        schema: || {
-            object(
-                json!({ "finding": id_schema("The finding."), "note": { "type": "string" } }),
-                &["finding"],
-            )
-        },
-    },
-    ToolDef {
         name: "recap_show",
         description: "A task's newest recap, by its name. Read only.",
         schema: || {
@@ -701,7 +690,6 @@ pub const fn parity(path: WritePath) -> Parity {
             console: Console::Tool("task_cancel"),
             cli: NO_TASK_DROP,
         },
-        WritePath::ReopenFinding { .. } => tool("review_reopen", "review reopen"),
         WritePath::Item { verb, .. } => match verb {
             ItemVerb::Start => tool("backlog_start", "backlog start"),
             ItemVerb::StartNow => tool("backlog_start", "backlog start --now"),
@@ -896,12 +884,6 @@ fn route(name: &str, args: &Value) -> Result<Option<(WritePath, Value)>> {
         ),
         "clean" => (WritePath::Action(ActionPath::Clean), args.clone()),
         "reap" => (WritePath::Action(ActionPath::Reap), args.clone()),
-        "review_reopen" => (
-            WritePath::ReopenFinding {
-                id: integer(args, "finding")?,
-            },
-            without(args, &["finding"]),
-        ),
         _ => return Ok(None),
     }))
 }

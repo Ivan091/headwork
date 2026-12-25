@@ -153,9 +153,9 @@ Paused and `dep_paused` items never show here, whatever their owner or date (sec
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items
 wait, eight show and the last line is `... and N more: headwork digest`. Below them a `Decided for you` heading lists the
-disputes settled without the user in the last 48 hours, with how to reverse each: the reviewer's keeps of one review on one
-line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them; to reverse: headwork review reopen 30 31`), each cited
-accept on its own line (`Review 12 of x: finding 33 (summary) accepted on x's citation <file:line>; to reverse: headwork review reopen 33`),
+disputes settled without the user in the last 48 hours, each kept finding with the command that drops it: the reviewer's keeps of one review on one
+line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them; to drop: headwork review drop 30 31 --note "<why>"`), each cited
+accept on its own line (`Review 12 of x: finding 33 (summary) accepted on x's citation <file:line>`),
 and the timeout decisions of older builds as before (`docs/review-flows.md`, section 16).
 
 A pull request waits for the user when it is open in the `prs` rows, its task is `in_review`, and the task's newest
@@ -1278,7 +1278,7 @@ and `backlog-respawned` events, the live links and the re-plans. The reviewer pa
 `item_tasks`: the page derives them from `reviews.part_id`.
 
 The page is read only and has four doors onto one value, `Store::item_view` (`ItemView`): the item's fields, its dependencies,
-dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution and their `decided` findings (`reviews[].decided`: finding, resolution, summary, note, citation and `reopen`, `{to}` or `{refused}` from `review_reopen::check`, filled in by `review_reopen::annotate` on all three doors below), asks,
+dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution and their `decided` findings (`reviews[].decided`: finding, resolution, summary, note and citation), asks,
 newest recap per task and last reports.
 
 - `headwork backlog show <id> [--json]`: plain text that is the ticket page (the text the old dashboard panel showed), or the `ItemView` JSON; an

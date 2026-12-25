@@ -148,7 +148,7 @@ pub struct ItemReview {
     pub decided: Vec<DecidedFinding>,
 }
 
-/// A finding a review decided without a fix, with what reopening it would do (filled in by the binary).
+/// A finding a review decided without a fix.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecidedFinding {
     /// The finding's id.
@@ -161,18 +161,6 @@ pub struct DecidedFinding {
     pub note: Option<String>,
     /// The `file:line` a confirmed citation gave.
     pub citation: Option<String>,
-    /// What reopening it would do now; none until the binary has checked.
-    pub reopen: Option<Reopen>,
-}
-
-/// Whether a reopen of a decided finding is allowed now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reopen {
-    /// Allowed: the resolution it would move the finding to.
-    To(String),
-    /// Refused: why.
-    Refused(String),
 }
 
 /// An ask of a task that worked on the ticket.
@@ -552,7 +540,6 @@ fn decided_of(conn: &Connection, review: i64) -> Result<Vec<DecidedFinding>, Sto
             resolution,
             summary,
             note,
-            reopen: None,
         });
     }
     Ok(decided)

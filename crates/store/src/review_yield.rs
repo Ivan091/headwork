@@ -148,14 +148,6 @@ pub(crate) fn note_yield_end_in(conn: &Connection, review: &ReviewRow) -> Result
     Ok(())
 }
 
-pub(crate) fn note_yield_reopened_in(conn: &Connection, review: i64) -> Result<(), StoreError> {
-    conn.execute(
-        "UPDATE review_yield SET ended_at = NULL WHERE review_id = ?1",
-        params![review],
-    )?;
-    Ok(())
-}
-
 fn small(value: i64) -> Result<u32, StoreError> {
     u32::try_from(value).map_err(|_| StoreError::OutOfRange(value))
 }

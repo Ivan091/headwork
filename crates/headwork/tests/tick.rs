@@ -4582,7 +4582,7 @@ mod review_part_failure {
         assert!(
             text.contains(
                 "Decided for you
-- Review 1 of demo-plan: finding 1 kept by the reviewer; demo-plan fixes it; to reverse: headwork review reopen 1"
+- Review 1 of demo-plan: finding 1 kept by the reviewer; demo-plan fixes it; to drop: headwork review drop 1 --note \"<why>\""
             ),
             "{text}"
         );
@@ -4614,7 +4614,7 @@ mod review_part_failure {
             .render();
         assert!(
             text.contains(
-                "findings 1, 2, 3 kept by the reviewer; demo-plan fixes them; to reverse: headwork review reopen 1 2 3"
+                "findings 1, 2, 3 kept by the reviewer; demo-plan fixes them; to drop: headwork review drop 1 2 3 --note \"<why>\""
             ),
             "{text}"
         );

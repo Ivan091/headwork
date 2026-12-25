@@ -1240,7 +1240,6 @@ impl<'a> Server<'a> {
         let mut view = self.store.item_view(backlog_id(args)?)?;
         super::outputs::mark_missing(&mut view.outputs);
         super::dep_view::annotate(self.store, &mut view)?;
-        super::review_reopen::annotate(self.store, &mut view.reviews)?;
         let include = super::item_digest::Include::parse(args.get("include"))?;
         to_text(&super::item_digest::digest(self.store, &view, &include)?)
     }

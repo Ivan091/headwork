@@ -317,15 +317,6 @@ List a review's findings with the history of each resolution
 - `--json`: Print as JSON
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
-### `headwork review reopen`
-
-Reverse findings decided without you: a kept finding is dropped, an accepted dispute is kept and must be fixed
-
-- `<findings>`: The findings' numbers (see `review show`)
-- `--note`: Why; stored on the history of each finding
-- `--json`: Print as JSON
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
 ### `headwork review drop`
 
 Drop findings that still need an answer (open, rejected fix, kept, disputed, asked) of open reviews, as the user

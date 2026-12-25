@@ -279,7 +279,7 @@ impl Store {
     }
 
     /// The disputed findings the tick settled (`review-unsettled` events) within the last `hours`, oldest first. An event
-    /// this build cannot read is left out, and so is a finding the user reopened since (a later `review-finding` event
+    /// this build cannot read is left out, and so is a finding the user resolved since (a later `review-finding` event
     /// by the user).
     ///
     /// # Errors
