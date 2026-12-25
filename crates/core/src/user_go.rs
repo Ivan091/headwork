@@ -1,4 +1,4 @@
-//! The user's go carried to a worker: the guard of the user-only commands a spawn names.
+//! The guard of the user-only commands a spawn's brief names.
 //!
 //! A user-only command (publishing, uploads, releases) runs only after the user allowed it for the task with an
 //! `AskUserQuestion` headed `Allow` in the worker's own session; the go is the user's tap there, never the brief. A task
@@ -30,7 +30,7 @@ pub struct GoFacts<'a> {
     pub lead_allowed: Option<&'a [String]>,
 }
 
-/// Why a spawn may not carry its user-only commands.
+/// Why a brief may not name a user-only command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GoRefusal {
     /// A user-only command named by a task whose kind is not main-only.

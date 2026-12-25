@@ -9,3 +9,7 @@ What stays: the hook guard on user-only commands, the check of a brief that name
 its lead was allowed, an explorer may quote, `headwork release` on any kind), a part with a go running in the main
 checkout, and the `release` tool. There is no store migration: the column `backlog_items.allow_ask` (migration 0051) stays
 and nothing reads or writes it, and old `allow-ask` and `item-allow-ask` events stay in the log.
+
+A command still stored on an item is not reported and reaches no brief. None was stored when this was decided (the live
+store was checked on 2026-12-25). A store that has one needs the command written into the item's brief; the worker then
+asks for it with its own `Allow` question.

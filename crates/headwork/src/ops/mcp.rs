@@ -714,7 +714,10 @@ pub(super) const TOOLS: &[ToolDef] = &[
             object(
                 json!({
                     "slug": { "type": "string", "description": "The part's own kebab-case word, such as `review`." },
-                    "brief": { "type": "string", "description": "The part's brief; it must stand alone." },
+                    "brief": { "type": "string", "description": concat!(
+                        "The part's brief; it must stand alone. It may name only the user-only commands the user allowed you, ",
+                        "its lead; a part that names one runs in the main checkout under your kind, so only while you run there.",
+                    ) },
                     "model": {
                         "type": "string",
                         "enum": Model::WORDS,
