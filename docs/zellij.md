@@ -247,7 +247,9 @@ process sits in a kill-on-close Job Object (`proc::job_for`), so a server left i
 when its creator closed. On Windows `Cli::attach` therefore starts `attach -b` with `CREATE_BREAKAWAY_FROM_JOB` (the job
 allows it), falling back to a plain start when the job forbids it, and still waits for the session. Verified: a session
 created by a probe running in a kill-on-close job stayed, with its panes, after the job closed; with the flag removed it
-was gone **[V]**. macOS has no job objects and keeps the plain start. See
+was gone **[V]**. macOS has no job objects and keeps the plain start. On Windows the server would also hold the
+caller's output pipes open; `headwork` keeps its standard handles from children at process start
+(`std_handles::keep_from_children`, `docs/decisions/2026-12-25-std-handles-not-inherited.md`). See
 `docs/decisions/2026-12-16-zellij-session-lifetime.md`.
 
 A killed session stays listed as `EXITED` (once Zellij has serialized it, about a minute after it began) and `attach -b` on

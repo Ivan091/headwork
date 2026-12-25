@@ -70,6 +70,100 @@ fn helper_parent() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "a helper started by a_captured_program_ends_its_output_while_a_detached_one_lives_on"]
+fn helper_detacher() {
+    use std::io::Write as _;
+
+    if std::env::var_os(ROLE).is_some_and(|role| role == "detacher") {
+        headwork_adapters::std_handles::keep_from_children();
+        let mut sleeper = helper("helper_sleeper");
+        sleeper.env(ROLE, "sleeper");
+        let (pid, _) = headwork_adapters::proc::spawn_detached(&mut sleeper).unwrap();
+        writeln!(std::io::stdout(), "\nsleeper={pid}").unwrap();
+        let status = helper("helper_speaker")
+            .env(ROLE, "speaker")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the speaker ran");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "a helper started by helper_detacher"]
+fn helper_speaker() {
+    use std::io::Write as _;
+
+    if std::env::var_os(ROLE).is_some_and(|role| role == "speaker") {
+        writeln!(std::io::stdout(), "\nspoken by an inheriting child").unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_captured_program_ends_its_output_while_a_detached_one_lives_on() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+
+    fn drain(stream: impl Read + Send + 'static) -> mpsc::Receiver<String> {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        receiver
+    }
+
+    fn until_end(lines: &mpsc::Receiver<String>, deadline: Instant) -> (Vec<String>, bool) {
+        let mut seen = Vec::new();
+        loop {
+            match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => seen.push(line),
+                Err(error) => return (seen, error == mpsc::RecvTimeoutError::Disconnected),
+            }
+        }
+    }
+
+    let mut child = helper("helper_detacher")
+        .env(ROLE, "detacher")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = drain(child.stdout.take().unwrap());
+    let err = drain(child.stderr.take().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (printed, out_ended) = until_end(&out, deadline);
+    let (_, err_ended) = until_end(&err, deadline);
+    let sleeper: u32 = printed
+        .iter()
+        .find_map(|line| line.strip_prefix("sleeper="))
+        .expect("the sleeper's pid")
+        .parse()
+        .unwrap();
+    let alive = is_alive(sleeper).unwrap();
+    kill_tree(sleeper).unwrap();
+    assert!(
+        out_ended,
+        "stdout ended while the sleeper lived: {printed:?}"
+    );
+    assert!(err_ended, "stderr ended while the sleeper lived");
+    assert!(alive, "the sleeper still ran at the end of output");
+    assert!(
+        printed
+            .iter()
+            .any(|line| line == "spoken by an inheriting child"),
+        "inherited output is captured: {printed:?}"
+    );
+    assert!(child.wait().unwrap().success(), "the helper succeeded");
+}
+
 #[test]
 fn tree_ends_with_its_parent() {
     let dir = common::tempdir();

@@ -1764,6 +1764,7 @@ struct SpawnArgs {
 }
 
 fn main() -> ExitCode {
+    headwork_adapters::std_handles::keep_from_children();
     if let Some(code) = forward_if_launcher() {
         return code;
     }
