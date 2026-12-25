@@ -980,6 +980,16 @@ impl Store {
         }
     }
 
+    /// Whether a start of the queued task would pass now; nothing is recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn start_would_pass(&self, id: TaskId) -> Result<bool, StoreError> {
+        let held = crate::holds::hold_of_task(&self.conn, id)?.is_some();
+        Ok(!held && headwork_core::lifecycle::check_start(&self.start_facts(id)?).is_ok())
+    }
+
     /// The refusal the start guard would give the task for lack of room, if any: no room in the project, the
     /// project or part cap, or a busy main-only kind. Dependencies and other gates are not looked at.
     ///

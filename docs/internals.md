@@ -437,7 +437,8 @@ through `timed` and the process tools; the loop prints `<hh:mm:ss> tick-pass: fu
 
 **One task's error stays with that task.** `tick_pass` records a stage that fails as `tick-error:stage:<name>` and goes on with
 the next stage. A terminal host that cannot be run at all is the one exception to the keys below: whatever stage, task or session
-met it, the pass records it once, as `tick-error:host`, and `close::reap` does the same. A stage that loops over tasks runs each through `Run::each_task` (`spawn_timeouts`, `launch_retries`,
+met it, the pass records it once, as `tick-error:host`, and `close::reap` does the same. The queue pump then
+leaves a task that would start `queued` instead of failing it. A stage that loops over tasks runs each through `Run::each_task` (`spawn_timeouts`, `launch_retries`,
 `lost_sessions`, `auto_resumes`, `merged_grace`, `merged_idle`, `reported_done`, `closing`, `parts`, `pull_requests`, the typed lines and relaunches of `pr_comments`, `trust_prompts`, and
 `titles` through `title::reassert`): a task whose step fails is recorded as `tick-error:<stage>:<task id>`, with the stage named in
 kebab case, its open findings of the rules that stage itself sweeps are kept from that pass's sweep, and the next task is handled.

@@ -3033,14 +3033,14 @@ impl<'b> Run<'_, 'b> {
                 super::prs::refresh_dependencies(self.store, self.env(), self.t.git)?;
             }
             self.report.started = pump(self.store, self.env())?;
-            let errored: Vec<(TaskId, String)> = self
+            let errored: Vec<(TaskId, String, bool)> = self
                 .report
                 .started
                 .iter()
                 .filter_map(|pumped| pumped.outcome.errored())
                 .collect();
-            for (id, error) in errored {
-                self.error(&format!("queue:{id}"), Some(id), &error)?;
+            for (id, error, cannot_run) in errored {
+                self.failed(&format!("queue:{id}"), Some(id), cannot_run, &error)?;
             }
         }
         Ok(())

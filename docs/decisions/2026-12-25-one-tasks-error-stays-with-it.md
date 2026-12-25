@@ -28,3 +28,5 @@ could not be listed stopped the listings for every task. #1003 had made only a r
 9. **A task the pump could not start is told only where the pump's result is shown:** the CLI `queue`, the write actions and
    the tick (`tick-error:queue:<task id>`). A close, `done` or a part drop ignores it; the task stays queued and the next tick
    pass tries it and records it.
+10. **A host that cannot be run fails no queued task.** The pump asks the host before the first start and leaves every task
+    that would start queued; the tick records the one `tick-error:host`.

@@ -8619,6 +8619,27 @@ fn a_host_that_cannot_run_is_one_tick_error_and_loses_and_fails_no_task() {
 }
 
 #[test]
+fn queued_tasks_stay_queued_while_the_host_cannot_run() {
+    let mut w = world();
+    let queued = ["sand", "clay", "snow"].map(|slug| queued_task(&mut w, slug, None));
+    w.host.set_unrunnable(true);
+    let report = run_tick(&mut w);
+    for task in &queued {
+        assert_eq!(state(&w, task), TaskState::Queued);
+    }
+    assert_eq!(tick_error_keys(&w), ["tick-error:host"]);
+    let errors = rules(&report)
+        .into_iter()
+        .filter(|(rule, _)| *rule == FindingId::TickError)
+        .count();
+    assert_eq!(errors, 1, "{:?}", report.lines);
+    w.host.set_unrunnable(false);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &queued[0]), TaskState::Spawning);
+    assert!(tick_error_keys(&w).is_empty(), "cleared once the host runs");
+}
+
+#[test]
 fn local_evidence_still_marks_a_task_lost_while_the_host_cannot_run() {
     let mut w = world();
     let (task, session) = working(&mut w, "sand");
