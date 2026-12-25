@@ -446,11 +446,7 @@ impl Run<'_, '_> {
     /// Fails when the look at the task fails, as while GitHub is down: that is a tick error, no reason to ask at once.
     pub(super) fn close_ended(&mut self, task: &Task) -> Result<bool> {
         let id = task.id;
-        if task.keep
-            || lost_not_ended(self.store, id)?
-            || self.store.open_review_of_part(id)?.is_some()
-            || !self.is_finished(task)?
-        {
+        if task.keep || lost_not_ended(self.store, id)? || !self.is_finished(task)? {
             return Ok(false);
         }
         if self.store.open_review(id)?.is_some() {
