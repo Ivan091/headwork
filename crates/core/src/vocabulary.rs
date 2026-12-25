@@ -926,7 +926,8 @@ text_enum!(
         SpawnTimeout => "spawn-timeout",
         /// A task whose session did not start in time was started once more.
         LaunchRetry => "launch-retry",
-        /// An interrupted task whose session was lost was resumed by the tick, at any hour, at most once per 12 h.
+        /// An interrupted task whose session was lost was resumed by the tick, at any hour, unless it was lost again within an
+        /// hour of its last reopening.
         AutoResume => "auto-resume",
         /// A running task's pane or launcher is gone.
         PaneLost => "pane-lost",
@@ -958,6 +959,8 @@ text_enum!(
         RulesStale => "rules-stale",
         /// An ask waits on the user for too long.
         AskStale => "ask-stale",
+        /// The tick asked the user about a task it cannot bring back or finish, or an error that lasts.
+        NeedsYou => "needs-you",
         /// A starting session stopped at Claude Code's folder trust prompt and the user is asked.
         TrustPrompt => "trust-prompt",
         /// A review ended `failed` because its reviewer part could not be started or reopened; it stands while the

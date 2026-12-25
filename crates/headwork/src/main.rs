@@ -3591,6 +3591,9 @@ fn answer_command(
     }
     let task = report.task.as_deref().unwrap_or("no task");
     writeln!(out, "ask {} ({task}): {}", report.ask, report.answer)?;
+    if let Some(did) = &report.did {
+        writeln!(out, "{did}")?;
+    }
     if let Some(session) = &report.session_gone {
         writeln!(
             out,

@@ -10,11 +10,11 @@ use anyhow::{Context, Result, bail};
 use headwork_adapters::host::TerminalHost;
 use headwork_core::wip::ColumnKey;
 use headwork_core::{Config, Role, TaskStatus};
-use headwork_store::{SessionRow, Store};
+use headwork_store::{AskId, SessionRow, Store};
 use serde::Serialize;
 
 use super::console::{self, ConsoleOpened, ConsoleStart, Profile, live_sessions};
-use super::{Env, digest, kanban, status};
+use super::{Env, digest, kanban, needs_you, status};
 
 /// How long a session may stay without a hook event and still read as working, in seconds.
 const WORKING_WINDOW_S: u64 = 120;
@@ -95,6 +95,9 @@ pub struct SessionLine {
 pub struct AskLine {
     /// The task the ask belongs to; none for an ask without a task.
     pub task: Option<String>,
+    /// The question, its options and how to answer, for one headwork asks itself and no session's dialog shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 /// What `control` shows: what runs and what waits on the user.
@@ -146,6 +149,9 @@ impl Status {
                 self.asks.len(),
                 names.join(", ")
             );
+            for question in self.asks.iter().filter_map(|ask| ask.question.as_deref()) {
+                let _ = writeln!(text, "- {question}");
+            }
         }
         let limit = self
             .limit
@@ -173,6 +179,16 @@ pub fn status(store: &mut Store, config: &Config) -> Result<Status> {
         }
     }
     let board = store.board(false)?;
+    let own: Vec<(AskId, String)> = store
+        .needs_you_asks()?
+        .iter()
+        .map(|ask| (ask.id, needs_you::notice(ask)))
+        .collect();
+    let question = |id: AskId| {
+        own.iter()
+            .find(|(ask, _)| *ask == id)
+            .map(|(_, text)| text.clone())
+    };
     let mut asks: Vec<(String, AskLine)> = Vec::new();
     for entry in &board.tasks {
         for ask in &entry.asks {
@@ -180,12 +196,19 @@ pub fn status(store: &mut Store, config: &Config) -> Result<Status> {
                 ask.created_at.clone(),
                 AskLine {
                     task: Some(entry.task.name.to_string()),
+                    question: question(ask.id),
                 },
             ));
         }
     }
     for ask in &board.other_asks {
-        asks.push((ask.created_at.clone(), AskLine { task: None }));
+        asks.push((
+            ask.created_at.clone(),
+            AskLine {
+                task: None,
+                question: question(ask.id),
+            },
+        ));
     }
     asks.sort_by(|left, right| left.0.cmp(&right.0));
     let queued = status::status(store, false, &config.usage)?

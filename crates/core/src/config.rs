@@ -438,7 +438,7 @@ pub struct WatchConfig {
     /// Seconds a spawning task may take to report `SessionStart` before it is started once more, then fails.
     #[serde(skip_serializing)]
     pub spawn_timeout_s: u32,
-    /// Minutes an ask may wait on the user before the next reminder.
+    /// Minutes an ask may wait on the user before its one reminder; from then on only the daily digest lists it.
     #[serde(skip_serializing)]
     pub ask_remind_min: u32,
     /// Minutes a merged task lingers before it starts closing.

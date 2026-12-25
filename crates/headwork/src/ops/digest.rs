@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use headwork_core::backlog::ItemStatus;
-use headwork_core::digest::{Digest, DispatchFact, Facts, build};
+use headwork_core::digest::{Digest, DispatchFact, Facts, SolvedFact, build};
 use headwork_core::{Actor, Config};
 use headwork_store::{BacklogFilter, EVENT_DIGEST_PUSHED, Store};
 
@@ -15,6 +15,9 @@ const DECIDED_HOURS: u32 = 48;
 
 /// How long a `Merge` ask that ended unanswered stays in the digest.
 const LOST_HOURS: u32 = 72;
+
+/// How far back the line of what headwork put right by itself counts.
+const SOLVED_HOURS: u32 = 24;
 
 /// How long, in minutes, a pull request comment may go undelivered before the digest lists it: a little over one tick.
 const DELAY_MINUTES: u32 = 6;
@@ -44,7 +47,27 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         unread: store.digest_unread()?,
         finding_hours: config.digest.finding_hours,
         dispatch: dispatch_fact(store)?,
+        solved: solved_facts(store)?,
     }))
+}
+
+fn solved_facts(store: &Store) -> Result<Vec<SolvedFact>> {
+    let solved = store.digest_solved(SOLVED_HOURS)?;
+    let fact = |count: i64, one, many| SolvedFact {
+        count: u64::try_from(count).unwrap_or(0),
+        one,
+        many,
+    };
+    Ok(vec![
+        fact(
+            solved.reopened,
+            "lost session reopened",
+            "lost sessions reopened",
+        ),
+        fact(solved.restarted, "start tried again", "starts tried again"),
+        fact(solved.closed, "merged task closed", "merged tasks closed"),
+        fact(solved.jobs, "lost job restarted", "lost jobs restarted"),
+    ])
 }
 
 fn dispatch_fact(store: &Store) -> Result<Option<DispatchFact>> {

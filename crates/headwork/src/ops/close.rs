@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{SurfaceId, TerminalHost, WorkspaceId};
 use headwork_adapters::proc;
@@ -411,6 +411,28 @@ pub fn begin_own_close(
     begin_checked_close(store, env, git, id, CloseGoBy::Task, false)
 }
 
+/// The checked close of a finished task whose session ended by itself.
+///
+/// It goes from `interrupted` back to the state before it and on to `closing`, by the checks [`begin_own_close`] makes, all of
+/// them before anything moves.
+///
+/// # Errors
+///
+/// Fails with the refusal, the task left `interrupted`, when it may not close; also when the store or the git host fails.
+pub fn begin_ended_close(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    task: &Task,
+) -> Result<()> {
+    let mut before = task.clone();
+    before.state = headwork_core::lifecycle::resume_target(task.state_before_park);
+    before.state_before_park = None;
+    own_steps(store, env, git, &before, CloseGoBy::Task, false)?;
+    store.transition(task.id, &Trigger::CloseEnded, env.actor)?;
+    begin_own_close(store, env, git, task.id)
+}
+
 /// Like [`begin_own_close`] for a `done` with outcome `partial`.
 ///
 /// When an item of the task is blocked with reason `event`, an open pull request stays open and does not refuse the close.
@@ -716,8 +738,7 @@ fn own_steps(
     };
     let mut snapshot = task.snapshot();
     for trigger in &steps {
-        let step =
-            headwork_core::apply(&snapshot, trigger).map_err(|refusal| anyhow!("{refusal}"))?;
+        let step = headwork_core::apply(&snapshot, trigger).map_err(anyhow::Error::new)?;
         snapshot.state = step.to;
         snapshot.state_before_park = step.state_before_park;
     }

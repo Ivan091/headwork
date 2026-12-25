@@ -266,10 +266,10 @@ fn notify_with_no_client_anywhere_fails_without_a_prompt() {
 }
 
 #[test]
-fn notify_without_a_session_makes_no_further_call() {
+fn notify_without_a_session_fails_and_makes_no_further_call() {
     let labels = common::tempdir();
     let recorder = Recorder::answering(&[""]);
-    host(&recorder, labels.path()).notify("hi").unwrap();
+    host(&recorder, labels.path()).notify("hi").unwrap_err();
     assert_eq!(recorder.calls().len(), 1, "only the listing");
 }
 

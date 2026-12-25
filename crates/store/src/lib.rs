@@ -18,6 +18,7 @@ mod hooks;
 mod items;
 mod migrate;
 mod migrations;
+mod needs_you;
 mod numbers;
 mod outputs;
 mod park;
@@ -92,6 +93,9 @@ pub use hooks::{
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
+pub use needs_you::{
+    EVENT_ASK_RESTORED, EVENT_DESK_TOLD, LastingError, NeedsYouAsk, Solved, TopicState,
+};
 pub use numbers::{
     EVENT_ITEM_TOOL_CALL, EVENT_TICKET_DB_READ, LongWait, Loss, MergedItem, TickPass, ToolCounts,
 };

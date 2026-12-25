@@ -80,7 +80,7 @@ fn seconds(value: i64) -> u64 {
 
 impl Store {
     /// The oldest ask that waits on the user for a task or for the reviewer part of its open review: its id and how many
-    /// seconds it has waited.
+    /// seconds it has waited. A question about an error the tick keeps meeting is left out: the task goes on meanwhile.
     ///
     /// # Errors
     ///
@@ -90,7 +90,7 @@ impl Store {
             "SELECT a.id, {} FROM asks a
              WHERE a.state IN ('pending', 'open') AND (a.task_id = ?1 OR a.task_id IN (
                  SELECT part_id FROM reviews WHERE task_id = ?1 AND state NOT IN ('done', 'cancelled', 'failed')))
-               AND NOT {}
+               AND COALESCE(a.topic, '') NOT LIKE 'needs-you:error:%' AND NOT {}
              ORDER BY a.id LIMIT 1",
             age_of("a.created_at"),
             crate::tick::DEAD_SESSION_ASK

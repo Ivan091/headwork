@@ -92,6 +92,7 @@ fn passing_triggers() -> Vec<Trigger> {
             machine: MachineMode::Normal,
         },
         Trigger::SessionAlive,
+        Trigger::CloseEnded,
         Trigger::Park,
         Trigger::Parked(HANDED_OFF),
         Trigger::Resume {
@@ -147,6 +148,7 @@ const TABLE: &[(&str, TaskState, TaskState)] = &[
     ("process-lost", S::InReview, S::Interrupted),
     ("process-lost", S::Merged, S::Interrupted),
     ("session-alive", S::Interrupted, S::Working),
+    ("close-ended", S::Interrupted, S::Working),
     ("park", S::Working, S::Parking),
     ("park", S::NeedsUser, S::Parking),
     ("park", S::InReview, S::Parking),
@@ -716,6 +718,11 @@ fn a_session_alive_heals_an_interruption_back_to_the_earlier_state() {
         machine: MachineMode::Normal,
     };
     for before in [S::Working, S::NeedsUser, S::InReview, S::Merged] {
+        assert_eq!(
+            run(task(before), &[lost, Trigger::CloseEnded]).state,
+            resume_target(Some(before)),
+            "{before}: a finished task closes from where it was"
+        );
         let end = run(task(before), &[lost, Trigger::SessionAlive]);
         assert_eq!(
             end.state,
@@ -925,6 +932,7 @@ fn trigger() -> impl Strategy<Value = Trigger> {
         ),
         machine_mode().prop_map(|machine| Trigger::ProcessLost { machine }),
         Just(Trigger::SessionAlive),
+        Just(Trigger::CloseEnded),
         Just(Trigger::Park),
         (any::<bool>(), any::<bool>()).prop_map(|(handoff_written, deadline_forced)| {
             Trigger::Parked(ParkedFacts {
@@ -990,6 +998,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
         | Trigger::Drop
         | Trigger::BeginClosing
         | Trigger::SessionAlive
+        | Trigger::CloseEnded
         | Trigger::Park => true,
     }
 }

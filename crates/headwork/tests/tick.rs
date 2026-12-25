@@ -433,7 +433,7 @@ fn a_session_that_never_starts_is_started_once_more_then_the_task_fails() {
         !panes[0].command.contains("--fresh"),
         "no recap to read: {panes:?}"
     );
-    assert_eq!(told(&w, "started demo-sand again"), 1, "told");
+    assert_eq!(told(&w, "demo-sand"), 0, "nothing to tell yet");
 
     run_tick(&mut w);
     assert_eq!(
@@ -445,7 +445,7 @@ fn a_session_that_never_starts_is_started_once_more_then_the_task_fails() {
     assert_eq!(state(&w, &task), TaskState::Failed, "the second failed too");
     assert!(applied(&report, FindingId::SpawnTimeout), "{report:?}");
     assert!(panes_of(&w, &task).is_empty(), "nothing is left");
-    assert_eq!(told(&w, "failed demo-sand"), 1, "told");
+    assert_eq!(told(&w, "demo-sand could not be started"), 1, "asked");
     overdue_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Failed, "never a third start");
     assert_eq!(count(&w, "launch-retry"), 1, "one retry");
@@ -506,7 +506,9 @@ fn a_start_the_host_refuses_twice_fails_and_says_why() {
         .host
         .calls()
         .iter()
-        .filter(|call| call.contains("failed demo-sand") && call.contains("not a pane id"))
+        .filter(|call| {
+            call.contains("demo-sand could not be started") && call.contains("not a pane id")
+        })
         .count();
     assert_eq!(why, 1, "the user learns why: {:?}", w.host.calls());
 }
@@ -921,8 +923,7 @@ fn a_vanished_pane_interrupts_the_task() {
         [(FindingId::PaneLost, Status::Applied)],
         "finding"
     );
-    assert_eq!(told(&w, "demo-sand"), 1, "{:?}", w.host.calls());
-    assert_eq!(told(&w, "interrupted"), 1, "{:?}", w.host.calls());
+    assert_eq!(told(&w, "demo-sand"), 0, "{:?}", w.host.calls());
 }
 
 #[test]
@@ -1543,8 +1544,7 @@ fn enforcing_starts_closing_a_merged_task_that_reported() {
         "closing"
     );
     assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
-    assert_eq!(told(&w, "demo-sand"), 1, "{:?}", w.host.calls());
-    assert_eq!(told(&w, "closing"), 1, "{:?}", w.host.calls());
+    assert_eq!(told(&w, "demo-sand"), 0, "{:?}", w.host.calls());
 }
 
 #[test]
@@ -6121,11 +6121,38 @@ fn interrupted_for(w: &World, task: &Task, seconds: u32) {
     );
 }
 
+/// Lets the reopened task start, then loses its session again.
+fn lose_again(w: &mut World, task: &Task) {
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    let current = w.store.task(task.id).unwrap();
+    start(w, &current, pid, pid);
+    close_pane(w, task);
+    run_tick(w);
+    assert_eq!(state(w, task), TaskState::Interrupted, "lost again");
+}
+
+/// Puts the task's last reopening `seconds` before the loss that interrupted it now.
+fn reopened_before_loss(w: &World, task: &Task, seconds: u32) {
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MAX(lost.at), '-{seconds} seconds')
+                 FROM events lost WHERE lost.task_id = {id} AND json_extract(lost.data, '$.to') = 'interrupted'
+                   AND lost.id = (SELECT MAX(id) FROM events WHERE task_id = {id} AND type = 'transition'
+                                  AND json_extract(data, '$.to') = 'interrupted'))
+             WHERE task_id = {id} AND type = 'transition' AND json_extract(data, '$.trigger') = 'resume'",
+            id = task.id.0
+        ),
+    );
+}
+
 #[test]
-fn a_lost_task_is_resumed_at_any_hour_once_per_cap() {
+fn a_lost_task_is_reopened_once_and_one_lost_again_soon_is_not() {
     let mut w = world();
     let task = lost_task(&mut w, "sand");
-    assert_eq!(count(&w, "auto-resume"), 0, "settling for ten minutes");
+    assert_eq!(count(&w, "auto-resume"), 0, "settling for a minute");
     interrupted_for(&w, &task, 700);
     let report = run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Spawning, "resumed");
@@ -6135,18 +6162,11 @@ fn a_lost_task_is_resumed_at_any_hour_once_per_cap() {
         "{:?}",
         report.lines
     );
-    assert!(notified(&w, "demo-sand"), "{:?}", w.host.calls());
-    let child = sleeper();
-    let pid = child.id();
-    w.children.push(child);
-    let current = w.store.task(task.id).unwrap();
-    start(&mut w, &current, pid, pid);
-    close_pane(&w, &task);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "lost again");
+    assert!(!notified(&w, "demo-sand"), "{:?}", w.host.calls());
+    lose_again(&mut w, &task);
     interrupted_for(&w, &task, 700);
     run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "once per cap");
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "asked about");
     assert_eq!(count(&w, "auto-resume"), 1, "no second resume");
 }
 
@@ -6194,7 +6214,7 @@ fn auto_resume_events(w: &World) -> Vec<headwork_store::EventRecord> {
 }
 
 #[test]
-fn an_auto_resume_that_fails_to_open_is_logged_and_starts_the_cap() {
+fn an_auto_resume_that_fails_to_open_is_logged() {
     let mut w = world();
     let task = lost_task(&mut w, "sand");
     interrupted_for(&w, &task, 700);
@@ -6204,8 +6224,6 @@ fn an_auto_resume_that_fails_to_open_is_logged_and_starts_the_cap() {
     let events = auto_resume_events(&w);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].data["outcome"], "failed", "{events:?}");
-    let age = w.store.seconds_since_event(task.id, "auto-resume").unwrap();
-    assert!(age.is_some_and(|age| age < 60), "the cap started: {age:?}");
 }
 
 #[test]
@@ -6248,7 +6266,7 @@ fn a_session_the_user_ended_is_not_resumed() {
 }
 
 #[test]
-fn a_retry_resumes_the_interrupted_task_of_an_item_at_once_and_starts_the_cap() {
+fn a_retry_resumes_the_interrupted_task_of_an_item_at_once() {
     let mut w = world();
     let ids = add_demo_items(&mut w, &["Sand"]);
     let task = lost_task(&mut w, "sand");
@@ -6267,7 +6285,7 @@ fn a_retry_resumes_the_interrupted_task_of_an_item_at_once_and_starts_the_cap() 
         panes_of(&w, &task)[0].command.contains("--fresh --crash"),
         "from the brief and the recap"
     );
-    assert_eq!(count(&w, "auto-resume"), 1, "the tick's cap counts it");
+    assert_eq!(count(&w, "auto-resume"), 1, "logged");
     interrupted_for(&w, &task, 700);
     run_tick(&mut w);
     assert_eq!(
@@ -6476,40 +6494,23 @@ fn a_lead_is_resumed_before_its_part_and_a_part_waits_for_a_lead_that_is_not_bac
 }
 
 #[test]
-fn an_auto_resume_waits_ten_minutes_and_may_repeat_after_twelve_hours() {
+fn a_loss_is_reopened_after_a_minute_and_again_when_the_reopening_held_for_an_hour() {
     let mut w = world();
     let task = lost_task(&mut w, "sand");
-    interrupted_for(&w, &task, 590);
+    interrupted_for(&w, &task, 50);
     run_tick(&mut w);
-    assert_eq!(
-        state(&w, &task),
-        TaskState::Interrupted,
-        "590 s is too soon"
-    );
-    interrupted_for(&w, &task, 610);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "50 s is too soon");
+    interrupted_for(&w, &task, 70);
     run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Spawning, "610 s settles");
-    let child = sleeper();
-    let pid = child.id();
-    w.children.push(child);
-    let current = w.store.task(task.id).unwrap();
-    start(&mut w, &current, pid, pid);
-    close_pane(&w, &task);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "70 s settles");
+    lose_again(&mut w, &task);
+    interrupted_for(&w, &task, 100);
+    reopened_before_loss(&w, &task, 3500);
     run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "lost again");
-    interrupted_for(&w, &task, 700);
-    sql_for(
-        &w,
-        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-11 hours') WHERE type = 'auto-resume'",
-    );
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "within an hour");
+    reopened_before_loss(&w, &task, 3700);
     run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "within the cap");
-    sql_for(
-        &w,
-        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-13 hours') WHERE type = 'auto-resume'",
-    );
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Spawning, "after the cap");
+    assert_eq!(state(&w, &task), TaskState::Spawning, "after an hour");
     assert_eq!(count(&w, "auto-resume"), 2);
 }
 
@@ -8448,20 +8449,6 @@ fn two_tasks_lost_in_one_pass_are_a_machine_loss_and_both_resume_after_a_minute(
     run_tick(&mut w);
     assert_eq!(state(&w, &first), TaskState::Spawning, "first resumed");
     assert_eq!(state(&w, &second), TaskState::Spawning, "second resumed");
-}
-
-#[test]
-fn a_single_lost_task_keeps_the_ten_minute_settle_and_the_cap() {
-    let mut w = world();
-    let task = lost_task(&mut w, "sand");
-    assert_eq!(count(&w, "machine-loss"), 0, "one is no machine loss");
-    interrupted_for(&w, &task, 100);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "settling");
-    recent_auto_resume(&w, &task);
-    interrupted_for(&w, &task, 700);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "capped");
 }
 
 #[test]
@@ -12426,3 +12413,6 @@ fn an_installed_check_that_cannot_be_recorded_for_one_item_still_checks_the_next
         );
     }
 }
+
+#[path = "tick/needs_you.rs"]
+mod needs_you;

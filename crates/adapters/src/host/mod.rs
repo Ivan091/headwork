@@ -792,7 +792,7 @@ pub trait TerminalHost: fmt::Debug {
     /// Returns the host's failure.
     fn clear_blocked(&self, surface: &SurfaceId) -> Result<(), HostError>;
 
-    /// Shows a notification.
+    /// Shows a notification. `Ok` means somebody could see it: a host nobody is attached to answers with an error.
     ///
     /// # Errors
     ///

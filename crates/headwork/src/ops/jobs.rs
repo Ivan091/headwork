@@ -424,6 +424,9 @@ pub fn restart_lost(
     restart_parked(store, lost, shell, actor)
 }
 
+/// How the outcome of a job that runs again begins.
+pub(super) const STARTED_AGAIN: &str = "started again";
+
 /// Starts the given parked jobs again, `checkpoint` jobs first.
 ///
 /// Returns each with what happened. A job that cannot
@@ -442,7 +445,7 @@ pub fn restart_parked(
     let mut out = Vec::new();
     for job in jobs {
         let outcome = match restart(store, &job, shell, actor) {
-            Ok(pid) => format!("started again as process {pid}"),
+            Ok(pid) => format!("{STARTED_AGAIN} as process {pid}"),
             Err(error) => {
                 let mut text = format!("could not start again: {error:#}");
                 if let Err(recorded) =

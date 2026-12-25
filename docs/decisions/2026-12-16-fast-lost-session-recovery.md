@@ -1,5 +1,7 @@
 # 2026-12-16: lost sessions are found and resumed in the fast pass, by the process table alone
 
+Replaced for tasks by `2026-12-25-headwork-asks-the-user.md`: one reopening, then a question. The `machine-loss` event stays for jobs.
+
 ## Problem
 
 On 2026-12-16 the Zellij session `headwork` was deleted at about 18:47 UTC and took #795, #796 and #797 with it. `lost_sessions` and

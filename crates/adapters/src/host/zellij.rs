@@ -3277,9 +3277,6 @@ impl<R: Runner> TerminalHost for Zellij<R> {
 
     fn notify(&self, text: &str) -> Result<(), HostError> {
         let sessions = self.sessions()?;
-        if sessions.is_empty() {
-            return Ok(());
-        }
         let mut delivered = false;
         let mut failed = None;
         for session in &sessions {
