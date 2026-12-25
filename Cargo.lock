@@ -454,6 +454,7 @@ name = "headwork-adapters"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "filedescriptor",
  "fs4",
  "headwork-core",
  "portable-pty",

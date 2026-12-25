@@ -37,6 +37,7 @@ const PREFIX: &str = "hw-";
 type Outcome = Result<(), Box<dyn Error>>;
 
 fn main() -> Outcome {
+    headwork_adapters::std_handles::keep_from_children();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let sidebar = if args.first().is_some_and(|word| word == "--sidebar") {
         let layout = PathBuf::from(arg(&args, 1, "layout file")?);

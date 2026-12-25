@@ -2411,3 +2411,57 @@ fn jobs_show_a_stopped_job_and_job_start_runs_it_by_id() {
     assert!(!again.status.success());
     assert!(stderr(&again).contains("is running"), "{}", stderr(&again));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_captured_job_start_returns_while_its_job_still_runs() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let home = home_with_fixture();
+    assert!(headwork(home.path(), &["board"]).status.success());
+    let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    let argv = ["ping", "-n", "120", "127.0.0.1"].map(str::to_owned);
+    let cwd = home.path().display().to_string();
+    let log = home.path().join("job.log").display().to_string();
+    let id = store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: None,
+                session_id: None,
+                project: "me-sim",
+                label: "train",
+                park_policy: headwork_core::config::ParkPolicy::Rerun,
+                argv: &argv,
+                cwd: &cwd,
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: true,
+                log_path: &log,
+            },
+            headwork_core::Actor::User,
+        )
+        .unwrap();
+    store
+        .set_job_state(
+            id,
+            headwork_core::JobMove::Parked(headwork_core::ParkCause::Stopped),
+            Some("stopped by its session"),
+            headwork_core::Actor::User,
+        )
+        .unwrap();
+
+    let (sender, receiver) = mpsc::channel();
+    let path = home.path().to_path_buf();
+    std::thread::spawn(move || sender.send(headwork(&path, &["job", "start", &id.to_string()])));
+    let started = receiver.recv_timeout(Duration::from_secs(30));
+    let pid = store.job(id).unwrap().unwrap().pid.unwrap();
+    let alive = headwork_adapters::proc::is_alive(pid).unwrap();
+    headwork_adapters::proc::kill_tree(pid).unwrap();
+
+    let started = started.unwrap();
+    assert!(started.status.success(), "{}", stderr(&started));
+    assert!(alive, "the job still ran when the output ended");
+}
