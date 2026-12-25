@@ -170,22 +170,24 @@ pub const LOOKED_UP_STATES: [TaskState; 4] = [
 /// The recorded pull requests [`lookup`] asks the host about for the tasks `ids`: not merged yet, once each, none for a task
 /// in the main checkout.
 ///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn urls_to_look_up(store: &Store, ids: &[headwork_store::TaskId]) -> Result<Vec<String>> {
+/// A task whose rows cannot be read is left out, so it never stops the lookups of the others.
+#[must_use]
+pub fn urls_to_look_up(store: &Store, ids: &[headwork_store::TaskId]) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
     for id in ids {
-        if store.task(*id)?.in_main {
+        if !store.task(*id).is_ok_and(|task| !task.in_main) {
             continue;
         }
-        for recorded in store.recorded_prs(*id)? {
+        let Ok(recorded_prs) = store.recorded_prs(*id) else {
+            continue;
+        };
+        for recorded in recorded_prs {
             if recorded.state != PrState::Merged.as_str() && !urls.contains(&recorded.url) {
                 urls.push(recorded.url);
             }
         }
     }
-    Ok(urls)
+    urls
 }
 
 /// Asks the git host again for the pull requests of queued tasks' ending dependencies not counted merged yet.
@@ -198,8 +200,11 @@ pub fn urls_to_look_up(store: &Store, ids: &[headwork_store::TaskId]) -> Result<
 /// Fails when the store fails.
 pub fn refresh_dependencies(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<()> {
     for id in store.unsettled_dependencies()? {
-        let task = store.task(id)?;
-        if let Err(error) = lookup(store, env, git, &task) {
+        let looked = store
+            .task(id)
+            .map_err(anyhow::Error::from)
+            .and_then(|task| lookup(store, env, git, &task));
+        if let Err(error) = looked {
             store.append_event(
                 env.actor,
                 Some(id),

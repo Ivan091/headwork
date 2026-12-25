@@ -235,20 +235,29 @@ pub fn pump_if_queued(store: &Store, probe: &dyn SlotProbe, task: TaskId) -> Res
     Ok(())
 }
 
+/// What one run of [`recheck_all`] did.
+#[derive(Debug, Default)]
+pub struct Rechecked {
+    /// How many sessions were newly marked.
+    pub freed: u32,
+    /// The tasks whose session could not be checked, with why; the others were checked all the same.
+    pub errors: Vec<(TaskId, anyhow::Error)>,
+}
+
 /// Checks every running session that carries the mark or has an ask waiting in its dialog, reading the processes
-/// once. Returns how many sessions were newly marked.
+/// once. One session's failure does not stop the others.
 ///
 /// # Errors
 ///
-/// Fails when the store fails.
-pub fn recheck_all(store: &mut Store, probe: &dyn SlotProbe, actor: Actor) -> Result<u32> {
+/// Fails when the list of sessions cannot be read.
+pub fn recheck_all(store: &mut Store, probe: &dyn SlotProbe, actor: Actor) -> Result<Rechecked> {
+    let mut done = Rechecked::default();
     let candidates = store.waiting_candidates()?;
     if candidates.is_empty() {
-        return Ok(0);
+        return Ok(done);
     }
     let snapshot = std::cell::OnceCell::new();
     let procs = || snapshot.get_or_init(|| probe.processes()).clone();
-    let mut freed = 0_u32;
     for candidate in &candidates {
         let marked = check(
             store,
@@ -259,12 +268,14 @@ pub fn recheck_all(store: &mut Store, probe: &dyn SlotProbe, actor: Actor) -> Re
             },
             &procs,
             actor,
-        )?;
-        if marked {
-            freed = freed.saturating_add(1);
+        );
+        match marked {
+            Ok(true) => done.freed = done.freed.saturating_add(1),
+            Ok(false) => {}
+            Err(error) => done.errors.push((candidate.task, error)),
         }
     }
-    Ok(freed)
+    Ok(done)
 }
 
 /// A machine for tests: processes set by hand.

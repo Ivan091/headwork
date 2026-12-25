@@ -15,7 +15,7 @@ use std::process::Command;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::clean::{BranchOutcome, CleanOptions, clean};
-use headwork::ops::close::{CLOSER_ASKS, SelfExit, close, reap, self_exit_after};
+use headwork::ops::close::{CLOSER_ASKS, SelfExit, close, finish, reap, self_exit_after};
 use headwork::ops::exit::{Asked, ExitTarget, ask};
 use headwork::ops::helpers::add as add_helper;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn_shaped};
@@ -2253,4 +2253,89 @@ fn lost_jobs_start_checkpoint_first_and_one_that_cannot_start_fails_without_hidi
     );
     let row = w.store.job(broken).unwrap().unwrap();
     assert_eq!(row.state, JobState::Failed, "{row:?}");
+}
+
+const WORKSPACES: &str = "\n[layout]\nmode = \"workspaces\"\n";
+
+fn closing(w: &mut World, slug: &str) -> (Task, headwork_adapters::host::WorkspaceId) {
+    let (task, _) = spawn_task(w, slug, false, false);
+    w.store
+        .transition(task.id, &Trigger::ForceClose, Actor::User)
+        .unwrap();
+    let workspace = w
+        .store
+        .session_of(task.id)
+        .unwrap()
+        .unwrap()
+        .host_workspace
+        .unwrap();
+    (task, headwork_adapters::host::WorkspaceId(workspace))
+}
+
+#[test]
+fn a_task_that_cannot_be_reaped_does_not_stop_the_next() {
+    let mut w = world_of("builtin", WORKSPACES);
+    let (sand, broken) = closing(&mut w, "sand");
+    let (rock, _) = closing(&mut w, "rock");
+    w.host.fail_workspace(&broken);
+    let env = env!(w);
+    let reports = reap(&mut w.store, &env).unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(w.store.task(rock.id).unwrap().state, TaskState::Closed);
+    assert_eq!(w.store.task(sand.id).unwrap().state, TaskState::Closing);
+    assert_eq!(
+        w.store
+            .open_finding_keys(headwork_core::FindingId::TickError)
+            .unwrap(),
+        [format!("tick-error:reap:{}", sand.id)]
+    );
+}
+
+#[test]
+fn a_close_whose_pane_is_in_an_unreadable_session_finishes_and_logs_it() {
+    let mut w = world_of("builtin", WORKSPACES);
+    let (task, _) = spawn_task(&mut w, "sand", false, false);
+    let workspace = w
+        .store
+        .session_of(task.id)
+        .unwrap()
+        .unwrap()
+        .host_workspace
+        .unwrap();
+    w.host.fail_listing(
+        &headwork_adapters::host::WorkspaceId(workspace),
+        "timed out",
+    );
+    let env = env!(w);
+    let report = close(&mut w.store, &env, task.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    let kinds = event_kinds(&w.store, &task);
+    assert!(
+        kinds.iter().any(|kind| kind == "pane-left-unknown"),
+        "{kinds:?}"
+    );
+}
+
+#[test]
+fn a_close_waiting_on_its_worktree_logs_no_pane_left_unknown() {
+    let mut w = world_of("builtin", WORKSPACES);
+    let (task, workspace) = closing(&mut w, "sand");
+    w.store
+        .record_removal_failure(task.id, "error: Permission denied", Actor::User)
+        .unwrap();
+    w.host.fail_listing(&workspace, "timed out");
+    for _ in 0..2 {
+        let env = env!(w);
+        let report = finish(&mut w.store, &env, task.id).unwrap();
+        assert_eq!(report.state, TaskState::Closing, "{report:?}");
+        assert!(
+            report.pending.as_deref().unwrap().contains("next try in"),
+            "{report:?}"
+        );
+    }
+    let kinds = event_kinds(&w.store, &task);
+    assert!(
+        !kinds.iter().any(|kind| kind == "pane-left-unknown"),
+        "{kinds:?}"
+    );
 }

@@ -362,10 +362,13 @@ fn write_event(store: &Store, line: &str) -> Result<()> {
         ),
     };
     let session = data.get("session").and_then(Value::as_str);
-    let task: Option<TaskId> = match session {
-        Some(id) => store.hook_session(id)?.and_then(|row| row.task_id),
-        None => None,
-    };
+    let task: Option<TaskId> = session.and_then(|id| {
+        store
+            .hook_session(id)
+            .ok()
+            .flatten()
+            .and_then(|row| row.task_id)
+    });
     store.append_event(Actor::Hook, task, session, event, &data)?;
     Ok(())
 }

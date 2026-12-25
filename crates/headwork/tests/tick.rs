@@ -8062,6 +8062,38 @@ mod comment_lines {
     }
 
     #[test]
+    fn a_typed_line_that_fails_for_one_task_still_types_the_next() {
+        let (mut w, sand, first) = comment_world();
+        let (clay, _) = working(&mut w, "clay");
+        w.git.set("clay", second_pr(PrState::Open));
+        run_tick(&mut w);
+        let second = SurfaceId(surface_of(&w, &clay));
+        w.host.set_screen(&first, BUSY_SCREEN);
+        w.host.set_screen(&second, BUSY_SCREEN);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        w.git.set_comments(
+            &second_pr(PrState::Open).url,
+            vec![remark("IC_2", "Ivan091", "and here")],
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.tasks_with_new_pr_comments().unwrap(),
+            [sand.id, clay.id],
+            "the failing task comes first"
+        );
+        w.host.set_screen(&first, IDLE_SCREEN);
+        w.host.set_screen(&second, IDLE_SCREEN);
+        corrupt_task(&w, &sand);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        assert_eq!(w.store.new_pr_comments(clay.id).unwrap().len(), 0);
+        assert_eq!(w.store.new_pr_comments(sand.id).unwrap().len(), 1);
+        assert_tick_error(&w, "pr-comment-line-task", &sand);
+    }
+
+    #[test]
     fn at_most_five_lines_are_typed_a_tick_and_the_rest_wait() {
         let (mut w, task, surface) = comment_world();
         w.host.set_screen(&surface, IDLE_SCREEN);
@@ -8210,6 +8242,43 @@ mod comment_sessions {
         end_newest_session(&mut w, &task);
         run_tick(&mut w);
         assert_eq!(count(&w, "pr-comment-relaunch"), 1, "once per burst");
+    }
+
+    #[test]
+    fn a_relaunch_that_fails_for_one_task_still_relaunches_the_next() {
+        let (mut w, sand) = interrupted_from_review("");
+        let (clay, session) = working(&mut w, "clay");
+        w.git.set("clay", second_pr(PrState::Open));
+        run_tick(&mut w);
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Tick)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(state(&w, &clay), TaskState::Interrupted);
+        w.store
+            .set_machine_mode(MachineMode::Parking, Actor::User)
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        w.git.set_comments(
+            &second_pr(PrState::Open).url,
+            vec![remark("IC_2", "Ivan091", "and here")],
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.tasks_with_new_pr_comments().unwrap(),
+            [sand.id, clay.id],
+            "the failing task comes first"
+        );
+        corrupt_task(&w, &sand);
+        w.store
+            .set_machine_mode(MachineMode::Normal, Actor::User)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 1);
+        assert_eq!(state(&w, &clay), TaskState::Spawning);
+        assert_tick_error(&w, "pr-comment-relaunch-task", &sand);
     }
 
     #[test]
@@ -8933,6 +9002,25 @@ mod quiet_stage {
         let surface = stuck_surface(w, &session);
         w.host.set_screen(&surface, IDLE_SCREEN);
         (task, session, surface)
+    }
+
+    #[test]
+    fn a_quiet_look_that_fails_for_one_task_still_looks_at_the_next() {
+        let mut w = world();
+        let (sand, first, _) = quiet_session(&mut w, "sand");
+        let (_, second, _) = quiet_session(&mut w, "rock");
+        sql_for(
+            &w,
+            &format!("UPDATE sessions SET claude_pid = -1 WHERE id = '{first}'"),
+        );
+        after(&mut w, 41);
+        after(&mut w, 1);
+        let keys = w.store.open_finding_keys(FindingId::Stuck).unwrap();
+        assert!(
+            keys.contains(&headwork_store::stuck_key(&second)),
+            "{keys:?}"
+        );
+        assert_tick_error(&w, "quiet", &sand);
     }
 
     fn after(w: &mut World, minutes: u32) {
@@ -10689,6 +10777,39 @@ mod desk_reload {
             .collect()
     }
 
+    #[test]
+    fn a_desk_whose_restart_cannot_be_recorded_still_leaves_the_next_restarted() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        live(&mut w, "d2", Role::Desk, Some(&exe));
+        sql_for(
+            &w,
+            &format!(
+                "UPDATE events SET data = json_set(data, '$.stamp', 'old') WHERE type = '{EVENT_BUILD}'"
+            ),
+        );
+        age_hooks(&w, "d2", 3600);
+        refuse_write(
+            &w,
+            "keep_restart",
+            "INSERT ON events",
+            &format!("NEW.type = '{EVENT_DESK_RESTART}' AND NEW.session_id = 'd1'"),
+        );
+        run(&mut w, &exe);
+        assert!(
+            restarts(&w)
+                .iter()
+                .any(|args| args.contains(&"d2".to_owned())),
+            "{:?}",
+            restarts(&w)
+        );
+        let keys = tick_error_keys(&w);
+        assert!(
+            keys.contains(&"tick-error:desk-restart:d1".to_owned()),
+            "{keys:?}"
+        );
+    }
+
     fn old_desk(w: &mut World) -> PathBuf {
         let exe = program(w, "v1");
         live(w, "d1", Role::Desk, Some(&exe));
@@ -12044,9 +12165,10 @@ fn closing_goes_on_past_a_task_in_a_hidden_session() {
     run_tick(&mut w);
     assert_eq!(
         state(&w, &hidden),
-        TaskState::Closing,
-        "waits for its session"
+        TaskState::Closed,
+        "its processes are gone, so it does not wait for its session"
     );
+    assert_eq!(count(&w, "pane-left-unknown"), 1, "logged");
     assert_eq!(state(&w, &later_task), TaskState::Closed, "closed");
     assert_no_tick_error(&w);
 }
@@ -12069,4 +12191,756 @@ fn a_new_client_sends_the_states_of_the_reachable_sessions_past_a_hidden_one() {
         .collect();
     assert_eq!(shown, [surface]);
     assert_no_tick_error(&w);
+}
+
+const WORKSPACES: &str = "\n[layout]\nmode = \"workspaces\"\n";
+
+fn workspace_of(w: &World, task: &Task) -> WorkspaceId {
+    WorkspaceId(
+        w.store
+            .session_of(task.id)
+            .unwrap()
+            .unwrap()
+            .host_workspace
+            .unwrap(),
+    )
+}
+
+/// Makes reading the task's newest session fail, as a damaged row does.
+fn corrupt_session(w: &World, task: &Task) {
+    sql_for(
+        w,
+        &format!(
+            "UPDATE sessions SET launcher_image = X'00' WHERE task_id = {}",
+            task.id.0
+        ),
+    );
+}
+
+/// Makes reading the task's row fail.
+fn corrupt_task(w: &World, task: &Task) {
+    sql_for(
+        w,
+        &format!(
+            "UPDATE tasks SET brief_path = X'00' WHERE id = {}",
+            task.id.0
+        ),
+    );
+}
+
+fn tick_error_keys(w: &World) -> Vec<String> {
+    w.store.open_finding_keys(FindingId::TickError).unwrap()
+}
+
+fn assert_tick_error(w: &World, stage: &str, task: &Task) {
+    let key = format!("tick-error:{stage}:{}", task.id);
+    let keys = tick_error_keys(w);
+    assert!(keys.contains(&key), "{key} in {keys:?}");
+}
+
+#[test]
+fn a_spawn_timeout_that_fails_for_one_task_still_handles_the_next() {
+    let mut w = world_extra(true, WORKSPACES);
+    let sand = spawn_task(&mut w, "sand");
+    let rock = spawn_task(&mut w, "rock");
+    let theirs = workspace_of(&w, &rock);
+    w.host.fail_workspace(&workspace_of(&w, &sand));
+    w.limits.spawn_timeout = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &rock), TaskState::Failed);
+    let close = format!("close-workspace {theirs}");
+    assert!(w.host.calls().contains(&close), "{:?}", w.host.calls());
+    assert_tick_error(&w, "spawn-timeouts", &sand);
+}
+
+#[test]
+fn a_launch_retry_that_fails_for_one_task_still_handles_the_next() {
+    let mut w = world_extra(false, WORKSPACES);
+    let sand = failed_launch(&mut w, "sand", HOST_TIMEOUT, 90);
+    let rock = failed_launch(&mut w, "rock", HOST_TIMEOUT, 90);
+    w.host.fail_workspace(&workspace_of(&w, &sand));
+    run_tick(&mut w);
+    assert_eq!(state(&w, &sand), TaskState::Failed);
+    assert_ne!(state(&w, &rock), TaskState::Failed, "retried");
+    assert_tick_error(&w, "launch-retries", &sand);
+}
+
+#[test]
+fn a_lost_session_check_that_fails_for_one_task_still_marks_the_others_and_the_machine_loss() {
+    for failing in [0, 2] {
+        let mut w = world_extra(false, WORKSPACES);
+        let tasks: Vec<Task> = ["sand", "clay", "silt"]
+            .into_iter()
+            .map(|slug| working(&mut w, slug).0)
+            .collect();
+        for task in &tasks {
+            close_pane(&w, task);
+        }
+        w.host.fail_workspace(&workspace_of(&w, &tasks[failing]));
+        run_tick(&mut w);
+        for (at, task) in tasks.iter().enumerate() {
+            let expected = if at == failing {
+                TaskState::Working
+            } else {
+                TaskState::Interrupted
+            };
+            assert_eq!(state(&w, task), expected, "failing {failing}, task {at}");
+        }
+        assert_eq!(count(&w, "machine-loss"), 1, "failing {failing}");
+        assert_tick_error(&w, "lost-sessions", &tasks[failing]);
+    }
+}
+
+#[test]
+fn an_auto_resume_that_errs_for_one_task_still_resumes_the_next() {
+    for corrupt in [corrupt_session, corrupt_task] {
+        let mut w = world_extra(false, WORKSPACES);
+        let sand = lost_task(&mut w, "sand");
+        let rock = lost_task(&mut w, "rock");
+        interrupted_for(&w, &sand, 700);
+        interrupted_for(&w, &rock, 700);
+        corrupt(&w, &sand);
+        run_tick(&mut w);
+        assert_eq!(state(&w, &rock), TaskState::Spawning, "resumed");
+        assert_tick_error(&w, "auto-resumes", &sand);
+    }
+}
+
+#[test]
+fn a_merged_grace_that_fails_for_one_task_still_closes_the_next() {
+    let mut w = world();
+    let sand = merged(&mut w, "sand");
+    let rock = merged(&mut w, "rock");
+    for task in [&sand, &rock] {
+        let session = w.store.session_of(task.id).unwrap().unwrap();
+        reported(&w, task, &session.id);
+    }
+    corrupt_session(&w, &sand);
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_ne!(state(&w, &rock), TaskState::Merged, "closing");
+    assert_tick_error(&w, "merged-grace", &sand);
+}
+
+#[test]
+fn a_merged_idle_that_fails_for_one_task_still_reports_the_next() {
+    let mut w = world();
+    let sand = merged(&mut w, "sand");
+    merged(&mut w, "rock");
+    corrupt_task(&w, &sand);
+    w.limits.merged_idle = 0;
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::MergedIdle).unwrap(),
+        ["merged-idle:demo-rock"]
+    );
+    assert_tick_error(&w, "merged-idle", &sand);
+}
+
+#[test]
+fn a_task_whose_step_fails_keeps_its_open_finding_until_the_step_succeeds() {
+    let mut w = world();
+    let task = merged(&mut w, "sand");
+    w.limits.merged_idle = 0;
+    run_tick(&mut w);
+    let brief = w.store.task(task.id).unwrap().brief_path;
+    corrupt_task(&w, &task);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::MergedIdle).unwrap(),
+        ["merged-idle:demo-sand"],
+        "not swept"
+    );
+    assert_tick_error(&w, "merged-idle", &task);
+    db(&w)
+        .execute(
+            "UPDATE tasks SET brief_path = ?1 WHERE id = ?2",
+            rusqlite::params![brief, task.id.0],
+        )
+        .unwrap();
+    run_tick(&mut w);
+    assert!(tick_error_keys(&w).is_empty(), "{:?}", tick_error_keys(&w));
+}
+
+#[test]
+fn a_reported_done_step_that_fails_for_one_task_still_closes_the_next() {
+    let mut w = world();
+    let (sand, sand_session) = working(&mut w, "sand");
+    let (rock, rock_session) = working(&mut w, "rock");
+    reported(&w, &sand, &sand_session);
+    reported(&w, &rock, &rock_session);
+    corrupt_session(&w, &sand);
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &rock), TaskState::Closing);
+    assert_tick_error(&w, "reported-done", &sand);
+}
+
+#[test]
+fn a_close_that_fails_for_one_task_still_finishes_the_next() {
+    let mut w = world_extra(false, WORKSPACES);
+    let sand = closing_with(&mut w, "sand", FAKE_PID_BASE);
+    let rock = closing_with(&mut w, "rock", FAKE_PID_BASE + 2);
+    w.host.fail_workspace(&workspace_of(&w, &sand));
+    run_tick(&mut w);
+    assert_eq!(state(&w, &sand), TaskState::Closing);
+    assert_eq!(state(&w, &rock), TaskState::Closed);
+    assert_tick_error(&w, "closing", &sand);
+}
+
+#[test]
+fn a_part_check_that_fails_for_one_part_still_reports_the_next() {
+    let mut w = world_extra(false, LEADS);
+    let lead = spawn_task(&mut w, "plan");
+    let (first, _) = working_part(&mut w, &lead, "one");
+    let (second, _) = working_part(&mut w, &lead, "two");
+    time_out_spawn(&mut w, &lead, 3700);
+    corrupt_task(&w, &first);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::OrphanPart).unwrap(),
+        [format!("orphan-part:{}", second.name)]
+    );
+    assert_tick_error(&w, "parts", &first);
+}
+
+/// The key of the `tick-error` of a session that cannot be read.
+fn session_key(workspace: &WorkspaceId) -> String {
+    format!("tick-error:session:{}", workspace.as_str())
+}
+
+#[test]
+fn an_unreadable_session_interrupts_nothing_and_stands_until_it_reads_again() {
+    for workspace_recorded in [true, false] {
+        let mut w = world_extra(false, WORKSPACES);
+        let (sand, _) = working(&mut w, "sand");
+        let (rock, _) = working(&mut w, "rock");
+        let unread = workspace_of(&w, &sand);
+        if !workspace_recorded {
+            sql_for(
+                &w,
+                &format!(
+                    "UPDATE sessions SET host_workspace = NULL WHERE task_id = {}",
+                    sand.id.0
+                ),
+            );
+        }
+        close_pane(&w, &rock);
+        w.host.fail_listing(&unread, "`list-panes` timed out");
+        for pass in 0..2 {
+            run_tick(&mut w);
+            assert_eq!(
+                state(&w, &sand),
+                TaskState::Working,
+                "recorded {workspace_recorded}, pass {pass}"
+            );
+            assert_eq!(state(&w, &rock), TaskState::Interrupted, "pass {pass}");
+            assert_eq!(tick_error_keys(&w), [session_key(&unread)], "pass {pass}");
+        }
+        w.host.heal_listing(&unread);
+        run_tick(&mut w);
+        assert!(tick_error_keys(&w).is_empty(), "{:?}", tick_error_keys(&w));
+        assert_eq!(state(&w, &sand), TaskState::Working, "still there");
+    }
+}
+
+#[test]
+fn a_close_in_an_unreadable_session_finishes_when_its_processes_are_gone() {
+    let mut w = world_extra(false, WORKSPACES);
+    let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
+    let unread = workspace_of(&w, &task);
+    w.host.fail_listing(&unread, "unparsable");
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed);
+    assert_eq!(count(&w, "pane-left-unknown"), 1, "logged");
+    assert!(
+        !w.host.calls().iter().any(|call| call.starts_with("close-")),
+        "the pane is left to the host: {:?}",
+        w.host.calls()
+    );
+    assert_eq!(tick_error_keys(&w), [session_key(&unread)]);
+}
+
+#[test]
+fn a_close_in_an_unreadable_session_is_left_alone_inside_the_hand_off_grace() {
+    let mut w = world_extra(false, WORKSPACES);
+    let mut child = sleeper();
+    let task = closing_with(&mut w, "sand", child.id());
+    w.host.fail_listing(&workspace_of(&w, &task), "timed out");
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closing);
+    assert_eq!(count(&w, "pane-left-unknown"), 0);
+    assert!(is_alive(child.id()).unwrap(), "inside the hand-off grace");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_failed_task_keeps_no_open_finding_of_a_stage_that_did_not_fail() {
+    let mut w = world_extra(false, WORKSPACES);
+    let (task, _) = working(&mut w, "sand");
+    w.store
+        .raise_finding(
+            "merged-idle:demo-sand",
+            FindingId::MergedIdle,
+            Some(task.id),
+            &serde_json::json!({}),
+            Actor::Tick,
+        )
+        .unwrap();
+    w.host.fail_workspace(&workspace_of(&w, &task));
+    run_tick(&mut w);
+    assert_tick_error(&w, "lost-sessions", &task);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MergedIdle)
+            .unwrap()
+            .is_empty(),
+        "stale, so swept by its own stage"
+    );
+}
+
+#[test]
+fn an_orphan_pane_finding_stands_while_a_session_is_unread() {
+    let mut w = world_extra(false, WORKSPACES);
+    let (task, _) = working(&mut w, "sand");
+    let pane = w
+        .host
+        .add_foreign_pane("elsewhere", "demo/stray", FAKE_PID_BASE);
+    run_tick(&mut w);
+    let open = w.store.open_finding_keys(FindingId::OrphanPane).unwrap();
+    assert_eq!(open, [format!("orphan-pane:{}", pane.surface)]);
+    w.host.exit(&pane.agent);
+    let unread = workspace_of(&w, &task);
+    w.host.fail_listing(&unread, "timed out");
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::OrphanPane).unwrap(),
+        open,
+        "not swept"
+    );
+    w.host.heal_listing(&unread);
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::OrphanPane)
+            .unwrap()
+            .is_empty(),
+        "swept once every session reads"
+    );
+}
+
+#[test]
+fn a_trust_prompt_check_that_fails_for_one_task_still_asks_about_the_next() {
+    let mut w = world_extra(false, WORKSPACES);
+    let sand = spawn_task(&mut w, "sand");
+    let rock = spawn_task(&mut w, "rock");
+    for task in [&sand, &rock] {
+        let surface = trust_surface(&w, task);
+        w.host.set_screen(&surface, TRUST_SCREEN);
+    }
+    run_tick(&mut w);
+    let standing = w.store.open_finding_keys(FindingId::TrustPrompt).unwrap();
+    assert_eq!(standing.len(), 2, "{standing:?}");
+    let ask = w.store.topic_ask(rock.id, "trust").unwrap().unwrap();
+    w.store
+        .supersede_ask(
+            ask.id,
+            rock.id,
+            Actor::Tick,
+            headwork_store::SupersedeReason::QuestionGone,
+        )
+        .unwrap();
+    w.store.set_ask_topic(ask.id, "trust-done").unwrap();
+    corrupt_session(&w, &sand);
+    run_tick(&mut w);
+    assert!(
+        w.store.topic_ask(rock.id, "trust").unwrap().is_some(),
+        "asked again"
+    );
+    let mut open = w.store.open_finding_keys(FindingId::TrustPrompt).unwrap();
+    open.sort();
+    let mut expected = standing;
+    expected.sort();
+    assert_eq!(open, expected, "the failed task keeps its finding");
+    assert_tick_error(&w, "trust-prompts", &sand);
+}
+
+#[test]
+fn a_title_that_fails_for_one_task_still_titles_the_next() {
+    let mut w = world_extra(false, WORKSPACES);
+    let (sand, _) = working(&mut w, "sand");
+    let (rock, _) = working(&mut w, "rock");
+    let surface = trust_surface(&w, &rock);
+    std::fs::remove_file(w.home.root().join("titles.json")).unwrap();
+    let renames = |w: &World| {
+        w.host
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with(&format!("rename-surface {surface} ")))
+            .count()
+    };
+    let before = renames(&w);
+    corrupt_task(&w, &sand);
+    run_tick(&mut w);
+    assert_eq!(renames(&w), before + 1, "{:?}", w.host.calls());
+    assert_tick_error(&w, "titles", &sand);
+}
+
+#[test]
+fn a_pull_request_check_that_fails_for_one_task_still_looks_up_and_reconciles_the_next() {
+    let mut w = world();
+    let (sand, _) = working(&mut w, "sand");
+    let (rock, _) = working(&mut w, "rock");
+    w.git.set("sand", pr(PrState::Open));
+    w.git.set("rock", second_pr(PrState::Open));
+    run_tick(&mut w);
+    assert_eq!(state(&w, &rock), TaskState::InReview);
+    corrupt_task(&w, &sand);
+    w.git.set("rock", second_pr(PrState::Merged));
+    run_tick(&mut w);
+    assert_eq!(
+        w.git.prefetched().last().unwrap(),
+        &[second_pr(PrState::Open).url],
+        "the readable task's pull request is still looked up"
+    );
+    assert_eq!(state(&w, &rock), TaskState::Merged);
+    assert_tick_error(&w, "pull-requests", &sand);
+}
+
+fn refuse_write(w: &World, name: &str, operation: &str, when: &str) {
+    sql_for(
+        w,
+        &format!(
+            "CREATE TRIGGER {name} BEFORE {operation} WHEN {when} BEGIN SELECT RAISE(FAIL, 'refused'); END"
+        ),
+    );
+}
+
+fn queued_task(w: &mut World, slug: &str, depends_on: Option<headwork_store::TaskId>) -> Task {
+    let new = headwork_store::NewTask {
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: headwork_core::MergeMode::Ask,
+        },
+        brief_path: w.brief.display().to_string(),
+        depends_on,
+        permission_mode: PermissionMode::Auto,
+        shape: TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    w.store.create_task(&w.config, &new, Actor::User).unwrap()
+}
+
+#[test]
+fn a_queued_task_that_cannot_be_read_still_lets_the_next_one_start() {
+    let mut w = world();
+    let sand = queued_task(&mut w, "sand", None);
+    let rock = queued_task(&mut w, "rock", None);
+    corrupt_task(&w, &sand);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &rock), TaskState::Spawning);
+    assert_tick_error(&w, "queue", &sand);
+    assert_eq!(report.started.len(), 2, "{:?}", report.started);
+}
+
+#[test]
+fn a_dead_dependency_that_cannot_be_judged_for_one_task_is_still_told_of_the_next() {
+    let mut w = world();
+    let gone = spawn_task(&mut w, "engine");
+    let sand = queued_task(&mut w, "sand", Some(gone.id));
+    let rock = queued_task(&mut w, "rock", Some(gone.id));
+    w.store.drop_task(gone.id, Actor::User).unwrap();
+    corrupt_task(&w, &sand);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::DeadDependency)
+            .unwrap(),
+        [format!("dead-dependency:{}:{}", rock.id.0, gone.id.0)]
+    );
+    assert_tick_error(&w, "dead-dependencies", &sand);
+}
+
+#[test]
+fn a_task_whose_folder_cannot_be_worked_out_still_leaves_the_others_watched() {
+    let mut w = world_with(true);
+    w.limits = runaway_limits();
+    let (sand, _) = working(&mut w, "sand");
+    let (rock, _) = working(&mut w, "rock");
+    let dir = PathBuf::from(w.store.worktree_of(rock.id).unwrap().unwrap().path);
+    write_file(&dir.join("big.bin"), 1500);
+    corrupt_task(&w, &sand);
+    let report = run_tick(&mut w);
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.rule == FindingId::Runaway),
+        "{:?}",
+        report.lines
+    );
+    assert_tick_error(&w, "live-dirs", &sand);
+    let keys = tick_error_keys(&w);
+    assert!(
+        !keys.contains(&"tick-error:stage:disks".to_owned())
+            && !keys.contains(&"tick-error:stage:runaway".to_owned()),
+        "{keys:?}"
+    );
+}
+
+#[test]
+fn a_runaway_writer_that_cannot_be_ended_still_ends_the_next_one() {
+    let mut w = world_with(true);
+    w.limits = runaway_limits();
+    w.limits.closing_grace = 3600;
+    let mut first = sleeper();
+    let mut second = sleeper();
+    let sand = closing_with(&mut w, "sand", first.id());
+    let rock = closing_with(&mut w, "rock", second.id());
+    for task in [&sand, &rock] {
+        let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+        write_file(&dir.join("big.bin"), 1500);
+    }
+    sql_for(
+        &w,
+        &format!(
+            "UPDATE sessions SET claude_pid = -1 WHERE task_id = {}",
+            sand.id.0
+        ),
+    );
+    run_tick(&mut w);
+    assert!(wait_dead(second.id()), "the next writer is ended");
+    assert_tick_error(&w, "runaway", &sand);
+    for child in [&mut first, &mut second] {
+        child.kill().ok();
+        child.wait().ok();
+    }
+}
+
+#[test]
+fn a_dependency_that_cannot_be_looked_up_still_lets_the_next_one_count_as_merged() {
+    let mut w = world();
+    let mut deps = Vec::new();
+    for (slug, number) in [("first", 48), ("other", 49)] {
+        let task = spawn_task(&mut w, slug);
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number,
+                    url: &format!("https://github.com/acme/demo/pull/{number}"),
+                    state: "open",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        w.store
+            .transition(task.id, &Trigger::ForceClose, Actor::User)
+            .unwrap();
+        deps.push(task);
+    }
+    queued_task(&mut w, "waits-first", Some(deps[0].id));
+    let waits = queued_task(&mut w, "waits-other", Some(deps[1].id));
+    w.git.set(
+        "other",
+        PrInfo {
+            repo: "acme/demo".to_owned(),
+            number: 49,
+            url: "https://github.com/acme/demo/pull/49".to_owned(),
+            state: PrState::Merged,
+            created_at: None,
+            facts: headwork_core::PrFacts::default(),
+        },
+    );
+    corrupt_task(&w, &deps[0]);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &waits), TaskState::Spawning);
+}
+
+#[test]
+fn an_ask_reminder_that_fails_for_one_task_still_reminds_of_the_next() {
+    let mut w = world();
+    let (sand, first) = working(&mut w, "sand");
+    let (rock, second) = working(&mut w, "rock");
+    open_ask(&mut w, &sand, &first);
+    open_ask(&mut w, &rock, &second);
+    w.limits.ask_remind = 0;
+    corrupt_task(&w, &sand);
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::AskStale, Status::Applied)),
+        "{:?}",
+        report.lines
+    );
+    assert!(notified(&w, "demo-rock has waited"), "{:?}", w.host.calls());
+    assert_tick_error(&w, "asks", &sand);
+}
+
+#[test]
+fn a_waiting_mark_that_cannot_be_written_for_one_task_still_marks_the_next() {
+    let mut w = world();
+    let (sand, first) = working(&mut w, "sand");
+    let (rock, second) = working(&mut w, "rock");
+    for session in [&first, &second] {
+        sql_for(
+            &w,
+            &format!("UPDATE sessions SET waiting_since = 'then' WHERE id = '{session}'"),
+        );
+    }
+    refuse_write(
+        &w,
+        "keep_mark",
+        "UPDATE OF waiting_since ON sessions",
+        &format!("OLD.task_id = {}", sand.id.0),
+    );
+    run_tick(&mut w);
+    assert!(!waits(&w, &rock), "rechecked");
+    assert_tick_error(&w, "waiting", &sand);
+}
+
+#[test]
+fn a_lost_job_that_cannot_be_settled_still_settles_the_next() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    let first = lost_candidate(&mut w, &task, &session, "one", false);
+    let second = lost_candidate(&mut w, &task, &session, "two", false);
+    refuse_write(
+        &w,
+        "keep_job",
+        "UPDATE ON jobs",
+        &format!("OLD.id = {first}"),
+    );
+    run_tick(&mut w);
+    assert_ne!(
+        w.store.job(second).unwrap().unwrap().state,
+        headwork_core::JobState::Running
+    );
+    let keys = tick_error_keys(&w);
+    assert!(
+        keys.contains(&format!("tick-error:lost-jobs:{first}")),
+        "{keys:?}"
+    );
+}
+
+#[test]
+fn a_failed_review_whose_lead_cannot_be_read_still_stands_for_the_next() {
+    let mut w = world_extra(false, "\n[reviews]\nenabled = true\n");
+    let (sand, _) = working(&mut w, "sand");
+    let (rock, _) = working(&mut w, "rock");
+    for task in [&sand, &rock] {
+        w.store
+            .request_review(
+                task.id,
+                "code",
+                headwork_core::review::Level::Standard,
+                "",
+                Actor::Hook,
+            )
+            .unwrap();
+    }
+    sql_for(&w, "UPDATE reviews SET state = 'failed'");
+    corrupt_task(&w, &sand);
+    run_tick(&mut w);
+    let review = w.store.reviews_of(rock.id).unwrap().pop().unwrap();
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::ReviewFailed).unwrap(),
+        [format!("review-failed:{}", review.id)]
+    );
+    assert_tick_error(&w, "reviews", &sand);
+}
+
+#[test]
+fn a_sidebar_state_that_cannot_be_read_for_one_session_still_sends_the_next() {
+    let mut w = world();
+    w.config.machine.zellij_sidebar = true;
+    let (_, first) = working(&mut w, "sand");
+    let (rock, _) = working(&mut w, "rock");
+    sql_for(
+        &w,
+        &format!("UPDATE sessions SET conversation_id = X'00' WHERE id = '{first}'"),
+    );
+    let surface = surface(&w, &rock);
+    w.host.set_clients(
+        surface
+            .as_str()
+            .rsplit_once(':')
+            .map_or(surface.as_str(), |it| it.0),
+        &[7],
+    );
+    run_tick(&mut w);
+    let keys = tick_error_keys(&w);
+    assert!(
+        keys.contains(&format!("tick-error:sidebar:{first}")),
+        "{keys:?}"
+    );
+    assert!(
+        !keys.contains(&"tick-error:stage:sidebar".to_owned()),
+        "{keys:?}"
+    );
+}
+
+#[test]
+fn a_named_item_that_cannot_be_finished_still_finishes_the_next() {
+    let mut w = world();
+    working(&mut w, "sand");
+    let ids = add_demo_items(&mut w, &["Named", "Also named"]);
+    w.git.set_text(
+        "https://github.com/acme/demo/pull/7",
+        &format!("feat: sand\n\n(backlog #{}, #{})", ids[0], ids[1]),
+    );
+    refuse_write(
+        &w,
+        "keep_item",
+        "UPDATE ON backlog_items",
+        &format!("OLD.id = {}", ids[0]),
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    assert_eq!(
+        item_status(&w, ids[1]),
+        headwork_core::backlog::BacklogStatus::Done
+    );
+    assert_eq!(count(&w, "pr-names-read"), 0, "read again next time");
+}
+
+#[test]
+fn an_installed_check_that_cannot_be_recorded_for_one_item_still_checks_the_next() {
+    use headwork_core::backlog::{BacklogActor, DepNeeds, Target};
+    let mut x = installed_world(true);
+    let ids = add_demo_items(&mut x.w, &["Second dependency", "Second dependent"]);
+    x.w.store
+        .add_backlog_dependencies_needing(ids[1], &[ids[0]], DepNeeds::Installed, Actor::User, None)
+        .unwrap();
+    let task = spawn_task(&mut x.w, "rock");
+    worked_by(&x.w, ids[0], &task);
+    let done =
+        headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    x.w.store.move_backlog_item(ids[0], &done).unwrap();
+    record_merged(&mut x.w, &task, "acme/demo", 8);
+    installed_event(&x.w, &x.base);
+    refuse_write(
+        &x.w,
+        "keep_dep",
+        "UPDATE ON backlog_deps",
+        &format!("OLD.depends_on_id = {}", x.dep),
+    );
+    run_tick(&mut x.w);
+    let keys = install_error_keys(&x.w);
+    for dep in [x.dep, ids[0]] {
+        assert!(
+            keys.contains(&format!("tick-error:installs:{dep}")),
+            "{keys:?}"
+        );
+    }
 }

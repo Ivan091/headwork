@@ -115,7 +115,7 @@ impl World {
             exe: Path::new("S:/bin/headwork.exe"),
             actor: Actor::Tick,
         };
-        open_due(&mut self.store, &env, now_s).unwrap()
+        open_due(&mut self.store, &env, now_s).unwrap().checked
     }
 
     fn checks(&self) -> Vec<headwork_core::backlog::BacklogItem> {
@@ -209,4 +209,24 @@ fn only_merges_inside_the_sixty_day_window_are_found() {
         vec![late],
         "59 days old is found after downtime, 61 is not"
     );
+}
+
+#[test]
+fn a_check_that_cannot_be_opened_still_opens_the_next() {
+    let mut w = world();
+    let first = w.add("First thing", &["Number: untouched_pct from 40% to 60%"]);
+    let second = w.add("Second thing", &["Number: untouched_pct from 40% to 60%"]);
+    w.merged(first, &Day::of_epoch(MERGED_S).instant());
+    w.merged(second, &Day::of_epoch(MERGED_S).instant());
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            &format!(
+                "CREATE TRIGGER refused BEFORE INSERT ON backlog_items WHEN NEW.text LIKE '%#{first}%' \
+                 BEGIN SELECT RAISE(FAIL, 'refused'); END"
+            ),
+            [],
+        )
+        .unwrap();
+    assert_eq!(w.open(MERGED_S + 30 * DAY), [second]);
 }

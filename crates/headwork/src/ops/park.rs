@@ -506,7 +506,7 @@ fn stop_session(
     let id = task.id;
     let mut problem = match close_pane(store, env, task, session) {
         Ok(closed) => (!closed).then(|| "the pane is still open".to_owned()),
-        Err(error) if super::is_unreachable(&error) => Some(format!("{error:#}")),
+        Err(error) if super::is_unknown(&error) => Some(format!("{error:#}")),
         Err(error) => return Err(error),
     };
     let records = session.processes();

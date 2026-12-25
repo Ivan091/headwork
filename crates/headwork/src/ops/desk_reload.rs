@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use headwork_core::Role;
-use headwork_store::Store;
+use headwork_store::{SessionRow, Store};
 use serde_json::{Value, json};
 
 use super::Env;
@@ -68,83 +68,101 @@ pub fn restart_stale(
     let mut outcomes = Vec::new();
     for role in [Role::Desk, Role::Console] {
         for row in live_sessions(store, role)? {
-            let build = store.session_event(&row.id, EVENT_BUILD)?;
-            let fresh = classify(&[(row.rc_name.clone(), build.clone())], |exe| {
-                Stamp::of(exe).ok()
-            });
-            if fresh.iter().all(|one| one.freshness == Freshness::Current) {
-                continue;
-            }
-            let program =
-                text(build.as_ref(), "exe").map_or_else(|| env.exe.to_path_buf(), Into::into);
-            let Ok(installed) = Stamp::of(&program) else {
-                continue;
-            };
-            let to = installed.to_string();
-            let from = text(build.as_ref(), "stamp");
-            let prior = store.session_event(&row.id, EVENT_DESK_RESTART)?;
-            if text(prior.as_ref(), "to").as_deref() == Some(to.as_str()) {
-                let at_ms = prior
-                    .as_ref()
-                    .and_then(|data| data.get("at_ms"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if now_ms.saturating_sub(at_ms) >= RESTART_GRACE_MS {
-                    let why = text(prior.as_ref(), "error")
-                        .unwrap_or_else(|| "it still runs the older build".to_owned());
-                    outcomes.push(Outcome::Failed {
-                        session: row.id.clone(),
-                        message: format!(
-                            "the restart of {} onto the installed build did not work: {why}; it is not tried again for this build",
-                            row.rc_name
-                        ),
-                    });
-                }
-                continue;
-            }
-            if store.ask_open(&row.id, None)? {
-                continue;
-            }
-            let clock = store.session_clock(&row.id)?;
-            let silent_s = clock.idle_age_s.unwrap_or(clock.started_age_s);
-            let silence_needed = if store.turn_open(&row.id)? {
-                TURN_STALE_S
-            } else {
-                QUIET_S
-            };
-            if silent_s < silence_needed {
-                continue;
-            }
-            let args = detached_args(role, &row.id, Verb::Restart { fresh: false });
-            let result = starter.start(&args);
-            let outcome = match &result {
-                Ok(done) => json!({ "pid": done.pid }),
-                Err(error) => json!({ "error": format!("{error:#}") }),
-            };
-            store.append_event(
-                env.actor,
-                None,
-                Some(&row.id),
-                EVENT_DESK_RESTART,
-                &json!({
-                    "session": row.id,
-                    "title": row.rc_name,
-                    "role": role.as_str(),
-                    "from": from,
-                    "to": to,
-                    "at_ms": now_ms,
-                    "pid": outcome.get("pid"),
-                    "error": outcome.get("error"),
-                }),
-            )?;
-            outcomes.push(match result {
-                Ok(_) => Outcome::Started { session: row.id },
-                Err(error) => Outcome::Failed {
-                    message: format!("the restart of {} did not start: {error:#}", row.rc_name),
+            match restart_one(store, env, starter, now_ms, role, &row) {
+                Ok(outcome) => outcomes.extend(outcome),
+                Err(error) => outcomes.push(Outcome::Failed {
+                    message: format!("the restart of {} was not judged: {error:#}", row.rc_name),
                     session: row.id,
-                },
-            });
+                }),
+            }
         }
     }
     Ok(outcomes)
+}
+
+fn restart_one(
+    store: &Store,
+    env: &Env<'_>,
+    starter: &dyn UpdateStarter,
+    now_ms: u64,
+    role: Role,
+    row: &SessionRow,
+) -> Result<Option<Outcome>> {
+    let build = store.session_event(&row.id, EVENT_BUILD)?;
+    let fresh = classify(&[(row.rc_name.clone(), build.clone())], |exe| {
+        Stamp::of(exe).ok()
+    });
+    if fresh.iter().all(|one| one.freshness == Freshness::Current) {
+        return Ok(None);
+    }
+    let program = text(build.as_ref(), "exe").map_or_else(|| env.exe.to_path_buf(), Into::into);
+    let Ok(installed) = Stamp::of(&program) else {
+        return Ok(None);
+    };
+    let to = installed.to_string();
+    let from = text(build.as_ref(), "stamp");
+    let prior = store.session_event(&row.id, EVENT_DESK_RESTART)?;
+    if text(prior.as_ref(), "to").as_deref() == Some(to.as_str()) {
+        let at_ms = prior
+            .as_ref()
+            .and_then(|data| data.get("at_ms"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if now_ms.saturating_sub(at_ms) < RESTART_GRACE_MS {
+            return Ok(None);
+        }
+        let why = text(prior.as_ref(), "error")
+            .unwrap_or_else(|| "it still runs the older build".to_owned());
+        return Ok(Some(Outcome::Failed {
+            session: row.id.clone(),
+            message: format!(
+                "the restart of {} onto the installed build did not work: {why}; it is not tried again for this build",
+                row.rc_name
+            ),
+        }));
+    }
+    if store.ask_open(&row.id, None)? {
+        return Ok(None);
+    }
+    let clock = store.session_clock(&row.id)?;
+    let silent_s = clock.idle_age_s.unwrap_or(clock.started_age_s);
+    let silence_needed = if store.turn_open(&row.id)? {
+        TURN_STALE_S
+    } else {
+        QUIET_S
+    };
+    if silent_s < silence_needed {
+        return Ok(None);
+    }
+    let args = detached_args(role, &row.id, Verb::Restart { fresh: false });
+    let result = starter.start(&args);
+    let outcome = match &result {
+        Ok(done) => json!({ "pid": done.pid }),
+        Err(error) => json!({ "error": format!("{error:#}") }),
+    };
+    store.append_event(
+        env.actor,
+        None,
+        Some(&row.id),
+        EVENT_DESK_RESTART,
+        &json!({
+            "session": row.id,
+            "title": row.rc_name,
+            "role": role.as_str(),
+            "from": from,
+            "to": to,
+            "at_ms": now_ms,
+            "pid": outcome.get("pid"),
+            "error": outcome.get("error"),
+        }),
+    )?;
+    Ok(Some(match result {
+        Ok(_) => Outcome::Started {
+            session: row.id.clone(),
+        },
+        Err(error) => Outcome::Failed {
+            message: format!("the restart of {} did not start: {error:#}", row.rc_name),
+            session: row.id.clone(),
+        },
+    }))
 }

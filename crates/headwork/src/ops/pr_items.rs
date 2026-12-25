@@ -28,8 +28,8 @@ pub struct Closed {
 ///
 /// # Errors
 ///
-/// Fails when the host cannot give the pull request's text or the store fails; nothing is recorded then, so the next call
-/// reads it again.
+/// Fails when the host cannot give the pull request's text or the store fails, after every other named item was tried; the
+/// read is not recorded then, so the next call reads it again.
 pub fn close_named(
     store: &mut Store,
     env: &Env<'_>,
@@ -44,24 +44,18 @@ pub fn close_named(
     let note = format!("named by merged pull request {url}");
     let project = task.project().to_string();
     let mut items = Vec::new();
+    let mut failed = None;
     for id in named {
-        let item = match store.backlog_item(id) {
-            Ok(item) => item,
-            Err(StoreError::UnknownBacklogItem(_)) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let skipped = item.draft.project != project;
-        if skipped {
-            continue;
+        match finish_named(store, env, &project, &note, id) {
+            Ok(true) => items.push(id),
+            Ok(false) => {}
+            Err(error) => {
+                failed.get_or_insert_with(|| error.context(format!("finishing #{id}")));
+            }
         }
-        let request = BacklogMove::new(Target::Done, BacklogActor::Headwork, env.actor, true)
-            .with_reason(Some(&note))
-            .with_via(MoveVia::NamedByPr);
-        match store.move_backlog_item(id, &request) {
-            Ok(_) => items.push(id),
-            Err(StoreError::BacklogRefused { .. } | StoreError::UnknownBacklogItem(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
+    }
+    if let Some(error) = failed {
+        return Err(error);
     }
     store.append_event(
         env.actor,
@@ -71,6 +65,31 @@ pub fn close_named(
         &serde_json::json!({ "url": url, "closed": items }),
     )?;
     Ok(Closed { items })
+}
+
+fn finish_named(
+    store: &mut Store,
+    env: &Env<'_>,
+    project: &str,
+    note: &str,
+    id: i64,
+) -> Result<bool> {
+    let item = match store.backlog_item(id) {
+        Ok(item) => item,
+        Err(StoreError::UnknownBacklogItem(_)) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if item.draft.project != project {
+        return Ok(false);
+    }
+    let request = BacklogMove::new(Target::Done, BacklogActor::Headwork, env.actor, true)
+        .with_reason(Some(note))
+        .with_via(MoveVia::NamedByPr);
+    match store.move_backlog_item(id, &request) {
+        Ok(_) => Ok(true),
+        Err(StoreError::BacklogRefused { .. } | StoreError::UnknownBacklogItem(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// [`close_named`] for the newest merged pull request of `task`, found as the tick and the close find it; nothing

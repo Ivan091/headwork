@@ -891,6 +891,15 @@ fn cancelled(outcomes: &[ItemOutcome]) -> Result<WriteAnswer> {
     })
 }
 
+/// What the queue pump could not do for one queued task and why; `None` when it started it or left it waiting.
+fn queue_failure(outcome: &Outcome) -> Option<(&'static str, &str)> {
+    match outcome {
+        Outcome::Failed { error } => Some(("pane could not be opened", error)),
+        Outcome::Errored { error, .. } => Some(("start failed", error)),
+        Outcome::Started { .. } | Outcome::Waiting { .. } => None,
+    }
+}
+
 /// What went wrong after a write moved its items: problems answer 500, warnings ride along a 200.
 #[derive(Debug, Default)]
 struct Aftermath {
@@ -899,23 +908,19 @@ struct Aftermath {
 }
 
 impl Aftermath {
-    /// Sorts the panes the queue pump could not open: one of `own`, the write's own tasks, is a problem; another queued
+    /// Sorts the tasks the queue pump could not start: one of `own`, the write's own tasks, is a problem; another queued
     /// task's is a warning.
     fn pumped(&mut self, queue: &[Pumped], own: &[&str]) {
         for pumped in queue {
-            let Outcome::Failed { error } = &pumped.outcome else {
+            let Some((what, error)) = queue_failure(&pumped.outcome) else {
                 continue;
             };
             if own.contains(&pumped.name.as_str()) {
-                self.problems.push(format!(
-                    "{}: the pane could not be opened: {error}",
-                    pumped.name
-                ));
+                self.problems
+                    .push(format!("{}: the {what}: {error}", pumped.name));
             } else {
-                self.warnings.push(format!(
-                    "{}: queued task's pane could not be opened: {error}",
-                    pumped.name
-                ));
+                self.warnings
+                    .push(format!("{}: queued task's {what}: {error}", pumped.name));
             }
         }
     }
@@ -1035,17 +1040,15 @@ impl Acted {
         list.push(text.to_owned());
     }
 
-    /// The queue pump after a task action: a pane it could not open, or the pump failing, is a warning, since the
+    /// The queue pump after a task action: a task it could not start, or the pump failing, is a warning, since the
     /// action itself was done.
     pub(super) fn pumped(mut self, pumped: Result<Vec<Pumped>>) -> Self {
         match pumped {
             Ok(queue) => {
                 for started in queue {
-                    if let Outcome::Failed { error } = started.outcome {
-                        self.warnings.push(format!(
-                            "{}: queued task's pane could not be opened: {error}",
-                            started.name
-                        ));
+                    if let Some((what, error)) = queue_failure(&started.outcome) {
+                        self.warnings
+                            .push(format!("{}: queued task's {what}: {error}", started.name));
                     }
                 }
             }
@@ -1569,6 +1572,35 @@ mod tests {
             quiet.warnings.is_empty() && quiet.problems.is_empty(),
             "{quiet:?}"
         );
+    }
+
+    #[test]
+    fn a_task_the_pump_could_not_start_is_told_after_a_write_and_after_an_action() {
+        let queue = vec![
+            Pumped {
+                name: "demo-own".to_owned(),
+                outcome: Outcome::Errored {
+                    task: TaskId(1),
+                    error: "bad row".to_owned(),
+                },
+            },
+            Pumped {
+                name: "demo-other".to_owned(),
+                outcome: Outcome::Errored {
+                    task: TaskId(2),
+                    error: "bad row".to_owned(),
+                },
+            },
+        ];
+        let mut after = Aftermath::default();
+        after.pumped(&queue, &["demo-own"]);
+        assert_eq!(after.problems, ["demo-own: the start failed: bad row"]);
+        assert_eq!(
+            after.warnings,
+            ["demo-other: queued task's start failed: bad row"]
+        );
+        let action = acted().pumped(Ok(queue));
+        assert_eq!(action.warnings.len(), 2, "{action:?}");
     }
 
     #[test]

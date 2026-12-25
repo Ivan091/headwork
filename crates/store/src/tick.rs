@@ -1158,6 +1158,28 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The rule and key of each open finding of `task`; a rule word this build no longer has is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn open_task_findings(&self, task: TaskId) -> Result<Vec<(FindingId, String)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT rule, key FROM findings WHERE task_id = ?1 AND resolved_at IS NULL")?;
+        let rows = statement.query_map(params![task.0], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (rule, key) = row?;
+            if let Ok(rule) = serde_json::from_value(serde_json::Value::String(rule)) {
+                found.push((rule, key));
+            }
+        }
+        Ok(found)
+    }
+
     /// Resolves the open findings of a rule whose key is not in `still_open`, logging each. Returns the keys.
     ///
     /// # Errors

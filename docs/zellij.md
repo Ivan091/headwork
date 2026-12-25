@@ -276,7 +276,9 @@ for one session on 0.46.2; why it changes is not known).
   counts as possibly holding it, even beside a reachable one of that name. Closing a pane (`ensure_reachable`) takes a
   reachable session's answer, and an absent one is possibly the unknown one. Opening a workspace counts only a name that
   matches. A probe
-  that fails for another reason is an error, not "not hidden".
+  that fails for another reason is `HostError::Unreadable`, not "not hidden", and so is a question that such a session under
+  an id may answer: the session and its panes are unknown, listings
+  over all sessions leave it out, and the tick reports it (`docs/internals.md`, "The tick loop").
 - **Refused before anything changes.** A queued task stays queued and a parked or interrupted one stays as it is
   (`TerminalHost::check_can_open`); `headwork control restart` from an administrator console ends nothing, and neither it nor
   a restart of one desk or console ends anything while the session it would open in is hidden. From an administrator
@@ -327,7 +329,8 @@ that (the title carries the question), but `notify` reports it as an error, so t
 retries the line until a client is attached; with a client attached the notice reaches the client **[V]**. `notify` asks every live
 session for its clients (`zellij -s <session> action list-clients`, which works from outside the session; header-only output
 when none is attached, checked on 0.46.1 Windows **[V]**) and sends the notice to every session with at least one; a session
-that goes away in between is skipped, and none reached is the error above. Clients of `zellij web` are unchecked: whether they
+that goes away in between is skipped. A session that cannot be read or fails does not stop the others; when the notice was
+delivered nowhere, the last such failure is returned instead of the no-client error above. Clients of `zellij web` are unchecked: whether they
 appear in `list-clients` is not recorded yet. `clear_blocked` puts the label back **[V]**.
 There are no clickable choices: the user types the key, which `send_key` can also send (`1` answered an
 `AskUserQuestion` **[V]**).

@@ -37,6 +37,7 @@ pub(crate) fn pumped(pumped: &[Pumped]) -> String {
             Outcome::Started { surface } => writeln!(text, "  {} started in {surface}", item.name),
             Outcome::Waiting { reason } => writeln!(text, "  {} waits: {reason}", item.name),
             Outcome::Failed { error } => writeln!(text, "  {} failed: {error}", item.name),
+            Outcome::Errored { error, .. } => writeln!(text, "  {} errored: {error}", item.name),
         };
     }
     text

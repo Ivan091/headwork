@@ -202,7 +202,10 @@ fn run_epic(
                 held,
             } => {
                 for (id, why) in skipped {
-                    skip_once(store, env, epic.id, id, &why)?;
+                    if let Err(error) = skip_once(store, env, epic.id, id, &why) {
+                        let text = format!("{error:#}");
+                        log_error(store, env, Some(epic.id), Some(id), &text, failed);
+                    }
                 }
                 if held && !state.held_logged {
                     state.held_logged = true;
@@ -218,7 +221,7 @@ fn run_epic(
                         }),
                     )?;
                 }
-                begin(store, env, epic, &starts, state, out, failed)?;
+                begin(store, env, epic, &starts, state, out, failed);
                 return Ok(());
             }
         }
@@ -235,14 +238,20 @@ fn begin(
     state: &mut Pass,
     out: &mut Vec<Pumped>,
     failed: &mut bool,
-) -> Result<()> {
+) {
     for &start in starts {
-        let held = start_child(store, env, epic, start, out, failed)?;
-        if held && let Some(left) = state.room.as_mut() {
-            *left = left.saturating_sub(1);
+        match start_child(store, env, epic, start, out, failed) {
+            Ok(held) => {
+                if held && let Some(left) = state.room.as_mut() {
+                    *left = left.saturating_sub(1);
+                }
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                log_error(store, env, Some(epic.id), Some(start), &text, failed);
+            }
         }
     }
-    Ok(())
 }
 
 fn skip_once(store: &Store, env: &Env<'_>, epic: i64, id: i64, why: &str) -> Result<()> {
@@ -540,14 +549,7 @@ const NEVER_LINKED: &str = "claimed but never linked";
 /// task named for it (`e<epic>-<child>`, `-<words>`, `-2`), else blocked `task_lost` as [`NEVER_LINKED`].
 fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> Result<()> {
     for id in store.stale_epic_claims(epic, CLAIM_GRACE_S)? {
-        let child = store.backlog_item(id)?;
-        let base = child_id_prefix(epic, id);
-        let task = store.live_task_runner_named(&child.draft.project, &base)?;
-        let moved = match task {
-            Some(task) => link(store, env, id, task),
-            None => lost(store, env, id, None, NEVER_LINKED),
-        };
-        if let Err(error) = moved {
+        if let Err(error) = relink_or_lose(store, env, epic, id) {
             log_error(
                 store,
                 env,
@@ -559,6 +561,15 @@ fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> 
         }
     }
     Ok(())
+}
+
+fn relink_or_lose(store: &mut Store, env: &Env<'_>, epic: i64, id: i64) -> Result<()> {
+    let child = store.backlog_item(id)?;
+    let base = child_id_prefix(epic, id);
+    match store.live_task_runner_named(&child.draft.project, &base)? {
+        Some(task) => link(store, env, id, task),
+        None => lost(store, env, id, None, NEVER_LINKED),
+    }
 }
 
 /// What a child's spawn needs: its task request (whose project and slug make the task's name), its brief, and whether

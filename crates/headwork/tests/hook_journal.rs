@@ -255,3 +255,26 @@ fn a_failed_event_write_keeps_only_the_lines_not_yet_written() {
     hook_journal::ingest(&store, home.root()).unwrap();
     assert_eq!(events(&store, EVENT_HOOK_FAILED).len(), 3, "no line twice");
 }
+
+#[test]
+fn a_session_row_that_cannot_be_read_does_not_hold_back_the_lines_after_it() {
+    let dir = common::tempdir();
+    let home = Home::at(Some(dir.path().join("home"))).unwrap();
+    let store = home.open_store().unwrap();
+    let root = home.root();
+    rusqlite::Connection::open(home.store_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at, conversation_id)
+             VALUES ('bad', 'worker', 'bad', 'pane', 'zellij', 'live', 'now', X'00')",
+            [],
+        )
+        .unwrap();
+    std::fs::write(
+        root.join(JOURNAL_FILE),
+        format!("{}\n{}\n", line("error", "bad"), line("error", "s1")),
+    )
+    .unwrap();
+    let done = hook_journal::ingest(&store, root).unwrap();
+    assert_eq!(done.events, 2);
+}

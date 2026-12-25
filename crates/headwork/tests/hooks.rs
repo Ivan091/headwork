@@ -5047,7 +5047,9 @@ fn the_tick_frees_the_slot_once_the_shell_ends() {
     w.slots.set_shell(true);
     assert_eq!(ask_and_board(&mut w), (1, 0), "busy");
     w.slots.set_shell(false);
-    let freed = headwork::ops::waiting::recheck_all(&mut w.store, &w.slots, Actor::Tick).unwrap();
+    let freed = headwork::ops::waiting::recheck_all(&mut w.store, &w.slots, Actor::Tick)
+        .unwrap()
+        .freed;
     assert_eq!(freed, 1, "one session freed");
     let board = w.store.board(false).unwrap();
     assert_eq!(

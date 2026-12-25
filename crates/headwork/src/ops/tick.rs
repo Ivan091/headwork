@@ -26,7 +26,9 @@ use headwork_core::{
     Actor, AskState, FindingId, MachineMode, PullState, SessionState, TaskShape, TaskState,
     Trigger, UnsettledFallback,
 };
-use headwork_store::{EVENT_LAUNCH_RETRY, LaunchRetry, SessionRow, Store, Task, TaskId};
+use headwork_store::{
+    EVENT_LAUNCH_RETRY, LaunchRetry, ReviewRow, SessionRow, Store, Task, TaskId, WaitingAsk,
+};
 use serde::Serialize;
 
 use super::close::{
@@ -406,7 +408,7 @@ pub fn tick_pass(
     run.stage("lost_jobs", Run::lost_jobs)?;
     run.stage("orphan_panes", Run::orphan_panes)?;
     run.stage("session_touches", Run::session_touches)?;
-    run.stage("titles", |run| run.titles())?;
+    run.stage("titles", Run::titles)?;
     run.stage("pull_requests", Run::pull_requests)?;
     run.stage("pr_comments", Run::pr_comments)?;
     run.stage("merged_grace", Run::merged_grace)?;
@@ -488,11 +490,10 @@ impl<'b> Run<'_, 'b> {
         task: Option<TaskId>,
         detail: serde_json::Value,
     ) -> Result<()> {
-        let name = task.map(|id| self.name(id)).transpose()?;
-        let session = match task {
-            Some(id) => self.store.session_of(id)?.map(|s| s.id),
-            None => None,
-        };
+        let name = task.and_then(|id| self.name(id).ok());
+        let session = task
+            .and_then(|id| self.store.session_of(id).ok().flatten())
+            .map(|session| session.id);
         let text = detail.to_string();
         let mut data = serde_json::Map::new();
         data.insert("rule".to_owned(), serde_json::to_value(rule)?);
@@ -518,7 +519,7 @@ impl<'b> Run<'_, 'b> {
         detail: &serde_json::Value,
         notice: Option<&str>,
     ) -> Result<bool> {
-        let name = task.map(|id| self.name(id)).transpose()?;
+        let name = task.and_then(|id| self.name(id).ok());
         self.seen.entry(rule).or_default().push(key.to_owned());
         let actor = self.actor();
         let is_new = self.store.raise_finding(key, rule, task, detail, actor)?;
@@ -641,6 +642,46 @@ impl<'b> Run<'_, 'b> {
             None,
         )
         .map(drop)
+    }
+
+    /// Runs `step` for each task of `stage`, so one task's failure never stops the others
+    /// ([`Self::settle_task`]). `rules` are the findings the stage sweeps.
+    fn each_task(
+        &mut self,
+        stage: &str,
+        rules: &[FindingId],
+        ids: impl IntoIterator<Item = TaskId>,
+        mut step: impl FnMut(&mut Self, TaskId) -> Result<()>,
+    ) -> Result<()> {
+        for id in ids {
+            let result = step(self, id);
+            self.settle_task(stage, rules, id, result)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the outcome of one task's step: a failure is recorded as that task's `tick-error`, which clears once the step
+    /// succeeds, and the task's open findings of `rules` are kept from this pass's sweep. A host session whose state is
+    /// unknown is no task's error: [`Self::hidden_sessions`] reports it.
+    fn settle_task(
+        &mut self,
+        stage: &str,
+        rules: &[FindingId],
+        id: TaskId,
+        result: Result<()>,
+    ) -> Result<()> {
+        let Err(error) = result else {
+            return Ok(());
+        };
+        for (rule, key) in self.store.open_task_findings(id)? {
+            if rules.contains(&rule) {
+                self.seen.entry(rule).or_default().push(key);
+            }
+        }
+        if !super::is_unknown(&error) {
+            self.error(&format!("{stage}:{id}"), Some(id), &format!("{error:#}"))?;
+        }
+        Ok(())
     }
 
     /// Turns the hook journal into events, then keeps the standing finding `hook-failing` while a `hook-failed` event falls in
@@ -924,7 +965,12 @@ impl<'b> Run<'_, 'b> {
         let Some(now_s) = self.store.epoch_of(&now)? else {
             return Ok(());
         };
-        super::feature_check::open_due(self.store, env, now_s).map(drop)
+        let opened = super::feature_check::open_due(self.store, env, now_s)?;
+        for (item, error) in opened.errors {
+            let what = format!("the check of #{item} was not opened: {error:#}");
+            self.error(&format!("feature-checks:{item}"), None, &what)?;
+        }
+        Ok(())
     }
 
     /// Pushes the "Needs you" digest once a day (`docs/backlog.md`) through the host notification the findings use. A host
@@ -1099,45 +1145,48 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn spawn_timeouts(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Spawning)? {
-            if self.waiting_on_trust(id)? {
-                continue;
-            }
-            let session = self.store.session_of(id)?;
-            let age = match &session {
-                Some(session) => self.store.session_clock(&session.id)?.started_age_s,
-                None => self.store.task_age_s(id)?,
-            };
-            if !watch::spawn_timed_out(age, &self.limits) {
-                continue;
-            }
-            let actor = self.actor();
-            if self
-                .store
-                .transition(id, &Trigger::SpawnTimedOut, actor)
-                .is_err()
-            {
-                continue;
-            }
-            if let Some(session) = &session {
-                self.store
-                    .set_session_state(&session.id, SessionState::Gone, actor)?;
-                if self.acts(TickStage::SpawnTimeout) {
-                    let shape = self.store.task(id)?.shape;
-                    self.end_session(id, shape, session)?;
-                }
-            }
-            self.applied(
-                FindingId::SpawnTimeout,
-                Some(id),
-                serde_json::json!({ "after_s": age }),
-            )?;
-            let name = self.name(id)?;
-            self.tell_user(
-                FindingId::SpawnTimeout,
-                &format!("the tick failed {name}: its session did not start within {age} s."),
-            )?;
+        let ids = self.store.tasks_in(TaskState::Spawning)?;
+        self.each_task("spawn-timeouts", &[], ids, Self::spawn_timeout)
+    }
+
+    fn spawn_timeout(&mut self, id: TaskId) -> Result<()> {
+        if self.waiting_on_trust(id)? {
+            return Ok(());
         }
+        let session = self.store.session_of(id)?;
+        let age = match &session {
+            Some(session) => self.store.session_clock(&session.id)?.started_age_s,
+            None => self.store.task_age_s(id)?,
+        };
+        if !watch::spawn_timed_out(age, &self.limits) {
+            return Ok(());
+        }
+        let actor = self.actor();
+        if self
+            .store
+            .transition(id, &Trigger::SpawnTimedOut, actor)
+            .is_err()
+        {
+            return Ok(());
+        }
+        if let Some(session) = &session {
+            self.store
+                .set_session_state(&session.id, SessionState::Gone, actor)?;
+            if self.acts(TickStage::SpawnTimeout) {
+                let shape = self.store.task(id)?.shape;
+                self.end_session(id, shape, session)?;
+            }
+        }
+        self.applied(
+            FindingId::SpawnTimeout,
+            Some(id),
+            serde_json::json!({ "after_s": age }),
+        )?;
+        let name = self.name(id)?;
+        self.tell_user(
+            FindingId::SpawnTimeout,
+            &format!("the tick failed {name}: its session did not start within {age} s."),
+        )?;
         Ok(())
     }
 
@@ -1151,81 +1200,81 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         let loss = self.machine_loss_since()?;
-        for id in self.store.tasks_in(TaskState::Failed)? {
-            let task = self.store.task(id)?;
-            let after_loss = match loss {
-                Some(since) => self
-                    .store
-                    .transition_event_id(id, TaskState::Failed)?
-                    .is_some_and(|failed| failed > since),
-                None => false,
-            };
-            if (task.state_before_park.is_some() && !after_loss)
-                || self
-                    .store
-                    .seconds_since_event(id, EVENT_LAUNCH_RETRY)?
-                    .is_some()
-            {
-                continue;
-            }
-            let Some(failure) = self.retryable_failure(&task, after_loss)? else {
-                continue;
-            };
-            let actor = self.actor();
-            let name = task.name.to_string();
-            let exists = match self.pane_exists(&task) {
-                Ok(exists) => exists,
-                Err(error) if super::is_unreachable(&error) => continue,
-                Err(error) => return Err(error),
-            };
-            if exists {
-                self.store.append_event(
-                    actor,
-                    Some(id),
-                    None,
-                    EVENT_LAUNCH_RETRY,
-                    &serde_json::json!({ "skipped": "pane exists", "error": failure.error }),
-                )?;
-                self.applied(
-                    FindingId::LaunchRetry,
-                    Some(id),
-                    serde_json::json!({ "skipped": "pane exists" }),
-                )?;
-                self.tell_user(FindingId::LaunchRetry, &format!(
+        let ids = self.store.tasks_in(TaskState::Failed)?;
+        self.each_task("launch-retries", &[], ids, |run, id| {
+            run.launch_retry(id, loss)
+        })
+    }
+
+    fn launch_retry(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
+        let task = self.store.task(id)?;
+        let after_loss = match loss {
+            Some(since) => self
+                .store
+                .transition_event_id(id, TaskState::Failed)?
+                .is_some_and(|failed| failed > since),
+            None => false,
+        };
+        if (task.state_before_park.is_some() && !after_loss)
+            || self
+                .store
+                .seconds_since_event(id, EVENT_LAUNCH_RETRY)?
+                .is_some()
+        {
+            return Ok(());
+        }
+        let Some(failure) = self.retryable_failure(&task, after_loss)? else {
+            return Ok(());
+        };
+        let actor = self.actor();
+        let name = task.name.to_string();
+        if self.pane_exists(&task)? {
+            self.store.append_event(
+                actor,
+                Some(id),
+                None,
+                EVENT_LAUNCH_RETRY,
+                &serde_json::json!({ "skipped": "pane exists", "error": failure.error }),
+            )?;
+            self.applied(
+                FindingId::LaunchRetry,
+                Some(id),
+                serde_json::json!({ "skipped": "pane exists" }),
+            )?;
+            self.tell_user(FindingId::LaunchRetry, &format!(
                     "a pane for {name} exists though its launch timed out; the tick did not retry it, \
                      someone should look."
                 ))?;
-                continue;
+            return Ok(());
+        }
+        match self.store.retry_launch(id, actor, &failure) {
+            Ok(LaunchRetry::Requeued { relinked }) => {
+                self.applied(
+                    FindingId::LaunchRetry,
+                    Some(id),
+                    serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
+                )?;
+                self.tell_user(
+                    FindingId::LaunchRetry,
+                    &format!("the tick retried the launch of {name} after a host timeout."),
+                )?;
             }
-            match self.store.retry_launch(id, actor, &failure) {
-                Ok(LaunchRetry::Requeued { relinked }) => {
-                    self.applied(
-                        FindingId::LaunchRetry,
-                        Some(id),
-                        serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
-                    )?;
-                    self.tell_user(
-                        FindingId::LaunchRetry,
-                        &format!("the tick retried the launch of {name} after a host timeout."),
-                    )?;
-                }
-                Ok(LaunchRetry::ItemRespawned) => {
-                    self.applied(
-                        FindingId::LaunchRetry,
-                        Some(id),
-                        serde_json::json!({ "skipped": "item respawned" }),
-                    )?;
-                    self.tell_user(FindingId::LaunchRetry, &format!(
+            Ok(LaunchRetry::ItemRespawned) => {
+                self.applied(
+                    FindingId::LaunchRetry,
+                    Some(id),
+                    serde_json::json!({ "skipped": "item respawned" }),
+                )?;
+                self.tell_user(FindingId::LaunchRetry, &format!(
                         "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
                          did not retry it."
                     ))?;
-                }
-                Err(error) => self.error(
-                    &format!("launch-retry:{id}"),
-                    Some(id),
-                    &format!("the launch of {name} was not retried: {error}"),
-                )?,
             }
+            Err(error) => self.error(
+                &format!("launch-retry:{id}"),
+                Some(id),
+                &format!("the launch of {name} was not retried: {error}"),
+            )?,
         }
         Ok(())
     }
@@ -1306,68 +1355,67 @@ impl<'b> Run<'_, 'b> {
         {
             return Ok(());
         }
-        let mut tasks = Vec::new();
-        for id in self.store.tasks_by_age(TaskState::Interrupted)? {
-            tasks.push(self.store.task(id)?);
-        }
-        tasks.sort_by_key(|task| task.shape.parent().map(|lead| (lead, task.id)));
-        let loss = self.machine_loss_since()?;
-        for task in tasks {
-            let id = task.id;
-            let machine = self.store.machine_mode()?;
-            if !super::dispatch::may_dispatch(self.store)? {
-                break;
-            }
-            if !self.lost_not_ended(id)? {
-                continue;
-            }
-            let lost_with_machine = match loss {
-                Some(since) => self
-                    .store
-                    .transition_event_id(id, TaskState::Interrupted)?
-                    .is_some_and(|interrupted| interrupted > since),
-                None => false,
-            };
-            let settle = if lost_with_machine {
-                MACHINE_LOSS_SETTLE_S
-            } else {
-                AUTO_RESUME_SETTLE_S
-            };
-            let settled = self
-                .store
-                .seconds_since_transition_to(id, TaskState::Interrupted)?
-                .is_none_or(|age| age >= settle);
-            let capped = !lost_with_machine
-                && self
-                    .store
-                    .seconds_since_event(id, EVENT_AUTO_RESUME)?
-                    .is_some_and(|age| age < AUTO_RESUME_CAP_S);
-            if !settled || capped {
-                continue;
-            }
-            if self.store.room_refusal(id)?.is_some() {
-                continue;
-            }
-            let resumed =
-                super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
-            let word = match &resumed.outcome {
-                TaskOutcome::Skipped { .. } => continue,
-                TaskOutcome::Fresh { .. } => "resumed",
-                TaskOutcome::Failed { .. } => "failed to resume",
-                TaskOutcome::Dropped { .. } => "dropped",
-            };
-            let detail = serde_json::to_value(&resumed.outcome)?;
+        let mut ids = self.store.tasks_by_age(TaskState::Interrupted)?;
+        ids.sort_by_cached_key(|&id| {
             self.store
-                .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
-            self.applied(FindingId::AutoResume, Some(id), detail)?;
-            self.tell_user(
-                FindingId::AutoResume,
-                &format!(
-                    "the tick {word} {} after its session was lost.",
-                    resumed.name
-                ),
-            )?;
+                .task(id)
+                .ok()
+                .and_then(|task| task.shape.parent().map(|lead| (lead, id)))
+        });
+        let loss = self.machine_loss_since()?;
+        self.each_task("auto-resumes", &[], ids, |run, id| {
+            run.auto_resume(id, loss)
+        })
+    }
+
+    fn auto_resume(&mut self, id: TaskId, loss: Option<i64>) -> Result<()> {
+        let task = self.store.task(id)?;
+        let machine = self.store.machine_mode()?;
+        if !super::dispatch::may_dispatch(self.store)? || !self.lost_not_ended(id)? {
+            return Ok(());
         }
+        let lost_with_machine = match loss {
+            Some(since) => self
+                .store
+                .transition_event_id(id, TaskState::Interrupted)?
+                .is_some_and(|interrupted| interrupted > since),
+            None => false,
+        };
+        let settle = if lost_with_machine {
+            MACHINE_LOSS_SETTLE_S
+        } else {
+            AUTO_RESUME_SETTLE_S
+        };
+        let settled = self
+            .store
+            .seconds_since_transition_to(id, TaskState::Interrupted)?
+            .is_none_or(|age| age >= settle);
+        let capped = !lost_with_machine
+            && self
+                .store
+                .seconds_since_event(id, EVENT_AUTO_RESUME)?
+                .is_some_and(|age| age < AUTO_RESUME_CAP_S);
+        if !settled || capped || self.store.room_refusal(id)?.is_some() {
+            return Ok(());
+        }
+        let resumed = super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
+        let word = match &resumed.outcome {
+            TaskOutcome::Skipped { .. } => return Ok(()),
+            TaskOutcome::Fresh { .. } => "resumed",
+            TaskOutcome::Failed { .. } => "failed to resume",
+            TaskOutcome::Dropped { .. } => "dropped",
+        };
+        let detail = serde_json::to_value(&resumed.outcome)?;
+        self.store
+            .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
+        self.applied(FindingId::AutoResume, Some(id), detail)?;
+        self.tell_user(
+            FindingId::AutoResume,
+            &format!(
+                "the tick {word} {} after its session was lost.",
+                resumed.name
+            ),
+        )?;
         Ok(())
     }
 
@@ -1383,7 +1431,11 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         super::jobs::note_survivors(self.store, self.actor())?;
-        super::jobs::refresh(self.store, self.actor())?;
+        let refreshed = super::jobs::refresh_each(self.store, self.actor())?;
+        for (job, error) in refreshed.errors {
+            let key = format!("lost-jobs:{}", job.id);
+            self.error(&key, job.task_id, &format!("job {}: {error:#}", job.label))?;
+        }
         if !super::dispatch::may_dispatch(self.store)? {
             return Ok(());
         }
@@ -1473,91 +1525,97 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         for (id, surface) in self.store.live_task_surfaces()? {
-            let Some(session) = self.store.session_of(id)? else {
-                continue;
-            };
-            let starting = session.state == SessionState::Starting
-                || (session.state == SessionState::Live
-                    && self.store.task(id)?.state == TaskState::Spawning);
-            let surface = SurfaceId(surface);
-            if !starting {
-                self.retire_trust_ask(id, &session.id, &surface)?;
-                continue;
-            }
-            let screen = match self.env().host.read_screen(&surface, 40) {
-                Ok(screen) => screen,
-                Err(error) if error.is_unreachable() => continue,
-                Err(error) => {
-                    self.error(
-                        &format!("trust-screen:{}", session.id),
-                        Some(id),
-                        &error.to_string(),
-                    )?;
-                    continue;
-                }
-            };
-            if !watch::trust_prompt(&screen.text) {
-                self.retire_trust_ask(id, &session.id, &surface)?;
-                continue;
-            }
-            let ask = self.store.topic_ask(id, TRUST_TOPIC)?;
-            if let Some(ask) = &ask
-                && let (AskState::Answered, Some(answer)) = (ask.state, ask.answer.as_deref())
-            {
-                let key = if answer.starts_with("Trust") {
-                    '1'
-                } else {
-                    '2'
-                };
-                if let Err(error) = self.env().host.send_key(&surface, Key::Char(key)) {
-                    self.error(
-                        &format!("trust-key:{}", session.id),
-                        Some(id),
-                        &error.to_string(),
-                    )?;
-                    continue;
-                }
-                self.store.set_ask_topic(ask.id, TRUST_DONE)?;
-                drop(self.env().host.clear_blocked(&surface));
-                self.show_state(&session.id);
-                continue;
-            }
-            let name = self.name(id)?;
-            let dir = self.env().task_dir(&self.store.task(id)?)?;
-            let question = format!(
-                "{name} stopped at Claude Code's \"Do you trust this folder?\" prompt for {}. Trust it?",
-                slashed(&dir)
-            );
-            if !ask.as_ref().is_some_and(|ask| ask.state.is_waiting()) {
-                let options = [TRUST_FOLDER.to_owned(), DONT_TRUST_FOLDER.to_owned()];
-                let actor = self.actor();
-                self.store
-                    .open_topic_ask(id, TRUST_TOPIC, &question, &options, actor)?;
-                let choices = [
-                    Choice {
-                        id: "trust".to_owned(),
-                        label: format!("1 {TRUST_FOLDER}"),
-                        key: "1".to_owned(),
-                    },
-                    Choice {
-                        id: "exit".to_owned(),
-                        label: format!("2 {DONT_TRUST_FOLDER}"),
-                        key: "2".to_owned(),
-                    },
-                ];
-                drop(self.env().host.show_blocked(&surface, &question, &choices));
-                self.show_state(&session.id);
-            }
-            self.standing(
-                &format!("trust-prompt:{}", session.id),
-                FindingId::TrustPrompt,
-                Some(id),
-                Status::Standing,
-                &serde_json::json!({ "dir": slashed(&dir) }),
-                Some(&question),
-            )?;
+            let result = self.trust_prompt(id, surface);
+            self.settle_task("trust-prompts", &[FindingId::TrustPrompt], id, result)?;
         }
         self.sweep(FindingId::TrustPrompt)
+    }
+
+    fn trust_prompt(&mut self, id: TaskId, surface: String) -> Result<()> {
+        let Some(session) = self.store.session_of(id)? else {
+            return Ok(());
+        };
+        let starting = session.state == SessionState::Starting
+            || (session.state == SessionState::Live
+                && self.store.task(id)?.state == TaskState::Spawning);
+        let surface = SurfaceId(surface);
+        if !starting {
+            self.retire_trust_ask(id, &session.id, &surface)?;
+            return Ok(());
+        }
+        let screen = match self.env().host.read_screen(&surface, 40) {
+            Ok(screen) => screen,
+            Err(error) if error.is_unknown() => return Ok(()),
+            Err(error) => {
+                self.error(
+                    &format!("trust-screen:{}", session.id),
+                    Some(id),
+                    &error.to_string(),
+                )?;
+                return Ok(());
+            }
+        };
+        if !watch::trust_prompt(&screen.text) {
+            self.retire_trust_ask(id, &session.id, &surface)?;
+            return Ok(());
+        }
+        let ask = self.store.topic_ask(id, TRUST_TOPIC)?;
+        if let Some(ask) = &ask
+            && let (AskState::Answered, Some(answer)) = (ask.state, ask.answer.as_deref())
+        {
+            let key = if answer.starts_with("Trust") {
+                '1'
+            } else {
+                '2'
+            };
+            if let Err(error) = self.env().host.send_key(&surface, Key::Char(key)) {
+                self.error(
+                    &format!("trust-key:{}", session.id),
+                    Some(id),
+                    &error.to_string(),
+                )?;
+                return Ok(());
+            }
+            self.store.set_ask_topic(ask.id, TRUST_DONE)?;
+            drop(self.env().host.clear_blocked(&surface));
+            self.show_state(&session.id);
+            return Ok(());
+        }
+        let name = self.name(id)?;
+        let dir = self.env().task_dir(&self.store.task(id)?)?;
+        let question = format!(
+            "{name} stopped at Claude Code's \"Do you trust this folder?\" prompt for {}. Trust it?",
+            slashed(&dir)
+        );
+        if !ask.as_ref().is_some_and(|ask| ask.state.is_waiting()) {
+            let options = [TRUST_FOLDER.to_owned(), DONT_TRUST_FOLDER.to_owned()];
+            let actor = self.actor();
+            self.store
+                .open_topic_ask(id, TRUST_TOPIC, &question, &options, actor)?;
+            let choices = [
+                Choice {
+                    id: "trust".to_owned(),
+                    label: format!("1 {TRUST_FOLDER}"),
+                    key: "1".to_owned(),
+                },
+                Choice {
+                    id: "exit".to_owned(),
+                    label: format!("2 {DONT_TRUST_FOLDER}"),
+                    key: "2".to_owned(),
+                },
+            ];
+            drop(self.env().host.show_blocked(&surface, &question, &choices));
+            self.show_state(&session.id);
+        }
+        self.standing(
+            &format!("trust-prompt:{}", session.id),
+            FindingId::TrustPrompt,
+            Some(id),
+            Status::Standing,
+            &serde_json::json!({ "dir": slashed(&dir) }),
+            Some(&question),
+        )?;
+        Ok(())
     }
 
     fn show_state(&self, session: &str) {
@@ -1569,7 +1627,11 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         let env = self.env();
-        super::sidebar::resend(self.store, env.config, env.host, env.home.root())
+        let failed = super::sidebar::resend(self.store, env.config, env.host, env.home.root())?;
+        for (session, error) in failed {
+            self.error(&format!("sidebar:{session}"), None, &format!("{error:#}"))?;
+        }
+        Ok(())
     }
 
     /// Retires a task's waiting `trust` ask, clears its pane's blocked state and sends the session's new state: the dialog is
@@ -1617,7 +1679,7 @@ impl<'b> Run<'_, 'b> {
             let task = self.store.task(id)?;
             if self.report.host_up
                 && let Err(error) = self.close_place(&task, shape, workspace.as_ref(), &surface)
-                && !super::is_unreachable(&error)
+                && !super::is_unknown(&error)
             {
                 return Err(error);
             }
@@ -1646,30 +1708,13 @@ impl<'b> Run<'_, 'b> {
         }
         let before = self.store.last_event_id()?;
         let mut lost_now = 0_usize;
+        let mut ids = Vec::new();
         for state in RUNNING {
-            for id in self.store.tasks_in(state)? {
-                let Some(session) = self.store.session_of(id)? else {
-                    continue;
-                };
-                let Some(cause) = self.lost_cause(id, &session)? else {
-                    continue;
-                };
-                if !lost::mark(self.store, self.env(), id, &session, cause)? {
-                    continue;
-                }
-                lost_now += 1;
-                self.applied(
-                    FindingId::PaneLost,
-                    Some(id),
-                    serde_json::json!({ "from": state, "lost": cause.as_str() }),
-                )?;
-                let name = self.name(id)?;
-                self.tell_user(FindingId::PaneLost, &format!(
-                    "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
-                    cause.as_str()
-                ))?;
-            }
+            ids.extend(self.store.tasks_in(state)?);
         }
+        let stepped = self.each_task("lost-sessions", &[], ids, |run, id| {
+            run.lost_session(id, &mut lost_now)
+        });
         if lost_now >= 2 {
             self.store.append_event(
                 self.actor(),
@@ -1679,6 +1724,34 @@ impl<'b> Run<'_, 'b> {
                 &serde_json::json!({ "cause": "tasks-lost", "lost": lost_now, "since_event": before }),
             )?;
         }
+        stepped
+    }
+
+    fn lost_session(&mut self, id: TaskId, lost_now: &mut usize) -> Result<()> {
+        let Some(session) = self.store.session_of(id)? else {
+            return Ok(());
+        };
+        let Some(cause) = self.lost_cause(id, &session)? else {
+            return Ok(());
+        };
+        let state = self.store.task(id)?.state;
+        if !lost::mark(self.store, self.env(), id, &session, cause)? {
+            return Ok(());
+        }
+        *lost_now += 1;
+        self.applied(
+            FindingId::PaneLost,
+            Some(id),
+            serde_json::json!({ "from": state, "lost": cause.as_str() }),
+        )?;
+        let name = self.name(id)?;
+        self.tell_user(
+            FindingId::PaneLost,
+            &format!(
+                "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
+                cause.as_str()
+            ),
+        )?;
         Ok(())
     }
 
@@ -1699,16 +1772,19 @@ impl<'b> Run<'_, 'b> {
             match surface_not_lost(self.env().host, workspace.as_ref(), &surface) {
                 Ok(false) => return Ok(Some(LostCause::Pane)),
                 Ok(true) => {}
-                Err(error) if super::is_unreachable(&error) => {}
+                Err(error) if super::is_unknown(&error) => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(None)
     }
 
-    fn titles(&self) -> Result<()> {
-        if self.report.host_up {
-            super::title::reassert(self.store, self.env())?;
+    fn titles(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        for (id, error) in super::title::reassert(self.store, self.env())? {
+            self.settle_task("titles", &[], id, Err(error))?;
         }
         Ok(())
     }
@@ -1731,6 +1807,16 @@ impl<'b> Run<'_, 'b> {
     fn hidden_sessions(&mut self) -> Result<()> {
         if !self.report.host_up {
             return Ok(());
+        }
+        for unread in self.env().host.unread_sessions()? {
+            self.error(
+                &format!("session:{}", unread.session),
+                None,
+                &format!(
+                    "the Zellij session `{}` cannot be read: {}",
+                    unread.session, unread.reason
+                ),
+            )?;
         }
         let hidden = self.env().host.unreachable_sessions()?;
         let places = self.store.live_places()?;
@@ -1784,32 +1870,41 @@ impl<'b> Run<'_, 'b> {
                 )),
             )?;
         }
-        self.sweep(FindingId::OrphanPane)
+        if self.env().host.unread_sessions()?.is_empty() {
+            self.sweep(FindingId::OrphanPane)?;
+        }
+        Ok(())
     }
 
     fn pull_requests(&mut self) -> Result<()> {
         let urls = self.pr_urls_to_look_up()?;
         self.t.git.prefetch_prs(&urls);
-        for id in self.store.tasks_in(TaskState::Closing)? {
-            let task = self.store.task(id)?;
+        let closing = self.store.tasks_in(TaskState::Closing)?;
+        self.each_task("pr-items", &[], closing, |run, id| {
+            let task = run.store.task(id)?;
             if !task.in_main {
-                self.name_items(&task)?;
+                run.name_items(&task)?;
             }
-        }
+            Ok(())
+        })?;
         for state in super::prs::LOOKED_UP_STATES {
-            for id in self.store.tasks_in(state)? {
-                let task = self.store.task(id)?;
-                if task.in_main {
-                    continue;
-                }
-                if let Err(error) = self.reconcile_pr(&task) {
-                    self.error(
-                        &format!("pr:{}", task.name),
-                        Some(id),
-                        &format!("{error:#}"),
-                    )?;
-                }
-            }
+            let ids = self.store.tasks_in(state)?;
+            self.each_task("pull-requests", &[], ids, Self::pull_request)?;
+        }
+        Ok(())
+    }
+
+    fn pull_request(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        if task.in_main {
+            return Ok(());
+        }
+        if let Err(error) = self.reconcile_pr(&task) {
+            self.error(
+                &format!("pr:{}", task.name),
+                Some(id),
+                &format!("{error:#}"),
+            )?;
         }
         Ok(())
     }
@@ -1821,7 +1916,7 @@ impl<'b> Run<'_, 'b> {
         for state in super::prs::LOOKED_UP_STATES {
             ids.extend(self.store.tasks_in(state)?);
         }
-        super::prs::urls_to_look_up(self.store, &ids)
+        Ok(super::prs::urls_to_look_up(self.store, &ids))
     }
 
     fn pr_comments(&mut self) -> Result<()> {
@@ -1978,92 +2073,104 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn merged_grace(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Merged)? {
-            let task = self.store.task(id)?;
-            let age = self.store.task_age_s(id)?;
-            let session = match self.store.session_of(id)? {
-                Some(session)
-                    if matches!(session.state, SessionState::Starting | SessionState::Live) =>
-                {
-                    let clock = self.store.session_clock(&session.id)?;
-                    MergedSession::Live {
-                        idle_s: clock.idle_age_s,
-                    }
-                }
-                Some(_) | None => MergedSession::Gone,
-            };
-            if task.keep || !watch::merged_grace_over(age, session, &self.limits) {
-                continue;
-            }
-            let mut facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
-            let key = format!("merged-grace:{}", task.name);
-            if !self.acts(TickStage::MergedGrace) {
-                let ready = headwork_core::apply(&task.snapshot(), &Trigger::Close(facts)).is_ok();
-                if ready {
-                    self.standing(
-                        &key,
-                        FindingId::MergedGrace,
-                        Some(id),
-                        Status::Shadow,
-                        &serde_json::json!({ "would": "close", "age_s": age }),
-                        None,
-                    )?;
-                }
-                continue;
-            }
-            let only_report_missing = !facts.report_sent
-                && headwork_core::apply(
-                    &task.snapshot(),
-                    &Trigger::Close(CloseFacts {
-                        report_sent: true,
-                        ..facts
-                    }),
-                )
-                .is_ok();
-            if only_report_missing {
-                if let Err(error) = self.report_from_pr(&task) {
-                    self.error(
-                        &format!("merged-grace-report:{}", task.name),
-                        Some(id),
-                        &format!("{error:#}"),
-                    )?;
-                    continue;
-                }
-                facts.report_sent = true;
-            }
-            let actor = self.actor();
-            if self
-                .store
-                .transition(id, &Trigger::Close(facts), actor)
-                .is_err()
+        let ids = self.store.tasks_in(TaskState::Merged)?;
+        self.each_task(
+            "merged-grace",
+            &[FindingId::MergedGrace],
+            ids,
+            Self::merged_grace_one,
+        )?;
+        self.sweep(FindingId::MergedGrace)
+    }
+
+    fn merged_grace_one(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        let age = self.store.task_age_s(id)?;
+        let session = match self.store.session_of(id)? {
+            Some(session)
+                if matches!(session.state, SessionState::Starting | SessionState::Live) =>
             {
-                continue;
-            }
-            drop(super::close::note_auto_close(self.store, self.env(), &task));
-            if let Some(session) = self.store.session_of(id)?
-                && !self.exit_claude(id, &session)?
-                && let Some(target) = session.claude().or_else(|| session.launcher())
-            {
-                match session_procs::end(self.env().home, &[target]) {
-                    Ok(ended) => ended.log(self.store, actor, Some(id), &session.id)?,
-                    Err(error) => self.error(
-                        &format!("merged-grace-kill:{}", task.name),
-                        Some(id),
-                        &format!("{error:#}"),
-                    )?,
+                let clock = self.store.session_clock(&session.id)?;
+                MergedSession::Live {
+                    idle_s: clock.idle_age_s,
                 }
             }
-            self.applied(
-                FindingId::MergedGrace,
-                Some(id),
-                serde_json::json!({ "age_s": age }),
-            )?;
-            self.tell_user(FindingId::MergedGrace, &format!(
+            Some(_) | None => MergedSession::Gone,
+        };
+        if task.keep || !watch::merged_grace_over(age, session, &self.limits) {
+            return Ok(());
+        }
+        let mut facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
+        let key = format!("merged-grace:{}", task.name);
+        if !self.acts(TickStage::MergedGrace) {
+            let ready = headwork_core::apply(&task.snapshot(), &Trigger::Close(facts)).is_ok();
+            if ready {
+                self.standing(
+                    &key,
+                    FindingId::MergedGrace,
+                    Some(id),
+                    Status::Shadow,
+                    &serde_json::json!({ "would": "close", "age_s": age }),
+                    None,
+                )?;
+            }
+            return Ok(());
+        }
+        let only_report_missing = !facts.report_sent
+            && headwork_core::apply(
+                &task.snapshot(),
+                &Trigger::Close(CloseFacts {
+                    report_sent: true,
+                    ..facts
+                }),
+            )
+            .is_ok();
+        if only_report_missing {
+            if let Err(error) = self.report_from_pr(&task) {
+                self.error(
+                    &format!("merged-grace-report:{}", task.name),
+                    Some(id),
+                    &format!("{error:#}"),
+                )?;
+                return Ok(());
+            }
+            facts.report_sent = true;
+        }
+        let actor = self.actor();
+        if self
+            .store
+            .transition(id, &Trigger::Close(facts), actor)
+            .is_err()
+        {
+            return Ok(());
+        }
+        drop(super::close::note_auto_close(self.store, self.env(), &task));
+        if let Some(session) = self.store.session_of(id)?
+            && !self.exit_claude(id, &session)?
+            && let Some(target) = session.claude().or_else(|| session.launcher())
+        {
+            match session_procs::end(self.env().home, &[target]) {
+                Ok(ended) => ended.log(self.store, actor, Some(id), &session.id)?,
+                Err(error) => self.error(
+                    &format!("merged-grace-kill:{}", task.name),
+                    Some(id),
+                    &format!("{error:#}"),
+                )?,
+            }
+        }
+        self.applied(
+            FindingId::MergedGrace,
+            Some(id),
+            serde_json::json!({ "age_s": age }),
+        )?;
+        self.tell_user(
+            FindingId::MergedGrace,
+            &format!(
                 "the tick began closing {} after its pull request merged and the grace ran out.",
                 task.name
-            ))?;
-        }
-        self.sweep(FindingId::MergedGrace)
+            ),
+        )?;
+        Ok(())
     }
 
     /// Stores the merged pull request's title, body and commit messages as the ticket's `report` output of a task that
@@ -2105,136 +2212,166 @@ impl<'b> Run<'_, 'b> {
     /// idled for `[watch] merged_grace_min` minutes with no pull request or review open; a refusal stands as the finding
     /// `reported-idle` with its reason.
     fn reported_done(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Working)? {
-            let task = self.store.task(id)?;
-            if task.keep || !self.acts(TickStage::ReportedDone) {
-                continue;
-            }
-            let Some(age) = self.store.done_report_age_s(id)? else {
-                continue;
-            };
-            let open_pr = self
-                .store
-                .recorded_prs(id)?
-                .iter()
-                .any(|pr| pr.state == PullState::Open.as_str());
-            if open_pr || self.store.open_review(id)?.is_some() {
-                continue;
-            }
-            let session = match self.store.session_of(id)? {
-                Some(session)
-                    if matches!(session.state, SessionState::Starting | SessionState::Live) =>
-                {
-                    let clock = self.store.session_clock(&session.id)?;
-                    MergedSession::Live {
-                        idle_s: clock.idle_age_s,
-                    }
+        let ids = self.store.tasks_in(TaskState::Working)?;
+        self.each_task(
+            "reported-done",
+            &[FindingId::ReportedIdle],
+            ids,
+            Self::reported_done_one,
+        )?;
+        self.sweep(FindingId::ReportedIdle)
+    }
+
+    fn reported_done_one(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        if task.keep || !self.acts(TickStage::ReportedDone) {
+            return Ok(());
+        }
+        let Some(age) = self.store.done_report_age_s(id)? else {
+            return Ok(());
+        };
+        let open_pr = self
+            .store
+            .recorded_prs(id)?
+            .iter()
+            .any(|pr| pr.state == PullState::Open.as_str());
+        if open_pr || self.store.open_review(id)?.is_some() {
+            return Ok(());
+        }
+        let session = match self.store.session_of(id)? {
+            Some(session)
+                if matches!(session.state, SessionState::Starting | SessionState::Live) =>
+            {
+                let clock = self.store.session_clock(&session.id)?;
+                MergedSession::Live {
+                    idle_s: clock.idle_age_s,
                 }
-                Some(_) | None => MergedSession::Gone,
-            };
-            if !watch::merged_grace_over(age, session, &self.limits) {
-                continue;
             }
-            let env = self.env();
-            match super::close::begin_own_close(self.store, env, self.t.git, id) {
-                Ok(()) => {
-                    self.applied(
-                        FindingId::ReportedDone,
-                        Some(id),
-                        serde_json::json!({ "age_s": age }),
-                    )?;
-                    self.tell_user(
-                        FindingId::ReportedDone,
-                        &format!(
-                            "the tick began closing {} after it reported done and went idle.",
-                            task.name
-                        ),
-                    )?;
-                }
-                Err(error) => {
-                    let why = format!("{error:#}");
-                    let text = format!(
-                        "{} reported done {} min ago and is still open ({why})",
-                        task.name,
-                        age / 60
-                    );
-                    self.standing(
-                        &format!("reported-idle:{}", task.name),
-                        FindingId::ReportedIdle,
-                        Some(id),
-                        Status::Standing,
-                        &serde_json::json!({ "age_s": age, "why": why }),
-                        Some(&text),
-                    )?;
-                }
+            Some(_) | None => MergedSession::Gone,
+        };
+        if !watch::merged_grace_over(age, session, &self.limits) {
+            return Ok(());
+        }
+        let env = self.env();
+        match super::close::begin_own_close(self.store, env, self.t.git, id) {
+            Ok(()) => {
+                self.applied(
+                    FindingId::ReportedDone,
+                    Some(id),
+                    serde_json::json!({ "age_s": age }),
+                )?;
+                self.tell_user(
+                    FindingId::ReportedDone,
+                    &format!(
+                        "the tick began closing {} after it reported done and went idle.",
+                        task.name
+                    ),
+                )?;
+            }
+            Err(error) => {
+                let why = format!("{error:#}");
+                let text = format!(
+                    "{} reported done {} min ago and is still open ({why})",
+                    task.name,
+                    age / 60
+                );
+                self.standing(
+                    &format!("reported-idle:{}", task.name),
+                    FindingId::ReportedIdle,
+                    Some(id),
+                    Status::Standing,
+                    &serde_json::json!({ "age_s": age, "why": why }),
+                    Some(&text),
+                )?;
             }
         }
-        self.sweep(FindingId::ReportedIdle)
+        Ok(())
     }
 
     /// Raises the standing finding `merged-idle` for each task whose pull request merged more than `[watch]
     /// merged_idle_min` minutes ago and that is still open, with the reasons the merged-grace close did not take it.
     fn merged_idle(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Merged)? {
-            let age = self.store.merged_age_s(id)?;
-            if age < self.limits.merged_idle {
-                continue;
-            }
-            let task = self.store.task(id)?;
-            if task.keep {
-                continue;
-            }
-            let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
-            let reasons = merged_idle_reason(
-                self.acts(TickStage::MergedGrace),
-                headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
-                    .err()
-                    .map(|refusal| refusal.to_string()),
-            );
-            let text = format!(
-                "{} merged {} min ago and is still open ({reasons})",
-                task.name,
-                age / 60
-            );
-            self.standing(
-                &format!("merged-idle:{}", task.name),
-                FindingId::MergedIdle,
-                Some(id),
-                Status::Standing,
-                &serde_json::json!({ "age_s": age, "why": reasons }),
-                Some(&text),
-            )?;
-        }
+        let ids = self.store.tasks_in(TaskState::Merged)?;
+        self.each_task(
+            "merged-idle",
+            &[FindingId::MergedIdle],
+            ids,
+            Self::merged_idle_one,
+        )?;
         self.sweep(FindingId::MergedIdle)
     }
 
+    fn merged_idle_one(&mut self, id: TaskId) -> Result<()> {
+        let age = self.store.merged_age_s(id)?;
+        if age < self.limits.merged_idle {
+            return Ok(());
+        }
+        let task = self.store.task(id)?;
+        if task.keep {
+            return Ok(());
+        }
+        let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
+        let reasons = merged_idle_reason(
+            self.acts(TickStage::MergedGrace),
+            headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
+                .err()
+                .map(|refusal| refusal.to_string()),
+        );
+        let text = format!(
+            "{} merged {} min ago and is still open ({reasons})",
+            task.name,
+            age / 60
+        );
+        self.standing(
+            &format!("merged-idle:{}", task.name),
+            FindingId::MergedIdle,
+            Some(id),
+            Status::Standing,
+            &serde_json::json!({ "age_s": age, "why": reasons }),
+            Some(&text),
+        )?;
+        Ok(())
+    }
+
     fn closing(&mut self) -> Result<()> {
-        let actor = self.actor();
         if self.acts(TickStage::DroppedClose) {
-            let dropped = self.store.tasks_in(TaskState::Dropped)?;
-            let mut parts_first = Vec::with_capacity(dropped.len());
-            for id in dropped {
-                parts_first.push((!self.store.task(id)?.shape.is_part(), id));
-            }
-            parts_first.sort();
-            for (_, id) in parts_first {
-                if self
-                    .store
-                    .transition(id, &Trigger::BeginClosing, actor)
-                    .is_ok()
-                {
-                    self.applied(
-                        FindingId::LeftoverProcess,
-                        Some(id),
-                        serde_json::json!({ "dropped": true }),
-                    )?;
-                }
-            }
+            let mut dropped = self.store.tasks_in(TaskState::Dropped)?;
+            dropped.sort_by_cached_key(|&id| {
+                (
+                    self.store
+                        .task(id)
+                        .map_or(true, |task| !task.shape.is_part()),
+                    id,
+                )
+            });
+            let rules = [FindingId::LeftoverProcess];
+            self.each_task("dropped-close", &rules, dropped, Self::begin_dropped_close)?;
         }
-        for id in self.store.tasks_in(TaskState::Closing)? {
-            super::unless_unreachable(self.close_one(id))?;
-        }
+        let ids = self.store.tasks_in(TaskState::Closing)?;
+        self.each_task(
+            "closing",
+            &[FindingId::LeftoverProcess],
+            ids,
+            Self::close_one,
+        )?;
         self.sweep(FindingId::LeftoverProcess)
+    }
+
+    fn begin_dropped_close(&mut self, id: TaskId) -> Result<()> {
+        self.store.task(id)?;
+        let actor = self.actor();
+        if self
+            .store
+            .transition(id, &Trigger::BeginClosing, actor)
+            .is_ok()
+        {
+            self.applied(
+                FindingId::LeftoverProcess,
+                Some(id),
+                serde_json::json!({ "dropped": true }),
+            )?;
+        }
+        Ok(())
     }
 
     fn close_one(&mut self, id: TaskId) -> Result<()> {
@@ -2282,36 +2419,41 @@ impl<'b> Run<'_, 'b> {
     /// Parts that lost their lead (`orphan-part`) and parts whose tab the user moved out of the lead's workspace
     /// (`stray-tab`). Both are reported, never acted on: headwork does not move a tab back.
     fn parts(&mut self) -> Result<()> {
+        let mut ids = Vec::new();
         for state in TaskState::ALL {
-            if matches!(state, TaskState::Closing | TaskState::Closed) {
-                continue;
-            }
-            for id in self.store.tasks_in(*state)? {
-                let part = self.store.task(id)?;
-                let TaskShape::Part { parent } = part.shape else {
-                    continue;
-                };
-                let lead = self.store.task(parent)?;
-                if headwork_core::lead::orphaned(part.state, lead.state) {
-                    self.standing(
-                        &format!("orphan-part:{}", part.name),
-                        FindingId::OrphanPart,
-                        Some(id),
-                        Status::Standing,
-                        &serde_json::json!({ "lead": lead.name.to_string(), "lead_state": lead.state }),
-                        Some(&format!(
-                            "Part {} is still open while its lead {} is {}: close or drop it",
-                            part.name, lead.name, lead.state
-                        )),
-                    )?;
-                }
-                if self.report.host_up && RUNNING.contains(&part.state) {
-                    super::unless_unreachable(self.stray_tab(&part, parent))?;
-                }
+            if !matches!(state, TaskState::Closing | TaskState::Closed) {
+                ids.extend(self.store.tasks_in(*state)?);
             }
         }
+        let rules = [FindingId::OrphanPart, FindingId::StrayTab];
+        self.each_task("parts", &rules, ids, Self::part)?;
         self.sweep(FindingId::OrphanPart)?;
         self.sweep(FindingId::StrayTab)
+    }
+
+    fn part(&mut self, id: TaskId) -> Result<()> {
+        let part = self.store.task(id)?;
+        let TaskShape::Part { parent } = part.shape else {
+            return Ok(());
+        };
+        let lead = self.store.task(parent)?;
+        if headwork_core::lead::orphaned(part.state, lead.state) {
+            self.standing(
+                &format!("orphan-part:{}", part.name),
+                FindingId::OrphanPart,
+                Some(id),
+                Status::Standing,
+                &serde_json::json!({ "lead": lead.name.to_string(), "lead_state": lead.state }),
+                Some(&format!(
+                    "Part {} is still open while its lead {} is {}: close or drop it",
+                    part.name, lead.name, lead.state
+                )),
+            )?;
+        }
+        if self.report.host_up && RUNNING.contains(&part.state) {
+            self.stray_tab(&part, parent)?;
+        }
+        Ok(())
     }
 
     /// Replaces the reviewer part of an open review once when it died or went silent, and fails the review the second time
@@ -2362,32 +2504,43 @@ impl<'b> Run<'_, 'b> {
         self.asking_reviews(env)?;
         self.review_leftovers(env)?;
         for review in self.store.failed_reviews()? {
-            let lead = self.store.task(review.task_id)?;
-            if matches!(
-                lead.state,
-                TaskState::Closing | TaskState::Closed | TaskState::Dropped
-            ) || self
-                .store
-                .reviews_of(lead.id)?
-                .last()
-                .is_none_or(|last| last.id != review.id)
-            {
-                continue;
-            }
-            self.standing(
-                &format!("review-failed:{}", review.id),
-                FindingId::ReviewFailed,
-                Some(lead.id),
-                Status::Standing,
-                &serde_json::json!({ "review": review.id, "lead": lead.name.to_string() }),
-                Some(&format!(
-                    "Review {} of {} failed: its reviewer part died and could not be brought back. Ask for a new review \
-                     or go on without one",
-                    review.id, lead.name
-                )),
+            let result = self.failed_review(&review);
+            self.settle_task(
+                "reviews",
+                &[FindingId::ReviewFailed],
+                review.task_id,
+                result,
             )?;
         }
         self.sweep(FindingId::ReviewFailed)
+    }
+
+    fn failed_review(&mut self, review: &ReviewRow) -> Result<()> {
+        let lead = self.store.task(review.task_id)?;
+        if matches!(
+            lead.state,
+            TaskState::Closing | TaskState::Closed | TaskState::Dropped
+        ) || self
+            .store
+            .reviews_of(lead.id)?
+            .last()
+            .is_none_or(|last| last.id != review.id)
+        {
+            return Ok(());
+        }
+        self.standing(
+            &format!("review-failed:{}", review.id),
+            FindingId::ReviewFailed,
+            Some(lead.id),
+            Status::Standing,
+            &serde_json::json!({ "review": review.id, "lead": lead.name.to_string() }),
+            Some(&format!(
+                "Review {} of {} failed: its reviewer part died and could not be brought back. Ask for a new review \
+                 or go on without one",
+                review.id, lead.name
+            )),
+        )
+        .map(drop)
     }
 
     /// Closes the reviewer parts of finished reviews that did not close themselves, and starts or cancels the reviews left
@@ -2600,7 +2753,9 @@ impl<'b> Run<'_, 'b> {
         Ok(true)
     }
 
-    fn live_dirs(&self) -> Result<Vec<(PathBuf, Task)>> {
+    /// The folders of the tasks that hold or may hold one; a task whose folder cannot be worked out is left out and recorded
+    /// as `tick-error:live-dirs:<id>`, its findings of `rules` kept.
+    fn live_dirs(&mut self, rules: &[FindingId]) -> Result<Vec<(PathBuf, Task)>> {
         let mut out = Vec::new();
         for state in [
             TaskState::Spawning,
@@ -2611,12 +2766,14 @@ impl<'b> Run<'_, 'b> {
         .into_iter()
         .chain(RUNNING)
         {
-            for id in self.store.tasks_in(state)? {
-                let task = self.store.task(id)?;
+            let ids = self.store.tasks_in(state)?;
+            self.each_task("live-dirs", rules, ids, |run, id| {
+                let task = run.store.task(id)?;
                 if !task.in_main {
-                    out.push((self.env().task_dir(&task)?, task));
+                    out.push((run.env().task_dir(&task)?, task));
                 }
-            }
+                Ok(())
+            })?;
         }
         Ok(out)
     }
@@ -2758,7 +2915,7 @@ impl<'b> Run<'_, 'b> {
                 .values()
                 .map(|p| env.home.expand(&p.main)),
         );
-        paths.extend(self.live_dirs()?.into_iter().map(|(dir, _)| dir));
+        paths.extend(self.live_dirs(&[])?.into_iter().map(|(dir, _)| dir));
         let mut volumes: BTreeMap<String, PathBuf> = BTreeMap::new();
         for path in paths.into_iter().filter(|p| p.exists()) {
             volumes.entry(volume_of(&path)).or_insert(path);
@@ -2856,7 +3013,7 @@ impl<'b> Run<'_, 'b> {
         if !due {
             return Ok(());
         }
-        let dirs = self.live_dirs()?;
+        let dirs = self.live_dirs(&[FindingId::Runaway])?;
         let mut roots: Vec<PathBuf> = self
             .env()
             .config
@@ -2908,12 +3065,17 @@ impl<'b> Run<'_, 'b> {
         });
         let wants_end = task.is_some() && (!live || volume_stopped);
         let (status, ended) = match (&task, wants_end, self.acts(TickStage::RunawayKill)) {
-            (Some(task), true, true) => match self.store.session_of(task.id)? {
-                Some(session) => (
-                    Status::Applied,
-                    self.end_processes(Some(task.id), &session)?,
-                ),
-                None => (Status::Standing, false),
+            (Some(task), true, true) => match self.end_runaway_writer(task.id) {
+                Ok(Some(any)) => (Status::Applied, any),
+                Ok(None) => (Status::Standing, false),
+                Err(error) => {
+                    self.error(
+                        &format!("runaway:{}", task.id),
+                        Some(task.id),
+                        &format!("{error:#}"),
+                    )?;
+                    (Status::Standing, false)
+                }
             },
             (Some(_), true, false) => (Status::Shadow, false),
             _ => (Status::Standing, false),
@@ -2939,6 +3101,13 @@ impl<'b> Run<'_, 'b> {
             Some(&notice),
         )
         .map(drop)
+    }
+
+    fn end_runaway_writer(&self, id: TaskId) -> Result<Option<bool>> {
+        self.store
+            .session_of(id)?
+            .map(|session| self.end_processes(Some(id), &session))
+            .transpose()
     }
 
     fn many_sessions(&mut self) -> Result<()> {
@@ -2967,23 +3136,31 @@ impl<'b> Run<'_, 'b> {
             if !watch::ask_due(ask.age_s, ask.since_notified_s, &self.limits) {
                 continue;
             }
-            let who = match ask.task_id {
-                Some(id) => self.name(id)?,
-                None => "headwork".to_owned(),
-            };
-            self.notify(&format!(
-                "{who} has waited {} min for your answer: {}",
-                ask.age_s / 60,
-                ask.question
-            ));
-            self.store.mark_ask_notified(ask.id)?;
-            self.applied(
-                FindingId::AskStale,
-                ask.task_id,
-                serde_json::json!({ "ask": ask.id.0, "age_s": ask.age_s }),
-            )?;
+            let result = self.remind_ask(&ask);
+            match ask.task_id {
+                Some(id) => self.settle_task("asks", &[], id, result)?,
+                None => result?,
+            }
         }
         Ok(())
+    }
+
+    fn remind_ask(&mut self, ask: &WaitingAsk) -> Result<()> {
+        let who = match ask.task_id {
+            Some(id) => self.name(id)?,
+            None => "headwork".to_owned(),
+        };
+        self.notify(&format!(
+            "{who} has waited {} min for your answer: {}",
+            ask.age_s / 60,
+            ask.question
+        ));
+        self.store.mark_ask_notified(ask.id)?;
+        self.applied(
+            FindingId::AskStale,
+            ask.task_id,
+            serde_json::json!({ "ask": ask.id.0, "age_s": ask.age_s }),
+        )
     }
 
     /// The update reminder: when a poll is due ([`headwork_core::update::poll_due`]) asks GitHub for the newest release and
@@ -3046,44 +3223,56 @@ impl<'b> Run<'_, 'b> {
 
     fn waiting(&mut self) -> Result<()> {
         let actor = self.actor();
-        super::waiting::recheck_all(self.store, self.t.slots, actor)?;
+        let rechecked = super::waiting::recheck_all(self.store, self.t.slots, actor)?;
+        for (id, error) in rechecked.errors {
+            self.settle_task("waiting", &[], id, Err(error))?;
+        }
         Ok(())
     }
 
     /// Tells the user, once a day at most, of each queued task whose dependency is gone and never merges.
     fn dead_dependencies(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Queued)? {
-            let task = self.store.task(id)?;
-            let Some(gone) = self.store.gone_dependency(&task)? else {
-                continue;
-            };
-            let detail =
-                serde_json::json!({ "depends_on": gone.name.to_string(), "state": gone.state });
-            let is_new = self.standing(
-                &format!("dead-dependency:{}:{}", id.0, gone.id.0),
-                FindingId::DeadDependency,
-                Some(id),
-                Status::Standing,
-                &detail,
-                None,
-            )?;
-            let since = self.store.seconds_since_event(id, DEAD_DEPENDENCY_TOLD)?;
-            if is_new || since.is_none_or(|age| age >= DEAD_DEPENDENCY_RENOTIFY_S) {
-                self.notify_finding(
-                    FindingId::DeadDependency,
-                    &format!(
-                        "{} waits on {} ({}), which will never merge: drop it or re-point it",
-                        task.name,
-                        gone.name,
-                        gone.state.as_str()
-                    ),
-                );
-                let actor = self.actor();
-                self.store
-                    .append_event(actor, Some(id), None, DEAD_DEPENDENCY_TOLD, &detail)?;
-            }
-        }
+        let ids = self.store.tasks_in(TaskState::Queued)?;
+        self.each_task(
+            "dead-dependencies",
+            &[FindingId::DeadDependency],
+            ids,
+            Self::dead_dependency,
+        )?;
         self.sweep(FindingId::DeadDependency)
+    }
+
+    fn dead_dependency(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        let Some(gone) = self.store.gone_dependency(&task)? else {
+            return Ok(());
+        };
+        let detail =
+            serde_json::json!({ "depends_on": gone.name.to_string(), "state": gone.state });
+        let is_new = self.standing(
+            &format!("dead-dependency:{}:{}", id.0, gone.id.0),
+            FindingId::DeadDependency,
+            Some(id),
+            Status::Standing,
+            &detail,
+            None,
+        )?;
+        let since = self.store.seconds_since_event(id, DEAD_DEPENDENCY_TOLD)?;
+        if is_new || since.is_none_or(|age| age >= DEAD_DEPENDENCY_RENOTIFY_S) {
+            self.notify_finding(
+                FindingId::DeadDependency,
+                &format!(
+                    "{} waits on {} ({}), which will never merge: drop it or re-point it",
+                    task.name,
+                    gone.name,
+                    gone.state.as_str()
+                ),
+            );
+            let actor = self.actor();
+            self.store
+                .append_event(actor, Some(id), None, DEAD_DEPENDENCY_TOLD, &detail)?;
+        }
+        Ok(())
     }
 
     fn queue(&mut self) -> Result<()> {
@@ -3096,6 +3285,15 @@ impl<'b> Run<'_, 'b> {
                 super::prs::refresh_dependencies(self.store, self.env(), self.t.git)?;
             }
             self.report.started = pump(self.store, self.env())?;
+            let errored: Vec<(TaskId, String)> = self
+                .report
+                .started
+                .iter()
+                .filter_map(|pumped| pumped.outcome.errored())
+                .collect();
+            for (id, error) in errored {
+                self.error(&format!("queue:{id}"), Some(id), &error)?;
+            }
         }
         Ok(())
     }

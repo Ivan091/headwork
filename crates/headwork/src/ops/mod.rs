@@ -269,26 +269,16 @@ fn build_host(
     }))
 }
 
-/// Whether `error` comes from a host session this process may not reach, which the `hidden-session` finding reports.
+/// Whether `error` comes from a host session whose state is unknown.
+///
+/// A session that may not be reached is reported by the `hidden-session` finding, one that cannot be read by the
+/// `tick-error` of that session.
 #[must_use]
-pub fn is_unreachable(error: &anyhow::Error) -> bool {
+pub fn is_unknown(error: &anyhow::Error) -> bool {
     error
         .chain()
         .filter_map(|cause| cause.downcast_ref::<HostError>())
-        .any(HostError::is_unreachable)
-}
-
-/// `None` for a failure of a host session this process may not reach, so a loop over tasks skips that task and goes on.
-///
-/// # Errors
-///
-/// Returns every other failure.
-pub fn unless_unreachable<T>(result: Result<T>) -> Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if is_unreachable(&error) => Ok(None),
-        Err(error) => Err(error),
-    }
+        .any(HostError::is_unknown)
 }
 
 /// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.
