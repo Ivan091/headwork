@@ -995,8 +995,8 @@ Make the sandbox home `<checkout>/target/headwork-dev/<name>`: a config with two
 Run a task's session: the program each pane runs
 
 - `--task`: The task's id
-- `--resume`: Continue the task's earlier conversation
-- `--fresh`: Start a new conversation from the brief and the recap, because the earlier one is gone
+- `--session`: The session the pane was opened for; a start that was given up since is refused
+- `--fresh`: Start from the brief and the recap
 - `--crash`: The session was cut off by a crash, not parked
 - `--home`: The headwork home; panes do not inherit the caller's environment
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
