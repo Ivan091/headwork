@@ -65,7 +65,7 @@ text_enum!(
 
 impl BlockReason {
     /// Whether the block puts the item in the Paused column: paused itself, or waiting on a paused dependency. No
-    /// automatic handler (grooming, planning, the item runner, resume, refine, the epic runner) picks or moves such an item, and the
+    /// automatic handler (planning, the item runner, resume, the epic runner) picks or moves such an item, and the
     /// digest's "Needs you" leaves it out.
     #[must_use]
     pub const fn is_pause(self) -> bool {
@@ -449,9 +449,6 @@ pub enum MoveVia {
     /// A merged pull request names the item as `backlog #N` and no task works on it: headwork finishes it
     /// (`docs/backlog.md`, section 10).
     NamedByPr,
-    /// `backlog refine --apply` blocks an item in the backlog for a decision or an event because its own text says it
-    /// waits (`docs/backlog.md`, section 20).
-    Refine,
     /// The analyzer carries out the user's recorded Go, Park or Drop of its grill right after its own analysis block
     /// (`analysis_finish`, `docs/backlog.md`, section 15, "The grill"): an unblock (the start), a later or a cancel.
     Grill,
@@ -882,9 +879,6 @@ fn decide(
         Target::Blocked { reason, note } if facts.via == MoveVia::Analysis => {
             analysis(from, *reason, note.as_ref(), actor, facts)
         }
-        Target::Blocked { reason, note } if facts.via == MoveVia::Refine => {
-            refine_block(from, *reason, note.as_ref(), actor)
-        }
         Target::Blocked { reason, note } => block(from, *reason, note.as_ref(), actor, facts),
         Target::Unblock => unblock(from, actor, facts),
         Target::Done if facts.via == MoveVia::NamedByPr => named_finish(from, actor, facts)
@@ -1204,35 +1198,6 @@ fn analysis(
             before: ReturnTo::InProgress,
         }),
         MoveKind::Analysis,
-    ))
-}
-
-/// An item in the backlog is blocked for a decision or an event because its own text says it waits ([`MoveVia::Refine`]),
-/// headwork's only.
-fn refine_block(
-    from: &BacklogStatus,
-    reason: BlockReason,
-    note: Option<&String>,
-    actor: BacklogActor,
-) -> Result<ItemMove, MoveRefusal> {
-    if actor != BacklogActor::Headwork
-        || *from != BacklogStatus::Backlog
-        || !matches!(reason, BlockReason::Decision | BlockReason::Event)
-    {
-        return Err(not_allowed(
-            actor,
-            Some(from.kind()),
-            &Target::Blocked { reason, note: None },
-        ));
-    }
-    Ok(moved(
-        Some(ItemStatus::Backlog),
-        BacklogStatus::Blocked(Block {
-            reason,
-            note: note.cloned(),
-            before: ReturnTo::Backlog,
-        }),
-        MoveKind::Block,
     ))
 }
 

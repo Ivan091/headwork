@@ -173,7 +173,7 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
     }
 }
 
-/// `headwork backlog` that only reads: a listing, `show`, `output list` and `refine` without `--apply`.
+/// `headwork backlog` that only reads: a listing, `show` and `output list`.
 fn backlog_read(args: &[String]) -> bool {
     if super::backlog_cli::check_backlog_cli(args, &[]).is_none() {
         return true;
@@ -183,11 +183,10 @@ fn backlog_read(args: &[String]) -> bool {
         .map(String::as_str)
         .filter(|arg| !arg.starts_with('-'))
         .collect();
-    match words.get(1..).unwrap_or_default() {
-        ["show", ..] | ["output", "list", ..] => true,
-        ["refine", ..] => !args.iter().any(|arg| arg == "--apply"),
-        _ => false,
-    }
+    matches!(
+        words.get(1..).unwrap_or_default(),
+        ["show", ..] | ["output", "list", ..]
+    )
 }
 
 /// The console edits only inside its writable roots: the scratchpad and the headwork `config.toml`.

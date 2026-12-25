@@ -11,8 +11,8 @@ use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::console::{
-    CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, focus_session, launch_argv, live_consoles,
-    open, project_of,
+    CONSOLE_WORKSPACE, ConsoleOpened, ConsoleStart, Profile, focus_session, launch_argv,
+    live_consoles, open, project_of, run_dir_of,
 };
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
@@ -446,6 +446,18 @@ fn focus_session_focuses_the_named_console_not_the_newest_and_refuses_a_stale_id
         .to_string();
     assert!(
         error.contains("no console runs as session gone-9"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_command_that_needs_a_project_says_to_add_one_when_there_is_no_config() {
+    let w = world();
+    let error = run_dir_of(&w.home, &Profile::CONSOLE, Some("demo"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("no projects: register one with `headwork project add [path]`"),
         "{error}"
     );
 }

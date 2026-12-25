@@ -34,7 +34,7 @@ impl Pass {
 }
 
 /// The stages in run order with their cadence. A stage missing here is slow.
-pub const STAGES: [(&str, Cadence); 46] = [
+pub const STAGES: [(&str, Cadence); 45] = [
     ("host_loss", Cadence::Fast),
     ("rules", Cadence::Slow),
     ("hidden_sessions", Cadence::Slow),
@@ -74,7 +74,6 @@ pub const STAGES: [(&str, Cadence); 46] = [
     ("dispatch", Cadence::Slow),
     ("items", Cadence::Slow),
     ("store_backup", Cadence::Slow),
-    ("refine", Cadence::Slow),
     ("feature_checks", Cadence::Slow),
     ("digest", Cadence::Fast),
     ("push_outbox", Cadence::Fast),
@@ -122,7 +121,6 @@ mod tests {
             "disks",
             "usage",
             "store_backup",
-            "refine",
             "update",
             "migration_check",
             "reap",

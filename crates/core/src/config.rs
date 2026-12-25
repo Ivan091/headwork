@@ -340,9 +340,6 @@ pub struct Config {
     /// Reviews on the user's word (`docs/review-flows.md`).
     #[serde(default)]
     pub reviews: ReviewsConfig,
-    /// The backlog list (`docs/backlog.md`);.
-    #[serde(default)]
-    pub backlog: BacklogConfig,
     /// The "Needs you" digest (`docs/backlog.md`).
     #[serde(default)]
     pub digest: DigestConfig,
@@ -728,6 +725,11 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         replacement: None,
     },
     RetiredKey {
+        path: "backlog",
+        since: "2026-12-25",
+        replacement: None,
+    },
+    RetiredKey {
         path: "hooks.enforce",
         since: "2026-12-11",
         replacement: None,
@@ -814,16 +816,6 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "reviews.enabled",
-        since: "2026-12-07",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "backlog.file",
-        since: "2026-12-07",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "backlog.leave_pointer",
         since: "2026-12-07",
         replacement: None,
     },
@@ -1024,21 +1016,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "digest",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "backlog.stale_days",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "backlog.refine",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "backlog.refine_days",
         since: "2026-12-03",
         replacement: None,
     },
@@ -1570,32 +1547,6 @@ impl Default for UpdateConfig {
             enabled: false,
             project: ProjectName::headwork(),
             poll_min: 15,
-        }
-    }
-}
-
-/// `[backlog]`: the backlog list's refinement (`docs/backlog.md`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct BacklogConfig {
-    /// Days after which an item with no task, notes or dates counts as stale in `backlog refine`.
-    #[serde(skip_serializing)]
-    pub stale_days: u32,
-    /// Whether the tick applies the safe findings of `backlog refine` once a day, at the digest hour.
-    #[serde(skip_serializing)]
-    pub refine: bool,
-    /// Days without a logged refinement (a read of `backlog refine` that is not `--apply`) before the digest says
-    /// `backlog refine due`.
-    #[serde(skip_serializing)]
-    pub refine_days: u32,
-}
-
-impl Default for BacklogConfig {
-    fn default() -> Self {
-        Self {
-            stale_days: crate::backlog::DEFAULT_STALE_DAYS,
-            refine: true,
-            refine_days: 7,
         }
     }
 }

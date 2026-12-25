@@ -436,7 +436,7 @@ over a sandbox home. Events: `tick-loop-run`, `tick-woke`, `tick-loop-restart`. 
 (`docs/reference.md`).
 
 Two cadences (`core/src/tick_cadence.rs`, `docs/decisions/2026-12-10-tick-cadence-groups.md`): `Pass::Full` runs all 45 stages every
-`every_s` and is the only pass that sweeps `tick-error`/`tick-hung` and stamps `last_tick_at`; `Pass::Fast` runs the 10 stages in
+`every_s` and is the only pass that sweeps `tick-error`/`tick-hung` and stamps `last_tick_at`; `Pass::Fast` runs the 11 stages in
 `fast_stages()` every `[tick] fast_s` (60) or on a nudge. `ops/tick.rs` `tick_pass` takes the pass and a `TickCache` (the host
 answer, re-asked in a fast pass while it is down, and `queue_paused` of the last full pass) that the loop keeps between passes; `waiting::CachedSlots` reads the process table
 once per pass. `ops/tick_wake.rs` is the nudge file `<home>/tick.wake`. `adapters/src/spawns.rs` counts child processes started
