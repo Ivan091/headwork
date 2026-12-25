@@ -9,6 +9,7 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod hidden;
 mod host;
 mod notify;
 mod parse;

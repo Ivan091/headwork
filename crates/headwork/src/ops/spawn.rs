@@ -336,6 +336,13 @@ pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
     for id in store.queued()? {
         let task = store.task(id)?;
         let name = task.name.to_string();
+        if let Some(reason) = place::refused(store, env, &task) {
+            out.push(Pumped {
+                name,
+                outcome: Outcome::Waiting { reason },
+            });
+            continue;
+        }
         let outcome = match store.start_task(id, env.actor) {
             Ok(_) => match open_pane(store, env, &task) {
                 Ok(surface) => Outcome::Started { surface },

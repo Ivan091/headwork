@@ -18,11 +18,11 @@ use headwork::ops::plugin_files;
 use headwork::ops::schedule::task_xml;
 use headwork::ops::shadow::shadow_report;
 use headwork_adapters::disk::FakeDisks;
-use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::fake::FakeHost;
+use headwork_adapters::host::{TerminalHost, UnreachableSession, WorkspaceId};
 use headwork_core::config::HooksConfig;
 use headwork_core::{Actor, Config, Platform, Role};
-use headwork_store::{EVENT_WOULD_DENY, NewSession};
+use headwork_store::{EVENT_WOULD_DENY, NewSession, Place};
 use serde_json::json;
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -1852,4 +1852,78 @@ fn the_sidebar_check_asks_for_an_install_when_the_plugin_is_missing() {
 
 fn with_sidebar(text: &str) -> String {
     text.replacen("[machine]", "[machine]\nzellij_sidebar = true", 1)
+}
+
+fn host_with_a_hidden_session(_config: &Config) -> anyhow::Result<Box<dyn TerminalHost>> {
+    let host = FakeHost::new();
+    host.hide(
+        &WorkspaceId("demo".to_owned()),
+        UnreachableSession {
+            listed: "0123456789ab".to_owned(),
+            cached_name: Some("demo".to_owned()),
+            shares_name: false,
+            command: "zellij delete-session --force 0123456789ab".to_owned(),
+        },
+    );
+    Ok(Box::new(host))
+}
+
+#[test]
+fn a_hidden_zellij_session_warns_with_the_command_that_ends_it() {
+    let install = install();
+    let probe = zellij_probe();
+    assert_eq!(
+        status(&run(&install, &probe), "zellij-hidden"),
+        Status::Ok,
+        "nothing hidden"
+    );
+    let mut store = install.home.open_store().unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: "d1".to_owned(),
+                task_id: None,
+                role: Role::Desk,
+                rc_name: "desk".to_owned(),
+                host: "zellij".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .set_session_place(
+            "d1",
+            &Place {
+                workspace: "demo",
+                surface: "demo:0",
+                pane: None,
+                kind: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let report = doctor(&Doctor {
+        home: &install.home,
+        exe: &exe,
+        claude_dir: &install.claude,
+        probe: &probe,
+        disks: &install.disks,
+        host: host_with_a_hidden_session,
+        platform: Platform::Windows,
+        smoke: false,
+    });
+    assert_eq!(status(&report, "zellij-hidden"), Status::Warn);
+    let said = detail(&report, "zellij-hidden");
+    assert!(
+        said.contains("`demo`") && said.contains("recorded in it: desk"),
+        "{said}"
+    );
+    assert!(
+        fix(&report, "zellij-hidden").contains("zellij delete-session --force 0123456789ab"),
+        "{}",
+        fix(&report, "zellij-hidden")
+    );
 }

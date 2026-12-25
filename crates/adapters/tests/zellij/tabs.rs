@@ -294,10 +294,14 @@ fn workspaces_list_tabs_only_with_project_sessions() {
         "session and tabs"
     );
 
-    let off = Recorder::answering(&["hw\n"]);
+    let off = Recorder::answering(&["hw\n", &ready()]);
     let found = host(&off, labels.path()).workspaces().unwrap();
     assert_eq!(found.len(), 1, "only the session");
-    assert_eq!(off.calls(), ["list-sessions -n"], "no list-tabs call");
+    assert_eq!(
+        off.calls(),
+        ["list-sessions -n", "-s hw action list-panes --json --all"],
+        "asked only whether it can be reached: no list-tabs call"
+    );
 }
 
 #[test]

@@ -525,6 +525,13 @@ fn resume_task(
             open_question,
         });
     }
+    if let Some(reason) = place::refused(store, env, task) {
+        return Ok(ResumedTask {
+            name,
+            outcome: TaskOutcome::Skipped { reason },
+            open_question,
+        });
+    }
     store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
     store.supersede_dead_session_asks_of(task.id, env.actor)?;
     let mode = parked_mode(opts, store.session_of(task.id)?.as_ref());

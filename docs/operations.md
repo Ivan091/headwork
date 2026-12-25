@@ -121,6 +121,20 @@ leads and tasks are tabs of one session named after the project, and the console
 project session or `headwork-control` is never killed by a close: only a task's own fallback session is
 (`docs/decisions/2026-12-17-tests-never-end-real-processes.md`).
 
+## A hidden Zellij session
+
+The finding `hidden-session` and the doctor check `zellij-hidden` mean a Zellij session was started from an administrator
+console, so headwork and your ordinary terminal cannot reach it (`docs/zellij.md`, "Administrator consoles"). While it
+holds the name headwork wants, the desk, a console or a task start stops with a message and no second session is made.
+
+1. Open a terminal as administrator.
+2. Run the command the finding names, `zellij delete-session --force <name or id>`. Everything running in that session
+   ends with it; `zellij attach <name or id>` from the same terminal shows what that is first.
+3. From an ordinary terminal, run the command that was refused again (`headwork control`, `headwork desk`). A task that ran
+   there comes back with `headwork resume`.
+
+Never start headwork from an administrator terminal: it refuses to create a session there.
+
 ## Items with no task
 
 A plain item of an agent that is `in_progress` with no live task and no open pull request for more than an hour raises the

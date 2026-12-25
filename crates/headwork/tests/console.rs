@@ -1099,3 +1099,25 @@ fn a_console_and_a_desk_start_load_the_plugin_written_to_the_home() {
             .all(|arg| arg.to_string_lossy() != "--plugin-dir")
     );
 }
+
+#[test]
+fn a_console_whose_place_a_newer_one_took_is_never_focused() {
+    let mut w = world();
+    w.console_row_named("console-1", "console", Some("surf-1"));
+    w.console_row_named("console-2", "console-2", Some("surf-1"));
+    let opened = focus_session(&mut w.store, &w.host, "console-1").unwrap();
+    assert_eq!(
+        opened,
+        ConsoleOpened::Running {
+            session: "console-1".to_owned()
+        }
+    );
+    assert!(
+        w.host
+            .calls()
+            .iter()
+            .all(|call| !call.starts_with("focus ")),
+        "{:?}",
+        w.host.calls()
+    );
+}

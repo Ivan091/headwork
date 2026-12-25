@@ -29,8 +29,11 @@ use headwork_core::{
 use headwork_store::{EVENT_LAUNCH_RETRY, LaunchRetry, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
 
-use super::close::{RemovalMode, finish, removal_status, remove_worktree, surface_present};
+use super::close::{
+    RemovalMode, finish, removal_status, remove_worktree, surface_not_lost, surface_present,
+};
 use super::exit::ExitTarget;
+use super::hidden::HiddenSession;
 use super::installs::InstallError;
 use super::lost::{self, LostCause, RUNNING};
 use super::resume::TaskOutcome;
@@ -394,6 +397,7 @@ pub fn tick_pass(
     };
     run.stage("host_loss", Run::host_loss)?;
     run.stage("rules", Run::rules)?;
+    run.stage("hidden_sessions", Run::hidden_sessions)?;
     run.stage("trust_prompts", Run::trust_prompts)?;
     run.stage("spawn_timeouts", Run::spawn_timeouts)?;
     run.stage("launch_retries", Run::launch_retries)?;
@@ -1177,7 +1181,12 @@ impl<'b> Run<'_, 'b> {
             };
             let actor = self.actor();
             let name = task.name.to_string();
-            if self.pane_exists(&task)? {
+            let exists = match self.pane_exists(&task) {
+                Ok(exists) => exists,
+                Err(error) if super::is_unreachable(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            if exists {
                 self.store.append_event(
                     actor,
                     Some(id),
@@ -1279,7 +1288,7 @@ impl<'b> Run<'_, 'b> {
                 .map(|w| WorkspaceId(w.to_owned()));
             let surface = SurfaceId(surface.to_owned());
             if super::close::foreign_label(self.env().host, task, &surface)?.is_none()
-                && surface_present(self.env().host, workspace.as_ref(), &surface)?
+                && surface_not_lost(self.env().host, workspace.as_ref(), &surface)?
             {
                 return Ok(true);
             }
@@ -1485,6 +1494,7 @@ impl<'b> Run<'_, 'b> {
             }
             let screen = match self.env().host.read_screen(&surface, 40) {
                 Ok(screen) => screen,
+                Err(error) if error.is_unreachable() => continue,
                 Err(error) => {
                     self.error(
                         &format!("trust-screen:{}", session.id),
@@ -1614,16 +1624,26 @@ impl<'b> Run<'_, 'b> {
             let surface = SurfaceId(surface.to_owned());
             let task = self.store.task(id)?;
             if self.report.host_up
-                && !super::close::skip_foreign(self.store, self.env(), &task, &surface)?
-                && surface_present(self.env().host, workspace.as_ref(), &surface)?
+                && let Err(error) = self.close_place(&task, shape, workspace.as_ref(), &surface)
+                && !super::is_unreachable(&error)
             {
-                super::close::close_surface_or_workspace(
-                    self.env(),
-                    shape,
-                    workspace.as_ref(),
-                    &surface,
-                )?;
+                return Err(error);
             }
+        }
+        Ok(())
+    }
+
+    fn close_place(
+        &self,
+        task: &Task,
+        shape: TaskShape<TaskId>,
+        workspace: Option<&WorkspaceId>,
+        surface: &SurfaceId,
+    ) -> Result<()> {
+        if !super::close::skip_foreign(self.store, self.env(), task, surface)?
+            && surface_present(self.env().host, workspace, surface)?
+        {
+            super::close::close_surface_or_workspace(self.env(), shape, workspace, surface)?;
         }
         Ok(())
     }
@@ -1684,8 +1704,11 @@ impl<'b> Run<'_, 'b> {
                 .filter(|_| !part)
                 .map(|w| WorkspaceId(w.to_owned()));
             let surface = SurfaceId(surface.to_owned());
-            if !surface_present(self.env().host, workspace.as_ref(), &surface)? {
-                return Ok(Some(LostCause::Pane));
+            match surface_not_lost(self.env().host, workspace.as_ref(), &surface) {
+                Ok(false) => return Ok(Some(LostCause::Pane)),
+                Ok(true) => {}
+                Err(error) if super::is_unreachable(&error) => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(None)
@@ -1709,6 +1732,31 @@ impl<'b> Run<'_, 'b> {
         super::place::record_host_events(self.store, env.host, env.actor, None)?;
         touched?;
         Ok(())
+    }
+
+    /// Keeps one `hidden-session` finding per host session this process cannot reach, naming the live sessions recorded
+    /// in it, and tells the user once.
+    fn hidden_sessions(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        let hidden = self.env().host.unreachable_sessions()?;
+        let places = self.store.live_places()?;
+        for session in hidden {
+            let detail = HiddenSession::of(&session, &places);
+            let is_new = self.standing(
+                &format!("hidden-session:{}", session.name()),
+                FindingId::HiddenSession,
+                None,
+                Status::Standing,
+                &serde_json::to_value(&detail)?,
+                None,
+            )?;
+            if is_new {
+                self.tell_user(FindingId::HiddenSession, &detail.notice())?;
+            }
+        }
+        self.sweep(FindingId::HiddenSession)
     }
 
     fn orphan_panes(&mut self) -> Result<()> {
@@ -2192,7 +2240,7 @@ impl<'b> Run<'_, 'b> {
             }
         }
         for id in self.store.tasks_in(TaskState::Closing)? {
-            self.close_one(id)?;
+            super::unless_unreachable(self.close_one(id))?;
         }
         self.sweep(FindingId::LeftoverProcess)
     }
@@ -2266,7 +2314,7 @@ impl<'b> Run<'_, 'b> {
                     )?;
                 }
                 if self.report.host_up && RUNNING.contains(&part.state) {
-                    self.stray_tab(&part, parent)?;
+                    super::unless_unreachable(self.stray_tab(&part, parent))?;
                 }
             }
         }

@@ -434,3 +434,129 @@ fn continuing_an_unknown_or_live_session_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_control_restart_from_an_administrator_console_fails_and_ends_nothing() {
+    let mut w = world();
+    w.live("d1", Role::Desk, "desk");
+    w.live("c1", Role::Console, "console");
+    w.host.run_elevated();
+    let processes = gone();
+    let error = w
+        .run(|store, env| control::restart_control(store, env, ending(&processes)))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("administrator console"),
+        "{error:#}"
+    );
+    assert!(processes.killed.borrow().is_empty(), "nothing is killed");
+    assert_eq!(w.host.calls(), ["ping"], "nothing is typed or ended");
+    for id in ["d1", "c1"] {
+        let (row, _) = w.store.session(id).unwrap().unwrap();
+        assert!(
+            row.host_surface.is_some() && row.state == headwork_core::SessionState::Starting,
+            "{id}: {row:?}"
+        );
+    }
+}
+
+fn elevated_desk(panes_in_its_session: usize) -> (World, headwork_store::SessionRow) {
+    let mut w = world();
+    w.live("d1", Role::Desk, "desk");
+    let (workspace, _) = w
+        .host
+        .ensure_workspace("headwork control", Path::new("."))
+        .unwrap();
+    let surfaces: Vec<_> = (0..panes_in_its_session)
+        .map(|_| w.host.add_restored_surface("headwork control"))
+        .collect();
+    w.store
+        .set_session_place(
+            "d1",
+            &Place {
+                workspace: workspace.as_str(),
+                surface: surfaces[0].as_str(),
+                pane: None,
+                kind: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.host.run_elevated();
+    let row = control::select(&mut w.store, Role::Desk, None, None).unwrap();
+    (w, row)
+}
+
+#[test]
+fn a_restart_from_an_administrator_console_of_the_only_pane_of_a_session_ends_nothing() {
+    let (mut w, row) = elevated_desk(1);
+    let processes = gone();
+    let before = w.host.calls().len();
+    let error = w
+        .run(|store, env| control::restart(store, env, ending(&processes), Role::Desk, &row, false))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("administrator console"),
+        "{error:#}"
+    );
+    assert!(processes.killed.borrow().is_empty(), "nothing is killed");
+    assert_eq!(
+        w.host.calls()[before..],
+        ["ping"],
+        "nothing is typed or ended"
+    );
+    let live = headwork::ops::console::live_sessions(&mut w.store, Role::Desk).unwrap();
+    assert_eq!(live.len(), 1, "{live:?}");
+}
+
+#[test]
+fn a_restart_from_an_administrator_console_goes_on_when_the_session_keeps_another_pane() {
+    let (mut w, row) = elevated_desk(2);
+    let processes = gone();
+    let done = w
+        .run(|store, env| control::restart(store, env, ending(&processes), Role::Desk, &row, false))
+        .unwrap();
+    assert_eq!(done.ended.len(), 1, "{done:?}");
+    assert_eq!(done.opened, ["desk"]);
+}
+
+#[test]
+fn a_restart_whose_control_session_may_not_be_opened_ends_nothing() {
+    let mut w = world();
+    w.host = FakeHost::new().with_control_session();
+    w.live("d1", Role::Desk, "desk");
+    w.host.refuse_opening("headwork-control");
+    let row = control::select(&mut w.store, Role::Desk, None, None).unwrap();
+    let processes = gone();
+    let one = w
+        .run(|store, env| control::restart(store, env, ending(&processes), Role::Desk, &row, false))
+        .unwrap_err();
+    let all = w
+        .run(|store, env| control::restart_control(store, env, ending(&processes)))
+        .unwrap_err();
+    for error in [one, all] {
+        assert!(
+            format!("{error:#}").contains("nothing was ended"),
+            "{error:#}"
+        );
+    }
+    assert_eq!(
+        w.host.calls(),
+        ["ping", "ping"],
+        "nothing is typed or ended"
+    );
+}
+
+#[test]
+fn an_elevated_restart_out_of_an_older_session_needs_only_the_shared_one() {
+    let mut w = world();
+    w.host = FakeHost::new().with_control_session();
+    w.live("d1", Role::Desk, "desk");
+    w.host.run_elevated();
+    let row = control::select(&mut w.store, Role::Desk, None, None).unwrap();
+    let processes = gone();
+    let done = w
+        .run(|store, env| control::restart(store, env, ending(&processes), Role::Desk, &row, false))
+        .unwrap();
+    assert_eq!(done.opened, ["desk"], "{done:?}");
+}

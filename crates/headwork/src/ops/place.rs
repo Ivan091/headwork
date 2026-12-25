@@ -23,7 +23,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use headwork_adapters::host::{PaneCell, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId};
+use headwork_adapters::host::{
+    HostError, PaneCell, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId,
+};
 use headwork_core::layout::{self, Cell, Placement};
 use headwork_core::{Actor, LayoutMode, PlaceKind, TaskShape};
 use headwork_store::{Place, Store, Task, TaskId};
@@ -229,6 +231,32 @@ pub(super) fn workspace_for(
         return Ok(ensured);
     };
     Ok((lead_workspace(store, env, parent)?, false))
+}
+
+/// Why the task's pane cannot be opened from this process, asked before anything about the task changes, so that it
+/// stays queued, parked or interrupted: its session is hidden, or creating it would hide it. Any other failure is left to
+/// the launch itself.
+pub(super) fn refused(store: &Store, env: &Env<'_>, task: &Task) -> Option<String> {
+    let asked = || -> Result<()> {
+        if let TaskShape::Part { parent } = task.shape {
+            lead_workspace(store, env, parent)?;
+        } else {
+            let title = workspace_title(store, env, task)?;
+            let full = task.name.to_string();
+            let accepted = [title.as_str(), full.as_str()];
+            if recorded_workspace_titled(store, env, task, &accepted)?.is_none() {
+                env.host
+                    .check_can_open(Some(task.project().as_str()), &title)?;
+            }
+        }
+        Ok(())
+    };
+    let error = asked().err()?;
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<HostError>())
+        .any(HostError::forbids_fallback)
+        .then(|| format!("{error:#}"))
 }
 
 /// Records the notes the host collected (a session reset, a tab that fell back to a session) as `host-session-reset`

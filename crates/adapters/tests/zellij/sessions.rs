@@ -361,7 +361,11 @@ fn a_session_that_ended_while_its_panes_were_listed_has_no_surfaces() {
     );
     assert_eq!(
         recorder.calls(),
-        ["-s hw action list-panes --json --all", "list-sessions -n"],
+        [
+            "-s hw action list-panes --json --all",
+            "list-sessions -n",
+            "list-sessions -n"
+        ],
         "calls"
     );
 }

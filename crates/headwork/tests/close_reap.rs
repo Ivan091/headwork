@@ -214,14 +214,9 @@ fn a_close_leaves_a_pane_alone_that_the_host_numbered_again_and_a_new_place_clea
         )
         .unwrap();
     assert_eq!(
-        w.store
-            .session_of(beta.id)
-            .unwrap()
-            .unwrap()
-            .host_surface
-            .as_deref(),
-        Some(surface.as_str()),
-        "a live session keeps its place"
+        w.store.session_of(beta.id).unwrap().unwrap().host_surface,
+        None,
+        "the newest placement takes the surface from a live session"
     );
     let env = env!(w);
     let report = close(&mut w.store, &env, alpha.id, None).unwrap();

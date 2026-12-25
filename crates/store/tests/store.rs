@@ -3535,3 +3535,105 @@ fn the_park_cause_migration_reads_the_old_notes_of_parked_jobs() {
         .unwrap();
     assert_eq!(stored, None);
 }
+
+#[test]
+fn the_newest_placement_of_a_surface_wins_over_an_older_live_session() {
+    let (mut store, _) = store();
+    let record = |store: &mut Store, id: &str| {
+        store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role: Role::Console,
+                    rc_name: id.to_owned(),
+                    host: "zellij".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+    };
+    let held = |store: &Store, id: &str| {
+        let (row, _) = store.session(id).unwrap().unwrap();
+        (row.host_workspace, row.host_surface)
+    };
+    let place = Place {
+        workspace: "ws-1",
+        surface: "surf-1",
+        pane: None,
+        kind: None,
+    };
+    record(&mut store, "older");
+    record(&mut store, "newer");
+    store
+        .set_session_place("older", &place, Actor::User)
+        .unwrap();
+    store
+        .set_session_place("newer", &place, Actor::User)
+        .unwrap();
+    assert_eq!(held(&store, "older"), (None, None), "the older lost it");
+    let taken: Vec<_> = store
+        .events(EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == headwork_store::EVENT_PLACE_TAKEN)
+        .collect();
+    assert_eq!(taken.len(), 1, "{taken:?}");
+    assert_eq!(taken[0].session_id.as_deref(), Some("older"), "whose");
+    assert_eq!(
+        taken[0].data,
+        serde_json::json!({ "surface": "surf-1", "by": "newer" })
+    );
+    store
+        .set_session_surface("older", "surf-1", Actor::User)
+        .unwrap();
+    assert_eq!(held(&store, "older"), (None, None), "not taken back");
+    assert_eq!(held(&store, "newer").1.as_deref(), Some("surf-1"), "kept");
+    record(&mut store, "newest");
+    store
+        .set_session_surface("newest", "surf-1", Actor::User)
+        .unwrap();
+    assert_eq!(held(&store, "newest").1.as_deref(), Some("surf-1"), "taken");
+    assert_eq!(held(&store, "newer"), (None, None), "the newer lost it");
+}
+
+#[test]
+fn a_resumed_console_takes_its_surface_back_from_a_later_recorded_row() {
+    let (mut store, _) = store();
+    for id in ["resumed", "later"] {
+        store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role: Role::Console,
+                    rc_name: id.to_owned(),
+                    host: "zellij".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+    }
+    let surface = |store: &Store, id: &str| store.session(id).unwrap().unwrap().0.host_surface;
+    store
+        .set_session_surface("later", "surf-1", Actor::User)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    store.session_resumed("resumed", Actor::User).unwrap();
+    store
+        .set_session_surface("resumed", "surf-1", Actor::User)
+        .unwrap();
+    assert_eq!(
+        surface(&store, "resumed").as_deref(),
+        Some("surf-1"),
+        "taken back"
+    );
+    assert_eq!(surface(&store, "later"), None, "the later row lost it");
+}

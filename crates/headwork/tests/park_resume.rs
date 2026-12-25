@@ -20,7 +20,7 @@ use headwork::ops::launch::{StartMode, claude_command, first_prompt};
 use headwork::ops::park::{ParkOptions, RecapSource, park};
 use headwork::ops::recap::mechanical;
 use headwork::ops::resume::{ResumeOptions, TaskOutcome, last_mode, resume};
-use headwork::ops::spawn::{SpawnRequest, pump, spawn};
+use headwork::ops::spawn::{Outcome, SpawnRequest, pump, spawn};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{SurfaceState, TerminalHost};
 use headwork_adapters::proc::is_alive;
@@ -1116,9 +1116,17 @@ fn park_leaves_a_program_that_took_a_sessions_pid_over_alone() {
 #[test]
 fn park_leaves_a_pane_alone_that_the_host_numbered_again_for_another_task() {
     let mut w = world();
-    let (sand, _, _) = w.working("sand");
+    let (sand, session, _) = w.working("sand");
+    let (row, _) = w.store.session(&session).unwrap().unwrap();
     w.host.reset_numbering("elsewhere");
     let (rock, _, _) = w.working("rock");
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET host_workspace = ?1, host_surface = ?2 WHERE id = ?3",
+            rusqlite::params![row.host_workspace, row.host_surface, session],
+        )
+        .unwrap();
     let env = env!(w);
     park(&mut w.store, &env, quick(200)).unwrap();
     let skipped = |task: &Task| {
@@ -3754,4 +3762,204 @@ fn a_job_headwork_parked_then_stopped_by_its_session_is_left_by_a_resume() {
     assert!(report.jobs.is_empty(), "{report:?}");
     assert_eq!(report.stopped.len(), 1, "{report:?}");
     assert_eq!(w.store.job(id).unwrap().unwrap().state, JobState::Parked);
+}
+
+fn queued_task(w: &mut World, slug: &str) -> Task {
+    let new = NewTask {
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: headwork_core::MergeMode::Ask,
+        },
+        brief_path: w.brief.display().to_string(),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape: TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    w.store.create_task(&w.config, &new, Actor::User).unwrap()
+}
+
+#[test]
+fn a_queued_task_whose_session_may_not_be_opened_stays_queued() {
+    let mut w = world();
+    let task = queued_task(&mut w, "sand");
+    w.host.refuse_opening("demo");
+    let env = env!(w);
+    let pumped = pump(&mut w.store, &env).unwrap();
+    assert!(
+        matches!(&pumped[0].outcome, Outcome::Waiting { reason } if reason.contains("administrator")),
+        "{pumped:?}"
+    );
+    assert_eq!(w.state(&task), TaskState::Queued);
+}
+
+#[test]
+fn a_resume_whose_session_may_not_be_opened_leaves_the_task_as_it_is() {
+    for parked in [true, false] {
+        let mut w = world();
+        let (task, session, pid) = w.working("sand");
+        if parked {
+            let env = env!(w);
+            park(&mut w.store, &env, quick(200)).unwrap();
+        } else {
+            w.crash(&task, pid);
+        }
+        let before = w.state(&task);
+        w.host
+            .close_workspace(&headwork_adapters::host::WorkspaceId(workspace_of(
+                &w, &task,
+            )))
+            .unwrap();
+        w.host.refuse_opening("demo");
+        let claude_dir = claude_dir_with(&w, &[&session]);
+        let env = env!(w);
+        let report = resume(
+            &mut w.store,
+            &env,
+            &ResumeOptions {
+                logon: false,
+                wait_for_host: Duration::ZERO,
+                claude_dir,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(&report.tasks[0].outcome, TaskOutcome::Skipped { reason } if reason.contains("administrator")),
+            "{report:?}"
+        );
+        assert_eq!(w.state(&task), before, "parked: {parked}");
+    }
+}
+
+#[test]
+fn a_resume_into_its_open_recorded_workspace_asks_for_no_new_session() {
+    let mut w = world();
+    let (task, session, pid) = w.working("sand");
+    w.crash(&task, pid);
+    let workspace = workspace_of(&w, &task);
+    w.host.refuse_opening("demo");
+    let report = resume_report(&mut w, &[&session]);
+    assert!(
+        matches!(report.tasks[0].outcome, TaskOutcome::Fresh { .. }),
+        "{report:?}"
+    );
+    assert_eq!(workspace_of(&w, &task), workspace);
+}
+
+fn hide_workspace(w: &World, workspace: String) {
+    w.host.hide(
+        &headwork_adapters::host::WorkspaceId(workspace.clone()),
+        headwork_adapters::host::UnreachableSession {
+            listed: "0123456789ab".to_owned(),
+            cached_name: Some(workspace),
+            shares_name: false,
+            command: "zellij delete-session --force 0123456789ab".to_owned(),
+        },
+    );
+}
+
+#[test]
+fn a_resume_of_a_task_whose_recorded_workspace_is_hidden_leaves_it_parked() {
+    let mut w = world();
+    let (task, session, _) = w.working("sand");
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    hide_workspace(&w, workspace_of(&w, &task));
+    let sessions = w.store.sessions_of_task(task.id).unwrap();
+    let claude_dir = claude_dir_with(&w, &[&session]);
+    let env = env!(w);
+    let report = resume(
+        &mut w.store,
+        &env,
+        &ResumeOptions {
+            logon: false,
+            wait_for_host: Duration::ZERO,
+            claude_dir,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(&report.tasks[0].outcome, TaskOutcome::Skipped { reason } if reason.contains("administrator")),
+        "{report:?}"
+    );
+    assert_eq!(w.state(&task), TaskState::Parked);
+    assert_eq!(
+        format!("{:?}", w.store.sessions_of_task(task.id).unwrap()),
+        format!("{sessions:?}"),
+        "no session is ended or recorded"
+    );
+}
+
+#[test]
+fn a_queued_task_whose_recorded_workspace_is_hidden_stays_queued() {
+    let mut w = world();
+    let task = queued_task(&mut w, "sand");
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: "earlier".to_owned(),
+                task_id: Some(task.id),
+                role: headwork_core::Role::Worker,
+                rc_name: task.name.to_string(),
+                host: "zellij".to_owned(),
+                host_workspace: Some("ws-earlier".to_owned()),
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    hide_workspace(&w, "ws-earlier".to_owned());
+    let env = env!(w);
+    let pumped = pump(&mut w.store, &env).unwrap();
+    assert!(
+        matches!(&pumped[0].outcome, Outcome::Waiting { reason } if reason.contains("administrator")),
+        "{pumped:?}"
+    );
+    assert_eq!(w.state(&task), TaskState::Queued);
+    assert_eq!(w.store.sessions_of_task(task.id).unwrap().len(), 1);
+}
+
+#[test]
+fn park_goes_on_when_the_pane_of_one_session_is_hidden() {
+    let mut w = world_with("\n[layout]\nmode = \"workspaces\"\n");
+    let (sand, _, _) = w.working("sand");
+    let (mist, _, _) = w.working("mist");
+    let workspace = workspace_of(&w, &sand);
+    assert_ne!(workspace, workspace_of(&w, &mist), "one hidden, one not");
+    w.host.hide(
+        &headwork_adapters::host::WorkspaceId(workspace.clone()),
+        headwork_adapters::host::UnreachableSession {
+            listed: "0123456789ab".to_owned(),
+            cached_name: Some(workspace),
+            shares_name: false,
+            command: "zellij delete-session --force 0123456789ab".to_owned(),
+        },
+    );
+    let env = env!(w);
+    let report = park(&mut w.store, &env, quick(200)).unwrap();
+    let problem = |task: &Task| {
+        report
+            .sessions
+            .iter()
+            .find(|session| session.name == task.name.to_string())
+            .unwrap()
+            .problem
+            .clone()
+    };
+    assert!(
+        problem(&sand).is_some_and(|problem| problem.contains("administrator console")),
+        "{report:?}"
+    );
+    assert_eq!(problem(&mist), None, "{report:?}");
+    assert_eq!(w.state(&sand), TaskState::Parked);
+    assert_eq!(w.state(&mist), TaskState::Parked);
 }
