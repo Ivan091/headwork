@@ -666,6 +666,22 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_ends_at_the_next_move_of_its_own_task() {
+        let store = store();
+        moved(&store, "2026-12-09T10:00:00.000Z", 1, "interrupted");
+        moved(&store, "2026-12-09T10:05:00.000Z", 2, "spawning");
+        moved(&store, "2026-12-09T12:00:00.000Z", 1, "working");
+        moved(&store, "2026-12-09T12:05:00.000Z", 2, "working");
+        assert_eq!(
+            waits(&store, "2026-12-20T00:00:00.000Z"),
+            [
+                wait("2026-12-07", "demo-a", "interrupted", false),
+                wait("2026-12-07", "demo-b", "spawning", false),
+            ]
+        );
+    }
+
+    #[test]
     fn a_wait_across_a_weeks_end_counts_in_the_week_it_began() {
         let store = store();
         moved(&store, "2026-12-13T23:50:00.000Z", 1, "interrupted");

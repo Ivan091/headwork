@@ -678,7 +678,9 @@ mod tests {
                  INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
                      VALUES (1, 'demo', 'a', 'code', 'failed', 'sonnet', 'b.md', 'now', 'now');
                  INSERT INTO events (at, actor, task_id, type, data)
-                     VALUES ('2026-12-09T10:00:00.000Z', 'tick', 1, 'transition', '{\"to\":\"failed\"}');
+                     VALUES ('2026-12-09T10:00:00.000Z', 'tick', 1, 'transition', '{\"to\":\"failed\"}'),
+                            ('2026-12-09T11:00:00.000Z', 'tick', 1, 'transition', '{\"to\":\"closing\"}'),
+                            ('2026-12-09T12:00:00.000Z', 'tick', 1, 'transition', '{\"to\":\"closed\"}');
                  INSERT INTO asks (task_id, kind, question, options, state, created_at)
                      VALUES (1, 'question', 'q', '[]', 'open', '2026-12-09T10:10:00.000Z');",
             )
@@ -690,11 +692,17 @@ mod tests {
             .find(|week| week.monday == "2026-12-07")
             .expect("the week of the wait");
         let json = serde_json::to_value(week).expect("json");
-        assert_eq!(json["projects"][0]["long_waits"], 1, "the open wait");
-        assert_eq!(json["projects"][0]["long_waits_asked"], 1, "and its ask");
+        assert_eq!(json["projects"][0]["long_waits"], 2, "both waits");
+        assert_eq!(
+            json["projects"][0]["long_waits_asked"], 1,
+            "only the first has an ask"
+        );
         let text = week_markdown(week);
-        assert!(text.contains("| long waits |"), "{text}");
-        assert!(text.contains("| demo |"), "{text}");
+        assert!(text.contains("| lost sessions | long waits |"), "{text}");
+        assert!(
+            text.contains("| demo | 0 | 0 of 0 (-) | - | - | 0.0 (0 gaps) | 0 | 0 | 2 | - |"),
+            "{text}"
+        );
     }
 
     #[test]
