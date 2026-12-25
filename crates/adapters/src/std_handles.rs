@@ -8,6 +8,13 @@
 ///
 /// Call it first in `main`, before any thread or child starts. A handle that is missing or cannot be duplicated stays as
 /// it is, so a failure never fails the command. `Stdio::inherit()` keeps working: std makes its own copy for that child.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "only the Windows body has work to do"
+    )
+)]
 pub fn keep_from_children() {
     #[cfg(windows)]
     windows::keep_from_children();
