@@ -74,7 +74,6 @@ fn passing_triggers() -> Vec<Trigger> {
         Trigger::SessionStarted(LIVE),
         Trigger::SpawnTimedOut,
         Trigger::LaunchFailed,
-        Trigger::RetryLaunch,
         Trigger::AskOpened,
         Trigger::AskAnswered,
         Trigger::ReviewOpened { repo_allowed: true },
@@ -854,7 +853,6 @@ fn trigger() -> impl Strategy<Value = Trigger> {
         }),
         Just(Trigger::SpawnTimedOut),
         Just(Trigger::LaunchFailed),
-        Just(Trigger::RetryLaunch),
         Just(Trigger::ForceClose),
         Just(Trigger::AskOpened),
         Just(Trigger::AskAnswered),
@@ -985,7 +983,6 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
         }
         Trigger::SpawnTimedOut
         | Trigger::LaunchFailed
-        | Trigger::RetryLaunch
         | Trigger::ForceClose
         | Trigger::AskOpened
         | Trigger::AskAnswered
@@ -1044,18 +1041,6 @@ fn the_analysis_unfinished_refusal_names_its_rule_and_the_way_out() {
     assert!(text.starts_with("analysis-unfinished:"), "{text}");
     assert!(text.contains("`analysis_finish`"), "{text}");
     assert!(text.contains("before `done`"), "{text}");
-}
-
-#[test]
-fn a_failed_launch_goes_back_to_the_queue_keeping_its_park_marker() {
-    let failed = TaskSnapshot {
-        state: S::Failed,
-        state_before_park: Some(S::Working),
-        keep: false,
-    };
-    let step = apply(&failed, &Trigger::RetryLaunch).unwrap();
-    assert_eq!(step.to, S::Queued);
-    assert_eq!(step.state_before_park, Some(S::Working));
 }
 
 #[test]

@@ -820,8 +820,12 @@ fn spawn_reuses_a_leftover_empty_branch_but_not_one_with_work() {
     let (rock, _) = spawn_task(&mut w, "rock", false, false);
     assert_eq!(
         w.store.task(rock.id).unwrap().state,
-        TaskState::Failed,
-        "a branch with work is never reset"
+        TaskState::Spawning,
+        "a start error decides nothing"
+    );
+    assert!(
+        event_kinds(&w.store, &rock).contains(&"launch-error".to_owned()),
+        "a branch with work is never reset, and the refusal is logged"
     );
     assert!(!w.dir.path().join("demo-rock").exists(), "no worktree");
     assert!(branch_exists(&w.main, "rock"), "and stays");
@@ -2000,6 +2004,7 @@ fn a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged() {
     let error = headwork::ops::launch::launch(
         &w.home,
         task.id,
+        Some(&session.id),
         headwork::ops::launch::StartMode::Fresh { crash: true },
     )
     .unwrap_err();

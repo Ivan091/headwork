@@ -252,15 +252,15 @@ fn spawn_makes_the_worktree_the_workspace_and_the_launcher_pane() {
         "{calls:?}"
     );
     let pane = w.host.panes().unwrap().into_iter().next().unwrap();
+    let session = w.store.session_of(task.id).unwrap().unwrap();
     assert!(
         pane.command.starts_with(&format!(
-            "S:/bin/headwork.exe launch --task {} --home ",
-            task.id
+            "S:/bin/headwork.exe launch --task {} --session {} --home ",
+            task.id, session.id
         )),
         "{}",
         pane.command
     );
-    let session = w.store.session_of(task.id).unwrap().unwrap();
     assert_eq!(
         session.state,
         SessionState::Starting,
@@ -309,12 +309,16 @@ fn main_checkout_tasks_need_no_worktree_and_share_the_workspace() {
 }
 
 #[test]
-fn a_failing_worktree_command_fails_the_task_and_logs_why() {
+fn a_failing_worktree_command_leaves_the_start_unconfirmed_and_logs_why() {
     let mut w = world("echo cannot make {slug} >&2; exit 4");
     let (task, pumped) = w.spawn("sand", false);
-    assert_eq!(task.state, TaskState::Failed, "failed");
+    assert_eq!(
+        task.state,
+        TaskState::Spawning,
+        "a start error decides nothing"
+    );
     assert!(
-        matches!(pumped.first().map(|p| &p.outcome), Some(Outcome::Failed { error }) if error.contains("cannot make sand")),
+        matches!(pumped.first().map(|p| &p.outcome), Some(Outcome::Unconfirmed { error }) if error.contains("cannot make sand")),
         "{pumped:?}"
     );
     let events = w
@@ -466,7 +470,7 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
 }
 
 #[test]
-fn exited_ends_the_session_and_fails_a_session_that_never_got_going() {
+fn exited_ends_the_session_and_leaves_a_task_that_never_got_going_spawning() {
     let mut w = world("builtin");
     let (task, _) = w.spawn("sand", false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
@@ -481,8 +485,8 @@ fn exited_ends_the_session_and_fails_a_session_that_never_got_going() {
     assert_eq!(row.exit_code, Some(3), "with claude's exit code");
     assert_eq!(
         w.store.task(task.id).unwrap().state,
-        TaskState::Failed,
-        "a spawning task fails"
+        TaskState::Spawning,
+        "left for the tick to start once more"
     );
 }
 
@@ -523,8 +527,8 @@ fn the_exited_command_does_the_launchers_exit_work() {
     );
     assert_eq!(
         w.store.task(task.id).unwrap().state,
-        TaskState::Failed,
-        "a spawning task fails"
+        TaskState::Spawning,
+        "left for the tick to start once more"
     );
 }
 
@@ -1570,7 +1574,11 @@ fn a_part_is_refused_when_its_leads_workspace_is_gone() {
         .close_workspace(&WorkspaceId(workspace_of(&w, &lead)))
         .unwrap();
     let review = w.part(&lead, "review");
-    assert_eq!(review.state, TaskState::Failed, "not started elsewhere");
+    assert_eq!(
+        review.state,
+        TaskState::Spawning,
+        "a start error decides nothing"
+    );
     let calls = w.host.calls();
     assert_eq!(
         calls

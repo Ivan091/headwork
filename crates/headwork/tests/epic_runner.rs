@@ -1006,7 +1006,7 @@ const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktr
     extra_writable = [{ path = \"@DIR@/shared\", kinds = [\"code\"] }]\n";
 
 #[test]
-fn a_child_whose_pane_cannot_open_is_blocked_as_failed_to_start() {
+fn a_child_is_blocked_only_once_its_unconfirmed_start_times_out() {
     let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
     let epic = rig.epic_in("broken", "Broken epic");
     let piece = rig.child(epic, "Broken piece", &[]);
@@ -1015,14 +1015,21 @@ fn a_child_whose_pane_cannot_open_is_blocked_as_failed_to_start() {
     assert!(
         pumped
             .iter()
-            .any(|line| matches!(line.outcome, Outcome::Failed { .. })),
+            .any(|line| matches!(line.outcome, Outcome::Unconfirmed { .. })),
         "{pumped:?}"
     );
+    let task = rig.task_of(piece).unwrap();
+    assert_eq!(task.state, TaskState::Spawning);
+    assert_eq!(rig.status(piece), BacklogStatus::InProgress);
+    rig.store
+        .transition(task.id, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
+    rig.pump();
     let block = rig.status(piece).block().cloned().unwrap();
     assert_eq!(block.reason, BlockReason::TaskLost);
     assert_eq!(
         block.note.as_deref(),
-        Some(format!("task broken-e{epic}-{piece}-piece failed to start").as_str())
+        Some(format!("task broken-e{epic}-{piece}-piece failed").as_str())
     );
 }
 

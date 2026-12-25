@@ -22,9 +22,9 @@ use headwork_core::backlog::{
 };
 use headwork_core::{
     Actor, Config, MachineMode, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskShape,
-    TaskState, Trigger,
+    TaskState,
 };
-use headwork_store::{BacklogEdit, Dispatch, ItemShape, LaunchFailure, Store, Task};
+use headwork_store::{BacklogEdit, Dispatch, ItemShape, Store, Task};
 
 const EXE: &str = "S:/bin/headwork.exe";
 
@@ -383,32 +383,6 @@ fn a_resume_starts_the_waiting_items_in_order_under_the_cap() {
     assert_eq!(w.status(ids[1]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
     assert_eq!(w.status(ids[3]), BacklogStatus::Backlog);
-}
-
-#[test]
-fn a_launch_retry_requeues_the_task_and_the_pause_keeps_it_queued() {
-    let mut w = world();
-    let task = w.spawn("flaky", TaskHolds::default()).unwrap();
-    assert_eq!(w.state("flaky"), TaskState::Spawning);
-    w.store
-        .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
-        .unwrap();
-    w.pause();
-    w.store
-        .retry_launch(
-            task.id,
-            Actor::Tick,
-            &LaunchFailure {
-                error: "host timed out".to_owned(),
-                host_timeout: true,
-                failed_age_s: 5,
-            },
-        )
-        .unwrap();
-    assert_eq!(w.state("flaky"), TaskState::Queued);
-    assert_eq!(started(&w.pump()).len(), 0);
-    assert_eq!(w.state("flaky"), TaskState::Queued);
-    assert_eq!(started(&w.resume()), ["demo-flaky"]);
 }
 
 #[test]

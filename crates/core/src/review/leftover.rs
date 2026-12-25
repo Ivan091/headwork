@@ -122,106 +122,66 @@ mod tests {
     }
 
     #[test]
-    fn unstarted_steps() {
+    fn only_nothing_left_to_review_cancels() {
         let cases = [
             (
                 facts(TaskState::Merged, 0, 0),
-                UnstartedStep::Cancel,
+                true,
                 "merged lead, no PR recorded",
             ),
             (
                 facts(TaskState::Merged, 1, 0),
-                UnstartedStep::Cancel,
+                true,
                 "merged lead, stale open PR",
             ),
             (
                 facts(TaskState::Working, 0, 1),
-                UnstartedStep::Cancel,
+                true,
                 "working lead, its PR merged",
             ),
-            (
-                facts(TaskState::InReview, 0, 2),
-                UnstartedStep::Cancel,
-                "every PR merged",
-            ),
+            (facts(TaskState::InReview, 0, 2), true, "every PR merged"),
             (
                 facts(TaskState::InReview, 1, 1),
-                UnstartedStep::Start,
+                false,
                 "one merged, one still open",
             ),
-            (
-                facts(TaskState::InReview, 1, 0),
-                UnstartedStep::Start,
-                "PR open",
-            ),
+            (facts(TaskState::InReview, 1, 0), false, "PR open"),
             (
                 facts(TaskState::InReview, 0, 0),
-                UnstartedStep::Start,
+                false,
                 "in review, PR not recorded yet",
             ),
             (
                 facts(TaskState::Working, 1, 0),
-                UnstartedStep::Wait,
+                false,
                 "working with a PR open",
             ),
-            (
-                facts(TaskState::Working, 0, 0),
-                UnstartedStep::Wait,
-                "working, no PR",
-            ),
+            (facts(TaskState::Working, 0, 0), false, "working, no PR"),
             (
                 given_up(TaskState::Working, 0),
-                UnstartedStep::Cancel,
+                true,
                 "working, no PR, past the give-up time",
             ),
             (
                 given_up(TaskState::Working, 1),
-                UnstartedStep::Wait,
+                false,
                 "working, a closed PR recorded, past the give-up time",
             ),
             (
                 given_up(TaskState::Interrupted, 0),
-                UnstartedStep::Wait,
+                false,
                 "interrupted, no PR, past the give-up time",
             ),
-            (
-                facts(TaskState::Interrupted, 1, 0),
-                UnstartedStep::Wait,
-                "interrupted",
-            ),
-            (
-                facts(TaskState::Parked, 1, 0),
-                UnstartedStep::Wait,
-                "parked",
-            ),
-            (
-                facts(TaskState::NeedsUser, 1, 0),
-                UnstartedStep::Wait,
-                "asking the user",
-            ),
-            (
-                facts(TaskState::Closing, 0, 1),
-                UnstartedStep::Wait,
-                "closing",
-            ),
-            (
-                facts(TaskState::Dropped, 0, 1),
-                UnstartedStep::Wait,
-                "dropped",
-            ),
-            (
-                facts(TaskState::Failed, 0, 0),
-                UnstartedStep::Wait,
-                "failed",
-            ),
-            (
-                facts(TaskState::Closed, 0, 1),
-                UnstartedStep::Wait,
-                "closed",
-            ),
+            (facts(TaskState::Interrupted, 1, 0), false, "interrupted"),
+            (facts(TaskState::Parked, 1, 0), false, "parked"),
+            (facts(TaskState::NeedsUser, 1, 0), false, "asking the user"),
+            (facts(TaskState::Closing, 0, 1), false, "closing"),
+            (facts(TaskState::Dropped, 0, 1), false, "dropped"),
+            (facts(TaskState::Failed, 0, 0), false, "failed"),
+            (facts(TaskState::Closed, 0, 1), false, "closed"),
         ];
         for (facts, want, why) in cases {
-            assert_eq!(unstarted_step(facts), want, "{why}");
+            assert_eq!(cancels_unstarted(facts), want, "{why}");
         }
     }
 }

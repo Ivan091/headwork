@@ -2580,20 +2580,24 @@ fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
         report.backlog
     );
     let newest = w.store.backlog_item(item).unwrap().task.unwrap();
-    assert_eq!(newest.state, TaskState::Failed, "{:?}", report.backlog);
+    assert_eq!(newest.state, TaskState::Spawning, "{:?}", report.backlog);
+    w.store
+        .transition(
+            headwork_store::TaskId(newest.id),
+            &Trigger::SpawnTimedOut,
+            Actor::Tick,
+        )
+        .unwrap();
+    let blocked = w.store.backlog_item(item).unwrap().draft.status;
+    assert_eq!(
+        blocked.block().map(|block| block.reason),
+        Some(headwork_core::backlog::BlockReason::TaskLost),
+        "{blocked:?}"
+    );
     let second = resume_report(&mut w, &[]);
     assert!(second.backlog.respawned.is_empty(), "{:?}", second.backlog);
     assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
-    assert!(
-        second
-            .backlog
-            .blocked
-            .iter()
-            .any(|entry| entry.item == item
-                && entry.why == headwork_core::backlog::NotRespawned::Spent),
-        "{:?}",
-        second.backlog
-    );
+    assert_eq!(w.store.backlog_item(item).unwrap().draft.status, blocked);
 }
 
 #[test]
@@ -4001,4 +4005,133 @@ fn a_resume_with_an_unread_session_records_that_its_panes_went_unchecked() {
     assert_eq!(unchecked.len(), 1, "{unchecked:?}");
     assert_eq!(unchecked[0]["sessions"][0]["session"], other.as_str());
     assert_eq!(unchecked[0]["sessions"][0]["reason"], "timed out");
+}
+
+fn launch_argv_of(w: &World, task: &Task, session: &str) -> String {
+    let wanted = format!("launch --task {} --session {session} ", task.id);
+    let mut found: Vec<String> = panes_of(w)
+        .into_iter()
+        .filter(|command| command.contains(&wanted))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "one launcher pane for {}: {found:?}",
+        task.name
+    );
+    found.remove(0)
+}
+
+fn assert_launch_refused(w: &World, task: &Task, opened_for: &str, newest: &str) {
+    let state = w.state(task);
+    let error = headwork::ops::launch::launch(&w.home, task.id, Some(opened_for), StartMode::New)
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("was given up"), "{error:#}");
+    let events = w
+        .store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 100,
+        })
+        .unwrap();
+    let refused: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "late-launch-refused")
+        .collect();
+    assert_eq!(refused.len(), 1, "{events:?}");
+    assert_eq!(refused[0].data["newest_session"], newest, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != "build" && event.kind != "launch-error"),
+        "nothing was started: {events:?}"
+    );
+    let row = w.store.session_of(task.id).unwrap().unwrap();
+    assert_eq!((row.launcher_pid, row.claude_pid), (None, None), "{row:?}");
+    assert_eq!(w.state(task), state, "the refusal moves nothing");
+}
+
+fn spawned(w: &mut World, slug: &str) -> (Task, String) {
+    let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: headwork_core::MergeMode::Ask,
+        },
+        brief: &w.brief,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        epic: None,
+    };
+    let env = env!(w);
+    let task = spawn(&mut w.store, &env, &request).unwrap().0;
+    let session = w.store.session_of(task.id).unwrap().unwrap().id;
+    (task, session)
+}
+
+#[test]
+fn a_launcher_of_a_superseded_session_is_refused_and_starts_nothing() {
+    let mut w = world();
+    let (task, first) = spawned(&mut w, "late");
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: "the-second-start".to_owned(),
+                task_id: Some(task.id),
+                role: headwork_core::Role::Worker,
+                rc_name: task.name.to_string(),
+                host: "zellij".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_launch_refused(&w, &task, &first, "the-second-start");
+}
+
+#[test]
+fn a_launcher_of_a_failed_task_is_refused_and_starts_nothing() {
+    let mut w = world();
+    let (task, session) = spawned(&mut w, "given-up");
+    w.store
+        .transition(task.id, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
+    assert_eq!(w.state(&task), TaskState::Failed);
+    assert_launch_refused(&w, &task, &session, &session);
+}
+
+#[test]
+fn a_queue_start_without_a_recap_passes_no_fresh_and_a_resume_names_the_newest_session_fresh() {
+    let mut w = world();
+    let (task, first, _) = w.working("argv");
+    let start = launch_argv_of(&w, &task, &first);
+    assert!(
+        start.contains(&format!(
+            "launch --task {} --session {first} --home ",
+            task.id
+        )),
+        "{start}"
+    );
+    assert!(!start.contains("--fresh"), "{start}");
+    park_and_resume(&mut w, &first);
+    let newest = w.store.session_of(task.id).unwrap().unwrap().id;
+    assert_ne!(newest, first, "a resume opens a new session");
+    let resumed = launch_argv_of(&w, &task, &newest);
+    assert!(
+        resumed.contains(&format!(
+            "launch --task {} --session {newest} --fresh --home ",
+            task.id
+        )),
+        "{resumed}"
+    );
 }

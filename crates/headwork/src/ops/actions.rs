@@ -1366,20 +1366,65 @@ mod tests {
         assert!(refused.body.get("error").is_none(), "{}", refused.body);
     }
 
-    fn failed_pane(name: &str) -> Pumped {
+    fn failed_start(name: &str) -> Pumped {
         Pumped {
             name: name.to_owned(),
-            outcome: Outcome::Failed {
+            outcome: Outcome::Errored {
+                task: TaskId(1),
                 error: "zellij is not running".to_owned(),
+                host_cannot_run: false,
+            },
+        }
+    }
+
+    fn unconfirmed(name: &str) -> Pumped {
+        Pumped {
+            name: name.to_owned(),
+            outcome: Outcome::Unconfirmed {
+                error: "zellij did not answer".to_owned(),
             },
         }
     }
 
     #[test]
-    fn only_the_writes_own_failed_pane_answers_500_and_another_tasks_warns() {
+    fn a_start_that_is_not_confirmed_yet_is_neither_a_problem_nor_a_warning() {
+        let queue = || vec![unconfirmed("demo-task"), unconfirmed("demo-new")];
+        let answers = [
+            changed(&Change {
+                spawned: Some(backlog::Started {
+                    queue: queue(),
+                    ..started(1)
+                }),
+                ..plain_change()
+            }),
+            retried(&retry_of(queue())),
+            analyzed(&[AnalyzeResult {
+                item: 4,
+                spawned: Some(backlog::Started {
+                    queue: queue(),
+                    ..started(4)
+                }),
+                refused: None,
+            }]),
+        ];
+        for answer in answers {
+            let answer = answer.unwrap();
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert!(answer.body.get("error").is_none(), "{}", answer.body);
+            assert!(answer.body.get("warning").is_none(), "{}", answer.body);
+        }
+        let action = acted().pumped(Ok(queue()));
+        assert!(
+            action.problems.is_empty() && action.warnings.is_empty(),
+            "{action:?}"
+        );
+    }
+
+    #[test]
+    fn only_the_writes_own_failed_start_answers_500_and_another_tasks_warns() {
         let start = changed(&Change {
             spawned: Some(backlog::Started {
-                queue: vec![failed_pane("demo-task"), failed_pane("demo-other")],
+                queue: vec![failed_start("demo-task"), failed_start("demo-other")],
                 ..started(1)
             }),
             ..plain_change()
@@ -1394,23 +1439,23 @@ mod tests {
         assert!(!error.contains("demo-other"), "{error}");
         let warning = start.body["warning"].as_str().unwrap();
         assert!(
-            warning.contains("demo-other: queued task's pane could not be opened"),
+            warning.contains("demo-other: queued task's start failed"),
             "{warning}"
         );
 
         let other = changed(&Change {
             spawned: Some(backlog::Started {
-                queue: vec![failed_pane("demo-other")],
+                queue: vec![failed_start("demo-other")],
                 ..started(1)
             }),
             ..plain_change()
         })
         .unwrap();
-        assert_eq!(other.status, 200, "another task's pane: {}", other.body);
+        assert_eq!(other.status, 200, "another task's start: {}", other.body);
         assert!(other.body.get("warning").is_some(), "{}", other.body);
 
         let pumped = changed(&Change {
-            queue: vec![failed_pane("demo-child")],
+            queue: vec![failed_start("demo-child")],
             ..plain_change()
         })
         .unwrap();
@@ -1448,7 +1493,7 @@ mod tests {
         let analyze = analyzed(&[AnalyzeResult {
             item: 4,
             spawned: Some(backlog::Started {
-                queue: vec![failed_pane("demo-task")],
+                queue: vec![failed_start("demo-task")],
                 ..started(4)
             }),
             refused: None,
@@ -1458,7 +1503,7 @@ mod tests {
         let analyze_other = analyzed(&[AnalyzeResult {
             item: 4,
             spawned: Some(backlog::Started {
-                queue: vec![failed_pane("demo-other")],
+                queue: vec![failed_start("demo-other")],
                 ..started(4)
             }),
             refused: None,
@@ -1488,7 +1533,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_fails_on_an_unlinked_task_or_its_own_failed_pane_and_warns_on_the_rest() {
+    fn a_retry_fails_on_an_unlinked_task_or_its_own_failed_start_and_warns_on_the_rest() {
         let plain = retried(&retry_of(Vec::new())).unwrap();
         assert_eq!(plain.status, 200, "{}", plain.body);
         assert!(plain.body.get("warning").is_none(), "{}", plain.body);
@@ -1506,7 +1551,7 @@ mod tests {
         assert_eq!(unlinked.status, 500, "{}", unlinked.body);
         assert_eq!(unlinked.body["error"], "the item moved");
 
-        let own = retried(&retry_of(vec![failed_pane("demo-new")])).unwrap();
+        let own = retried(&retry_of(vec![failed_start("demo-new")])).unwrap();
         assert_eq!(own.status, 500, "{}", own.body);
         assert!(
             own.body["error"].as_str().unwrap().contains("demo-new"),
@@ -1523,7 +1568,7 @@ mod tests {
         assert_eq!(uncounted.body["warning"], "not counted");
         assert!(uncounted.body.get("error").is_none(), "{}", uncounted.body);
 
-        let other = retried(&retry_of(vec![failed_pane("demo-other")])).unwrap();
+        let other = retried(&retry_of(vec![failed_start("demo-other")])).unwrap();
         assert_eq!(other.status, 200, "{}", other.body);
         assert!(
             other.body["warning"]
@@ -1552,17 +1597,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pump_that_fails_or_whose_pane_fails_is_a_warning_and_never_a_problem() {
+    fn a_pump_that_fails_or_cannot_start_a_task_is_a_warning_and_never_a_problem() {
         let failed = acted().pumped(Err(anyhow::anyhow!("store gone")));
         assert!(failed.problems.is_empty(), "{failed:?}");
         assert_eq!(failed.warnings.len(), 1, "{failed:?}");
         assert!(failed.warnings[0].contains("store gone"), "{failed:?}");
-        let pane = acted().pumped(Ok(vec![Pumped {
-            name: "demo-next".to_owned(),
-            outcome: Outcome::Failed {
-                error: "no pane".to_owned(),
-            },
-        }]));
+        let pane = acted().pumped(Ok(vec![failed_start("demo-next")]));
         assert!(pane.problems.is_empty(), "{pane:?}");
         assert_eq!(pane.warnings.len(), 1, "{pane:?}");
         assert!(pane.warnings[0].contains("demo-next"), "{pane:?}");

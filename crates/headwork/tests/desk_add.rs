@@ -656,14 +656,22 @@ fn the_reply_names_an_open_dependency() {
 }
 
 #[test]
-fn a_start_that_fails_is_reported_with_its_error() {
+fn a_start_that_is_not_confirmed_is_reported_with_its_error() {
     let mut w = world("");
     w.typed();
     w.host.fail_spawn();
     let (error, reply) = w.add(&planned("Cannot start"));
     assert!(!error, "{reply}");
     let id = w.ids()[0];
-    assert!(reply.starts_with(&format!("#{id} failed: ")), "{reply}");
+    let task = w.store.backlog_item(id).unwrap().task.unwrap();
+    assert!(
+        reply.starts_with(&format!(
+            "#{id} start of demo-i{id}-cannot-start not confirmed yet: "
+        )),
+        "{reply}"
+    );
+    assert!(reply.contains("not a pane id"), "{reply}");
+    assert_eq!(task.state, headwork_core::TaskState::Spawning);
     assert!(
         w.store.backlog_item(id).unwrap().go_at.is_some(),
         "the go stays"

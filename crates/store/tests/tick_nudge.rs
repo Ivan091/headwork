@@ -9,11 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use headwork_core::config::ParkPolicy;
-use headwork_core::lifecycle::SessionFacts;
-use headwork_core::{
-    Actor, Config, JobMove, MachineMode, PermissionMode, ProjectName, Role, Slug, TaskRequest,
-    Trigger,
-};
+use headwork_core::{Actor, Config, JobMove, PermissionMode, ProjectName, Role, Slug, TaskRequest};
 use headwork_store::{NewJob, NewSession, NewTask, Store, Task, TaskId};
 
 fn store() -> (Store, Config) {
@@ -232,119 +228,43 @@ fn a_task_without_a_dependency_has_no_merged_dependency() {
     );
 }
 
-fn launch_error(store: &Store, task: &Task, error: &str, host_timeout: bool) {
+fn note(store: &Store, task: &Task, kind: &str) {
     store
         .append_event(
             Actor::Tick,
             Some(task.id),
             None,
-            "launch-error",
-            &serde_json::json!({ "error": error, "host_timeout": host_timeout }),
+            kind,
+            &serde_json::json!({}),
         )
         .unwrap();
 }
 
 #[test]
-fn a_launch_failure_is_the_error_right_before_the_failed_transition() {
+fn the_last_event_of_a_kind_is_the_newest_one_of_that_task() {
     let (mut store, config) = store();
     let worker = task(&mut store, &config, "failing");
-    store.start_task(worker.id, Actor::Tick).unwrap();
+    let other = task(&mut store, &config, "other");
+    let last =
+        |store: &Store, task: &Task, kind: &str| store.last_task_event_id(task.id, kind).unwrap();
+    assert_eq!(last(&store, &worker, "launch-error"), None, "none yet");
+    note(&store, &worker, "launch-error");
+    let first = last(&store, &worker, "launch-error").unwrap();
+    note(&store, &worker, "launch-retry");
+    let retry = last(&store, &worker, "launch-retry").unwrap();
+    assert!(retry > first, "{retry} after {first}");
     assert_eq!(
-        store.launch_failure(worker.id).unwrap(),
-        None,
-        "no failure yet"
+        last(&store, &worker, "launch-error"),
+        Some(first),
+        "another kind does not count"
     );
-    launch_error(&store, &worker, "host did not answer", true);
-    store
-        .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
-        .unwrap();
-    let failure = store.launch_failure(worker.id).unwrap().unwrap();
-    assert_eq!(failure.error, "host did not answer");
-    assert!(failure.host_timeout);
-}
-
-#[test]
-fn a_transition_between_the_launch_error_and_the_failure_leaves_no_launch_failure() {
-    let (mut store, config) = store();
-    let worker = task(&mut store, &config, "restarted");
-    store.start_task(worker.id, Actor::Tick).unwrap();
-    launch_error(&store, &worker, "stale error", true);
-    store
-        .transition(
-            worker.id,
-            &Trigger::SessionStarted(SessionFacts {
-                session_matches: true,
-                launcher_alive: true,
-            }),
-            Actor::Hook,
-        )
-        .unwrap();
-    store
-        .transition(
-            worker.id,
-            &Trigger::ProcessLost {
-                machine: MachineMode::Normal,
-            },
-            Actor::Tick,
-        )
-        .unwrap();
-    store
-        .transition(
-            worker.id,
-            &Trigger::Resume {
-                machine: MachineMode::Normal,
-            },
-            Actor::Tick,
-        )
-        .unwrap();
-    store
-        .transition(worker.id, &Trigger::SpawnTimedOut, Actor::Tick)
-        .unwrap();
+    note(&store, &other, "launch-error");
     assert_eq!(
-        store.task(worker.id).unwrap().state,
-        headwork_core::TaskState::Failed
+        last(&store, &worker, "launch-error"),
+        Some(first),
+        "another task's event does not count"
     );
-    assert_eq!(store.launch_failure(worker.id).unwrap(), None);
-}
-
-#[test]
-fn with_two_launch_failures_the_newest_one_is_used() {
-    let (mut store, config) = store();
-    let worker = task(&mut store, &config, "twice");
-    store.start_task(worker.id, Actor::Tick).unwrap();
-    launch_error(&store, &worker, "first", true);
-    store
-        .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
-        .unwrap();
-    store
-        .transition(worker.id, &Trigger::RetryLaunch, Actor::Tick)
-        .unwrap();
-    store.start_task(worker.id, Actor::Tick).unwrap();
-    launch_error(&store, &worker, "second", false);
-    store
-        .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
-        .unwrap();
-    let failure = store.launch_failure(worker.id).unwrap().unwrap();
-    assert_eq!(failure.error, "second");
-    assert!(!failure.host_timeout, "the flag of the newest error");
-}
-
-#[test]
-fn a_spawn_timeout_is_a_retryable_failure_and_a_launch_failure_is_not() {
-    let (mut store, config) = store();
-    let worker = task(&mut store, &config, "slow");
-    store.start_task(worker.id, Actor::Tick).unwrap();
-    assert_eq!(store.spawn_timeout_failure(worker.id).unwrap(), None);
-    store
-        .transition(worker.id, &Trigger::SpawnTimedOut, Actor::Tick)
-        .unwrap();
-    let failure = store.spawn_timeout_failure(worker.id).unwrap().unwrap();
-    assert_eq!(failure.error, "spawn-timeout");
-    assert!(failure.host_timeout);
-    let other = task(&mut store, &config, "broken");
-    store.start_task(other.id, Actor::Tick).unwrap();
-    store
-        .transition(other.id, &Trigger::LaunchFailed, Actor::Tick)
-        .unwrap();
-    assert_eq!(store.spawn_timeout_failure(other.id).unwrap(), None);
+    note(&store, &worker, "launch-error");
+    let newest = last(&store, &worker, "launch-error").unwrap();
+    assert!(newest > retry, "{newest} after {retry}");
 }

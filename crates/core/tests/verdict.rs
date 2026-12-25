@@ -23,7 +23,7 @@ const EXISTING_RULES: &[&str] = &[
     "merge-auto-comment",
 ];
 
-const EXISTING_STAGES: &[&str] = &["dropped-close", "spawn-timeout", "review-watch"];
+const EXISTING_STAGES: &[&str] = &["dropped-close"];
 
 fn allowed(verdict: Option<Verdict>, name: &str, grandfathered: &[&str]) -> bool {
     verdict.is_none_or(|v| {
@@ -115,7 +115,7 @@ fn a_new_date_may_be_at_most_14_days_out() {
 #[test]
 fn deadlines_name_the_overdue_ones() {
     let all = deadlines("2027-01-09");
-    assert_eq!(all.len(), 19, "16 rules and 3 stages");
+    assert_eq!(all.len(), 17, "16 rules and 1 stage");
     assert!(
         all.iter().all(|deadline| deadline.overdue),
         "all past 2027-01-08"
