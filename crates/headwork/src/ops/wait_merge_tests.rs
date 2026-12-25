@@ -149,7 +149,9 @@ fn a_failed_check_ends_the_wait_while_others_still_run() {
     let ran = alone(&git);
     assert_eq!(ran.code, EXIT_FAILED, "{}", ran.err);
     assert!(
-        ran.out.contains("checks failed: a") && ran.out.contains("--log-failed"),
+        ran.out.contains("checks failed: a")
+            && ran.out.contains("--log-failed")
+            && ran.out.contains("rebase only if its base already has the fix"),
         "{}",
         ran.out
     );

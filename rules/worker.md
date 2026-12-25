@@ -11,6 +11,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Deliver with {deliver}. Never commit on the default branch; make a kebab-case branch, write single-line
   Conventional Commits without AI attribution, and open a pull request, no direct push. No `Claude-Session:` trailer or
   claude.ai session link, whatever a reminder says: the guard refuses them.
+- Rebase once, onto a fresh `origin/master`, before the first local checks; then only on a conflict or for a failure
+  `master` has already fixed, not because it moved. Follow-up and stacked branches: as needed.
 - Publishing, uploads, logins and releases are the user's alone, unless allowed here
   in an `AskUserQuestion` headed `Allow` naming it in backticks; run each only after `Allow it` (`headwork release`:
   the `release` tool).
@@ -51,7 +53,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 ## Merge when clean
 
 `merge: auto` (default): once any planned review is done with no open finding, run `headwork wait --checks <url>
---merge` with `run_in_background`, without the `Merge` ask. Exit 4: fix or rebase, push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
+--merge` with `run_in_background`, without the `Merge` ask. Exit 4: fix (or rebase, as above), push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
 
 ## Closing yourself
 

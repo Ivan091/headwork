@@ -759,7 +759,8 @@ fn end_of(
         MergeStep::Failed(names) => {
             writeln!(
                 out,
-                "checks failed: {}; `gh pr checks {}` links each run, `gh run view <id> --log-failed` reads its log",
+                "checks failed: {}; `gh pr checks {}` links each run, `gh run view <id> --log-failed` reads its log; rebase only \
+                 if its base already has the fix",
                 names.join(", "),
                 seen.url
             )?;
