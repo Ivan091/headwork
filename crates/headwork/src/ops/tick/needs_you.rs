@@ -235,22 +235,19 @@ impl Run<'_, '_> {
                 };
                 let trouble = self.error_trouble(*task, topic.clone(), &stage, met)?;
                 found.push((*task, trouble));
-                stage_wide |= topic.is_stage_wide();
+                stage_wide |= task.is_none();
                 errors.retain(|error| !topic.marks.contains(&error.id));
             }
             let Some(first) = errors.first().filter(|_| !stage_wide) else {
                 continue;
             };
-            let several = errors.iter().any(|error| error.task != first.task);
+            let task = first
+                .task
+                .filter(|_| errors.iter().all(|error| error.task == first.task));
             let topic = Topic {
                 reason: Reason::Error,
-                marks: if several {
-                    errors.iter().map(|error| error.id).collect()
-                } else {
-                    vec![first.id]
-                },
+                marks: errors.iter().map(|error| error.id).collect(),
             };
-            let task = first.task.filter(|_| !several);
             fresh.push((task, self.error_trouble(task, topic, &stage, first)?));
         }
         found.extend(fresh);
@@ -273,7 +270,7 @@ impl Run<'_, '_> {
             Some(_) => &[Choice::Leave, Choice::Tomorrow, Choice::Close],
             None => &[Choice::Leave, Choice::Tomorrow],
         };
-        let detail = if topic.is_stage_wide() {
+        let detail = if task.is_none() && topic.marks.len() > 1 {
             format!(
                 "{stage}, for {} tasks or places: {}",
                 topic.marks.len(),

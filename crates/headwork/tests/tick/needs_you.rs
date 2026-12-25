@@ -714,9 +714,11 @@ fn a_failed_look_at_a_finished_task_is_an_error_and_no_question() {
 }
 
 #[test]
-fn a_reviewer_part_is_never_asked_about() {
+fn a_reviewer_part_is_neither_asked_about_nor_closed() {
     let mut w = world();
     let task = ended_task(&mut w, "sand");
+    let session = newest_session(&w, &task).id;
+    reported(&w, &task, &session);
     let (lead, _) = working(&mut w, "plan");
     let review = w
         .store
@@ -738,6 +740,7 @@ fn a_reviewer_part_is_never_asked_about() {
     w.host.set_unrunnable(true);
     run_tick(&mut w);
     assert!(asks(&w).is_empty(), "its review handles it");
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "not closed");
 }
 
 #[test]
@@ -1038,4 +1041,85 @@ fn control_shows_the_question_its_options_and_how_to_answer() {
     );
     let done = reply(&mut w, ask.id, "1").unwrap();
     assert_eq!(done.did.as_deref(), Some("demo-sand runs in a new session"));
+}
+
+#[test]
+fn a_finished_task_waits_for_its_open_review_without_a_question_or_an_error() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    w.store
+        .request_review(
+            task.id,
+            "code",
+            headwork_core::review::Level::Standard,
+            "",
+            Actor::Hook,
+        )
+        .unwrap();
+    reported(&w, &task, &session);
+    end_by_itself(&mut w, &task, &session);
+    run_tick(&mut w);
+    assert!(asks(&w).is_empty(), "{:?}", asks(&w));
+    assert!(tick_error_keys(&w).is_empty(), "{:?}", tick_error_keys(&w));
+    assert_eq!(state(&w, &task), TaskState::Interrupted);
+}
+
+#[test]
+fn a_task_with_a_question_of_headworks_own_gets_no_second_one_for_an_error() {
+    let mut w = world_extra(false, LEADS);
+    let (task, session) = working(&mut w, "sand");
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    reported(&w, &task, &session);
+    w.limits.merged_grace = 0;
+    w.limits.merged_idle = 0;
+    run_tick(&mut w);
+    let (ask, _) = only_ask(&w);
+    w.limits.merged_grace = u64::MAX;
+    w.git.set_lookups_down(true);
+    run_tick(&mut w);
+    errors_since(&w, 3700);
+    run_tick(&mut w);
+    assert!(!tick_error_keys(&w).is_empty(), "the error stands");
+    assert_eq!(only_ask(&w).0.id, ask.id, "the first question stays alone");
+}
+
+#[test]
+fn errors_of_several_places_without_a_task_are_one_question_for_good() {
+    let mut w = world();
+    w.config.machine.zellij_sidebar = true;
+    for slug in ["sand", "clay", "silt"] {
+        let (task, session) = working(&mut w, slug);
+        sql_for(
+            &w,
+            &format!("UPDATE sessions SET conversation_id = X'00' WHERE id = '{session}'"),
+        );
+        let surface = surface(&w, &task);
+        let place = surface.as_str();
+        let host_session = place.rsplit_once(':').map_or(place, |it| it.0);
+        w.host.set_clients(host_session, &[7]);
+    }
+    run_tick(&mut w);
+    let failing = tick_error_keys(&w)
+        .iter()
+        .filter(|key| key.starts_with("tick-error:sidebar:"))
+        .count();
+    assert!(failing > 1, "{:?}", tick_error_keys(&w));
+    errors_since(&w, 3700);
+    for _ in 0..3 {
+        run_tick(&mut w);
+    }
+    let asked = events_named(&w, "ask-opened")
+        .iter()
+        .filter(|event| {
+            event.data["question"]
+                .as_str()
+                .unwrap()
+                .contains(": sidebar, for ")
+        })
+        .count();
+    assert_eq!(asked, 1, "one for the stage");
+    let all = events_named(&w, "ask-opened");
+    let places = all.iter().filter(|event| event.task_id.is_none()).count();
+    assert_eq!(places, 1, "and none for a single place later: {all:?}");
 }

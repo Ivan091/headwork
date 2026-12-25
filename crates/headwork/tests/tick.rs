@@ -11115,6 +11115,10 @@ fn a_dependency_with_no_merged_pull_request_is_told_once_with_the_way_out() {
     );
     let command = format!("headwork backlog undepend {} --on {}", x.next, x.dep);
     assert_eq!(told(&x.w, &command), 1, "{:?}", x.w.host.calls());
+    assert!(
+        x.w.store.needs_you_asks().unwrap().is_empty(),
+        "its notice names the way out, so nothing is asked"
+    );
     assert_eq!(x.w.git.merge_commit_reads(), 0);
 }
 

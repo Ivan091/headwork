@@ -85,8 +85,8 @@ impl Reason {
 pub struct Topic {
     /// Why.
     pub reason: Reason,
-    /// The event that moved the task to the state it is stuck in. For [`Reason::Error`] the findings of the error: one for an
-    /// error of one task or place, every one met when it was asked for an error of a whole stage. Never empty.
+    /// The event that moved the task to the state it is stuck in. For [`Reason::Error`] the findings of the error, every one
+    /// met when it was asked. Never empty.
     pub marks: Vec<i64>,
 }
 
@@ -96,12 +96,6 @@ impl Topic {
     pub fn text(&self) -> String {
         let marks: Vec<String> = self.marks.iter().map(i64::to_string).collect();
         format!("{TOPIC_PREFIX}{}:{}", self.reason.word(), marks.join(","))
-    }
-
-    /// Whether the topic is about an error a whole stage meets.
-    #[must_use]
-    pub const fn is_stage_wide(&self) -> bool {
-        self.marks.len() > 1
     }
 
     /// Reads a stored topic; `None` for any other ask's.
