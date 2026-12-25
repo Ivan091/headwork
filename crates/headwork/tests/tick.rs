@@ -5505,11 +5505,12 @@ unsettled_timeout_min = 0
         );
     }
 
-    fn idle_for(w: &World, lead: &Task, minutes: u32) {
+    /// Lets `minutes` pass for everything the store logged about the lead.
+    fn lead_waits(w: &World, lead: &Task, minutes: u32) {
         sql(
             w,
             &format!(
-                "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE task_id = {}",
+                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', at, '-{minutes} minutes') WHERE task_id = {}",
                 lead.id.0
             ),
         );
@@ -5519,46 +5520,40 @@ unsettled_timeout_min = 0
     fn a_review_that_never_got_a_reviewer_fails_after_an_hour_and_its_lead_is_told() {
         let mut w = world_extra(false, REVIEWS);
         let lead = in_review_lead(&mut w);
-        requested_review(&mut w, &lead, 59);
-        run_tick(&mut w);
-        let review = review_of(&w, &lead);
-        assert_eq!(review.state, ReviewState::Requested, "the lead's to start");
-        assert_eq!(review.part_id, None, "the tick starts no reviewer");
-        age_review(&w, 200);
-        idle_for(&w, &lead, 5);
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).state,
-            ReviewState::Requested,
-            "the lead did something five minutes ago"
-        );
+        requested_review(&mut w, &lead, 200);
+        let tick_leaves_it = |w: &mut World, why: &str| {
+            run_tick(w);
+            let review = review_of(w, &lead);
+            assert_eq!(review.state, ReviewState::Requested, "{why}");
+            assert_eq!(review.part_id, None, "the tick starts no reviewer");
+        };
+        lead_waits(&w, &lead, 59);
+        tick_leaves_it(&mut w, "in review for 59 minutes");
         let session = newest_session(&w, &lead).id;
-        let ask = session_ask(&mut w, &lead, &session);
-        idle_for(&w, &lead, 120);
-        run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).state,
-            ReviewState::Requested,
-            "it waits on the user"
-        );
-        w.store
-            .supersede_ask(
-                ask,
-                lead.id,
+        session_ask(&mut w, &lead, &session);
+        lead_waits(&w, &lead, 120);
+        tick_leaves_it(&mut w, "it waits on the user");
+        let closed = w
+            .store
+            .supersede_session_asks(
+                &session,
                 Actor::Hook,
-                headwork_store::SupersedeReason::QuestionGone,
+                headwork_store::SupersedeReason::UserTypedPast,
             )
             .unwrap();
-        idle_for(&w, &lead, 0);
+        assert_eq!(closed, 1, "the user answered by typing");
+        tick_leaves_it(&mut w, "it was answered just now");
+        lead_waits(&w, &lead, 61);
+        sql(
+            &w,
+            "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        );
         run_tick(&mut w);
         assert_eq!(
             review_of(&w, &lead).state,
-            ReviewState::Requested,
-            "the user just answered by typing"
+            ReviewState::Failed,
+            "a turn that headwork's own line started holds nothing"
         );
-        idle_for(&w, &lead, 61);
-        run_tick(&mut w);
-        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "over");
         let pane = surface(&w, &lead);
         let told = format!("send {pane} headwork: review 1 never started and is failed");
         assert!(

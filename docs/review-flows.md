@@ -514,7 +514,7 @@ resolves both on every tick, whatever `[hooks] enforce` says, as the dead-part w
   (`cancels_unstarted`): the lead is `merged`, or a recorded pull request of it merged and none is open, or a `working` lead
   has no recorded pull request 60 minutes after the request. It logs the applied finding `review-never-started` and tells the
   lead. The tick never starts a review: the lead was told why its start failed and has `review_start`. A lead that is
-  `in_review`, waits on no answer and did nothing for 60 minutes did not start it: the review moves to `failed` and the lead is told.
+  `in_review`, waits on no answer and had 60 minutes since it came back to that state or had an ask closed did not start it: the review moves to `failed` and the lead is told.
 
 A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
 
