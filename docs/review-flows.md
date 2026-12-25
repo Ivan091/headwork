@@ -513,8 +513,8 @@ resolves both on every tick, whatever `[hooks] enforce` says, as the dead-part w
 - A `requested` review with no part, requested 30 minutes ago or more, is cancelled once nothing is left to review
   (`cancels_unstarted`): the lead is `merged`, or a recorded pull request of it merged and none is open, or a `working` lead
   has no recorded pull request 60 minutes after the request. It logs the applied finding `review-never-started` and tells the
-  lead. The tick never starts a review: the lead was told why its start failed and has `review_start`. A lead still
-  `in_review` 60 minutes after the request did not start it: the review moves to `failed` and the lead is told.
+  lead. The tick never starts a review: the lead was told why its start failed and has `review_start`. A lead that was
+  `in_review` and waited on no answer for 60 minutes in a row did not start it: the review moves to `failed` and the lead is told.
 
 A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
 

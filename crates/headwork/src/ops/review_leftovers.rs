@@ -4,8 +4,9 @@
 //! A reviewer part whose review finished is told to close itself; when it is still open
 //! [`FINISHED_PART_GRACE_MIN`] minutes after the finish, the tick drops and closes it, so the lead's `done` stops
 //! refusing `lead-parts-live`. A review left `requested` with no reviewer part for [`UNSTARTED_AFTER_MIN`] minutes is
-//! cancelled once nothing is left to review (`headwork_core::review::cancels_unstarted`), and ends `failed` when its lead still is
-//! `in_review` [`UNSTARTED_GIVE_UP_MIN`] minutes after the request, so the lead's `done` stops refusing `review-open`. The tick
+//! cancelled once nothing is left to review (`headwork_core::review::cancels_unstarted`), and ends `failed` when its lead was
+//! `in_review` and free to start it for [`UNSTARTED_GIVE_UP_MIN`] minutes in a row, so the lead's `done` stops
+//! refusing `review-open`. The tick
 //! never starts one: the lead was told why its start failed, and has that long to start it with `review_start`.
 
 use anyhow::Result;
@@ -144,6 +145,22 @@ fn close_part(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<Opt
     Ok(Some(ClosedPart { review, lead, part }))
 }
 
+/// Whether the lead had [`UNSTARTED_GIVE_UP_MIN`] minutes in a row to start its review: it is `in_review`, came back to that
+/// state (from work, a park, a loss or an answer) that long ago, and waits on no answer.
+fn could_have_started(store: &Store, lead: &Task) -> Result<bool> {
+    if lead.state != TaskState::InReview {
+        return Ok(false);
+    }
+    let asking = match store.session_of(lead.id)? {
+        Some(session) => store.open_ask_of(&session.id)?.is_some(),
+        None => false,
+    };
+    Ok(!asking
+        && store
+            .seconds_since_transition_to(lead.id, TaskState::InReview)?
+            .is_some_and(|age| age >= u64::from(UNSTARTED_GIVE_UP_MIN) * 60))
+}
+
 fn end_unstarted(
     store: &mut Store,
     env: &Env<'_>,
@@ -170,7 +187,7 @@ fn end_unstarted(
             "the work merged before the review started".to_owned()
         };
         (ReviewState::Cancelled, why)
-    } else if given_up && lead.state == TaskState::InReview {
+    } else if given_up && could_have_started(store, &lead)? {
         store.move_review(review.id, ReviewTrigger::Fail, false, false, env.actor)?;
         let why = format!("no reviewer was started within {UNSTARTED_GIVE_UP_MIN} min");
         (ReviewState::Failed, why)

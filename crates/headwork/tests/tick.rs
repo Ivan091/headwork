@@ -744,6 +744,61 @@ fn a_start_given_up_while_claude_started_ends_its_own_claude_only() {
     w.children.push(current);
 }
 
+/// Puts a program named `claude` alone in a folder: a script that stays, or on Windows a copy of the test build, which
+/// leaves at once over arguments it does not know.
+fn fake_claude(w: &World) -> PathBuf {
+    let bin = w.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(env!("CARGO_BIN_EXE_headwork"), bin.join("claude.exe")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let program = bin.join("claude");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+#[test]
+fn a_launcher_whose_start_is_given_up_as_claude_starts_ends_that_claude() {
+    let mut w = world();
+    std::fs::write(w.home.root().join("config.toml"), &w.config_text).unwrap();
+    let task = spawn_task(&mut w, "sand");
+    let first = newest_session(&w, &task).id;
+    sql_for(
+        &w,
+        &format!(
+            "CREATE TRIGGER second_start AFTER UPDATE OF claude_pid ON sessions WHEN NEW.id = '{first}' BEGIN
+             INSERT INTO sessions (id, task_id, role, rc_name, runtime, host, state, started_at)
+             VALUES ('the-second-start', {}, 'worker', 'demo-sand', 'pane', 'zellij', 'starting', '2999-01-01T00:00:00.000Z');
+             END",
+            task.id.0
+        ),
+    );
+    let mut paths = vec![fake_claude(&w)];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["launch", "--task", &task.id.to_string()])
+        .args(["--session", &first, "--home"])
+        .arg(w.home.root())
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("HEADWORK_CLAUDE_JSON", w.home.root().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", w.home.root().join(".claude"))
+        .output_logged()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "refused: {error}");
+    assert!(error.contains("its claude was ended"), "{error}");
+    let late = w.store.session(&first).unwrap().unwrap().0;
+    assert!(
+        wait_dead(late.claude_pid.unwrap()),
+        "claude had started, and is gone"
+    );
+    assert_eq!(count(&w, "late-launch-refused"), 1, "logged");
+}
+
 #[test]
 fn a_part_is_not_started_again_before_its_lead_is_back() {
     let mut w = world_extra(false, LEADS);
@@ -5450,6 +5505,17 @@ unsettled_timeout_min = 0
         );
     }
 
+    fn in_review_for(w: &World, lead: &Task, minutes: u32) {
+        sql(
+            w,
+            &format!(
+                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE task_id = {} \
+                 AND type = 'transition' AND json_extract(data, '$.to') = 'in_review'",
+                lead.id.0
+            ),
+        );
+    }
+
     #[test]
     fn a_review_that_never_got_a_reviewer_fails_after_an_hour_and_its_lead_is_told() {
         let mut w = world_extra(false, REVIEWS);
@@ -5460,6 +5526,24 @@ unsettled_timeout_min = 0
         assert_eq!(review.state, ReviewState::Requested, "the lead's to start");
         assert_eq!(review.part_id, None, "the tick starts no reviewer");
         age_review(&w, 61);
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Requested,
+            "the lead has been in review for a moment only"
+        );
+        in_review_for(&w, &lead, 61);
+        let session = newest_session(&w, &lead).id;
+        let ask = session_ask(&mut w, &lead, &session);
+        in_review_for(&w, &lead, 61);
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Requested,
+            "it waits on the user"
+        );
+        w.store.answer_ask(ask, "yes", Actor::User).unwrap();
+        in_review_for(&w, &lead, 61);
         run_tick(&mut w);
         assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "over");
         let pane = surface(&w, &lead);
