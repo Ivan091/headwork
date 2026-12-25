@@ -8,5 +8,5 @@ deadlock on them. The store logs `review-queued` with `queued_s`, the seconds fr
 
 The choice is to skip the caps rather than reserve a slot for reviews. It is simpler (one enum on the guard, no new config key) and
 deadlock-free for any number of concurrent reviews, whereas one reserved slot still queues the second concurrent review behind the first
-and needs a new config key. The bound: at most one live review part per lead under review (a respawn replaces the old part), so the
+and needs a new config key. The bound: at most one live review part per lead under review (a reopened reviewer keeps its part), so the
 machine runs at most 2x `max_workers` sessions in the worst case. The remaining risk is memory and rate limits at that peak.

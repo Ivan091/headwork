@@ -34,17 +34,21 @@ escape; and the tick stage `reported_done` closes through the same checked close
 prompt since), with no open pull request or review, idle with no tool in flight for `[watch] merged_grace_min` (finding
 `reported-done`; a refusal stands as `reported-idle:<task>` with its reason). The stage acts
 (`TickStage::ReportedDone`).
-Two recoveries need no user (`docs/decisions/2026-11-30-launch-retry-and-night-resume.md`; the resume now runs at any hour, `docs/decisions/2026-12-08-stored-go-item-runner.md`). Tick stage `launch_retries`: a task that
-failed at its first start (no `state_before_park`) on a typed host timeout (`host_timeout: true` in its newest `launch-error`, the one right
-before the move to `failed`) or by a `spawn-timeout` (`docs/decisions/2026-12-09-retry-spawn-timeout.md`) and has stood failed between 60 s and 1 h is put back in the queue once ever. In one store transaction it
-logs `launch-retry`, moves `failed` to `queued` (trigger `retry-launch`), ends the task's old session rows and moves the backlog items
-blocked `task_lost` back to in progress, linked to the task (found by the task's link, so items the epic runner or item runner blocked
-without naming the task come too). It adds the finding `launch-retry` and a notice. It is skipped, and still logged as `launch-retry`
-with `skipped`, when a pane for the task exists (its session's surface or a running pane labelled `<project>/<slug>`: the user is
-told) or when the item was already respawned to another task (`item respawned`). A failed resume is never retried.
+A task's session opens one way (`ops/open.rs`, `docs/decisions/2026-12-25-one-way-to-open-a-task.md`): the queue start, the
+tick's retry, `resume`, the automatic resume, the relaunch for a pull request comment and `backlog retry` on an interrupted task
+all call it, each under its own conditions. It passes the newest recap whenever the task has one, or was ever lost or parked. An
+error from the host, the launcher or a `claude` that exits before `SessionStart` decides nothing: it is logged as `launch-error`, the
+task stays `spawning` and the caller sees `unconfirmed`. Only a resume whose folder is gone fails at once. The one test is whether
+the session starts within `[watch] spawn_timeout_s` (120). The tick stage `starts` retries a start once: it ends the processes,
+the recorded pane and any pane with the task's label, waits until they are gone, logs `launch-retry` and opens the task again
+(finding `launch-retry`, a notice). The second time the task is `failed` (`spawn-timed-out`). The retry waits, unused, while
+dispatch is paused, the machine is not in normal mode, a part's lead is not back, the host cannot run or the task's Zellij session
+is hidden; a user who declined the folder trust prompt gets no retry. `headwork launch` refuses a second live session of a task
+(`duplicate-launch-refused`) and a session that is no longer the newest (`late-launch-refused`), and `SessionStart` accepts only
+the newest.
 Tick stage `auto_resumes`, at any hour: while the machine is in normal mode (checked again before each task), an `interrupted`
 task whose newest interrupt came from `process-lost` is resumed as a crash resume does (`ops::resume::resume_interrupted`) 10 minutes
-after it became interrupted, at most once per 12 h (event `auto-resume` with the `outcome`, finding `auto-resume`, a notice; named `night-resume` before 2026-12-08).
+after it became interrupted, at most once per 12 h (a reviewer whose review is open also when its session ended by itself; event `auto-resume` with the `outcome`, finding `auto-resume`, a notice; named `night-resume` before 2026-12-08).
 `headwork_core::config::ResumeOccasion::resumes_after_crash` decides it: `Tick` resumes a crash-lost task, `Logon` leaves it to the user (one core function; the old `resume_after_crash` key is retired). The desk's `backlog_retry` revives such a task at once (`docs/backlog.md`, section 15) and logs the same `auto-resume` event, which the cap counts. A close, a park and the tick's pane checks use a recorded surface only while the host shows no other task's label there (`close::foreign_label`; otherwise `stale-place-skipped`), recording a place clears it from every session that is not starting or live, and a Zellij session reset forgets the gone sessions' places in it (`docs/decisions/2026-12-19-stale-surface-closes-another.md`). A task with no free
 room (`Refusal::is_room`) is left silently, with no event, and tried again on a later tick; a task with no interrupted transition counts
 as settled. Leads come before parts; a part whose lead is not back is skipped without an event and tried again later.
@@ -175,10 +179,13 @@ R4 surfaces them: `board` prints a lead's open review under it (`Store::review_s
 `in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a broken one fails while reviews are on, warns while
 off), and the built-in `plan` flow (target `files`) reviews plan documents; the event log carries `review-requested`,
 `review-start`, `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`,
-`review-cancel`, `review-fail`, `review-respawned`, `review-unsettled` (`docs/review-flows.md`, section 16), `review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
-reviewer part has left `queued` (from `set_review_target`, `record_review_respawn` or `start_task`), once per part, with `{review, part, queued_s}`:
-the seconds between the part's creation and its first move to `spawning`, 0 when it started at once (`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part that dies is
-replaced once and then fails its review (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15). Two events feed that watch: `mcp-probe` (`{ok, tools, error}`, from `headwork mcp-missing` only; `ops/mcp_missing.rs`) and `reviewer-connected` (`{review, session}`, on the part's task at a session's first `review_next`), with the `connect_within_min` key (section 15.1). The same stage closes a reviewer part left open 10 minutes after its review finished and starts or cancels a review left `requested` for 30 minutes (`ops/review_leftovers.rs`, findings `review-part-closed` and `review-never-started`; `docs/review-flows.md`, section 17). Every change of a finding's resolution is a `review-finding` event (`{review, round, finding, from, to, note, by}`, written by `Store::resolve_finding`; an unchanged write logs nothing), and `headwork review show <review> [--json]` lists the findings with that history (`docs/review-flows.md`, section 18). The digest's `Decided for you` lines name `headwork review drop` for a kept finding and skip a finding the user resolved since (`Store::digest_decided`). Ask rows keep the first question's `AskUserQuestion` header in `asks.header`.
+`review-cancel`, `review-fail`, `review-unsettled` (`docs/review-flows.md`, section 16), `review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
+reviewer part has left `queued` (from `set_review_target` or `start_task`), once per part, with `{review, part, queued_s}`:
+the seconds between the part's creation and its first move to `spawning`, 0 when it started at once (`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part is a session like
+any other: it is started again once, or reopened once, and when that fails the review ends `failed` and its lead is told
+(`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15). A reviewer that
+reported it has no headwork tools (event `mcp-probe`, from `headwork mcp-missing` only; `ops/mcp_missing.rs`) is ended and counts as
+lost. The same stage closes a reviewer part left open 10 minutes after its review finished and cancels a review left `requested` with nothing left to review (`ops/review_leftovers.rs`, findings `review-part-closed` and `review-never-started`; `docs/review-flows.md`, section 17). Every change of a finding's resolution is a `review-finding` event (`{review, round, finding, from, to, note, by}`, written by `Store::resolve_finding`; an unchanged write logs nothing), and `headwork review show <review> [--json]` lists the findings with that history (`docs/review-flows.md`, section 18). The digest's `Decided for you` lines name `headwork review drop` for a kept finding and skip a finding the user resolved since (`Store::digest_decided`). Ask rows keep the first question's `AskUserQuestion` header in `asks.header`.
 Explorations (`docs/decisions/2026-11-27-explore-kind.md`): kind `explore` (`EXPLORE_KIND`) is for audits and read-only research. Spawn
 refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_writable` (or `<home>/reports`, `<home>/epics`, `<home>/ideas`) unless it is linked to an item by
 `--backlog` or the epic runner, whose ticket holds the report (`explore-no-report`,
@@ -438,7 +445,7 @@ through `timed` and the process tools; the loop prints `<hh:mm:ss> tick-pass: fu
 **One task's error stays with that task.** `tick_pass` records a stage that fails as `tick-error:stage:<name>` and goes on with
 the next stage. A terminal host that cannot be run at all is the one exception to the keys below: whatever stage, task or session
 met it, the pass records it once, as `tick-error:host`, and `close::reap` does the same. The queue pump then
-leaves a task that would start `queued` instead of failing it. A stage that loops over tasks runs each through `Run::each_task` (`spawn_timeouts`, `launch_retries`,
+leaves a task that would start `queued` instead of failing it. A stage that loops over tasks runs each through `Run::each_task` (`starts`,
 `lost_sessions`, `auto_resumes`, `merged_grace`, `merged_idle`, `reported_done`, `closing`, `parts`, `pull_requests`, the typed lines and relaunches of `pr_comments`, `trust_prompts`, and
 `titles` through `title::reassert`): a task whose step fails is recorded as `tick-error:<stage>:<task id>`, with the stage named in
 kebab case, its open findings of the rules that stage itself sweeps are kept from that pass's sweep, and the next task is handled.
@@ -603,7 +610,7 @@ dependencies and caps) and the admission guard (`AdmissionRefusal::DispatchPause
 epic and analysis runners and the tick's `auto_resumes` stop on `ops::dispatch::may_dispatch`
 (machine normal and dispatch running); `resume` restores Parked tasks and their jobs and skips Interrupted tasks and the
 backlog settle; an analyzer's Go records the go and spawns nothing. What goes on: live tasks, parts of live tasks
-(`DispatchGate::PausedButPart`), reviewers, jobs, `lost_sessions` and the launch re-queue.
+(`DispatchGate::PausedButPart`), reviewers, jobs and `lost_sessions`. The retry of a start waits.
 
 User starts (`spawn`, `backlog start|analyze|start-deps|unblock|retry`, the console's start tools) are
 refused with `dispatch is paused (since, by: note); headwork dispatch resume` unless the global `--despite-pause` flag

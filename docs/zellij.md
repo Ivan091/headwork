@@ -390,7 +390,7 @@ otherwise.
 | Change | What broke | What fixed it | Covered by |
 |---|---|---|---|
 | trial, #483 | `dump-screen` glues soft-wrapped rows, so an idle Claude pane read as `Absent` or as a `Draft` of an old prompt and PR comment lines were never typed | `read_screen` cuts lines at `pane_content_columns` (`screen_rows`, wide characters counted twice) and takes the cursor from the listing (`viewport_screen`) | `glued_rows_are_cut_at_the_pane_width_counting_wide_characters_twice`, `an_idle_claude_pane_reads_as_idle_once_its_rows_are_cut_apart`, `read_screen_takes_the_width_and_cursor_from_the_listing` |
-| item 105, #491 (item 808 settled it) | `zellij run` right after a client attached or left printed no pane id, so a launch found no pane, and the failed launch left its `claude` running | `started` falls back to the newest pane with the label as title (`found_by_title`, `RUN_LOOKUPS` x `RUN_LOOKUP_PAUSE`); `launch.rs` `end_orphan` and `spawn.rs` `end_launched` end the claude of a failed launch; a failed analysis returns its item to the backlog | `a_run_that_printed_no_pane_id_is_found_by_its_title`; `an_analysis_whose_launch_fails_leaves_the_item_in_the_backlog_and_can_be_retried` (`crates/headwork/tests/actions.rs`) |
+| item 105, #491 (item 808 settled it) | `zellij run` right after a client attached or left printed no pane id, so a launch found no pane, and the failed launch left its `claude` running | `started` falls back to the newest pane with the label as title (`found_by_title`, `RUN_LOOKUPS` x `RUN_LOOKUP_PAUSE`); `launch.rs` `end_orphan` and the tick's `starts` stage end what a failed launch left; a failed analysis returns its item to the backlog | `a_run_that_printed_no_pane_id_is_found_by_its_title`; `an_analysis_whose_launch_fails_leaves_the_item_in_the_backlog_and_can_be_retried` (`crates/headwork/tests/actions.rs`) |
 
 Item 808 rebased #491 onto master after #492 to #503 had landed, found none of its three changes covered there, and merged
 it whole (`af6b718a`).
@@ -399,7 +399,7 @@ it whole (`af6b718a`).
 
 | Change | What broke | What fixed it | Covered by |
 |---|---|---|---|
-| item 805, #499 | A resume could start a second worker session for a task that still had one | Host-neutral: `launch.rs` `refuse_second_worker`, `resume.rs` `open_or_retry` and `end_earlier_sessions` (`docs/decisions/2026-12-16-one-worker-session-per-task.md`) | `a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged` (`crates/headwork/tests/close_reap.rs`) |
+| item 805, #499 | A resume could start a second worker session for a task that still had one | Host-neutral: `launch.rs` `refuse_second_worker`, `open.rs` `end_earlier_sessions` (`docs/decisions/2026-12-25-one-way-to-open-a-task.md`) | `a_second_launcher_for_a_task_with_a_running_session_is_refused_and_logged` (`crates/headwork/tests/close_reap.rs`) |
 
 ### Notify
 

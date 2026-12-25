@@ -12,7 +12,7 @@ Choice: a part is reviewed as a lead is.
 
 - `TaskShape::review_host(own)` gives the lead a reviewer runs under. For a lead, that is the lead itself. For a part,
   it is the part's lead, since parts start no parts. For a plain task, there is none, and a plain task is not reviewed.
-  `planned_review` takes "reviewable" in place of "is a lead". `spawn_reviewer`, the reviewer respawn and the leftovers
+  `planned_review` takes "reviewable" in place of "is a lead". `spawn_reviewer` and the leftovers
   close use the host.
 - `review_start` and `review_resolve` move from the lead tools to the tools of a task under review: a lead, or a part
   that is not itself a review. The user's `review N` in a part's tab requests a review. The stop rules

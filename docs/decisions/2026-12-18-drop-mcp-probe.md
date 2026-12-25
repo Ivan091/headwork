@@ -1,7 +1,7 @@
 # 2026-12-18: drop the SessionStart MCP probe, hint the tools in-process (#835)
 
-Supersedes the probe part of `2026-11-30-mcp-probe.md`; its `NoMcp` and `NeverConnected` causes, the `mcp-probe` event and
-`headwork mcp-missing` stand.
+The `mcp-probe` event and `headwork mcp-missing` stand. A reviewer that reports it is ended and counts as lost
+(`2026-12-25-one-way-to-open-a-task.md`).
 
 The probe started a `headwork mcp` child on every task session start (`startup`, `resume`, no source), spent up to 8 s of the
 15 s hook on it and injected a "reachable (N tools)" line. The store holds 820 probes since 2026-11-30, all ok, and no
@@ -20,6 +20,5 @@ The probe started a `headwork mcp` child on every task session start (`startup`,
 
 ## Accepted risk
 
-A broken server is no longer measured at start. A reviewer part is found by `NeverConnected` within
-`connect_within_min` (10 minutes); any other session finds it itself: its first `ToolSearch` finds no headwork tools, and the
+A broken server is no longer measured at start. A session finds it itself: its first `ToolSearch` finds no headwork tools, and the
 hint line then tells it to run `mcp-missing` and use the CLI fallbacks. The measured failure rate is 0 in 820 probes.
