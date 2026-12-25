@@ -33,7 +33,7 @@ Choices taken:
 - The MCP `done` keeps running in-process after its answer is out, now with the `Own` ladder: a model that keeps
   writing past the first grace gets Escape, then Ctrl+C twice, before the kill.
 - Park's orchestrator close (PR #98) had its own copy of the ask; it now uses the `Own` ladder, which adds Ctrl+C twice.
-- The tick asks only a session whose recorded `claude` still runs in a known pane, with the host up, and acts only
+- The tick asks only a session whose recorded `claude` still runs in a known pane, and acts only
   under `enforce` as before. A spawn timeout waits up to 10 s for the launcher after `claude` left; merged grace and a
   closing task's leftover processes leave the rest to the launcher's hand-off when `claude` left, and kill as before when
   it stayed.
