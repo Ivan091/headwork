@@ -435,7 +435,7 @@ A review lives as long as its reviewer part, a task of kind `review`. The part's
 any other (`docs/decisions/2026-12-25-one-way-to-open-a-task.md`):
 
 - A start whose session does not begin within `[watch] spawn_timeout_s` is retried once; the second time the part is `failed`.
-- A lost part is reopened once as an automatic resume, also when its session ended by itself, since its lead waits on it. It is
+- A lost part is reopened once per 12 h, and once more per machine loss, as an automatic resume, also when its session ended by itself, since its lead waits on it. It is
   the same part with the same review. The nodes its dead session had running are forgotten, so it takes them again with
   `review_next`; finished nodes and findings stay.
 
@@ -513,7 +513,8 @@ resolves both on every tick, whatever `[hooks] enforce` says, as the dead-part w
 - A `requested` review with no part, requested 30 minutes ago or more, is cancelled once nothing is left to review
   (`cancels_unstarted`): the lead is `merged`, or a recorded pull request of it merged and none is open, or a `working` lead
   has no recorded pull request 60 minutes after the request. It logs the applied finding `review-never-started` and tells the
-  lead. The tick never starts a review: the lead was told why its start failed and has `review_start`.
+  lead. The tick never starts a review: the lead was told why its start failed and has `review_start`. A lead still
+  `in_review` 60 minutes after the request did not start it: the review moves to `failed` and the lead is told.
 
 A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
 

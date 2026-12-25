@@ -70,8 +70,8 @@ a user closing a pane or a `claude` that crashes at once show themselves before 
 - Several sessions lost at once are the machine-loss rule's job.
 - The user closing a session by hand ends it through `SessionEnd` (state `Ended`, never resumed).
 
-So the settle only has to cover the time between marking and a stable process table. The settle stays 10 minutes (`AUTO_RESUME_SETTLE_S`,
-`2026-12-25-one-way-to-open-a-task.md`), a constant, not a config key. `MACHINE_LOSS_SETTLE_S` stays 60 s: it is already below one fast pass plus the two-look guard. A user who does not want the quicker
+So the settle only has to cover the time between marking and a stable process table. The decision is 120 s (two fast passes), a constant, not a
+config key. `MACHINE_LOSS_SETTLE_S` stays 60 s: it is already below one fast pass plus the two-look guard. A user who does not want the quicker
 resume pauses dispatch.
 
 ## Expected recovery

@@ -38,8 +38,9 @@ A task's session opens one way (`ops/open.rs`, `docs/decisions/2026-12-25-one-wa
 tick's retry, `resume`, the automatic resume, the relaunch for a pull request comment and `backlog retry` on an interrupted task
 all call it, each under its own conditions. It passes the newest recap whenever the task has one, or was ever lost or parked. An
 error from the host, the launcher or a `claude` that exits before `SessionStart` decides nothing: it is logged as `launch-error`, the
-task stays `spawning` and the caller sees `unconfirmed`. Only a resume whose folder is gone fails at once. The one test is whether
-the session starts within `[watch] spawn_timeout_s` (120). The tick stage `starts` retries a start once: it ends the processes,
+task stays `spawning` and the caller sees `unconfirmed`. The worktree is made first, before the session is
+recorded: one that cannot be made, or is gone, fails the task at once, and a start that records no session within 10 minutes
+fails without a retry. The one test is whether the session, once recorded, starts within `[watch] spawn_timeout_s` (120). The tick stage `starts` retries a start once: it ends the processes,
 the recorded pane and any pane with the task's label, waits until they are gone, logs `launch-retry` and opens the task again
 (finding `launch-retry`, a notice). The second time the task is `failed` (`spawn-timed-out`). The retry waits, unused, while
 dispatch is paused, the machine is not in normal mode, a part's lead is not back, the host cannot run or the task's Zellij session
