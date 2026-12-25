@@ -76,7 +76,7 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
     };
     let topic = ask.topic.as_deref().and_then(Topic::parse);
     let before = ask.task.map(|task| store.task(task)).transpose()?;
-    if let Some(topic) = topic
+    if let Some(topic) = &topic
         && ask.state.is_waiting()
     {
         needs_you::refuse_when_over(store, env, &ask, topic, before.as_ref())?;

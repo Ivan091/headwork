@@ -152,6 +152,8 @@ disputes settled without the user in the last 48 hours, each kept finding with t
 line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them; to drop: headwork review drop 30 31 --note "<why>"`), each cited
 accept on its own line (`Review 12 of x: finding 33 (summary) accepted on x's citation <file:line>`),
 and the timeout decisions of older builds as before (`docs/review-flows.md`, section 16).
+The last line, `Solved by headwork in the last day: ...`, counts the lost sessions reopened, starts tried again, merged tasks closed and
+lost jobs restarted; it never makes a digest by itself.
 
 A pull request waits for the user when it is open in the `prs` rows, its task is `in_review`, and the task's newest
 session has ended or is marked as waiting on the user (`sessions.waiting_since`), or there is no session. The user is

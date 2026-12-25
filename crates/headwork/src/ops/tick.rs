@@ -20,7 +20,7 @@ use headwork_core::config::ResumeOccasion;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
-use headwork_core::needs_you::{LOST_AGAIN_S, SETTLE_S, only_user_settles};
+use headwork_core::needs_you::{LOST_AGAIN_S, SETTLE_S, SettledBy, settled_by};
 use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, TickStage};
 use headwork_core::{
@@ -240,6 +240,8 @@ pub struct TickEnv<'a> {
 enum NotClosed {
     /// Something of the task's own still runs and its end lets the close go on.
     Waits,
+    /// The look at it failed, so nothing is known; the failure is a tick error.
+    Unknown,
     /// It goes no further by itself, for this reason.
     Stands(String),
 }
@@ -2011,7 +2013,7 @@ impl<'b> Run<'_, 'b> {
 
     /// Keeps a refusal only the user can settle for [`Self::needs_you`].
     fn note_refusal(&mut self, id: TaskId, refusal: &headwork_core::Refusal) {
-        if only_user_settles(refusal) {
+        if settled_by(refusal) == SettledBy::User {
             self.refused
                 .insert(id, NotClosed::Stands(refusal.to_string()));
         }

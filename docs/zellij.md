@@ -48,7 +48,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 | `rename_surface` | `action rename-pane --pane-id` **[V]** | a missing pane exits 0 |
 | `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, with project sessions also `action rename-tab-by-id T "<tab> · needs you"` **[V]**, then `prompt notify` | see "Blocked state" |
 | `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]**, and ` · needs you` from the tab name **[V]** once no other pane of the tab carries the mark | the tab renames are best effort |
-| `notify` | `prompt notify` in the first terminal pane of every live session that has a client attached (`action list-clients`) **[V]** | no session: nothing to do; no client attached to any session: an error (see "Blocked state") |
+| `notify` | `prompt notify` in the first terminal pane of every live session that has a client attached (`action list-clients`) **[V]** | no session, or no client attached to any session: an error, since nobody could see it (see "Blocked state") |
 
 ## Environment
 

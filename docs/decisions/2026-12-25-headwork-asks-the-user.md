@@ -13,9 +13,12 @@ Item #1015 of epic #1009. The user decided when to ask, how, and how often to re
   is offered only close and leave.
 - **An answer is recorded first and put back when it cannot be carried out,** so two answers never both act.
 - **An answer to an old situation does nothing.** The mark is compared again before anything runs.
-- **A refusal that a job or the worker itself will settle is not asked about.** Of the refusals of a finished task with a live session only the missing go is
-  the user's, and it is asked only after `merged_idle_min`, when the typed line has had its turn.
-- **One stage failing for several tasks is one question.** GitHub down for an hour would otherwise ask once per task. An error that has a notice with
+- **A refusal that ends by itself is waited for** (a running job, a live part, an open review), also when the lead's session is over: a question would
+  recommend a close that kills the part. Of the refusals of a finished task with a live session only the missing go is the user's, and it is asked
+  only after `merged_idle_min`, when the typed line has had its turn. Such a question stays while the session moves, since the go is missing all the same.
+- **A failed look is never a verdict.** GitHub down while a finished task is closed is a tick error, asked about only when it lasts an hour.
+- **One stage failing for several tasks is one question.** GitHub down for an hour would otherwise ask once per task. The topic lists
+  every finding it covers, so "Leave it" holds until the last one is over; an error that joins later is covered while one of them lasts. An error that has a notice with
   its own way out is not asked about.
 - **`Ok` from the host's `notify` now means somebody could see it.** Zellij with no session at all answered `Ok` before.
 - **Reminders run in full passes only,** since one that reached nobody is now tried again and each try starts processes.

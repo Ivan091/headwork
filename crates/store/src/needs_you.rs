@@ -140,20 +140,31 @@ impl Store {
         .transpose()
     }
 
-    /// Whether the task has an ask that waits and is not one of these.
+    /// The questions about errors that still hold: they wait, or were answered less than `again_s` seconds ago or with
+    /// anything but `again`, the answer that asks for another try later. Oldest first, each with its task and topic.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn has_other_waiting_ask(&self, task: TaskId) -> Result<bool, StoreError> {
-        Ok(self.conn.query_row(
-            &format!(
-                "SELECT EXISTS (SELECT 1 FROM asks WHERE task_id = ?1 AND state IN ('pending', 'open')
-                     AND NOT {NEEDS_YOU_TOPIC})"
-            ),
-            params![task.0],
-            |row| row.get(0),
-        )?)
+    pub fn error_asks(
+        &self,
+        again: &str,
+        again_s: u64,
+    ) -> Result<Vec<(Option<TaskId>, String)>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT task_id, topic FROM asks WHERE topic LIKE ?1 || 'error:%' AND (state IN ('pending', 'open')
+                 OR (state = 'answered' AND (answer NOT LIKE ?2 || '%' OR {} < ?3))) ORDER BY id",
+            age_of("answered_at")
+        ))?;
+        let rows = statement.query_map(
+            params![
+                TOPIC_PREFIX,
+                again,
+                i64::try_from(again_s).unwrap_or(i64::MAX)
+            ],
+            |row| Ok((row.get::<_, Option<i64>>(0)?.map(TaskId), row.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Makes an answered ask wait again because its answer could not be carried out.

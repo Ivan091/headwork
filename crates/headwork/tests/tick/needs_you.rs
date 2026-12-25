@@ -73,6 +73,20 @@ fn closing_for(w: &World, task: &Task, seconds: u32) {
     );
 }
 
+/// Hides the task's host session, as one an administrator console holds.
+fn hide_session(w: &World, task: &Task) {
+    let workspace = newest_session(w, task).host_workspace.unwrap();
+    w.host.hide(
+        &WorkspaceId(workspace.clone()),
+        UnreachableSession {
+            listed: "0123456789ab".to_owned(),
+            cached_name: Some(workspace),
+            shares_name: false,
+            command: "zellij delete-session --force 0123456789ab".to_owned(),
+        },
+    );
+}
+
 /// A live desk in a pane that shows `screen`, quiet for ten minutes.
 fn desk(w: &mut World, id: &str, screen: &str) -> SurfaceId {
     let surface = w.host.add_restored_surface("headwork-desk");
@@ -210,16 +224,7 @@ fn a_lost_task_whose_pane_cannot_open_asks_and_a_failed_reopen_leaves_the_questi
     let mut w = world();
     let task = lost_task(&mut w, "sand");
     interrupted_for(&w, &task, 100);
-    let workspace = newest_session(&w, &task).host_workspace.unwrap();
-    w.host.hide(
-        &WorkspaceId(workspace.clone()),
-        UnreachableSession {
-            listed: "0123456789ab".to_owned(),
-            cached_name: Some(workspace),
-            shares_name: false,
-            command: "zellij delete-session --force 0123456789ab".to_owned(),
-        },
-    );
+    hide_session(&w, &task);
     run_tick(&mut w);
     let (ask, reason) = only_ask(&w);
     assert_eq!(reason, "cannot-reopen");
@@ -305,10 +310,7 @@ fn a_merged_or_reported_task_whose_session_ended_is_closed_without_a_question() 
                 Actor::Hook,
             )
             .unwrap();
-        for child in &mut w.children {
-            child.kill().unwrap();
-            child.wait().unwrap();
-        }
+        end_children(&mut w);
         interrupted_for(&w, &task, 100);
         run_tick(&mut w);
         run_tick(&mut w);
@@ -356,10 +358,7 @@ fn a_close_only_the_user_can_allow_asks_and_does_not_hold_the_close_itself() {
         "headwork's own question never blocks a close"
     );
     reply(&mut w, ask.id, "1").unwrap();
-    assert!(
-        matches!(state(&w, &task), TaskState::Closed | TaskState::Closing),
-        "closing"
-    );
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
 }
 
 fn error_for(w: &mut World, slug: &str) -> Task {
@@ -570,4 +569,473 @@ fn what_headwork_solved_itself_is_one_digest_line_and_no_push() {
         digest.solved.as_deref(),
         Some("Solved by headwork in the last day: 1 lost session reopened")
     );
+}
+
+/// A task that reported `done` and whose session then ended by itself.
+fn done_and_ended(w: &mut World) -> Task {
+    let (task, session) = working(w, "sand");
+    reported(w, &task, &session);
+    end_by_itself(w, &task, &session);
+    task
+}
+
+fn end_children(w: &mut World) {
+    for child in &mut w.children {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+fn end_by_itself(w: &mut World, task: &Task, session: &str) {
+    w.store
+        .set_session_state(session, SessionState::Ended, Actor::Hook)
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    interrupted_for(w, task, 100);
+}
+
+fn running_job(w: &mut World, task: &Task, session: &str) {
+    let child = sleeper();
+    let argv = vec!["train".to_owned()];
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: Some(session),
+                project: "demo",
+                label: "train",
+                park_policy: ParkPolicy::Rerun,
+                argv: &argv,
+                cwd: ".",
+                pid: Some(child.id()),
+                identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.children.push(child);
+}
+
+#[test]
+fn a_finished_task_whose_close_is_refused_stays_put_and_the_user_decides() {
+    let mut w = world_extra(false, LEADS);
+    let task = done_and_ended(&mut w);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "nothing moved");
+    assert_eq!(count(&w, "close-refused"), 0, "refused before it began");
+    let (ask, reason) = only_ask(&w);
+    assert_eq!(reason, "close-refused");
+    assert_eq!(
+        ask.options,
+        ["Close it (Recommended)", "Reopen it", "Leave it"]
+    );
+    reply(&mut w, ask.id, "2").unwrap();
+    assert_eq!(state(&w, &task), TaskState::Spawning, "reopened");
+}
+
+#[test]
+fn a_finished_task_waits_for_its_running_job_or_part_without_a_question() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    reported(&w, &task, &session);
+    running_job(&mut w, &task, &session);
+    end_by_itself(&mut w, &task, &session);
+    run_tick(&mut w);
+    assert!(asks(&w).is_empty(), "the job's end lets it close");
+    assert_eq!(state(&w, &task), TaskState::Interrupted);
+
+    let mut w = world_extra(false, LEADS);
+    let (lead, session) = working(&mut w, "plan");
+    working_part(&mut w, &lead, "part");
+    reported(&w, &lead, &session);
+    end_by_itself(&mut w, &lead, &session);
+    run_tick(&mut w);
+    assert!(asks(&w).is_empty(), "the part's end lets it close");
+}
+
+#[test]
+fn a_standing_task_or_one_with_an_open_pull_request_is_asked_about_as_ended() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    reported(&w, &task, &session);
+    sql_for(
+        &w,
+        &format!("UPDATE tasks SET keep = 1 WHERE id = {}", task.id.0),
+    );
+    end_by_itself(&mut w, &task, &session);
+    run_tick(&mut w);
+    assert_eq!(only_ask(&w).1, "ended", "a standing session never closes");
+
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    w.git.set("sand", pr(PrState::Open));
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::InReview);
+    reported(&w, &task, &session);
+    end_by_itself(&mut w, &task, &session);
+    run_tick(&mut w);
+    assert_eq!(only_ask(&w).1, "ended", "its pull request is open");
+}
+
+#[test]
+fn a_failed_look_at_a_finished_task_is_an_error_and_no_question() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    reported(&w, &task, &session);
+    end_by_itself(&mut w, &task, &session);
+    end_children(&mut w);
+    w.git.set_lookups_down(true);
+    run_tick(&mut w);
+    assert!(asks(&w).is_empty(), "GitHub is down");
+    assert!(
+        tick_error_keys(&w)
+            .iter()
+            .any(|key| *key == format!("tick-error:auto-resumes:{}", task.id.0)),
+        "{:?}",
+        tick_error_keys(&w)
+    );
+    w.git.set_lookups_down(false);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed once it is up");
+    assert_eq!(count(&w, "ask-opened"), 0, "never asked");
+}
+
+#[test]
+fn a_reviewer_part_is_never_asked_about() {
+    let mut w = world();
+    let task = ended_task(&mut w, "sand");
+    let (lead, _) = working(&mut w, "plan");
+    let review = w
+        .store
+        .request_review(
+            lead.id,
+            "code",
+            headwork_core::review::Level::Standard,
+            "",
+            Actor::Hook,
+        )
+        .unwrap();
+    sql_for(
+        &w,
+        &format!(
+            "UPDATE reviews SET part_id = {}, state = 'running' WHERE id = {}",
+            task.id.0, review.id
+        ),
+    );
+    w.host.set_unrunnable(true);
+    run_tick(&mut w);
+    assert!(asks(&w).is_empty(), "its review handles it");
+}
+
+#[test]
+fn a_live_finished_task_is_asked_about_only_after_the_idle_hour_and_in_one_voice() {
+    for merged in [true, false] {
+        let mut w = world_extra(false, LEADS);
+        let (task, session) = working(&mut w, "sand");
+        if merged {
+            w.git.set("sand", pr(PrState::Merged));
+            run_tick(&mut w);
+        }
+        reported(&w, &task, &session);
+        w.limits.merged_grace = 0;
+        run_tick(&mut w);
+        assert!(
+            asks(&w).is_empty(),
+            "merged: {merged}: its session may still ask"
+        );
+        w.limits.merged_idle = 0;
+        let before = w.host.calls().len();
+        run_tick(&mut w);
+        assert_eq!(only_ask(&w).1, "close-refused", "merged: {merged}");
+        let pushed: Vec<String> = w.host.calls()[before..]
+            .iter()
+            .filter(|call| call.starts_with("notify") && call.contains("is still open"))
+            .cloned()
+            .collect();
+        assert!(pushed.is_empty(), "the question replaces it: {pushed:?}");
+    }
+}
+
+#[test]
+fn another_open_question_of_the_task_holds_headworks_own_back() {
+    let mut w = world();
+    let task = ended_task(&mut w, "sand");
+    let other = w
+        .store
+        .open_topic_ask(
+            task.id,
+            "worktree",
+            "Keep it?",
+            &[KEEP_WORKTREE.to_owned(), DELETE_WORKTREE.to_owned()],
+            Actor::Tick,
+        )
+        .unwrap();
+    run_tick(&mut w);
+    assert!(asks(&w).is_empty(), "one at a time");
+    w.store
+        .answer_ask(other, KEEP_WORKTREE, Actor::User)
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(only_ask(&w).1, "ended");
+}
+
+#[test]
+fn a_question_outlives_a_pass_that_could_not_look_at_its_task() {
+    let mut w = world();
+    let task = done_and_ended_lead(&mut w);
+    run_tick(&mut w);
+    let (ask, _) = only_ask(&w);
+    w.git.set_lookups_down(true);
+    run_tick(&mut w);
+    assert_eq!(only_ask(&w).0.id, ask.id, "kept");
+    w.git.set_lookups_down(false);
+    run_tick(&mut w);
+    assert_eq!(only_ask(&w).0.id, ask.id, "the same one");
+    assert_eq!(state(&w, &task), TaskState::Interrupted);
+}
+
+fn done_and_ended_lead(w: &mut World) -> Task {
+    w.shape = TaskShape::Lead;
+    done_and_ended(w)
+}
+
+#[test]
+fn a_close_that_stays_pending_asks_after_an_hour_and_a_failed_answer_keeps_the_question() {
+    let mut w = world();
+    let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
+    let lock = headwork::ops::close::close_lock_path(w.home.root(), task.id);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = std::fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    closing_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert!(asks(&w).is_empty(), "no process: not after ten minutes");
+    closing_for(&w, &task, 3700);
+    run_tick(&mut w);
+    let (ask, reason) = only_ask(&w);
+    assert_eq!(reason, "close-stuck");
+    reply(&mut w, ask.id, "1").unwrap_err();
+    assert_eq!(ask_state(&w, ask.id), AskState::Pending, "it waits again");
+    assert_eq!(state(&w, &task), TaskState::Closing);
+    drop(held);
+    reply(&mut w, ask.id, "1").unwrap();
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed once it could");
+}
+
+#[test]
+fn a_reminder_that_reached_nobody_is_tried_again_and_a_fast_pass_sends_none() {
+    let mut w = world();
+    let (task, session) = working(&mut w, "sand");
+    open_ask(&mut w, &task, &session);
+    sql_for(
+        &w,
+        "UPDATE asks SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7300 seconds')",
+    );
+    let tries = |w: &World| {
+        w.host
+            .calls()
+            .iter()
+            .filter(|call| call.contains("min for your answer"))
+            .count()
+    };
+    run_pass(&mut w, Pass::Fast, &mut TickCache::default());
+    assert_eq!(tries(&w), 0, "full passes only");
+    w.host.fail_notify();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(tries(&w), 2, "tried again");
+    assert_eq!(
+        w.store.overdue_asks(7200).unwrap()[0].since_notified_s,
+        None,
+        "nobody was told"
+    );
+}
+
+#[test]
+fn a_desk_line_whose_enter_failed_is_not_typed_twice_and_a_refused_one_is_tried_again() {
+    let mut w = world();
+    let surface = desk(&mut w, "desk", IDLE);
+    w.host.fail_texts(&surface);
+    ended_task(&mut w, "sand");
+    run_tick(&mut w);
+    assert!(!only_ask(&w).0.desk_told, "the host refused the text");
+    w.host.heal_texts(&surface);
+    w.host.fail_keys(&surface);
+    run_tick(&mut w);
+    let told = typed(&w).len();
+    assert!(only_ask(&w).0.desk_told, "typed");
+    run_tick(&mut w);
+    assert_eq!(typed(&w).len(), told, "never typed twice");
+}
+
+#[test]
+fn a_desk_that_asks_or_waits_gets_nothing() {
+    for marked in [true, false] {
+        let mut w = world();
+        desk(&mut w, "desk", IDLE);
+        if marked {
+            w.store
+                .set_session_waiting("desk", true, Actor::Hook)
+                .unwrap();
+        } else {
+            w.store
+                .open_ask(
+                    &headwork_store::NewAsk {
+                        task_id: None,
+                        session_id: Some("desk".to_owned()),
+                        kind: headwork_core::AskKind::Question,
+                        question: "Which one?".to_owned(),
+                        options: vec!["A".to_owned(), "B".to_owned()],
+                        header: None,
+                    },
+                    Actor::Hook,
+                )
+                .unwrap();
+        }
+        ended_task(&mut w, "sand");
+        sql_for(
+            &w,
+            "UPDATE sessions SET last_event_at = NULL WHERE id = 'desk'",
+        );
+        run_tick(&mut w);
+        assert!(typed(&w).is_empty(), "marked: {marked}");
+    }
+}
+
+#[test]
+fn an_outage_stays_one_question_while_its_tasks_recover_one_by_one() {
+    let mut w = world();
+    let tasks: Vec<Task> = ["sand", "clay", "silt"]
+        .into_iter()
+        .map(|slug| error_for(&mut w, slug))
+        .collect();
+    run_tick(&mut w);
+    errors_since(&w, 3700);
+    run_tick(&mut w);
+    let (ask, _) = only_ask(&w);
+    let forget = |w: &World, task: &Task| {
+        sql_for(
+            w,
+            &format!("UPDATE tasks SET state = 'parked' WHERE id = {}", task.id.0),
+        );
+    };
+    forget(&w, &tasks[0]);
+    run_tick(&mut w);
+    assert_eq!(only_ask(&w).0.id, ask.id, "the first recovered");
+    reply(&mut w, ask.id, "1").unwrap();
+    forget(&w, &tasks[1]);
+    run_tick(&mut w);
+    assert!(
+        asks(&w).is_empty(),
+        "leave it is final for the whole outage"
+    );
+}
+
+#[test]
+fn a_job_that_came_back_is_silent_and_one_that_did_not_is_told() {
+    for (cwd_gone, told_times) in [(false, 0), (true, 1)] {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        let job = lost_candidate(&mut w, &task, &session, "killed", true);
+        if cwd_gone {
+            sql_for(
+                &w,
+                &format!("UPDATE jobs SET cwd = 'S:/no/such/folder' WHERE id = {job}"),
+            );
+        }
+        w.store
+            .append_event(
+                Actor::Tick,
+                None,
+                None,
+                "machine-loss",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(count(&w, "job-lost-restart"), 1, "tried");
+        assert_eq!(
+            told(&w, "could not bring job"),
+            told_times,
+            "{:?}",
+            w.host.calls()
+        );
+    }
+}
+
+#[test]
+fn the_solved_line_counts_each_kind_and_makes_no_digest_alone() {
+    let mut w = world();
+    let event = |w: &World, kind: &str, data: serde_json::Value| {
+        w.store
+            .append_event(Actor::Tick, None, None, kind, &data)
+            .unwrap();
+    };
+    event(
+        &w,
+        "auto-resume",
+        serde_json::json!({ "outcome": "failed" }),
+    );
+    for _ in 0..2 {
+        event(&w, "launch-retry", serde_json::json!({}));
+    }
+    for _ in 0..3 {
+        event(
+            &w,
+            "finding",
+            serde_json::json!({ "rule": "merged-grace", "detail": {} }),
+        );
+    }
+    event(
+        &w,
+        "job-lost-restart",
+        serde_json::json!({ "outcome": "started again as process 7" }),
+    );
+    event(
+        &w,
+        "job-lost-restart",
+        serde_json::json!({ "outcome": "could not start again: gone" }),
+    );
+    let digest = headwork::ops::digest::digest(&w.store, &w.config).unwrap();
+    assert_eq!(
+        digest.solved.as_deref(),
+        Some(
+            "Solved by headwork in the last day: 2 starts tried again, 3 merged tasks closed, 1 lost job restarted"
+        )
+    );
+    assert!(digest.is_empty(), "nothing waits on the user");
+    run_tick(&mut w);
+    assert!(!notified(&w, "Solved by headwork"), "no push of its own");
+}
+
+#[test]
+fn control_shows_the_question_its_options_and_how_to_answer() {
+    let mut w = world();
+    ended_task(&mut w, "sand");
+    run_tick(&mut w);
+    let (ask, _) = only_ask(&w);
+    let text = headwork::ops::entry::status(&mut w.store, &w.config)
+        .unwrap()
+        .render();
+    assert!(
+        text.contains("- The session of demo-sand ended")
+            && text.contains("1 Reopen it (Recommended), 2 Close it, 3 Leave it")
+            && text.contains(&format!("headwork answer {} <number>", ask.id.0)),
+        "{text}"
+    );
+    let done = reply(&mut w, ask.id, "1").unwrap();
+    assert_eq!(done.did.as_deref(), Some("demo-sand runs in a new session"));
 }

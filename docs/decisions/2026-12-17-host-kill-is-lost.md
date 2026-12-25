@@ -12,6 +12,5 @@ auto-resumed: the launcher's `exited` always wrote the session `ended`, and the 
 - A running task in normal mode goes through `lost::mark` (cause `launcher`), so it gets the interrupted recap, its asks
   are superseded and a deleted Zellij session is named. Spawning and parking keep the bare transition.
 - When `exited` marks a task lost and another task went `process-lost` within 10 s, a `machine-loss` with cause
-  `launchers-lost` is logged unless one logged since the earliest of them exists, so they resume after 60 s, past the
-  12 h cap.
-- A crash of `claude` itself (non-zero exit, no user reason) is auto-resumed too, under the 12 h cap.
+  `launchers-lost` is logged unless one logged since the earliest of them exists, for the jobs.
+- A crash of `claude` itself (non-zero exit, no user reason) is auto-resumed too (`2026-12-25-headwork-asks-the-user.md`).

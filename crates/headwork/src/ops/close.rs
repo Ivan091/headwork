@@ -714,7 +714,7 @@ fn own_steps(
     };
     let steps = match (task.state, pr) {
         (TaskState::Merged | TaskState::InReview, PrEnd::Open) => {
-            bail!("{}", headwork_core::Refusal::PrOpen)
+            return Err(headwork_core::Refusal::PrOpen.into());
         }
         (TaskState::Merged, _) => vec![close],
         (TaskState::Working, PrEnd::Merged) => {

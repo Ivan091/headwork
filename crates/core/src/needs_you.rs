@@ -81,31 +81,43 @@ impl Reason {
 }
 
 /// What the ask's topic says: the reason and the mark of the one situation it is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topic {
     /// Why.
     pub reason: Reason,
-    /// The event that moved the task to the state it is stuck in, or for [`Reason::Error`] the finding of the error.
-    pub mark: i64,
+    /// The event that moved the task to the state it is stuck in. For [`Reason::Error`] the findings of the error: one for an
+    /// error of one task or place, every one met when it was asked for an error of a whole stage. Never empty.
+    pub marks: Vec<i64>,
 }
 
 impl Topic {
     /// The topic as the ask stores it.
     #[must_use]
-    pub fn text(self) -> String {
-        format!("{TOPIC_PREFIX}{}:{}", self.reason.word(), self.mark)
+    pub fn text(&self) -> String {
+        let marks: Vec<String> = self.marks.iter().map(i64::to_string).collect();
+        format!("{TOPIC_PREFIX}{}:{}", self.reason.word(), marks.join(","))
+    }
+
+    /// Whether the topic is about an error a whole stage meets.
+    #[must_use]
+    pub const fn is_stage_wide(&self) -> bool {
+        self.marks.len() > 1
     }
 
     /// Reads a stored topic; `None` for any other ask's.
     #[must_use]
     pub fn parse(topic: &str) -> Option<Self> {
-        let (word, mark) = topic.strip_prefix(TOPIC_PREFIX)?.rsplit_once(':')?;
+        let (word, marks) = topic.strip_prefix(TOPIC_PREFIX)?.rsplit_once(':')?;
         let reason = Reason::ALL
             .into_iter()
             .find(|reason| reason.word() == word)?;
         Some(Self {
             reason,
-            mark: mark.parse().ok()?,
+            marks: marks
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .ok()?,
         })
     }
 }
@@ -241,10 +253,46 @@ pub fn last_line(recap: &str) -> Option<&str> {
         .find(|line| !line.is_empty())
 }
 
-/// Whether only the user can settle a refused checked close: nothing the task or its parts still do would.
+/// Who can settle a refused checked close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettledBy {
+    /// Something that runs or waits elsewhere and ends: a job, a part, an ask that is open already.
+    Itself,
+    /// The task's own session, as long as it has one: a report, an analysis, its pull request.
+    Session,
+    /// Only the user.
+    User,
+}
+
+/// Who settles `refusal`. The user is asked about [`SettledBy::User`], and about [`SettledBy::Session`] once the session is
+/// over.
 #[must_use]
-pub const fn only_user_settles(refusal: &Refusal) -> bool {
-    matches!(refusal, Refusal::LeadCloseUnasked)
+pub const fn settled_by(refusal: &Refusal) -> SettledBy {
+    match refusal {
+        Refusal::RunningJob | Refusal::LeadPartsLive { .. } | Refusal::OpenAsk => SettledBy::Itself,
+        Refusal::LeadCloseUnasked | Refusal::KeepTask => SettledBy::User,
+        Refusal::WrongState { .. }
+        | Refusal::AnalysisUnfinished
+        | Refusal::MainOnlyKindBusy
+        | Refusal::DependencyNotMerged
+        | Refusal::DependencyNotInstalled
+        | Refusal::DependencyGone
+        | Refusal::Held(_)
+        | Refusal::FableNotAllowed
+        | Refusal::MachineMode(_)
+        | Refusal::DispatchPaused
+        | Refusal::SessionMismatch
+        | Refusal::LauncherDead
+        | Refusal::RepoNotAllowed
+        | Refusal::HumanMergeOnly
+        | Refusal::ReportMissing
+        | Refusal::PrOpen
+        | Refusal::PrMerged
+        | Refusal::PaneOpen
+        | Refusal::ProcessesAlive
+        | Refusal::WorktreePresent
+        | Refusal::NoHandoff => SettledBy::Session,
+    }
 }
 
 /// The line typed into the newest desk. It starts with `headwork: `, so the hook never takes it for the user's own words.
@@ -268,7 +316,10 @@ mod tests {
 
     fn trouble(reason: Reason, detail: Option<&str>) -> Trouble {
         Trouble {
-            topic: Topic { reason, mark: 7 },
+            topic: Topic {
+                reason,
+                marks: vec![7],
+            },
             detail: detail.map(str::to_owned),
             minutes: 61,
             choices: vec![Choice::Reopen, Choice::Close, Choice::Leave],
@@ -278,10 +329,18 @@ mod tests {
     #[test]
     fn a_topic_reads_back_and_no_other_topic_does() {
         for reason in Reason::ALL {
-            let topic = Topic { reason, mark: 42 };
-            assert_eq!(Topic::parse(&topic.text()), Some(topic), "{reason:?}");
+            for marks in [vec![42], vec![3, 5, 8]] {
+                let topic = Topic { reason, marks };
+                assert_eq!(Topic::parse(&topic.text()), Some(topic), "{reason:?}");
+            }
         }
-        for other in ["worktree", "trust", "needs-you:ended", "needs-you:x:1"] {
+        for other in [
+            "worktree",
+            "trust",
+            "needs-you:ended",
+            "needs-you:x:1",
+            "needs-you:error:",
+        ] {
             assert_eq!(Topic::parse(other), None, "{other}");
         }
     }
@@ -338,15 +397,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_missing_go_is_the_users_to_settle() {
-        assert!(only_user_settles(&Refusal::LeadCloseUnasked));
-        for refusal in [
-            Refusal::OpenAsk,
-            Refusal::RunningJob,
-            Refusal::ReportMissing,
-            Refusal::LeadPartsLive { live: 1 },
+    fn a_refusal_is_settled_by_what_can_end_it() {
+        for (refusal, by) in [
+            (Refusal::OpenAsk, SettledBy::Itself),
+            (Refusal::RunningJob, SettledBy::Itself),
+            (Refusal::LeadPartsLive { live: 1 }, SettledBy::Itself),
+            (Refusal::ReportMissing, SettledBy::Session),
+            (Refusal::PrOpen, SettledBy::Session),
+            (Refusal::LeadCloseUnasked, SettledBy::User),
         ] {
-            assert!(!only_user_settles(&refusal), "{refusal}");
+            assert_eq!(settled_by(&refusal), by, "{refusal}");
         }
     }
 }

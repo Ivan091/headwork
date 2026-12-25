@@ -27,14 +27,21 @@ pub struct Carried {
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn still_stands(store: &Store, topic: Topic, task: Option<&Task>) -> Result<bool> {
+pub fn still_stands(store: &Store, topic: &Topic, task: Option<&Task>) -> Result<bool> {
     if topic.reason == Reason::Error {
-        return Ok(store.finding_open(topic.mark)?);
+        for mark in &topic.marks {
+            if store.finding_open(*mark)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
     let Some(task) = task else {
         return Ok(false);
     };
-    Ok(store.transition_event_id(task.id, task.state)? == Some(topic.mark))
+    Ok(store
+        .transition_event_id(task.id, task.state)?
+        .is_some_and(|mark| topic.marks == [mark]))
 }
 
 /// Refuses the answer to an ask whose situation is over, and takes the ask away.
@@ -46,7 +53,7 @@ pub fn refuse_when_over(
     store: &mut Store,
     env: &Env<'_>,
     ask: &StoredAsk,
-    topic: Topic,
+    topic: &Topic,
     task: Option<&Task>,
 ) -> Result<()> {
     if still_stands(store, topic, task)? {

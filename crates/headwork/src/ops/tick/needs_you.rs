@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::needs_you::{
-    CLOSE_STUCK_S, Choice, LASTING_S, Reason, SETTLE_S, TOMORROW_S, Topic, Trouble, desk_line,
-    last_line, options,
+    CLOSE_STUCK_S, Choice, LASTING_S, Reason, SETTLE_S, SettledBy, TOMORROW_S, Topic, Trouble,
+    desk_line, last_line, options, settled_by,
 };
 use headwork_core::watch::idle_prompt;
 use headwork_core::{AskState, FindingId, MachineMode, RecapKind, Role, SessionState, TaskState};
@@ -75,7 +75,10 @@ impl Run<'_, '_> {
             return Ok(None);
         };
         let made = |reason, detail: Option<String>, choices: &[Choice]| Trouble {
-            topic: Topic { reason, mark },
+            topic: Topic {
+                reason,
+                marks: vec![mark],
+            },
             detail,
             minutes: self.store.task_age_s(id).unwrap_or_default() / 60,
             choices: choices.to_vec(),
@@ -119,7 +122,7 @@ impl Run<'_, '_> {
             | TaskState::Dropped
             | TaskState::Parking
             | TaskState::Parked => self.refused.get(&id).and_then(|refused| match refused {
-                NotClosed::Waits => None,
+                NotClosed::Waits | NotClosed::Unknown => None,
                 NotClosed::Stands(why) => Some(made(
                     Reason::CloseRefused,
                     Some(why.clone()),
@@ -154,7 +157,7 @@ impl Run<'_, '_> {
             });
         }
         match self.refused.get(&id) {
-            Some(NotClosed::Waits) => return Ok(None),
+            Some(NotClosed::Waits | NotClosed::Unknown) => return Ok(None),
             Some(NotClosed::Stands(why)) => {
                 return Ok(Some((Reason::CloseRefused, Some(why.clone()))));
             }
@@ -194,12 +197,15 @@ impl Run<'_, '_> {
         }
         Ok(Some(match self.refused.get(&id) {
             Some(NotClosed::Stands(why)) => why.clone(),
-            Some(NotClosed::Waits) | None => "its close was not completed".to_owned(),
+            Some(NotClosed::Waits | NotClosed::Unknown) | None => {
+                "its close was not completed".to_owned()
+            }
         }))
     }
 
     /// The tick errors this pass met again that have stood for [`LASTING_S`]. One stage that fails for several tasks, as when
-    /// GitHub is down, is one question about the stage. An error whose own notice names the way out is not asked about.
+    /// GitHub is down, is one question about the stage, and it stands for all of them until each it was asked about is over.
+    /// An error whose own notice names the way out is not asked about. Errors asked about already come first.
     fn lasting_errors(&self) -> Result<Vec<Found>> {
         let seen = self.seen.get(&FindingId::TickError);
         let mut stages: BTreeMap<String, Vec<LastingError>> = BTreeMap::new();
@@ -213,48 +219,79 @@ impl Run<'_, '_> {
                     .push(error);
             }
         }
+        let asked: Vec<(Option<TaskId>, Topic)> = self
+            .store
+            .error_asks(Choice::Tomorrow.label(), TOMORROW_S)?
+            .into_iter()
+            .filter_map(|(task, topic)| Some((task, Topic::parse(&topic)?)))
+            .collect();
         let mut found = Vec::new();
-        for (stage, errors) in stages {
-            let Some(first) = errors.first() else {
+        let mut fresh = Vec::new();
+        for (stage, mut errors) in stages {
+            let mut stage_wide = false;
+            for (task, topic) in &asked {
+                let Some(met) = errors.iter().find(|error| topic.marks.contains(&error.id)) else {
+                    continue;
+                };
+                let trouble = self.error_trouble(*task, topic.clone(), &stage, met)?;
+                found.push((*task, trouble));
+                stage_wide |= topic.is_stage_wide();
+                errors.retain(|error| !topic.marks.contains(&error.id));
+            }
+            let Some(first) = errors.first().filter(|_| !stage_wide) else {
                 continue;
             };
             let several = errors.iter().any(|error| error.task != first.task);
-            let task = first.task.filter(|_| !several);
-            let detail = if several {
-                format!(
-                    "{stage}, for {} tasks or places: {}",
-                    errors.len(),
-                    first.error
-                )
-            } else {
-                first.error.clone()
-            };
-            let closing = match task {
-                Some(id) => self.store.task(id)?.state == TaskState::Closing,
-                None => false,
-            };
-            let choices: &[Choice] = match task {
-                Some(_) if closing => &[Choice::Leave, Choice::EndAndClose, Choice::Tomorrow],
-                Some(_) => &[Choice::Leave, Choice::Tomorrow, Choice::Close],
-                None => &[Choice::Leave, Choice::Tomorrow],
-            };
-            found.push((
-                task,
-                Trouble {
-                    topic: Topic {
-                        reason: Reason::Error,
-                        mark: first.id,
-                    },
-                    detail: Some(detail),
-                    minutes: first.open_s / 60,
-                    choices: choices.to_vec(),
+            let topic = Topic {
+                reason: Reason::Error,
+                marks: if several {
+                    errors.iter().map(|error| error.id).collect()
+                } else {
+                    vec![first.id]
                 },
-            ));
+            };
+            let task = first.task.filter(|_| !several);
+            fresh.push((task, self.error_trouble(task, topic, &stage, first)?));
         }
+        found.extend(fresh);
         Ok(found)
     }
 
-    /// Takes away each waiting ask whose trouble is over. One of a task this pass could not look at stays.
+    fn error_trouble(
+        &self,
+        task: Option<TaskId>,
+        topic: Topic,
+        stage: &str,
+        error: &LastingError,
+    ) -> Result<Trouble> {
+        let closing = match task {
+            Some(id) => self.store.task(id)?.state == TaskState::Closing,
+            None => false,
+        };
+        let choices: &[Choice] = match task {
+            Some(_) if closing => &[Choice::Leave, Choice::EndAndClose, Choice::Tomorrow],
+            Some(_) => &[Choice::Leave, Choice::Tomorrow, Choice::Close],
+            None => &[Choice::Leave, Choice::Tomorrow],
+        };
+        let detail = if topic.is_stage_wide() {
+            format!(
+                "{stage}, for {} tasks or places: {}",
+                topic.marks.len(),
+                error.error
+            )
+        } else {
+            error.error.clone()
+        };
+        Ok(Trouble {
+            topic,
+            detail: Some(detail),
+            minutes: error.open_s / 60,
+            choices: choices.to_vec(),
+        })
+    }
+
+    /// Takes away each waiting ask whose trouble is over. One of a task this pass could not look at stays, and so does one about
+    /// a merged task that only the user can let close, though its session moved again: the go is missing all the same.
     fn retire_asks(&mut self, found: &[Found]) -> Result<()> {
         let actor = self.actor();
         for ask in self.store.needs_you_asks()? {
@@ -262,12 +299,22 @@ impl Run<'_, '_> {
                 .iter()
                 .any(|(_, trouble)| trouble.topic.text() == ask.topic);
             let unsure = ask.task.is_some_and(|task| self.unsure.contains(&task));
-            if !stands && !unsure {
+            if !stands && !unsure && !self.still_needs_go(&ask)? {
                 self.store
                     .supersede_ask(ask.id, ask.task, actor, SupersedeReason::QuestionGone)?;
             }
         }
         Ok(())
+    }
+
+    fn still_needs_go(&self, ask: &NeedsYouAsk) -> Result<bool> {
+        let (Some(id), Some(topic)) = (ask.task, Topic::parse(&ask.topic)) else {
+            return Ok(false);
+        };
+        let task = self.store.task(id)?;
+        Ok(topic.reason == Reason::CloseRefused
+            && task.state == TaskState::Merged
+            && needs_you::still_stands(self.store, &topic, Some(&task))?)
     }
 
     /// Opens the ask of a trouble unless it was asked already, or its task has another question open.
@@ -289,9 +336,7 @@ impl Run<'_, '_> {
         let (who, last) = match task {
             Some(id) => {
                 let asked = self.store.needs_you_asks()?;
-                if self.store.has_other_waiting_ask(id)?
-                    || asked.iter().any(|ask| ask.task == Some(id))
-                {
+                if self.store.has_waiting_ask(id)? || asked.iter().any(|ask| ask.task == Some(id)) {
                     return Ok(());
                 }
                 let recap = self
@@ -396,7 +441,12 @@ impl Run<'_, '_> {
     }
 
     /// Closes an interrupted task whose session ended by itself after its work was finished: merged, or reported `done` with
-    /// no pull request open. Returns whether it is closing now; a refusal is kept for [`Self::needs_you`].
+    /// no pull request open. Returns whether it is closing now; a refusal is kept for [`Self::needs_you`], which asks only
+    /// when nothing that still runs settles it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the look at the task fails, as while GitHub is down: that is a tick error, no reason to ask at once.
     pub(super) fn close_ended(&mut self, task: &Task) -> Result<bool> {
         let id = task.id;
         if task.keep
@@ -406,20 +456,27 @@ impl Run<'_, '_> {
         {
             return Ok(false);
         }
+        if self.store.open_review(id)?.is_some() {
+            self.refused.insert(id, NotClosed::Waits);
+            return Ok(false);
+        }
+        self.refused.insert(id, NotClosed::Unknown);
         if !self.store.report_sent(id)? {
             self.report_from_pr(task)?;
         }
-        match crate::ops::close::begin_ended_close(self.store, self.env(), self.t.git, task) {
-            Ok(()) => Ok(true),
-            Err(error) => {
-                let refused = match error.downcast_ref::<headwork_core::Refusal>() {
-                    Some(headwork_core::Refusal::RunningJob) => NotClosed::Waits,
-                    _ => NotClosed::Stands(format!("{error:#}")),
-                };
-                self.refused.insert(id, refused);
-                Ok(false)
-            }
-        }
+        let Err(error) =
+            crate::ops::close::begin_ended_close(self.store, self.env(), self.t.git, task)
+        else {
+            self.refused.remove(&id);
+            return Ok(true);
+        };
+        let refusal = error.downcast::<headwork_core::Refusal>()?;
+        let refused = match settled_by(&refusal) {
+            SettledBy::Itself => NotClosed::Waits,
+            SettledBy::Session | SettledBy::User => NotClosed::Stands(refusal.to_string()),
+        };
+        self.refused.insert(id, refused);
+        Ok(false)
     }
 
     fn is_finished(&self, task: &Task) -> Result<bool> {

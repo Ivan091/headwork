@@ -156,7 +156,7 @@ push = "failures"
 ```
 
 - `all` (the default): every finding that carries a notice pushes, as before.
-- `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
+- `failures`: only failures push (`FindingId::is_failure`): a worktree that cannot be removed,
   disk stop, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
   and epic or item runner trouble. Every other finding (`merged-idle`, `rules-stale`,
   ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
@@ -193,9 +193,10 @@ The orchestrator session was removed on 2026-12-08 (`docs/decisions/2026-12-08-r
 preceded it is `docs/decisions/2026-12-08-orchestrator-off.md`, which maps each standing orchestrator rule to the code
 that replaced it). The console (`headwork console`, from the PC or through the Claude app with Remote Control on the phone) and the CLI are where tickets are made, analyzed, started and answered; the tick's notifications are how failures reach the user. The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`).
 
-- What the tick reports (a spawn that timed out, a start it retried, a lost session, a close after the merge grace, a
-  failed review, a stall) goes to the notifier under its finding, so `[notify] push` decides what pushes; the
-  me-studio push outbox goes out as the host notification alone.
+- What the tick reports (a failed review, a full disk) goes to the notifier under its finding, so `[notify] push` decides what
+  pushes. What it put right itself (a start it retried, a lost session it reopened, a close after the merge grace) is only
+  counted in the digest, and what it cannot put right becomes a question ("Questions of headwork's own"), whatever `push`
+  says. The me-studio push outbox goes out as the host notification alone.
 - Workers' rules name `headwork` where a parent is named and carry a "No orchestrator" section: the report on the ticket
   and the `report` tool are what reach the user.
 - `headwork doctor` checks `notifier` (the terminal host answers); a failing notifier fails doctor.
@@ -374,7 +375,7 @@ more until you answer:
 
 | It asks when | Choices |
 |---|---|
-| the second start of a task failed | start its item again (when it has one), close, leave |
+| a task could not be started, its second try included | start its item again (when it has one), close, leave |
 | a lost task cannot be reopened, or was lost again within an hour of its last reopening | reopen, close, leave |
 | the session of an open task ended and headwork had not asked it to, your own `/exit` included | reopen, close, leave |
 | the session left on headwork's request and the task is still open after an hour | reopen, close, leave |
@@ -383,6 +384,7 @@ more until you answer:
 | the tick has met the same error for an hour, on one task or on one stage for several | leave, ask again tomorrow, close or end and close (one task) |
 
 A merged task, or one that reported `done`, whose session ended is closed with no question. A dead reviewer fails its review and its lead is told.
+While a job, a part or a review of a finished task still runs, headwork waits for its end and does not ask.
 Nothing is asked while the machine parks, is parked or resumes.
 
 - **Where you see it:** under Needs you on the board and in the digest, in `headwork control`, as a notification, and through the newest desk:
