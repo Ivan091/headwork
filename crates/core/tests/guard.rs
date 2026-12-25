@@ -246,11 +246,6 @@ fn desk_bash_table() {
         (USER, "headwork tick --uninstall", Some(RuleId::DeskAdmin)),
         (USER, "headwork spawn headwork x b", Some(RuleId::DeskAdmin)),
         (USER, "headwork close headwork-x", Some(RuleId::DeskAdmin)),
-        (
-            USER,
-            "headwork backlog refine --apply",
-            Some(RuleId::DeskAdmin),
-        ),
         (USER, "headwork desk", Some(RuleId::DeskAdmin)),
         (USER, "bash scripts/publish-now.sh", Some(RuleId::UserOnly)),
     ];
@@ -691,11 +686,6 @@ fn console_bash_table() {
         ("headwork backlog show 90", None),
         ("headwork backlog list", None),
         ("headwork backlog output list 90", None),
-        ("headwork backlog refine", None),
-        (
-            "headwork backlog refine --apply",
-            Some(RuleId::ConsoleAdmin),
-        ),
         ("headwork status --all", None),
         ("headwork recap demo-x", None),
         ("headwork migrate list", None),

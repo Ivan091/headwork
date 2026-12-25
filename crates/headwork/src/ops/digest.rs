@@ -29,8 +29,6 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         statuses: ItemStatus::OPEN.to_vec(),
         ..BacklogFilter::default()
     })?;
-    let refine_due =
-        !backlog_items.is_empty() && store.refine_review_due(config.backlog.refine_days)?;
     Ok(build(&Facts {
         today: store.backlog_today()?,
         asks: store.digest_asks()?,
@@ -43,8 +41,6 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         decided: store.digest_decided(DECIDED_HOURS)?,
         merged: store.digest_merged()?,
         closed: store.digest_closed()?,
-        refined: store.digest_refined()?,
-        refine_due_days: refine_due.then_some(config.backlog.refine_days),
         unread: store.digest_unread()?,
         finding_hours: config.digest.finding_hours,
         dispatch: dispatch_fact(store)?,

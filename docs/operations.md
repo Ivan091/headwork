@@ -516,7 +516,7 @@ claude processes) and exits 1 on a problem; `headwork shadow-report` lists the w
 
 First run: a machine with no `~/.headwork/config.toml` runs on the defaults with no projects. `board`, `doctor` (which
 warns `no config file, using defaults`), `config check`, `config show` and `tick` (which finds no project to watch) all work.
-`console --project` and `backlog groom` say `no projects: register one with `headwork project add [path]``;
+`console --project` says `no projects: register one with `headwork project add [path]``;
 `spawn` and `queue` still report an unknown project. An empty file parses the same way. A long-running process (the MCP
 server, `tick --loop`) keeps its last config when the file goes missing under it.
 
@@ -769,7 +769,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `usage` | reports what is stored; reads no transcripts (`--backfill` is refused) |
 | `restore` | lists the copies only |
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
-| `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, refine, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
+| `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
 | `tick`, `tick --json` | reconciles the sandbox store on fakes, with the stages that reach outside it left out (below); `--install` and `--uninstall` are refused |
 | `mcp --serve` | serves the MCP tools over the sandbox store, on the fake hosts; the caller's role comes from `HEADWORK_SESSION` (below) |
 | `dev` | as everywhere |

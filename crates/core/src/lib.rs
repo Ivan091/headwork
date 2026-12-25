@@ -54,9 +54,9 @@ pub mod wip;
 
 pub use admission::{AdmissionRefusal, Admitted, TaskRequest, admit};
 pub use config::{
-    BacklogConfig, Config, ConfigError, ConsoleConfig, DeskConfig, DigestConfig, DispatchConfig,
-    EXPLORE_KIND, GatesConfig, LayoutConfig, LayoutMode, LeadsConfig, PlannedStart, ProjectConfig,
-    REVIEW_KIND, ReviewsConfig, SILENT_KIND, StandingConfig, UnsettledFallback, UpdateConfig,
+    Config, ConfigError, ConsoleConfig, DeskConfig, DigestConfig, DispatchConfig, EXPLORE_KIND,
+    GatesConfig, LayoutConfig, LayoutMode, LeadsConfig, PlannedStart, ProjectConfig, REVIEW_KIND,
+    ReviewsConfig, SILENT_KIND, StandingConfig, UnsettledFallback, UpdateConfig,
 };
 pub use flags::{
     DecidedBy, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment, PlannedReview,

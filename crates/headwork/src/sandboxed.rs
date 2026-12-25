@@ -221,7 +221,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     }
 }
 
-/// [`outside`] of a `backlog` subcommand: the ones that spawn a task (`start`, `unblock`, `analyze`, `groom`, `retry`), ask git
+/// [`outside`] of a `backlog` subcommand: the ones that spawn a task (`start`, `unblock`, `analyze`, `retry`), ask git
 /// in a project's checkout act outside the store.
 const fn backlog_outside(args: &BacklogArgs) -> Option<&'static str> {
     let Some(action) = &args.action else {
@@ -242,14 +242,12 @@ const fn backlog_outside(args: &BacklogArgs) -> Option<&'static str> {
         | BacklogAction::Later { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
-        | BacklogAction::Refine { .. }
         | BacklogAction::Reopen { .. }
         | BacklogAction::Edit { .. } => None,
         BacklogAction::Start { .. } => Some("backlog start"),
         BacklogAction::Unblock { .. } => Some("backlog unblock"),
         BacklogAction::Analyze { .. } => Some("backlog analyze"),
         BacklogAction::StartDeps { .. } => Some("backlog start-deps"),
-        BacklogAction::Groom { .. } => Some("backlog groom"),
         BacklogAction::Retry { .. } => Some("backlog retry"),
     }
 }
@@ -309,13 +307,11 @@ mod tests {
             ("backlog later 1", None),
             ("backlog cancel 1", None),
             ("backlog block 1 --reason event --note n", None),
-            ("backlog refine", None),
             ("backlog reopen 1", None),
             ("backlog edit 1 --title t", None),
             ("backlog start 1", Some("backlog start")),
             ("backlog unblock 1", Some("backlog unblock")),
             ("backlog analyze 1", Some("backlog analyze")),
-            ("backlog groom --project demo", Some("backlog groom")),
             ("backlog retry 1", Some("backlog retry")),
             ("job forget 1 --reason r", Some("job forget")),
             ("spawn demo-app x brief.md", Some("spawn")),

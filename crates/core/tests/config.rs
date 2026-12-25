@@ -159,17 +159,23 @@ leave_pointer = true
 [hooks]
 orchestrator_repos = [\"S:/Code\"]
 ";
-    let config = Config::parse(text, "retired").unwrap();
-    assert_eq!(config.backlog.stale_days, 14, "the rest of [backlog] stays");
+    Config::parse(text, "retired").unwrap();
     assert_eq!(
         retired_paths(text),
-        [
-            "backlog.file",
-            "backlog.leave_pointer",
-            "hooks.orchestrator_repos"
-        ],
-        "each key is named"
+        ["backlog", "hooks.orchestrator_repos"],
+        "the table is named once"
     );
+}
+
+#[test]
+fn a_backlog_table_with_the_refine_keys_or_empty_loads_as_retired() {
+    for text in [
+        "[machine]\n[backlog]\nstale_days = 3\nrefine = false\nrefine_days = 9\n",
+        "[machine]\n[backlog]\n",
+    ] {
+        Config::parse(text, "retired").unwrap();
+        assert_eq!(retired_paths(text), ["backlog"], "{text}");
+    }
 }
 
 #[test]

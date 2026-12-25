@@ -630,11 +630,7 @@ const NO_TASK_DROP: Cli = Cli::Excluded(
 
 /// The CLI commands that were once write actions and now have no console tool and no [`WritePath`]: each runs its op
 /// directly, and why the console does not.
-pub const CLI_ONLY: [(&str, &str); 11] = [
-    (
-        "backlog groom",
-        "starts an explorer: the console does not spawn",
-    ),
+pub const CLI_ONLY: [(&str, &str); 10] = [
     (
         "backlog edit --go",
         "go is only the user's word: the op refuses any other actor",

@@ -268,10 +268,6 @@ pub struct Facts {
     pub closed: Vec<ClosedFact>,
     /// The pull requests merged for the user by tasks with `merge: auto`, told once and dropped after a day.
     pub merged: Vec<MergedFact>,
-    /// The backlog changes `backlog refine --apply` made in the last day, one line each: `#<item>: <what changed>`.
-    pub refined: Vec<String>,
-    /// The days without a logged refinement when none was logged within them (`[backlog] refine_days`); none when one was.
-    pub refine_due_days: Option<u32>,
     /// The done items whose result waits unread, in any order.
     pub unread: Vec<UnreadFact>,
     /// Hours a finding must stand before it is listed.
@@ -612,15 +608,6 @@ pub fn build(facts: &Facts) -> Digest {
         )
     }));
     lines.extend(merged_lines(&facts.merged, &facts.closed));
-    lines.extend(
-        facts
-            .refined
-            .iter()
-            .map(|refined| format!("refined for you {refined}")),
-    );
-    lines.extend(facts.refine_due_days.map(|days| {
-        format!("backlog refine due (none in {days} days): headwork backlog refine --json")
-    }));
     let mut digest = trim(lines, 0);
     let decided = decided_lines(&facts.decided);
     let rest = decided.len().saturating_sub(MAX_DECIDED);
@@ -846,8 +833,6 @@ mod tests {
             decided: Vec::new(),
             closed: Vec::new(),
             merged: Vec::new(),
-            refined: Vec::new(),
-            refine_due_days: None,
             unread: Vec::new(),
             finding_hours: 3,
             dispatch: None,
@@ -1219,20 +1204,6 @@ mod tests {
             seq,
             outcome: outcome.map(str::to_owned),
         }
-    }
-
-    #[test]
-    fn refined_items_show_after_the_merged_for_you_lines() {
-        let mut facts = facts();
-        facts.closed = vec![closed("demo-a", &[], 1, None)];
-        facts.refined = vec!["#152: not before 2026-11-30 (date in its text)".into()];
-        assert_eq!(
-            build(&facts).lines,
-            [
-                "merged for you demo-a: no pull request - no report",
-                "refined for you #152: not before 2026-11-30 (date in its text)",
-            ]
-        );
     }
 
     #[test]

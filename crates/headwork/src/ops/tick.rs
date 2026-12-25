@@ -434,7 +434,6 @@ pub fn tick_pass(
     run.stage("dispatch", Run::dispatch_pause)?;
     run.stage("items", Run::items)?;
     run.stage("store_backup", Run::store_backup)?;
-    run.stage("refine", Run::refine)?;
     run.stage("feature_checks", Run::feature_checks)?;
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
@@ -916,13 +915,6 @@ impl<'b> Run<'_, 'b> {
             super::store_backup::now_ms(),
         )?;
         Ok(())
-    }
-
-    /// Applies the safe findings of `backlog refine` once a day, from the digest hour on (`[backlog] refine`,
-    /// `docs/backlog.md`, section 20), so the digest that follows lists them as refined for the user.
-    fn refine(&mut self) -> Result<()> {
-        let env = self.env();
-        super::refine::daily(self.store, env).map(drop)
     }
 
     /// Opens the `For you` feature check of each numbered headwork item that merged 30 days ago (`docs/feature-test.md`).

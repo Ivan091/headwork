@@ -163,18 +163,6 @@ fn a_missing_config_runs_on_defaults() {
 }
 
 #[test]
-fn a_command_that_needs_a_project_says_to_add_one_when_there_is_no_config() {
-    let home = common::tempdir();
-    let output = headwork(home.path(), &["backlog", "groom"]);
-    assert!(!output.status.success(), "no project to groom");
-    assert!(
-        stderr(&output).contains("no projects: register one with `headwork project add [path]`"),
-        "{}",
-        stderr(&output)
-    );
-}
-
-#[test]
 fn tick_runs_without_a_config_file() {
     let home = common::tempdir();
     let output = headwork(home.path(), &["tick", "--json"]);
