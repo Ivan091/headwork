@@ -25,9 +25,6 @@ use crate::{NOW, Store, StoreError};
 /// The event a new review logs.
 pub const EVENT_REVIEW_REQUESTED: &str = "review-requested";
 
-/// The event a review logs when its reviewer part is replaced.
-pub const EVENT_REVIEW_RESPAWNED: &str = "review-respawned";
-
 /// The event logged on the implementing lead once its review's reviewer part has left the queue, with the seconds it
 /// waited there.
 pub const EVENT_REVIEW_QUEUED: &str = "review-queued";
@@ -108,8 +105,6 @@ pub struct ReviewRow {
     /// Whether the implementing lead's `HEAD` had moved past `head_sha` when this round was delivered; the next round
     /// starting resets it.
     pub late_commits: bool,
-    /// How many times the reviewer part was replaced after it died or stalled.
-    pub respawns: u32,
     /// The round, from 1.
     pub round: u8,
     /// Where it is.
@@ -272,7 +267,7 @@ impl From<rusqlite::Error> for ReviewError {
 }
 
 const REVIEW_COLUMNS: &str = "id, task_id, part_id, flow, level, focus, base_sha, head_sha, round, state, requested_at, finished_at, \
-     reviewed_sha, round_base_sha, late_commits, respawns";
+     reviewed_sha, round_base_sha, late_commits";
 
 type RawReview = (
     i64,
@@ -287,7 +282,6 @@ type RawReview = (
     String,
     Option<String>,
     bool,
-    i64,
 );
 
 fn read_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawReview> {
@@ -304,7 +298,6 @@ fn read_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawReview> {
         row.get(10)?,
         row.get(11)?,
         row.get::<_, i64>(14)? != 0,
-        row.get(15)?,
     ))
 }
 
@@ -326,7 +319,6 @@ fn into_review(raw: RawReview) -> Result<ReviewRow, StoreError> {
         requested_at,
         finished_at,
         late_commits,
-        respawns,
     ) = raw;
     Ok(ReviewRow {
         id,
@@ -340,7 +332,6 @@ fn into_review(raw: RawReview) -> Result<ReviewRow, StoreError> {
         reviewed_sha,
         round_base_sha,
         late_commits,
-        respawns: u32::try_from(respawns).map_err(|_| StoreError::OutOfRange(respawns))?,
         round: small(round)?,
         state: state.parse()?,
         requested_at,
@@ -808,46 +799,32 @@ impl Store {
         review_in(&self.conn, id)?.ok_or(ReviewError::Unknown(id))
     }
 
-    /// Hands a review to a new reviewer part after the old one died or stalled, counts the respawn and logs
-    /// `review-respawned`. The review keeps its state, round, finished nodes and findings; nodes the dead reviewer had running are
-    /// forgotten, so the new one takes them again.
+    /// Forgets the nodes the task's earlier session had running in the open review it carries out, so the session that comes
+    /// back takes them again. Nothing changes for a task that reviews nothing.
     ///
     /// # Errors
     ///
-    /// Returns [`ReviewError::Unknown`] or a store error.
-    pub fn record_review_respawn(
-        &mut self,
-        id: i64,
-        part: TaskId,
-        actor: Actor,
-    ) -> Result<ReviewRow, ReviewError> {
-        let tx = self.conn.transaction()?;
-        let before = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
-        tx.execute(
-            "UPDATE reviews SET part_id = ?2, respawns = respawns + 1 WHERE id = ?1",
-            params![id, part.0],
+    /// Returns a write error.
+    pub fn forget_running_review_nodes(&self, part: TaskId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM review_nodes WHERE state = 'running' AND review_id IN (
+                 SELECT id FROM reviews WHERE part_id = ?1 AND state NOT IN ('done', 'cancelled', 'failed'))",
+            params![part.0],
         )?;
-        tx.execute(
-            "DELETE FROM review_nodes WHERE review_id = ?1 AND state = 'running'",
-            params![id],
-        )?;
-        insert_event(
-            &tx,
-            actor,
-            Some(before.task_id),
-            None,
-            EVENT_REVIEW_RESPAWNED,
-            &serde_json::json!({
-                "review": id,
-                "from": before.part_id.map(|task| task.0),
-                "to": part.0,
-                "respawns": before.respawns + 1,
-            }),
-        )?;
-        note_review_queued_in(&tx, id, actor)?;
-        let row = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
-        tx.commit()?;
-        Ok(row)
+        Ok(())
+    }
+
+    /// Whether the task is the reviewer part of an open review.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn reviews_now(&self, part: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM reviews WHERE part_id = ?1 AND state NOT IN ('done', 'cancelled', 'failed'))",
+            params![part.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Every open review that has a reviewer part, oldest first.
@@ -939,41 +916,7 @@ impl Store {
         raws.into_iter().map(into_review).collect()
     }
 
-    /// Lets go of the reviewer part of an open review, so ending that part no longer cancels the review.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ReviewError::Unknown`] or a store error.
-    pub fn release_review_part(&mut self, id: i64) -> Result<ReviewRow, ReviewError> {
-        let changed = self.conn.execute(
-            "UPDATE reviews SET part_id = NULL WHERE id = ?1",
-            params![id],
-        )?;
-        if changed == 0 {
-            return Err(ReviewError::Unknown(id));
-        }
-        review_in(&self.conn, id)?.ok_or(ReviewError::Unknown(id))
-    }
-
-    /// How many seconds ago the review last moved (see [`Store::review_activity`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ReviewError::Unknown`] or a store error.
-    pub fn review_idle_s(&self, id: i64) -> Result<u64, ReviewError> {
-        let at = self.review_activity(id)?;
-        let seconds: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT CAST((julianday('now') - julianday(?1)) * 86400 AS INTEGER)",
-                params![at],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::from)?;
-        Ok(seconds.and_then(|s| u64::try_from(s).ok()).unwrap_or(0))
-    }
-
-    /// When the review last moved: the latest node start or finish, review event (its start, a move, a respawn) or, when
+    /// When the review last moved: the latest node start or finish, review event (its start, a move) or, when
     /// none, the request.
     ///
     /// # Errors

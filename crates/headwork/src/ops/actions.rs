@@ -894,9 +894,8 @@ fn cancelled(outcomes: &[ItemOutcome]) -> Result<WriteAnswer> {
 /// What the queue pump could not do for one queued task and why; `None` when it started it or left it waiting.
 fn queue_failure(outcome: &Outcome) -> Option<(&'static str, &str)> {
     match outcome {
-        Outcome::Failed { error } => Some(("pane could not be opened", error)),
         Outcome::Errored { error, .. } => Some(("start failed", error)),
-        Outcome::Started { .. } | Outcome::Waiting { .. } => None,
+        Outcome::Started { .. } | Outcome::Unconfirmed { .. } | Outcome::Waiting { .. } => None,
     }
 }
 

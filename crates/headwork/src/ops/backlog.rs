@@ -115,7 +115,9 @@ fn pumped_line(pumped: &Pumped) -> String {
     match &pumped.outcome {
         Outcome::Started { surface } => format!("started {} ({surface})", pumped.name),
         Outcome::Waiting { reason } => format!("{} waits: {reason}", pumped.name),
-        Outcome::Failed { error } => format!("{} failed: {error}", pumped.name),
+        Outcome::Unconfirmed { error } => {
+            format!("{} start not confirmed yet: {error}", pumped.name)
+        }
         Outcome::Errored { error, .. } => format!("{} errored: {error}", pumped.name),
     }
 }
@@ -1063,7 +1065,7 @@ fn pump_planned(
     PlannedAdded { item, reply }
 }
 
-/// What became of planned item `item` after the pump: `#<id> started <task>`, `#<id> failed: <error>` or `#<id> waits: <why>`.
+/// What became of planned item `item` after the pump: `#<id> started <task>`, `#<id> start of <task> not confirmed yet: <error>`, `#<id> failed: <error>` or `#<id> waits: <why>`.
 fn planned_status(
     store: &Store,
     env: &Env<'_>,
@@ -1074,7 +1076,9 @@ fn planned_status(
     if let Some(task) = &item.task {
         let own = pumped.iter().find(|pumped| pumped.name == task.name);
         return Ok(match own.map(|pumped| &pumped.outcome) {
-            Some(Outcome::Failed { error }) => format!("#{id} failed: {error}"),
+            Some(Outcome::Unconfirmed { error }) => {
+                format!("#{id} start of {} not confirmed yet: {error}", task.name)
+            }
             Some(Outcome::Errored { error, .. }) => format!("#{id} errored: {error}"),
             Some(Outcome::Waiting { reason }) => format!("#{id} waits: {reason}"),
             Some(Outcome::Started { .. }) | None => format!("#{id} started {}", task.name),

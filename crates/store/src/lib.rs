@@ -103,7 +103,7 @@ pub use pr_comments::{
 pub use proposals::{EVENT_PROPOSALS_DECIDED, EVENT_PROPOSALS_ROUND, ProposalsOwner, StoredRound};
 pub use queries::{
     EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_KEEP_CLEARED, EVENT_KEEP_SET, EVENT_LAUNCH_RETRY,
-    EventFilter, FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,
+    EventFilter, FABLE_ALLOW, NewAsk, NewSession, NewTask,
 };
 pub use quiet::{EVENT_NUDGE, stuck_key};
 pub use records::{
@@ -114,15 +114,14 @@ pub use release::DeliveredItem;
 pub use reports::{EVENT_REPORT, NewPr, RecordedPr};
 pub use review_yield::{CiAtStart, YieldRow};
 pub use reviews::{
-    EVENT_REVIEW_FINDING, EVENT_REVIEW_QUEUED, EVENT_REVIEW_REQUESTED, EVENT_REVIEW_RESPAWNED,
-    FindingBy, FindingCounts, FindingEvent, FindingRow, NewFinding, ReviewError, ReviewRow,
-    ReviewSummary,
+    EVENT_REVIEW_FINDING, EVENT_REVIEW_QUEUED, EVENT_REVIEW_REQUESTED, FindingBy, FindingCounts,
+    FindingEvent, FindingRow, NewFinding, ReviewError, ReviewRow, ReviewSummary,
 };
 pub use sessions::{EVENT_PLACE_TAKEN, EndedSession, Launched, LivePids, LivePlace, Place};
 pub use stalled::{EVENT_CHILD_SKIPPED, StalledItem};
 pub use tick::{
-    EVENT_FINDING_TOLD, KindEvent, LaunchFailure, OpenFinding, PrSeen, RecentEvent, SessionClock,
-    StoredAsk, TopicAsk, WaitingAsk,
+    EVENT_FINDING_TOLD, KindEvent, OpenFinding, PrSeen, RecentEvent, SessionClock, StoredAsk,
+    TopicAsk, WaitingAsk,
 };
 pub use ticket::{
     DecidedFinding, ItemAsk, ItemComment, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview,

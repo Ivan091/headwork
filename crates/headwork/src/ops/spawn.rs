@@ -11,17 +11,17 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use headwork_core::backlog::TaskHolds;
-use headwork_core::config::{EXPLORE_KIND, TaskVars};
-use headwork_core::lifecycle::Trigger;
+use headwork_core::config::EXPLORE_KIND;
 use headwork_core::user_go::{self, GoFacts};
-use headwork_core::{PermissionMode, Role, SessionState, TaskName, TaskRequest, TaskShape};
-use headwork_store::{NewSession, NewTask, Store, StoreError, Task, TaskId};
+use headwork_core::{PermissionMode, TaskName, TaskRequest, TaskShape};
+use headwork_store::{NewTask, Store, StoreError, Task, TaskId};
 use serde::Serialize;
 
 use super::backlog::item_holds;
 use super::explore;
-use super::place::{self, Opening};
-use super::{Env, launch, slashed};
+use super::open::{self, Opened};
+use super::place;
+use super::{Env, slashed};
 
 /// A task to create.
 #[derive(Debug, Clone)]
@@ -75,8 +75,8 @@ pub enum Outcome {
         /// Why.
         reason: String,
     },
-    /// The pane could not be opened; the task is `failed`.
-    Failed {
+    /// The start answered with an error; the task stays `spawning` until the tick looks for its session.
+    Unconfirmed {
         /// Why.
         error: String,
     },
@@ -101,7 +101,7 @@ impl Outcome {
                 error,
                 host_cannot_run,
             } => Some((*task, error.clone(), *host_cannot_run)),
-            Self::Started { .. } | Self::Waiting { .. } | Self::Failed { .. } => None,
+            Self::Started { .. } | Self::Waiting { .. } | Self::Unconfirmed { .. } => None,
         }
     }
 }
@@ -311,7 +311,7 @@ pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
 
 /// Starts every queued task the start guard lets through, in queue order, and opens its pane.
 ///
-/// A task whose pane cannot be opened becomes `failed`, and one whose start cannot be judged or recorded comes back
+/// A task whose pane cannot be opened comes back [`Outcome::Unconfirmed`], and one whose start cannot be judged or recorded comes back
 /// [`Outcome::Errored`]; the rest of the queue still runs. While the terminal host cannot be run at all, a task that would
 /// start stays queued and comes back [`Outcome::Errored`]; the host is asked only when there is such a task. A spawn runs only
 /// this, so the runner's own spawns never run the runner again.
@@ -367,22 +367,9 @@ fn pump_one(
         });
     }
     let outcome = match store.start_task(id, env.actor) {
-        Ok(_) => match open_pane(store, env, &task) {
-            Ok(surface) => Outcome::Started { surface },
-            Err(error) => {
-                store.append_event(
-                    env.actor,
-                    Some(id),
-                    None,
-                    "launch-error",
-                    &launch::launch_error_data(&error),
-                )?;
-                store.transition(id, &Trigger::LaunchFailed, env.actor)?;
-                end_launched(store, env, id);
-                Outcome::Failed {
-                    error: format!("{error:#}"),
-                }
-            }
+        Ok(_) => match open::open(store, env, &task, env.home.claude_dir())? {
+            Opened::Pane { surface } => Outcome::Started { surface },
+            Opened::Unconfirmed { error } => Outcome::Unconfirmed { error },
         },
         Err(StoreError::Refused { refusal, .. }) => Outcome::Waiting {
             reason: refusal.to_string(),
@@ -399,78 +386,4 @@ fn unrunnable(env: &Env<'_>) -> Option<String> {
         .err()
         .filter(headwork_adapters::host::HostError::cannot_run)
         .map(|error| error.to_string())
-}
-
-/// Ends what a task whose launch failed already started: its recorded processes, so a pane that opened despite the
-/// error never leaves `claude` running untracked. Best effort; the failure is already recorded.
-fn end_launched(store: &mut Store, env: &Env<'_>, id: TaskId) {
-    let Ok(Some(session)) = store.session_of(id) else {
-        return;
-    };
-    if let Ok(ended) = super::session_procs::end_all(env.home, &session) {
-        drop(ended.log(store, env.actor, Some(id), &session.id));
-    }
-    drop(store.set_session_state(&session.id, SessionState::Ended, env.actor));
-}
-
-/// Makes the worktree when the task needs one, trusts the project's main checkout, records the session, and starts
-/// `headwork launch` in a pane of the project's workspace. Returns the surface.
-fn open_pane(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<String> {
-    let project = env.project(task)?;
-    let main = env.main_path(task)?;
-    let dir = env.task_dir(task)?;
-    let slug = task.slug().as_str();
-    if !task.in_main {
-        if !dir.exists() {
-            let (main_text, dir_text) = (slashed(&main), slashed(&dir));
-            let vars = TaskVars {
-                slug,
-                branch: slug,
-                main: &main_text,
-                worktree: &dir_text,
-            };
-            env.worktrees(task)?.create(&project.worktree_new, &vars)?;
-            ensure!(
-                dir.is_dir(),
-                "the worktree command did not create {}",
-                dir.display()
-            );
-        }
-        store.record_worktree(task.id, &slashed(&dir), slug, env.actor)?;
-    }
-    super::trust::before_start(store, env, task)?;
-    let (workspace, fresh) = place::workspace_for(store, env, task, &main)?;
-    let session_id = uuid::Uuid::new_v4().to_string();
-    store.record_session(
-        &NewSession {
-            id: session_id.clone(),
-            task_id: Some(task.id),
-            role: Role::Worker,
-            rc_name: super::title::shown_for_new(store, task)?,
-            host: "zellij".to_owned(),
-            host_workspace: Some(workspace.to_string()),
-            host_surface: None,
-        },
-        env.actor,
-    )?;
-    let argv = vec![
-        env.exe.display().to_string(),
-        "launch".to_owned(),
-        "--task".to_owned(),
-        task.id.to_string(),
-        "--home".to_owned(),
-        env.home.root().display().to_string(),
-    ];
-    place::open(
-        store,
-        env,
-        &Opening {
-            task,
-            session: &session_id,
-            workspace: &workspace,
-            fresh,
-            dir: &dir,
-            argv: &argv,
-        },
-    )
 }

@@ -922,10 +922,9 @@ impl RuleId {
 text_enum!(
     /// A reconciliation the tick makes or a condition it reports; every tick finding in the event log names one.
     FindingId, "finding" {
-        /// A spawning task's session never reported `SessionStart` in time.
+        /// A task failed: its session did not start in time, twice.
         SpawnTimeout => "spawn-timeout",
-        /// A launch that failed on a host timeout was put back in the queue once, or left failed because a pane for the task
-        /// already exists.
+        /// A task whose session did not start in time was started once more.
         LaunchRetry => "launch-retry",
         /// An interrupted task whose session was lost was resumed by the tick, at any hour, at most once per 12 h.
         AutoResume => "auto-resume",
@@ -961,9 +960,7 @@ text_enum!(
         AskStale => "ask-stale",
         /// A starting session stopped at Claude Code's folder trust prompt and the user is asked.
         TrustPrompt => "trust-prompt",
-        /// A review's reviewer part died or went silent and a new one took the review over.
-        ReviewRespawned => "review-respawned",
-        /// A review ended `failed` because its reviewer part died twice; it stands while the lead is open and no newer review
+        /// A review ended `failed` because its reviewer part could not be started or reopened; it stands while the lead is open and no newer review
         /// exists.
         ReviewFailed => "review-failed",
         /// A disputed finding was settled without the user: kept, or accepted on a citation, by the reviewer, or by the tick in
@@ -971,7 +968,7 @@ text_enum!(
         ReviewUnsettled => "review-unsettled",
         /// A reviewer part still open well after its review finished was closed by the tick, so its lead may finish.
         ReviewPartClosed => "review-part-closed",
-        /// A review left `requested` with no reviewer part too long was started or cancelled by the tick.
+        /// A review left `requested` with no reviewer part and nothing left to review was cancelled by the tick.
         ReviewNeverStarted => "review-never-started",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",

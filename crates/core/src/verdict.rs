@@ -134,8 +134,6 @@ impl TickStage {
         Self::ClosingSession,
         Self::Quiet,
         Self::DroppedClose,
-        Self::SpawnTimeout,
-        Self::ReviewWatch,
     ];
 
     /// The stage's name in reports.
@@ -147,8 +145,6 @@ impl TickStage {
             Self::ClosingSession => "closing-session",
             Self::Quiet => "quiet",
             Self::DroppedClose => "dropped-close",
-            Self::SpawnTimeout => "spawn-timeout",
-            Self::ReviewWatch => "review-watch",
         }
     }
 
@@ -156,7 +152,7 @@ impl TickStage {
     #[must_use]
     pub const fn verdict(self) -> Option<Verdict> {
         match self {
-            Self::DroppedClose | Self::SpawnTimeout | Self::ReviewWatch => Some(Verdict::EXISTING),
+            Self::DroppedClose => Some(Verdict::EXISTING),
             Self::MergedGrace | Self::ReportedDone | Self::ClosingSession | Self::Quiet => None,
         }
     }

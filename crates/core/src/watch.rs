@@ -284,10 +284,6 @@ pub enum TickStage {
     Quiet,
     /// The close of dropped tasks, with their sessions and worktrees.
     DroppedClose,
-    /// The ending of a session that never started within the spawn timeout.
-    SpawnTimeout,
-    /// The handling of a review part that went silent or never connected.
-    ReviewWatch,
 }
 
 impl TickStage {
@@ -298,7 +294,7 @@ impl TickStage {
     pub const fn acts(self) -> bool {
         match self {
             Self::MergedGrace | Self::ReportedDone | Self::ClosingSession | Self::Quiet => true,
-            Self::DroppedClose | Self::SpawnTimeout | Self::ReviewWatch => false,
+            Self::DroppedClose => false,
         }
     }
 }

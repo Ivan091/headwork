@@ -248,8 +248,6 @@ pub enum Trigger {
     /// The pane or `claude` could not be started, or `claude` exited before its session started: `spawning` →
     /// `failed`.
     LaunchFailed,
-    /// The tick retries a launch that failed on a host timeout: `failed` → `queued`.
-    RetryLaunch,
     /// `AskUserQuestion` or a permission prompt: `working` → `needs_user`. In `in_review` and `merged` the task stays
     /// where it is: the ask is about a pull request, and the asks table tells that it waits.
     AskOpened,
@@ -311,7 +309,6 @@ impl Trigger {
             Self::SessionStarted(_) => "session-started",
             Self::SpawnTimedOut => "spawn-timed-out",
             Self::LaunchFailed => "launch-failed",
-            Self::RetryLaunch => "retry-launch",
             Self::AskOpened => "ask-opened",
             Self::AskAnswered => "ask-answered",
             Self::ReviewOpened { .. } => "review-opened",
@@ -497,7 +494,6 @@ impl Trigger {
             Self::SessionStarted(_) | Self::SpawnTimedOut | Self::LaunchFailed => {
                 matches!(state, S::Spawning)
             }
-            Self::RetryLaunch => matches!(state, S::Failed),
             Self::Finish(_) => matches!(state, S::Working | S::InReview),
             Self::ReviewOpened { .. } => matches!(state, S::Working | S::Merged),
             Self::AskOpened => matches!(state, S::Working | S::InReview | S::Merged),
@@ -556,7 +552,6 @@ impl Trigger {
             } => Err(Refusal::MachineMode(machine)),
             Self::SpawnTimedOut
             | Self::LaunchFailed
-            | Self::RetryLaunch
             | Self::ForceClose
             | Self::AskOpened
             | Self::AskAnswered
@@ -581,7 +576,6 @@ impl Trigger {
             Self::Start(_) | Self::Resume { .. } => (S::Spawning, keep),
             Self::SessionStarted(_) | Self::SessionAlive => (resume_target(keep), None),
             Self::SpawnTimedOut | Self::LaunchFailed => (S::Failed, keep),
-            Self::RetryLaunch => (S::Queued, keep),
             Self::AskOpened | Self::AskAnswered if matches!(from, S::InReview | S::Merged) => {
                 (from, keep)
             }

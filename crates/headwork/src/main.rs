@@ -731,10 +731,10 @@ enum Command {
         /// The task's id.
         #[arg(long)]
         task: i64,
-        /// Continue the task's earlier conversation.
-        #[arg(long, conflicts_with = "fresh")]
-        resume: bool,
-        /// Start a new conversation from the brief and the recap, because the earlier one is gone.
+        /// The session the pane was opened for; a start that was given up since is refused.
+        #[arg(long)]
+        session: Option<String>,
+        /// Start from the brief and the recap.
         #[arg(long)]
         fresh: bool,
         /// The session was cut off by a crash, not parked.
@@ -2025,11 +2025,13 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Project { action } => return project_command(action, out),
         Command::Launch {
             task,
-            resume,
+            session,
             fresh,
             crash,
             home,
-        } => return launch_command(&Home::at(home)?, task, (resume, fresh, crash)),
+        } => {
+            return launch_command(&Home::at(home)?, task, session.as_deref(), (fresh, crash));
+        }
         Command::Park {
             deadline,
             home,
@@ -3483,7 +3485,7 @@ fn queue_command(
 fn exit_for(pumped: &[Pumped]) -> ExitCode {
     if pumped
         .iter()
-        .any(|p| matches!(p.outcome, Outcome::Failed { .. } | Outcome::Errored { .. }))
+        .any(|p| matches!(p.outcome, Outcome::Errored { .. }))
     {
         ExitCode::FAILURE
     } else {
@@ -4426,14 +4428,18 @@ fn schedule_command(install: bool, json: bool, out: &mut impl Write) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
-fn launch_command(home: &Home, task: i64, flags: (bool, bool, bool)) -> Result<ExitCode> {
-    let (resume, fresh, crash) = flags;
-    let mode = match (resume, fresh) {
-        (true, _) => StartMode::Resumed { crash },
-        (false, true) => StartMode::Fresh { crash },
-        (false, false) => StartMode::New,
+fn launch_command(
+    home: &Home,
+    task: i64,
+    session: Option<&str>,
+    (fresh, crash): (bool, bool),
+) -> Result<ExitCode> {
+    let mode = if fresh {
+        StartMode::Fresh { crash }
+    } else {
+        StartMode::New
     };
-    let code = headwork::ops::launch::launch(home, TaskId(task), mode)?;
+    let code = headwork::ops::launch::launch(home, TaskId(task), session, mode)?;
     let code = code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
     Ok(ExitCode::from(code))
 }

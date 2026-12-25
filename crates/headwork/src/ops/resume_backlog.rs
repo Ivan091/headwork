@@ -111,6 +111,7 @@ fn outcome_text(tasks: &[ResumedTask], name: &str) -> Option<String> {
         .find(|task| task.name == name)
         .map(|task| match &task.outcome {
             TaskOutcome::Fresh { .. } => "new session".to_owned(),
+            TaskOutcome::Unconfirmed { error } => format!("start not confirmed yet: {error}"),
             TaskOutcome::Skipped { reason } => format!("not resumed: {reason}"),
             TaskOutcome::Failed { error } => format!("could not be resumed: {error}"),
             TaskOutcome::Dropped { reason } => format!("dropped: {reason}"),

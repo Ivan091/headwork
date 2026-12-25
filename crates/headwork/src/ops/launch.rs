@@ -31,11 +31,6 @@ use crate::home::Home;
 pub enum StartMode {
     /// A new conversation with the brief.
     New,
-    /// The earlier conversation continues after a park or a crash.
-    Resumed {
-        /// The session was cut off, not parked.
-        crash: bool,
-    },
     /// A new conversation starts from the brief and the recap, as every resume does.
     Fresh {
         /// The session was cut off, not parked.
@@ -74,11 +69,6 @@ fn base_prompt(home: &Home, task: &Task, mode: StartMode) -> String {
         StartMode::New => format!(
             "You are the worker session {}. Read your brief at {} and carry it out.",
             task.name, task.brief_path
-        ),
-        StartMode::Resumed { crash } => format!(
-            "Resumed after a {}. Read your recap at {handoff} and continue where it says; if it names a question \
-             you had open, ask it again with AskUserQuestion.",
-            cause(crash)
         ),
         StartMode::Fresh { crash } => format!(
             "You are the worker session {}, started again after a {} as a new session so your context is fresh. \
@@ -134,7 +124,7 @@ pub fn claude_command_with(
         plugin_dir: plugin.flag(),
         settings: Some(&plugin.settings),
         session_id: &session.id,
-        resume: matches!(mode, StartMode::Resumed { .. }),
+        resume: false,
         name: &name,
         remote_control: true,
         model: Some(task.model),
@@ -181,8 +171,14 @@ pub fn command_for(
 ///
 /// # Errors
 ///
-/// Fails when the store or config cannot be read; a `claude` that does not start moves the task to `failed` first.
-pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
+/// Fails when the store or config cannot be read, when `opened_for`, the session the pane was opened for, is no longer the
+/// task's newest, or when `claude` does not start; the task then stays `spawning` until the tick looks for its session.
+pub fn launch(
+    home: &Home,
+    id: TaskId,
+    opened_for: Option<&str>,
+    mode: StartMode,
+) -> Result<Option<i32>> {
     let mut store = home.open_store()?;
     let task = store.task(id)?;
     let session = store.session_of(id)?.with_context(|| {
@@ -191,6 +187,7 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
             task.name
         )
     })?;
+    refuse_superseded(&store, &task, opened_for.unwrap_or(&session.id))?;
     refuse_second_worker(home, &store, &task, &session)?;
     let config = home.load_config()?;
     std::env::set_current_dir(home.root())
@@ -207,9 +204,6 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
                 "launch-error",
                 &launch_error_data(&error),
             )?;
-            if store.task(id)?.state == TaskState::Spawning {
-                store.transition(id, &Trigger::LaunchFailed, Actor::Worker)?;
-            }
             return Err(error);
         }
     };
@@ -222,6 +216,33 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
     hand_exit(home, &session.id, Some(id), code)?;
     status?;
     Ok(code)
+}
+
+/// Refuses to run a session whose start was given up: the tick started the task again and `session` is no longer its
+/// newest, or the task is failed or over. A pane that comes up late ends here and never becomes a second worker.
+fn refuse_superseded(store: &Store, task: &Task, session: &str) -> Result<()> {
+    let newest = store.session_of(task.id)?.map(|row| row.id);
+    let state = store.task(task.id)?.state;
+    let over = matches!(
+        state,
+        TaskState::Failed | TaskState::Dropped | TaskState::Closing | TaskState::Closed
+    );
+    if !over && newest.as_deref() == Some(session) {
+        return Ok(());
+    }
+    store.append_event(
+        Actor::Worker,
+        Some(task.id),
+        Some(session),
+        "late-launch-refused",
+        &serde_json::json!({ "newest_session": newest, "state": state }),
+    )?;
+    anyhow::bail!(
+        "the start of session {session} was given up (task {} is {state}, its newest session is {}); this launcher does \
+         not run it",
+        task.name,
+        newest.as_deref().unwrap_or("none")
+    )
 }
 
 /// Refuses to start a worker when another session of the same task still has a process that runs as itself, and logs
@@ -256,11 +277,7 @@ fn refuse_second_worker(
 
 /// The first session of the task (this one included, for a launcher started twice) with a recorded process that still
 /// runs as itself, apart from `own_pid`.
-///
-/// # Errors
-///
-/// Fails when the store cannot be read.
-pub(super) fn running_other_session(
+fn running_other_session(
     home: &Home,
     store: &Store,
     task: TaskId,
@@ -318,7 +335,7 @@ const USAGE_ERROR: i32 = 2;
 
 /// Records that a session's `claude` exited with `code`.
 ///
-/// The session ends, a task whose session never got going fails, a running one is interrupted, and a closing one is
+/// The session ends, a task whose session never got going stays `spawning`, a running one is interrupted, and a closing one is
 /// handed to a detached finisher that waits for the launcher `launcher_pid` before it closes the pane.
 ///
 /// # Errors
@@ -412,19 +429,16 @@ fn start(
     };
     record_launch(store, &session.id, &child, &tree)?;
     record_build(store, Some(task.id), &session.id, &exe)?;
-    if store.task(task.id)?.state == TaskState::Failed {
-        end_orphan(home, &*store, task, &session.id)?;
-        anyhow::bail!(
-            "task {} had already failed at launch; its claude was ended",
-            task.name
-        );
+    if let Err(superseded) = refuse_superseded(store, task, &session.id) {
+        end_orphan(home, store, task, &session.id)?;
+        return Err(superseded.context("its claude was ended"));
     }
     Ok(child)
 }
 
-/// Ends the `claude` of a launch whose task failed before this launcher got going, so no session runs untracked.
+/// Ends the `claude` of a launch that was given up while it started, so no session runs untracked.
 fn end_orphan(home: &Home, store: &Store, task: &Task, session: &str) -> Result<()> {
-    let Some(row) = store.session_of(task.id)?.filter(|row| row.id == session) else {
+    let Some((row, _)) = store.session(session)? else {
         return Ok(());
     };
     let claude: Vec<_> = row.processes().into_iter().take(1).collect();
@@ -501,18 +515,18 @@ fn note_launcher_losses(store: &Store) -> Result<()> {
     Ok(())
 }
 
-/// Moves a task whose `claude` exited on its own: a session that never got going fails, a running one is
-/// interrupted. Closing and closed tasks are left to `close`.
+/// Moves a task whose `claude` exited on its own: a running one is interrupted. One whose session never got going stays
+/// `spawning`, for the tick to start once more. Closing and closed tasks are left to `close`.
 fn after_exit(store: &mut Store, id: TaskId) -> Result<()> {
     let task = store.task(id)?;
     let trigger = match task.state {
-        TaskState::Spawning => Trigger::LaunchFailed,
         TaskState::Working | TaskState::NeedsUser | TaskState::InReview | TaskState::Merged => {
             Trigger::ProcessLost {
                 machine: store.machine_mode()?,
             }
         }
         TaskState::Queued
+        | TaskState::Spawning
         | TaskState::Closing
         | TaskState::Closed
         | TaskState::Dropped

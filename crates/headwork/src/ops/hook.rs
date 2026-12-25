@@ -580,7 +580,10 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         && task.state == TaskState::Spawning
     {
         let facts = SessionFacts {
-            session_matches: call.text("session_id") == Some(call.session.id.as_str()),
+            session_matches: call.text("session_id") == Some(call.session.id.as_str())
+                && store
+                    .session_of(task.id)?
+                    .is_some_and(|newest| newest.id == call.session.id),
             launcher_alive: true,
         };
         if let Err(error) = store.transition(task.id, &Trigger::SessionStarted(facts), Actor::Hook)

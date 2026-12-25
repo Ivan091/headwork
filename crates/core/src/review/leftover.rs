@@ -27,18 +27,7 @@ pub const fn closes_finished_part(part: TaskState) -> bool {
     }
 }
 
-/// What the tick does about a review left `requested` with no reviewer part.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnstartedStep {
-    /// Leave it: the lead still works, is parked or interrupted, or is over and its close cancels the review.
-    Wait,
-    /// Start it on the lead's committed `HEAD`: the lead is in review and done with the work.
-    Start,
-    /// Cancel it: the lead's work merged and nothing is left to review.
-    Cancel,
-}
-
-/// The lead's facts for [`unstarted_step`]: its state and how many of its recorded pull requests are open and merged.
+/// The lead's facts for [`cancels_unstarted`]: its state and how many of its recorded pull requests are open and merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnstartedFacts {
     /// The implementing lead's state.
@@ -53,30 +42,25 @@ pub struct UnstartedFacts {
     pub given_up: bool,
 }
 
-/// Decides what happens to a review left `requested` with no reviewer part past the wait.
+/// Whether a review left `requested` with no reviewer part past the wait is cancelled: nothing is left to review.
 ///
 /// A lead that is over is left to its close, which cancels the review. Merged work (the lead is `merged`, or a pull
-/// request merged and none is open) cancels the review. A `working` lead with no pull request recorded, once the review
-/// has waited past the give-up time, has nothing to review: that cancels it too. Only a lead `in_review` starts it: a
-/// `working` lead may still be fixing CI or feedback, and a review then would look at half-done work.
+/// request merged and none is open) has nothing left to review, and neither has a `working` lead with no pull request
+/// recorded once the review has waited past the give-up time. Any other lead still can start it.
 #[must_use]
-pub const fn unstarted_step(facts: UnstartedFacts) -> UnstartedStep {
-    let pr_merged = facts.merged_prs > 0 && facts.open_prs == 0;
+pub const fn cancels_unstarted(facts: UnstartedFacts) -> bool {
     match facts.lead {
-        TaskState::Closing | TaskState::Closed | TaskState::Dropped | TaskState::Failed => {
-            UnstartedStep::Wait
-        }
-        TaskState::Merged => UnstartedStep::Cancel,
-        _ if pr_merged => UnstartedStep::Cancel,
-        TaskState::Working if facts.recorded_prs == 0 && facts.given_up => UnstartedStep::Cancel,
-        TaskState::InReview => UnstartedStep::Start,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped | TaskState::Failed => false,
+        TaskState::Merged => true,
+        TaskState::Working if facts.recorded_prs == 0 => facts.given_up,
         TaskState::Queued
         | TaskState::Spawning
         | TaskState::Working
         | TaskState::NeedsUser
         | TaskState::Interrupted
+        | TaskState::InReview
         | TaskState::Parking
-        | TaskState::Parked => UnstartedStep::Wait,
+        | TaskState::Parked => facts.merged_prs > 0 && facts.open_prs == 0,
     }
 }
 
