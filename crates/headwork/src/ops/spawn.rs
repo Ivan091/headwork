@@ -6,6 +6,7 @@
 //! exists (`headwork_core::user_go`). A brief of kind `explore` without a `Writes:` path under `[hooks] brief_writable` is
 //! refused as `explore-no-report`, unless the task is a part of an exploration.
 
+use std::cell::OnceCell;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -311,9 +312,9 @@ pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
 /// Starts every queued task the start guard lets through, in queue order, and opens its pane.
 ///
 /// A task whose pane cannot be opened becomes `failed`, and one whose start cannot be judged or recorded comes back
-/// [`Outcome::Errored`]; the rest of the queue still runs. While the terminal host cannot be run at all, a task that
-/// would start stays queued and comes back [`Outcome::Errored`]; the host is asked only when there is such a task. A spawn runs only this, so the runner's own spawns never run the
-/// runner again.
+/// [`Outcome::Errored`]; the rest of the queue still runs. While the terminal host cannot be run at all, a task that would
+/// start stays queued and comes back [`Outcome::Errored`]; the host is asked only when there is such a task. A spawn runs only
+/// this, so the runner's own spawns never run the runner again.
 ///
 /// # Errors
 ///
@@ -321,9 +322,9 @@ pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
 pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
     super::sandbox::refuse_outside(env.home, "starting queued tasks")?;
     let mut out = Vec::new();
-    let mut host = None;
+    let host = OnceCell::new();
     for id in store.queued()? {
-        let pumped = pump_one(store, env, id, &mut host).unwrap_or_else(|error| Pumped {
+        let pumped = pump_one(store, env, id, &host).unwrap_or_else(|error| Pumped {
             name: store
                 .task(id)
                 .map_or_else(|_| format!("task {id}"), |task| task.name.to_string()),
@@ -343,7 +344,7 @@ fn pump_one(
     store: &mut Store,
     env: &Env<'_>,
     id: TaskId,
-    host: &mut Option<Option<String>>,
+    host: &OnceCell<Option<String>>,
 ) -> Result<Pumped> {
     let task = store.task(id)?;
     let name = task.name.to_string();
@@ -354,7 +355,7 @@ fn pump_one(
         });
     }
     if store.start_would_pass(id)?
-        && let Some(error) = host.get_or_insert_with(|| unrunnable(env))
+        && let Some(error) = host.get_or_init(|| unrunnable(env))
     {
         return Ok(Pumped {
             name,
