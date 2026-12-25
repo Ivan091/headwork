@@ -31,6 +31,7 @@ use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::standing::ReleaseVia;
 use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
+use headwork_adapters::host::SidebarStatus;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::digest::DecidedBy;
 use headwork_core::review::{Level, ReviewTrigger};
@@ -11690,4 +11691,124 @@ fn the_first_tool_call_of_a_stalled_session_is_logged_once_and_ends_its_stall() 
     assert!(!w.store.stall_unmoved(&session).unwrap(), "it moved");
     w.pre("Edit", &json!({ "file_path": "b.rs" }));
     assert_eq!(logged(&w), 1, "once");
+}
+
+fn shown(w: &World) -> Vec<(SidebarStatus, String)> {
+    w.host
+        .shown_states()
+        .into_iter()
+        .map(|(_, state)| (state.status, state.message))
+        .collect()
+}
+
+fn sidebar_world() -> World {
+    let mut w = world("", false);
+    w.config.machine.zellij_sidebar = true;
+    w.start();
+    w
+}
+
+#[test]
+fn hooks_send_the_sidebar_each_change_of_the_session() {
+    let mut w = sidebar_world();
+    assert_eq!(shown(&w), [], "a session start sends nothing");
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.post("PushNotification", &json!({}));
+    w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Ship it (Recommended)", "Drop it"], "Ship"),
+    );
+    w.post(
+        "AskUserQuestion",
+        &json!({ "answers": { "Ship?": "Ship it (Recommended)" } }),
+    );
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity, "await_input", &json!({ "prompt": "Dictate" }));
+    assert!(!is_error, "{text}");
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Send it." }),
+    );
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "here" }));
+    w.hook(HookEvent::SessionEnd, &json!({ "reason": "other" }));
+    let expected = [
+        (SidebarStatus::Running, ""),
+        (SidebarStatus::Pending, "Ship?"),
+        (SidebarStatus::Running, ""),
+        (SidebarStatus::Pending, "Dictate"),
+        (SidebarStatus::Pending, "Dictate"),
+        (SidebarStatus::Running, ""),
+        (SidebarStatus::Idle, ""),
+    ]
+    .map(|(status, message)| (status, message.to_owned()));
+    assert_eq!(shown(&w), expected);
+    let (surface, state) = w.host.shown_states().remove(0);
+    let row = w.store.session_of(w.task.id).unwrap().unwrap();
+    assert_eq!(Some(surface.as_str()), row.host_surface.as_deref());
+    assert_eq!(
+        (state.task.as_str(), state.project.as_str()),
+        (row.rc_name.as_str(), "demo")
+    );
+}
+
+#[test]
+fn a_turn_that_ended_shows_done() {
+    let mut w = sidebar_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.reported();
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Done." }),
+    );
+    assert_eq!(
+        shown(&w).last(),
+        Some(&(SidebarStatus::Done, String::new()))
+    );
+}
+
+#[test]
+fn a_failing_pipe_changes_nothing_a_hook_answers() {
+    let input = json!({ "prompt": "go" });
+    let mut plain = world("", false);
+    plain.start();
+    let expected = plain.hook(HookEvent::UserPromptSubmit, &input);
+    let mut w = sidebar_world();
+    w.host.fail_show_state();
+    assert_eq!(w.hook(HookEvent::UserPromptSubmit, &input), expected);
+    assert_eq!(shown(&w).len(), 1, "it was tried");
+}
+
+#[test]
+fn without_the_sidebar_the_hooks_send_no_state() {
+    let mut w = world("", false);
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(HookEvent::SessionEnd, &json!({ "reason": "other" }));
+    assert_eq!(shown(&w), []);
+}
+
+#[test]
+fn states_are_sent_again_only_when_a_new_client_appears() {
+    let w = sidebar_world();
+    let surface = w
+        .store
+        .session_of(w.task.id)
+        .unwrap()
+        .unwrap()
+        .host_surface
+        .unwrap();
+    let resend = || {
+        headwork::ops::sidebar::resend(&w.store, &w.config, &w.host, w.home.root()).unwrap();
+        w.host.shown_states().len()
+    };
+    assert_eq!(resend(), 0, "no client");
+    w.host.set_clients(&surface, &[1]);
+    assert_eq!(resend(), 1, "a client came");
+    assert_eq!(resend(), 1, "the same client");
+    w.host.set_clients(&surface, &[1, 2]);
+    assert_eq!(resend(), 2, "another came");
+    w.host.set_clients(&surface, &[2]);
+    assert_eq!(resend(), 2, "one left");
+    w.host.set_clients(&surface, &[1, 2]);
+    assert_eq!(resend(), 3, "it came back");
 }

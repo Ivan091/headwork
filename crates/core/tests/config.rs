@@ -1293,3 +1293,17 @@ fn the_agent_prefixes_default_to_agent_and_refuse_an_empty_string() {
     );
     assert!(empty.is_err(), "an empty prefix is refused");
 }
+
+#[test]
+fn zellij_sessions_take_one_and_the_sidebar_is_off_by_default() {
+    let plain = Config::parse("[machine]\n", "plain").unwrap();
+    assert!(!plain.machine.zellij_sidebar, "the sidebar is opt-in");
+    let one = Config::parse(
+        "[machine]\nzellij_sessions = \"one\"\nzellij_sidebar = true\n",
+        "one",
+    )
+    .unwrap();
+    assert_eq!(one.machine.zellij_sessions, ZellijSessions::One);
+    assert_eq!(ZellijSessions::One.as_str(), "one");
+    assert!(one.machine.zellij_sidebar);
+}

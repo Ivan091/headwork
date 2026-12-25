@@ -583,6 +583,61 @@ impl Store {
         )?)
     }
 
+    /// Whether a `Stop` ever let a turn of the session end.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn turn_finished(&self, session: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND type = ?2)",
+            params![session, EVENT_STOP],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The question of the ask that waits for the session: its own newest pending or open one, else the one
+    /// [`Store::open_ask_for_task`] finds for the task.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn waiting_question(
+        &self,
+        session: &str,
+        task: Option<TaskId>,
+    ) -> Result<Option<String>, StoreError> {
+        let own: Option<String> = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT a.question FROM asks a WHERE a.session_id = ?1 AND a.state IN ('pending', 'open')
+                         AND NOT {} ORDER BY a.id DESC LIMIT 1",
+                    crate::tick::DEAD_SESSION_ASK
+                ),
+                params![session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if own.is_some() {
+            return Ok(own);
+        }
+        let Some(task) = task else {
+            return Ok(None);
+        };
+        let Some((ask, _)) = self.open_ask_for_task(task)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT question FROM asks WHERE id = ?1",
+                params![ask],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// What the session did since the user's last prompt (task notifications do not start a turn). Background work is
     /// [`Store::background_live`], which reads the whole session.
     ///

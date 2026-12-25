@@ -11,7 +11,8 @@ killed and deleted afterwards).
 
 With `[machine] zellij_sessions = "task"` (the default) one Zellij session is one headwork workspace. With
 `zellij_sessions = "project"` a lead's or a task's workspace is a tab of one session per project, named after the
-project; the desk and the consoles share the session `headwork-control` (see "Tabs"). Zellij panes are headwork's panes and
+project; the desk and the consoles share the session `headwork-control` (see "Tabs"). With `zellij_sessions = "one"` all of
+them are tabs of the one session `headwork-all` (see "One session"). Zellij panes are headwork's panes and
 surfaces (a pane never holds several tabs of its own, except a stack, below). Ids: a workspace is the session name
 (letters, digits, `-`, `_`; anything else in a title becomes `-`) or, for a tab, `<session>#<tab_id>` with Zellij's
 stable tab id; pane = surface = agent = `<session>:<n>` where `n` is the number of `terminal_<n>`, in either mode. An id
@@ -150,6 +151,57 @@ client attached (about one second each), the first tab of the fresh session rena
 its tab, a shell replaced in place in each tab and a `Target::Tab` pane landing in tab 1, `layout` and `surfaces` of each
 tab showing only its own panes, the blocked tab renamed `beta · needs you` and back, both tabs closed by id and the session
 gone with its last tab, and no client left behind.
+
+## One session
+
+`[machine] zellij_sessions = "one"` (opt-in) puts every project's leads and tasks, the desk and the consoles into the session
+`headwork-all`, one tab each (not `headwork`, which is a project session of the old layout). If this one session ends, the
+desk and every worker end with it.
+
+- A task's tab is `<project>/<title>`, or `<project>` when the title is the project's name; the desk's and the consoles' tabs
+  carry their title alone. A tab is looked up by its full name, so equal task names in two projects get two tabs.
+  `workspaces` returns the titles without the `<project>/` prefix, which `ops/place.rs` compares with task names.
+- A tab that cannot be made falls back to a session of its own, as with project sessions.
+- `headwork-all` is shared under every setting: a bare close never ends it, and ids recorded under another mode keep working.
+- `control_session` is `headwork-all`, so `headwork control` attaches there. `end_control_sessions` never sends
+  `kill-session` or `delete-session` for it: it ends only an old `headwork-control`, `headwork-desk` and
+  `headwork-console`. A restarted desk or console closes its pane through the normal end path; a tab that stays (the sidebar
+  pane alone, before its permission is granted) is found by title and reused.
+
+## Sidebar
+
+`[machine] zellij_sidebar = true` (opt-in, any `zellij_sessions`) gives the sessions headwork creates the
+[zj-radar](https://github.com/marktoda/zj-radar) v0.12.0 sidebar and sends it each session's state. `headwork sidebar install`
+downloads `zj_radar.wasm` (SHA-256 pinned in `ops/sidebar.rs`; a wrong one writes nothing) to `<home>/zellij/` beside the
+layout `sidebar.kdl`: the sidebar on the left, the status bar, no tab bar, `session_tree "false"`, `naming "off"` (else the
+plugin renames tabs, and headwork finds tabs by name) and `notify "false"`. It never writes Zellij's `permissions.kdl`: grant
+once in the sidebar (Alt+h, then y). `doctor` `zellij-sidebar` checks the plugin, the layout and that each headwork session
+has the sidebar pane; a session made before has none until it is restarted.
+
+`session_tree` stays off, so with `zellij_sessions = "project"` the sidebar lists only its own session's tabs; only `"one"`
+shows everything in one place (`docs/decisions/2026-12-24-one-session-with-sidebar.md`).
+
+- **Creation.** A session is created by `zellij attach -c <session> options --default-layout <file>` under a hidden client
+  (Windows `CREATE_NO_WINDOW`, outside the caller's Job Object; elsewhere the pty), which ends once the first pane is there.
+  Live check 2026-12-24 **[V]**: a session made by `attach -b` leaves the plugin at "needs permission" for good; the client way
+  works, also when the client ends at once. With a file missing the session is made as before, with a note.
+- **States.** `zellij -s <session> pipe --name zj_radar.status.v1 -- <json>` with `status` `running`, `pending` (an ask or
+  awaited input, with the question), `done` or `idle`, the shown name as `task` and the project as `repo`; `msg` and `task`
+  are cut to 60 characters. A pipe can block for over 30 s though the message is delivered **[V]**, so it is killed after
+  2 s and counts as sent. Hooks send on a prompt, an ask opened or answered, `await_input`, a stop and a session end; sending
+  never fails or changes a hook, a tick or an ask.
+- **Re-send.** States sent while no client is attached are lost **[V]**. The tick's `sidebar` stage (fast pass) lists the
+  clients of the sessions that hold live headwork sessions, and when one is new sends every live state again; the clients seen
+  are in `<home>/zellij/clients.json`.
+- In a session that has the sidebar pane, `show_blocked` does not add ` · needs you` to the tab name (the sidebar marks
+  the pane); the pane title and the notice stay. A session without that pane keeps the mark, sidebar configured or not.
+- **Known limit.** The plugin reads program names as Unix paths, so a plain Git Bash pane on Windows counts as a running command
+  and its tab keeps spinning **[V]**; none of its options reaches such a name. A worker's own row is right, and a worker tab
+  has no shell unless the user opens one.
+- Live run of this code on Windows, 2026-12-25 **[V]** (`zellij_probe --sidebar <layout> ...`, session `hw-side`, deleted
+  afterwards): created in 2 s with the sidebar, the grant given with Alt+h and y, two tabs `me-sim/review` and
+  `headwork/review`, the three states with the question, `layout`, `surfaces`, `split`, a pane replaced in place, a tab closed,
+  and a finished worker still shown done after 20 s. Creation through the pty on macOS is not checked live.
 
 ## Labels
 

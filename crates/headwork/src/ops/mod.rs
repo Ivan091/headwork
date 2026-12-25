@@ -93,6 +93,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod session_procs;
 pub mod shadow;
+pub mod sidebar;
 pub mod snapshot;
 pub mod spawn;
 pub mod standing;
@@ -250,14 +251,25 @@ fn build_host(
     config: &Config,
     home_root: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<Box<dyn TerminalHost>> {
-    Ok(Box::new(
-        Zellij::new(
-            ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
-            home_root()?.join("host/zellij"),
-        )
-        .with_project_sessions(config.machine.zellij_sessions == ZellijSessions::Project)
-        .with_shared_sessions(config.projects.keys().map(ProjectName::as_str)),
-    ))
+    let root = home_root()?;
+    let grouping = config.machine.zellij_sessions;
+    let zellij = Zellij::new(
+        ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
+        root.join("host/zellij"),
+    )
+    .with_project_sessions(grouping == ZellijSessions::Project)
+    .with_shared_sessions(config.projects.keys().map(ProjectName::as_str))
+    .with_sidebar(
+        config
+            .machine
+            .zellij_sidebar
+            .then(|| sidebar::of_home(&root)),
+    );
+    Ok(Box::new(if grouping == ZellijSessions::One {
+        zellij.with_one_session()
+    } else {
+        zellij
+    }))
 }
 
 /// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.
@@ -388,5 +400,49 @@ pub(crate) fn instant(store: &Store, text: &str) -> Result<String> {
         None => bail!(
             "cannot read `{text}` as a time: use YYYY-MM-DD, an RFC 3339 date and time, or a span such as 24h or 7d"
         ),
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
+mod host_tests {
+    use headwork_adapters::host::zellij::ALL_SESSION;
+    use headwork_adapters::host::{SidebarState, SidebarStatus, SurfaceId};
+
+    use super::*;
+
+    fn built(machine: &str) -> Box<dyn TerminalHost> {
+        let root = crate::test_tmp::tempdir();
+        let absent = slashed(&root.path().join("no-zellij.exe"));
+        let text = format!("[machine]\nhost_bin = \"{absent}\"\n{machine}");
+        let config = Config::parse(&text, "test").unwrap();
+        build_host(&config, || Ok(root.path().to_path_buf())).unwrap()
+    }
+
+    fn shows(host: &dyn TerminalHost) -> bool {
+        let state = SidebarState {
+            status: SidebarStatus::Running,
+            message: String::new(),
+            task: "t".to_owned(),
+            project: "p".to_owned(),
+        };
+        host.show_state(&SurfaceId("hw:1".to_owned()), &state)
+            .is_err()
+    }
+
+    #[test]
+    fn the_config_sets_the_one_session_mode_of_the_host() {
+        let one = built("zellij_sessions = \"one\"\n");
+        assert_eq!(one.control_session().as_deref(), Some(ALL_SESSION));
+        assert_eq!(built("").control_session(), None);
+    }
+
+    #[test]
+    fn the_config_gives_the_host_its_sidebar() {
+        assert!(
+            shows(built("zellij_sidebar = true\n").as_ref()),
+            "a state is piped, to a program that is not there"
+        );
+        assert!(!shows(built("").as_ref()), "nothing is piped");
     }
 }

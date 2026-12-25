@@ -20,7 +20,7 @@ const PLATFORM_UNINSTALL_HELP: &str =
 
 const ENUM_KEYS: &[(&str, &[&str])] = &[
     ("machine.push", &["claude", "none"]),
-    ("machine.zellij_sessions", &["task", "project"]),
+    ("machine.zellij_sessions", &["task", "project", "one"]),
     ("console.model", &["haiku", "sonnet", "opus", "fable"]),
     ("console.effort", &["low", "medium", "high", "xhigh", "max"]),
     ("desk.model", &["haiku", "sonnet", "opus", "fable"]),

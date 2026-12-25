@@ -8,8 +8,9 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use super::{
-    AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
-    SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line,
+    AgentId, Choice, Cursor, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen,
+    SidebarState, SurfaceId, SurfaceState, Target, TerminalHost, Workspace, WorkspaceId,
+    command_line,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,9 @@ struct State {
     deleted: Option<()>,
     resets: Vec<String>,
     control_session: Option<&'static str>,
+    shown: Vec<(SurfaceId, SidebarState)>,
+    show_error: Option<&'static str>,
+    clients: Vec<(String, Vec<u32>)>,
     snapshot: Snapshot,
     reads: u32,
 }
@@ -171,6 +175,24 @@ impl FakeHost {
     pub fn with_control_session(self) -> Self {
         self.state.borrow_mut().control_session = Some("headwork-control");
         self
+    }
+
+    /// Every state [`TerminalHost::show_state`] got so far, oldest first, with those it refused.
+    #[must_use]
+    pub fn shown_states(&self) -> Vec<(SurfaceId, SidebarState)> {
+        self.state.borrow().shown.clone()
+    }
+
+    /// Makes `show_state` fail from now on, as a host whose pipe fails does.
+    pub fn fail_show_state(&self) {
+        self.state.borrow_mut().show_error = Some("the pipe failed");
+    }
+
+    /// Sets the clients [`TerminalHost::session_clients`] answers for `session`; none until set.
+    pub fn set_clients(&self, session: &str, clients: &[u32]) {
+        let mut state = self.state.borrow_mut();
+        state.clients.retain(|(name, _)| name != session);
+        state.clients.push((session.to_owned(), clients.to_vec()));
     }
 
     /// Every [`TerminalHost::ensure_workspace_in`] so far: the group asked for and the title.
@@ -797,6 +819,34 @@ impl TerminalHost for FakeHost {
             .for_each(|pane| pane.running = false);
         state.calls.push(format!("kill {agent}"));
         Ok(())
+    }
+
+    fn show_state(&self, surface: &SurfaceId, shown: &SidebarState) -> Result<(), HostError> {
+        let mut state = self.state.borrow_mut();
+        state.calls.push(format!(
+            "state {surface} {} {}",
+            shown.status.as_str(),
+            shown.task
+        ));
+        state.shown.push((surface.clone(), shown.clone()));
+        state.show_error.map_or(Ok(()), |message| {
+            Err(HostError::Failed {
+                command: "show-state".to_owned(),
+                message: message.to_owned(),
+            })
+        })
+    }
+
+    fn session_clients(&self, session: &str) -> Result<Vec<u32>, HostError> {
+        self.record(format!("clients {session}"));
+        Ok(self
+            .state
+            .borrow()
+            .clients
+            .iter()
+            .find(|(name, _)| name == session)
+            .map(|(_, clients)| clients.clone())
+            .unwrap_or_default())
     }
 
     fn show_blocked(

@@ -13,6 +13,7 @@ mod host;
 mod notify;
 mod parse;
 mod sessions;
+mod sidebar;
 mod snapshot;
 mod support;
 mod tabs;

@@ -1,0 +1,24 @@
+id = "2026-12-24-one-session-sidebar"
+title = "Optional: one Zellij session for all of headwork, with the zj-radar sidebar"
+since = "2026-12-24"
+requires = ["headwork"]
+why = """Opt-in: [machine] zellij_sessions = "one" keeps every task, the desk and the consoles as tabs of the Zellij \
+session headwork-all, and zellij_sidebar = true gives the sessions headwork creates the zj-radar sidebar. A machine that \
+does not want it does nothing. If that one session ends, the desk and every worker end with it (docs/zellij.md)."""
+
+[[step]]
+kind = "user"
+say = "Only if you want it: run `headwork sidebar install`."
+
+[[step]]
+kind = "user"
+say = """Set zellij_sessions = "one" and zellij_sidebar = true under [machine] in ~/.headwork/config.toml (the versioned \
+copy is machines/<machine>/headwork.toml in claude-config)."""
+
+[[step]]
+kind = "user"
+say = "Switch when no worker is busy: run `headwork park`, then `headwork resume`, and `headwork control restart`."
+
+[[step]]
+kind = "user"
+say = "Grant the plugin its permissions once: attach to the session, then in the sidebar press Alt+h, then y."

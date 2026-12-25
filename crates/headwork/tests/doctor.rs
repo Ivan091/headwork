@@ -1830,3 +1830,26 @@ fn a_desk_pins_the_build_check_until_it_records_its_build() {
         .unwrap();
     assert_eq!(status(&run(&install, &probe), "builds"), Status::Ok);
 }
+
+#[test]
+fn the_sidebar_check_asks_for_an_install_when_the_plugin_is_missing() {
+    let install = install();
+    let config = install.home.root().join("config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let report = run(&install, &zellij_probe());
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|check| check.id != "zellij-sidebar"),
+        "off by default"
+    );
+    write(&config, &with_sidebar(&text));
+    let report = run(&install, &zellij_probe());
+    assert_eq!(status(&report, "zellij-sidebar"), Status::Warn);
+    assert!(detail(&report, "zellij-sidebar").contains("zj_radar.wasm"));
+}
+
+fn with_sidebar(text: &str) -> String {
+    text.replacen("[machine]", "[machine]\nzellij_sidebar = true", 1)
+}

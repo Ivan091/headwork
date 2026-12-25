@@ -113,6 +113,8 @@ pub enum ZellijSessions {
     Task,
     /// One Zellij session per project, with one tab per lead or task; console and desk keep sessions of their own.
     Project,
+    /// One Zellij session, `headwork-all`, with one tab per lead, task, desk or console.
+    One,
 }
 
 impl ZellijSessions {
@@ -122,6 +124,7 @@ impl ZellijSessions {
         match self {
             Self::Task => "task",
             Self::Project => "project",
+            Self::One => "one",
         }
     }
 }
@@ -387,9 +390,13 @@ pub struct MachineConfig {
     #[serde(default)]
     pub host_bin: Option<String>,
     /// With the Zellij host: `task` gives each workspace a session of its own; `project` puts a project's tasks in one
-    /// session, one tab each.
+    /// session, one tab each; `one` puts every project's tasks, the desk and the consoles in one session.
     #[serde(default)]
     pub zellij_sessions: ZellijSessions,
+    /// With the Zellij host: the sessions headwork creates carry the zj-radar sidebar, installed with
+    /// `headwork sidebar install`, and headwork sends it the state of each of its sessions.
+    #[serde(default)]
+    pub zellij_sidebar: bool,
     /// The push outbox me-studio appends one JSON line to per failing streak; the tick pushes each new line to the phone.
     /// Absent means no outbox is read.
     #[serde(default)]
@@ -410,6 +417,7 @@ impl Default for MachineConfig {
             shell: None,
             host_bin: None,
             zellij_sessions: ZellijSessions::default(),
+            zellij_sidebar: false,
             push_outbox: None,
             backup_dir: None,
             name: None,

@@ -420,6 +420,7 @@ pub fn tick_pass(
     run.stage("asks", Run::asks)?;
     run.stage("waiting", Run::waiting)?;
     run.stage("queue", Run::queue)?;
+    run.stage("sidebar", Run::sidebar)?;
     run.stage("dead_dependencies", Run::dead_dependencies)?;
     run.stage("update", Run::update)?;
     run.stage("desk_reload", Run::desk_reload)?;
@@ -1479,7 +1480,7 @@ impl<'b> Run<'_, 'b> {
                     && self.store.task(id)?.state == TaskState::Spawning);
             let surface = SurfaceId(surface);
             if !starting {
-                self.retire_trust_ask(id, &surface)?;
+                self.retire_trust_ask(id, &session.id, &surface)?;
                 continue;
             }
             let screen = match self.env().host.read_screen(&surface, 40) {
@@ -1494,7 +1495,7 @@ impl<'b> Run<'_, 'b> {
                 }
             };
             if !watch::trust_prompt(&screen.text) {
-                self.retire_trust_ask(id, &surface)?;
+                self.retire_trust_ask(id, &session.id, &surface)?;
                 continue;
             }
             let ask = self.store.topic_ask(id, TRUST_TOPIC)?;
@@ -1516,6 +1517,7 @@ impl<'b> Run<'_, 'b> {
                 }
                 self.store.set_ask_topic(ask.id, TRUST_DONE)?;
                 drop(self.env().host.clear_blocked(&surface));
+                self.show_state(&session.id);
                 continue;
             }
             let name = self.name(id)?;
@@ -1542,6 +1544,7 @@ impl<'b> Run<'_, 'b> {
                     },
                 ];
                 drop(self.env().host.show_blocked(&surface, &question, &choices));
+                self.show_state(&session.id);
             }
             self.standing(
                 &format!("trust-prompt:{}", session.id),
@@ -1555,8 +1558,21 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::TrustPrompt)
     }
 
-    /// Retires a task's waiting `trust` ask and clears its pane's blocked state: the dialog is gone.
-    fn retire_trust_ask(&mut self, id: TaskId, surface: &SurfaceId) -> Result<()> {
+    fn show_state(&self, session: &str) {
+        super::sidebar::send(self.store, self.env().config, self.env().host, session);
+    }
+
+    fn sidebar(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        let env = self.env();
+        super::sidebar::resend(self.store, env.config, env.host, env.home.root())
+    }
+
+    /// Retires a task's waiting `trust` ask, clears its pane's blocked state and sends the session's new state: the dialog is
+    /// gone.
+    fn retire_trust_ask(&mut self, id: TaskId, session: &str, surface: &SurfaceId) -> Result<()> {
         if let Some(ask) = self
             .store
             .topic_ask(id, TRUST_TOPIC)?
@@ -1571,6 +1587,7 @@ impl<'b> Run<'_, 'b> {
             )?;
             self.store.set_ask_topic(ask.id, TRUST_DONE)?;
             drop(self.env().host.clear_blocked(surface));
+            self.show_state(session);
         }
         Ok(())
     }

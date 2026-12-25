@@ -97,6 +97,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Config { .. }
         | Command::Project { .. }
         | Command::Gate { .. }
+        | Command::Sidebar { .. }
         | Command::Wait(_)
         | Command::ReleaseNotes { .. }
         | Command::Restore { .. }
@@ -177,6 +178,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
             ConfigAction::Check { .. } => Some("config check"),
         },
         Command::Project { .. } => Some("project"),
+        Command::Sidebar { .. } => Some("sidebar install"),
         Command::Usage { backfill: true, .. } => Some("usage --backfill"),
         Command::Restore { copy: Some(_), .. } => Some("restore <copy>"),
         Command::Job {

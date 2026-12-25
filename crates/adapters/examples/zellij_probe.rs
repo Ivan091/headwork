@@ -10,14 +10,15 @@ use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use headwork_adapters::host::zellij::{Cli, Runner, TOUCH_WAIT, Zellij};
+use headwork_adapters::host::zellij::{Cli, Runner, Sidebar, TOUCH_WAIT, Zellij};
 use headwork_adapters::host::{
-    AgentId, Choice, Key, PaneId, SurfaceId, Target, TerminalHost, WorkspaceId,
+    AgentId, Choice, Key, PaneId, SidebarState, SidebarStatus, SurfaceId, Target, TerminalHost,
+    WorkspaceId,
 };
 use headwork_adapters::proc::{self, OwnedChild};
 use headwork_core::watch;
 
-const USAGE: &str = "usage: zellij_probe <command> ...
+const USAGE: &str = "usage: zellij_probe [--sidebar <layout file>] <command> ...
   ping | workspaces | panes | states
   ensure <session> <cwd> | ensure-in <project session> <tab title> <cwd>
   spawn <session> <cwd> <label> [--pane <id> [--replace]] -- <argv...>
@@ -26,6 +27,7 @@ const USAGE: &str = "usage: zellij_probe <command> ...
   screen <surface> [lines] | prompt <surface> | text <surface> <text> | key <surface> enter|esc|ctrl-<c>|<char>
   rename <surface> <title> | focus <surface> | close <surface> | kill <agent>
   blocked <surface> <question> [<key>=<label>...] | unblocked <surface> | notify <text>
+  state <surface> running|pending|done|idle <message>   what the sidebar shows; needs --sidebar
   touch <session>     one real-client Enter (the touch); then leave the session with `Ctrl o w` to see it survive
   stray <session> <surface> <touches>   touches the session that many times, then fails when the DA1 reply is on the surface
   hold -- <argv...>   runs argv in a kill-on-close Job Object and waits, as `headwork launch` runs claude";
@@ -35,9 +37,17 @@ const PREFIX: &str = "hw-";
 type Outcome = Result<(), Box<dyn Error>>;
 
 fn main() -> Outcome {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let sidebar = if args.first().is_some_and(|word| word == "--sidebar") {
+        let layout = PathBuf::from(arg(&args, 1, "layout file")?);
+        args.drain(..2);
+        Some(Sidebar::new(layout))
+    } else {
+        None
+    };
     let host = Zellij::new(Cli::locate(None), PathBuf::from("target/zellij-probe"))
-        .with_project_sessions(true);
+        .with_project_sessions(true)
+        .with_sidebar(sidebar);
     let mut out = std::io::stdout().lock();
     let Some((command, rest)) = args.split_first() else {
         writeln!(out, "{USAGE}")?;
@@ -53,6 +63,16 @@ fn main() -> Outcome {
         return stray(&host, &mut out, rest);
     }
     run(&host, &mut out, command, rest)
+}
+
+fn status(word: &str) -> Result<SidebarStatus, Box<dyn Error>> {
+    Ok(match word {
+        "running" => SidebarStatus::Running,
+        "pending" => SidebarStatus::Pending,
+        "done" => SidebarStatus::Done,
+        "idle" => SidebarStatus::Idle,
+        other => return Err(format!("no status `{other}`").into()),
+    })
 }
 
 const STRAY_REPLY: &str = "61;6;7;21;22;23;24;28;32;42c";
@@ -237,6 +257,15 @@ fn run(host: &impl TerminalHost, out: &mut impl Write, command: &str, rest: &[St
             &choices(rest.get(2..).unwrap_or_default()),
         )?,
         "unblocked" => host.clear_blocked(&surface(rest)?)?,
+        "state" => host.show_state(
+            &surface(rest)?,
+            &SidebarState {
+                status: status(&arg(rest, 1, "status")?)?,
+                message: arg(rest, 2, "message")?,
+                task: "probe task".to_owned(),
+                project: "probe".to_owned(),
+            },
+        )?,
         "notify" => host.notify(&arg(rest, 0, "text")?)?,
         "hold" => hold(out, rest)?,
         other => return Err(format!("unknown command `{other}`\n{USAGE}").into()),
