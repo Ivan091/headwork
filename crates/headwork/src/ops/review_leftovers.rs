@@ -4,12 +4,15 @@
 //! A reviewer part whose review finished is told to close itself; when it is still open
 //! [`FINISHED_PART_GRACE_MIN`] minutes after the finish, the tick drops and closes it, so the lead's `done` stops
 //! refusing `lead-parts-live`. A review left `requested` with no reviewer part for [`UNSTARTED_AFTER_MIN`] minutes is
-//! cancelled once nothing is left to review (`headwork_core::review::cancels_unstarted`), so the lead's `done` stops refusing
-//! `review-open`. The tick never starts one: the lead was told why its start failed, and starts it with `review_start`.
+//! cancelled once nothing is left to review (`headwork_core::review::cancels_unstarted`), and ends `failed` when its lead still is
+//! `in_review` [`UNSTARTED_GIVE_UP_MIN`] minutes after the request, so the lead's `done` stops refusing `review-open`. The tick
+//! never starts one: the lead was told why its start failed, and has that long to start it with `review_start`.
 
 use anyhow::Result;
-use headwork_core::TaskState;
-use headwork_core::review::{UnstartedFacts, cancels_unstarted, closes_finished_part};
+use headwork_core::review::{
+    ReviewTrigger, UnstartedFacts, cancels_unstarted, closes_finished_part,
+};
+use headwork_core::{ReviewState, TaskState};
 use headwork_store::{ReviewRow, Store, Task};
 
 use super::review_loop::cancel_open;
@@ -21,7 +24,8 @@ pub const FINISHED_PART_GRACE_MIN: u32 = 10;
 /// Minutes a review may stay `requested` with no reviewer part before the tick may cancel it.
 pub const UNSTARTED_AFTER_MIN: u32 = 30;
 
-/// Minutes after its request that the review of a working lead with no pull request is cancelled.
+/// Minutes after its request that the review of a lead `in_review` fails and one of a working lead with no pull request is
+/// cancelled.
 pub const UNSTARTED_GIVE_UP_MIN: u32 = 60;
 
 /// A reviewer part of a finished review that the tick closed.
@@ -47,25 +51,31 @@ impl ClosedPart {
     }
 }
 
-/// A review left `requested` that the tick cancelled.
+/// A review left `requested` that the tick ended.
 #[derive(Debug, Clone)]
-pub struct CancelledReview {
+pub struct EndedReview {
     /// The review, as it stood before.
     pub review: ReviewRow,
     /// The implementing lead.
     pub lead: Task,
+    /// `cancelled` when nothing was left to review, else `failed`.
+    pub outcome: ReviewState,
     /// Why.
     pub why: String,
 }
 
-impl CancelledReview {
+impl EndedReview {
     /// The notice the implementing lead gets.
     #[must_use]
     pub fn notice(&self) -> String {
+        let next = if self.outcome == ReviewState::Failed {
+            "Ask the user whether to request a new review (`review <level>` in your tab) or go on without one."
+        } else {
+            "No answer is needed; say in your final line that the review did not run."
+        };
         format!(
-            "headwork: review {} never started and was cancelled ({}); your `done` no longer waits on it. No answer is \
-             needed; say in your final line that the review did not run.",
-            self.review.id, self.why
+            "headwork: review {} never started and is {} ({}); your `done` no longer waits on it. {next}",
+            self.review.id, self.outcome, self.why
         )
     }
 }
@@ -75,13 +85,13 @@ impl CancelledReview {
 pub struct Leftovers {
     /// Reviewer parts of finished reviews that were closed.
     pub closed: Vec<ClosedPart>,
-    /// Reviews left `requested` that were cancelled.
-    pub cancelled: Vec<CancelledReview>,
+    /// Reviews left `requested` that were ended.
+    pub ended: Vec<EndedReview>,
     /// A review the look could not handle, with why; the others were handled all the same.
     pub errors: Vec<(i64, anyhow::Error)>,
 }
 
-/// Closes the reviewer parts finished reviews left open, and cancels the reviews left `requested` with nothing to review.
+/// Closes the reviewer parts finished reviews left open, and ends the reviews left `requested` too long.
 ///
 /// A part closes [`FINISHED_PART_GRACE_MIN`] minutes after its review finished; a review counts as left `requested` after
 /// [`UNSTARTED_AFTER_MIN`] minutes. One review's failure does not stop the others.
@@ -106,8 +116,8 @@ pub fn tidy(store: &mut Store, env: &Env<'_>) -> Result<Leftovers> {
         .collect();
     for review in store.unstarted_reviews(UNSTARTED_AFTER_MIN)? {
         let id = review.id;
-        match cancel_unstarted(store, env, review, given_up.contains(&id)) {
-            Ok(Some(cancelled)) => leftovers.cancelled.push(cancelled),
+        match end_unstarted(store, env, review, given_up.contains(&id)) {
+            Ok(Some(ended)) => leftovers.ended.push(ended),
             Ok(None) => {}
             Err(error) => leftovers.errors.push((id, error)),
         }
@@ -134,31 +144,43 @@ fn close_part(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<Opt
     Ok(Some(ClosedPart { review, lead, part }))
 }
 
-fn cancel_unstarted(
+fn end_unstarted(
     store: &mut Store,
     env: &Env<'_>,
     review: ReviewRow,
     given_up: bool,
-) -> Result<Option<CancelledReview>> {
+) -> Result<Option<EndedReview>> {
     let lead = store.task(review.task_id)?;
     let prs = store.recorded_prs(lead.id)?;
     let count = |state: &str| prs.iter().filter(|pr| pr.state == state).count();
-    if !cancels_unstarted(UnstartedFacts {
+    let cancels = cancels_unstarted(UnstartedFacts {
         lead: lead.state,
         open_prs: count("open"),
         merged_prs: count("merged"),
         recorded_prs: prs.len(),
         given_up,
-    }) {
-        return Ok(None);
-    }
-    cancel_open(store, &lead, env.actor)?;
-    let why = if prs.is_empty() && lead.state == TaskState::Working {
-        format!(
-            "the task has no pull request and nothing to review after {UNSTARTED_GIVE_UP_MIN} min"
-        )
+    });
+    let (outcome, why) = if cancels {
+        cancel_open(store, &lead, env.actor)?;
+        let why = if prs.is_empty() && lead.state == TaskState::Working {
+            format!(
+                "the task has no pull request and nothing to review after {UNSTARTED_GIVE_UP_MIN} min"
+            )
+        } else {
+            "the work merged before the review started".to_owned()
+        };
+        (ReviewState::Cancelled, why)
+    } else if given_up && lead.state == TaskState::InReview {
+        store.move_review(review.id, ReviewTrigger::Fail, false, false, env.actor)?;
+        let why = format!("no reviewer was started within {UNSTARTED_GIVE_UP_MIN} min");
+        (ReviewState::Failed, why)
     } else {
-        "the work merged before the review started".to_owned()
+        return Ok(None);
     };
-    Ok(Some(CancelledReview { review, lead, why }))
+    Ok(Some(EndedReview {
+        review,
+        lead,
+        outcome,
+        why,
+    }))
 }

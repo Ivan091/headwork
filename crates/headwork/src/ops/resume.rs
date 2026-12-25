@@ -514,18 +514,6 @@ fn resume_task(
                 .map(str::to_owned)
         })
     });
-    let dir = env.task_dir(task)?;
-    if !dir.is_dir() {
-        store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
-        store.transition(task.id, &Trigger::LaunchFailed, env.actor)?;
-        return Ok(ResumedTask {
-            name,
-            outcome: TaskOutcome::Failed {
-                error: format!("the folder {} is gone", dir.display()),
-            },
-            open_question,
-        });
-    }
     if let Some(reason) = place::refused(store, env, task) {
         return Ok(ResumedTask {
             name,
@@ -541,6 +529,7 @@ fn resume_task(
             reason: FRESH_REASON.to_owned(),
         },
         Opened::Unconfirmed { error } => TaskOutcome::Unconfirmed { error },
+        Opened::Failed { error } => TaskOutcome::Failed { error },
     };
     Ok(ResumedTask {
         name,

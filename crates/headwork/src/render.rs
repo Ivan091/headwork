@@ -38,6 +38,7 @@ pub(crate) fn pumped(pumped: &[Pumped]) -> String {
             Outcome::Unconfirmed { error } => {
                 writeln!(text, "  {} start not confirmed yet: {error}", item.name)
             }
+            Outcome::Failed { error } => writeln!(text, "  {} failed: {error}", item.name),
             Outcome::Errored { error, .. } => writeln!(text, "  {} errored: {error}", item.name),
         };
     }

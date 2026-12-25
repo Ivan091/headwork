@@ -173,12 +173,7 @@ pub fn command_for(
 ///
 /// Fails when the store or config cannot be read, when `opened_for`, the session the pane was opened for, is no longer the
 /// task's newest, or when `claude` does not start; the task then stays `spawning` until the tick looks for its session.
-pub fn launch(
-    home: &Home,
-    id: TaskId,
-    opened_for: Option<&str>,
-    mode: StartMode,
-) -> Result<Option<i32>> {
+pub fn launch(home: &Home, id: TaskId, opened_for: &str, mode: StartMode) -> Result<Option<i32>> {
     let mut store = home.open_store()?;
     let task = store.task(id)?;
     let session = store.session_of(id)?.with_context(|| {
@@ -187,8 +182,13 @@ pub fn launch(
             task.name
         )
     })?;
-    refuse_superseded(&store, &task, opened_for.unwrap_or(&session.id))?;
+    refuse_superseded(&store, &task, opened_for)?;
     refuse_second_worker(home, &store, &task, &session)?;
+    record_own_surface(
+        &mut store,
+        &session,
+        super::resume::own_surface().as_deref(),
+    )?;
     let config = home.load_config()?;
     std::env::set_current_dir(home.root())
         .with_context(|| format!("entering {}", home.root().display()))?;
@@ -291,14 +291,9 @@ fn running_other_session(
     }))
 }
 
-/// The data of a `launch-error` event: the error text, and `host_timeout` when the terminal host did not answer in time,
-/// so the pane may exist though the launch failed.
+/// The data of a `launch-error` event: the error text.
 pub(super) fn launch_error_data(error: &anyhow::Error) -> serde_json::Value {
-    let host_timeout = error
-        .chain()
-        .filter_map(|cause| cause.downcast_ref::<headwork_adapters::host::HostError>())
-        .any(headwork_adapters::host::HostError::is_timeout);
-    serde_json::json!({ "error": format!("{error:#}"), "host_timeout": host_timeout })
+    serde_json::json!({ "error": format!("{error:#}") })
 }
 
 /// Has the installed build record the end of a session (`headwork exited`), so a launcher that has run for days
@@ -429,11 +424,40 @@ fn start(
     };
     record_launch(store, &session.id, &child, &tree)?;
     record_build(store, Some(task.id), &session.id, &exe)?;
-    if let Err(superseded) = refuse_superseded(store, task, &session.id) {
-        end_orphan(home, store, task, &session.id)?;
-        return Err(superseded.context("its claude was ended"));
-    }
+    end_if_superseded(home, store, task, &session.id)?;
     Ok(child)
+}
+
+/// Records the pane this launcher runs in when the host never told whoever opened it, as one that answered with an error and
+/// made the pane all the same.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn record_own_surface(
+    store: &mut Store,
+    session: &SessionRow,
+    surface: Option<&str>,
+) -> Result<()> {
+    if session.host_surface.is_none()
+        && let Some(surface) = surface
+    {
+        store.set_session_surface(&session.id, surface, Actor::Worker)?;
+    }
+    Ok(())
+}
+
+/// Ends the `claude` that `session` just started when its start was given up meanwhile.
+///
+/// # Errors
+///
+/// Fails when the start was given up, after its `claude` was ended, and when the store fails.
+pub fn end_if_superseded(home: &Home, store: &Store, task: &Task, session: &str) -> Result<()> {
+    let Err(superseded) = refuse_superseded(store, task, session) else {
+        return Ok(());
+    };
+    end_orphan(home, store, task, session)?;
+    Err(superseded.context("its claude was ended"))
 }
 
 /// Ends the `claude` of a launch that was given up while it started, so no session runs untracked.
@@ -538,43 +562,5 @@ fn after_exit(store: &mut Store, id: TaskId) -> Result<()> {
     match store.transition(id, &trigger, Actor::Worker) {
         Ok(_) | Err(headwork_store::StoreError::Refused { .. }) => Ok(()),
         Err(error) => Err(error.into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use headwork_adapters::host::HostError;
-
-    use super::launch_error_data;
-
-    #[test]
-    fn a_host_timeout_behind_context_sets_the_flag() {
-        let timed_out = HostError::TimedOut {
-            command: "list-workspaces".to_owned(),
-            message: "no reply".to_owned(),
-        };
-        let error = anyhow::Error::new(timed_out).context("opening the pane");
-        let data = launch_error_data(&error);
-        assert_eq!(data["host_timeout"], true, "{data}");
-        assert!(
-            data["error"]
-                .as_str()
-                .is_some_and(|text| text.contains("may still have completed")),
-            "{data}"
-        );
-    }
-
-    #[test]
-    fn other_errors_leave_the_flag_off() {
-        let failed = HostError::Failed {
-            command: "list-workspaces".to_owned(),
-            message: "boom".to_owned(),
-        };
-        let data = launch_error_data(&anyhow::Error::new(failed));
-        assert_eq!(data["host_timeout"], false, "{data}");
-        assert_eq!(
-            launch_error_data(&anyhow::anyhow!("x"))["host_timeout"],
-            false
-        );
     }
 }

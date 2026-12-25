@@ -435,7 +435,7 @@ pub struct WatchConfig {
     /// More live sessions than this raise the standing finding `many-sessions`; 0 turns it off. It refuses nothing.
     #[serde(skip_serializing)]
     pub many_sessions: u32,
-    /// Seconds a spawning task may take to report `SessionStart` before it counts as failed.
+    /// Seconds a spawning task may take to report `SessionStart` before it is started once more, then fails.
     #[serde(skip_serializing)]
     pub spawn_timeout_s: u32,
     /// Minutes an ask may wait on the user before the next reminder.

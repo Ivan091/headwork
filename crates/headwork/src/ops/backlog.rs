@@ -118,6 +118,7 @@ fn pumped_line(pumped: &Pumped) -> String {
         Outcome::Unconfirmed { error } => {
             format!("{} start not confirmed yet: {error}", pumped.name)
         }
+        Outcome::Failed { error } => format!("{} failed: {error}", pumped.name),
         Outcome::Errored { error, .. } => format!("{} errored: {error}", pumped.name),
     }
 }
@@ -1080,6 +1081,7 @@ fn planned_status(
             Some(Outcome::Unconfirmed { error }) => {
                 format!("#{id} start of {} not confirmed yet: {error}", task.name)
             }
+            Some(Outcome::Failed { error }) => format!("#{id} failed: {error}"),
             Some(Outcome::Errored { error, .. }) => format!("#{id} errored: {error}"),
             Some(Outcome::Waiting { reason }) => format!("#{id} waits: {reason}"),
             Some(Outcome::Started { .. }) | None => format!("#{id} started {}", task.name),

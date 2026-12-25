@@ -80,6 +80,11 @@ pub enum Outcome {
         /// Why.
         error: String,
     },
+    /// Its worktree could not be made; the task is `failed`.
+    Failed {
+        /// Why.
+        error: String,
+    },
     /// The task's start could not be judged or recorded; the rest of the queue went on.
     Errored {
         /// The task.
@@ -101,7 +106,10 @@ impl Outcome {
                 error,
                 host_cannot_run,
             } => Some((*task, error.clone(), *host_cannot_run)),
-            Self::Started { .. } | Self::Waiting { .. } | Self::Unconfirmed { .. } => None,
+            Self::Started { .. }
+            | Self::Waiting { .. }
+            | Self::Unconfirmed { .. }
+            | Self::Failed { .. } => None,
         }
     }
 }
@@ -370,6 +378,7 @@ fn pump_one(
         Ok(_) => match open::open(store, env, &task, env.home.claude_dir())? {
             Opened::Pane { surface } => Outcome::Started { surface },
             Opened::Unconfirmed { error } => Outcome::Unconfirmed { error },
+            Opened::Failed { error } => Outcome::Failed { error },
         },
         Err(StoreError::Refused { refusal, .. }) => Outcome::Waiting {
             reason: refusal.to_string(),

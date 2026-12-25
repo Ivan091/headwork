@@ -733,7 +733,7 @@ enum Command {
         task: i64,
         /// The session the pane was opened for; a start that was given up since is refused.
         #[arg(long)]
-        session: Option<String>,
+        session: String,
         /// Start from the brief and the recap.
         #[arg(long)]
         fresh: bool,
@@ -2030,7 +2030,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             crash,
             home,
         } => {
-            return launch_command(&Home::at(home)?, task, session.as_deref(), (fresh, crash));
+            return launch_command(&Home::at(home)?, task, &session, (fresh, crash));
         }
         Command::Park {
             deadline,
@@ -3485,7 +3485,7 @@ fn queue_command(
 fn exit_for(pumped: &[Pumped]) -> ExitCode {
     if pumped
         .iter()
-        .any(|p| matches!(p.outcome, Outcome::Errored { .. }))
+        .any(|p| matches!(p.outcome, Outcome::Failed { .. } | Outcome::Errored { .. }))
     {
         ExitCode::FAILURE
     } else {
@@ -4431,7 +4431,7 @@ fn schedule_command(install: bool, json: bool, out: &mut impl Write) -> Result<E
 fn launch_command(
     home: &Home,
     task: i64,
-    session: Option<&str>,
+    session: &str,
     (fresh, crash): (bool, bool),
 ) -> Result<ExitCode> {
     let mode = if fresh {

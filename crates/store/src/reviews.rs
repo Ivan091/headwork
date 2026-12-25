@@ -814,19 +814,6 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the task is the reviewer part of an open review.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn reviews_now(&self, part: TaskId) -> Result<bool, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM reviews WHERE part_id = ?1 AND state NOT IN ('done', 'cancelled', 'failed'))",
-            params![part.0],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Every open review that has a reviewer part, oldest first.
     ///
     /// # Errors

@@ -969,7 +969,7 @@ text_enum!(
         ReviewUnsettled => "review-unsettled",
         /// A reviewer part still open well after its review finished was closed by the tick, so its lead may finish.
         ReviewPartClosed => "review-part-closed",
-        /// A review left `requested` with no reviewer part and nothing left to review was cancelled by the tick.
+        /// A review left `requested` with no reviewer part was cancelled (nothing left to review) or failed by the tick.
         ReviewNeverStarted => "review-never-started",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",

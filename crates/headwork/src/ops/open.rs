@@ -12,8 +12,9 @@ use std::path::Path;
 
 use anyhow::{Result, ensure};
 use headwork_core::config::TaskVars;
+use headwork_core::lifecycle::Trigger;
 use headwork_core::{PermissionMode, RecapKind, Role, TaskState};
-use headwork_store::{NewSession, SessionRow, Store, Task};
+use headwork_store::{NewSession, SessionRow, Store, StoreError, Task};
 
 use super::launch::{self, StartMode};
 use super::place::{self, Opening};
@@ -32,23 +33,51 @@ pub enum Opened {
         /// Why.
         error: String,
     },
+    /// The task's folder is gone or could not be made, so nothing was started; the task is `failed`.
+    Failed {
+        /// Why.
+        error: String,
+    },
 }
 
-/// Opens a new session for `task`, which is `spawning`: records it, ends what earlier sessions of the task left running,
-/// makes the worktree and the recap file when they are due, and starts `headwork launch` in a pane.
+/// Opens a new session for `task`, which is `spawning`: makes its worktree when it has none, records the session, ends what
+/// earlier sessions of the task left running, writes the recap file when one is due, and starts `headwork launch` in a pane.
+///
+/// The session is recorded only once the worktree stands, so its time to start does not run while a slow worktree command does.
+/// A worktree that cannot be made fails the task at once: a second run would find, and trust, a half-made folder.
 ///
 /// The session starts from the brief, and from the newest recap whenever the task has one. It comes back in the permission
 /// mode the session before it was in, read from its transcript under `claude_dir`.
 ///
 /// # Errors
 ///
-/// Fails when the store fails before the session is recorded; any later error comes back as [`Opened::Unconfirmed`].
+/// Fails when the store fails before the session is recorded; a later error comes back as [`Opened::Unconfirmed`].
 pub(super) fn open(
     store: &mut Store,
     env: &Env<'_>,
     task: &Task,
     claude_dir: &Path,
 ) -> Result<Opened> {
+    if let Err(error) = ensure_worktree(store, env, task) {
+        store.append_event(
+            env.actor,
+            Some(task.id),
+            None,
+            "launch-error",
+            &launch::launch_error_data(&error),
+        )?;
+        let error = format!("{error:#}");
+        return match store.transition(task.id, &Trigger::LaunchFailed, env.actor) {
+            Ok(_) | Err(StoreError::Refused { .. }) => Ok(Opened::Failed { error }),
+            Err(failed) => Err(failed.into()),
+        };
+    }
+    let now = store.task(task.id)?.state;
+    if now != TaskState::Spawning {
+        return Ok(Opened::Failed {
+            error: format!("the task became {now} while its worktree was made"),
+        });
+    }
     let mode = start_mode(store, task)?;
     let permission = last_permission_mode(claude_dir, store.session_of(task.id)?.as_ref());
     let session = uuid::Uuid::new_v4().to_string();
@@ -111,7 +140,6 @@ fn open_pane(
     let main = env.main_path(task)?;
     let dir = env.task_dir(task)?;
     end_earlier_sessions(store, env, task)?;
-    ensure_worktree(store, env, task, (&main, &dir))?;
     let mut argv = vec![
         env.exe.display().to_string(),
         "launch".to_owned(),
@@ -131,6 +159,7 @@ fn open_pane(
     argv.extend(["--home".to_owned(), env.home.root().display().to_string()]);
     super::trust::before_start(store, env, task)?;
     let (workspace, fresh) = place::workspace_for(store, env, task, &main)?;
+    store.set_session_workspace(session, workspace.as_str())?;
     place::open(
         store,
         env,
@@ -147,22 +176,18 @@ fn open_pane(
 
 /// Makes and records the task's worktree when it has none yet; one it had and lost is never made again, since the work in
 /// it is gone.
-fn ensure_worktree(
-    store: &mut Store,
-    env: &Env<'_>,
-    task: &Task,
-    (main, dir): (&Path, &Path),
-) -> Result<()> {
+fn ensure_worktree(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<()> {
     if task.in_main {
         return Ok(());
     }
+    let (main, dir) = (env.main_path(task)?, env.task_dir(task)?);
     if store.worktree_of(task.id)?.is_some() {
         ensure!(dir.is_dir(), "the folder {} is gone", dir.display());
         return Ok(());
     }
     let slug = task.slug().as_str();
     if !dir.exists() {
-        let (main_text, dir_text) = (slashed(main), slashed(dir));
+        let (main_text, dir_text) = (slashed(&main), slashed(&dir));
         let vars = TaskVars {
             slug,
             branch: slug,
@@ -177,7 +202,7 @@ fn ensure_worktree(
             dir.display()
         );
     }
-    store.record_worktree(task.id, &slashed(dir), slug, env.actor)?;
+    store.record_worktree(task.id, &slashed(&dir), slug, env.actor)?;
     Ok(())
 }
 

@@ -36,6 +36,7 @@ use super::exit::ExitTarget;
 use super::hidden::HiddenSession;
 use super::installs::InstallError;
 use super::lost::{self, LostCause, RUNNING};
+use super::open::Opened;
 use super::resume::TaskOutcome;
 use super::rules;
 use super::session_procs;
@@ -65,6 +66,10 @@ pub fn merged_idle_reason(stage_acts: bool, refusal: Option<String>) -> String {
         }
     })
 }
+
+/// Seconds a start may take before it records its session, which it does once its worktree stands: two worktree commands at
+/// their own limit.
+const PREPARE_LIMIT_S: u64 = 2 * headwork_adapters::worktree::COMMAND_TIMEOUT.as_secs();
 
 /// Seconds a task must have been interrupted before the tick resumes it by itself.
 pub(super) const AUTO_RESUME_SETTLE_S: u64 = 600;
@@ -126,18 +131,19 @@ pub(super) enum Reopening {
 }
 
 /// How the tick treats the interrupted `task`: a lost session is reopened once per [`AUTO_RESUME_CAP_S`], after
-/// [`AUTO_RESUME_SETTLE_S`]; one lost with the whole machine after [`MACHINE_LOSS_SETTLE_S`], however often. A session that
-/// ended stays ended, except a reviewer's while its review is open, since its lead waits on it.
+/// [`AUTO_RESUME_SETTLE_S`]; one lost with the whole machine after [`MACHINE_LOSS_SETTLE_S`], whatever the cap says, once per
+/// machine loss. A session that ended stays ended, except a reviewer's while its review is open, since its lead waits on it.
 pub(super) fn reopening(store: &Store, task: &Task) -> Result<Reopening> {
     let id = task.id;
-    if !lost_not_ended(store, id)? && !store.reviews_now(id)? {
+    if !lost_not_ended(store, id)? && store.open_review_of_part(id)?.is_none() {
         return Ok(Reopening::Never);
     }
     let loss = store
         .last_global_event(EVENT_MACHINE_LOSS)?
         .and_then(|(_, data)| data.get("since_event").and_then(serde_json::Value::as_i64));
-    let lost_with_machine =
-        loss.is_some() && store.transition_event_id(id, TaskState::Interrupted)? > loss;
+    let lost_with_machine = loss.is_some()
+        && store.transition_event_id(id, TaskState::Interrupted)? > loss
+        && store.last_task_event_id(id, EVENT_AUTO_RESUME)? <= loss;
     let settle = if lost_with_machine {
         MACHINE_LOSS_SETTLE_S
     } else if store
@@ -1118,18 +1124,25 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn start(&mut self, id: TaskId) -> Result<()> {
-        if self.waiting_on_trust(id)? {
+        let task = self.store.task(id)?;
+        if task.state != TaskState::Spawning {
             return Ok(());
         }
-        let session = self.store.session_of(id)?;
-        let age = match &session {
-            Some(session) => self.store.session_clock(&session.id)?.started_age_s,
-            None => self.store.task_age_s(id)?,
+        let session = self.current_start(id)?;
+        let Some(session) = session else {
+            return self.preparing(&task);
         };
+        let age = self.store.session_clock(&session.id)?.started_age_s;
+        if self.waiting_on_trust(id)? {
+            if lost::local_cause(self.env().home, &session).is_none() {
+                return Ok(());
+            }
+            let surface = SurfaceId(session.host_surface.clone().unwrap_or_default());
+            self.retire_trust_ask(id, &session.id, &surface)?;
+        }
         if !watch::spawn_timed_out(age, &self.limits) {
             return Ok(());
         }
-        let task = self.store.task(id)?;
         let last_try = self.over_sandbox() || self.trust_declined(id)? || self.start_retried(id)?;
         if !last_try
             && (!super::dispatch::may_dispatch(self.store)?
@@ -1139,14 +1152,54 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         self.env().host.ping()?;
-        self.end_start(&task, session.as_ref())?;
         if self.store.task(id)?.state != TaskState::Spawning {
             return Ok(());
         }
-        if last_try {
-            return self.start_failed(&task, session.as_ref(), age);
+        self.end_start(&task, &session)?;
+        if self.store.task(id)?.state != TaskState::Spawning {
+            return Ok(());
         }
-        self.start_again(&task, session.as_ref(), age)
+        let error = self
+            .store
+            .session_event(&session.id, "launch-error")?
+            .and_then(|data| data.get("error")?.as_str().map(str::to_owned));
+        if last_try {
+            return self.start_failed(&task, age, error.as_deref());
+        }
+        self.start_again(&task, age, error.as_deref())
+    }
+
+    /// The session of the task's current start: its newest, unless that is from before the start or its retry began, which
+    /// means the worktree is still being made.
+    fn current_start(&self, id: TaskId) -> Result<Option<SessionRow>> {
+        let began = self
+            .store
+            .transition_event_id(id, TaskState::Spawning)?
+            .max(self.store.last_task_event_id(id, EVENT_LAUNCH_RETRY)?);
+        let Some(session) = self.store.session_of(id)? else {
+            return Ok(None);
+        };
+        let recorded = self
+            .store
+            .session_event_id(&session.id, "session-recorded")?;
+        Ok((recorded > began).then_some(session))
+    }
+
+    /// Fails a task whose start recorded no session within [`PREPARE_LIMIT_S`]: whoever made its worktree is gone. It gets
+    /// no second start, which would trust a half-made folder.
+    fn preparing(&mut self, task: &Task) -> Result<()> {
+        let age = self
+            .store
+            .seconds_since_transition_to(task.id, TaskState::Spawning)?
+            .unwrap_or_default();
+        let age = self
+            .store
+            .seconds_since_event(task.id, EVENT_LAUNCH_RETRY)?
+            .map_or(age, |retried| retried.min(age));
+        if age < PREPARE_LIMIT_S {
+            return Ok(());
+        }
+        self.start_failed(task, age, Some("its worktree was never finished"))
     }
 
     /// Whether the task's current start is its second: a `launch-retry` was logged since it last moved to `spawning`.
@@ -1169,21 +1222,19 @@ impl<'b> Run<'_, 'b> {
     /// # Errors
     ///
     /// Fails when a process of the start still runs afterwards, so the task is never started beside it.
-    fn end_start(&mut self, task: &Task, session: Option<&SessionRow>) -> Result<()> {
-        if let Some(session) = session {
-            self.end_session(task.id, task.shape, session)?;
-            if !super::close::wait_until(LAUNCHER_AFTER_EXIT, || {
-                !session_procs::any_runs(self.env().home, session)
-            }) {
-                bail!(
-                    "{} was not started again: a process of its first start still runs",
-                    task.name
-                );
-            }
-            let actor = self.actor();
-            self.store
-                .set_session_state(&session.id, SessionState::Gone, actor)?;
+    fn end_start(&mut self, task: &Task, session: &SessionRow) -> Result<()> {
+        self.end_session(task.id, task.shape, session)?;
+        if !super::close::wait_until(LAUNCHER_AFTER_EXIT, || {
+            !session_procs::any_runs(self.env().home, session)
+        }) {
+            bail!(
+                "{} was not started again: a process of its first start still runs",
+                task.name
+            );
         }
+        let actor = self.actor();
+        self.store
+            .set_session_state(&session.id, SessionState::Gone, actor)?;
         let label = super::label(task);
         for pane in self.env().host.panes()? {
             if pane.running && pane.label == label {
@@ -1193,19 +1244,8 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// The error the start of `session` answered with, when it did.
-    fn start_error(&self, session: Option<&SessionRow>) -> Result<Option<String>> {
-        let Some(session) = session else {
-            return Ok(None);
-        };
-        Ok(self
-            .store
-            .session_event(&session.id, "launch-error")?
-            .and_then(|data| data.get("error")?.as_str().map(str::to_owned)))
-    }
-
-    fn start_again(&mut self, task: &Task, session: Option<&SessionRow>, age: u64) -> Result<()> {
-        let detail = serde_json::json!({ "after_s": age, "error": self.start_error(session)? });
+    fn start_again(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
+        let detail = serde_json::json!({ "after_s": age, "error": error });
         self.store.append_event(
             self.actor(),
             Some(task.id),
@@ -1213,31 +1253,37 @@ impl<'b> Run<'_, 'b> {
             EVENT_LAUNCH_RETRY,
             &detail,
         )?;
-        super::open::open(self.store, self.env(), task, self.env().home.claude_dir())?;
+        let opened = super::open::open(self.store, self.env(), task, self.env().home.claude_dir())?;
+        let answer = match opened {
+            Opened::Pane { .. } => String::new(),
+            Opened::Unconfirmed { error } => format!(" The second start answered: {error}"),
+            Opened::Failed { error } => return self.tell_start_failed(task, age, Some(&error)),
+        };
         self.applied(FindingId::LaunchRetry, Some(task.id), detail)?;
         self.notify_finding(
             FindingId::LaunchRetry,
             &format!(
-                "the tick started {} again: its session did not start within {age} s.",
+                "the tick started {} again: its session did not start within {age} s.{answer}",
                 task.name
             ),
         );
         Ok(())
     }
 
-    fn start_failed(&mut self, task: &Task, session: Option<&SessionRow>, age: u64) -> Result<()> {
-        let error = self.start_error(session)?;
-        let why = error
-            .as_deref()
-            .map_or_else(String::new, |error| format!(" ({error})"));
+    fn start_failed(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
         let actor = self.actor();
         self.store
             .transition(task.id, &Trigger::SpawnTimedOut, actor)?;
+        self.tell_start_failed(task, age, error)
+    }
+
+    fn tell_start_failed(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
         self.applied(
             FindingId::SpawnTimeout,
             Some(task.id),
             serde_json::json!({ "after_s": age, "error": error }),
         )?;
+        let why = error.map_or_else(String::new, |error| format!(" ({error})"));
         self.notify_finding(
             FindingId::SpawnTimeout,
             &format!(
@@ -2334,7 +2380,7 @@ impl<'b> Run<'_, 'b> {
             Status::Standing,
             &serde_json::json!({ "review": review.id, "lead": lead.name.to_string() }),
             Some(&format!(
-                "Review {} of {} failed: its reviewer part died and could not be brought back. Ask for a new review \
+                "Review {} of {} failed: its reviewer could not be started or brought back. Ask for a new review \
                  or go on without one",
                 review.id, lead.name
             )),
@@ -2342,8 +2388,8 @@ impl<'b> Run<'_, 'b> {
         .map(drop)
     }
 
-    /// Closes the reviewer parts of finished reviews that did not close themselves, and cancels the reviews left `requested`
-    /// with nothing to review, so neither holds the lead's `done` (`review_leftovers`).
+    /// Closes the reviewer parts of finished reviews that did not close themselves, and ends the reviews left `requested`
+    /// too long, so neither holds the lead's `done` (`review_leftovers`).
     fn review_leftovers(&mut self, env: &Env<'_>) -> Result<()> {
         let leftovers = super::review_leftovers::tidy(self.store, env)?;
         for (id, error) in &leftovers.errors {
@@ -2364,19 +2410,16 @@ impl<'b> Run<'_, 'b> {
             self.applied(FindingId::ReviewPartClosed, Some(closed.lead.id), detail)?;
             self.tell_lead(&closed.lead, &text);
         }
-        for cancelled in leftovers.cancelled {
-            let text = cancelled.notice();
+        for ended in leftovers.ended {
+            let text = ended.notice();
             let detail = serde_json::json!({
-                "review": cancelled.review.id,
+                "review": ended.review.id,
                 "message": text,
-                "cancelled": cancelled.why,
+                "outcome": ended.outcome,
+                "why": ended.why,
             });
-            self.applied(
-                FindingId::ReviewNeverStarted,
-                Some(cancelled.lead.id),
-                detail,
-            )?;
-            self.tell_lead(&cancelled.lead, &text);
+            self.applied(FindingId::ReviewNeverStarted, Some(ended.lead.id), detail)?;
+            self.tell_lead(&ended.lead, &text);
         }
         Ok(())
     }

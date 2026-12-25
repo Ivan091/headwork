@@ -309,16 +309,12 @@ fn main_checkout_tasks_need_no_worktree_and_share_the_workspace() {
 }
 
 #[test]
-fn a_failing_worktree_command_leaves_the_start_unconfirmed_and_logs_why() {
+fn a_failing_worktree_command_fails_the_task_and_logs_why() {
     let mut w = world("echo cannot make {slug} >&2; exit 4");
     let (task, pumped) = w.spawn("sand", false);
-    assert_eq!(
-        task.state,
-        TaskState::Spawning,
-        "a start error decides nothing"
-    );
+    assert_eq!(task.state, TaskState::Failed, "nothing was started");
     assert!(
-        matches!(pumped.first().map(|p| &p.outcome), Some(Outcome::Unconfirmed { error }) if error.contains("cannot make sand")),
+        matches!(pumped.first().map(|p| &p.outcome), Some(Outcome::Failed { error }) if error.contains("cannot make sand")),
         "{pumped:?}"
     );
     let events = w

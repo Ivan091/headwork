@@ -740,9 +740,15 @@ fn forgetting_the_running_nodes_of_a_part_keeps_done_nodes_and_findings() {
 fn a_closed_review_keeps_its_running_nodes_and_has_no_reviewer_at_work() {
     for trigger in [ReviewTrigger::Cancel, ReviewTrigger::Fail] {
         let (mut store, part, review) = review_with_a_done_and_a_running_node();
-        assert!(store.reviews_now(part).unwrap(), "open: {trigger:?}");
         assert!(
-            !store.reviews_now(TaskId(part.0 + 1)).unwrap(),
+            store.open_review_of_part(part).unwrap().is_some(),
+            "open: {trigger:?}"
+        );
+        assert!(
+            store
+                .open_review_of_part(TaskId(part.0 + 1))
+                .unwrap()
+                .is_none(),
             "another task reviews nothing: {trigger:?}"
         );
         store
@@ -752,7 +758,10 @@ fn a_closed_review_keeps_its_running_nodes_and_has_no_reviewer_at_work() {
         assert_eq!(before.1, Some(NodeState::Running), "{trigger:?}");
         store.forget_running_review_nodes(part).unwrap();
         assert_eq!(node_states(&store, review), before, "{trigger:?}");
-        assert!(!store.reviews_now(part).unwrap(), "closed: {trigger:?}");
+        assert!(
+            store.open_review_of_part(part).unwrap().is_none(),
+            "closed: {trigger:?}"
+        );
     }
 }
 

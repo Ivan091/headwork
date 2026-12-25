@@ -345,7 +345,7 @@ mod tests {
             ("doctor", Some("doctor")),
             ("clean --dry-run", Some("clean")),
             ("reap --dry-run", Some("reap")),
-            ("launch --task 1", Some("launch")),
+            ("launch --task 1 --session s", Some("launch")),
         ];
         for (args, expected) in table {
             assert_eq!(verdict(args), expected, "headwork {args}");

@@ -602,6 +602,19 @@ impl Store {
         )?)
     }
 
+    /// Records the host workspace a session is about to open in, before its surface is known.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn set_session_workspace(&self, id: &str, workspace: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET host_workspace = ?1 WHERE id = ?2",
+            params![workspace, id],
+        )?;
+        Ok(())
+    }
+
     /// Records the host surface a session runs in when only the surface is known, such as a session started by
     /// hand in a pane the host told it about. The workspace and pane stay as they were.
     ///

@@ -2580,24 +2580,20 @@ fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
         report.backlog
     );
     let newest = w.store.backlog_item(item).unwrap().task.unwrap();
-    assert_eq!(newest.state, TaskState::Spawning, "{:?}", report.backlog);
-    w.store
-        .transition(
-            headwork_store::TaskId(newest.id),
-            &Trigger::SpawnTimedOut,
-            Actor::Tick,
-        )
-        .unwrap();
-    let blocked = w.store.backlog_item(item).unwrap().draft.status;
-    assert_eq!(
-        blocked.block().map(|block| block.reason),
-        Some(headwork_core::backlog::BlockReason::TaskLost),
-        "{blocked:?}"
-    );
+    assert_eq!(newest.state, TaskState::Failed, "{:?}", report.backlog);
     let second = resume_report(&mut w, &[]);
     assert!(second.backlog.respawned.is_empty(), "{:?}", second.backlog);
     assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
-    assert_eq!(w.store.backlog_item(item).unwrap().draft.status, blocked);
+    assert!(
+        second
+            .backlog
+            .blocked
+            .iter()
+            .any(|entry| entry.item == item
+                && entry.why == headwork_core::backlog::NotRespawned::Spent),
+        "{:?}",
+        second.backlog
+    );
 }
 
 #[test]
@@ -4024,8 +4020,8 @@ fn launch_argv_of(w: &World, task: &Task, session: &str) -> String {
 
 fn assert_launch_refused(w: &World, task: &Task, opened_for: &str, newest: &str) {
     let state = w.state(task);
-    let error = headwork::ops::launch::launch(&w.home, task.id, Some(opened_for), StartMode::New)
-        .unwrap_err();
+    let error =
+        headwork::ops::launch::launch(&w.home, task.id, opened_for, StartMode::New).unwrap_err();
     assert!(format!("{error:#}").contains("was given up"), "{error:#}");
     let events = w
         .store

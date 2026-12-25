@@ -502,7 +502,13 @@ fn a_start_the_host_refuses_twice_fails_and_says_why() {
     );
     overdue_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Failed, "twice is enough");
-    assert_eq!(told(&w, "not a pane id"), 1, "the user learns why");
+    let why = w
+        .host
+        .calls()
+        .iter()
+        .filter(|call| call.contains("failed demo-sand") && call.contains("not a pane id"))
+        .count();
+    assert_eq!(why, 1, "the user learns why: {:?}", w.host.calls());
 }
 
 #[test]
@@ -561,6 +567,181 @@ fn a_host_that_cannot_run_uses_up_no_retry() {
     w.host.set_unrunnable(false);
     overdue_tick(&mut w);
     assert_eq!(count(&w, "launch-retry"), 1, "tried once the host runs");
+}
+
+/// Takes a queued task to `spawning` and stops there, as a start whose worktree is still being made does.
+fn preparing(w: &mut World, slug: &str) -> Task {
+    let task = queued_task(w, slug, None);
+    w.store.start_task(task.id, Actor::User).unwrap();
+    task
+}
+
+fn age_start(w: &World, task: &Task, seconds: u32) {
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds} seconds') WHERE task_id = {} AND
+             type = 'transition' AND json_extract(data, '$.to') = 'spawning'",
+            task.id.0
+        ),
+    );
+}
+
+#[test]
+fn a_start_whose_worktree_is_still_being_made_is_left_alone() {
+    let mut w = world();
+    let task = preparing(&mut w, "sand");
+    age_start(&w, &task, 590);
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "still being made");
+    assert_eq!(count(&w, "launch-retry"), 0, "no second start beside it");
+    age_start(&w, &task, 610);
+    overdue_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "its maker is gone");
+    assert_eq!(
+        count(&w, "launch-retry"),
+        0,
+        "a half-made folder is not used"
+    );
+    assert_eq!(told(&w, "worktree was never finished"), 1, "told");
+}
+
+#[test]
+fn a_session_of_an_earlier_start_says_nothing_about_a_start_that_is_being_made() {
+    let mut w = world();
+    let task = lost_task(&mut w, "sand");
+    w.store
+        .transition(
+            task.id,
+            &Trigger::Resume {
+                machine: MachineMode::Normal,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    overdue_tick(&mut w);
+    assert_eq!(
+        count(&w, "launch-retry"),
+        0,
+        "the old session is not judged"
+    );
+    assert_eq!(state(&w, &task), TaskState::Spawning, "left alone");
+}
+
+#[test]
+fn a_pane_the_host_never_named_is_recorded_by_its_launcher() {
+    let mut w = world();
+    w.host.answer_spawn_late();
+    let task = spawn_task(&mut w, "sand");
+    let session = newest_session(&w, &task);
+    assert!(session.host_workspace.is_some(), "where it was to open");
+    let pane = panes_of(&w, &task)[0].surface.clone();
+    headwork::ops::launch::record_own_surface(&mut w.store, &session, Some(pane.as_str())).unwrap();
+    assert_eq!(surface_of(&w, &task), pane.0, "its own pane");
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    start(&mut w, &task, pid, pid);
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::OrphanPane),
+        "{report:?}"
+    );
+    let known = newest_session(&w, &task);
+    headwork::ops::launch::record_own_surface(&mut w.store, &known, Some("elsewhere:9")).unwrap();
+    assert_eq!(surface_of(&w, &task), pane.0, "a known pane stays");
+}
+
+#[test]
+fn a_session_that_starts_while_another_is_handled_is_not_ended() {
+    let mut w = world();
+    let first = spawn_task(&mut w, "sand");
+    let second = spawn_task(&mut w, "rock");
+    for task in [&first, &second] {
+        let child = sleeper();
+        let session = newest_session(&w, task).id;
+        w.store
+            .session_launched(&session, child.id(), child.id(), "job")
+            .unwrap();
+        w.children.push(child);
+    }
+    let path = w.home.store_path();
+    let id = second.id.0;
+    let began = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute("UPDATE tasks SET state = 'working' WHERE id = ?1", [id])
+            .unwrap();
+    });
+    w.limits.spawn_timeout = 0;
+    run_pass(&mut w, Pass::Fast, &mut TickCache::default());
+    began.join().unwrap();
+    assert_eq!(count(&w, "launch-retry"), 1, "only the first");
+    assert_eq!(state(&w, &second), TaskState::Working, "it runs");
+    assert_eq!(
+        newest_session(&w, &second).state,
+        SessionState::Live,
+        "its session was not touched"
+    );
+    assert_eq!(panes_of(&w, &second).len(), 1, "nor its pane");
+}
+
+#[test]
+fn a_session_that_ended_at_the_trust_prompt_holds_nothing_back() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let surface = trust_surface(&w, &task);
+    w.host.set_screen(&surface, TRUST_SCREEN);
+    overdue_tick(&mut w);
+    assert!(w.store.topic_ask(task.id, "trust").unwrap().is_some());
+    assert_eq!(count(&w, "launch-retry"), 0, "held while asked");
+    let session = newest_session(&w, &task).id;
+    w.store
+        .session_exited(&session, Some(1), SessionState::Ended)
+        .unwrap();
+    overdue_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "started again");
+    assert!(
+        w.store.topic_ask(task.id, "trust").unwrap().is_none(),
+        "the ask is retired"
+    );
+}
+
+#[test]
+fn a_start_given_up_while_claude_started_ends_its_own_claude_only() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    let first = newest_session(&w, &task).id;
+    let (mut late, current) = (sleeper(), sleeper());
+    w.store
+        .session_launched(&first, late.id(), late.id(), "job")
+        .unwrap();
+    headwork::ops::launch::end_if_superseded(&w.home, &w.store, &task, &first).unwrap();
+    assert!(late.try_wait().unwrap().is_none(), "the newest one runs on");
+    let second = headwork_store::NewSession {
+        id: "the-second-start".to_owned(),
+        task_id: Some(task.id),
+        role: headwork_core::Role::Worker,
+        rc_name: "demo-sand".to_owned(),
+        host: "zellij".to_owned(),
+        host_workspace: None,
+        host_surface: None,
+    };
+    w.store.record_session(&second, Actor::Tick).unwrap();
+    w.store
+        .session_launched(&second.id, current.id(), current.id(), "job")
+        .unwrap();
+    let error =
+        headwork::ops::launch::end_if_superseded(&w.home, &w.store, &task, &first).unwrap_err();
+    assert!(format!("{error:#}").contains("given up"), "{error:#}");
+    assert!(wait_dead(late.id()), "the late claude is ended");
+    late.wait().unwrap();
+    assert!(!wait_dead(current.id()), "the second start's runs on");
+    assert_eq!(count(&w, "late-launch-refused"), 1, "logged");
+    w.children.push(current);
 }
 
 #[test]
@@ -4972,6 +5153,24 @@ unsettled_timeout_min = 0
     }
 
     #[test]
+    fn an_old_machine_loss_does_not_reopen_a_dying_reviewer_for_ever() {
+        let mut w = world_extra(false, REVIEWS);
+        w.store
+            .append_event(
+                Actor::Tick,
+                None,
+                None,
+                "machine-loss",
+                &serde_json::json!({ "cause": "tasks-lost", "since_event": 1 }),
+            )
+            .unwrap();
+        let (lead, _, part) = running_review(&mut w);
+        dies_twice(&mut w, &part);
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "failed");
+        assert_eq!(count(&w, "auto-resume"), 1, "reopened once");
+    }
+
+    #[test]
     fn a_reviewer_whose_session_ended_mid_review_is_reopened_once_too() {
         let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
@@ -5252,14 +5451,25 @@ unsettled_timeout_min = 0
     }
 
     #[test]
-    fn a_review_requested_long_ago_is_left_to_a_lead_that_is_in_review() {
+    fn a_review_that_never_got_a_reviewer_fails_after_an_hour_and_its_lead_is_told() {
         let mut w = world_extra(false, REVIEWS);
         let lead = in_review_lead(&mut w);
-        requested_review(&mut w, &lead, 120);
-        let report = run_tick(&mut w);
+        requested_review(&mut w, &lead, 59);
+        run_tick(&mut w);
         let review = review_of(&w, &lead);
-        assert_eq!(review.state, ReviewState::Requested, "{:?}", report.lines);
+        assert_eq!(review.state, ReviewState::Requested, "the lead's to start");
         assert_eq!(review.part_id, None, "the tick starts no reviewer");
+        age_review(&w, 61);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "over");
+        let pane = surface(&w, &lead);
+        let told = format!("send {pane} headwork: review 1 never started and is failed");
+        assert!(
+            w.host.calls().iter().any(|call| call.starts_with(&told)),
+            "{:?}",
+            w.host.calls()
+        );
+        assert!(w.store.open_review(lead.id).unwrap().is_none(), "not open");
     }
 
     #[test]
@@ -6123,8 +6333,11 @@ fn launchers_that_lose_several_tasks_at_once_are_a_machine_loss() {
     let mut lost = Vec::new();
     for slug in ["sand", "clay", "silt"] {
         let (task, session) = working(&mut w, slug);
-        launcher_exited(&w, &task, &session, 1);
-        lost.push(task);
+        recent_auto_resume(&w, &task);
+        lost.push((task, session));
+    }
+    for (task, session) in &lost {
+        launcher_exited(&w, task, session, 1);
     }
     assert_eq!(count(&w, "machine-loss"), 1, "one covers all");
     let event = w
@@ -6134,12 +6347,11 @@ fn launchers_that_lose_several_tasks_at_once_are_a_machine_loss() {
         .unwrap()
         .1;
     assert_eq!(event["cause"], "launchers-lost");
-    for task in &lost {
-        recent_auto_resume(&w, task);
+    for (task, _) in &lost {
         interrupted_for(&w, task, 100);
     }
     run_tick(&mut w);
-    for task in &lost {
+    for (task, _) in &lost {
         assert_eq!(state(&w, task), TaskState::Spawning, "resumed after 60 s");
     }
 }
@@ -8030,15 +8242,6 @@ fn recent_auto_resume(w: &World, task: &Task) {
         .unwrap();
 }
 
-fn lose_two(w: &mut World) -> (Task, Task) {
-    let (first, _) = working(w, "sand");
-    let (second, _) = working(w, "clay");
-    close_pane(w, &first);
-    close_pane(w, &second);
-    run_tick(w);
-    (first, second)
-}
-
 #[test]
 fn a_host_that_cannot_run_is_one_tick_error_and_loses_and_fails_no_task() {
     let mut w = world_with(true);
@@ -8138,10 +8341,14 @@ fn local_evidence_still_marks_a_task_lost_while_the_host_cannot_run() {
 #[test]
 fn two_tasks_lost_in_one_pass_are_a_machine_loss_and_both_resume_after_a_minute() {
     let mut w = world();
-    let (first, second) = lose_two(&mut w);
+    let (first, _) = working(&mut w, "sand");
+    let (second, _) = working(&mut w, "clay");
+    for task in [&first, &second] {
+        recent_auto_resume(&w, task);
+        close_pane(&w, task);
+    }
+    run_tick(&mut w);
     assert_eq!(count(&w, "machine-loss"), 1, "two lost");
-    recent_auto_resume(&w, &first);
-    recent_auto_resume(&w, &second);
     run_tick(&mut w);
     assert_eq!(state(&w, &first), TaskState::Interrupted, "settling");
     interrupted_for(&w, &first, 100);

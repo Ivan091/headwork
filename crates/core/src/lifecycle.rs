@@ -243,10 +243,9 @@ pub enum Trigger {
     Start(StartFacts),
     /// `SessionStart` arrived: `spawning` → `working`, or back to the state before a park.
     SessionStarted(SessionFacts),
-    /// No `SessionStart` within 120 s: `spawning` → `failed`.
+    /// No `SessionStart` in time after the task's second start: `spawning` → `failed`.
     SpawnTimedOut,
-    /// The pane or `claude` could not be started, or `claude` exited before its session started: `spawning` →
-    /// `failed`.
+    /// The task's folder is gone or could not be made, so nothing was started: `spawning` → `failed`.
     LaunchFailed,
     /// `AskUserQuestion` or a permission prompt: `working` → `needs_user`. In `in_review` and `merged` the task stays
     /// where it is: the ask is about a pull request, and the asks table tells that it waits.
