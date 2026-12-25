@@ -82,6 +82,24 @@ pub enum Outcome {
         /// Why.
         error: String,
     },
+    /// The task's start could not be judged or recorded; the rest of the queue went on.
+    Errored {
+        /// The task.
+        task: TaskId,
+        /// Why.
+        error: String,
+    },
+}
+
+impl Outcome {
+    /// The task and error of [`Outcome::Errored`].
+    #[must_use]
+    pub fn errored(&self) -> Option<(TaskId, String)> {
+        match self {
+            Self::Errored { task, error } => Some((*task, error.clone())),
+            Self::Started { .. } | Self::Waiting { .. } | Self::Failed { .. } => None,
+        }
+    }
 }
 
 /// One queued task and what happened to it.
@@ -324,51 +342,64 @@ pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
 
 /// Starts every queued task the start guard lets through, in queue order, and opens its pane.
 ///
-/// A task whose pane cannot be opened becomes `failed`; the rest of the queue still runs. A spawn runs only this, so the
-/// runner's own spawns never run the runner again.
+/// A task whose pane cannot be opened becomes `failed`, and one whose start cannot be judged or recorded comes back
+/// [`Outcome::Errored`]; the rest of the queue still runs. A spawn runs only this, so the runner's own spawns never run the
+/// runner again.
 ///
 /// # Errors
 ///
-/// Fails only when the store fails.
+/// Fails only when the queue cannot be read.
 pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
     super::sandbox::refuse_outside(env.home, "starting queued tasks")?;
     let mut out = Vec::new();
     for id in store.queued()? {
-        let task = store.task(id)?;
-        let name = task.name.to_string();
-        if let Some(reason) = place::refused(store, env, &task) {
-            out.push(Pumped {
-                name,
-                outcome: Outcome::Waiting { reason },
-            });
-            continue;
-        }
-        let outcome = match store.start_task(id, env.actor) {
-            Ok(_) => match open_pane(store, env, &task) {
-                Ok(surface) => Outcome::Started { surface },
-                Err(error) => {
-                    store.append_event(
-                        env.actor,
-                        Some(id),
-                        None,
-                        "launch-error",
-                        &launch::launch_error_data(&error),
-                    )?;
-                    store.transition(id, &Trigger::LaunchFailed, env.actor)?;
-                    end_launched(store, env, id);
-                    Outcome::Failed {
-                        error: format!("{error:#}"),
-                    }
-                }
+        let pumped = pump_one(store, env, id).unwrap_or_else(|error| Pumped {
+            name: store
+                .task(id)
+                .map_or_else(|_| format!("task {id}"), |task| task.name.to_string()),
+            outcome: Outcome::Errored {
+                task: id,
+                error: format!("{error:#}"),
             },
-            Err(StoreError::Refused { refusal, .. }) => Outcome::Waiting {
-                reason: refusal.to_string(),
-            },
-            Err(error) => return Err(error.into()),
-        };
-        out.push(Pumped { name, outcome });
+        });
+        out.push(pumped);
     }
     Ok(out)
+}
+
+fn pump_one(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<Pumped> {
+    let task = store.task(id)?;
+    let name = task.name.to_string();
+    if let Some(reason) = place::refused(store, env, &task) {
+        return Ok(Pumped {
+            name,
+            outcome: Outcome::Waiting { reason },
+        });
+    }
+    let outcome = match store.start_task(id, env.actor) {
+        Ok(_) => match open_pane(store, env, &task) {
+            Ok(surface) => Outcome::Started { surface },
+            Err(error) => {
+                store.append_event(
+                    env.actor,
+                    Some(id),
+                    None,
+                    "launch-error",
+                    &launch::launch_error_data(&error),
+                )?;
+                store.transition(id, &Trigger::LaunchFailed, env.actor)?;
+                end_launched(store, env, id);
+                Outcome::Failed {
+                    error: format!("{error:#}"),
+                }
+            }
+        },
+        Err(StoreError::Refused { refusal, .. }) => Outcome::Waiting {
+            reason: refusal.to_string(),
+        },
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Pumped { name, outcome })
 }
 
 /// Ends what a task whose launch failed already started: its recorded processes, so a pane that opened despite the

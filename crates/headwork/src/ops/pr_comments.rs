@@ -205,26 +205,36 @@ pub fn poll(
             daily,
             &mut reads,
             actor,
-        )?;
+        );
     }
     let mut clean = polled.failures.is_empty();
     for pr in &prs {
+        if let Some(message) = reads.broken.get(&pr.pr_id) {
+            clean = false;
+            polled.failures.push(failure_of(pr, message));
+            continue;
+        }
         let Some(read) = reads.fetched.get(&pr.url) else {
             continue;
         };
-        match read {
-            Ok(comments) => {
-                polled.counted +=
-                    record_comments(store, pr, comments, (&users, &config.agent_prefixes), actor)?;
-                let seen: Vec<&str> = comments.iter().map(|comment| comment.id.as_str()).collect();
-                store.reconcile_pr_comments(pr.pr_id, &seen, actor)?;
-                if let Some(Some(mark)) = reads.stamps.get(&pr.url) {
-                    store.set_comments_stamp(&pr.url, mark)?;
-                }
-            }
+        let stored = match read {
+            Ok(comments) => keep_read(
+                store,
+                pr,
+                comments,
+                reads.stamps.get(&pr.url).and_then(Option::as_deref),
+                (&users, &config.agent_prefixes),
+                actor,
+            )
+            .map_err(|error| format!("{error:#}")),
+            Err(message) => Err(message.clone()),
+        };
+        match stored {
+            Ok(counted) => polled.counted += counted,
             Err(message) => {
                 clean = false;
-                polled.failures.push(failure_of(pr, message));
+                polled.failures.push(failure_of(pr, &message));
+                reads.broken.insert(pr.pr_id, message);
             }
         }
     }
@@ -235,9 +245,10 @@ pub fn poll(
         let rows = by_repo
             .get(&Some(repo.clone()))
             .map_or(&[][..], Vec::as_slice);
-        let failed = rows
-            .iter()
-            .any(|pr| matches!(reads.fetched.get(&pr.url), Some(Err(_))));
+        let failed = rows.iter().any(|pr| {
+            reads.broken.contains_key(&pr.pr_id)
+                || matches!(reads.fetched.get(&pr.url), Some(Err(_)))
+        });
         let read = rows
             .iter()
             .filter_map(|pr| reads.stamps.get(&pr.url).and_then(Option::as_deref));
@@ -257,6 +268,42 @@ struct Reads {
     fetched: BTreeMap<String, Result<Vec<PrComment>, String>>,
     stamps: BTreeMap<String, Option<String>>,
     listed: BTreeMap<Option<String>, Option<String>>,
+    broken: BTreeMap<i64, String>,
+}
+
+/// Stores what was read of one pull request and returns how many new comments count.
+fn keep_read(
+    store: &mut Store,
+    pr: &PolledPr,
+    comments: &[PrComment],
+    stamp: Option<&str>,
+    who: (&[String], &[String]),
+    actor: Actor,
+) -> Result<usize> {
+    let counted = record_comments(store, pr, comments, who, actor)?;
+    let seen: Vec<&str> = comments.iter().map(|comment| comment.id.as_str()).collect();
+    store.reconcile_pr_comments(pr.pr_id, &seen, actor)?;
+    if let Some(mark) = stamp {
+        store.set_comments_stamp(&pr.url, mark)?;
+    }
+    Ok(counted)
+}
+
+/// Settles the row of a closed task's pull request by what the host lists; false when it left the window.
+fn settle_listed(
+    store: &mut Store,
+    config: &PrCommentsConfig,
+    pr: &PolledPr,
+    activity: &PrActivity,
+    actor: Actor,
+) -> Result<bool> {
+    let host = Settled {
+        state: &activity.state,
+        merged_at: activity.merged_at.as_deref(),
+        closed_at: activity.closed_at.as_deref(),
+    };
+    Ok(!store.settle_pr(pr.pr_id, pr.task, &host, actor)?
+        || store.pr_in_window(pr.pr_id, config.after_merge_days)?)
 }
 
 /// Lists every repository of the window: the first page of each in one request, and a repository whose first page does not
@@ -348,7 +395,7 @@ fn read_repo(
     daily: bool,
     reads: &mut Reads,
     actor: Actor,
-) -> Result<()> {
+) {
     let mut wanted: Vec<Wanted> = Vec::new();
     for pr in rows {
         let number = number_of_url(&pr.url);
@@ -356,15 +403,13 @@ fn read_repo(
         if pr.task_closed
             && let Some(activity) = activity
         {
-            let host = Settled {
-                state: &activity.state,
-                merged_at: activity.merged_at.as_deref(),
-                closed_at: activity.closed_at.as_deref(),
-            };
-            if store.settle_pr(pr.pr_id, pr.task, &host, actor)?
-                && !store.pr_in_window(pr.pr_id, config.after_merge_days)?
-            {
-                continue;
+            match settle_listed(store, config, pr, activity, actor) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    reads.broken.insert(pr.pr_id, format!("{error:#}"));
+                    continue;
+                }
             }
         }
         if reads.fetched.contains_key(&pr.url) || wanted.iter().any(|w| w.url == pr.url) {
@@ -398,7 +443,6 @@ fn read_repo(
             reads,
         );
     }
-    Ok(())
 }
 
 fn read_batches(

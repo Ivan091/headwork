@@ -582,3 +582,70 @@ fn the_daily_window_reads_every_live_pull_request() {
     let batches = w.git.batches();
     assert_eq!(batches.iter().map(|b| b.1.len()).sum::<usize>(), 2);
 }
+
+fn refuse_write(w: &World, operation: &str, when: &str) {
+    set_state(
+        w,
+        &format!(
+            "CREATE TRIGGER refused BEFORE {operation} WHEN {when} BEGIN SELECT RAISE(FAIL, 'refused'); END"
+        ),
+    );
+}
+
+#[test]
+fn a_comment_that_cannot_be_stored_still_stores_the_next_pull_requests() {
+    let mut w = world();
+    let sand = task(&mut w, "sand");
+    let rock = task(&mut w, "rock");
+    add_pr(&mut w, &sand, "a", 1, "open");
+    add_pr(&mut w, &rock, "a", 2, "open");
+    w.git
+        .set_activity(&repo_url("a"), vec![activity(2, OLD), activity(1, OLD)]);
+    w.git
+        .set_comments(&url("a", 1), vec![plain_remark("c1", "one")]);
+    w.git
+        .set_comments(&url("a", 2), vec![plain_remark("c2", "two")]);
+    let first = w.store.prs_to_poll(36500).unwrap()[0].pr_id;
+    refuse_write(&w, "INSERT ON pr_comments", &format!("NEW.pr_id = {first}"));
+    let polled = run(&mut w);
+    assert_eq!(polled.failures.len(), 1, "{:?}", polled.failures);
+    assert_eq!(polled.failures[0].task, Some(sand.id));
+    let stamped: Vec<bool> = w
+        .store
+        .prs_to_poll(36500)
+        .unwrap()
+        .into_iter()
+        .map(|pr| pr.comments_updated_at.is_some())
+        .collect();
+    assert_eq!(stamped, [false, true], "the next one was stored");
+}
+
+#[test]
+fn a_closed_row_that_cannot_be_settled_still_settles_the_next() {
+    let mut w = world();
+    let sand = task(&mut w, "sand");
+    let rock = task(&mut w, "rock");
+    add_pr(&mut w, &sand, "a", 1, "open");
+    add_pr(&mut w, &rock, "a", 2, "open");
+    set_state(&w, "UPDATE tasks SET state = 'closed'");
+    let merged = |number| PrActivity {
+        merged_at: Some(long_ago(2)),
+        closed_at: Some(long_ago(2)),
+        ..activity(number, OLD)
+    };
+    w.git
+        .set_activity(&repo_url("a"), vec![merged(2), merged(1)]);
+    let rows = w.store.prs_to_poll(36500).unwrap();
+    refuse_write(&w, "UPDATE ON prs", &format!("OLD.id = {}", rows[0].pr_id));
+    let polled = run(&mut w);
+    assert_eq!(polled.failures.len(), 1, "{:?}", polled.failures);
+    assert_eq!(polled.failures[0].task, Some(sand.id));
+    let states: Vec<String> = w
+        .store
+        .prs_to_poll(36500)
+        .unwrap()
+        .into_iter()
+        .map(|pr| pr.state)
+        .collect();
+    assert_eq!(states, ["open", "merged"]);
+}

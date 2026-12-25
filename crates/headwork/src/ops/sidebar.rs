@@ -174,15 +174,29 @@ type Clients = BTreeMap<String, BTreeSet<u32>>;
 ///
 /// # Errors
 ///
-/// Fails when the store fails.
-pub fn resend(store: &Store, config: &Config, host: &dyn TerminalHost, root: &Path) -> Result<()> {
+/// Fails when the list of live sessions cannot be read; a session whose row cannot be read is returned with its error and
+/// the others are still sent.
+pub fn resend(
+    store: &Store,
+    config: &Config,
+    host: &dyn TerminalHost,
+    root: &Path,
+) -> Result<Vec<(String, anyhow::Error)>> {
+    let mut failed = Vec::new();
     if !config.machine.zellij_sidebar {
-        return Ok(());
+        return Ok(failed);
     }
     let mut live = Vec::new();
     let mut sessions = BTreeSet::new();
     for (id, _, _) in store.live_session_pids()? {
-        if let Some(surface) = store.hook_session(&id)?.and_then(|row| row.host_surface) {
+        let row = match store.hook_session(&id) {
+            Ok(row) => row,
+            Err(error) => {
+                failed.push((id, error.into()));
+                continue;
+            }
+        };
+        if let Some(surface) = row.and_then(|row| row.host_surface) {
             let name = surface.rsplit_once(':').map_or(surface.as_str(), |it| it.0);
             sessions.insert(name.to_owned());
             live.push(id);
@@ -220,5 +234,5 @@ pub fn resend(store: &Store, config: &Config, host: &dyn TerminalHost, root: &Pa
         drop(std::fs::create_dir_all(folder(root)));
         drop(std::fs::write(&file, serde_json::to_string(&current)?));
     }
-    Ok(())
+    Ok(failed)
 }

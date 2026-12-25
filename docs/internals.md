@@ -456,6 +456,28 @@ the error still ends the stage. `lost_sessions` appends `machine-loss` for the t
 `close::reap` treats each closing task the same way (`tick-error:reap:<task id>`); it also runs from the CLI and MCP, so the next
 full pass resolves that key whether or not the step still fails.
 
+The same holds for the other loops of a pass, each recorded where the list says:
+
+- `tick-error:<stage>:<task id>`: `dead-dependencies`, `quiet`, `asks` (the reminders), `waiting`, `reviews` (the failed reviews),
+  `queue` (`pump_queue` returns such a task as `Outcome::Errored`, so the queue, the slot rules and the runners behind it go on),
+  `runaway` (a writer that cannot be ended; its finding is still raised) and `live-dirs` (a task whose folder cannot be worked out
+  is left out of the `disks` and `runaway` walks).
+- `tick-error:lost-jobs:<job id>`, `tick-error:sidebar:<session>`, `tick-error:feature-checks:<item>`,
+  `tick-error:installs:<item>`, `tick-error:desk-restart:<session>`.
+- A module's own list: `pr_comments` (each pull request's settling and storing of comments, which also holds the listing
+  watermark back), `review_watch`, `review_leftovers`, the epic runner's `epic-runner-error` of the child (claim settling, skip,
+  start), `pr-lookup-error` of a dependency. A merged pull request that names several items finishes all it can and is read again.
+- A hook journal line whose session row cannot be read becomes an event with no task.
+
+Deliberately left to end the stage:
+
+- A list query that cannot parse one row (tasks, reviews, sessions, asks, backlog items, the digest) fails as a whole.
+- A loop whose only fallible step is a write or lookup of the tick's own bookkeeping (`rules`, `orphan_panes`, `hidden_sessions`,
+  `epics`, `stranded` and held items, `gates`, `disks` levels, `reap`, `migration_check`, the refine pass): a failure there is the
+  store's.
+- `push_outbox` and the held notices are ordered cursors: they stop at the first line that fails and retry it, so none is skipped.
+- `start_task` reads every running task, so a running task that cannot be read makes each queued start fail, each recorded.
+
 **Unknown panes.** A Zellij session whose pane listing fails for any reason is left out of `panes()` and `surface_states()`, asked
 once in a pass, and its panes are unknown (`HostError::is_unknown`): a refused access is `Unreachable` (`hidden-session`), every
 other failure `Unreadable` (`TerminalHost::unread_sessions`, the finding `tick-error:session:<name>`, raised by the stage

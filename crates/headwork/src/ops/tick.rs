@@ -26,7 +26,9 @@ use headwork_core::{
     Actor, AskState, FindingId, MachineMode, PullState, SessionState, TaskShape, TaskState,
     Trigger, UnsettledFallback,
 };
-use headwork_store::{EVENT_LAUNCH_RETRY, LaunchRetry, SessionRow, Store, Task, TaskId};
+use headwork_store::{
+    EVENT_LAUNCH_RETRY, LaunchRetry, ReviewRow, SessionRow, Store, Task, TaskId, WaitingAsk,
+};
 use serde::Serialize;
 
 use super::close::{
@@ -489,11 +491,10 @@ impl<'b> Run<'_, 'b> {
         task: Option<TaskId>,
         detail: serde_json::Value,
     ) -> Result<()> {
-        let name = task.map(|id| self.name(id)).transpose()?;
-        let session = match task {
-            Some(id) => self.store.session_of(id)?.map(|s| s.id),
-            None => None,
-        };
+        let name = task.and_then(|id| self.name(id).ok());
+        let session = task
+            .and_then(|id| self.store.session_of(id).ok().flatten())
+            .map(|session| session.id);
         let text = detail.to_string();
         let mut data = serde_json::Map::new();
         data.insert("rule".to_owned(), serde_json::to_value(rule)?);
@@ -972,7 +973,12 @@ impl<'b> Run<'_, 'b> {
         let Some(now_s) = self.store.epoch_of(&now)? else {
             return Ok(());
         };
-        super::feature_check::open_due(self.store, env, now_s).map(drop)
+        let opened = super::feature_check::open_due(self.store, env, now_s)?;
+        for (item, error) in opened.errors {
+            let what = format!("the check of #{item} was not opened: {error:#}");
+            self.error(&format!("feature-checks:{item}"), None, &what)?;
+        }
+        Ok(())
     }
 
     /// Pushes the "Needs you" digest once a day (`docs/backlog.md`) through the host notification the findings use. A host
@@ -1433,7 +1439,11 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         super::jobs::note_survivors(self.store, self.actor())?;
-        super::jobs::refresh(self.store, self.actor())?;
+        let refreshed = super::jobs::refresh_each(self.store, self.actor())?;
+        for (job, error) in refreshed.errors {
+            let key = format!("lost-jobs:{}", job.id);
+            self.error(&key, job.task_id, &format!("job {}: {error:#}", job.label))?;
+        }
         if !super::dispatch::may_dispatch(self.store)? {
             return Ok(());
         }
@@ -1625,7 +1635,11 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         let env = self.env();
-        super::sidebar::resend(self.store, env.config, env.host, env.home.root())
+        let failed = super::sidebar::resend(self.store, env.config, env.host, env.home.root())?;
+        for (session, error) in failed {
+            self.error(&format!("sidebar:{session}"), None, &format!("{error:#}"))?;
+        }
+        Ok(())
     }
 
     /// Retires a task's waiting `trust` ask, clears its pane's blocked state and sends the session's new state: the dialog is
@@ -2498,32 +2512,43 @@ impl<'b> Run<'_, 'b> {
         self.asking_reviews(env)?;
         self.review_leftovers(env)?;
         for review in self.store.failed_reviews()? {
-            let lead = self.store.task(review.task_id)?;
-            if matches!(
-                lead.state,
-                TaskState::Closing | TaskState::Closed | TaskState::Dropped
-            ) || self
-                .store
-                .reviews_of(lead.id)?
-                .last()
-                .is_none_or(|last| last.id != review.id)
-            {
-                continue;
-            }
-            self.standing(
-                &format!("review-failed:{}", review.id),
-                FindingId::ReviewFailed,
-                Some(lead.id),
-                Status::Standing,
-                &serde_json::json!({ "review": review.id, "lead": lead.name.to_string() }),
-                Some(&format!(
-                    "Review {} of {} failed: its reviewer part died and could not be brought back. Ask for a new review \
-                     or go on without one",
-                    review.id, lead.name
-                )),
+            let result = self.failed_review(&review);
+            self.settle_task(
+                "reviews",
+                &[FindingId::ReviewFailed],
+                review.task_id,
+                result,
             )?;
         }
         self.sweep(FindingId::ReviewFailed)
+    }
+
+    fn failed_review(&mut self, review: &ReviewRow) -> Result<()> {
+        let lead = self.store.task(review.task_id)?;
+        if matches!(
+            lead.state,
+            TaskState::Closing | TaskState::Closed | TaskState::Dropped
+        ) || self
+            .store
+            .reviews_of(lead.id)?
+            .last()
+            .is_none_or(|last| last.id != review.id)
+        {
+            return Ok(());
+        }
+        self.standing(
+            &format!("review-failed:{}", review.id),
+            FindingId::ReviewFailed,
+            Some(lead.id),
+            Status::Standing,
+            &serde_json::json!({ "review": review.id, "lead": lead.name.to_string() }),
+            Some(&format!(
+                "Review {} of {} failed: its reviewer part died and could not be brought back. Ask for a new review \
+                 or go on without one",
+                review.id, lead.name
+            )),
+        )
+        .map(drop)
     }
 
     /// Closes the reviewer parts of finished reviews that did not close themselves, and starts or cancels the reviews left
@@ -2736,7 +2761,9 @@ impl<'b> Run<'_, 'b> {
         Ok(true)
     }
 
-    fn live_dirs(&self) -> Result<Vec<(PathBuf, Task)>> {
+    /// The folders of the tasks that hold or may hold one; a task whose folder cannot be worked out is left out and recorded
+    /// as `tick-error:live-dirs:<id>`, its findings of `rules` kept.
+    fn live_dirs(&mut self, rules: &[FindingId]) -> Result<Vec<(PathBuf, Task)>> {
         let mut out = Vec::new();
         for state in [
             TaskState::Spawning,
@@ -2747,12 +2774,14 @@ impl<'b> Run<'_, 'b> {
         .into_iter()
         .chain(RUNNING)
         {
-            for id in self.store.tasks_in(state)? {
-                let task = self.store.task(id)?;
+            let ids = self.store.tasks_in(state)?;
+            self.each_task("live-dirs", rules, ids, |run, id| {
+                let task = run.store.task(id)?;
                 if !task.in_main {
-                    out.push((self.env().task_dir(&task)?, task));
+                    out.push((run.env().task_dir(&task)?, task));
                 }
-            }
+                Ok(())
+            })?;
         }
         Ok(out)
     }
@@ -2894,7 +2923,7 @@ impl<'b> Run<'_, 'b> {
                 .values()
                 .map(|p| env.home.expand(&p.main)),
         );
-        paths.extend(self.live_dirs()?.into_iter().map(|(dir, _)| dir));
+        paths.extend(self.live_dirs(&[])?.into_iter().map(|(dir, _)| dir));
         let mut volumes: BTreeMap<String, PathBuf> = BTreeMap::new();
         for path in paths.into_iter().filter(|p| p.exists()) {
             volumes.entry(volume_of(&path)).or_insert(path);
@@ -2992,7 +3021,7 @@ impl<'b> Run<'_, 'b> {
         if !due {
             return Ok(());
         }
-        let dirs = self.live_dirs()?;
+        let dirs = self.live_dirs(&[FindingId::Runaway])?;
         let mut roots: Vec<PathBuf> = self
             .env()
             .config
@@ -3044,12 +3073,17 @@ impl<'b> Run<'_, 'b> {
         });
         let wants_end = task.is_some() && (!live || volume_stopped);
         let (status, ended) = match (&task, wants_end, self.acts(TickStage::RunawayKill)) {
-            (Some(task), true, true) => match self.store.session_of(task.id)? {
-                Some(session) => (
-                    Status::Applied,
-                    self.end_processes(Some(task.id), &session)?,
-                ),
-                None => (Status::Standing, false),
+            (Some(task), true, true) => match self.end_runaway_writer(task.id) {
+                Ok(Some(any)) => (Status::Applied, any),
+                Ok(None) => (Status::Standing, false),
+                Err(error) => {
+                    self.error(
+                        &format!("runaway:{}", task.id),
+                        Some(task.id),
+                        &format!("{error:#}"),
+                    )?;
+                    (Status::Standing, false)
+                }
             },
             (Some(_), true, false) => (Status::Shadow, false),
             _ => (Status::Standing, false),
@@ -3075,6 +3109,13 @@ impl<'b> Run<'_, 'b> {
             Some(&notice),
         )
         .map(drop)
+    }
+
+    fn end_runaway_writer(&self, id: TaskId) -> Result<Option<bool>> {
+        self.store
+            .session_of(id)?
+            .map(|session| self.end_processes(Some(id), &session))
+            .transpose()
     }
 
     fn many_sessions(&mut self) -> Result<()> {
@@ -3103,23 +3144,31 @@ impl<'b> Run<'_, 'b> {
             if !watch::ask_due(ask.age_s, ask.since_notified_s, &self.limits) {
                 continue;
             }
-            let who = match ask.task_id {
-                Some(id) => self.name(id)?,
-                None => "headwork".to_owned(),
-            };
-            self.notify(&format!(
-                "{who} has waited {} min for your answer: {}",
-                ask.age_s / 60,
-                ask.question
-            ));
-            self.store.mark_ask_notified(ask.id)?;
-            self.applied(
-                FindingId::AskStale,
-                ask.task_id,
-                serde_json::json!({ "ask": ask.id.0, "age_s": ask.age_s }),
-            )?;
+            let result = self.remind_ask(&ask);
+            match ask.task_id {
+                Some(id) => self.settle_task("asks", &[], id, result)?,
+                None => result?,
+            }
         }
         Ok(())
+    }
+
+    fn remind_ask(&mut self, ask: &WaitingAsk) -> Result<()> {
+        let who = match ask.task_id {
+            Some(id) => self.name(id)?,
+            None => "headwork".to_owned(),
+        };
+        self.notify(&format!(
+            "{who} has waited {} min for your answer: {}",
+            ask.age_s / 60,
+            ask.question
+        ));
+        self.store.mark_ask_notified(ask.id)?;
+        self.applied(
+            FindingId::AskStale,
+            ask.task_id,
+            serde_json::json!({ "ask": ask.id.0, "age_s": ask.age_s }),
+        )
     }
 
     /// The update reminder: when a poll is due ([`headwork_core::update::poll_due`]) asks GitHub for the newest release and
@@ -3182,44 +3231,56 @@ impl<'b> Run<'_, 'b> {
 
     fn waiting(&mut self) -> Result<()> {
         let actor = self.actor();
-        super::waiting::recheck_all(self.store, self.t.slots, actor)?;
+        let rechecked = super::waiting::recheck_all(self.store, self.t.slots, actor)?;
+        for (id, error) in rechecked.errors {
+            self.settle_task("waiting", &[], id, Err(error))?;
+        }
         Ok(())
     }
 
     /// Tells the user, once a day at most, of each queued task whose dependency is gone and never merges.
     fn dead_dependencies(&mut self) -> Result<()> {
-        for id in self.store.tasks_in(TaskState::Queued)? {
-            let task = self.store.task(id)?;
-            let Some(gone) = self.store.gone_dependency(&task)? else {
-                continue;
-            };
-            let detail =
-                serde_json::json!({ "depends_on": gone.name.to_string(), "state": gone.state });
-            let is_new = self.standing(
-                &format!("dead-dependency:{}:{}", id.0, gone.id.0),
-                FindingId::DeadDependency,
-                Some(id),
-                Status::Standing,
-                &detail,
-                None,
-            )?;
-            let since = self.store.seconds_since_event(id, DEAD_DEPENDENCY_TOLD)?;
-            if is_new || since.is_none_or(|age| age >= DEAD_DEPENDENCY_RENOTIFY_S) {
-                self.notify_finding(
-                    FindingId::DeadDependency,
-                    &format!(
-                        "{} waits on {} ({}), which will never merge: drop it or re-point it",
-                        task.name,
-                        gone.name,
-                        gone.state.as_str()
-                    ),
-                );
-                let actor = self.actor();
-                self.store
-                    .append_event(actor, Some(id), None, DEAD_DEPENDENCY_TOLD, &detail)?;
-            }
-        }
+        let ids = self.store.tasks_in(TaskState::Queued)?;
+        self.each_task(
+            "dead-dependencies",
+            &[FindingId::DeadDependency],
+            ids,
+            Self::dead_dependency,
+        )?;
         self.sweep(FindingId::DeadDependency)
+    }
+
+    fn dead_dependency(&mut self, id: TaskId) -> Result<()> {
+        let task = self.store.task(id)?;
+        let Some(gone) = self.store.gone_dependency(&task)? else {
+            return Ok(());
+        };
+        let detail =
+            serde_json::json!({ "depends_on": gone.name.to_string(), "state": gone.state });
+        let is_new = self.standing(
+            &format!("dead-dependency:{}:{}", id.0, gone.id.0),
+            FindingId::DeadDependency,
+            Some(id),
+            Status::Standing,
+            &detail,
+            None,
+        )?;
+        let since = self.store.seconds_since_event(id, DEAD_DEPENDENCY_TOLD)?;
+        if is_new || since.is_none_or(|age| age >= DEAD_DEPENDENCY_RENOTIFY_S) {
+            self.notify_finding(
+                FindingId::DeadDependency,
+                &format!(
+                    "{} waits on {} ({}), which will never merge: drop it or re-point it",
+                    task.name,
+                    gone.name,
+                    gone.state.as_str()
+                ),
+            );
+            let actor = self.actor();
+            self.store
+                .append_event(actor, Some(id), None, DEAD_DEPENDENCY_TOLD, &detail)?;
+        }
+        Ok(())
     }
 
     fn queue(&mut self) -> Result<()> {
@@ -3232,6 +3293,15 @@ impl<'b> Run<'_, 'b> {
                 super::prs::refresh_dependencies(self.store, self.env(), self.t.git)?;
             }
             self.report.started = pump(self.store, self.env())?;
+            let errored: Vec<(TaskId, String)> = self
+                .report
+                .started
+                .iter()
+                .filter_map(|pumped| pumped.outcome.errored())
+                .collect();
+            for (id, error) in errored {
+                self.error(&format!("queue:{id}"), Some(id), &error)?;
+            }
         }
         Ok(())
     }

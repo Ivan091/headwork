@@ -3711,7 +3711,7 @@ fn queue_command(
 fn exit_for(pumped: &[Pumped]) -> ExitCode {
     if pumped
         .iter()
-        .any(|p| matches!(p.outcome, Outcome::Failed { .. }))
+        .any(|p| matches!(p.outcome, Outcome::Failed { .. } | Outcome::Errored { .. }))
     {
         ExitCode::FAILURE
     } else {

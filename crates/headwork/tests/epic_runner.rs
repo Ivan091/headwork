@@ -1851,3 +1851,76 @@ fn the_in_progress_limit_holds_the_children_and_raising_it_starts_the_next() {
     assert_eq!(started(&rig.pump()).len(), 1, "room again");
     assert_eq!(rig.status(b), BacklogStatus::InProgress);
 }
+
+fn refuse_write(rig: &World, operation: &str, when: &str) {
+    rusqlite::Connection::open(rig.home.store_path())
+        .unwrap()
+        .execute(
+            &format!(
+                "CREATE TRIGGER refused BEFORE {operation} WHEN {when} BEGIN SELECT RAISE(FAIL, 'refused'); END"
+            ),
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_child_that_cannot_be_claimed_still_lets_the_next_child_start() {
+    let mut rig = world_with("max_parallel = 0\n", "");
+    let epic = rig.epic("Claim epic");
+    let bad = rig.child(epic, "Bad piece", &[]);
+    let good = rig.child(epic, "Good piece", &[]);
+    refuse_write(&rig, "UPDATE ON backlog_items", &format!("OLD.id = {bad}"));
+    assert_eq!(started(&rig.pump()).len(), 1);
+    assert_eq!(rig.status(good), BacklogStatus::InProgress);
+    assert!(
+        rig.events("epic-runner-error")
+            .iter()
+            .any(|event| event["child"] == serde_json::json!(bad)),
+        "recorded under the child"
+    );
+}
+
+#[test]
+fn a_skip_that_cannot_be_logged_still_logs_the_next_and_starts_the_rest() {
+    let mut rig = world_with("max_parallel = 0\n", "");
+    let epic = rig.epic("Skip epic");
+    let bad = rig.child_of_kind(epic, "Bad probe", "probe", &[]);
+    let next = rig.child_of_kind(epic, "Next probe", "probe", &[]);
+    let good = rig.child(epic, "Good piece", &[]);
+    refuse_write(
+        &rig,
+        "INSERT ON events",
+        &format!(
+            "NEW.type = '{}' AND json_extract(NEW.data, '$.item') = {bad}",
+            headwork_store::EVENT_CHILD_SKIPPED
+        ),
+    );
+    rig.pump();
+    assert_eq!(rig.status(good), BacklogStatus::InProgress);
+    let skipped = rig.events(headwork_store::EVENT_CHILD_SKIPPED);
+    assert!(
+        skipped
+            .iter()
+            .any(|event| event["item"] == serde_json::json!(next)),
+        "{skipped:?}"
+    );
+}
+
+#[test]
+fn a_stale_claim_that_cannot_be_settled_still_settles_the_next() {
+    let mut rig = world_with("max_parallel = 0\n", "");
+    let epic = rig.epic("Stale epic");
+    let bad = rig.child(epic, "Bad piece", &[]);
+    let lone = rig.child(epic, "Lone piece", &[]);
+    for id in [bad, lone] {
+        rig.store.claim_epic_child(id, 0, Actor::Tick).unwrap();
+        rig.backdate_claim(id);
+    }
+    refuse_write(&rig, "UPDATE ON backlog_items", &format!("OLD.id = {bad}"));
+    rig.pump();
+    assert_eq!(
+        rig.status(lone).block().map(|block| block.reason),
+        Some(BlockReason::TaskLost)
+    );
+}

@@ -336,31 +336,63 @@ pub fn running_job_id(store: &Store, task: TaskId) -> Result<Option<i64>> {
 ///
 /// Fails when the store fails.
 pub fn refresh(store: &mut Store, actor: Actor) -> Result<Vec<JobRow>> {
-    let mut alive = Vec::new();
+    let refreshed = refresh_each(store, actor)?;
+    match refreshed.errors.into_iter().next() {
+        Some((_, error)) => Err(error),
+        None => Ok(refreshed.alive),
+    }
+}
+
+/// What one run of [`refresh_each`] found.
+#[derive(Debug, Default)]
+pub struct Refreshed {
+    /// The open jobs that are not over.
+    pub alive: Vec<JobRow>,
+    /// The jobs that could not be settled, with why; the others were settled all the same.
+    pub errors: Vec<(JobRow, anyhow::Error)>,
+}
+
+/// [`refresh`] for a caller that goes on past a job it cannot settle.
+///
+/// # Errors
+///
+/// Fails when the open jobs cannot be listed.
+pub fn refresh_each(store: &mut Store, actor: Actor) -> Result<Refreshed> {
+    let mut refreshed = Refreshed::default();
     for job in store.open_jobs(None)? {
-        if job.state != JobState::Running {
-            alive.push(job);
-            continue;
-        }
-        match (job.pid, liveness(&job)) {
-            (Some(pid), Some(now)) if !now.is_alive() => {
-                let ended = now.ended_note(pid).unwrap_or_default();
-                if store.host_lost_since_job_start(job.id)? {
-                    let note = format!("{LOST_NOTE_PREFIX}{ended}; the host was lost while it ran");
-                    let state = if job.restart && job.park_policy != ParkPolicy::Finish {
-                        JobMove::Parked(ParkCause::Lost)
-                    } else {
-                        JobMove::Failed
-                    };
-                    store.set_job_state(job.id, state, Some(&note), actor)?;
-                } else {
-                    store.set_job_state(job.id, JobMove::Done, Some(&ended), actor)?;
-                }
-            }
-            _ => alive.push(job),
+        match settle_gone(store, &job, actor) {
+            Ok(true) => {}
+            Ok(false) => refreshed.alive.push(job),
+            Err(error) => refreshed.errors.push((job, error)),
         }
     }
-    Ok(alive)
+    Ok(refreshed)
+}
+
+/// Settles `job` when it is recorded as running and its process is gone; returns whether it did.
+fn settle_gone(store: &mut Store, job: &JobRow, actor: Actor) -> Result<bool> {
+    if job.state != JobState::Running {
+        return Ok(false);
+    }
+    let (Some(pid), Some(now)) = (job.pid, liveness(job)) else {
+        return Ok(false);
+    };
+    if now.is_alive() {
+        return Ok(false);
+    }
+    let ended = now.ended_note(pid).unwrap_or_default();
+    if store.host_lost_since_job_start(job.id)? {
+        let note = format!("{LOST_NOTE_PREFIX}{ended}; the host was lost while it ran");
+        let state = if job.restart && job.park_policy != ParkPolicy::Finish {
+            JobMove::Parked(ParkCause::Lost)
+        } else {
+            JobMove::Failed
+        };
+        store.set_job_state(job.id, state, Some(&note), actor)?;
+    } else {
+        store.set_job_state(job.id, JobMove::Done, Some(&ended), actor)?;
+    }
+    Ok(true)
 }
 
 /// Starts again every job a host loss killed (see [`refresh`]), `checkpoint` jobs first, and returns each with what

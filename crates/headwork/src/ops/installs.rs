@@ -111,54 +111,76 @@ pub fn settle(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Set
         return Ok(settled);
     };
     for dep in pending {
-        let urls = store.merged_pr_urls(dep.item, repo.as_str())?;
-        if urls.is_empty() {
-            settled.errors.push((
-                dep.item,
-                InstallError::NoMergedPr {
-                    waiting: dep.waiting,
-                },
-            ));
-            continue;
-        }
-        if let Some(error) = &dep.recent_error {
+        let item = dep.item;
+        if let Err(error) = settle_one(
+            store,
+            env,
+            git,
+            dep,
+            (repo.as_str(), &installed),
+            &mut settled,
+        ) {
             settled
                 .errors
-                .push((dep.item, InstallError::Unreadable(error.clone())));
-            continue;
-        }
-        if dep.checked_for.as_deref() == Some(installed.as_str())
-            && dep.merge_commits.len() == urls.len()
-        {
-            settled.waiting.push(dep.item);
-            continue;
-        }
-        match check_one(store, env, git, &dep, &urls, &installed) {
-            Ok(true) => {
-                store.mark_dependency_installed(dep.item, env.actor)?;
-                store.append_event(
-                    env.actor,
-                    None,
-                    None,
-                    "dependency-installed",
-                    &serde_json::json!({ "item": dep.item, "installed": installed }),
-                )?;
-                settled.installed.push(dep.item);
-            }
-            Ok(false) => {
-                store.note_install_check(dep.item, None, Some(&installed))?;
-                settled.waiting.push(dep.item);
-            }
-            Err(error) => {
-                let message = format!("{error:#}");
-                store.note_install_failure(dep.item, &message)?;
-                settled
-                    .errors
-                    .push((dep.item, InstallError::Unreadable(message)));
-            }
+                .push((item, InstallError::Unreadable(format!("{error:#}"))));
         }
     }
     Ok(settled)
+}
+
+fn settle_one(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    dep: PendingInstall,
+    (repo, installed): (&str, &str),
+    settled: &mut Settled,
+) -> Result<()> {
+    let urls = store.merged_pr_urls(dep.item, repo)?;
+    if urls.is_empty() {
+        settled.errors.push((
+            dep.item,
+            InstallError::NoMergedPr {
+                waiting: dep.waiting,
+            },
+        ));
+        return Ok(());
+    }
+    if let Some(error) = &dep.recent_error {
+        settled
+            .errors
+            .push((dep.item, InstallError::Unreadable(error.clone())));
+        return Ok(());
+    }
+    if dep.checked_for.as_deref() == Some(installed) && dep.merge_commits.len() == urls.len() {
+        settled.waiting.push(dep.item);
+        return Ok(());
+    }
+    match check_one(store, env, git, &dep, &urls, installed) {
+        Ok(true) => {
+            store.mark_dependency_installed(dep.item, env.actor)?;
+            store.append_event(
+                env.actor,
+                None,
+                None,
+                "dependency-installed",
+                &serde_json::json!({ "item": dep.item, "installed": installed }),
+            )?;
+            settled.installed.push(dep.item);
+        }
+        Ok(false) => {
+            store.note_install_check(dep.item, None, Some(installed))?;
+            settled.waiting.push(dep.item);
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            store.note_install_failure(dep.item, &message)?;
+            settled
+                .errors
+                .push((dep.item, InstallError::Unreadable(message)));
+        }
+    }
+    Ok(())
 }
 
 fn check_one(

@@ -95,14 +95,10 @@ impl Run<'_, '_> {
             TaskState::Merged,
             TaskState::Closing,
         ] {
-            for id in self.store.tasks_in(state)? {
-                if let Err(error) = self.quiet_task(id, &procs) {
-                    if let Some(session) = self.store.session_of(id)? {
-                        self.keep_stall(&session.id);
-                    }
-                    self.error(&format!("quiet:{id}"), Some(id), &format!("{error:#}"))?;
-                }
-            }
+            let ids = self.store.tasks_in(state)?;
+            self.each_task("quiet", &[FindingId::Stuck], ids, |run, id| {
+                run.quiet_task(id, &procs)
+            })?;
         }
         let actor = self.actor();
         self.store

@@ -116,6 +116,7 @@ fn pumped_line(pumped: &Pumped) -> String {
         Outcome::Started { surface } => format!("started {} ({surface})", pumped.name),
         Outcome::Waiting { reason } => format!("{} waits: {reason}", pumped.name),
         Outcome::Failed { error } => format!("{} failed: {error}", pumped.name),
+        Outcome::Errored { error, .. } => format!("{} errored: {error}", pumped.name),
     }
 }
 
@@ -1074,6 +1075,7 @@ fn planned_status(
         let own = pumped.iter().find(|pumped| pumped.name == task.name);
         return Ok(match own.map(|pumped| &pumped.outcome) {
             Some(Outcome::Failed { error }) => format!("#{id} failed: {error}"),
+            Some(Outcome::Errored { error, .. }) => format!("#{id} errored: {error}"),
             Some(Outcome::Waiting { reason }) => format!("#{id} waits: {reason}"),
             Some(Outcome::Started { .. }) | None => format!("#{id} started {}", task.name),
         });
