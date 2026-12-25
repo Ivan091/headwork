@@ -10661,6 +10661,20 @@ mod desk_reload {
     }
 
     #[test]
+    fn a_stale_desk_is_not_restarted_while_the_host_cannot_run() {
+        let mut w = world();
+        let exe = old_desk(&mut w);
+        w.host.set_unrunnable(true);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 0, "nothing restarted");
+        assert_eq!(count(&w, EVENT_DESK_RESTART), 0, "no attempt recorded");
+        assert_eq!(tick_error_keys(&w), ["tick-error:host"]);
+        w.host.set_unrunnable(false);
+        run(&mut w, &exe);
+        assert_eq!(restarts(&w).len(), 1, "restarted once the host runs");
+    }
+
+    #[test]
     fn a_desk_on_the_installed_build_is_left_alone() {
         let mut w = world();
         let exe = program(&w, "v1");
