@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 use crate::home::Home;
 
 /// The board as JSON: its tasks (each with the effort it runs with), projects and asks, the `standing` sessions, plus
-/// the `gates` line when a gate is busy and
-/// `rc_leftovers` when the count can be read.
+/// the `gates` line when a gate is busy.
 ///
 /// # Errors
 /// Fails when the board cannot be serialized.
@@ -61,9 +60,6 @@ pub fn board_value(
                 );
             }
             object.insert("limits".to_owned(), limits);
-        }
-        if let Ok(count) = super::leftovers::count(store, config) {
-            object.insert("rc_leftovers".to_owned(), Value::from(count));
         }
     }
     Ok(value)

@@ -748,7 +748,6 @@ fn console_bash_table() {
             Some(RuleId::ConsoleAdmin),
         ),
         ("headwork recap --write x", Some(RuleId::ConsoleAdmin)),
-        ("headwork leftovers clear --all", Some(RuleId::ConsoleAdmin)),
         (
             "headwork review drop 7 --note n",
             Some(RuleId::ConsoleAdmin),

@@ -43,7 +43,7 @@ and it acts only on the user's words.
 - **Fail closed.** `console-admin` lets the console run only read-only headwork subcommands: `board`, `status`, `graph`,
   `log`, `digest`, `jobs`, `shadow-report`, `doctor`, `snapshot`, `release-notes`, `wait`, `recap <name>`, `review show`,
   `backlog` reads, `config check|show|reference`, `flow check`, `migrate list|show|check`, `usage` without `--backfill`,
-  `leftovers` without `clear`, `gate status`, `rule test`, `restore` without a copy, `reap|clean --dry-run` and `dash
+  `gate status`, `rule test`, `restore` without a copy, `reap|clean --dry-run` and `dash
   --tailnet`. Every other subcommand, one added later included, is refused. The same rules run on its PowerShell lines,
   Read of a dashboard token file and dashboard write routes.
 - **A live session on the machine.** The console counts in `live_session_pids()`, so in `[watch] many_sessions` and in the

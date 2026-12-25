@@ -891,22 +891,6 @@ End what ended sessions left running (the processes their launcher and `claude` 
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
-### `headwork leftovers`
-
-List the Remote Control leftovers: ended sessions that did not leave through `/exit`, which the Claude app may still list and only the user can archive there (`docs/decisions/2026-11-27-rc-leftovers.md`)
-
-- `--all`: List every leftover, not only those of the last `[watch] leftover_days` days
-- `--json`: Print JSON instead of text
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
-### `headwork leftovers clear`
-
-Record that you archived leftovers in the Claude app, so they are no longer listed or counted
-
-- `<names>`: Remote Control names or session ids
-- `--all`: Clear every leftover, of all time
-- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
-
 ### `headwork limit`
 
 Show, set or clear the WIP limits of the board's columns (`docs/decisions/2026-12-10-column-wip-limits.md`)

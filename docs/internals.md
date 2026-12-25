@@ -97,12 +97,6 @@ branches closed tasks were logged keeping (`branch-kept`) once they landed, and 
 checkout's `HEAD` or its branch's upstream contains it; `clean` fetches that upstream first, and a close fetches it
 before it keeps a branch (`ssh.rs`: batch mode with the user's own `core.sshCommand`). `--gc` runs plain `git gc`
 in a main checkout only when no registered job runs there and no main-only task is live.
-Remote Control leftovers (`docs/decisions/2026-11-27-rc-leftovers.md`; `core/src/leftover.rs`, `store/src/leftovers.rs`,
-`ops/leftovers.rs`): Claude Code archives a Remote Control session in the Claude app only when `claude` exits on `/exit`, and
-offers no command to archive one, so an ended session that did not (an ignored `/exit`, a non-zero exit with no ask, no exit
-code) stays listed there. `headwork leftovers [--all] [--json]` lists them within `leftover_days` (7; 0 is all time),
-`headwork leftovers clear` records the user's `rc-archived` event after they archived them by hand, `doctor` check
-`rc-leftovers` warns with the count, and `board` (and the MCP board's `rc_leftovers`) shows the count.
 The console runs `reap` (with `dry_run` first), as it does `clean`, `answer`, `close` and a drop; `park` and `resume` are typed commands. `headwork reap` (`ops/reap.rs`, pure decisions in `core/src/reap.rs`) ends what ended sessions left running (the
 processes their launcher and `claude` started, rebuilt from parent links and start times; on unix also those `launchd`
 adopted that run in the task's worktrees, which `close` ends at once) and, on Windows only, orphaned `tail` and
@@ -507,7 +501,7 @@ the table lists where the spelling differs.
 | Go | none: only the user sets it | `backlog edit --go on\|off`, user only |
 | Sub-bullets | `notes: [..]` | `--note N`, repeated |
 | Usage grouping | `usage` `by`, same values as the CLI, `delegation` included | `usage --by` |
-| Board | `board` | `board --json`: the same object (`ops::board_json::board_value`): tasks with their effort, projects, asks, `gates`, `rc_leftovers` |
+| Board | `board` | `board --json`: the same object (`ops::board_json::board_value`): tasks with their effort, projects, asks, `gates` |
 
 A worker's `board` is scoped to its lead and parts; the CLI shows the whole machine.
 

@@ -455,10 +455,6 @@ pub struct WatchConfig {
     /// killed process never does, so a killed session stays listed in the Claude app.
     #[serde(skip_serializing)]
     pub exit_grace_s: u32,
-    /// Days back that `headwork leftovers`, `doctor` and `board` look for Remote Control leftovers: sessions that ended
-    /// without `/exit` and may still be listed in the Claude app. 0 looks at all time.
-    #[serde(skip_serializing)]
-    pub leftover_days: u32,
     /// Hours a standing tick finding stays silent before the user is told of it again; 0 tells each finding once.
     #[serde(skip_serializing)]
     pub retell_after_h: u32,
@@ -479,7 +475,6 @@ impl Default for WatchConfig {
             merged_idle_min: 60,
             closing_grace_s: 60,
             exit_grace_s: 15,
-            leftover_days: 7,
             retell_after_h: 6,
             retell_after_h_by_rule: BTreeMap::new(),
         }
@@ -868,6 +863,11 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         since: "2026-12-25",
         replacement: None,
     },
+    RetiredKey {
+        path: "watch.leftover_days",
+        since: "2026-12-25",
+        replacement: None,
+    },
 ];
 
 /// The tuning knobs that became constants in code (`docs/decisions/2026-12-03-tuning-knobs-are-constants.md`): stripped like
@@ -915,11 +915,6 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "watch.exit_grace_s",
-        since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "watch.leftover_days",
         since: "2026-12-03",
         replacement: None,
     },

@@ -237,7 +237,7 @@ in `<home>/rules/console.md`).
   must occur exactly once) copies the file to `config.toml.console-backup`, writes, runs the check and puts the file back
   when it fails, logging `config-edit` as actor `console`; the rules ask the user first. Park, resume, restart, `update --to`, `tick --install`, publishing and
   logins stay the user's; its `update` and `release` tools start `headwork update` and `headwork release` when the user asks for it in their own words: type them in its pane as `! headwork park`.
-- Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` and `leftovers` treat
+- Park and resume leave it out; it holds no task folder, so `restart` (which names only what holds a parked task's folder) does not name it, also in a main checkout. A console running in a main checkout is not a task and is never parked or closed by headwork. `reap` treats
   it as any managed session. `headwork doctor` lists every live console (check `console`, information only) and `headwork
   board` shows them under "sessions without a task".
 
@@ -293,7 +293,7 @@ and starts one only when none runs (`docs/decisions/2026-12-15-fresh-desks.md`).
   backlog item. While the newest prompt is one the user typed, the desk also runs `git pull --ff-only` in a project's main
   checkout and `headwork migrate apply` and `mark` (`docs/decisions/2026-12-23-desk-machine-commands.md`). The stop rule's
   plain-question check applies. Rules: `rules/desk.md` (override `<home>/rules/desk.md`).
-- **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` and `leftovers` treat it as any managed session.
+- **Park, resume, restart** leave it out, like the console; `restart` does not name it, and `reap` treats it as any managed session.
 - **Listings.** `headwork board` shows live desks under "sessions without a task" (and `desk` in its JSON), `headwork doctor`
   has a `desk` check (information only), `headwork usage --by role` shows `desk`.
 
@@ -777,7 +777,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `release`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
-`clean`, `reap`, `leftovers`, `job start`, `job forget`, `config check` (it loads the config), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout).
+`clean`, `reap`, `job start`, `job forget`, `config check` (it loads the config), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout).
 
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
 (`headwork_adapters::git::FakeGit`, no pull requests), so no pane is touched and nothing asks GitHub. The actor is the

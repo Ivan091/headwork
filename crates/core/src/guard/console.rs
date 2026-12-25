@@ -164,7 +164,6 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
         "numbers" => !args
             .iter()
             .any(|arg| arg == "--record" || arg.starts_with("--record=")),
-        "leftovers" => next != Some("clear"),
         "gate" => matches!(next, Some("status" | "run")),
         "rule" => next == Some("test"),
         "restore" => rest.is_empty(),

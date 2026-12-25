@@ -21,7 +21,7 @@ commands, read files and sent files, which is not a steering job.
 - **Config edits are tools.** `config_show` and `config_edit` hold the backup, the check and the rollback in code instead
   of steps Haiku must remember. `old_text` must occur exactly once.
 - **Reads the shell gave.** `recap_show` and `review_show`. The first is not called `recap`: that is the worker's write
-  tool, and a console is refused the worker's tools by name. `doctor`, `snapshot`, `leftovers` and `gate status` stay the
+  tool, and a console is refused the worker's tools by name. `doctor`, `snapshot` and `gate status` stay the
   user's, typed as `! headwork ...`.
 - **Rules.** `rules/console.md` is short and literal: forward the user's words to the tools, ask with `AskUserQuestion`
   before a drop, a cancel, a forced close and a config edit.

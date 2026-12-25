@@ -478,7 +478,7 @@ Passed:
 - The session id of a Claude pane started with `--session-id` and, after its pane was closed, with `--resume` in a new
   pane; the resumed session remembered its conversation, as a park and resume restarts it **[V]**.
 - A close under the launcher's Job Object ends the whole tree **[V]**; a bare close does not (see "What a close ends").
-- `session_procs`, `reap` and `leftovers` use the pids the launcher and the hooks record and the machine's process
+- `session_procs` and `reap` use the pids the launcher and the hooks record and the machine's process
   table, never a pane's pid, so they need none from the host (read in the code, not run).
 
 Failed:
@@ -502,7 +502,7 @@ The separate trial home of backlog #787 was not run, because headwork's own use 
 | park, then resume with `--resume` in a new pane | `park-finished` 2, `auto-resume` 6, `resume-finished` 4, `resume-retry` 1 | Verified by use |
 | close ends the whole tree | `auto-closed` 19, `self-close` 26 | Verified by use |
 | console | shares the `ensure_workspace` path the desk took when it made and remade the `headwork` session | Verified through the shared path |
-| leftovers and reap | do not depend on the host (pids from the launcher and the hooks, the machine's process table) | Need no Zellij trial |
+| reap | does not depend on the host (pids from the launcher and the hooks, the machine's process table) | Need no Zellij trial |
 
 ## Phone
 
