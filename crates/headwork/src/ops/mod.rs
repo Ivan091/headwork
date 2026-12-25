@@ -402,3 +402,47 @@ pub(crate) fn instant(store: &Store, text: &str) -> Result<String> {
         ),
     }
 }
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
+mod host_tests {
+    use headwork_adapters::host::zellij::ALL_SESSION;
+    use headwork_adapters::host::{SidebarState, SidebarStatus, SurfaceId};
+
+    use super::*;
+
+    fn built(machine: &str) -> Box<dyn TerminalHost> {
+        let root = crate::test_tmp::tempdir();
+        let absent = slashed(&root.path().join("no-zellij.exe"));
+        let text = format!("[machine]\nhost_bin = \"{absent}\"\n{machine}");
+        let config = Config::parse(&text, "test").unwrap();
+        build_host(&config, || Ok(root.path().to_path_buf())).unwrap()
+    }
+
+    fn shows(host: &dyn TerminalHost) -> bool {
+        let state = SidebarState {
+            status: SidebarStatus::Running,
+            message: String::new(),
+            task: "t".to_owned(),
+            project: "p".to_owned(),
+        };
+        host.show_state(&SurfaceId("hw:1".to_owned()), &state)
+            .is_err()
+    }
+
+    #[test]
+    fn the_config_sets_the_one_session_mode_of_the_host() {
+        let one = built("zellij_sessions = \"one\"\n");
+        assert_eq!(one.control_session().as_deref(), Some(ALL_SESSION));
+        assert_eq!(built("").control_session(), None);
+    }
+
+    #[test]
+    fn the_config_gives_the_host_its_sidebar() {
+        assert!(
+            shows(built("zellij_sidebar = true\n").as_ref()),
+            "a state is piped, to a program that is not there"
+        );
+        assert!(!shows(built("").as_ref()), "nothing is piped");
+    }
+}

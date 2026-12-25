@@ -2,13 +2,16 @@
 //! [`Probe`](super::Probe) and the settings file, so tests run against fakes.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
-use headwork_adapters::host::zellij::{has_sidebar_pane, parse_exited_sessions, parse_sessions};
+use headwork_adapters::host::zellij::{
+    ALL_SESSION, has_sidebar_pane, parse_exited_sessions, parse_sessions,
+};
 use headwork_core::Config;
 use headwork_core::config::ZellijSessions;
 use headwork_store::Store;
 
-use super::{Check, Doctor};
+use super::{Check, Doctor, Probe};
 use crate::ops::sidebar;
 use crate::ops::update::sha256_file;
 
@@ -23,7 +26,14 @@ pub(super) fn checks(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> 
     let (live, exited) = sessions(d, program);
     let mut found: Vec<Check> = key.into_iter().collect();
     if config.machine.zellij_sidebar {
-        found.push(sidebar_check(d, program, store, &live));
+        found.push(sidebar_check(
+            d.probe,
+            d.home.root(),
+            sidebar::PLUGIN_SHA256,
+            program,
+            store,
+            &live,
+        ));
     }
     found.extend([
         version_check(d, program),
@@ -48,11 +58,18 @@ pub(super) fn sessions_key_check(config: &Config) -> Option<Check> {
 }
 
 /// With the sidebar on: the pinned plugin file, the current layout, and the sidebar pane in each live session that
-/// holds a headwork session.
-fn sidebar_check(d: &Doctor<'_>, program: &str, store: Option<&Store>, live: &[String]) -> Check {
-    let installed = sidebar::of_home(d.home.root());
+/// holds a headwork session. `sha256` is the checksum the plugin must have.
+fn sidebar_check(
+    probe: &dyn Probe,
+    root: &Path,
+    sha256: &str,
+    program: &str,
+    store: Option<&Store>,
+    live: &[String],
+) -> Check {
+    let installed = sidebar::of_home(root);
     let fix = "run `headwork sidebar install`";
-    if !sha256_file(&installed.plugin()).is_ok_and(|found| found == sidebar::PLUGIN_SHA256) {
+    if !sha256_file(&installed.plugin()).is_ok_and(|found| found == sha256) {
         return Check::warn(
             "zellij-sidebar",
             format!(
@@ -74,7 +91,7 @@ fn sidebar_check(d: &Doctor<'_>, program: &str, store: Option<&Store>, live: &[S
         .into_iter()
         .filter(|name| live.contains(name))
         .filter(|name| {
-            d.probe
+            probe
                 .run(
                     program,
                     &["-s", name, "action", "list-panes", "--json", "--all"],
@@ -115,6 +132,9 @@ fn workspace_names(config: &Config, store: Option<&Store>) -> Vec<String> {
         .collect();
     if let Some(board) = store.and_then(|store| store.board(false).ok()) {
         names.extend(board.tasks.iter().map(|row| row.task.name.to_string()));
+    }
+    if config.machine.zellij_sessions == ZellijSessions::One {
+        names.push(ALL_SESSION.to_owned());
     }
     names
 }
@@ -449,6 +469,7 @@ fn client_check(d: &Doctor<'_>, program: &str, names: &[String], live: &[String]
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
 
@@ -620,5 +641,88 @@ mod tests {
             "project: ok, no fix"
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_one_session_is_a_workspace_name_only_in_its_mode()
+    -> Result<(), headwork_core::ConfigError> {
+        let one = parsed("[machine]\nzellij_sessions = \"one\"\n")?;
+        assert_eq!(workspace_names(&one, None), [ALL_SESSION]);
+        let project = parsed("[machine]\nzellij_sessions = \"project\"\n")?;
+        assert_eq!(workspace_names(&project, None), Vec::<String>::new());
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct Panes(&'static str);
+
+    impl Probe for Panes {
+        fn run(&self, _program: &str, _args: &[&str]) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+
+        fn which(&self, _program: &str) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn pids_named(&self, _image: &str) -> Option<Vec<u32>> {
+            None
+        }
+    }
+
+    const NO_RAIL: &str = r#"[{"id":0,"is_plugin":false,"title":"bash"}]"#;
+
+    const RAIL: &str = r#"[{"id":1,"is_plugin":true,"title":"zj_radar"}]"#;
+
+    #[test]
+    fn the_sidebar_check_judges_the_layout_and_each_sessions_panes() {
+        let root = crate::test_tmp::tempdir();
+        let path = root.path().join("state.db");
+        let store = Store::open(&path).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                concat!(
+                    "INSERT INTO sessions (id, role, rc_name, runtime, host, host_surface, state, started_at) ",
+                    "VALUES ('s', 'desk', 'desk', 'pane', 'zellij', 'hw:1', 'live', 't')"
+                ),
+                [],
+            )
+            .unwrap();
+        let installed = sidebar::of_home(root.path());
+        std::fs::create_dir_all(sidebar::folder(root.path())).unwrap();
+        std::fs::write(installed.plugin(), b"fake plugin").unwrap();
+        let sha256 = sha256_file(&installed.plugin()).unwrap();
+        let live = ["hw".to_owned()];
+        let check = |panes: &'static str| {
+            sidebar_check(
+                &Panes(panes),
+                root.path(),
+                &sha256,
+                "zellij",
+                Some(&store),
+                &live,
+            )
+        };
+
+        let missing = check(RAIL);
+        assert!(missing.detail.contains("sidebar.kdl"), "{missing:?}");
+        assert!(missing.fix.is_some(), "{missing:?}");
+        std::fs::write(installed.layout(), "layout {}").unwrap();
+        let old = check(RAIL);
+        assert!(old.detail.contains("missing or old"), "{old:?}");
+        assert!(old.fix.is_some(), "{old:?}");
+
+        std::fs::write(
+            installed.layout(),
+            sidebar::layout_text(&installed.plugin()),
+        )
+        .unwrap();
+        let without = check(NO_RAIL);
+        assert_eq!(without.detail, "no sidebar pane in: hw");
+        assert!(without.fix.is_some(), "{without:?}");
+        let with = check(RAIL);
+        assert_eq!(with.detail, "installed, and every headwork session has it");
+        assert!(with.fix.is_none(), "{with:?}");
     }
 }

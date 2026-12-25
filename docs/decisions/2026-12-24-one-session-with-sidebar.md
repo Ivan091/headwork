@@ -2,6 +2,13 @@
 
 Item #1006. The user wants one place that shows every session and what each is doing.
 
+## One session, not a tree of sessions
+
+The ticket first asked for one session per project with `session_tree true`, so the sidebar would list the other sessions
+too. The user replaced this on 2026-12-24 and 2026-12-25 with one session for everything plus the radar: a session with no
+client writes nothing and drops off the other sessions' sidebars after 5 minutes (live trial). So the tree stays off, and
+with `zellij_sessions = "project"` the sidebar lists only its own session's tabs.
+
 ## Decisions
 
 - **A third `zellij_sessions` mode, `"one"`.** Every task, lead, desk and console is a tab of the session `headwork-all`, a

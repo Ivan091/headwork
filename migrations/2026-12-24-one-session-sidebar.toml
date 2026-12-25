@@ -5,7 +5,6 @@ requires = ["headwork"]
 why = """Opt-in: [machine] zellij_sessions = "one" keeps every task, the desk and the consoles as tabs of the Zellij \
 session headwork-all, and zellij_sidebar = true gives the sessions headwork creates the zj-radar sidebar. A machine that \
 does not want it does nothing. If that one session ends, the desk and every worker end with it (docs/zellij.md)."""
-check = "headwork doctor"
 
 [[step]]
 kind = "user"

@@ -178,6 +178,9 @@ plugin renames tabs, and headwork finds tabs by name) and `notify "false"`. It n
 once in the sidebar (Alt+h, then y). `doctor` `zellij-sidebar` checks the plugin, the layout and that each headwork session
 has the sidebar pane; a session made before has none until it is restarted.
 
+`session_tree` stays off, so with `zellij_sessions = "project"` the sidebar lists only its own session's tabs; only `"one"`
+shows everything in one place (`docs/decisions/2026-12-24-one-session-with-sidebar.md`).
+
 - **Creation.** A session is created by `zellij attach -c <session> options --default-layout <file>` under a hidden client
   (Windows `CREATE_NO_WINDOW`, outside the caller's Job Object; elsewhere the pty), which ends once the first pane is there.
   Live check 2026-12-24 **[V]**: a session made by `attach -b` leaves the plugin at "needs permission" for good; the client way
@@ -190,8 +193,8 @@ has the sidebar pane; a session made before has none until it is restarted.
 - **Re-send.** States sent while no client is attached are lost **[V]**. The tick's `sidebar` stage (fast pass) lists the
   clients of the sessions that hold live headwork sessions, and when one is new sends every live state again; the clients seen
   are in `<home>/zellij/clients.json`.
-- With the sidebar on, `show_blocked` does not add ` · needs you` to the tab name (the sidebar marks the pane); the pane
-  title and the notice stay.
+- In a session that has the sidebar pane, `show_blocked` does not add ` · needs you` to the tab name (the sidebar marks
+  the pane); the pane title and the notice stay. A session without that pane keeps the mark, sidebar configured or not.
 - **Known limit.** The plugin reads program names as Unix paths, so a plain Git Bash pane on Windows counts as a running command
   and its tab keeps spinning **[V]**; none of its options reaches such a name. A worker's own row is right, and a worker tab
   has no shell unless the user opens one.

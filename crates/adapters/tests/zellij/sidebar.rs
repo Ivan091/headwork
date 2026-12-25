@@ -228,7 +228,7 @@ fn with_the_sidebar_the_tab_name_gets_no_mark() {
             1,
         ),
     ]);
-    let recorder = Recorder::answering(&[&pane, ""]);
+    let recorder = Recorder::answering(&[&pane, "", &pane]);
     one(&recorder, labels.path())
         .with_sidebar(Some(Sidebar::new(PathBuf::from("sidebar.kdl"))))
         .show_blocked(&surface(3), "q", &[])
@@ -242,6 +242,54 @@ fn with_the_sidebar_the_tab_name_gets_no_mark() {
         !calls.iter().any(|call| call.contains("rename-tab")),
         "{calls:?}"
     );
+}
+
+#[test]
+fn a_session_without_a_sidebar_pane_keeps_the_tab_mark_of_a_configured_sidebar() {
+    let labels = common::tempdir();
+    let pane = listing(&[tabbed(
+        &json_pane(3, "w", Some("claude"), (0, 1, 50, 48), "Idle"),
+        1,
+    )]);
+    let named = tabs(&[(1, 0, "a/x")]);
+    let recorder = Recorder::answering(&[&pane, "", &pane, &named]);
+    one(&recorder, labels.path())
+        .with_sidebar(Some(Sidebar::new(PathBuf::from("sidebar.kdl"))))
+        .show_blocked(&surface(3), "q", &[])
+        .unwrap();
+    let calls = recorder.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.contains("rename-tab-by-id 1 ")
+                && call.ends_with("a/x \u{b7} needs you")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn one_of_the_two_sidebar_files_alone_is_not_the_sidebar() {
+    for present in ["sidebar.kdl", "zj_radar.wasm"] {
+        let labels = common::tempdir();
+        let files = common::tempdir();
+        std::fs::write(files.path().join(present), "x").unwrap();
+        let sidebar = Sidebar::new(files.path().join("sidebar.kdl"));
+        let recorder = Recorder::answering(&["", &ready(), &ready()]);
+        let zellij = host(&recorder, labels.path()).with_sidebar(Some(sidebar));
+        zellij.ensure_workspace("hw", Path::new("C:/Code")).unwrap();
+        assert_eq!(*recorder.attached.borrow(), ["hw in C:/Code"], "{present}");
+        assert_eq!(zellij.take_notes().len(), 1, "{present}");
+    }
+}
+
+#[test]
+fn a_session_no_client_is_attached_to_has_no_clients() {
+    let labels = common::tempdir();
+    let recorder = Recorder::default().then_failing("No user is attached to any session");
+    let zellij = host(&recorder, labels.path());
+    assert_eq!(zellij.session_clients("hw").unwrap(), Vec::<u32>::new());
+    let broken = Recorder::default().then_failing("boom");
+    assert!(host(&broken, labels.path()).session_clients("hw").is_err());
 }
 
 #[test]

@@ -11755,19 +11755,15 @@ fn hooks_send_the_sidebar_each_change_of_the_session() {
 fn a_turn_that_ended_shows_done() {
     let mut w = sidebar_world();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
-    w.store
-        .append_event(
-            Actor::Hook,
-            Some(w.task.id),
-            Some(&w.session),
-            headwork_store::EVENT_STOP,
-            &json!({}),
-        )
-        .unwrap();
-    let (_, state) = headwork::ops::sidebar::state_of(&w.store, &w.session)
-        .unwrap()
-        .unwrap();
-    assert_eq!(state.status, SidebarStatus::Done);
+    w.reported();
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Done." }),
+    );
+    assert_eq!(
+        shown(&w).last(),
+        Some(&(SidebarStatus::Done, String::new()))
+    );
 }
 
 #[test]

@@ -26,7 +26,7 @@ use headwork::ops::update::{ReleaseWatch, Started, UpdateLock, UpdateStarter, Up
 use headwork_adapters::disk::{FakeDisks, volume_of};
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::{FAKE_PID_BASE, FakeHost};
-use headwork_adapters::host::{SurfaceId, TerminalHost};
+use headwork_adapters::host::{SidebarStatus, SurfaceId, TerminalHost};
 use headwork_adapters::proc::is_alive;
 use headwork_core::TaskShape;
 use headwork_core::config::ParkPolicy;
@@ -2639,6 +2639,90 @@ fn an_answered_trust_ask_presses_the_dialogs_yes() {
     );
 }
 
+fn shown_at(w: &World, surface: &SurfaceId) -> Vec<SidebarStatus> {
+    w.host
+        .shown_states()
+        .into_iter()
+        .filter(|(at, _)| at == surface)
+        .map(|(_, state)| state.status)
+        .collect()
+}
+
+/// A starting task stopped at the trust dialog, with the sidebar on and its ask open.
+fn at_the_trust_dialog(w: &mut World) -> (Task, SurfaceId) {
+    w.config.machine.zellij_sidebar = true;
+    let task = spawn_task(w, "sand");
+    let surface = trust_surface(w, &task);
+    w.host.set_screen(&surface, TRUST_SCREEN);
+    run_tick(w);
+    (task, surface)
+}
+
+#[test]
+fn a_trust_ask_without_a_session_shows_pending_and_its_answer_the_new_state() {
+    let mut w = world();
+    let (task, surface) = at_the_trust_dialog(&mut w);
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    assert_eq!(
+        w.store.open_ask_of(&session.id).unwrap(),
+        None,
+        "the ask is the task's, so only the fallback finds it"
+    );
+    assert_eq!(shown_at(&w, &surface).last(), Some(&SidebarStatus::Pending));
+    let ask = w.store.topic_ask(task.id, "trust").unwrap().unwrap();
+    w.store
+        .answer_ask(ask.id, TRUST_FOLDER, Actor::User)
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(shown_at(&w, &surface).last(), Some(&SidebarStatus::Idle));
+}
+
+#[test]
+fn a_trust_ask_retired_because_the_dialog_is_gone_sends_the_new_state() {
+    let mut w = world();
+    let (_, surface) = at_the_trust_dialog(&mut w);
+    w.host.set_screen(&surface, " Welcome to Claude Code\n > ");
+    run_tick(&mut w);
+    assert_eq!(shown_at(&w, &surface).last(), Some(&SidebarStatus::Idle));
+}
+
+#[test]
+fn a_trust_ask_retired_because_the_session_started_sends_running() {
+    let mut w = world();
+    let (task, surface) = at_the_trust_dialog(&mut w);
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    w.store
+        .session_launched(
+            &session.id,
+            std::process::id(),
+            std::process::id(),
+            "process-group",
+        )
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::SessionStarted(SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(&session.id),
+            headwork_store::EVENT_PROMPT,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+    assert_eq!(shown_at(&w, &surface).last(), Some(&SidebarStatus::Pending));
+    run_tick(&mut w);
+    assert_eq!(shown_at(&w, &surface).last(), Some(&SidebarStatus::Running));
+}
+
 #[test]
 fn a_live_session_is_never_read_for_a_trust_prompt() {
     let mut w = world();
@@ -4429,6 +4513,33 @@ mod review_part_failure {
         let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
         db.query_row("SELECT state FROM asks", [], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn settling_a_review_left_asking_takes_the_pending_state_off_the_sidebar() {
+        let mut w = world_extra(false, REVIEWS);
+        w.config.machine.zellij_sidebar = true;
+        let (_, review) = asking_review(&mut w);
+        let session = w
+            .store
+            .session_of(review.part_id.unwrap())
+            .unwrap()
+            .unwrap();
+        let (surface, before) = headwork::ops::sidebar::state_of(&w.store, &session.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.status, SidebarStatus::Pending);
+        run_tick(&mut w);
+        let after = w
+            .host
+            .shown_states()
+            .into_iter()
+            .rfind(|(at, _)| *at == surface)
+            .map(|(_, state)| state.status);
+        assert!(
+            after.is_some_and(|status| status != SidebarStatus::Pending),
+            "{after:?}"
+        );
     }
 
     #[test]

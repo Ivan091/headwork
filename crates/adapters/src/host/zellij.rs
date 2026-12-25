@@ -967,6 +967,17 @@ struct RawAttention {
 }
 
 impl ListedPane {
+    /// Whether this is the sidebar plugin's pane, told by its title or its plugin's URL.
+    fn is_sidebar(&self) -> bool {
+        let name = SIDEBAR_PLUGIN_FILE.trim_end_matches(".wasm");
+        self.is_plugin
+            && (self.title.contains(name)
+                || self
+                    .plugin_url
+                    .as_deref()
+                    .is_some_and(|url| url.contains(name)))
+    }
+
     const fn is_floating_plugin(&self) -> bool {
         self.is_plugin && self.is_floating
     }
@@ -1066,15 +1077,7 @@ pub fn parse_panes(text: &str) -> Result<Vec<ListedPane>, serde_json::Error> {
 ///
 /// Returns the parser's error.
 pub fn has_sidebar_pane(text: &str) -> Result<bool, serde_json::Error> {
-    let name = SIDEBAR_PLUGIN_FILE.trim_end_matches(".wasm");
-    Ok(parse_panes(text)?.iter().any(|pane| {
-        pane.is_plugin
-            && (pane.title.contains(name)
-                || pane
-                    .plugin_url
-                    .as_deref()
-                    .is_some_and(|url| url.contains(name)))
-    }))
+    Ok(parse_panes(text)?.iter().any(ListedPane::is_sidebar))
 }
 
 /// Cuts the lines of `zellij action dump-screen` into the pane's rows, `columns` cells each.
@@ -2195,10 +2198,12 @@ impl<R: Runner> Zellij<R> {
         tab: Option<u32>,
         blocked: bool,
     ) -> Result<(), HostError> {
-        let marks = self.tabbed() && self.sidebar.is_none();
-        let Some(tab) = tab.filter(|_| marks || !blocked) else {
+        let Some(tab) = tab else {
             return Ok(());
         };
+        if blocked && (!self.tabbed() || self.has_sidebar_in(session)?) {
+            return Ok(());
+        }
         let Some(listed) = self
             .tabs(session)?
             .into_iter()
@@ -2220,6 +2225,11 @@ impl<R: Runner> Zellij<R> {
             self.run_in_session(session, None, &["action", "rename-tab-by-id", &id, &wanted])
                 .map(drop),
         )
+    }
+
+    /// Whether `session` lists the sidebar's pane, which marks a blocked pane itself. Never without a sidebar.
+    fn has_sidebar_in(&self, session: &str) -> Result<bool, HostError> {
+        Ok(self.sidebar.is_some() && self.list_panes(session)?.iter().any(ListedPane::is_sidebar))
     }
 
     fn first_pane_of_layout(&self, session: &str, tab: Option<u32>) -> Result<u32, HostError> {
