@@ -69,17 +69,6 @@ const TITLE_HELP: &str = concat!(
     "Set it: absent, it is cut from the first clause of the text.",
 );
 
-/// The tools that write an item's fields: none takes `allow_ask`, which only the user sets.
-const ITEM_FIELD_TOOLS: &[&str] = &[
-    "backlog_add",
-    "backlog_edit",
-    "plan_add",
-    "plan_edit",
-    "analysis_brief",
-    "analysis_split",
-    "analysis_finish",
-];
-
 /// The backlog tools only an explorer (a task of kind `explore`, not a part), a lead and a part outside an exploration see and may call.
 const EXPLORER_TOOLS: &[&str] = &["backlog_add"];
 
@@ -763,16 +752,6 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "enum": MergeMode::WORDS,
                         "description": SPAWN_MERGE_HELP
                     },
-                    "allow_ask": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": concat!(
-                            "User-only commands the user explicitly asked this part to run, each exactly as asked; only ",
-                            "commands the user allowed you, its lead. The part's first action is the `Allow` ask for them: ",
-                            "the user taps again in its tab. Its brief may name only those user-only commands too, and ",
-                            "a part that names one runs in the main checkout under your kind, so only while you run there.",
-                        ),
-                    },
                 }),
                 &["slug", "brief"],
             )
@@ -1163,7 +1142,7 @@ impl<'a> Server<'a> {
             return self.release(&session, role, args);
         }
         self.check_explorer_tool(name, role)?;
-        self.check_arguments_and_home(name, args)?;
+        self.check_home(name)?;
         match name {
             plan if EPIC_TOOLS.contains(&plan) => self.epic_tool(plan, args),
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
@@ -1225,11 +1204,8 @@ impl<'a> Server<'a> {
         }
     }
 
-    /// Refuses a worker's call that writes the user's `allow_ask`, or that would act outside a sandbox home.
-    fn check_arguments_and_home(&self, name: &str, args: &Value) -> Result<()> {
-        if ITEM_FIELD_TOOLS.contains(&name) && args.get("allow_ask").is_some() {
-            bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
-        }
+    /// Refuses a worker's call that would act outside a sandbox home.
+    fn check_home(&self, name: &str) -> Result<()> {
         if SANDBOX_REFUSED_TOOLS.contains(&name) {
             super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
         }
@@ -2135,9 +2111,8 @@ impl<'a> Server<'a> {
             Some(after) => Some(self.part_of(lead, after)?.id),
             None => None,
         };
-        let allow_ask = allow_asks(args)?;
         let config = self.env.config;
-        let carries_go = brief_carries_go(args, &brief, config)?;
+        let carries_go = brief_carries_go(&brief, config);
         if carries_go && !lead.in_main {
             bail!(
                 "a part names a user-only command, which runs in the main checkout, but you, its lead, run in a worktree: \
@@ -2169,7 +2144,6 @@ impl<'a> Server<'a> {
             brief: &file,
             depends_on,
             permission_mode: PermissionMode::Auto,
-            allow_ask: &allow_ask,
             epic: None,
         };
         reap(self.store, &self.env)?;
@@ -2664,9 +2638,8 @@ fn text(args: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("`{key}` is required and must be a string"))
 }
 
-fn brief_carries_go(args: &Value, brief: &str, config: &headwork_core::Config) -> Result<bool> {
-    Ok(!allow_asks(args)?.is_empty()
-        || !user_go::named_user_only(brief, &config.all_user_only()).is_empty())
+fn brief_carries_go(brief: &str, config: &headwork_core::Config) -> bool {
+    !user_go::named_user_only(brief, &config.all_user_only()).is_empty()
 }
 
 fn spawn_flags(
@@ -2831,6 +2804,10 @@ fn flag(args: &Value, key: &str) -> bool {
 
 const PART_SPAWN_REMOVED: &[(&str, &str)] = &[
     (
+        "allow_ask",
+        "removed: the part asks the user itself with an `Allow` question; leave it out",
+    ),
+    (
         "decided_by",
         "removed: nobody records who chose the flags; leave it out",
     ),
@@ -2856,23 +2833,6 @@ fn reject_removed(args: &Value, removed: &[(&str, &str)]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// The `allow_ask` commands of a spawn or a part spawn: a list of strings, one string, or none.
-fn allow_asks(args: &Value) -> Result<Vec<String>> {
-    match args.get("allow_ask") {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| {
-                item.as_str()
-                    .map(str::to_owned)
-                    .context("`allow_ask` holds commands as strings")
-            })
-            .collect(),
-        Some(Value::String(command)) => Ok(vec![command.clone()]),
-        Some(_) => bail!("`allow_ask` is a list of commands"),
-    }
 }
 
 pub(super) fn to_text(value: &impl serde::Serialize) -> Result<String> {

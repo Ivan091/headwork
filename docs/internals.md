@@ -469,27 +469,26 @@ the table lists where the spelling differs.
 |---|---|---|
 | Go | none: only the user sets it | `backlog edit --go on\|off`, user only |
 | Sub-bullets | `notes: [..]` | `--note N`, repeated |
-| Allow-ask | `allow_ask: [..]` | `--allow-ask CMD`, repeated; neither changes the merge mode |
 | Usage grouping | `usage` `by`, same values as the CLI, `delegation` included | `usage --by` |
 | Board | `board` | `board --json`: the same object (`ops::board_json::board_value`): tasks with their effort, projects, asks, `gates`, `rc_leftovers` |
 
 A worker's `board` is scoped to its lead and parts; the CLI shows the whole machine.
 
-The spawn's user-only check (`core::user_go::check_go`, called from `ops::spawn`) refuses a brief or allow-ask that names a
-configured user-only command unless the kind is main-only. A task of kind `explore` without allow-asks is exempt: an
+The spawn's user-only check (`core::user_go::check_go`, called from `ops::spawn`) refuses a brief that names a
+configured user-only command unless the kind is main-only. A task of kind `explore` is exempt: an
 explorer edits nothing, and the `user_only` guard refuses the command itself for every task, so it may quote the name
-(`docs/decisions/2026-12-14-replan-loop.md`). An explorer with an allow-ask is still refused. `headwork release` is a
+(`docs/decisions/2026-12-14-replan-loop.md`). `headwork release` is a
 built-in pattern (`Config::all_allowable`): an `Allow` ask may name it without config, and naming it asks for no main-only
 kind, since it runs on GitHub. `plan_add`, `plan_edit` and
-`analysis_brief` run the same check on the planned brief, with the planned kind (default `code`), the item's project and no
-allow-asks, so the planner sees the refusal while it can still forbid the name (`never run \`x\``) or drop it.
+`analysis_brief` run the same check on the planned brief, with the planned kind (default `code`) and the item's project,
+so the planner sees the refusal while it can still forbid the name (`never run \`x\``) or drop it.
 
 ## Console tools
 
 A console session (role `console`, `headwork console`) or a desk session (role `desk`, `headwork desk`, whose writes are logged as actor `desk`) lists only the console tier of the MCP server, and every other
 session is refused it (`ops/mcp_console.rs`). Read: `board`, `inbox`, `status`, `item_show`, `item_output_show`,
 `item_output_list`, `backlog_list`, `migrate_list`, `job_status`, `log`, `usage`, `digest`. Outputs: `item_output_add` with `id` required. Backlog: `backlog_add` (`start` `go`, `analyze` or `idea`, else `[dispatch] planned_start`, default `go`; `brief` is the item's `plan.brief`, at most 20000 characters: with `go` the item is added with its plan, a `DeskPlan` move and the go in one transaction, a `Desk plan` `plan` output stores the brief, the pump runs and the reply says `#<id> started <task>`, `#<id> waits: <why>` or `#<id> failed: <error>`; an epic, a `For you` item, a main-only or unlisted kind or a turn the user did not type leaves an idea keeping the brief as `plan.brief`, with the reason in the reply; a user-only command in the brief refuses the add; `analyze` adds the idea then runs the analysis; the go is handled in `mcp_console::console_add` and on no `WritePath` because only it knows the session whose typed turn the guard checks, so the dashboard Add, the CLI and the worker tier have no `start`),
-`backlog_edit` (never `allow_ask`), `backlog_depend`, `backlog_undepend`, `backlog_start` (`now` starts an item never analyzed at once; `keep` starts it as a standing session), `backlog_analyze`, `backlog_later`, `backlog_block`, `backlog_unblock`, `backlog_reopen`, `backlog_retry`,
+`backlog_edit`, `backlog_depend`, `backlog_undepend`, `backlog_start` (`now` starts an item never analyzed at once; `keep` starts it as a standing session), `backlog_analyze`, `backlog_later`, `backlog_block`, `backlog_unblock`, `backlog_reopen`, `backlog_retry`,
 `backlog_cancel`, `backlog_order`, `backlog_read`. Tasks: `task_close` (`force` under the close rules), `task_keep`, `task_drop`,
 `task_cancel`, `queue`, `answer` (asks the tick raised only; a second answer to one ask is refused saying it was answered), `clean` and `reap` (`dry_run` required), `review_reopen`. Sessions: `desk_open` and `console_open` (optional `project`) each start a new, independent desk or console in the host through `ops::console::open`, never focusing a running one, return its title and log `session-open` as the caller; they refuse when the host is down or the project is unknown (naming the known ones). `desk_restart`, `console_restart` (`name`, `fresh`), `desk_close`, `console_close` (`name`) and `control_restart` start `ops::control` detached and the MCP tools log `session-control` (the CLI paths log only `detached`); an unknown `name` is refused with the live titles (`docs/decisions/2026-12-18-restart-control-sessions.md`). `update` (no arguments; desk and console only, a worker is refused) starts a detached `headwork update` through `ops::update::trigger` and logs `update-triggered` with `by` `desk` or `console`; the rules let the session call it only when the user asks in their own words (`docs/decisions/2026-12-21-update-reminder.md`). `release` (`update`, default true) starts a detached `headwork release` through `ops::release::start`, logged `release-asked`; here it needs a newest prompt the user typed (`Store::newest_prompt_typed`), and a worker of the `[update]` project has it too, on an `Allow` answer (`Store::release_allowed`; `docs/autoupdate.md`, "Releasing: `headwork release`"). The tick's `update` stage is the reminder: `ops::update::remind` raises or clears `update-available` and installs nothing.
 

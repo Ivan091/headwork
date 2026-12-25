@@ -660,9 +660,7 @@ pub enum MoveRefusal {
     #[error("it is for the user, not for an agent: there is no task to start")]
     PlannedForUser,
     /// A planned go for a main-only kind.
-    #[error(
-        "kind `{0}` is main only: it is analyzed first, so the analyzer plans its allowed commands"
-    )]
+    #[error("kind `{0}` is main only: it is analyzed first")]
     PlannedMainOnly(String),
     /// A planned go for a kind that is not started at once.
     #[error("kind `{0}` is not in `[dispatch] start_now_kinds`: it is analyzed first")]

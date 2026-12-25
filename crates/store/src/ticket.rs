@@ -312,8 +312,6 @@ pub struct ItemView {
     pub results_read_at: Option<String>,
     /// How many unread results it stands for: its own, and an epic's children's (`docs/backlog.md`, "Unread results").
     pub unread: usize,
-    /// The user-only commands the user allowed its task to ask for.
-    pub allow_ask: Vec<String>,
     /// Why the epic runner skipped this child while it still has no task, so the user starts it by hand; none otherwise.
     pub stalled: Option<String>,
 }
@@ -702,7 +700,6 @@ impl Store {
                         results_read_at: row.get(25)?,
                         keep: row.get(26)?,
                         unread: 0,
-                        allow_ask: Vec::new(),
                         stalled: None,
                     })
                 },
@@ -735,7 +732,6 @@ impl Store {
         view.reports = reports_of(conn, id)?;
         view.outputs = outputs_of(conn, id)?;
         view.unread = self.unread_count_of(id)?;
-        view.allow_ask = self.item_allow_ask(id)?;
         view.stalled = self
             .skipped_epic_children()?
             .into_iter()

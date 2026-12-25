@@ -697,7 +697,6 @@ fn a_stale_claim_is_linked_to_its_task_or_blocked_as_never_linked() {
         brief: &brief,
         depends_on: None,
         permission_mode: headwork_core::PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let (task, _) = headwork::ops::spawn::spawn(&mut rig.store, &env, &request).unwrap();
@@ -1455,7 +1454,6 @@ fn reconcile_links_a_task_by_the_id_prefix_whatever_its_words() {
         brief: &brief,
         depends_on: None,
         permission_mode: headwork_core::PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     headwork::ops::spawn::spawn(&mut rig.store, &env, &request).unwrap();
@@ -1518,7 +1516,6 @@ Done when tests pass.
             brief: &brief,
             depends_on: after,
             permission_mode: headwork_core::PermissionMode::Auto,
-            allow_ask: &[],
             epic: None,
         };
         let env = Env {

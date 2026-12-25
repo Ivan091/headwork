@@ -1,17 +1,14 @@
-//! What a spawn for a backlog item takes from the item: its planned holds and, for a main-only kind, its allowed commands.
+//! What a spawn for a backlog item takes from the item: its planned holds.
 
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::unwrap_in_result,
     reason = "tests fail loudly on an unexpected error"
 )]
 
 mod common;
 
-use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
@@ -22,10 +19,7 @@ use headwork_core::backlog::{MoveVia, TaskHolds};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest,
 };
-use headwork_store::{BacklogFilter, EventFilter, ItemPlan, ItemShape, Store, Task, TaskId};
-
-const COMMAND: &str = "scripts/publish.sh --video wheel";
-const OTHER: &str = "scripts/publish.sh --all";
+use headwork_store::{BacklogFilter, ItemPlan, ItemShape, Store, Task};
 
 struct World {
     home: Home,
@@ -116,18 +110,10 @@ fn add_item(w: &mut World, text: &str, migration: bool, scene: Option<&str>) -> 
         .id
 }
 
-fn allow(commands: &[&str]) -> Vec<String> {
-    commands
-        .iter()
-        .map(|command| (*command).to_owned())
-        .collect()
-}
-
 struct Start<'a> {
     slug: &'a str,
     kind: &'a str,
     holds: TaskHolds,
-    allow_ask: Vec<String>,
     epic: Option<Explored>,
     via: MoveVia,
 }
@@ -138,7 +124,6 @@ impl<'a> Start<'a> {
             slug,
             kind: "code",
             holds: TaskHolds::default(),
-            allow_ask: Vec::new(),
             epic: None,
             via: MoveVia::Spawn,
         }
@@ -166,7 +151,6 @@ fn start(w: &mut World, item: i64, start: &Start<'_>) -> anyhow::Result<Task> {
         brief: &brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &start.allow_ask,
         epic: start.epic,
     };
     let env = env_of!(w);
@@ -181,10 +165,6 @@ fn holds_of(w: &World, task: &Task) -> (bool, Option<String>) {
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .unwrap()
-}
-
-fn brief_of(task: &Task) -> String {
-    std::fs::read_to_string(&task.brief_path).unwrap()
 }
 
 #[test]
@@ -202,29 +182,6 @@ fn an_explorer_takes_none_of_the_items_planned_holds() {
     )
     .unwrap();
     assert_eq!(holds_of(&w, &task), (false, None));
-}
-
-#[test]
-fn an_analyze_start_takes_no_allowed_commands() {
-    let mut w = world();
-    let id = add_item(&mut w, "Publish the wheel video", false, None);
-    let env = env_of!(w);
-    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
-    let task = start(
-        &mut w,
-        id,
-        &Start {
-            epic: Some(Explored::Analysis(id)),
-            via: MoveVia::Analyze,
-            ..Start::new("analysis")
-        },
-    )
-    .unwrap();
-    assert!(
-        !brief_of(&task).contains("## First action"),
-        "{}",
-        brief_of(&task)
-    );
 }
 
 #[test]
@@ -264,181 +221,53 @@ fn the_requests_holds_join_the_items_planned_ones() {
 }
 
 #[test]
-fn the_requests_commands_come_first_and_the_items_follow_without_repeats() {
+fn a_second_planned_migration_is_held_while_the_first_runs() {
     let mut w = world();
-    let id = add_item(&mut w, "Publish the wheel video", false, None);
-    let env = env_of!(w);
-    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND, OTHER])).unwrap();
-    let task = start(
-        &mut w,
-        id,
-        &Start {
-            allow_ask: allow(&[OTHER]),
-            ..Start::new("publish")
-        },
-    )
-    .unwrap();
-    let brief = brief_of(&task);
-    let (other, command) = (brief.find(OTHER).unwrap(), brief.find(COMMAND).unwrap());
-    assert!(other < command, "{brief}");
-    assert_eq!(
-        brief.matches(OTHER).count(),
-        brief.matches(COMMAND).count(),
-        "{brief}"
+    let first = add_item(&mut w, "Add the first table", true, None);
+    let second = add_item(&mut w, "Add the second table", true, None);
+    let running = start(&mut w, first, &Start::new("first")).unwrap();
+    assert_ne!(
+        running.state,
+        headwork_core::TaskState::Queued,
+        "the first migration starts"
     );
-}
-
-#[test]
-fn a_kind_that_is_not_main_only_leaves_the_items_commands_out_and_logs_it() {
-    let mut w = world();
-    let id = add_item(&mut w, "Publish the wheel video", false, None);
-    let env = env_of!(w);
-    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
-    let task = start(
-        &mut w,
-        id,
-        &Start {
-            kind: "task",
-            ..Start::new("elsewhere")
-        },
-    )
-    .unwrap();
-    assert!(
-        !brief_of(&task).contains("## First action"),
-        "{}",
-        brief_of(&task)
-    );
-    let events = w
-        .store
-        .events(EventFilter {
-            task: Some(TaskId(task.id.0)),
-            limit: 50,
-        })
-        .unwrap();
-    let logged = events
-        .iter()
-        .find(|event| event.kind == "item-allow-ask-skipped")
-        .expect("the skipped event");
-    assert_eq!(logged.data["item"], id);
-    assert_eq!(logged.data["kind"], "task");
-    assert_eq!(logged.data["commands"], 1);
-    let project = ProjectName::new("demo").unwrap();
-    let left =
-        backlog::item_commands(&w.store, &w.config, &project, "task", id, MoveVia::Spawn).unwrap();
-    assert_eq!(
-        left.left_out_note(id, &project, "task").unwrap(),
-        format!("item #{id}'s allowed commands were left out: kind task is not main-only in demo")
-    );
-}
-
-#[test]
-fn a_headwork_release_may_be_allowed_on_any_kind_that_has_its_tool() {
-    let mut w = world();
-    w.config.update.project = ProjectName::new("demo").unwrap();
-    let id = add_item(&mut w, "Release it", false, None);
-    let mut plan = headwork_store::BacklogEdit::default();
-    plan.plan.task_kind = Some("task".to_owned());
-    let release = headwork_core::release::COMMAND;
-    let env = env_of!(w);
-    backlog::edit_with_allow_ask(&mut w.store, &env, id, &plan, Some(&allow(&[release]))).unwrap();
-    let project = ProjectName::new("demo").unwrap();
-    for (kind, taken) in [("task", 1), ("code", 1), ("explore", 0), ("review", 0)] {
-        let found = backlog::item_commands(&w.store, &w.config, &project, kind, id, MoveVia::Spawn)
-            .unwrap();
-        assert_eq!(
-            (found.commands.len(), found.left_out),
-            (taken, 1 - taken),
-            "{kind}"
-        );
-    }
-    let env = env_of!(w);
-    let mixed = allow(&[release, COMMAND]);
-    assert!(
-        backlog::set_allow_ask(&mut w.store, &env, id, &mixed).is_err(),
-        "other commands still need a main-only kind"
-    );
-    w.config.update.project = ProjectName::new("headwork").unwrap();
-    let env = env_of!(w);
-    assert!(
-        backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[release])).is_err(),
-        "another project's task has no release tool"
-    );
-}
-
-#[test]
-fn an_explicit_allow_ask_on_a_kind_that_is_not_main_only_is_still_refused() {
-    let mut w = world();
-    let id = add_item(&mut w, "Publish the wheel video", false, None);
-    let error = start(
-        &mut w,
-        id,
-        &Start {
-            kind: "task",
-            allow_ask: allow(&[COMMAND]),
-            ..Start::new("refused")
-        },
-    )
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("main-only"), "{error:#}");
-}
-
-#[test]
-fn the_cli_accepts_merge_auto_for_an_item_with_commands() {
-    let dir = common::tempdir();
-    let root = dir.path().join("home");
-    std::fs::create_dir(&root).unwrap();
-    std::fs::create_dir(dir.path().join("demo")).unwrap();
-    std::fs::write(
-        root.join("config.toml"),
-        format!(
-            "[machine]\n\n[project.demo]\nmain = \"{}\"\nuser_only = [\"scripts/publish.sh\"]\nmain_only = [\"code\"]\n",
-            forward(&dir.path().join("demo"))
-        ),
-    )
-    .unwrap();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_headwork"))
-            .current_dir(dir.path())
-            .args(args)
-            .env("HEADWORK_HOME", &root)
-            .env("HEADWORK_CLAUDE_JSON", dir.path().join(".claude.json"))
-            .env("HEADWORK_CLAUDE_DIR", dir.path().join(".claude"))
-            .env_remove("HEADWORK_ROLE")
-            .env_remove("HEADWORK_SESSION")
-            .output_logged()
-            .unwrap()
-    };
-    assert!(
-        run(&["backlog", "add", "demo", "Publish the wheel video"])
-            .status
-            .success()
-    );
-    assert!(
-        run(&["backlog", "edit", "1", "--allow-ask", COMMAND])
-            .status
-            .success()
-    );
-    let brief = dir.path().join("brief.md");
+    let brief = w.home.root().join("second-brief.md");
     std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
-    let brief = forward(&brief);
-    let refused = run(&[
-        "spawn",
-        "demo",
-        "publish",
-        &brief,
-        "--kind",
-        "code",
-        "--backlog",
-        "1",
-        "--merge",
-        "auto",
-        "--review",
-        "2",
-    ]);
-    let text = String::from_utf8_lossy(&refused.stdout).into_owned();
+    let request = SpawnRequest {
+        holds: TaskHolds::default(),
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new("second").unwrap(),
+            kind: "code".to_owned(),
+            model: None,
+            effort: None,
+            in_main: true,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: MergeMode::Ask,
+        },
+        brief: &brief,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        epic: None,
+    };
+    let env = env_of!(w);
+    let held =
+        backlog::spawn_linked(&mut w.store, &env, &request, Some(second), MoveVia::Spawn).unwrap();
+    assert_eq!(
+        held.task.state,
+        headwork_core::TaskState::Queued,
+        "{:?}",
+        held.pumped
+    );
     assert!(
-        text.contains("demo-publish"),
-        "allowed commands do not refuse merge auto: {text} {}",
-        String::from_utf8_lossy(&refused.stderr)
+        held.pumped.iter().any(|line| matches!(
+            &line.outcome,
+            headwork::ops::spawn::Outcome::Waiting { reason } if reason.contains("start-held")
+        )),
+        "{:?}",
+        held.pumped
     );
 }

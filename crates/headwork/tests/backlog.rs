@@ -247,7 +247,6 @@ fn request<'a>(brief: &'a Path, slug: &str) -> SpawnRequest<'a> {
         brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     }
 }

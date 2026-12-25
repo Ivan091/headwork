@@ -153,7 +153,6 @@ struct EditBody {
     migration: Option<bool>,
     scene: Option<String>,
     keep: Option<bool>,
-    allow_ask: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -269,14 +268,9 @@ impl WriteAction {
             }
             WritePath::Edit { id } => {
                 let edit: EditBody = serde_json::from_slice(body).map_err(bad)?;
-                let allow_ask = edit.allow_ask.clone();
-                for command in allow_ask.iter().flatten() {
-                    limit(LimitedField::Command, command)?;
-                }
                 Ok(Self::Edit {
                     id,
                     edit: Box::new(edit.into_edit()?),
-                    allow_ask,
                 })
             }
             WritePath::Depend { id } => {

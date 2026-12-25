@@ -308,7 +308,7 @@ fn backlog_edit_never_takes_allowed_commands_or_go() {
         &json!({ "id": id, "allow_ask": ["rm -rf x"] }),
     );
     assert!(
-        is_error && text.contains(headwork_store::ALLOW_ASK_USER_ONLY),
+        is_error && text.contains("unknown field `allow_ask`"),
         "{text}"
     );
     let (is_error, text) = w.console("backlog_edit", &json!({ "id": id, "go": true }));

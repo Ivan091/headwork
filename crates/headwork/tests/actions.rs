@@ -755,7 +755,6 @@ fn spawn_waiting(
         brief: &brief,
         depends_on,
         permission_mode: headwork_core::PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     backlog::spawn_linked(&mut w.store, &env, &request, Some(id), MoveVia::Spawn)
@@ -1655,7 +1654,6 @@ fn spawn_kind(
         brief: &brief,
         depends_on: None,
         permission_mode: headwork_core::PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     headwork::ops::spawn::spawn_shaped(&mut w.store, &env, &request, shape)

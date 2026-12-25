@@ -140,7 +140,6 @@ impl World {
             brief: &self.brief,
             depends_on: None,
             permission_mode: PermissionMode::Auto,
-            allow_ask: &[],
             epic: None,
         };
         let env = env!(self);
@@ -468,7 +467,6 @@ fn spawn_park_resume_round_trip() {
                 brief: &w.brief,
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
-                allow_ask: &[],
                 epic: None,
             },
         )
@@ -2432,7 +2430,6 @@ fn spawned_task(w: &mut World, slug: &str) -> Task {
         brief: &w.brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let env = env!(w);

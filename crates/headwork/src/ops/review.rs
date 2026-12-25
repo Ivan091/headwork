@@ -279,7 +279,6 @@ pub(super) fn spawn_reviewer(
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let parent = reviewer_parent(lead)?;

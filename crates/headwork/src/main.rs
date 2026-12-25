@@ -1386,17 +1386,6 @@ enum BacklogAction {
         /// Whether the item's task starts as a standing session (`on`); `off` clears it. Only the user's own flag.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         keep: Option<String>,
-        /// A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user
-        /// sets it.
-        #[arg(
-            long = "allow-ask",
-            value_name = "COMMAND",
-            conflicts_with = "no_allow_ask"
-        )]
-        allow_ask: Vec<String>,
-        /// Clear the item's allowed commands; only the user sets them.
-        #[arg(long)]
-        no_allow_ask: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1742,10 +1731,6 @@ struct SpawnArgs {
     /// Start only after this task is merged.
     #[arg(long)]
     after: Option<String>,
-    /// A user-only command the user asked this worker to run, exactly as the user asked for it; repeatable. The
-    /// worker's first action is the `Allow` ask for it, and it runs the command only after the user's tap.
-    #[arg(long = "allow-ask", value_name = "COMMAND")]
-    allow_ask: Vec<String>,
     /// The task adds a numbered store migration: it does not start while another live task of the project plans one.
     #[arg(long)]
     migration: bool,
@@ -1754,8 +1739,7 @@ struct SpawnArgs {
     scene: Option<String>,
     /// The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task,
     /// and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as
-    /// `task_lost` or `partial` (a respawn). The link also brings the item's planned migration, scene and allowed commands
-    /// (the commands only for a kind that is main-only in the project).
+    /// `task_lost` or `partial` (a respawn). The link also brings the item's planned migration and scene.
     #[arg(long, value_name = "ID")]
     backlog: Option<i64>,
     /// Print JSON instead of text.
@@ -2995,23 +2979,6 @@ fn refuse_removed_spawn_flags(args: &SpawnArgs) -> Result<()> {
     Ok(())
 }
 
-fn item_spawn_commands(
-    store: &Store,
-    ctx: &Ctx<'_>,
-    project: &ProjectName,
-    kind: &str,
-    item: i64,
-) -> Result<headwork::ops::backlog::ItemCommands> {
-    headwork::ops::backlog::item_commands(
-        store,
-        ctx.config,
-        project,
-        kind,
-        item,
-        headwork_core::backlog::MoveVia::Spawn,
-    )
-}
-
 fn spawn_dependency(store: &Store, after: Option<&str>) -> Result<Option<TaskId>> {
     after
         .map(|name| {
@@ -3037,14 +3004,6 @@ fn spawn_command(
         .config
         .project(&project)
         .is_some_and(|config| config.is_main_only(&kind));
-    let item_commands = args
-        .backlog
-        .map(|id| item_spawn_commands(store, ctx, &project, &kind, id))
-        .transpose()?;
-    let left_out_note = args
-        .backlog
-        .zip(item_commands)
-        .and_then(|(id, stored)| stored.left_out_note(id, &project, &kind));
     let flags = headwork::ops::flags::resolve(
         &kind,
         args.ask_close.then_some(CloseMode::Confirm),
@@ -3069,7 +3028,6 @@ fn spawn_command(
         brief: &args.brief,
         depends_on,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &args.allow_ask,
         epic: None,
         holds: TaskHolds::new(args.migration, args.scene.as_deref()),
     };
@@ -3102,15 +3060,11 @@ fn spawn_command(
                 "task": spawned.task,
                 "queue": spawned.pumped,
                 "backlog_unlinked": spawned.unlinked,
-                "allow_ask_left_out": left_out_note,
                 "wip_over": warning,
             }),
         )?;
     } else {
         writeln!(out, "{} {}", spawned.task.name, spawned.task.state)?;
-        if let Some(note) = &left_out_note {
-            writeln!(out, "{note}")?;
-        }
         if let Some(text) = &warning {
             writeln!(out, "{text}")?;
         }
@@ -3534,11 +3488,8 @@ fn backlog_change_command(
             migration,
             scene,
             keep,
-            allow_ask,
-            no_allow_ask,
             json,
         } => {
-            let allowed = (no_allow_ask || !allow_ask.is_empty()).then_some(allow_ask);
             let plan = headwork_store::ItemPlan {
                 migration: migration.map(|word| word == "on"),
                 scene,
@@ -3568,12 +3519,7 @@ fn backlog_change_command(
                     parent.map(Some)
                 },
             };
-            (
-                act(&mut |env| {
-                    list::edit_with_allow_ask(store, env, id, &edit, allowed.as_deref())
-                })?,
-                json,
-            )
+            (act(&mut |env| list::edit(store, env, id, &edit))?, json)
         }
         BacklogAction::List(_)
         | BacklogAction::Show { .. }

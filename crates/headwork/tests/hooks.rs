@@ -183,7 +183,6 @@ fn world_flagged(
         brief: &brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let env = Env {
@@ -1463,7 +1462,7 @@ fn a_raw_release_dispatch_is_refused_for_the_update_project_only() {
 }
 
 #[test]
-fn the_first_action_ask_of_a_spawn_grants_its_command() {
+fn a_worker_ask_grants_its_command_only_on_allow_it() {
     let mut w = world("enforce = true", false);
     w.start();
     let question = "Allow demo-sand to run `scripts/publish.sh --all`?";
@@ -1482,7 +1481,7 @@ fn the_first_action_ask_of_a_spawn_grants_its_command() {
         assert_eq!(
             w.pre("AskUserQuestion", &asked),
             HookReply::default(),
-            "the rendered ask passes the ask checks"
+            "the ask passes the ask checks"
         );
         w.hook(
             HookEvent::PostToolUse,
@@ -4352,7 +4351,7 @@ fn a_part_of_a_worktree_lead_carries_no_user_only_command() {
     );
     let (is_error, text) = part_spawn(
         &mut w,
-        &json!({ "slug": "ship", "brief": "Publish.", "allow_ask": ["scripts/publish.sh --all"] }),
+        &json!({ "slug": "ship", "brief": "Run `scripts/publish.sh --all`." }),
     );
     assert!(
         is_error && text.contains("main checkout"),
@@ -4394,11 +4393,7 @@ fn a_part_carries_only_the_user_only_commands_its_lead_was_allowed() {
     );
     let (is_error, text) = part_spawn(
         &mut w,
-        &json!({
-            "slug": "ship",
-            "brief": "Publish the build.",
-            "allow_ask": ["scripts/publish.sh --all"],
-        }),
+        &json!({ "slug": "ship", "brief": "Publish with `scripts/publish.sh --all`." }),
     );
     assert!(!is_error, "the lead was allowed it: {text}");
     let part = part_named(&w, "sand-ship");
@@ -4406,15 +4401,27 @@ fn a_part_carries_only_the_user_only_commands_its_lead_was_allowed() {
         part.in_main && part.kind == "publish",
         "it runs in the main checkout under its lead's kind"
     );
-    let brief = std::fs::read_to_string(w.home.brief_path(&part.name)).unwrap();
-    assert!(
-        brief.contains("## First action: the user's go")
-            && brief.contains("run `scripts/publish.sh --all`?"),
-        "the part asks the user itself: {brief}"
-    );
     assert!(
         w.store.user_only_allowed(part.id).unwrap().is_empty(),
         "the lead's go is not the part's"
+    );
+}
+
+#[test]
+fn part_spawn_refuses_the_removed_allow_ask_argument() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let (is_error, text) = part_spawn(
+        &mut w,
+        &json!({ "slug": "ship", "brief": "Ship it.", "allow_ask": ["scripts/publish.sh --all"] }),
+    );
+    assert!(
+        is_error && text.contains("`allow_ask` is removed: the part asks the user itself"),
+        "{text}"
+    );
+    assert!(
+        w.store.find_task("demo-sand-ship").unwrap().is_none(),
+        "no part was made"
     );
 }
 
@@ -6502,24 +6509,11 @@ fn merge_auto_in_a_prompt_stands_at_every_review_level() {
 }
 
 #[test]
-fn a_task_with_allowed_asks_merges_on_auto_and_the_review_words_leave_the_mode_alone() {
+fn the_review_words_leave_an_auto_merge_alone() {
     let mut w = merge_world(Some(Level::Standard));
     w.start();
-    w.store
-        .append_event(
-            Actor::User,
-            Some(w.task.id),
-            None,
-            headwork_store::EVENT_ALLOW_ASK,
-            &json!({ "commands": ["scripts/publish.sh"] }),
-        )
-        .unwrap();
     merge_prompt(&mut w, "merge auto");
-    assert_eq!(
-        merge_of(&w),
-        MergeMode::Auto,
-        "allowed asks do not hold the merge"
-    );
+    assert_eq!(merge_of(&w), MergeMode::Auto);
     let text = merge_prompt(&mut w, "no review");
     assert!(!text.contains("back to ask"), "{text}");
     assert_eq!(
@@ -10174,7 +10168,6 @@ fn pr_reply_answers_a_routed_comment_only_for_the_task_it_is_routed_to() {
         brief: &brief,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     let env = Env {

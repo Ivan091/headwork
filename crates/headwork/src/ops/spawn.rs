@@ -2,15 +2,14 @@
 //!
 //! The brief holds the task only; the worker rules reach the session through the plugin's hooks.
 //!
-//! A spawn with `--allow-ask` commands appends the worker's first action, the `Allow` ask for them, to the brief. A
-//! brief or allow-ask that names a user-only command under a kind that is not main-only is refused before the task
+//! A brief that names a user-only command under a kind that is not main-only is refused before the task
 //! exists (`headwork_core::user_go`). A brief of kind `explore` without a `Writes:` path under `[hooks] brief_writable` is
 //! refused as `explore-no-report`, unless the task is a part of an exploration.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use headwork_core::backlog::{MoveVia, TaskHolds};
+use headwork_core::backlog::TaskHolds;
 use headwork_core::config::{EXPLORE_KIND, TaskVars};
 use headwork_core::lifecycle::Trigger;
 use headwork_core::user_go::{self, GoFacts};
@@ -18,7 +17,7 @@ use headwork_core::{PermissionMode, Role, SessionState, TaskName, TaskRequest, T
 use headwork_store::{NewSession, NewTask, Store, StoreError, Task, TaskId};
 use serde::Serialize;
 
-use super::backlog::item_defaults;
+use super::backlog::item_holds;
 use super::explore;
 use super::place::{self, Opening};
 use super::{Env, launch, slashed};
@@ -34,8 +33,6 @@ pub struct SpawnRequest<'a> {
     pub depends_on: Option<TaskId>,
     /// The permission mode its sessions start in.
     pub permission_mode: PermissionMode,
-    /// User-only commands the user asked a worker to run: the worker's first action is the `Allow` ask for them.
-    pub allow_ask: &'a [String],
     /// The item an explorer is spawned for, recorded on the task: an epic it plans (`docs/backlog.md`, section 12) or an
     /// item it analyzes (section 15).
     pub epic: Option<Explored>,
@@ -110,8 +107,7 @@ pub fn spawn(
 
 /// [`spawn`] for a task linked to backlog item `item`: an exploration then needs no `Writes:` report path.
 ///
-/// The request is joined with the item's planned holds and allowed commands (`item_defaults`) before the task exists.
-/// Commands left out for a kind that is not main-only are logged as `item-allow-ask-skipped` on the task.
+/// The request is joined with the item's planned holds (`item_holds`) before the task exists.
 ///
 /// # Errors
 ///
@@ -121,30 +117,13 @@ pub fn spawn_on_item(
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
     item: i64,
-    via: MoveVia,
 ) -> Result<(Task, Vec<Pumped>)> {
-    let defaults = item_defaults(store, env.config, new, item, via)?;
     let merged = SpawnRequest {
-        holds: defaults.holds,
-        allow_ask: &defaults.allow_ask,
+        holds: item_holds(store, new, item)?,
         ..new.clone()
     };
     let shape = TaskShape::Lead;
-    let spawned = spawn_checked(store, env, &merged, shape, true)?;
-    if defaults.left_out > 0 {
-        store.append_event(
-            env.actor,
-            Some(spawned.0.id),
-            None,
-            "item-allow-ask-skipped",
-            &serde_json::json!({
-                "item": item,
-                "kind": new.request.kind,
-                "commands": defaults.left_out,
-            }),
-        )?;
-    }
-    Ok(spawned)
+    spawn_checked(store, env, &merged, shape, true)
 }
 
 /// Creates the task in the given shape, copies its brief, and runs the queue: [`spawn`] for a top-level task, a lead's
@@ -224,22 +203,16 @@ fn spawn_checked(
     if new.request.kind == EXPLORE_KIND && !matches!(shape, TaskShape::Part { .. }) {
         explore::check_report(env, &brief, linked || new.epic.is_some())?;
     }
-    let asks = match env.config.project(&new.request.project) {
-        Some(project) => user_go::check_go(&GoFacts {
+    if let Some(project) = env.config.project(&new.request.project) {
+        user_go::check_go(&GoFacts {
             project: &new.request.project,
             main_only: &project.main_only,
             user_only: &env.config.all_allowable(),
             kind: &new.request.kind,
             brief: &brief,
-            allow_ask: new.allow_ask,
             lead_allowed: lead_allowed.as_deref(),
-        })?,
-        None => Vec::new(),
-    };
-    let brief = match user_go::first_action(&name, &asks) {
-        section if section.is_empty() => brief,
-        section => format!("{}\n\n{section}", brief.trim_end()),
-    };
+        })?;
+    }
     keeps_brief(&brief_path, &brief)?;
     let task = store.create_task(
         env.config,
@@ -254,17 +227,6 @@ fn spawn_checked(
         env.actor,
     )?;
     record_origin(store, env, task.id, new)?;
-    let task = store.task(task.id)?;
-    if !asks.is_empty() {
-        let commands: Vec<&str> = asks.iter().map(user_go::AllowAsk::command).collect();
-        store.append_event(
-            env.actor,
-            Some(task.id),
-            None,
-            headwork_store::EVENT_ALLOW_ASK,
-            &serde_json::json!({ "commands": commands }),
-        )?;
-    }
     if let Some(parent) = brief_path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;

@@ -3576,7 +3576,6 @@ fn spawn_as_user(store: &mut Store, env: &Env<'_>, args: &Value) -> anyhow::Resu
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
         epic: None,
     };
     headwork::ops::close::reap(store, env)?;

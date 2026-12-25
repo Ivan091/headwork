@@ -10,14 +10,14 @@ use headwork_core::backlog::{
     analysis_slug, block_note_from_error, check_length, child_refusal, clean_note, item_brief,
     item_slug, runner_brief,
 };
-use headwork_core::config::{ProjectConfig, REVIEW_KIND};
+use headwork_core::config::ProjectConfig;
 use headwork_core::wip::ColumnKey;
 use headwork_core::{
     Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState, user_go,
 };
 use headwork_store::{
-    ALLOW_ASK_USER_ONLY, BacklogEdit, BacklogFilter, BacklogMove, DeskPlan, DeskPlanRequest,
-    ItemPlan, ItemShape, PlannedAdd, Store, Task, TaskId,
+    BacklogEdit, BacklogFilter, BacklogMove, DeskPlan, DeskPlanRequest, ItemPlan, ItemShape,
+    PlannedAdd, Store, Task, TaskId,
 };
 use serde::Serialize;
 
@@ -1795,26 +1795,6 @@ pub fn edit_for(
     edit: &BacklogEdit,
     task: Option<TaskId>,
 ) -> Result<Change> {
-    apply_edit(store, env, id, edit, task, StoredCommands::Check)
-}
-
-/// Whether an edit is held to the allowed commands the item already stores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoredCommands {
-    /// The edit's resulting kind and project must suit the stored commands.
-    Check,
-    /// The caller replaces or clears the commands in the same change and has checked them.
-    Replaced,
-}
-
-fn apply_edit(
-    store: &mut Store,
-    env: &Env<'_>,
-    id: i64,
-    edit: &BacklogEdit,
-    task: Option<TaskId>,
-    stored: StoredCommands,
-) -> Result<Change> {
     check_edit_lengths(edit)?;
     check_keep_plan(env, &edit.plan)?;
     let mut edit = edit.clone();
@@ -1845,216 +1825,22 @@ fn apply_edit(
         ))
         .into());
     }
-    if stored == StoredCommands::Check && (edit.project.is_some() || edit.plan.task_kind.is_some())
-    {
-        let commands = store.item_allow_ask(id)?;
-        if !commands.is_empty() {
-            require_kind_for_commands(store, env, id, Some(&edit), &commands)?;
-        }
-    }
     let item = store.edit_backlog_item_for(id, &edit, env.actor, task)?;
     Ok(changed(&[item]))
 }
 
-/// Sets the user-only commands item `id`'s task may ask the user to allow.
-///
-/// They replace the earlier ones and none clears them. Only the user sets them, and each command must be one line
-/// without backticks that runs a configured user-only command.
-///
-/// # Errors
-///
-/// Refuses when the actor is not the user, a command is malformed or runs no user-only command, a non-empty list is set on
-/// an item whose planned kind is not main-only in its project, or the project is not one headwork runs. Fails when the item
-/// is unknown or the store fails.
-pub fn set_allow_ask(
-    store: &mut Store,
-    env: &Env<'_>,
-    id: i64,
-    commands: &[String],
-) -> Result<Change> {
-    let commands = check_allow_ask(store, env, id, None, commands)?;
-    let item = store.set_item_allow_ask(id, &commands, env.actor)?;
-    Ok(changed(&[item]))
-}
-
-/// Checks the allowed commands for item `id` without writing: the actor, each command's form, and the item's planned kind.
-///
-/// `edit` is the change that goes with them, whose project and kind count. An empty list always passes.
-fn check_allow_ask(
-    store: &Store,
-    env: &Env<'_>,
-    id: i64,
-    edit: Option<&BacklogEdit>,
-    commands: &[String],
-) -> Result<Vec<String>> {
-    if env.actor != Actor::User {
-        return Err(Refusal::guard(ALLOW_ASK_USER_ONLY.to_owned()).into());
-    }
-    let user_only = env.config.all_allowable();
-    let commands = commands
-        .iter()
-        .map(|command| user_go::check_allow_ask(command, &user_only))
-        .collect::<Result<Vec<_>, _>>()?;
-    if commands.is_empty() {
-        return Ok(commands);
-    }
-    require_kind_for_commands(store, env, id, edit, &commands)?;
-    Ok(commands)
-}
-
-/// Whether a task of `kind` in `project` may ask the user to allow `command`: any command on a main-only kind, and
-/// `headwork release` on a kind of `[update] project` that has the `release` tool.
-fn may_ask_for(config: &Config, project: &str, kind: &str, command: &str) -> bool {
-    let main_only = config.projects.iter().any(|(name, project_config)| {
-        name.as_str() == project && project_config.is_main_only(kind)
-    });
-    main_only
-        || (project == config.update.project.as_str()
-            && ![EXPLORE_KIND, REVIEW_KIND].contains(&kind)
-            && user_go::runs_on_any_kind(command, &config.all_allowable()))
-}
-
-/// Refuses unless the kind item `id` plans, after `edit`, may ask for each of `commands` ([`may_ask_for`]).
-fn require_kind_for_commands(
-    store: &Store,
-    env: &Env<'_>,
-    id: i64,
-    edit: Option<&BacklogEdit>,
-    commands: &[String],
-) -> Result<()> {
-    let item = store.backlog_item(id)?;
-    let project = edit.and_then(|edit| edit.project.as_deref()).map_or_else(
-        || item.draft.project.clone(),
-        |project| project.trim().to_owned(),
-    );
-    let kind = match edit.and_then(|edit| edit.plan.task_kind.clone()) {
-        Some(kind) => kind,
-        None => planned_kind(store.backlog_plan(id)?.task_kind),
-    };
-    planned_item_project(env.config, &project)?;
-    if !commands
-        .iter()
-        .all(|command| may_ask_for(env.config, &project, &kind, command))
-    {
-        return Err(Refusal::guard(format!(
-            "#{id} plans kind `{kind}`, which is not main-only in {project}, and allowed commands only work for main-only \
-             kinds: clear the allowed commands (`backlog edit {id} --no-allow-ask`) or pick a main-only kind"
-        ))
-        .into());
-    }
-    Ok(())
-}
-
-/// Changes an item and, when `commands` is given, sets its allowed commands.
-///
-/// The commands are checked first, then written in two steps: the edit, then the commands. A refused command or edit
-/// leaves both unchanged; if the second write fails after the edit was saved, the error says so.
-///
-/// # Errors
-///
-/// As [`edit`] and [`set_allow_ask`].
-pub fn edit_with_allow_ask(
-    store: &mut Store,
-    env: &Env<'_>,
-    id: i64,
-    edit_body: &BacklogEdit,
-    commands: Option<&[String]>,
-) -> Result<Change> {
-    let Some(commands) = commands else {
-        return edit(store, env, id, edit_body);
-    };
-    let checked = check_allow_ask(store, env, id, Some(edit_body), commands)?;
-    apply_edit(store, env, id, edit_body, None, StoredCommands::Replaced)?;
-    let item = store
-        .set_item_allow_ask(id, &checked, env.actor)
-        .map_err(|error| {
-            anyhow::Error::new(error).context(format!(
-                "the edit of #{id} was saved but its allowed commands were not"
-            ))
-        })?;
-    Ok(changed(&[item]))
-}
-
-/// The allowed commands a start for a backlog item takes from the item, and how many it leaves out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ItemCommands {
-    /// The item's allowed commands the start takes: all of them for a kind that is main-only in
-    /// the project; else only `headwork release`, on a kind that has its tool.
-    pub commands: Vec<String>,
-    /// How many of the item's allowed commands the start left out because its kind is not main-only in the project.
-    pub left_out: usize,
-}
-
-impl ItemCommands {
-    /// The sentence for the result of a spawn that left commands out, or `None` when none were.
-    #[must_use]
-    pub fn left_out_note(&self, item: i64, project: &ProjectName, kind: &str) -> Option<String> {
-        (self.left_out > 0).then(|| {
-            format!("item #{item}'s allowed commands were left out: kind {kind} is not main-only in {project}")
-        })
-    }
-}
-
-/// The allowed commands item `item` gives a start of `kind` in `project`.
-///
-/// Its user-set ones when `kind` is main-only there (the rule of the user-go check), else none, counted in
-/// [`ItemCommands::left_out`]. An analyzer's start (`MoveVia::Analyze`) takes none and leaves none out.
-///
-/// # Errors
-///
-/// Fails when the item is unknown or the store fails.
-pub fn item_commands(
-    store: &Store,
-    config: &Config,
-    project: &ProjectName,
-    kind: &str,
-    item: i64,
-    via: MoveVia,
-) -> Result<ItemCommands> {
-    let stored = if via == MoveVia::Analyze {
-        Vec::new()
-    } else {
-        store.item_allow_ask(item)?
-    };
-    let all = stored.len();
-    let commands: Vec<String> = stored
-        .into_iter()
-        .filter(|command| may_ask_for(config, project.as_str(), kind, command))
-        .collect();
-    Ok(ItemCommands {
-        left_out: all - commands.len(),
-        commands,
-    })
-}
-
-/// What a start for a backlog item runs with: the request's start holds and allowed commands joined with the item's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ItemDefaults {
-    /// The start holds.
-    pub(crate) holds: TaskHolds,
-    /// The allowed commands.
-    pub(crate) allow_ask: Vec<String>,
-    /// How many of the item's allowed commands were left out ([`ItemCommands::left_out`]).
-    pub(crate) left_out: usize,
-}
-
-/// The start holds and the allowed commands of a task spawned for `item`: the request's own, joined with what the item
-/// holds. An explorer's task (the request names an epic) takes none of the item's planned holds, and an analyzer's start
-/// none of its allowed commands. The item's commands come only for a main-only kind ([`item_commands`]). Commands keep
-/// their order, the request's first, without repeats.
+/// The start holds of a task spawned for `item`: the request's own, joined with what the item plans. An explorer's task
+/// (the request names an epic) takes none of the item's planned holds.
 ///
 /// # Errors
 ///
 /// Fails when the store does.
-pub(crate) fn item_defaults(
+pub(crate) fn item_holds(
     store: &Store,
-    config: &Config,
     request: &SpawnRequest<'_>,
     item: i64,
-    via: MoveVia,
-) -> Result<ItemDefaults> {
+) -> Result<TaskHolds> {
     let mut holds = request.holds.clone();
-    let mut allow_ask = request.allow_ask.to_vec();
     if request.epic.is_none() {
         let planned = super::holds::plan_holds(&store.backlog_plan(item)?);
         holds.migration |= planned.migration;
@@ -2062,24 +1848,7 @@ pub(crate) fn item_defaults(
             holds.scene = planned.scene;
         }
     }
-    let stored = item_commands(
-        store,
-        config,
-        &request.request.project,
-        &request.request.kind,
-        item,
-        via,
-    )?;
-    for command in stored.commands {
-        if !allow_ask.contains(&command) {
-            allow_ask.push(command);
-        }
-    }
-    Ok(ItemDefaults {
-        holds,
-        allow_ask,
-        left_out: stored.left_out,
-    })
+    Ok(holds)
 }
 
 /// Refuses `--after` for an item whose order comes from item dependencies.
@@ -2153,7 +1922,7 @@ pub fn spawn_linked(
         _ => false,
     };
     let spawned = match item {
-        Some(id) => spawn_on_item(store, env, request, id, via),
+        Some(id) => spawn_on_item(store, env, request, id),
         None => spawn(store, env, request),
     };
     let (task, pumped) = match spawned {
