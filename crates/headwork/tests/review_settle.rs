@@ -295,3 +295,28 @@ fn a_dropped_finding_leaves_the_decided_for_you_list() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(w.store().digest_decided(24).unwrap().len(), 0);
 }
+
+#[test]
+fn dropping_the_last_finding_awaiting_a_verdict_hands_the_review_back_to_the_lead() {
+    let w = world(&[Resolution::Fixed, Resolution::Disputed]);
+    let mut store = w.store();
+    store
+        .move_review(w.review, ReviewTrigger::Resolve, true, false, Actor::Worker)
+        .unwrap();
+    store
+        .resolve_finding(
+            w.findings[0],
+            Resolution::FixRejected,
+            Some("still racy"),
+            false,
+            FindingBy::Reviewer,
+            Actor::Hook,
+        )
+        .unwrap();
+    drop(store);
+    assert_eq!(w.state(), ReviewState::Rechecking);
+    let id = w.findings[1].to_string();
+    let output = w.run(&["review", "drop", &id, "--note", "not an issue"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(w.state(), ReviewState::Delivered);
+}

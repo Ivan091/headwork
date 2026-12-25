@@ -1,4 +1,3 @@
-| `user-dropped` | `user-kept` | the lead fixes it after all (a drop of section 20 reversed) |
 # Review flows: reviews on the user's word, run by a reviewer lead with many small reviewers
 
 Status: plan of 2026-11-22. R1 (core, store, `flow check`, the `code` flow), R2 (the trigger, `review_start`, the
