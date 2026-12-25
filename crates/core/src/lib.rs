@@ -13,7 +13,6 @@ pub mod exit;
 pub mod exit_verdict;
 pub mod flags;
 pub mod gate;
-pub mod graph;
 pub mod guard;
 pub mod kanban;
 pub mod kill_plan;

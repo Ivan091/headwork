@@ -129,6 +129,25 @@ fn a_level_two_review_runs_its_nodes_verifies_and_finishes() {
     let review = store
         .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
         .unwrap();
+    let started = store
+        .events(EventFilter {
+            task: Some(task),
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "review-start")
+        .unwrap()
+        .data;
+    assert_eq!(
+        (&started["review"], &started["from"], &started["to"]),
+        (
+            &serde_json::json!(review.id),
+            &serde_json::json!("requested"),
+            &serde_json::json!("running")
+        ),
+        "the move is logged with both states"
+    );
     let review = store
         .set_review_target(review.id, None, "base", "head", Actor::Tick)
         .unwrap();

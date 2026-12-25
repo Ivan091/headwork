@@ -150,8 +150,8 @@ fn read_only(sub: &str, rest: &[&str], args: &[String]) -> bool {
     let flag = |name: &str| args.iter().any(|arg| arg == name);
     let next = rest.first().copied();
     match sub {
-        "help" | "board" | "status" | "graph" | "log" | "digest" | "jobs" | "shadow-report"
-        | "doctor" | "snapshot" | "release-notes" | "wait" => true,
+        "help" | "board" | "status" | "log" | "digest" | "jobs" | "shadow-report" | "doctor"
+        | "snapshot" | "release-notes" | "wait" => true,
         "backlog" | "todo" => backlog_read(args),
         "recap" => !flag("--write"),
         "review" => next == Some("show"),

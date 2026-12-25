@@ -232,7 +232,7 @@ pub struct AgentMeta {
     pub finished: Option<bool>,
 }
 
-/// The longest subagent id the agent graph records. Migration 0020 seeds `agents` with the same rule written in SQL
+/// The longest subagent id the `agents` table records. Migration 0020 seeds `agents` with the same rule written in SQL
 /// (`length(agent_id) BETWEEN 1 AND 64`, plain characters only); a change here leaves the seeded rows as they are.
 const AGENT_ID_MAX: usize = 64;
 
@@ -242,7 +242,7 @@ const DESCRIPTION_CHARS: usize = 200;
 const NAME_CHARS: usize = 64;
 
 /// Whether a transcript's agent id is one Claude Code writes (letters, digits, `-` and `_`, at most 64), so it can
-/// stand as a row key and a graph node id.
+/// stand as a row key.
 #[must_use]
 pub fn is_agent_id(id: &str) -> bool {
     !id.is_empty()

@@ -2016,8 +2016,7 @@ const SUMMARY_CHARS: usize = 120;
 const ADDRESS_CHARS: usize = 120;
 
 /// The `tool-used` event's data: the tool, and for `SendMessage` the address in the tool input `PostToolUse` receives
-/// and the sender's short summary (never the message body), kept by [`kept_text`], which the agent graph draws as a
-/// message edge.
+/// and the sender's short summary (never the message body), kept by [`kept_text`].
 fn tool_used(tool: &str, input: Option<&Value>) -> Value {
     if tool == "SendUserFile" {
         return json!({ "tool": tool, "paths": sent_paths(input) });

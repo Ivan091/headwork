@@ -688,7 +688,6 @@ fn console_bash_table() {
         ("gh pr checks 12", None),
         ("headwork board", None),
         ("headwork log headwork-x", None),
-        ("headwork graph --json", None),
         ("headwork backlog show 90", None),
         ("headwork backlog list", None),
         ("headwork backlog output list 90", None),

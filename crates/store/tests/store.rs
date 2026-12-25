@@ -1357,6 +1357,33 @@ fn jobs_keep_their_command_line_and_move_through_states() {
         .set_job_state(id, JobMove::Done, None, Actor::User)
         .unwrap();
     assert!(store.open_jobs(None).unwrap().is_empty(), "over");
+    let logged: Vec<(String, serde_json::Value, serde_json::Value)> = store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| matches!(event.kind.as_str(), "job-state" | "job-started"))
+        .map(|event| {
+            (
+                event.kind,
+                event.data["job"].clone(),
+                event.data["state"].clone(),
+            )
+        })
+        .collect();
+    let step =
+        |kind: &str, state: serde_json::Value| (kind.to_owned(), serde_json::json!(id), state);
+    assert_eq!(
+        logged,
+        [
+            step("job-state", serde_json::json!("parked")),
+            step("job-started", serde_json::Value::Null),
+            step("job-state", serde_json::json!("done")),
+        ],
+        "park, start again, done"
+    );
 }
 
 #[test]
@@ -1999,6 +2026,21 @@ fn reporting_a_merged_pull_request_again_keeps_it_merged() {
         pr_states(&store, &task),
         [(pr.url.clone(), "merged".to_owned())],
         "the report does not take it back to open"
+    );
+    let changes: Vec<serde_json::Value> = store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "pr-state")
+        .map(|event| serde_json::json!([event.data["from"], event.data["to"], event.data["url"]]))
+        .collect();
+    assert_eq!(
+        changes,
+        [serde_json::json!(["open", "merged", pr.url])],
+        "the one state change is logged"
     );
 }
 
@@ -3636,4 +3678,35 @@ fn a_resumed_console_takes_its_surface_back_from_a_later_recorded_row() {
         "taken back"
     );
     assert_eq!(surface(&store, "later"), None, "the later row lost it");
+}
+
+#[test]
+fn a_read_only_open_reads_and_never_writes() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    drop(Store::open(&path).unwrap());
+    let store = Store::open_read_only(&path).unwrap();
+    assert_eq!(store.last_event_id().unwrap(), 0, "reads");
+    assert!(
+        store
+            .append_event(Actor::User, None, None, "probe", &serde_json::json!({}))
+            .is_err(),
+        "writes are refused"
+    );
+}
+
+#[test]
+fn a_read_only_open_refuses_an_older_schema() {
+    let dir = common::tempdir();
+    let path = dir.path().join("old.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", 3).unwrap();
+    drop(conn);
+    assert!(
+        matches!(
+            Store::open_read_only(&path),
+            Err(StoreError::SchemaBehind { found: 3, .. })
+        ),
+        "older schema"
+    );
 }

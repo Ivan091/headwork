@@ -11567,8 +11567,8 @@ fn a_resumed_subagent_counts_as_running_until_its_notification() {
             .into_iter()
             .find(|event| event.data["tool"] == "SendMessage")
             .unwrap();
-        assert_eq!(sent.data["to"], input["to"], "the graph reads it");
-        assert_eq!(sent.data["summary"], "more", "the graph reads it");
+        assert_eq!(sent.data["to"], input["to"], "the event keeps it");
+        assert_eq!(sent.data["summary"], "more", "the event keeps it");
         finished(&mut w, "a1b2c3");
         assert!(stop_is_refused(&mut w), "{input}: ended");
     }

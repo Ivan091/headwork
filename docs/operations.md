@@ -762,7 +762,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 
 | Command | Over a sandbox |
 |---|---|
-| `board`, `status`, `graph` | do not reconcile lost sessions (that reads the process table by the store's pids) |
+| `board`, `status` | do not reconcile lost sessions (that reads the process table by the store's pids) |
 | `log`, `digest`, `recap`, `shadow-report`, `review show`, `flow check`, `config show`, `config reference` | as usual |
 | `jobs` | lists; does not refresh the jobs' liveness by their pids |
 | `review reopen` | as usual; a reopen tells the lead through the fake host |

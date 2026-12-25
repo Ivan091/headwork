@@ -323,11 +323,11 @@ mod tests {
         store
             .add_backlog_item(&draft("first"), Actor::User)
             .unwrap();
-        let before = store.event_range().unwrap().last_id;
+        let before = store.last_event_id().unwrap();
         let input = collect(&store, &home, &config, true).unwrap();
         let text = render(&input);
         assert!(text.contains("first"), "{text}");
-        assert_eq!(store.event_range().unwrap().last_id, before);
+        assert_eq!(store.last_event_id().unwrap(), before);
         assert_eq!(
             store
                 .backlog_items(&BacklogFilter::default())
@@ -337,7 +337,7 @@ mod tests {
         );
         drop(store);
         let after = Store::open_read_only(&home.store_path()).unwrap();
-        assert_eq!(after.event_range().unwrap().last_id, before);
+        assert_eq!(after.last_event_id().unwrap(), before);
     }
 
     #[test]
