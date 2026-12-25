@@ -749,6 +749,7 @@ fn console_bash_table() {
         ("headwork restart", Some(RuleId::ConsoleAdmin)),
         ("headwork restore copy.db", Some(RuleId::ConsoleAdmin)),
         ("headwork migrate apply x", Some(RuleId::ConsoleAdmin)),
+        ("headwork job start 3", Some(RuleId::ConsoleAdmin)),
         (
             "headwork job forget 3 --reason r",
             Some(RuleId::ConsoleAdmin),

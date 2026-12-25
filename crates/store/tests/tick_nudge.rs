@@ -11,7 +11,7 @@ use std::time::Duration;
 use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::{
-    Actor, Config, JobState, MachineMode, PermissionMode, ProjectName, Role, Slug, TaskRequest,
+    Actor, Config, JobMove, MachineMode, PermissionMode, ProjectName, Role, Slug, TaskRequest,
     Trigger,
 };
 use headwork_store::{NewJob, NewSession, NewTask, Store, Task, TaskId};
@@ -116,7 +116,7 @@ fn merged_event(store: &Store, task: &Task) {
 
 #[test]
 fn a_job_that_ended_after_the_last_event_of_the_session_is_found() {
-    for (state, failed) in [(JobState::Done, false), (JobState::Failed, true)] {
+    for (state, failed) in [(JobMove::Done, false), (JobMove::Failed, true)] {
         let (mut store, config) = store();
         let lead = task(&mut store, &config, "lead");
         session(&mut store, "s1", &lead);
@@ -139,7 +139,7 @@ fn a_job_that_ended_before_the_last_event_of_the_session_is_not_found() {
     session(&mut store, "s1", &lead);
     let id = job(&mut store, &lead);
     store
-        .set_job_state(id, JobState::Done, None, Actor::Worker)
+        .set_job_state(id, JobMove::Done, None, Actor::Worker)
         .unwrap();
     pause();
     store.touch_session("s1").unwrap();
@@ -157,7 +157,7 @@ fn a_running_job_and_a_session_without_events_have_no_ended_job() {
     session(&mut store, "s1", &lead);
     let id = job(&mut store, &lead);
     store
-        .set_job_state(id, JobState::Done, None, Actor::Worker)
+        .set_job_state(id, JobMove::Done, None, Actor::Worker)
         .unwrap();
     assert_eq!(
         store.job_ended_while_quiet(lead.id, "s1").unwrap(),

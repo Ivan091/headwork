@@ -24,8 +24,8 @@ use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_core::config::ParkPolicy;
 use headwork_core::exit::ExitMode;
 use headwork_core::{
-    Actor, Config, JobState, Model, PermissionMode, ProjectName, SessionState, Slug, TaskRequest,
-    TaskState, Trigger,
+    Actor, Config, JobMove, JobState, Model, ParkCause, PermissionMode, ProjectName, SessionState,
+    Slug, TaskRequest, TaskState, Trigger,
 };
 use headwork_store::{EventFilter, NewJob, Place, Store, Task};
 
@@ -1294,7 +1294,14 @@ fn a_job_whose_pid_another_program_took_is_never_stopped() {
         !headwork::ops::jobs::has_running_job(&w.store, task.id).unwrap(),
         "does not count as running"
     );
-    headwork::ops::jobs::stop(&mut w.store, &row, "stopped by its session", Actor::Worker).unwrap();
+    headwork::ops::jobs::stop(
+        &mut w.store,
+        &row,
+        ParkCause::Stopped,
+        "stopped by its session",
+        Actor::Worker,
+    )
+    .unwrap();
     assert_left_alone(&w, job, &mut other);
 }
 
@@ -1348,7 +1355,14 @@ fn a_job_from_before_identities_under_an_unrelated_program_is_left_alone() {
         )
         .unwrap();
     let row = w.store.job(job).unwrap().unwrap();
-    headwork::ops::jobs::stop(&mut w.store, &row, "stopped for the park", Actor::User).unwrap();
+    headwork::ops::jobs::stop(
+        &mut w.store,
+        &row,
+        ParkCause::Park,
+        "stopped for the park",
+        Actor::User,
+    )
+    .unwrap();
     assert_left_alone(&w, job, &mut other);
 }
 
@@ -2110,9 +2124,18 @@ fn a_lost_job_starts_again_but_one_a_park_stopped_does_not() {
     w.store
         .set_job_state(
             stopped,
-            JobState::Parked,
+            JobMove::Parked(ParkCause::Park),
             Some("stopped for the park"),
             Actor::Tick,
+        )
+        .unwrap();
+    let held = plain_job(&mut w, &task, ParkPolicy::Rerun, true, &exit_now());
+    w.store
+        .set_job_state(
+            held,
+            JobMove::Parked(ParkCause::Stopped),
+            Some("stopped by its session"),
+            Actor::Worker,
         )
         .unwrap();
     host_down(&w);
@@ -2139,6 +2162,11 @@ fn a_lost_job_starts_again_but_one_a_park_stopped_does_not() {
     assert!(
         w.store.job(stopped).unwrap().unwrap().state == JobState::Parked,
         "left for resume"
+    );
+    assert_eq!(
+        w.store.job(held).unwrap().unwrap().park_cause,
+        Some(ParkCause::Stopped),
+        "a job stopped on purpose is never started by the tick"
     );
 }
 

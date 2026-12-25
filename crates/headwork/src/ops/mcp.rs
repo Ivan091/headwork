@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, Write};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{BacklogOwner, DepNeeds, TaskHolds};
 use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
@@ -17,11 +17,11 @@ use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::numbers::is_item_tool;
 use headwork_core::{
-    AskKind, CloseMode, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind,
-    Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
+    AskKind, CloseMode, MachineMode, MergeMode, Model, ParkCause, PermissionMode, ProjectName,
+    RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{
-    Board, EVENT_ITEM_TOOL_CALL, NewPr, NewRecap, Store, StoreError, Task, TaskId,
+    Board, EVENT_ITEM_TOOL_CALL, JobRow, NewPr, NewRecap, Store, StoreError, Task, TaskId,
 };
 use serde_json::{Value, json};
 
@@ -651,7 +651,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "job_register",
         description: "Register a long process you started so a park can stop it and a resume restart it. Policies and \
-                      `gate` as for job_start; a `gate` job warns when the pid holds no slot.",
+                      `gate` as job_start.",
         schema: || {
             object(
                 json!({
@@ -672,7 +672,8 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: "job_start",
         description: "Start a long process (training run, render) detached and registered, so it survives your turn; use \
                       this, not a background shell. Park policy: `checkpoint` waits for a fresh `checkpoint_path` file, \
-                      `rerun` stops now and restarts, `finish` runs on. A `gate` (cpu, gpu) waits for a slot first.",
+                      `rerun` stops now and restarts, `finish` runs on. A `gate` (cpu, gpu) waits for a slot first. \
+                      `id` alone starts your parked job.",
         schema: || {
             object(
                 json!({
@@ -683,8 +684,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "checkpoint_path": { "type": "string" },
                     "restart": { "type": "boolean", "description": "Default true." },
                     "gate": { "type": "string", "enum": GateClass::WORDS },
+                    "id": { "type": "integer" },
                 }),
-                &["label", "argv"],
+                &[],
             )
         },
     },
@@ -921,7 +923,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "job_stop",
-        description: "Stop one of your registered jobs now and record it as stopped.",
+        description: "Stop your job now; it stays stopped until job_start with its `id`.",
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
     ToolDef {
@@ -1198,14 +1200,7 @@ impl<'a> Server<'a> {
             }
             "job_start" => {
                 let task = self.own_task(&session)?;
-                let registration = registration(args)?;
-                to_text(&jobs::start(
-                    self.store,
-                    &self.env,
-                    &task,
-                    &session,
-                    &registration,
-                )?)
+                self.job_start(&session, &task, args)
             }
             "helper_tab" => self.helper_tab(&session, args),
             "await_input" => {
@@ -1674,6 +1669,47 @@ impl<'a> Server<'a> {
         to_text(&value)
     }
 
+    fn job_start(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
+        let given = |key: &str| args.get(key).is_some_and(|value| !value.is_null());
+        if given("id") {
+            let mixed: Vec<&str> = REGISTRATION_FIELDS
+                .into_iter()
+                .filter(|key| given(key))
+                .collect();
+            ensure!(
+                mixed.is_empty(),
+                "`id` starts a parked job as it was registered: leave out `{}`",
+                mixed.join("`, `")
+            );
+            let id = self.own_job(task, args)?.id;
+            return to_text(&jobs::start_parked(self.store, &self.env, id)?);
+        }
+        ensure!(
+            given("label") && given("argv"),
+            "give `label` and `argv` to start a new job, or `id` alone to start a parked one"
+        );
+        let registration = registration(args)?;
+        to_text(&jobs::start(
+            self.store,
+            &self.env,
+            task,
+            session,
+            &registration,
+        )?)
+    }
+
+    /// The job `args.id` names, when it belongs to `task`.
+    fn own_job(&self, task: &Task, args: &Value) -> Result<JobRow> {
+        let id = args
+            .get("id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| anyhow!("`id` is required and must be an integer"))?;
+        self.store
+            .job(id)?
+            .filter(|job| job.task_id == Some(task.id))
+            .ok_or_else(|| anyhow!("no job {id} of yours"))
+    }
+
     pub(super) fn job_status(&self, session: &str, role: Role) -> Result<String> {
         let task = if role == Role::Worker {
             Some(self.own_task(session)?.id)
@@ -1685,17 +1721,15 @@ impl<'a> Server<'a> {
     }
 
     fn job_stop(&mut self, task: &Task, args: &Value) -> Result<String> {
-        let id = args
-            .get("id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow!("`id` is required and must be an integer"))?;
-        let job = self
-            .store
-            .job(id)?
-            .filter(|job| job.task_id == Some(task.id))
-            .ok_or_else(|| anyhow!("no job {id} of yours"))?;
-        jobs::stop(self.store, &job, "stopped by its session", self.env.actor)?;
-        to_text(&self.store.job(id)?)
+        let job = self.own_job(task, args)?;
+        jobs::stop(
+            self.store,
+            &job,
+            ParkCause::Stopped,
+            "stopped by its session",
+            self.env.actor,
+        )?;
+        to_text(&self.store.job(job.id)?)
     }
 
     fn job_forget(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
@@ -2884,6 +2918,18 @@ fn success(id: &Value, result: &Value) -> Value {
 fn failure(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
+
+/// The `job_start` arguments that register a new job, which `id` excludes.
+const REGISTRATION_FIELDS: [&str; 8] = [
+    "label",
+    "argv",
+    "cwd",
+    "pid",
+    "park_policy",
+    "checkpoint_path",
+    "restart",
+    "gate",
+];
 
 fn registration(args: &Value) -> Result<Registration> {
     let command_line = args

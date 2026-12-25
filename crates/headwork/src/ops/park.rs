@@ -15,7 +15,9 @@ use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::config::ParkPolicy;
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::{ParkedFacts, Trigger};
-use headwork_core::{JobState, MachineMode, RecapKind, SessionState, TaskState};
+use headwork_core::{
+    JobMove, JobState, MachineMode, ParkCause, RecapKind, SessionState, TaskState,
+};
 use headwork_store::{JobRow, NewRecap, SessionRow, Store, Task};
 use serde::Serialize;
 
@@ -313,6 +315,7 @@ fn stop_fast_jobs(store: &mut Store, env: &Env<'_>) -> Result<Vec<ParkedJob>> {
             jobs::stop(
                 store,
                 &job,
+                ParkCause::Park,
                 "stopped for the park; it runs again after the resume",
                 env.actor,
             )?;
@@ -351,7 +354,13 @@ fn settle_jobs(
         }
         match job.park_policy {
             ParkPolicy::Checkpoint if checkpoint_fresh(&job, began) => {
-                jobs::stop(store, &job, "stopped after a fresh checkpoint", env.actor)?;
+                jobs::stop(
+                    store,
+                    &job,
+                    ParkCause::Park,
+                    "stopped after a fresh checkpoint",
+                    env.actor,
+                )?;
                 done.push(ParkedJob {
                     label: job.label.clone(),
                     outcome: "stopped at a fresh checkpoint".to_owned(),
@@ -375,6 +384,7 @@ fn force_jobs(store: &mut Store, env: &Env<'_>, done: &mut Vec<ParkedJob>) -> Re
                 jobs::stop(
                     store,
                     &job,
+                    ParkCause::Park,
                     "stopped at the deadline without a fresh checkpoint; work since the last one is lost",
                     env.actor,
                 )?;
@@ -387,7 +397,7 @@ fn force_jobs(store: &mut Store, env: &Env<'_>, done: &mut Vec<ParkedJob>) -> Re
             }
             ParkPolicy::Finish | ParkPolicy::Rerun => {
                 let note = "left running at the park; a restart ends it";
-                store.set_job_state(job.id, JobState::Running, Some(note), env.actor)?;
+                store.set_job_state(job.id, JobMove::Running, Some(note), env.actor)?;
                 done.push(ParkedJob {
                     label: job.label.clone(),
                     outcome: note.to_owned(),

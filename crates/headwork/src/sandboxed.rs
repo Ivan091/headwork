@@ -182,6 +182,9 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Usage { backfill: true, .. } => Some("usage --backfill"),
         Command::Restore { copy: Some(_), .. } => Some("restore <copy>"),
         Command::Job {
+            action: JobAction::Start { .. },
+        } => Some("job start"),
+        Command::Job {
             action: JobAction::Forget { .. },
         } => Some("job forget"),
         Command::Spawn(_) => Some("spawn"),

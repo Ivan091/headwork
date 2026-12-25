@@ -14,9 +14,9 @@ use headwork_core::lifecycle::{CleanupFacts, MergePolicy, MergeSource, SessionFa
 use headwork_core::process::ProcessIdentity;
 use headwork_core::wait::{PrRef, WaitedOn};
 use headwork_core::{
-    Actor, AdmissionRefusal, AskKind, AskState, Config, Effort, JobState, MachineMode, Model,
-    PermissionMode, PlaceKind, ProjectName, RecapKind, Refusal, Role, SessionState, Slug,
-    TaskRequest, TaskState, Trigger,
+    Actor, AdmissionRefusal, AskKind, AskState, Config, Effort, JobMove, JobState, MachineMode,
+    Model, ParkCause, PermissionMode, PlaceKind, ProjectName, RecapKind, Refusal, Role,
+    SessionState, Slug, TaskRequest, TaskState, Trigger,
 };
 use headwork_store::{
     BACKUP_DIR, Backup, EventFilter, FABLE_ALLOW, Launched, MIGRATIONS, Migrate, NewAsk, NewJob,
@@ -81,7 +81,7 @@ const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
      ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
      ALTER TABLE backlog_deps DROP COLUMN read_error;
      ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes; ALTER TABLE machine DROP COLUMN runaway_sampled_at;
-     ALTER TABLE backlog_items DROP COLUMN keep;";
+     ALTER TABLE backlog_items DROP COLUMN keep; ALTER TABLE jobs DROP COLUMN park_cause;";
 
 #[test]
 fn migrations_bring_a_new_database_to_the_latest_version() {
@@ -1329,7 +1329,12 @@ fn jobs_keep_their_command_line_and_move_through_states() {
     );
     assert_eq!(store.open_jobs(Some(task.id)).unwrap().len(), 1, "open");
     store
-        .set_job_state(id, JobState::Parked, Some("checkpointed"), Actor::User)
+        .set_job_state(
+            id,
+            JobMove::Parked(ParkCause::Park),
+            Some("checkpointed"),
+            Actor::User,
+        )
         .unwrap();
     assert_eq!(
         store.jobs_in(JobState::Parked, None).unwrap().len(),
@@ -1349,7 +1354,7 @@ fn jobs_keep_their_command_line_and_move_through_states() {
         "the note of the stop is cleared by the restart"
     );
     store
-        .set_job_state(id, JobState::Done, None, Actor::User)
+        .set_job_state(id, JobMove::Done, None, Actor::User)
         .unwrap();
     assert!(store.open_jobs(None).unwrap().is_empty(), "over");
 }
@@ -3437,7 +3442,8 @@ fn the_ask_kind_migration_keeps_every_ask_and_allows_input() {
         "INSERT INTO asks (kind, question, options, state, created_at, header)
          VALUES ('question', 'Which?', '[\"A\"]', 'open', 'now', 'H');
          ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;
-         ALTER TABLE machine DROP COLUMN runaway_sampled_at; ALTER TABLE backlog_items DROP COLUMN keep; PRAGMA user_version = 73;",
+         ALTER TABLE machine DROP COLUMN runaway_sampled_at; ALTER TABLE backlog_items DROP COLUMN keep;
+         ALTER TABLE jobs DROP COLUMN park_cause; PRAGMA user_version = 73;",
     )
     .unwrap();
     drop(conn);
@@ -3496,4 +3502,36 @@ fn a_store_holding_events_of_the_deleted_restart_ladder_still_opens_and_reads() 
     let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
     assert_eq!(kinds, ["ladder", would, "finding", "finding"]);
     assert_eq!(events.last().unwrap().data["rule"], "task-failed");
+}
+
+#[test]
+fn the_park_cause_migration_reads_the_old_notes_of_parked_jobs() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    old_store(&path, 81);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "INSERT INTO jobs (id, project, label, park_policy, argv, cwd, state, log_path, started_at, note)
+             VALUES (1, 'me-sim', 'a', 'rerun', '[]', '.', 'parked', 'l', 't', 'lost: the process ended'),
+                    (2, 'me-sim', 'b', 'rerun', '[]', '.', 'parked', 'l', 't', 'stopped by its session'),
+                    (3, 'me-sim', 'c', 'rerun', '[]', '.', 'parked', 'l', 't', 'stopped for the park'),
+                    (4, 'me-sim', 'd', 'rerun', '[]', '.', 'parked', 'l', 't', NULL),
+                    (5, 'me-sim', 'e', 'rerun', '[]', '.', 'done', 'l', 't', 'stopped by its session');",
+    )
+    .unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    let cause = |id| store.job(id).unwrap().unwrap().park_cause;
+    assert_eq!(cause(1), Some(ParkCause::Lost));
+    assert_eq!(cause(2), Some(ParkCause::Stopped));
+    assert_eq!(cause(3), Some(ParkCause::Park));
+    assert_eq!(cause(4), Some(ParkCause::Park));
+    assert_eq!(cause(5), None, "a job that is not parked has no cause");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let stored: Option<String> = conn
+        .query_row("SELECT park_cause FROM jobs WHERE id = 5", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, None);
 }

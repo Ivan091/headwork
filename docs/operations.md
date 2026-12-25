@@ -357,11 +357,14 @@ Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is th
 Jobs and a host loss: a running job whose process vanished after a `host-down` or `machine-loss` event logged since the job was registered, last started or last seen
 alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox, while the host does not answer, so `host_loss` has
 logged the loss before any job is judged, and while the machine is not normal) first logs `job-survived` for every running job that still lives after a loss, so
-its later normal end is `done`, then settles the gone ones: `parked` with a `lost: ` note when it has `restart` and policy `rerun` or `checkpoint`, otherwise `failed`
+its later normal end is `done`, then settles the gone ones: `parked` as lost (with a `lost: ` note) when it has `restart` and policy `rerun` or `checkpoint`, otherwise `failed`
 with the same note. Only the tick and a park settle gone jobs; `job_status` and `headwork jobs` show the stored state, at most a minute behind. While dispatch is
 paused lost jobs wait. The stage then starts every lost job again from its stored command line, `checkpoint` jobs first (`jobs::restart_parked`, shared with `resume`),
-and logs `job-lost-restart` with a notice; a job of an interrupted task waits for the task. A job that cannot start becomes `failed`. A job a park or `job_stop` parked is
-not lost and waits for `resume`. A job that ends with no such event is `done`, and a job that died after it was started again is judged by the events after that
+and logs `job-lost-restart` with a notice; a job of an interrupted task waits for the task. A job that cannot start becomes `failed`. A `parked` job records why (`jobs.park_cause`):
+`park` (a park, or `headwork restart`, stopped it; `resume` starts it), `lost` (above; the tick and `resume` start it) or `stopped` (its session called `job_stop`;
+nothing starts it by itself). A stopped job is shown as `stopped on purpose, waiting for a start by hand` in the resume summary, `headwork jobs`, `job_status` and the
+recap; it starts only by its id, with `job_start` and `id` (the session's own job) or `headwork job start <id>` (any parked job). `job_stop` on a job headwork
+parked makes it `stopped`; on a `done` or `failed` job it is refused. A job that ends with no such event is `done`, and a job that died after it was started again is judged by the events after that
 start, so a job that keeps dying does not loop. The command line runs unchanged: a delayed job
 (`sleep 14400; ...`) sleeps its whole delay again. To keep the original due time, write an absolute time into the command line (`d=$(( DUE_EPOCH - $(date +%s) )); [ $d -gt 0 ] && sleep $d`,
 the epoch computed when the job is registered). A stored `not_before` field is the proper
@@ -761,7 +764,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `release`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
-`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the config), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout).
+`clean`, `reap`, `leftovers`, `job start`, `job forget`, `config check` (it loads the config), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` (they spawn, or ask git in a project's checkout).
 
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
 (`headwork_adapters::git::FakeGit`, no pull requests), so no pane is touched and nothing asks GitHub. The actor is the

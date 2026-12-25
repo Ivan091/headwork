@@ -11,8 +11,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
-use headwork_core::{Actor, RecapKind};
-use headwork_store::{EVENT_TOOL, EventFilter, EventRecord, NewRecap, Store, Task};
+use headwork_core::{Actor, ParkCause, RecapKind};
+use headwork_store::{EVENT_TOOL, EventFilter, EventRecord, JobRow, NewRecap, Store, Task};
 
 use super::Env;
 
@@ -169,20 +169,7 @@ pub fn mechanical(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Re
         let _ = writeln!(text, "- part {} ({})", part.name, part.state);
     }
     for job in store.open_jobs(Some(task.id))? {
-        let checkpoint = job
-            .checkpoint_path
-            .as_deref()
-            .map_or_else(String::new, |path| format!(", checkpoint {path}"));
-        let _ = writeln!(
-            text,
-            "- job `{}` ({}, {}, restart {}): `{}` in {}{checkpoint}",
-            job.label,
-            job.park_policy,
-            job.state,
-            if job.restart { "yes" } else { "no" },
-            job.argv.join(" "),
-            job.cwd
-        );
+        let _ = writeln!(text, "{}", job_line(&job));
     }
     let events = store.events_without(
         EventFilter {
@@ -201,6 +188,34 @@ pub fn mechanical(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Re
          read the brief, the branch's commits and its pull requests, and ask the user when something is unclear\n",
     );
     Ok(text)
+}
+
+/// The recap's line for an open job; one stopped on purpose says how it starts again and that only the user's go does.
+fn job_line(job: &JobRow) -> String {
+    let checkpoint = job
+        .checkpoint_path
+        .as_deref()
+        .map_or_else(String::new, |path| format!(", checkpoint {path}"));
+    let command = job.argv.join(" ");
+    if job.park_cause == Some(ParkCause::Stopped) {
+        return format!(
+            "- job `{}` ({}, id {id}, {}): `{command}` in {}{checkpoint}; a resume does not restart it; do not start it \
+             without the user's go, then use `job_start` with `id` {id}",
+            job.label,
+            job.park_policy,
+            super::jobs::STOPPED_ON_PURPOSE,
+            job.cwd,
+            id = job.id
+        );
+    }
+    format!(
+        "- job `{}` ({}, {}, restart {}): `{command}` in {}{checkpoint}",
+        job.label,
+        job.park_policy,
+        job.state,
+        if job.restart { "yes" } else { "no" },
+        job.cwd
+    )
 }
 
 /// Records a mechanical recap of a task. A failure is logged as an event and never stops the caller.

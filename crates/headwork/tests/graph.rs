@@ -14,7 +14,8 @@ use headwork::ops::usage::ingest_file;
 use headwork_core::config::ParkPolicy;
 use headwork_core::graph::EdgeKind;
 use headwork_core::{
-    Actor, Config, JobState, PermissionMode, ProjectName, Role, Slug, TaskRequest, TaskShape,
+    Actor, Config, JobMove, ParkCause, PermissionMode, ProjectName, Role, Slug, TaskRequest,
+    TaskShape,
 };
 use headwork_store::{NewJob, NewPr, NewSession, NewTask, PrSeen, Store, TaskId};
 
@@ -282,13 +283,18 @@ fn a_job_parked_and_started_again_is_running_after_its_restart() {
         .unwrap();
     let started = tick(&store);
     store
-        .set_job_state(job, JobState::Parked, Some("park"), Actor::Tick)
+        .set_job_state(
+            job,
+            JobMove::Parked(ParkCause::Park),
+            Some("park"),
+            Actor::Tick,
+        )
         .unwrap();
     let parked = tick(&store);
     store.set_job_pid(job, 11, None, Actor::Tick).unwrap();
     let restarted = tick(&store);
     store
-        .set_job_state(job, JobState::Done, None, Actor::Tick)
+        .set_job_state(job, JobMove::Done, None, Actor::Tick)
         .unwrap();
     let done = tick(&store);
     let id = format!("job:{job}");

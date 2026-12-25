@@ -71,8 +71,9 @@ pub use lifecycle::{DispatchGate, Refusal, Step, TaskSnapshot, Trigger, apply};
 pub use names::{NameError, ProjectName, Slug, TaskName};
 pub use platform::Platform;
 pub use vocabulary::{
-    Actor, AskKind, AskState, ChecksState, CloseMode, Effort, FindingId, FindingVerdict, JobState,
-    MachineMode, MergeMode, Mergeable, Model, NodeState, PermissionMode, PlaceKind, PrFacts,
-    PullState, RecapKind, Resolution, ReviewDecision, ReviewOutcome, ReviewState, Role, RuleId,
-    SessionState, Severity, TaskState, UnknownWord, UsageGroup, UsageRole, Words, join_words,
+    Actor, AskKind, AskState, ChecksState, CloseMode, Effort, FindingId, FindingVerdict, JobMove,
+    JobState, MachineMode, MergeMode, Mergeable, Model, NodeState, ParkCause, PermissionMode,
+    PlaceKind, PrFacts, PullState, RecapKind, Resolution, ReviewDecision, ReviewOutcome,
+    ReviewState, Role, RuleId, SessionState, Severity, TaskState, UnknownWord, UsageGroup,
+    UsageRole, Words, join_words,
 };

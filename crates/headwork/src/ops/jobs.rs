@@ -9,12 +9,15 @@ use headwork_adapters::gate::Claim;
 use headwork_adapters::proc::{self, Liveness};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::{GateClass, Owner};
-use headwork_core::{Actor, JobState};
+use headwork_core::{Actor, JobMove, JobState, ParkCause};
 use headwork_store::{JobRow, LOST_NOTE_PREFIX, NewJob, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::Env;
 use crate::home::Home;
+
+/// What the lists, the resume summary and the recap say about a job its session stopped on purpose.
+pub const STOPPED_ON_PURPOSE: &str = "stopped on purpose, waiting for a start by hand";
 
 /// What a session says about a job it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +162,9 @@ pub struct JobStatus {
     pub job: JobRow,
     /// The class whose slot its process waits for now.
     pub waiting_for: Option<GateClass>,
+    /// [`STOPPED_ON_PURPOSE`] for a job that waits for a start by its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<&'static str>,
 }
 
 /// The jobs with what each running gated one waits for: a live waiter file of its pid in its class.
@@ -186,7 +192,12 @@ pub fn statuses(home: &Home, config: &headwork_core::Config, jobs: Vec<JobRow>) 
                                 .any(|waiter| Some(waiter.pid) == job.pid)
                     })
             });
-            JobStatus { job, waiting_for }
+            let held = (job.park_cause == Some(ParkCause::Stopped)).then_some(STOPPED_ON_PURPOSE);
+            JobStatus {
+                job,
+                waiting_for,
+                held,
+            }
         })
         .collect()
 }
@@ -264,7 +275,7 @@ pub fn start(
             .with_context(|| format!("job {} vanished after it started", row.id)),
         Err(error) => {
             let reason = format!("{error:#}");
-            store.set_job_state(row.id, JobState::Failed, Some(&reason), env.actor)?;
+            store.set_job_state(row.id, JobMove::Failed, Some(&reason), env.actor)?;
             Err(error)
         }
     }
@@ -317,9 +328,9 @@ pub fn running_job_id(store: &Store, task: TaskId) -> Result<Option<i64>> {
 /// Settles every running job whose process is gone, or whose pid another program now holds.
 ///
 /// A job whose process vanished after a `host-down` or `machine-loss` event logged since it started was killed with
-/// the host, not finished. A restartable one (`restart`, policy `rerun` or `checkpoint`) becomes `parked` with a
-/// `lost:` note, which [`restart_lost`] starts again; any other becomes `failed` with the same note. Without such an
-/// event the job is `done`.
+/// the host, not finished. A restartable one (`restart`, policy `rerun` or `checkpoint`) becomes `parked` as
+/// [`ParkCause::Lost`] with a `lost:` note, which [`restart_lost`] starts again; any other becomes `failed` with the
+/// same note. Without such an event the job is `done`.
 ///
 /// # Errors
 ///
@@ -337,13 +348,13 @@ pub fn refresh(store: &mut Store, actor: Actor) -> Result<Vec<JobRow>> {
                 if store.host_lost_since_job_start(job.id)? {
                     let note = format!("{LOST_NOTE_PREFIX}{ended}; the host was lost while it ran");
                     let state = if job.restart && job.park_policy != ParkPolicy::Finish {
-                        JobState::Parked
+                        JobMove::Parked(ParkCause::Lost)
                     } else {
-                        JobState::Failed
+                        JobMove::Failed
                     };
                     store.set_job_state(job.id, state, Some(&note), actor)?;
                 } else {
-                    store.set_job_state(job.id, JobState::Done, Some(&ended), actor)?;
+                    store.set_job_state(job.id, JobMove::Done, Some(&ended), actor)?;
                 }
             }
             _ => alive.push(job),
@@ -403,7 +414,7 @@ pub fn restart_parked(
             Err(error) => {
                 let mut text = format!("could not start again: {error:#}");
                 if let Err(recorded) =
-                    store.set_job_state(job.id, JobState::Failed, Some(&text), actor)
+                    store.set_job_state(job.id, JobMove::Failed, Some(&text), actor)
                 {
                     text = format!("{text}; and could not record it: {recorded}");
                 }
@@ -459,36 +470,74 @@ pub fn end_process(job: &JobRow) -> Result<Option<String>> {
     }
 }
 
-/// Ends a running job's process tree and records it as `parked` (to be restarted) or `done` (not restarted).
+/// Ends a running job's process tree and records it as `parked` for `cause` (when it may restart) or `done`.
 ///
-/// A job whose pid another program took over is recorded `done` and nothing is signalled: its own process ended
+/// A job already `parked` has no process: only its cause and note change, so a stop by its session holds a job a park
+/// parked. A job whose pid another program took over is recorded `done` and nothing is signalled: its own process ended
 /// unseen, so there is nothing to park or restart.
 ///
 /// # Errors
 ///
-/// Fails when the process cannot be ended or the store fails.
-pub fn stop(store: &mut Store, job: &JobRow, note: &str, actor: Actor) -> Result<()> {
-    if let (Some(pid), Some(now)) = (job.pid, liveness(job)) {
+/// Fails when the job is already over (`done` or `failed`), the process cannot be ended or the store fails.
+pub fn stop(
+    store: &mut Store,
+    job: &JobRow,
+    cause: ParkCause,
+    note: &str,
+    actor: Actor,
+) -> Result<()> {
+    ensure!(
+        !matches!(job.state, JobState::Done | JobState::Failed),
+        "job {} (`{}`) is already over ({})",
+        job.id,
+        job.label,
+        job.state
+    );
+    if job.state != JobState::Parked
+        && let (Some(pid), Some(now)) = (job.pid, liveness(job))
+    {
         match now {
             Liveness::Alive => {
-                store.set_job_state(job.id, JobState::Stopping, None, actor)?;
+                store.set_job_state(job.id, JobMove::Stopping, None, actor)?;
                 proc::kill_tree(pid)?;
             }
             Liveness::Reused { .. } => {
                 let ended = now.ended_note(pid).unwrap_or_default();
-                store.set_job_state(job.id, JobState::Done, Some(&ended), actor)?;
+                store.set_job_state(job.id, JobMove::Done, Some(&ended), actor)?;
                 return Ok(());
             }
             Liveness::Gone => {}
         }
     }
-    let state = if job.restart {
-        JobState::Parked
+    let to = if job.restart {
+        JobMove::Parked(cause)
     } else {
-        JobState::Done
+        JobMove::Done
     };
-    store.set_job_state(job.id, state, Some(note), actor)?;
+    store.set_job_state(job.id, to, Some(note), actor)?;
     Ok(())
+}
+
+/// Starts a parked job again by its id, whatever parked it, with its stored command line, folder, log and gate.
+///
+/// # Errors
+///
+/// Fails when the job does not exist or is not `parked`, or as [`restart`] does; the job then stays parked with its
+/// cause.
+pub fn start_parked(store: &mut Store, env: &Env<'_>, id: i64) -> Result<JobRow> {
+    let job = store
+        .job(id)?
+        .with_context(|| format!("no job with id {id}"))?;
+    ensure!(
+        job.state == JobState::Parked,
+        "job {id} (`{}`) is {}: only a parked job starts by its id",
+        job.label,
+        job.state
+    );
+    restart(store, &job, &env.shell(), env.actor)?;
+    store
+        .job(id)?
+        .with_context(|| format!("job {id} vanished after it started"))
 }
 
 /// Marks an open job over without touching any process, for a job whose process ended unseen or was taken over.
@@ -624,6 +673,7 @@ mod tests {
             heavy: gate.is_some(),
             restart: true,
             state: JobState::Running,
+            park_cause: None,
             log_path: "log".to_owned(),
             started_at: String::new(),
             note: None,

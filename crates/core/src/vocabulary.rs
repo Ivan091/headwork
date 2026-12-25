@@ -372,6 +372,56 @@ text_enum!(
 );
 
 text_enum!(
+    /// Why a `parked` job is parked.
+    ParkCause, "park cause" {
+        /// Headwork parked it; `resume` starts it again.
+        Park => "park",
+        /// A host or machine loss killed it; the tick and `resume` start it again.
+        Lost => "lost",
+        /// Its session stopped it on purpose; only a start by its id runs it again.
+        Stopped => "stopped",
+    }
+);
+
+/// The state a job moves to; a move into `parked` carries why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobMove {
+    /// The process runs.
+    Running,
+    /// A park asked it to stop and waits.
+    Stopping,
+    /// Stopped, to wait for a start.
+    Parked(ParkCause),
+    /// Finished.
+    Done,
+    /// Could not be restarted.
+    Failed,
+}
+
+impl JobMove {
+    /// The state the job is in after the move.
+    #[must_use]
+    pub const fn state(self) -> JobState {
+        match self {
+            Self::Running => JobState::Running,
+            Self::Stopping => JobState::Stopping,
+            Self::Parked(_) => JobState::Parked,
+            Self::Done => JobState::Done,
+            Self::Failed => JobState::Failed,
+        }
+    }
+
+    /// Why the job is parked; only a move into `parked` has one.
+    #[must_use]
+    pub const fn cause(self) -> Option<ParkCause> {
+        match self {
+            Self::Parked(cause) => Some(cause),
+            Self::Running | Self::Stopping | Self::Done | Self::Failed => None,
+        }
+    }
+}
+
+text_enum!(
     /// Why a recap was written.
     RecapKind, "recap kind" {
         /// The session wrote it itself.
