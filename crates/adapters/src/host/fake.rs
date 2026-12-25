@@ -55,6 +55,7 @@ struct State {
     typed: bool,
     notify_error: Option<&'static str>,
     spawn_error: Option<&'static str>,
+    spawn_late: bool,
     ping_error: Option<&'static str>,
     unrunnable: bool,
     events: Vec<HostEvent>,
@@ -447,6 +448,16 @@ impl FakeHost {
         self.state.borrow_mut().spawn_error = Some("`zellij run` printed ``, not a pane id");
     }
 
+    /// Lets `spawn` work again after [`FakeHost::fail_spawn`].
+    pub fn heal_spawn(&self) {
+        self.state.borrow_mut().spawn_error = None;
+    }
+
+    /// Makes the next `spawn` open its pane and still answer with a timeout, as a slow host does.
+    pub fn answer_spawn_late(&self) {
+        self.state.borrow_mut().spawn_late = true;
+    }
+
     /// Makes `notify` fail from now on, as a host whose notification channel is down does.
     pub fn fail_notify(&self) {
         self.state.borrow_mut().notify_error = Some("the host does not take notifications");
@@ -796,6 +807,12 @@ impl TerminalHost for FakeHost {
             "spawn {workspace} {label} in {} {place}",
             cwd.display()
         ));
+        if std::mem::take(&mut state.spawn_late) {
+            return Err(HostError::TimedOut {
+                command: "run".to_owned(),
+                message: "no reply".to_owned(),
+            });
+        }
         Ok(pane)
     }
 
