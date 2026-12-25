@@ -475,7 +475,8 @@ Deliberately left to end the stage:
 - A loop whose only fallible step is a write or lookup of the tick's own bookkeeping (`rules`, `orphan_panes`, `hidden_sessions`,
   `epics`, `stranded` and held items, `gates`, `disks` levels, `reap`, `migration_check`, the refine pass): a failure there is the
   store's.
-- `push_outbox` and the held notices are ordered cursors: they stop at the first line that fails and retry it, so none is skipped.
+- `push_outbox` is an ordered cursor: it stops at the first line that fails and retries it, so none is skipped. The held notices move
+  their cursor after each notice whether or not the host took it, so one refused notice never blocks the ones after it.
 - `start_task` reads every running task, so a running task that cannot be read makes each queued start fail, each recorded.
 
 **Unknown panes.** A Zellij session whose pane listing fails for any reason is left out of `panes()` and `surface_states()`, asked

@@ -24,4 +24,7 @@ could not be listed stopped the listings for every task. #1003 had made only a r
 7. **The rule covers every loop a pass runs**, parts of modules included; `docs/internals.md`, "One task's error stays with that
    task", lists what is covered and where each error is recorded.
 8. **Left on purpose:** list queries that parse all rows at once, loops whose only fallible step is the tick's own bookkeeping,
-   and the ordered cursors (`push_outbox`, held notices), which must not skip a line.
+   and the `push_outbox` cursor, which must not skip a line. The held notices move past a notice the host refuses.
+9. **A task the pump could not start is told only where the pump's result is shown:** the CLI `queue`, the write actions and
+   the tick (`tick-error:queue:<task id>`). A close, `done` or a part drop ignores it; the task stays queued and the next tick
+   pass tries it and records it.
