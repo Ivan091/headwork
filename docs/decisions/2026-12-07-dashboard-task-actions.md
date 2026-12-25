@@ -43,9 +43,8 @@ switch) are dashboard routes now (`docs/history/dashboard.md`, section 8c). Choi
   notifies (`park::parked_notice`: sessions parked, safe to restart or not), resume already notified with its summary
   path, and `GET /api/machine` shows the newest park and the text of its resume summary (only a `.md` file directly in the
   home's `recaps` folder, by the store's path, cut at 256 KiB).
-- **The tick's reap went to #481.** The brief's tick `reap` was split out into its own child (#481), which merged a
-  shadow-first `reap` stage (`docs/decisions/2026-12-07-reap-as-tick-stage.md`) while this change was in review; this
-  change keeps only the dashboard's Reap button over the same op, and dropped its own stage on the rebase.
+- **The tick's reap went to #481.** The brief's tick `reap` was split out into its own child (#481); this change keeps only
+  the dashboard's Reap button over the same op.
 - **A dry run's failure is a warning.** A `clean` dry run over a project that cannot be read answers 200 with a warning,
   so the page can still list and confirm; only a real run's failure is 500, its body keeping the report the page shows.
 - **One drop op.** `close::drop_and_close` serves Cancel task, the drop route and the orchestrator's `drop`. A task already

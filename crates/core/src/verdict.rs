@@ -132,7 +132,6 @@ impl TickStage {
         Self::MergedGrace,
         Self::ReportedDone,
         Self::ClosingSession,
-        Self::ReapStray,
         Self::Quiet,
         Self::DroppedClose,
         Self::SpawnTimeout,
@@ -146,7 +145,6 @@ impl TickStage {
             Self::MergedGrace => "merged-grace",
             Self::ReportedDone => "reported-done",
             Self::ClosingSession => "closing-session",
-            Self::ReapStray => "reap-stray",
             Self::Quiet => "quiet",
             Self::DroppedClose => "dropped-close",
             Self::SpawnTimeout => "spawn-timeout",
@@ -158,9 +156,7 @@ impl TickStage {
     #[must_use]
     pub const fn verdict(self) -> Option<Verdict> {
         match self {
-            Self::ReapStray | Self::DroppedClose | Self::SpawnTimeout | Self::ReviewWatch => {
-                Some(Verdict::EXISTING)
-            }
+            Self::DroppedClose | Self::SpawnTimeout | Self::ReviewWatch => Some(Verdict::EXISTING),
             Self::MergedGrace | Self::ReportedDone | Self::ClosingSession | Self::Quiet => None,
         }
     }

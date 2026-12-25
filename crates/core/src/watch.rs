@@ -280,8 +280,6 @@ pub enum TickStage {
     ReportedDone,
     /// The ending of a closing task's own session and processes.
     ClosingSession,
-    /// The ending of what ended sessions left running and orphaned idle `tail` and `bash`.
-    ReapStray,
     /// The one line typed into a quiet worker's pane and the pushes about it (`crate::quiet`).
     Quiet,
     /// The close of dropped tasks, with their sessions and worktrees.
@@ -300,7 +298,7 @@ impl TickStage {
     pub const fn acts(self) -> bool {
         match self {
             Self::MergedGrace | Self::ReportedDone | Self::ClosingSession | Self::Quiet => true,
-            Self::ReapStray | Self::DroppedClose | Self::SpawnTimeout | Self::ReviewWatch => false,
+            Self::DroppedClose | Self::SpawnTimeout | Self::ReviewWatch => false,
         }
     }
 }
