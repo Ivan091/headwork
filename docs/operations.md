@@ -888,7 +888,7 @@ export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
 | Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` with no `host_bin` gets the fake host. With `[machine] host = "process"` it gets the process host instead |
 | Ending processes | only a pid the store recorded with its start time; `reap` also what such a process started. The rest it lists as left running and logs (`reap-out-of-reach`) |
 | Git host | the home's own forge (below); GitHub is never asked |
-| Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too) |
+| Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too). Disks read as roomy, so a small volume pauses no queue (a sandbox too) |
 | MCP tools | only `ops::sandbox::EVAL_TOOLS`, for workers and the console alike; tests hold it to the commands |
 | Claude's files | `<home>/.claude.json` and `<home>/claude` |
 
