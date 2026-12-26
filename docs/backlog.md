@@ -1235,7 +1235,7 @@ still an idea, that no fresh claim holds it, and that fewer than `max_analyzers`
 (`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap. The start checks the cap again in the
 transaction that links the analyzer (`BacklogMove::analyzer_cap`), so an analysis the user starts after the claim counts too; a start that
 lost its slot that way gives its claim back (`analysis-claim-released`), and one that lost its item is left, both without an error. A start that fails after
-its claim logs `analysis-start-failed` (`item`, `error`): that frees the slot at once, the idea waits an hour
+its claim logs `analysis-start-failed` (`item`, `error`, `launched`): that frees the slot at once, the idea waits an hour
 (`ANALYSIS_RETRY_AFTER_S`) before it is tried again, and the pass goes on with the next idea, so one idea that cannot
 start never holds up the others. An analyzer whose folder cannot be made is different, since its task exists and is `failed`: the
 idea is blocked `task_lost` and waits for the user (`backlog analyze`), and the runner starts no other idea of that project for an hour, or until
@@ -1247,7 +1247,7 @@ Events:
 - `analysis-claimed` (`item`) per claim;
 - `analysis-claim-released` (`item`) when another start took the slot or the item before the claimed one started;
 - `analysis-started` (`item`, `task`: the analyzer) per start;
-- `analysis-start-failed` (`item`, `error`) per start that failed after its claim;
+- `analysis-start-failed` (`item`, `error`, `launched`) per start that failed after its claim;
 - `analysis-runner-error` (`error`) when a pass or a start fails; the same error once until the next error-free pass;
 - `analysis-runner-ok` after a full pass with no error that follows an `analysis-runner-error`. A full pass tried every
   idea (no cap or room stopped it early), and no idea waits out a failed start.

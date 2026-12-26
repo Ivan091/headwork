@@ -835,9 +835,19 @@ fn an_analyzer_that_fails_at_launch_blocks_its_idea_and_holds_the_project_for_an
 fn a_failed_launch_holds_only_its_own_project() {
     let (mut w, _, second) = broken_demo();
     let rock = w.add(&draft("rock", "Rock idea"), &ItemShape::default());
+    w.config.dispatch.max_analyzers = 2;
     w.pump();
     assert_eq!(w.status(rock), BacklogStatus::InProgress, "rock is sound");
-    assert_eq!(w.status(second), BacklogStatus::Backlog, "demo is held");
+    w.pump();
+    assert_eq!(
+        w.status(second),
+        BacklogStatus::Backlog,
+        "an analyzer of rock does not free demo"
+    );
+    assert!(
+        w.store.analysis_retry_waiting().unwrap(),
+        "demo's failure is still waited out"
+    );
 }
 
 #[test]
