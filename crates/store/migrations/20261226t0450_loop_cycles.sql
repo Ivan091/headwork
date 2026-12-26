@@ -20,3 +20,8 @@ CREATE TABLE loop_cycles (
     CHECK ((ended_at IS NULL) = (outcome IS NULL)),
     CHECK ((stop_reason IS NULL) = (stop_note IS NULL))
 );
+
+ALTER TABLE prs ADD COLUMN lost_at TEXT;
+ALTER TABLE prs ADD COLUMN lost_note TEXT;
+ALTER TABLE prs ADD COLUMN lost_question TEXT;
+ALTER TABLE prs ADD COLUMN written_off_at TEXT;

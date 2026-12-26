@@ -8,8 +8,9 @@
 use headwork_core::backlog::{BacklogActor, BlockReason, LoopSpec, OutputKind, Target};
 use headwork_core::config::LoopConfig;
 use headwork_core::loop_cycle::{
-    CycleEnding, CycleOutcome, EndFacts, EndPr, LoopStop, PastCycle, StartFacts, StartRefusal,
-    check_end, check_start, cycle_line, cycle_title, lost_pr_note, open_pr_of, same_pr,
+    CycleEnding, CycleOutcome, EndFacts, EndPr, LoopPr, LoopStop, PastCycle, StartFacts,
+    StartRefusal, check_end, check_start, cycle_line, cycle_title, lost_pr_note, lost_pr_question,
+    open_pr_of, same_pr,
 };
 use headwork_core::{Actor, PullState, TaskState};
 use rusqlite::{Connection, Row, Transaction, params};
@@ -22,13 +23,13 @@ use crate::{NOW, Store, StoreError, Task, TaskId};
 
 /// The event of a cycle that started or ended (`step`, `item`, `n`, and what the step recorded).
 pub const EVENT_LOOP_CYCLE: &str = "loop-cycle";
-/// The event of a cycle whose start was refused (`item`, `why`).
+/// The event of a cycle whose start was refused (`item`, `why`), by the store or because the git host could not be asked.
 pub const EVENT_LOOP_CYCLE_REFUSED: &str = "loop-cycle-refused";
 /// The event of the user letting a stopped loop go on (`item`, `n`, and `goal` when it is a new one).
 pub const EVENT_LOOP_CONTINUED: &str = "loop-continued";
 /// The event of the user picking another goal for a stopped loop, before they gave it (`item`, `n`).
 pub const EVENT_LOOP_GOAL_WANTED: &str = "loop-goal-wanted";
-/// The event of the user counting a pull request the git host cannot resolve as closed (`item`, `url`).
+/// The event of the user counting pull requests the git host cannot resolve as closed (`item`, `urls`).
 pub const EVENT_LOOP_PR_CLOSED: &str = "loop-pr-closed";
 
 /// One stored cycle.
@@ -163,13 +164,36 @@ pub struct StandingStop {
     pub goal_wanted: bool,
 }
 
-/// What letting a loop go on did.
+/// What an answer that lets a loop go on did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Continued {
-    /// Whether a stop, or a pull request counted as open, held the loop, which it cleared.
+    /// Whether what the answer is about still held the loop, which it cleared.
     pub cleared: bool,
     /// Whether it unblocked the item, which only takes the loop's own block off.
     pub unblocked: bool,
+    /// Why the item is blocked now, by something else.
+    pub blocked: Option<BlockReason>,
+}
+
+/// A loop that pull requests the git host cannot resolve hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostHold {
+    /// The item of the loop.
+    pub item: i64,
+    /// The question to put to the user.
+    pub question: String,
+    /// What became of the item's block.
+    pub block: StopBlock,
+}
+
+/// What the loop's own block on its item stands for.
+enum OwnBlock {
+    /// A stop.
+    Stop,
+    /// Pull requests the git host cannot resolve, with the question about them.
+    LostPrs(String),
+    /// Pull requests the git host resolves again.
+    Settled,
 }
 
 /// A loop as one transaction reads it.
@@ -210,13 +234,39 @@ fn standing(cycles: &[LoopCycle]) -> Option<(&LoopCycle, LoopStop)> {
     last.stop().map(|stop| (last, stop))
 }
 
-/// Whether the block of item `item` is the one its loop put there with this `note`.
-fn blocked_by(conn: &Connection, item: i64, note: &str) -> Result<bool, StoreError> {
-    Ok(load(conn, item)?.draft.status.block().is_some_and(|block| {
-        block.reason == BlockReason::Decision && block.note.as_deref() == Some(note)
-    }))
+/// What the block of item `item` stands for when its loop put it there; `None` with no block or another one's.
+fn own_block(
+    conn: &Connection,
+    task: Option<TaskId>,
+    item: i64,
+    cycles: &[LoopCycle],
+) -> Result<Option<OwnBlock>, StoreError> {
+    let status = load(conn, item)?.draft.status;
+    let Some(note) = status
+        .block()
+        .filter(|block| block.reason == BlockReason::Decision)
+        .and_then(|block| block.note.as_deref())
+    else {
+        return Ok(None);
+    };
+    if standing(cycles).is_some_and(|(_, stop)| stop.note == note) {
+        return Ok(Some(OwnBlock::Stop));
+    }
+    let rows: Vec<PrRow> = pr_rows(conn, task, item)?
+        .into_iter()
+        .filter(|row| row.note.as_deref() == Some(note))
+        .collect();
+    if let Some(question) = rows
+        .iter()
+        .find(|row| row.is_lost())
+        .and_then(|row| row.question.clone())
+    {
+        return Ok(Some(OwnBlock::LostPrs(question)));
+    }
+    Ok((!rows.is_empty()).then_some(OwnBlock::Settled))
 }
 
+/// Blocks item `item` with `note`, in place of another block of the loop's own; somebody else's stays.
 fn block_item(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -224,14 +274,15 @@ fn block_item(
     note: &str,
     actor: Actor,
 ) -> Result<StopBlock, StoreError> {
-    let before = load(tx, item)?;
-    if let Some(block) = before.draft.status.block() {
-        let own = block.reason == BlockReason::Decision && block.note.as_deref() == Some(note);
-        return Ok(if own {
-            StopBlock::Blocked
-        } else {
-            StopBlock::Other(block.reason)
-        });
+    let now = load(tx, item)?.draft.status;
+    if let Some(block) = now.block() {
+        if own_block(tx, Some(task), item, &cycles_of(tx, item)?)?.is_none() {
+            return Ok(StopBlock::Other(block.reason));
+        }
+        if block.note.as_deref() == Some(note) {
+            return Ok(StopBlock::Blocked);
+        }
+        lift(tx, Some(task), item, actor)?;
     }
     let target = Target::Blocked {
         reason: BlockReason::Decision,
@@ -241,6 +292,7 @@ fn block_item(
         actor_task: Some(task),
         ..BacklogMove::new(target, BacklogActor::from_actor(actor, false), actor, true)
     };
+    let before = load(tx, item)?;
     match check(tx, &before, &request) {
         Ok(allowed) => {
             write_move(tx, &before, &allowed, &request)?;
@@ -251,17 +303,13 @@ fn block_item(
     }
 }
 
-/// Takes the loop's own block with this `note` off item `item`; another block stays. Returns whether it did.
-fn unblock_item(
+/// Takes the block off item `item`, which the caller knows to be the loop's own.
+fn lift(
     tx: &Transaction<'_>,
     task: Option<TaskId>,
     item: i64,
-    note: &str,
     actor: Actor,
-) -> Result<bool, StoreError> {
-    if !blocked_by(tx, item, note)? {
-        return Ok(false);
-    }
+) -> Result<(), StoreError> {
     let before = load(tx, item)?;
     let request = BacklogMove {
         actor_task: task.filter(|_| actor == Actor::Worker),
@@ -272,9 +320,31 @@ fn unblock_item(
             true,
         )
     };
-    let step = check(tx, &before, &request)?;
-    write_move(tx, &before, &step, &request)?;
-    Ok(true)
+    let allowed = check(tx, &before, &request)?;
+    write_move(tx, &before, &allowed, &request)?;
+    Ok(())
+}
+
+fn blocked_now(conn: &Connection, item: i64) -> Result<Option<BlockReason>, StoreError> {
+    let status = load(conn, item)?.draft.status;
+    Ok(status.block().map(|block| block.reason))
+}
+
+/// Takes a block of its own loop off the item of `task`, which the user just released; a task without a loop is left alone.
+pub(crate) fn lift_block_of_released(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    let loaded = match load_loop(tx, task) {
+        Ok(loaded) => loaded,
+        Err(StoreError::NotALoop(_)) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if own_block(tx, Some(task), loaded.item, &loaded.cycles)?.is_some() {
+        lift(tx, Some(task), loaded.item, actor)?;
+    }
+    Ok(())
 }
 
 fn read(row: &Row<'_>) -> rusqlite::Result<(LoopCycle, Option<String>)> {
@@ -323,37 +393,84 @@ const LOOP_TASKS: &str =
     "WITH own(id) AS (SELECT ?1 UNION SELECT task_id FROM item_tasks WHERE item_id = ?2)
      SELECT id FROM own UNION SELECT id FROM tasks WHERE parent_id IN (SELECT id FROM own)";
 
-/// Every pull request recorded for the loop, oldest first, as URL and state; `task` is absent for an item no task works on.
-fn loop_prs(
-    conn: &Connection,
-    task: Option<TaskId>,
-    item: i64,
-) -> Result<Vec<(String, PullState)>, StoreError> {
-    let mut statement = conn.prepare(&format!(
-        "SELECT url, state FROM prs WHERE task_id IN ({LOOP_TASKS}) ORDER BY id"
-    ))?;
-    let rows = statement.query_map(params![task.map(|task| task.0), item], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    rows.map(|row| {
-        let (url, state) = row?;
-        Ok((url, state.parse()?))
-    })
-    .collect()
+/// A pull request recorded for the loop, with what is known of its loss.
+struct PrRow {
+    id: i64,
+    pr: LoopPr,
+    lost: bool,
+    note: Option<String>,
+    question: Option<String>,
 }
 
-/// The pull request the git host could not resolve whose block item `item` has.
-fn lost_pr_block(
-    conn: &Connection,
+impl PrRow {
+    /// Whether the git host cannot resolve it and the user did not write it off.
+    const fn is_lost(&self) -> bool {
+        self.lost && !self.pr.written_off
+    }
+}
+
+/// Every pull request recorded for the loop, oldest first; `task` is absent for an item no task works on.
+fn pr_rows(conn: &Connection, task: Option<TaskId>, item: i64) -> Result<Vec<PrRow>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT id, url, state, written_off_at IS NOT NULL, lost_at IS NOT NULL, lost_note, lost_question
+         FROM prs WHERE task_id IN ({LOOP_TASKS}) ORDER BY id"
+    ))?;
+    let mut rows = statement.query(params![task.map(|task| task.0), item])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        found.push(PrRow {
+            id: row.get(0)?,
+            pr: LoopPr {
+                url: row.get(1)?,
+                state: row.get::<_, String>(2)?.parse()?,
+                written_off: row.get(3)?,
+            },
+            lost: row.get(4)?,
+            note: row.get(5)?,
+            question: row.get(6)?,
+        });
+    }
+    Ok(found)
+}
+
+fn loop_prs(conn: &Connection, task: Option<TaskId>, item: i64) -> Result<Vec<LoopPr>, StoreError> {
+    Ok(pr_rows(conn, task, item)?
+        .into_iter()
+        .map(|row| row.pr)
+        .collect())
+}
+
+/// Counts the lost pull requests the user was asked about with `question` as closed; returns their URLs.
+fn write_off(
+    tx: &Transaction<'_>,
     task: Option<TaskId>,
     item: i64,
-) -> Result<Option<String>, StoreError> {
-    for (url, _) in loop_prs(conn, task, item)? {
-        if blocked_by(conn, item, &lost_pr_note(&url))? {
-            return Ok(Some(url));
+    question: &str,
+    actor: Actor,
+) -> Result<Vec<String>, StoreError> {
+    let mut urls = Vec::new();
+    for row in pr_rows(tx, task, item)? {
+        if row.is_lost() && row.question.as_deref() == Some(question) {
+            tx.execute(
+                &format!(
+                    "UPDATE prs SET state = 'closed', written_off_at = {NOW}, checked_at = {NOW} WHERE id = ?1"
+                ),
+                params![row.id],
+            )?;
+            urls.push(row.pr.url);
         }
     }
-    Ok(None)
+    if !urls.is_empty() {
+        insert_event(
+            tx,
+            actor,
+            task,
+            None,
+            EVENT_LOOP_PR_CLOSED,
+            &serde_json::json!({ "item": item, "urls": urls }),
+        )?;
+    }
+    Ok(urls)
 }
 
 fn decide(
@@ -506,21 +623,35 @@ impl Store {
             .any(|stop| stop.question(loaded.item) == question))
     }
 
-    /// Whether item `item` is blocked by the standing stop of its loop, and by nothing else.
+    /// Takes the user's unblock of item `item` as the answer to what its loop's own block asks: a stop goes on
+    /// ([`Store::continue_loop`]), lost pull requests count as closed ([`Store::answer_lost_prs`]). Returns whether it was one of
+    /// them, the item then being unblocked; nothing is written for another block.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::UnknownBacklogItem`] or a read error.
-    pub fn loop_stop_blocks(&self, item: i64) -> Result<bool, StoreError> {
-        let cycles = cycles_of(&self.conn, item)?;
-        standing(&cycles).map_or(Ok(false), |(_, stop)| {
-            blocked_by(&self.conn, item, &stop.note)
-        })
+    /// Returns [`StoreError::UnknownBacklogItem`], or a read or write error.
+    pub fn answer_loop_by_unblock(&mut self, item: i64, actor: Actor) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let task = load(&tx, item)?.task.map(|task| TaskId(task.id));
+        let cycles = cycles_of(&tx, item)?;
+        match own_block(&tx, task, item, &cycles)? {
+            Some(OwnBlock::Stop) => {
+                go_on(&tx, item, task, None, actor)?;
+            }
+            Some(OwnBlock::LostPrs(question)) => {
+                write_off(&tx, task, item, &question, actor)?;
+                lift(&tx, task, item, actor)?;
+            }
+            Some(OwnBlock::Settled) | None => return Ok(false),
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Starts the loop's next cycle when [`check_start`] lets it: the row, an [`EVENT_LOOP_CYCLE`] and the ticket output
     /// in one transaction. A refusal logs [`EVENT_LOOP_CYCLE_REFUSED`]; one that stops the loop also records the stop on
-    /// the last cycle and blocks the item as `decision`, unless something else blocks it.
+    /// the last cycle and blocks the item as `decision`, unless something else blocks it. A block of the loop's own whose cause
+    /// is settled is taken off first, whatever the start comes to.
     ///
     /// # Errors
     ///
@@ -534,6 +665,12 @@ impl Store {
         let tx = self.conn.transaction()?;
         let loaded = load_loop(&tx, start.task)?;
         let item = loaded.item;
+        if matches!(
+            own_block(&tx, Some(start.task), item, &loaded.cycles)?,
+            Some(OwnBlock::Settled)
+        ) {
+            lift(&tx, Some(start.task), item, actor)?;
+        }
         let n = match decide(&tx, &loaded, limits)? {
             Ok(n) => n,
             Err(refusal) => {
@@ -596,9 +733,6 @@ impl Store {
             }),
         )?;
         store_output(&tx, &loaded.task, &cycle, actor)?;
-        if let Some(url) = lost_pr_block(&tx, Some(start.task), item)? {
-            unblock_item(&tx, Some(start.task), item, &lost_pr_note(&url), actor)?;
-        }
         tx.commit()?;
         Ok(StartOutcome::Started(Box::new(cycle)))
     }
@@ -622,7 +756,7 @@ impl Store {
         let pr = end.pr.map(|url| EndPr {
             url,
             state: end.pr_state,
-            of_loop: recorded.iter().any(|(known, _)| same_pr(known, url)),
+            of_loop: recorded.iter().any(|known| same_pr(&known.url, url)),
             used_by: loaded
                 .cycles
                 .iter()
@@ -674,90 +808,112 @@ impl Store {
         Ok(cycle)
     }
 
-    /// The pull requests recorded for the loop of `task`, oldest first, as URL and state.
-    ///
-    /// # Errors
-    ///
-    /// As [`Store::loop_item`].
-    pub fn loop_prs(&self, task: TaskId) -> Result<Vec<(String, PullState)>, StoreError> {
-        let item = self.loop_item(task)?;
-        loop_prs(&self.conn, Some(task), item)
-    }
-
-    /// Blocks the item of the loop of `task` as `decision` because the git host cannot resolve its open pull request at
-    /// `url`, unless something else blocks it.
+    /// Marks the pull requests `urls` of the loop of `task` as ones the git host cannot resolve, with the question the user is to
+    /// answer about them, and blocks the item as `decision`, unless something else blocks it.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::NotALoop`], or a read or write error.
-    pub fn block_loop_on_lost_pr(
+    pub fn hold_loop_on_lost_prs(
         &mut self,
         task: TaskId,
-        url: &str,
+        urls: &[String],
         actor: Actor,
-    ) -> Result<StopBlock, StoreError> {
+    ) -> Result<LostHold, StoreError> {
         let tx = self.conn.transaction()?;
         let item = load_loop(&tx, task)?.item;
-        let block = block_item(&tx, task, item, &lost_pr_note(url), actor)?;
+        let question = lost_pr_question(item, urls);
+        let note = lost_pr_note(urls);
+        let block = block_item(&tx, task, item, &note, actor)?;
+        for row in pr_rows(&tx, Some(task), item)? {
+            if urls.contains(&row.pr.url) && row.pr.state != PullState::Merged {
+                tx.execute(
+                    &format!(
+                        "UPDATE prs SET lost_at = coalesce(lost_at, {NOW}), lost_note = ?2, lost_question = ?3 WHERE id = ?1"
+                    ),
+                    params![row.id, note, question],
+                )?;
+            }
+        }
         tx.commit()?;
-        Ok(block)
+        Ok(LostHold {
+            item,
+            question,
+            block,
+        })
     }
 
-    /// The pull request the git host could not resolve that blocks item `item` for its loop.
+    /// Whether `question` is the ask about lost pull requests of the loop of `task`, answered or not.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::UnknownBacklogItem`] or a read error.
-    pub fn lost_pr_blocking(&self, item: i64) -> Result<Option<String>, StoreError> {
-        let task = load(&self.conn, item)?.task.map(|task| TaskId(task.id));
-        lost_pr_block(&self.conn, task, item)
+    /// As [`Store::loop_item`].
+    pub fn asks_about_lost_prs(&self, task: TaskId, question: &str) -> Result<bool, StoreError> {
+        let item = self.loop_item(task)?;
+        Ok(pr_rows(&self.conn, Some(task), item)?
+            .iter()
+            .any(|row| row.question.as_deref() == Some(question)))
     }
 
-    /// Counts the pull request at `url` as closed on every open row of the loop of item `item` that names it, takes its block
-    /// off the item, and logs [`EVENT_LOOP_PR_CLOSED`], in one transaction. Who may call it is the caller's check: only the
-    /// user knows whether it is really over. A later look at the git host that finds it again records it again.
+    /// The user's answer to `question` about lost pull requests of the loop of `task`: they count as closed until the git host
+    /// resolves them again, the loop's own block goes, and with `release` (how, for the event) the standing session is released.
+    /// One transaction; logs [`EVENT_LOOP_PR_CLOSED`]. Who may call it is the caller's check: only the user knows whether they
+    /// are really over.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::UnknownBacklogItem`], or a read or write error.
-    pub fn count_loop_pr_closed(
+    /// Returns [`StoreError::NotALoop`], or a read or write error; nothing is written then.
+    pub fn answer_lost_prs(
         &mut self,
-        item: i64,
-        url: &str,
+        task: TaskId,
+        question: &str,
+        release: Option<&str>,
         actor: Actor,
     ) -> Result<Continued, StoreError> {
         let tx = self.conn.transaction()?;
-        let task = load(&tx, item)?.task.map(|task| TaskId(task.id));
-        let open: Vec<String> = loop_prs(&tx, task, item)?
-            .into_iter()
-            .filter(|(known, state)| *state == PullState::Open && same_pr(known, url))
-            .map(|(known, _)| known)
-            .collect();
-        for known in &open {
-            tx.execute(
-                &format!(
-                    "UPDATE prs SET state = 'closed', checked_at = {NOW}
-                     WHERE url = ?3 AND state = 'open' AND task_id IN ({LOOP_TASKS})"
-                ),
-                params![task.map(|task| task.0), item, known],
-            )?;
+        let loaded = load_loop(&tx, task)?;
+        let item = loaded.item;
+        let own = own_block(&tx, Some(task), item, &loaded.cycles)?;
+        let closed = write_off(&tx, Some(task), item, question, actor)?;
+        if let Some(via) = release {
+            clear_keep_in(&tx, task, via, actor)?;
         }
-        if !open.is_empty() {
-            insert_event(
-                &tx,
-                actor,
-                task,
-                None,
-                EVENT_LOOP_PR_CLOSED,
-                &serde_json::json!({ "item": item, "url": url }),
-            )?;
-        }
-        let done = Continued {
-            cleared: !open.is_empty(),
-            unblocked: unblock_item(&tx, task, item, &lost_pr_note(url), actor)?,
+        let unblocked = match own {
+            Some(OwnBlock::LostPrs(asked)) => asked == question || release.is_some(),
+            Some(OwnBlock::Stop | OwnBlock::Settled) => release.is_some(),
+            None => false,
         };
+        if unblocked {
+            lift(&tx, Some(task), item, actor)?;
+        }
+        let blocked = blocked_now(&tx, item)?;
         tx.commit()?;
-        Ok(done)
+        Ok(Continued {
+            cleared: !closed.is_empty(),
+            unblocked,
+            blocked,
+        })
+    }
+
+    /// Notes that the git host resolved the pull request at `url` of `task` again. In the host's own spelling (`same_spelling`)
+    /// the row is the host's to keep once more; a row in another spelling stays as the user wrote it off, since the host's
+    /// answer is recorded beside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the write error.
+    pub fn pr_found_again(
+        &mut self,
+        task: TaskId,
+        url: &str,
+        same_spelling: bool,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE prs SET lost_at = NULL, written_off_at = CASE WHEN ?3 THEN NULL ELSE written_off_at END
+             WHERE task_id = ?1 AND url = ?2",
+            params![task.0, url, same_spelling],
+        )?;
+        Ok(())
     }
 
     /// Notes on the standing stop of the loop of `task` that the user wants another goal, which the next answer may then
@@ -836,31 +992,6 @@ impl Store {
         tx.commit()?;
         Ok(done)
     }
-
-    /// Releases the standing session `task` of a loop as [`Store::clear_task_keep`] does and takes the loop's own block off
-    /// the item, in one transaction. Returns whether `keep` was set.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError::NotALoop`], or a read or write error.
-    pub fn release_loop(
-        &mut self,
-        task: TaskId,
-        via: &str,
-        actor: Actor,
-    ) -> Result<bool, StoreError> {
-        let tx = self.conn.transaction()?;
-        let loaded = load_loop(&tx, task)?;
-        let was_set = clear_keep_in(&tx, task, via, actor)?;
-        if let Some((_, stop)) = standing(&loaded.cycles) {
-            unblock_item(&tx, Some(task), loaded.item, &stop.note, actor)?;
-        }
-        if let Some(url) = lost_pr_block(&tx, Some(task), loaded.item)? {
-            unblock_item(&tx, Some(task), loaded.item, &lost_pr_note(&url), actor)?;
-        }
-        tx.commit()?;
-        Ok(was_set)
-    }
 }
 
 fn go_on(
@@ -871,9 +1002,10 @@ fn go_on(
     actor: Actor,
 ) -> Result<Continued, StoreError> {
     let cycles = cycles_of(tx, item)?;
-    let Some((last, stop)) = standing(&cycles) else {
+    let Some((last, _)) = standing(&cycles) else {
         return Ok(Continued::default());
     };
+    let unblocked = matches!(own_block(tx, task, item, &cycles)?, Some(OwnBlock::Stop));
     tx.execute(
         &format!(
             "UPDATE loop_cycles SET continued_at = {NOW}, new_goal = ?3 WHERE item_id = ?1 AND n = ?2"
@@ -888,8 +1020,12 @@ fn go_on(
         EVENT_LOOP_CONTINUED,
         &serde_json::json!({ "item": item, "n": last.n, "goal": goal }),
     )?;
+    if unblocked {
+        lift(tx, task, item, actor)?;
+    }
     Ok(Continued {
         cleared: true,
-        unblocked: unblock_item(tx, task, item, &stop.note, actor)?,
+        unblocked,
+        blocked: blocked_now(tx, item)?,
     })
 }

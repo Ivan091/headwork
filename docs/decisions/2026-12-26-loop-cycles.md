@@ -6,7 +6,8 @@
   size, count of spawns or warnings) mostly should fall; a command for one that should rise prints it negated. Nothing sets
   a `loop_metric` yet, so this can still change before #872 without breaking a loop.
 - **Only a merged cycle improves the metric**, since only its change is in the product. The first one sets the value to
-  beat; after it a cycle without a lower value than every merged one before counts towards the plateau, measured or not.
+  beat. Every other ended cycle without a lower value than all merged ones before it counts towards the plateau, measured
+  or not, those before the first measured merge included.
 - **Every outcome but `merged` counts as a failed cycle.** With `abandoned` left out, a loop could go on for ever by giving
   its picks up.
 - **`merged` is checked.** The git host has to call the pull request merged, a task of the loop has to have reported it, it may
@@ -28,9 +29,9 @@
 - **Another goal drops the metric.** The old command measures the old goal, and kept it would stop the new work at once. The
   loop then has no plateau stop until #872 can set a metric.
 - **A stop comes before the open pull request and the day's cap**, so a loop with three failures asks at once. The git host is
-  asked only when nothing the store holds refuses already, so an outage never hides a stop. In an outage the start is
+  asked only when nothing the store holds refuses already, or only an open pull request does, so an outage never hides a stop. In an outage the start is
   refused. A used-up `loop_max_cycles` only refuses, with no ask, as the brief names two stops.
 - **A pull request the host cannot resolve is the user's call.** Its row would refuse every start for good. headwork does not
-  count it as closed by itself, since a login that lost access looks the same and the pull request may still be open. With no
-  pull request recorded a lost repository refuses nothing: the cycle fails on its own, and three of those ask the user.
+  count it as closed by itself, since a login that lost access looks the same and the pull request may still be open. With
+  no pull request recorded a lost repository only warns: the cycle fails on its own, and three of those ask the user.
 - **An open cycle refuses the next start.** Not in the brief, but without it a failure that is never ended never counts.

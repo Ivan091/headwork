@@ -17,8 +17,8 @@ use headwork_core::{
 };
 use headwork_store::{
     BacklogMove, Continued, CycleEnd, CycleStart, EVENT_LOOP_CONTINUED, EVENT_LOOP_CYCLE,
-    EVENT_LOOP_CYCLE_REFUSED, EventFilter, ItemPlan, ItemShape, LoopCycle, NewTask, PrSeen,
-    StandingStop, StartOutcome, StopBlock, Store, StoreError, TaskId,
+    EVENT_LOOP_CYCLE_REFUSED, EVENT_LOOP_PR_CLOSED, EventFilter, ItemPlan, ItemShape, LoopCycle,
+    NewTask, PrSeen, StandingStop, StartOutcome, StopBlock, Store, StoreError, TaskId,
 };
 
 const LIMITS: LoopConfig = LoopConfig {
@@ -450,7 +450,14 @@ fn a_block_of_something_else_stays_and_is_not_the_stops() {
     w.store.move_backlog_item(w.item, &request).unwrap();
     let (_, block) = w.stopped();
     assert_eq!(block, StopBlock::Other(BlockReason::Decision));
-    assert!(!w.store.loop_stop_blocks(w.item).unwrap(), "not the loop's");
+    assert!(
+        !w.store.answer_loop_by_unblock(w.item, Actor::User).unwrap(),
+        "not the loop's"
+    );
+    assert!(
+        w.store.standing_loop_stop(w.task).unwrap().is_some(),
+        "the stop stands"
+    );
     let done = w.store.continue_loop(w.item, Actor::User).unwrap();
     assert!(done.cleared && !done.unblocked, "{done:?}");
     assert!(
@@ -494,12 +501,41 @@ fn a_release_takes_the_stops_block_off_the_item() {
     w.fail(3);
     w.stopped();
     assert!(
-        w.store.release_loop(w.task, "ask", Actor::User).unwrap(),
+        w.store.clear_task_keep(w.task, "tab", Actor::User).unwrap(),
         "was kept"
     );
     assert!(!w.store.task(w.task).unwrap().keep, "released");
     assert_eq!(w.block(), None, "for `done` to finish");
     assert_eq!(w.refusal(), StartRefusal::Released);
+}
+
+#[test]
+fn lost_pull_requests_are_known_by_their_rows_and_closed_together() {
+    let mut w = world(None, None);
+    let urls = vec![w.see(w.task, 7, "open"), w.see(w.task, 8, "open")];
+    let held = w
+        .store
+        .hold_loop_on_lost_prs(w.task, &urls, Actor::Worker)
+        .unwrap();
+    assert_eq!(held.block, StopBlock::Blocked);
+    assert!(
+        w.store.asks_about_lost_prs(w.task, &held.question).unwrap(),
+        "stored with the rows"
+    );
+    let done = w
+        .store
+        .answer_lost_prs(w.task, &held.question, None, Actor::User)
+        .unwrap();
+    assert!(done.cleared && done.unblocked, "{done:?}");
+    let rows = w.store.recorded_prs(w.task).unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row.written_off && row.state == "closed"),
+        "{rows:?}"
+    );
+    let [event] = w.events(EVENT_LOOP_PR_CLOSED).try_into().unwrap();
+    assert_eq!(event["urls"], serde_json::json!(urls));
+    assert_eq!(w.start().n, 1, "goes on");
 }
 
 #[test]

@@ -1,8 +1,10 @@
 //! A task's pull requests, as close and the tick both look them up: a task may deliver in several, and a worker may
 //! rename its branch, so the stored branch alone does not find them.
 
+use std::path::PathBuf;
+
 use anyhow::Result;
-use headwork_adapters::git::{GitHost, PrInfo, PrState};
+use headwork_adapters::git::{GitHost, GitHostError, PrInfo, PrState};
 use headwork_core::TaskState;
 use headwork_core::guard::DEFAULT_BRANCHES;
 use headwork_core::lifecycle::PrEnd;
@@ -67,23 +69,37 @@ pub fn opened_before(pr: &PrInfo, queued_at: &str) -> bool {
 /// out. A closed task is asked only about its recorded pull requests not merged yet (a queued task may wait on them),
 /// never about its branches, whose names a later task may reuse. A task in the main checkout has none.
 ///
-/// One recorded as closed that the host cannot resolve any more stays closed, and its lost repository does not fail the lookup
-/// of the branches either.
+/// One the user counted as closed because the host could not resolve it stays closed while that lasts, and the branches of
+/// that repository then have no pull request instead of failing the lookup (event `pr-lookup-past-lost`, once per task). Any
+/// other one the host cannot resolve fails it (`docs/decisions/2026-12-26-lost-pull-requests-written-off.md`).
 ///
 /// # Errors
 ///
-/// Fails when the store or the git host fails, including a URL recorded as open that the host cannot resolve.
+/// Fails when the store or the git host fails, including a recorded URL the host cannot resolve.
 pub fn lookup(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
     task: &Task,
 ) -> Result<PrLookup> {
-    look_up(store, env, git, task, None)
+    look_up(store, env, git, task, false).map(|(found, _)| found)
 }
 
-/// [`lookup`] that goes on past every pull request and repository the host cannot resolve; returns the recorded URLs among
-/// them, whose rows stay as they were.
+/// The event of a lookup that went on past a lost repository, because the user counted its pull request as closed.
+pub const EVENT_PR_LOOKUP_PAST_LOST: &str = "pr-lookup-past-lost";
+
+/// What the host could not resolve in a [`lookup_past_lost`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lost {
+    /// The recorded pull requests, those the user counted as closed left out.
+    pub prs: Vec<RecordedPr>,
+    /// Whether the repository of the task's branches is lost, so a pull request nobody reported stays unseen.
+    pub branches: bool,
+}
+
+/// [`lookup`] that goes on past every pull request and repository the host cannot resolve, and returns them.
+///
+/// The rows of those stay as they were. It also reads the recorded pull requests of a task in the main checkout.
 ///
 /// # Errors
 ///
@@ -93,10 +109,18 @@ pub fn lookup_past_lost(
     env: &Env<'_>,
     git: &dyn GitHost,
     task: &Task,
-) -> Result<Vec<String>> {
-    let mut lost = Vec::new();
-    look_up(store, env, git, task, Some(&mut lost))?;
-    Ok(lost)
+) -> Result<Lost> {
+    look_up(store, env, git, task, true).map(|(_, lost)| lost)
+}
+
+/// Whether `error` says that the host cannot resolve a repository or pull request.
+#[must_use]
+pub fn is_unresolvable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<GitHostError>()
+            .is_some_and(GitHostError::is_unresolvable)
+    })
 }
 
 fn look_up(
@@ -104,44 +128,55 @@ fn look_up(
     env: &Env<'_>,
     git: &dyn GitHost,
     task: &Task,
-    mut lost: Option<&mut Vec<String>>,
-) -> Result<PrLookup> {
-    if task.in_main {
-        return Ok(PrLookup { seen: Vec::new() });
-    }
+    past_lost: bool,
+) -> Result<(PrLookup, Lost)> {
     let mut seen: Vec<PrInfo> = Vec::new();
     let mut fresh: Vec<PrInfo> = Vec::new();
-    let mut past_lost = lost.is_some();
+    let mut lost = Lost::default();
+    let mut written_off: Vec<String> = Vec::new();
+    if task.in_main && !past_lost {
+        return Ok((PrLookup { seen }, lost));
+    }
     for recorded in store.recorded_prs(task.id)? {
         if recorded.state == PrState::Merged.as_str() {
             seen.push(as_recorded(recorded, PrState::Merged));
             continue;
         }
-        let closed = recorded.state == PrState::Closed.as_str();
         match git.pr_by_url(&recorded.url) {
             Ok(Some(pr)) => {
+                if recorded.lost || recorded.written_off {
+                    store.pr_found_again(task.id, &recorded.url, pr.url == recorded.url)?;
+                }
                 seen.push(pr.clone());
                 fresh.push(pr);
             }
             Ok(None) => {}
-            Err(error) if error.is_unresolvable() && (closed || lost.is_some()) => {
-                past_lost = true;
-                if let Some(lost) = lost.as_deref_mut() {
-                    lost.push(recorded.url.clone());
-                }
-                if closed {
-                    seen.push(as_recorded(recorded, PrState::Closed));
-                }
+            Err(error) if error.is_unresolvable() && recorded.written_off => {
+                written_off.push(recorded.repo.clone());
+                seen.push(as_recorded(recorded, PrState::Closed));
             }
+            Err(error) if error.is_unresolvable() && past_lost => lost.prs.push(recorded),
             Err(error) => return Err(error.into()),
         }
     }
-    if task.state != TaskState::Closed {
-        for pr in branch_prs(store, env, git, task, past_lost)? {
-            if !seen.iter().any(|known| known.url == pr.url) {
-                seen.push(pr.clone());
-                fresh.push(pr);
+    if task.state != TaskState::Closed && !task.in_main {
+        match branch_prs(store, env, git, task) {
+            Ok(found) => {
+                for pr in found {
+                    if !seen.iter().any(|known| known.url == pr.url) {
+                        seen.push(pr.clone());
+                        fresh.push(pr);
+                    }
+                }
             }
+            Err(error)
+                if is_unresolvable(&error)
+                    && (past_lost || in_a_written_off_repository(env, task, &written_off)?) =>
+            {
+                lost.branches = true;
+                note_past_lost(store, env, task, &written_off, past_lost)?;
+            }
+            Err(error) => return Err(error),
         }
     }
     let reported = store.reported_pr_urls(task.id)?;
@@ -164,7 +199,7 @@ fn look_up(
         )?;
         store.record_pr_facts(task.id, &pr.url, &pr.facts)?;
     }
-    Ok(PrLookup { seen })
+    Ok((PrLookup { seen }, lost))
 }
 
 /// A recorded pull request as its row has it, without asking the host.
@@ -179,21 +214,60 @@ fn as_recorded(recorded: RecordedPr, state: PrState) -> PrInfo {
     }
 }
 
-/// The pull requests of the task's stored branch and of the branch checked out in its folder, those opened before the
-/// task left out. With `past_lost` a repository the host cannot resolve has none, else it fails.
-fn branch_prs(
+/// Whether the repository of the task's folder is one of those the user wrote a pull request off in, by its `origin`.
+fn in_a_written_off_repository(env: &Env<'_>, task: &Task, written_off: &[String]) -> Result<bool> {
+    let dir = branch_dir(env, task)?;
+    Ok(Git
+        .remotes(&slashed(&dir))
+        .iter()
+        .filter(|(name, _)| name == "origin")
+        .any(|(_, repo)| {
+            written_off
+                .iter()
+                .any(|lost| lost.eq_ignore_ascii_case(repo))
+        }))
+}
+
+/// Logs once per task that a plain lookup went on past the lost repositories `written_off`; the loop's own lookup tells its
+/// session instead.
+fn note_past_lost(
     store: &Store,
     env: &Env<'_>,
-    git: &dyn GitHost,
     task: &Task,
+    written_off: &[String],
     past_lost: bool,
-) -> Result<Vec<PrInfo>> {
+) -> Result<()> {
+    if past_lost
+        || store
+            .last_task_event_id(task.id, EVENT_PR_LOOKUP_PAST_LOST)?
+            .is_some()
+    {
+        return Ok(());
+    }
+    store.append_event(
+        env.actor,
+        Some(task.id),
+        None,
+        EVENT_PR_LOOKUP_PAST_LOST,
+        &serde_json::json!({ "repositories": written_off }),
+    )?;
+    Ok(())
+}
+
+/// The folder the task's branches are looked up from: its own while it is there, else the main checkout.
+fn branch_dir(env: &Env<'_>, task: &Task) -> Result<PathBuf> {
     let dir = env.task_dir(task)?;
-    let dir = if dir.is_dir() {
-        dir
+    if dir.is_dir() {
+        Ok(dir)
     } else {
-        env.main_path(task)?
-    };
+        env.main_path(task)
+    }
+}
+
+/// The pull requests of the task's stored branch and of the branch checked out in its folder, those opened before the
+/// task left out.
+fn branch_prs(store: &Store, env: &Env<'_>, git: &dyn GitHost, task: &Task) -> Result<Vec<PrInfo>> {
+    let dir = branch_dir(env, task)?;
     let mut branches = vec![
         store
             .worktree_of(task.id)?
@@ -207,11 +281,7 @@ fn branch_prs(
     }
     let mut found: Vec<PrInfo> = Vec::new();
     for branch in &branches {
-        let answer = match git.pr_for_branch(&dir, branch) {
-            Err(error) if past_lost && error.is_unresolvable() => None,
-            answer => answer?,
-        };
-        if let Some(pr) = answer
+        if let Some(pr) = git.pr_for_branch(&dir, branch)?
             && !opened_before(&pr, &task.queued_at)
             && !found.iter().any(|known| known.url == pr.url)
         {

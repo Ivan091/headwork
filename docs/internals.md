@@ -337,12 +337,18 @@ refuses (event `loop-cycle-refused`), in this order, when:
 | `[loop] max_cycles_per_day` (12) cycles started in the last 24 hours | the oldest is a day old |
 
 0 turns a `[loop]` limit off. When nothing the store holds refuses the start, or only an open pull request does,
-`ops/loop_cycle.rs` first asks the git host about the loop's pull requests; in an outage the start is refused. A pull request
-or repository the host cannot resolve (it was deleted, or this login lost it) does not fail the lookup. When its row is what
-holds the loop, the start blocks the item as `decision` and gives an ask headed `Loop PR`: `Count it as closed` closes the row
-(event `loop-pr-closed`) and takes the block off, as the user's own unblock does; `Release the loop` closes the row
-and releases it. A row recorded as closed stays closed when the host cannot resolve it, so `done` works after that. A start that
-passes because the host found it again takes the block off too.
+`ops/loop_cycle.rs` first asks the git host about the loop's pull requests; in an outage the start is refused.
+
+A pull request or repository the host cannot resolve (it was deleted, or this login lost it) does not fail that lookup. When
+recorded open ones are lost and hold the loop, the start marks their rows (`prs.lost_at`, with the block's note and the
+question), blocks the item as `decision` and gives an ask headed `Loop PR` that names them all. `Count it as closed` closes the
+rows (`prs.written_off_at`, event `loop-pr-closed`) and takes the block off, as the user's own unblock does; `Release the loop`
+does both and releases the session. When the host resolves one again, its row is the host's once more. A `done` that fails on
+a lost pull request of a loop gives the same ask, since a released loop starts no cycle that would. With only the repository
+lost and nothing recorded, the cycle starts with a `warning` (event `loop-repository-lost`). What the plain lookup of every
+close and the tick makes of a row the user wrote off is in `docs/decisions/2026-12-26-lost-pull-requests-written-off.md`.
+
+A start first takes off a block of the loop's own whose cause is settled, whatever it comes to.
 
 `core::loop_cycle::check_end` decides an end, which works while the loop is released or paused too. It needs an open cycle, a
 finite metric and, when `pr` is given, a pull request that a task of the loop reported. `merged` also needs `pr`, the git
@@ -358,7 +364,8 @@ hook acts on the answer (`loop_cycle::record_answers`) when question and options
   block off the item. The user's own unblock of that block does the same; a worker's `item_unblock` does not.
 - `Change the goal` leaves the stop (event `loop-goal-wanted`) until an ask headed `Loop goal` is answered. The answer becomes
   `loop_goal` of the task and the item, their `loop_metric` is cleared, and the loop goes on.
-- `Release the loop` clears `keep` and the stop's block, even when the stop was cleared meanwhile.
+- `Release the loop` clears `keep`, even when the stop was cleared meanwhile. Every release takes the loop's own block off the
+  item (`Store::clear_task_keep`), whether picked here, typed, or by a close.
 
 The user's own words, another question or other options change nothing. The reasons are in
 `docs/decisions/2026-12-26-loop-cycles.md`.

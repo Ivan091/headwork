@@ -64,6 +64,10 @@ fn world(limits: &str, spec: Option<LoopSpec>) -> World {
     let dir = common::tempdir();
     let main = dir.path().join("demo");
     common::new_repo(&main);
+    common::git(
+        &main,
+        &["remote", "add", "origin", "git@github.com:acme/demo.git"],
+    );
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\n\n[loop]\n{limits}\n\n[project.demo]\nmain = \"{main_text}\"\n\
@@ -421,7 +425,7 @@ fn a_pull_request_the_host_cannot_resolve_is_the_users_to_count_as_closed() {
     let part = w.part();
     let url = w.open_pr(part, 4);
     w.prs.lose(&url);
-    let question = lost_pr_question(w.item, &url);
+    let question = lost_pr_question(w.item, std::slice::from_ref(&url));
     let (refused, text) = w.start();
     assert!(refused && text.contains(&question), "{text}");
     assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
@@ -430,11 +434,11 @@ fn a_pull_request_the_host_cannot_resolve_is_the_users_to_count_as_closed() {
     w.answer_of("Loop PR", "Is it over?", &LOST_PR_OPTIONS, close);
     w.answer_of("Loop PR", &question, &[close, "Wait"], close);
     let told = w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, "let me log in");
-    assert!(told.contains("still counts as open"), "{told}");
+    assert!(told.contains("still counts as it did"), "{told}");
     assert!(w.start().0, "nothing changed");
 
     let told = w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, close);
-    assert!(told.contains("as closed"), "{told}");
+    assert!(told.contains("counts it as closed"), "{told}");
     assert_eq!(w.block_reason(), None, "unblocked");
     let (refused, text) = w.start();
     assert!(
@@ -459,7 +463,7 @@ fn a_lost_pull_request_is_cleared_by_the_users_unblock_a_release_or_the_host_its
     assert!(!refused, "{text}");
 
     let (mut w, url) = lost();
-    let question = lost_pr_question(w.item, &url);
+    let question = lost_pr_question(w.item, std::slice::from_ref(&url));
     w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, "Release the loop");
     assert!(!w.store.task(w.task).unwrap().keep, "released");
     assert_eq!(w.block_reason(), None, "for `done` to finish");
@@ -472,43 +476,231 @@ fn a_lost_pull_request_is_cleared_by_the_users_unblock_a_release_or_the_host_its
     assert_eq!(w.block_reason(), None, "the start takes its block off");
 }
 
+impl World {
+    fn done(&mut self) -> (bool, String) {
+        self.store
+            .record_report(self.task, SESSION, "done", "stopped", &[], None)
+            .unwrap();
+        let close = "Close it (Recommended)";
+        self.answer_of("Close", "Close it?", &[close, "Keep it open"], close);
+        let result = self.rpc(
+            "tools/call",
+            &json!({ "name": "done", "arguments": { "summary": "stopped" } }),
+        );
+        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        (result["isError"].as_bool().unwrap(), text)
+    }
+
+    fn plain_lookup(&mut self) -> anyhow::Result<headwork::ops::prs::PrLookup> {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::Tick,
+        };
+        let task = self.store.task(self.task)?;
+        headwork::ops::prs::lookup(&mut self.store, &env, &self.prs, &task)
+    }
+
+    fn events_of(&self, kind: &str) -> usize {
+        let filter = headwork_store::EventFilter {
+            task: Some(self.task),
+            limit: 200,
+        };
+        let events = self.store.events(filter).unwrap();
+        events.iter().filter(|event| event.kind == kind).count()
+    }
+
+    fn write_off(&mut self, urls: &[String]) {
+        self.store
+            .hold_loop_on_lost_prs(self.task, urls, Actor::Worker)
+            .unwrap();
+        let question = lost_pr_question(self.item, urls);
+        self.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, LOST_PR_OPTIONS[0]);
+    }
+}
+
 #[test]
 fn a_lost_repository_neither_wedges_the_loop_nor_the_close_after_a_release() {
-    for answer in ["Count it as closed (Recommended)", "Release the loop"] {
+    for (answer, released) in [(LOST_PR_OPTIONS[0], false), (LOST_PR_OPTIONS[1], true)] {
         let mut w = world("", Some(spec()));
         w.work();
-        let url = w.open_pr(w.task, 4);
+        let urls = [w.open_pr(w.task, 4), w.open_pr(w.task, 5)];
         w.prs.lose_repository();
-        let question = lost_pr_question(w.item, &url);
+        let question = lost_pr_question(w.item, &urls);
         let (refused, text) = w.start();
         assert!(refused && text.contains(&question), "{text}");
         assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
         w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, answer);
         assert_eq!(w.block_reason(), None, "{answer}");
-        if w.store.task(w.task).unwrap().keep {
-            let (refused, text) = w.start();
-            assert!(!refused, "{text}");
-            continue;
-        }
-        w.store
-            .record_report(w.task, SESSION, "done", "stopped", &[], None)
-            .unwrap();
-        let close = "Close it (Recommended)";
-        w.answer_of("Close", "Close it?", &[close, "Keep it open"], close);
-        let result = w.rpc(
-            "tools/call",
-            &json!({ "name": "done", "arguments": { "summary": "stopped" } }),
-        );
-        assert_eq!(result["isError"], false, "{result}");
+        assert_eq!(w.store.task(w.task).unwrap().keep, !released, "{answer}");
+        let (refused, text) = if released { w.done() } else { w.start() };
+        assert!(!refused, "{answer}: {text}");
     }
 }
 
 #[test]
-fn a_lost_repository_with_no_recorded_pull_request_holds_nothing() {
+fn a_release_at_a_stop_still_finds_a_way_out_of_a_lost_repository() {
+    let mut w = world("max_failed = 1", Some(spec()));
+    w.work();
+    w.fail(1);
+    let url = w.open_pr(w.task, 4);
+    w.prs.lose_repository();
+    let stop = w.stop();
+    w.answer("Loop", &stop, "Release the loop");
+    let question = lost_pr_question(w.item, std::slice::from_ref(&url));
+    let (refused, text) = w.done();
+    assert!(refused && text.contains(&question), "{text}");
+    let told = w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, LOST_PR_OPTIONS[0]);
+    assert!(told.contains("call `done` again"), "{told}");
+    let (refused, text) = w.done();
+    assert!(!refused, "{text}");
+}
+
+#[test]
+fn every_release_takes_the_loops_own_block_off() {
+    use headwork::ops::standing::{ReleaseVia, release};
+    for via in [ReleaseVia::Tab, ReleaseVia::Cli, ReleaseVia::Ask] {
+        let mut w = world("max_failed = 1", Some(spec()));
+        w.fail(1);
+        w.stop();
+        release(&mut w.store, Actor::User, w.task, via).unwrap();
+        assert_eq!(w.block_reason(), None, "{}", via.as_str());
+    }
+}
+
+#[test]
+fn a_lost_repository_with_no_recorded_pull_request_warns_and_holds_nothing() {
     let mut w = world("", Some(spec()));
     w.prs.lose_repository();
     let (refused, text) = w.start();
-    assert!(!refused, "{text}");
+    assert!(!refused && text.contains("nobody reported"), "{text}");
+    assert_eq!(w.events_of("loop-repository-lost"), 1, "logged");
+}
+
+#[test]
+fn a_plain_lookup_fails_on_what_the_host_cannot_resolve_unless_the_user_wrote_it_off() {
+    let mut open = world("", Some(spec()));
+    let url = open.open_pr(open.task, 4);
+    open.prs.lose(&url);
+    assert!(open.plain_lookup().is_err(), "recorded as open");
+
+    let mut closed = world("", Some(spec()));
+    closed.open_pr(closed.task, 4);
+    closed.host_says(4, PrState::Closed);
+    closed.plain_lookup().unwrap();
+    closed.prs.lose_repository();
+    assert!(closed.plain_lookup().is_err(), "closed by the host");
+
+    let mut bare = world("", Some(spec()));
+    bare.prs.lose_repository();
+    assert!(bare.plain_lookup().is_err(), "the branch alone");
+
+    let mut elsewhere = world("", Some(spec()));
+    let url = "https://github.com/acme/other/pull/4".to_owned();
+    let pr = PrSeen {
+        repo: "acme/other",
+        number: 4,
+        url: &url,
+        state: "open",
+    };
+    elsewhere
+        .store
+        .record_pr(elsewhere.task, &pr, Actor::Worker)
+        .unwrap();
+    elsewhere.write_off(&[url]);
+    elsewhere.prs.lose_repository();
+    assert!(
+        elsewhere.plain_lookup().is_err(),
+        "written off in another repository"
+    );
+
+    let mut off = world("", Some(spec()));
+    let url = off.open_pr(off.task, 4);
+    off.write_off(&[url]);
+    off.prs.lose_repository();
+    for _ in 0..2 {
+        let found = off.plain_lookup().unwrap();
+        assert_eq!(found.end(), headwork_core::lifecycle::PrEnd::Closed);
+    }
+    assert_eq!(off.events_of("pr-lookup-past-lost"), 1, "logged once");
+}
+
+#[test]
+fn a_written_off_pull_request_the_host_finds_open_again_holds_the_loop() {
+    for typed in ["", "/"] {
+        let mut w = world("", Some(spec()));
+        let url = w.host_says(4, PrState::Open);
+        let recorded = format!("{url}{typed}");
+        let pr = PrSeen {
+            repo: "acme/demo",
+            number: 4,
+            url: &recorded,
+            state: "open",
+        };
+        w.store.record_pr(w.task, &pr, Actor::Worker).unwrap();
+        w.write_off(&[recorded]);
+        w.prs.answer_any_spelling();
+        let (refused, text) = w.start();
+        assert!(
+            refused && text.contains("is still open"),
+            "{typed:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_lost_block_goes_once_the_host_finds_the_pull_request_open_again() {
+    let mut w = world("", Some(spec()));
+    let url = w.open_pr(w.task, 4);
+    w.prs.lose(&url);
+    w.start();
+    assert!(w.block_reason().is_some(), "blocked");
+    w.prs = FakeGit::new();
+    w.host_says(4, PrState::Open);
+    let (refused, text) = w.start();
+    assert!(refused && text.contains("is still open"), "{text}");
+    assert_eq!(w.block_reason(), None, "it is an ordinary open one now");
+}
+
+#[test]
+fn an_answer_that_cannot_be_applied_is_told_and_the_ask_is_still_recorded() {
+    let mut w = world("max_failed = 1", Some(spec()));
+    w.fail(1);
+    let question = w.stop();
+    let ask = headwork_store::NewAsk {
+        task_id: Some(w.task),
+        session_id: Some(SESSION.to_owned()),
+        kind: headwork_core::AskKind::Question,
+        question: question.clone(),
+        options: LOOP_OPTIONS.map(str::to_owned).to_vec(),
+        header: Some("Loop".to_owned()),
+    };
+    w.store.open_ask(&ask, Actor::Hook).unwrap();
+    let db = rusqlite::Connection::open(w.home.root().join("state.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER broken BEFORE UPDATE ON loop_cycles BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    )
+    .unwrap();
+    let told = w.answer("Loop", &question, "Go on (Recommended)");
+    assert!(
+        told.contains("could not be applied") && told.contains("broken"),
+        "{told}"
+    );
+    assert!(
+        w.store.open_ask_of(SESSION).unwrap().is_none(),
+        "the ask is answered"
+    );
+    assert_eq!(
+        w.block_reason(),
+        Some(BlockReason::Decision),
+        "still stopped"
+    );
+    db.execute_batch("DROP TRIGGER broken").unwrap();
+    drop(db);
+    let told = w.answer("Loop", &question, "Go on (Recommended)");
+    assert!(told.contains("is unblocked"), "{told}");
 }
 
 #[test]

@@ -348,7 +348,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
         name: LOOP_TOOL,
         description: concat!(
             "Your improvement loop's cycle: `start` one before its change, `end` it when its pull request merged or it ",
-            "failed. A refused `start` says why; when the loop stopped it gives the one ask to put to the user."
+            "failed. A refused `start` says why, and gives the ask to put to the user when only they can clear it."
         ),
         schema: || {
             object(
@@ -362,7 +362,7 @@ pub(super) const TOOLS: &[ToolDef] = &[
                         "description": "`start`: the alternatives you skipped.",
                     },
                     "outcome": { "type": "string", "enum": CycleOutcome::WORDS, "description": "`end`." },
-                    "pr": { "type": "string", "description": "`end`: the pull request's URL; needed for `merged`." },
+                    "pr": { "type": "string", "description": "`end`: the pull request's URL, `report`ed before; needed for `merged`." },
                     "metric_value": { "type": "number", "description": METRIC_HELP },
                 }),
                 &["action"],
@@ -1969,6 +1969,18 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// `error` of a close that failed, with the ask to put to the user when a loop's lost pull request is why.
+    fn lost_at_close(&mut self, task: &Task, error: anyhow::Error) -> Result<anyhow::Error> {
+        if task.loop_spec.is_none() || !super::prs::is_unresolvable(&error) {
+            return Ok(error);
+        }
+        let ask = loop_cycle::lost_at_close(self.store, &self.env, self.git, task)?;
+        Ok(match ask {
+            Some(ask) => anyhow!("{error:#}. {ask}"),
+            None => error,
+        })
+    }
+
     fn loop_cycle(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
         let done = match text(args, "action")?.as_str() {
             "start" => {
@@ -2641,7 +2653,9 @@ impl<'a> Server<'a> {
         let summary = said.unwrap_or("done").to_owned();
         let outcome = outcome_of(args)?;
         let report_warning = self.store_report(&task);
-        begin_done_close(self.store, &self.env, self.git, task.id, outcome)?;
+        if let Err(error) = begin_done_close(self.store, &self.env, self.git, task.id, outcome) {
+            return Err(self.lost_at_close(&task, error)?);
+        }
         self.store
             .record_report(task.id, session, "done", &summary, &[], None)?;
         let partial = self.record_outcome(&task, session, outcome, said)?;

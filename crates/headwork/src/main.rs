@@ -1259,7 +1259,8 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
-    /// Take a blocked item back to the status it had before its block.
+    /// Take a blocked item back to the status it had before its block. On a block an improvement loop put there it is your answer
+    /// too: a stopped loop goes on, and a pull request the git host cannot resolve counts as closed.
     Unblock {
         /// The item's id.
         id: i64,

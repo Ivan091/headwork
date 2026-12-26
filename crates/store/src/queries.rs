@@ -680,7 +680,8 @@ impl Store {
         load_task(&self.conn, id)
     }
 
-    /// Clears a task's `keep`, logging [`EVENT_KEEP_CLEARED`] with `via`, and marks the rules of its live session unseen,
+    /// Clears a task's `keep` and takes a block of its own loop off the item, since a released loop has nothing left to decide;
+    /// logs [`EVENT_KEEP_CLEARED`] with `via`, and marks the rules of its live session unseen,
     /// so the session's next prompt gets the plain worker rules (with `Closing yourself`). Returns whether it was set; a
     /// task already without `keep` is left alone and logs nothing. Who may call it is the caller's check: only the user
     /// releases a standing session.
@@ -696,6 +697,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
         let was_set = clear_keep_in(&tx, task, via, actor)?;
+        crate::loop_cycles::lift_block_of_released(&tx, task, actor)?;
         tx.commit()?;
         Ok(was_set)
     }

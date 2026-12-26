@@ -1894,6 +1894,7 @@ pub struct FakeGit {
     lookups_down: std::cell::Cell<bool>,
     lost: RefCell<Vec<String>>,
     repository_lost: std::cell::Cell<bool>,
+    any_spelling: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
     workflows: std::cell::Cell<bool>,
     workflows_down: std::cell::Cell<bool>,
@@ -1991,6 +1992,11 @@ impl FakeGit {
     /// Makes the host unable to resolve the repository, as after it was deleted: every lookup by branch or URL fails with that.
     pub fn lose_repository(&self) {
         self.repository_lost.set(true);
+    }
+
+    /// Makes a lookup by URL find a pull request whose URL differs in case or a slash at the end, as the real host does.
+    pub fn answer_any_spelling(&self) {
+        self.any_spelling.set(true);
     }
 
     fn unresolvable() -> GitHostError {
@@ -2130,7 +2136,11 @@ impl GitHost for FakeGit {
         if self.repository_lost.get() || self.lost.borrow().iter().any(|lost| lost == url) {
             return Err(Self::unresolvable());
         }
-        Ok(self.prs.borrow().values().find(|pr| pr.url == url).cloned())
+        let named = |pr: &&PrInfo| {
+            pr.url == url
+                || (self.any_spelling.get() && headwork_core::loop_cycle::same_pr(&pr.url, url))
+        };
+        Ok(self.prs.borrow().values().find(named).cloned())
     }
 
     fn pr_by_number(&self, _dir: &Path, number: i64) -> Result<Option<PrInfo>, GitHostError> {

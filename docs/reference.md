@@ -636,7 +636,7 @@ Block an item until something happens
 
 ### `headwork backlog unblock`
 
-Take a blocked item back to the status it had before its block
+Take a blocked item back to the status it had before its block. On a block an improvement loop put there it is your answer too: a stopped loop goes on, and a pull request the git host cannot resolve counts as closed
 
 - `<id>`: The item's id
 - `--json`: Print JSON instead of text

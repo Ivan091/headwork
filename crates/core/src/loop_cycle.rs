@@ -48,7 +48,7 @@ pub const RELEASE: &str = "Release the loop";
 /// The options of the ask headed [`LOOP_HEADER`], in order.
 pub const LOOP_OPTIONS: [&str; 3] = [GO_ON, CHANGE_GOAL, RELEASE];
 
-/// The header of the ask about a pull request of the loop that the git host cannot resolve.
+/// The header of the ask about pull requests of the loop that the git host cannot resolve.
 pub const LOST_PR_HEADER: &str = "Loop PR";
 
 /// The option that counts that pull request as closed, so it no longer holds the loop.
@@ -57,21 +57,25 @@ pub const COUNT_CLOSED: &str = "Count it as closed (Recommended)";
 /// The options of the ask headed [`LOST_PR_HEADER`], in order.
 pub const LOST_PR_OPTIONS: [&str; 2] = [COUNT_CLOSED, RELEASE];
 
-/// The question of the ask headed [`LOST_PR_HEADER`] about the pull request at `url` of the loop of item `item`.
+/// The question of the ask headed [`LOST_PR_HEADER`] about the pull requests `urls` of the loop of item `item`.
 #[must_use]
-pub fn lost_pr_question(item: i64, url: &str) -> String {
+pub fn lost_pr_question(item: i64, urls: &[String]) -> String {
     format!(
-        "{url} holds the loop of #{item} as open, but the git host finds no such pull request or this login may not see it. \
-         Count it as closed and go on, or count it as closed and release the loop?"
+        "The git host finds no {} of the loop of #{item}, or this login may not see it. Count it as closed and go on, or count it \
+         as closed and release the loop?",
+        urls.join(", ")
     )
 }
 
-/// The note of the block that pull request puts on the item.
+/// The note of the block those pull requests put on the item.
 #[must_use]
-pub fn lost_pr_note(url: &str) -> String {
-    format!("the loop cannot go on: the git host cannot resolve {url}, recorded as open")
-        .replace('[', "(")
-        .replace(']', ")")
+pub fn lost_pr_note(urls: &[String]) -> String {
+    format!(
+        "the loop cannot go on: the git host cannot resolve {}",
+        urls.join(", ")
+    )
+    .replace('[', "(")
+    .replace(']', ")")
 }
 
 /// Whether `answer` picks `option`, in any case and with or without the recommended mark.
@@ -80,21 +84,35 @@ pub fn picks(answer: &str, option: &str) -> bool {
     plain_label(answer).to_lowercase() == plain_label(option).to_lowercase()
 }
 
-/// The first pull request of the loop that is still open, of its recorded ones as URL and state.
+/// A pull request recorded for the loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopPr {
+    /// Its URL, as the row has it.
+    pub url: String,
+    /// Where it was last known to be.
+    pub state: PullState,
+    /// Whether it is closed on the user's word alone, because the git host could not resolve it.
+    pub written_off: bool,
+}
+
+/// The first pull request of the loop that is still open.
 ///
-/// A row of the same pull request in another spelling that is over settles an open one: the git host answers under its own
-/// spelling, so the one a worker typed is never updated.
+/// A row of the same pull request in another spelling that the git host called over settles an open one: the host answers
+/// under its own spelling, so the row a worker typed is never updated. One closed on the user's word settles no other.
 #[must_use]
-pub fn open_pr_of(recorded: &[(String, PullState)]) -> Option<&str> {
+pub fn open_pr_of(recorded: &[LoopPr]) -> Option<&str> {
     recorded
         .iter()
-        .filter(|(_, state)| *state == PullState::Open)
-        .map(|(url, _)| url.as_str())
-        .find(|url| {
-            !recorded.iter().any(|(other, state)| {
-                *state != PullState::Open && other != url && same_pr(other, url)
+        .filter(|pr| pr.state == PullState::Open)
+        .find(|open| {
+            !recorded.iter().any(|other| {
+                other.state != PullState::Open
+                    && !other.written_off
+                    && other.url != open.url
+                    && same_pr(&other.url, &open.url)
             })
         })
+        .map(|pr| pr.url.as_str())
 }
 
 /// A cycle that already started.
@@ -988,19 +1006,37 @@ mod tests {
         let url = "https://github.com/acme/demo/pull/1";
         let slash = "https://github.com/acme/demo/pull/1/";
         let other = "https://github.com/acme/demo/pull/2";
+        let row = |url: &str, state| LoopPr {
+            url: url.to_owned(),
+            state,
+            written_off: false,
+        };
+        let written_off = LoopPr {
+            written_off: true,
+            ..row(slash, Closed)
+        };
         let cases = [
             ("none", vec![], None),
-            ("open", vec![(url, Open)], Some(url)),
-            ("over", vec![(url, Merged), (other, Closed)], None),
-            ("settled", vec![(slash, Open), (url, Merged)], None),
-            ("both open", vec![(slash, Open), (url, Open)], Some(slash)),
-            ("another", vec![(url, Merged), (other, Open)], Some(other)),
+            ("open", vec![row(url, Open)], Some(url)),
+            ("over", vec![row(url, Merged), row(other, Closed)], None),
+            ("settled", vec![row(slash, Open), row(url, Merged)], None),
+            (
+                "both open",
+                vec![row(slash, Open), row(url, Open)],
+                Some(slash),
+            ),
+            (
+                "another",
+                vec![row(url, Merged), row(other, Open)],
+                Some(other),
+            ),
+            (
+                "closed on the user's word, then found open",
+                vec![written_off, row(url, Open)],
+                Some(url),
+            ),
         ];
         for (name, rows, expected) in cases {
-            let rows: Vec<(String, PullState)> = rows
-                .into_iter()
-                .map(|(url, state)| (url.to_owned(), state))
-                .collect();
             assert_eq!(open_pr_of(&rows), expected, "{name}");
         }
     }

@@ -99,7 +99,7 @@ pub use hooks::{
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
 pub use loop_cycles::{
     Continued, CycleEnd, CycleStart, EVENT_LOOP_CONTINUED, EVENT_LOOP_CYCLE,
-    EVENT_LOOP_CYCLE_REFUSED, EVENT_LOOP_GOAL_WANTED, EVENT_LOOP_PR_CLOSED, LoopCycle,
+    EVENT_LOOP_CYCLE_REFUSED, EVENT_LOOP_GOAL_WANTED, EVENT_LOOP_PR_CLOSED, LoopCycle, LostHold,
     StandingStop, StartOutcome, StopBlock,
 };
 pub use migrate::{MIGRATIONS, Migration, migrate};

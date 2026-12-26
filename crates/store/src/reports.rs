@@ -36,6 +36,10 @@ pub struct RecordedPr {
     pub checks_state: Option<headwork_core::ChecksState>,
     /// Whether it merged cleanly when last checked; none before the tick first looked.
     pub mergeable: Option<headwork_core::Mergeable>,
+    /// Whether the git host could not resolve it when its loop last asked.
+    pub lost: bool,
+    /// Whether it is closed on the user's word, because the git host could not resolve it.
+    pub written_off: bool,
 }
 
 impl Store {
@@ -125,7 +129,8 @@ impl Store {
     pub fn recorded_prs(&self, task: TaskId) -> Result<Vec<RecordedPr>, StoreError> {
         let mut statement = self
             .conn
-            .prepare("SELECT repo, number, url, state, checks_state, mergeable FROM prs WHERE task_id = ?1 ORDER BY id")?;
+            .prepare("SELECT repo, number, url, state, checks_state, mergeable, lost_at IS NOT NULL, written_off_at IS NOT NULL
+                      FROM prs WHERE task_id = ?1 ORDER BY id")?;
         let rows = statement.query_map(params![task.0], |row| {
             Ok(RecordedPr {
                 repo: row.get(0)?,
@@ -138,6 +143,8 @@ impl Store {
                 mergeable: row
                     .get::<_, Option<String>>(5)?
                     .and_then(|text| text.parse().ok()),
+                lost: row.get(6)?,
+                written_off: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
