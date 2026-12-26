@@ -633,6 +633,26 @@ impl Store {
         ))
     }
 
+    /// Whether `review` was requested while the open cycle of the loop of `task` ran; `false` with no open cycle, and `true` for a
+    /// task with no loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn review_in_open_cycle(&self, task: TaskId, review: i64) -> Result<bool, StoreError> {
+        let item = match self.loop_item(task) {
+            Ok(item) => item,
+            Err(StoreError::NotALoop(_)) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM reviews r JOIN loop_cycles c ON c.item_id = ?2
+              WHERE r.id = ?1 AND c.ended_at IS NULL AND r.requested_at >= c.started_at)",
+            params![review, item],
+            |row| row.get(0),
+        )?)
+    }
+
     /// How many loop lines the tick typed into `task` since a cycle of it last started or ended.
     ///
     /// # Errors

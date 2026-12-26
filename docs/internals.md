@@ -322,8 +322,8 @@ goal and metric filled in. A quiet one is told to go on (`Store::loop_turn`, `do
 `start` would not be refused and its item is not blocked, or when a stop is due that no refused start recorded yet;
 `cycle-open` when a cycle never ended. A pause, a parking machine, an open pull request, a limit, a recorded stop or a block
 leaves it to stand, and its merged pull requests are no cause of their own, so it never gets the `pr-merged` line. An open
-cycle with a mergeable open pull request and nothing running is `cycle-open` too. A review's result counts only while the
-loop's pull request is open. After 3 loop lines with no cycle started or ended the user is only told. A loop's lead rules
+cycle with a mergeable open pull request and nothing running is `cycle-open` too. A finished or failed review counts
+only when it was requested during the open cycle. After 3 loop lines with no cycle started or ended the user is only told. A loop's lead rules
 drop `## You are the lead of this task` and `## Silent or confirm, and review`
 (`docs/decisions/2026-12-26-loop-next-cycle-nudge.md`).
 

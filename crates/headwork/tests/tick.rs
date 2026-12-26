@@ -8579,6 +8579,41 @@ mod quiet_stage {
     }
 
     #[test]
+    fn a_loop_takes_a_finished_review_only_from_its_open_cycle() {
+        for (requested, line) in [
+            ("-2 hours", "cycle 1 of your loop"),
+            ("+0 seconds", "review 1 finished"),
+        ] {
+            let mut w = world();
+            let (task, _, surface) = quiet_session(&mut w, "sand");
+            make_loop(&mut w, &task);
+            sql_for(
+                &w,
+                &format!(
+                    "INSERT INTO loop_cycles (task_id, item_id, n, started_at, pick, why)
+                     SELECT {0}, (SELECT id FROM backlog_items ORDER BY id DESC LIMIT 1), 1, \
+                            strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'), 'p', 'w'",
+                    task.id.0
+                ),
+            );
+            sql_for(
+                &w,
+                &format!(
+                    "INSERT INTO reviews (task_id, flow, level, state, requested_at) \
+                     VALUES ({}, 'code', 1, 'done', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{requested}'))",
+                    task.id.0
+                ),
+            );
+            open_pr(&mut w, &task, ChecksState::Passing, Mergeable::Mergeable);
+            after(&mut w, 21);
+            run_tick(&mut w);
+            let lines = typed(&w, &surface);
+            assert_eq!(lines.len(), 1, "{requested}: {lines:?}");
+            assert!(lines[0].contains(line), "{requested}: {lines:?}");
+        }
+    }
+
+    #[test]
     fn a_loop_told_three_times_with_no_cycle_moving_gets_no_further_line() {
         let mut w = world();
         let (task, _, surface) = quiet_session(&mut w, "sand");

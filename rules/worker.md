@@ -88,6 +88,9 @@ You run an improvement loop, so you do not wait for the next ask: after each cyc
    as any task; merge.
 5. `loop_cycle` `end`, then `recap`, then the next cycle.
 
+Other work goes to `backlog_add`. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through
+Bash.
+
 A pick that needs a user-only command (publishing, logins, secrets, settings, releases, force pushes beyond your own branch
 with lease) is never run, and a loop asks no `Allow`: record it as a `For you` proposal in an output of the cycle, end the
 cycle `abandoned` and pick another.

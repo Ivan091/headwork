@@ -165,11 +165,7 @@ impl StuckCause {
         if facts.background_wait {
             return Self::BackgroundWait;
         }
-        let settled = if facts.loop_turn.is_some() {
-            facts.open_pr.is_none()
-        } else {
-            facts.merged_pr.is_some()
-        };
+        let settled = facts.loop_turn.is_none() && facts.merged_pr.is_some();
         let review = facts
             .review
             .and_then(|review| Self::of_review(review, settled));
@@ -1075,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_counts_a_review_result_only_while_its_pull_request_is_open() {
+    fn an_earlier_merge_settles_no_review_of_a_loop() {
         let done = StuckFacts {
             review: Some(ReviewView {
                 id: 7,
@@ -1086,7 +1082,6 @@ mod tests {
             loop_turn: Some(LoopTurn::Next),
             ..StuckFacts::default()
         };
-        assert_eq!(StuckCause::of(&done), StuckCause::NextCycle);
         let open = StuckFacts {
             merged_pr: Some(4),
             open_pr: Some(9),
