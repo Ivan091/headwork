@@ -66,7 +66,8 @@ pub(super) fn stuck_facts(
     });
     let review = match review {
         Some(view)
-            if task.loop_spec.is_some()
+            if task.keep
+                && task.loop_spec.is_some()
                 && is_result(view)
                 && !store.review_in_open_cycle(id, view.id)? =>
         {

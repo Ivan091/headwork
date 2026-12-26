@@ -165,7 +165,11 @@ impl StuckCause {
         if facts.background_wait {
             return Self::BackgroundWait;
         }
-        let settled = facts.loop_turn.is_none() && facts.merged_pr.is_some();
+        let settled = if facts.loop_turn.is_some() {
+            facts.open_pr.is_none()
+        } else {
+            facts.merged_pr.is_some()
+        };
         let review = facts
             .review
             .and_then(|review| Self::of_review(review, settled));
@@ -1089,6 +1093,15 @@ mod tests {
             ..done
         };
         assert_eq!(StuckCause::of(&open), StuckCause::ReviewFinished(7));
+        let merged = StuckFacts {
+            open_pr: None,
+            ..open
+        };
+        assert_eq!(
+            StuckCause::of(&merged),
+            StuckCause::CycleOpen(2),
+            "its pull request merged"
+        );
     }
 
     #[test]
