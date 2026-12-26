@@ -1,7 +1,7 @@
 layout {
     default_tab_template {
         pane split_direction="vertical" {
-            pane size=50 {
+            pane size="23%" {
                 plugin location="file:{plugin}" {
                     session_tree "false"
                     naming "off"
@@ -18,7 +18,7 @@ layout {
 
     new_tab_template {
         pane split_direction="vertical" {
-            pane size=50 {
+            pane size="23%" {
                 plugin location="file:{plugin}" {
                     session_tree "false"
                     naming "off"
@@ -35,7 +35,7 @@ layout {
 
     tab_template name="ui" {
         pane split_direction="vertical" {
-            pane size=50 {
+            pane size="23%" {
                 plugin location="file:{plugin}" {
                     session_tree "false"
                     naming "off"

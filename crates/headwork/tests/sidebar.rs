@@ -65,8 +65,8 @@ fn installing_twice_downloads_once_and_writes_the_layout() {
         assert!(layout.contains(wanted), "{wanted}");
     }
     assert_eq!(layout.matches("density \"comfortable\"").count(), 3);
-    assert_eq!(layout.matches("pane size=50 {").count(), 3);
-    assert!(!layout.contains("pane size=50 borderless"));
+    assert_eq!(layout.matches("pane size=\"23%\" {").count(), 3);
+    assert!(!layout.contains("pane size=\"23%\" borderless"));
     assert!(!layout.contains("tab-bar") && !layout.contains("//\n") && !layout.contains("// "));
     assert!(!layout.contains(&format!("{}plugin{}", '{', '}')));
 }
