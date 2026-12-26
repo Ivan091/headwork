@@ -153,7 +153,7 @@ pub fn spawn_on_item(
     new: &SpawnRequest<'_>,
     item: i64,
 ) -> Result<(Task, Vec<Pumped>)> {
-    let merged = SpawnRequest {
+    let mut merged = SpawnRequest {
         holds: item_holds(store, new, item)?,
         ..new.clone()
     };
@@ -162,11 +162,14 @@ pub fn spawn_on_item(
     } else {
         store.backlog_plan(item)?.loop_spec.map(|spec| *spec)
     };
-    if loop_spec.is_some() && merged.request.close == CloseMode::Silent {
-        return Err(Refusal::bad_input(
-            "a loop is refused with close `silent`: its task is a standing session; plan `close` confirm or auto",
-        )
-        .into());
+    if loop_spec.is_some() {
+        if merged.request.close == CloseMode::Silent {
+            return Err(Refusal::bad_input(
+                "a loop is refused with close `silent`: its task is a standing session; plan `close` confirm or auto-when-clean",
+            )
+            .into());
+        }
+        merged.request.keep = true;
     }
     let shape = TaskShape::Lead;
     spawn_checked(store, env, &merged, shape, true, loop_spec)

@@ -1204,7 +1204,6 @@ fn a_started_loop_item_gives_its_task_the_loop_and_keep() {
             &BacklogEdit {
                 plan: ItemPlan {
                     loop_spec: Some(Box::new(spec.clone())),
-                    keep: Some(false),
                     close: Some(headwork_core::CloseMode::Confirm),
                     ..ItemPlan::default()
                 },
@@ -1218,4 +1217,69 @@ fn a_started_loop_item_gives_its_task_the_loop_and_keep() {
     let task = w.store.task(headwork_store::TaskId(linked.id)).unwrap();
     assert_eq!(task.loop_spec, Some(spec), "the loop");
     assert!(task.keep, "a loop is a standing session");
+    let set = w.events(headwork_store::EVENT_KEEP_SET);
+    assert_eq!(set, [serde_json::json!({ "via": "start" })], "keep-set");
+}
+
+#[test]
+fn a_loop_task_counts_against_the_standing_cap() {
+    let mut w = world(&format!("{ITEMS}\n[standing]\nmax = 1\n"));
+    w.store
+        .create_task(
+            &w.config,
+            &headwork_store::NewTask {
+                loop_spec: None,
+                request: headwork_core::TaskRequest {
+                    project: headwork_core::ProjectName::new("demo").unwrap(),
+                    slug: headwork_core::Slug::new("watcher").unwrap(),
+                    kind: "code".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: true,
+                    close: headwork_core::CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: "brief.md".to_owned(),
+                depends_on: None,
+                permission_mode: headwork_core::PermissionMode::Auto,
+                shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let id = w.flagged("Improve it", true);
+    let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", None, None).unwrap();
+    w.store
+        .edit_backlog_item(
+            id,
+            &BacklogEdit {
+                plan: ItemPlan {
+                    loop_spec: Some(Box::new(spec)),
+                    close: Some(headwork_core::CloseMode::Confirm),
+                    ..ItemPlan::default()
+                },
+                ..BacklogEdit::default()
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let item = w.store.backlog_item(id).unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let error = headwork::ops::backlog::spawn_planned(&mut w.store, &env, &item).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("capped at `[standing] max` = 1") && text.contains("demo-watcher"),
+        "{text}"
+    );
+    assert!(w.store.backlog_item(id).unwrap().task.is_none(), "no task");
 }
