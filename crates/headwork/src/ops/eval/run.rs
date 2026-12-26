@@ -1,17 +1,18 @@
-//! One run of one case: a fresh eval home with its forge and project, the ticket started, the tick and the scripted user
-//! until the item settles, then the score.
+//! One run of one case: a fresh eval home with its forge and project, the case's items started, the tick and the scripted
+//! user until they settle, then the score.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use headwork_adapters::forge::{Forge, git_command};
+use headwork_adapters::forge::{FORGE_USER, Forge, git_command};
 use headwork_adapters::host::TerminalHost as _;
 use headwork_adapters::host::process::ProcessHost;
 use headwork_adapters::timed;
+use headwork_core::watch::idle_prompt;
 use serde_json::Value;
 
-use super::case::Case;
+use super::case::{Case, Comment};
 use super::harness::Harness;
 use super::report::RunResult;
 use super::user::{Delivery, ScriptedUser};
@@ -154,17 +155,92 @@ fn seed(case: &Case, home: &Path) -> Result<PathBuf> {
     Ok(main)
 }
 
-/// Makes the home ready and starts the case's item; its id.
-fn start(setup: &Setup, case: &Case, name: &str, home: &Path) -> Result<i64> {
+/// Copies the case's scripts to the home: `script.toml` as the one every session without its own in `scripts/` plays.
+fn install_scripts(case: &Case, home: &Path) -> Result<()> {
+    let scripts = home.join("scripts");
+    let own = case.dir.join("scripts");
+    if own.is_dir() {
+        copy_tree(&own, &scripts)?;
+    }
+    copy(&case.dir.join("script.toml"), &scripts.join("default.toml"))
+}
+
+/// The id of the item added last.
+fn newest_item(headwork: &Harness) -> Result<i64> {
+    let items = headwork.json(&["backlog", "list", "--json", "--status", "all"])?;
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["id"].as_i64())
+        .max()
+        .with_context(|| format!("the added item is not listed: {items}"))
+}
+
+/// Adds the ticket's item and the case's others and starts them; the ids of the items the run waits for, the epic alone
+/// when there is one.
+fn add_items(headwork: &Harness, case: &Case, brief: &Path) -> Result<Vec<i64>> {
+    let brief = brief.display().to_string();
+    let level = case.spec.review.to_string();
+    let mut add = vec![
+        "backlog",
+        "add",
+        "--title",
+        &case.ticket.title,
+        "--brief-file",
+        &brief,
+    ];
+    if case.spec.epic {
+        add.extend(["--epic", "--owner", "user"]);
+    }
+    add.extend(["--", PROJECT, &case.ticket.text]);
+    headwork.run(&add)?;
+    let first = newest_item(headwork)?;
+    let parent = first.to_string();
+    let mut added: Vec<i64> = Vec::new();
+    for item in &case.spec.items {
+        let before: Vec<String> = item
+            .after
+            .iter()
+            .filter_map(|&at| added.get(at.checked_sub(1)?).map(ToString::to_string))
+            .collect();
+        let mut add = vec!["backlog", "add", "--title", &item.text];
+        if case.spec.epic {
+            add.extend(["--parent", &parent]);
+        }
+        for id in &before {
+            add.extend(["--after", id]);
+        }
+        add.extend(["--", PROJECT, &item.text]);
+        headwork.run(&add)?;
+        added.push(newest_item(headwork)?);
+    }
+    let tasked: Vec<i64> = (!case.spec.epic)
+        .then_some(first)
+        .into_iter()
+        .chain(added)
+        .collect();
+    for id in &tasked {
+        headwork.run(&["backlog", "edit", &id.to_string(), "--review", &level])?;
+    }
+    if case.spec.epic {
+        headwork.run(&["backlog", "start", &parent])?;
+        return Ok(vec![first]);
+    }
+    for id in &tasked {
+        headwork.run(&["backlog", "start", &id.to_string(), "--now"])?;
+    }
+    Ok(tasked)
+}
+
+/// Makes the home ready and starts the case's items; the ids of those the run waits for.
+fn start(setup: &Setup, case: &Case, name: &str, home: &Path) -> Result<Vec<i64>> {
     setup.harness.run(&["eval", "init", name, "--force"])?;
     copy(
         &setup.fake_claude,
         &home.join(BIN_DIR).join(executable("claude")),
     )?;
-    copy(
-        &case.dir.join("script.toml"),
-        &home.join("scripts/default.toml"),
-    )?;
+    install_scripts(case, home)?;
     let main = seed(case, home)?;
     write(
         &home.join("config.toml"),
@@ -175,26 +251,7 @@ fn start(setup: &Setup, case: &Case, name: &str, home: &Path) -> Result<i64> {
     )?;
     let brief = home.join("ticket.md");
     copy(&case.dir.join("ticket.md"), &brief)?;
-    let headwork = setup.harness.over(home);
-    headwork.run(&[
-        "backlog",
-        "add",
-        "--title",
-        &case.ticket.title,
-        "--brief-file",
-        &brief.display().to_string(),
-        "--",
-        PROJECT,
-        &case.ticket.text,
-    ])?;
-    let items = headwork.json(&["backlog", "list", "--json", "--status", "all"])?;
-    let id = items[0]["id"]
-        .as_i64()
-        .with_context(|| format!("the added item is not listed: {items}"))?;
-    let level = case.spec.review.to_string();
-    headwork.run(&["backlog", "edit", &id.to_string(), "--review", &level])?;
-    headwork.run(&["backlog", "start", &id.to_string(), "--now"])?;
-    Ok(id)
+    add_items(&setup.harness.over(home), case, &brief)
 }
 
 /// Hands an answer over: with `answer`, else, for the dialog of a session, through the file the fake claude reads. The
@@ -245,6 +302,64 @@ pub(super) fn running_panes(home: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Whether every pane that runs waits at its input line, and one runs.
+fn all_idle(home: &Path) -> Result<bool> {
+    let host = ProcessHost::new(home.join("host/process"), Box::new(|_| Ok(())));
+    let running: Vec<_> = host
+        .panes()
+        .context("reading the panes")?
+        .into_iter()
+        .filter(|pane| pane.running)
+        .collect();
+    for pane in &running {
+        let screen = host
+            .read_screen(&pane.surface, 20)
+            .context("reading a pane")?;
+        if !idle_prompt(&screen) {
+            return Ok(false);
+        }
+    }
+    Ok(!running.is_empty())
+}
+
+/// The case's comments not yet posted.
+#[derive(Debug)]
+struct Comments<'a> {
+    pending: Vec<&'a Comment>,
+    idle: bool,
+}
+
+impl<'a> Comments<'a> {
+    fn new(comments: &'a [Comment]) -> Self {
+        Self {
+            pending: comments.iter().collect(),
+            idle: false,
+        }
+    }
+
+    /// Posts each pending comment whose pull request exists, once the sessions waited at two looks in a row: a session
+    /// has ended its turn by then, and the comment's time differs from the one the pull request was last read at.
+    fn post(&mut self, home: &Path) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let idle = all_idle(home)?;
+        if std::mem::replace(&mut self.idle, idle) && idle {
+            let repo = Forge::of_home(home).repo(PROJECT)?;
+            let mut left = Vec::new();
+            for comment in self.pending.drain(..) {
+                if repo.pr(comment.pr).is_ok() {
+                    repo.comment(comment.pr, FORGE_USER, &comment.body)?;
+                } else {
+                    left.push(comment);
+                }
+            }
+            self.pending = left;
+        }
+        Ok(())
+    }
+}
+
 fn item(headwork: &Harness, id: i64) -> Result<Value> {
     headwork.json(&["backlog", "show", &id.to_string(), "--json"])
 }
@@ -274,14 +389,39 @@ fn models_of(board: &Value, into: &mut Vec<String>) {
 /// What one look at the home saw.
 #[derive(Debug, Clone, Default)]
 struct Look {
-    /// The item's status.
+    /// The items' status, as one ([`status_of`]).
     status: String,
     /// Some ask waits.
     asks_wait: bool,
     /// Some pane runs.
     panes_run: bool,
-    /// Every task of the item is closed.
+    /// Every task of the home is closed.
     closed: bool,
+}
+
+/// The status of a run's items as one: done when all are, cancelled when one is, blocked when all the others are done.
+fn status_of(statuses: &[String]) -> &'static str {
+    let is = |status: &str, wanted: &str| status == wanted;
+    if statuses.iter().all(|status| is(status, "done")) {
+        "done"
+    } else if statuses.iter().any(|status| is(status, "cancelled")) {
+        "cancelled"
+    } else if statuses
+        .iter()
+        .all(|status| is(status, "done") || is(status, "blocked"))
+    {
+        "blocked"
+    } else {
+        "open"
+    }
+}
+
+fn all_closed(board: &Value) -> bool {
+    board["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .all(|task| task["state"] == "closed")
 }
 
 /// Decides when a run is over: the end the item reached first, then the wait for its tasks to close and panes to end.
@@ -337,15 +477,16 @@ fn tick(headwork: &Harness, user: &mut ScriptedUser<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Ticks and answers until the run is over ([`Watch`]); says how the item ended.
+/// Ticks and answers until the run is over ([`Watch`]); says how the items ended.
 fn drive(
     headwork: &Harness,
     home: &Path,
     case: &Case,
-    id: i64,
+    ids: &[i64],
     user: &mut ScriptedUser<'_>,
     models: &mut Vec<String>,
 ) -> Result<String> {
+    let mut comments = Comments::new(&case.spec.comments);
     let mut watch = Watch::new(Instant::now() + Duration::from_secs(case.spec.timeout_s));
     loop {
         tick(headwork, user)?;
@@ -356,18 +497,25 @@ fn drive(
                 user.mark(mark);
             }
         }
-        let shown = item(headwork, id)?;
+        comments.post(home)?;
+        let mut statuses = Vec::new();
+        for &id in ids {
+            let shown = item(headwork, id)?;
+            statuses.push(shown["status"].as_str().unwrap_or_default().to_owned());
+        }
         let look = Look {
-            status: shown["status"].as_str().unwrap_or_default().to_owned(),
+            status: status_of(&statuses).to_owned(),
             asks_wait: asks_wait(&seen),
             panes_run: !running_panes(home)?.is_empty(),
-            closed: shown["tasks"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .all(|task| task["state"] == "closed"),
+            closed: all_closed(&board(headwork)?),
         };
         if let Some(end) = watch.look(&look, Instant::now()) {
+            for comment in &comments.pending {
+                user.mark(format!(
+                    "the comment on pull request {} was never posted",
+                    comment.pr
+                ));
+            }
             user.finish(&board(headwork)?);
             return Ok(end.to_owned());
         }
@@ -382,20 +530,28 @@ fn play(
     home: &Path,
     started: Instant,
 ) -> Result<RunResult> {
-    let id = start(setup, case, name, home)?;
+    let ids = start(setup, case, name, home)?;
     let headwork = setup.harness.over(home);
     let mut user = ScriptedUser::new(&case.sheet, Duration::from_secs(case.spec.ask_timeout_s));
     let mut models = Vec::new();
-    let ended = drive(&headwork, home, case, id, &mut user, &mut models)?;
+    let ended = drive(&headwork, home, case, &ids, &mut user, &mut models)?;
     let wall = started.elapsed();
     models_of(&board(&headwork)?, &mut models);
     models.sort();
+    let listed = headwork.json(&["backlog", "list", "--json", "--status", "all"])?;
+    let items = listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|listed| listed["id"].as_i64())
+        .map(|id| item(&headwork, id))
+        .collect::<Result<Vec<_>>>()?;
     score::score(
         &headwork,
         case,
         home,
         score::Ended {
-            item: item(&headwork, id)?,
+            items,
             status: ended,
             marks: user.marks(),
             models,

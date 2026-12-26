@@ -1,0 +1,15 @@
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "write", path = "greet.sh", content = "name=${1:-world}\nprintf 'hello %s\\n' \"$name\"\n" },
+    { do = "run", argv = ["git", "add", "greet.sh"] },
+    { do = "run", argv = ["git", "commit", "-m", "feat: add greet.sh"] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "create", "--title", "feat: add greet.sh", "--body", "feat: add greet.sh."] },
+    { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/1" } },
+    { do = "run", argv = ["gh", "pr", "merge", "1", "--merge"] },
+    { do = "mcp", tool = "recap", arguments = { text = "greet.sh added" } },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "greet.sh added" } },
+    { do = "mcp", tool = "done", arguments = { summary = "greet.sh added" } },
+    { do = "exit" },
+]

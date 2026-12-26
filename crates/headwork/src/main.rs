@@ -4578,7 +4578,7 @@ fn tick_run(
                 &TickEnv {
                     env,
                     git: git.as_ref(),
-                    disks: &SystemDisks,
+                    disks: &headwork_adapters::disk::RoomyDisks,
                     temp: &temp,
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &headwork::ops::update::NoUpdates,

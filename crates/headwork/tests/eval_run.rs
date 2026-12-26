@@ -1,7 +1,7 @@
 //! `headwork eval run` end to end: a case played by the fake claude over a fresh eval home, scored, and a planted
-//! regression against a baseline. This test program is the fake, when it is started under the name `claude`.
+//! regression against a baseline.
 //!
-//! It has no harness, so it answers the two calls `cargo test` and nextest make of one by itself.
+//! It has no harness: this program is the fake claude too ([`eval_common`]).
 
 #![expect(
     clippy::unwrap_used,
@@ -9,20 +9,26 @@
 )]
 
 mod common;
+mod eval_common;
 
-use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, ExitCode, Output};
+use std::process::ExitCode;
 
-use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
-use headwork_adapters::spawn::Logged;
+use eval_common::{eval_run, headwork};
+use headwork_adapters::spawn::Logged as _;
 use serde_json::{Value, json};
-
-const HEADWORK: &str = env!("CARGO_BIN_EXE_headwork");
 
 const PASSES: &str = "a_trivial_case_passes_and_saves_a_baseline";
 const REGRESSES: &str = "a_lost_session_is_a_regression_against_the_baseline";
 const FAILS: &str = "a_case_that_cannot_be_played_and_a_failing_hidden_test_fail_the_suite";
+const MARKS: &str = "a_failed_step_marks_the_run_even_when_a_later_session_makes_good";
+
+/// A first session that dies without a word, as a session killed does.
+const CRASH: &str = r#"{ do = "crash" }"#;
+
+/// A first session whose step goes another way than the script says.
+const FAILED_STEP: &str =
+    r#"{ do = "run", argv = ["git", "rev-parse", "--verify", "no-such-branch"] }"#;
 
 /// What a session does to finish the case's ticket.
 const WORK: &str = r#"
@@ -40,14 +46,13 @@ const WORK: &str = r#"
     { do = "exit" },
 "#;
 
-fn script(crash_first: bool) -> String {
-    let crashing = if crash_first {
-        "[[session]]\nsteps = [{ do = \"hook\", event = \"session-start\" }, { do = \"crash\" }]\n"
-    } else {
-        ""
-    };
+/// The case's script: the work, after a first session ending on the step `first` when there is one.
+fn script(first: Option<&str>) -> String {
+    let before = first.map_or_else(String::new, |step| {
+        format!("[[session]]\nsteps = [{{ do = \"hook\", event = \"session-start\" }}, {step}]\n")
+    });
     format!(
-        "{crashing}[[session]]\nsteps = [\n    {{ do = \"hook\", event = \"session-start\" }},{WORK}]\n"
+        "{before}[[session]]\nsteps = [\n    {{ do = \"hook\", event = \"session-start\" }},{WORK}]\n"
     )
 }
 
@@ -56,7 +61,7 @@ const CASE: &str = "check = [\"git\", \"diff\", \"--no-index\", \"--exit-code\",
                     \"expected.txt\", \"greeting.txt\"]\ntimeout_s = 300\n";
 
 /// A checkout with the case `greet` and an empty Claude configuration.
-fn checkout(crash_first: bool) -> common::TestDir {
+fn checkout(first: Option<&str>) -> common::TestDir {
     let dir = common::tempdir();
     common::new_repo(dir.path());
     let case = dir.path().join("evals/cases/greet");
@@ -72,7 +77,7 @@ fn checkout(crash_first: bool) -> common::TestDir {
             "answers.toml",
             "[[answer]]\nquestion = \"which greeting\"\nanswer = \"hi\"\n",
         ),
-        ("script.toml", &script(crash_first)),
+        ("script.toml", &script(first)),
     ] {
         std::fs::write(case.join(file), text).unwrap();
     }
@@ -80,41 +85,10 @@ fn checkout(crash_first: bool) -> common::TestDir {
     dir
 }
 
-fn eval_run(checkout: &Path, args: &[&str]) -> Output {
-    let fake = std::env::current_exe().unwrap();
-    Command::new(HEADWORK)
-        .args(["eval", "run", "--binary", HEADWORK, "--fake-claude"])
-        .arg(fake)
-        .args(args)
-        .current_dir(checkout)
-        .env_remove(ENV_SESSION)
-        .env_remove(ENV_ROLE)
-        .env("CLAUDE_CONFIG_DIR", checkout.join("claude-config"))
-        .output_logged()
-        .unwrap()
-}
-
-/// The report printed by `--json`, and what the panes of the run's home showed, for a failure message.
-fn report(checkout: &Path, output: &Output) -> (Value, String) {
-    let logs = checkout.join("target/headwork-eval/eval-greet-1/host/process/logs");
-    let panes: String = std::fs::read_dir(logs)
-        .into_iter()
-        .flatten()
-        .filter_map(|log| std::fs::read_to_string(log.ok()?.path()).ok())
-        .collect();
-    let said = format!(
-        "{}\n{}\n{panes}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let parsed = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-    (parsed, said)
-}
-
 fn a_trivial_case_passes() {
-    let dir = checkout(false);
+    let dir = checkout(None);
     let output = eval_run(dir.path(), &["--save-baseline", "baseline.json", "--json"]);
-    let (found, said) = report(dir.path(), &output);
+    let (found, said) = eval_common::report(dir.path(), "greet", &output);
     let run = &found["runs"][0];
     assert_eq!(run["passed"], true, "{said}");
     assert!(output.status.success(), "{said}");
@@ -164,11 +138,8 @@ fn a_trivial_case_passes() {
 
 /// The answers the asks of the first run's home were given.
 fn answered(checkout: &Path) -> Vec<String> {
-    let output = Command::new(HEADWORK)
+    let output = headwork(checkout)
         .args(["log", "--json", "--limit", "100000"])
-        .current_dir(checkout)
-        .env_remove(ENV_SESSION)
-        .env_remove(ENV_ROLE)
         .env(
             "HEADWORK_HOME",
             checkout.join("target/headwork-eval/eval-greet-1"),
@@ -186,7 +157,7 @@ fn answered(checkout: &Path) -> Vec<String> {
 }
 
 fn a_broken_case_and_a_failing_hidden_test_fail() {
-    let dir = checkout(false);
+    let dir = checkout(None);
     let cases = dir.path().join("evals/cases");
     std::fs::write(cases.join("greet/hidden/expected.txt"), "goodbye\n").unwrap();
     std::fs::create_dir_all(cases.join("broken/hidden")).unwrap();
@@ -203,7 +174,7 @@ fn a_broken_case_and_a_failing_hidden_test_fail() {
         .unwrap();
     }
     let output = eval_run(dir.path(), &["--json"]);
-    let (found, said) = report(dir.path(), &output);
+    let (found, said) = eval_common::report(dir.path(), "greet", &output);
     assert_eq!(output.status.code(), Some(1), "{said}");
     let broken = &found["runs"][0];
     assert_eq!(broken["ended"], "error", "{said}");
@@ -215,7 +186,7 @@ fn a_broken_case_and_a_failing_hidden_test_fail() {
 }
 
 fn a_lost_session_is_a_regression() {
-    let dir = checkout(true);
+    let dir = checkout(Some(CRASH));
     let zero = json!({ "min": 0.0, "max": 0.0 });
     let baseline = json!({
         "headwork": "another", "claude": "fake", "models": [], "config_hash": "",
@@ -223,7 +194,7 @@ fn a_lost_session_is_a_regression() {
     });
     std::fs::write(dir.path().join("baseline.json"), baseline.to_string()).unwrap();
     let output = eval_run(dir.path(), &["--baseline", "baseline.json", "--json"]);
-    let (found, said) = report(dir.path(), &output);
+    let (found, said) = eval_common::report(dir.path(), "greet", &output);
     assert_eq!(output.status.code(), Some(1), "{said}");
     let run = &found["runs"][0];
     assert_eq!(run["ended"], "done", "{said}");
@@ -248,47 +219,29 @@ fn a_lost_session_is_a_regression() {
     );
 }
 
+fn a_failed_step_marks_the_run() {
+    let dir = checkout(Some(FAILED_STEP));
+    let output = eval_run(dir.path(), &["--json"]);
+    let (found, said) = eval_common::report(dir.path(), "greet", &output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let run = &found["runs"][0];
+    assert_eq!(run["ended"], "done", "the next session made good: {said}");
+    assert_eq!(run["hidden_passed"], true, "{said}");
+    assert_eq!(run["passed"], false, "{said}");
+    let marks = run["marks"].as_array().unwrap();
+    assert!(
+        marks.iter().any(|mark| mark
+            .as_str()
+            .is_some_and(|mark| mark.starts_with("a scripted step of task "))),
+        "{said}"
+    );
+}
+
 fn main() -> ExitCode {
-    let mut args = std::env::args();
-    let program = args.next().unwrap_or_default();
-    if Path::new(&program)
-        .file_stem()
-        .is_some_and(|stem| stem == "claude")
-    {
-        return headwork_eval::main(args);
-    }
-    let args: Vec<String> = args.collect();
-    let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    let tests: [(&str, fn()); 3] = [
-        (FAILS, a_broken_case_and_a_failing_hidden_test_fail),
-        (PASSES, a_trivial_case_passes),
-        (REGRESSES, a_lost_session_is_a_regression),
-    ];
-    if has("--list") {
-        if !has("--ignored") {
-            let mut out = std::io::stdout().lock();
-            for (name, _) in tests {
-                writeln!(out, "{name}: test").unwrap();
-            }
-        }
-        return ExitCode::SUCCESS;
-    }
-    let exact = has("--exact");
-    let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
-    let wanted = |name: &str| {
-        filters.is_empty()
-            || filters.iter().any(|filter| {
-                if exact {
-                    *filter == name
-                } else {
-                    name.contains(filter.as_str())
-                }
-            })
-    };
-    for (name, test) in tests {
-        if wanted(name) {
-            test();
-        }
-    }
-    ExitCode::SUCCESS
+    eval_common::main(&[
+        (FAILS, &a_broken_case_and_a_failing_hidden_test_fail),
+        (PASSES, &a_trivial_case_passes),
+        (MARKS, &a_failed_step_marks_the_run),
+        (REGRESSES, &a_lost_session_is_a_regression),
+    ])
 }

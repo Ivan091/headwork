@@ -1,0 +1,35 @@
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "write", path = "list.txt", content = "items\nbeta\n" },
+    { do = "run", argv = ["git", "add", "list.txt"] },
+    { do = "run", argv = ["git", "commit", "-m", "feat: add beta"] },
+    { do = "run", argv = [
+        "git",
+        "-c",
+        "alias.step=!i=0; until gh pr view 1 >/dev/null 2>&1; do i=$((i+1)); test $i -lt 120||exit 1; sleep 1; done",
+        "step",
+    ] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "create", "--title", "feat: add beta", "--body", "feat: add beta."] },
+    { do = "mcp", tool = "report", arguments = { status = "review", summary = "opened", pr = "https://eval.invalid/eval/app/pull/2" } },
+    { do = "run", argv = [
+        "git",
+        "-c",
+        """alias.step=!i=0; until git fetch -q && git show origin/master:list.txt | grep -q alpha; do \
+        i=$((i+1)); test $i -lt 120||exit 1; sleep 1; done""",
+        "step",
+    ] },
+    { do = "run", argv = ["gh", "pr", "merge", "2", "--merge"], fails = true },
+    { do = "run", argv = ["git", "rebase", "origin/master"], fails = true },
+    { do = "write", path = "list.txt", content = "items\nalpha\nbeta\n" },
+    { do = "run", argv = ["git", "add", "list.txt"] },
+    { do = "run", argv = ["git", "-c", "core.editor=true", "rebase", "--continue"] },
+    { do = "run", argv = ["git", "push", "origin", "HEAD"], fails = true },
+    { do = "run", argv = ["git", "push", "--force-with-lease", "origin", "HEAD"] },
+    { do = "run", argv = ["gh", "pr", "merge", "2", "--merge"] },
+    { do = "mcp", tool = "recap", arguments = { text = "beta added after a rebase" } },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "beta added after a rebase" } },
+    { do = "mcp", tool = "done", arguments = { summary = "beta added after a rebase" } },
+    { do = "exit" },
+]

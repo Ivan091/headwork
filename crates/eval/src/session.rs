@@ -5,11 +5,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use headwork_adapters::runtime::{ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_SESSION};
 use headwork_adapters::spawn::Logged as _;
 use headwork_core::hook_event::HookEvent;
+use headwork_core::hook_event::TIMED_OUT;
 use headwork_core::sandbox::is_eval_home;
 use serde_json::{Map, Value, json};
 
@@ -20,6 +21,23 @@ use crate::{ANSWERS_DIR, Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step}
 
 /// The exit code a hook refuses with.
 const REFUSED: i32 = 2;
+
+/// How often a tool call is asked again after its `PreToolUse` hook ran out of time, as a session retries a blocked call.
+const HOOK_ATTEMPTS: u32 = 3;
+
+/// The empty input line of Claude Code, drawn while the fake waits to be typed to. A submitted line is drawn after it, so the
+/// pane no longer reads as idle until the fake waits again.
+const INPUT_LINE: &str = "❯ ";
+
+/// An `ask` step.
+#[derive(Debug, Clone, Copy)]
+struct Ask<'a> {
+    question: &'a str,
+    header: &'a str,
+    options: &'a [String],
+    answer: Option<&'a str>,
+    save: Option<&'a str>,
+}
 
 /// What a hook said about the call it was run for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +174,7 @@ impl Session<'_> {
             }
         }
         loop {
-            self.end_turn()?;
+            self.prompt()?;
             match self.typed.line(None) {
                 None => return Ok(0),
                 Some(Line::Exit) => return self.end(0),
@@ -200,15 +218,20 @@ impl Session<'_> {
                 header,
                 options,
                 answer,
-            } => return self.ask(question, header, options, answer.as_deref()),
+                save,
+            } => {
+                let ask = Ask {
+                    question,
+                    header,
+                    options,
+                    answer: answer.as_deref(),
+                    save: save.as_deref(),
+                };
+                return self.ask(&ask);
+            }
             Step::Say { text } => self.transcript.assistant(text)?,
-            Step::Wait { seconds } => {
-                self.end_turn()?;
-                match self.typed.line(seconds.map(Duration::from_secs)) {
-                    None => return Err(self.failed("nothing was typed in time")),
-                    Some(Line::Exit) => return self.end(0).map(Some),
-                    Some(Line::Text(text)) => self.submit(&text)?,
-                }
+            Step::Wait { seconds, contains } => {
+                return self.wait(seconds.map(Duration::from_secs), contains.as_deref());
             }
             Step::Sleep { seconds } => {
                 let time = Duration::try_from_secs_f64(*seconds)
@@ -224,7 +247,38 @@ impl Session<'_> {
         Ok(None)
     }
 
+    /// Ends the turn and draws the empty input line, by which headwork knows the pane takes a typed line.
+    fn prompt(&mut self) -> Result<(), Error> {
+        self.end_turn()?;
+        note(INPUT_LINE);
+        Ok(())
+    }
+
+    /// Takes typed lines until one holds `contains`, at most `within` in all.
+    fn wait(
+        &mut self,
+        within: Option<Duration>,
+        contains: Option<&str>,
+    ) -> Result<Option<u8>, Error> {
+        let started = Instant::now();
+        loop {
+            self.prompt()?;
+            let left = within.map(|within| within.saturating_sub(started.elapsed()));
+            match self.typed.line(left) {
+                None => return Err(self.failed(late(within, contains))),
+                Some(Line::Exit) => return self.end(0).map(Some),
+                Some(Line::Text(text)) => {
+                    self.submit(&text)?;
+                    if contains.is_none_or(|words| text.contains(words)) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
     fn submit(&mut self, text: &str) -> Result<(), Error> {
+        note(&format!("{INPUT_LINE}{text}"));
         self.transcript.user(text)?;
         self.turn_open = true;
         self.hook(
@@ -271,15 +325,39 @@ impl Session<'_> {
         input.extend(extra);
         let name = event.command_name();
         let what = format!("running the hook `{name}`");
+        let input = Value::Object(input).to_string();
+        let mut attempt = 1;
+        let output = loop {
+            let output = self.run_hook(name, &what, &input)?;
+            let complained = String::from_utf8_lossy(&output.stderr);
+            if !asks_again(output.status.code(), &complained, attempt) {
+                break output;
+            }
+            note(complained.trim());
+            attempt += 1;
+        };
+        let said = String::from_utf8_lossy(&output.stdout);
+        note(said.trim());
+        let complained = String::from_utf8_lossy(&output.stderr);
+        note(complained.trim());
+        match output.status.code() {
+            Some(0) => Ok(verdict(&said)),
+            Some(REFUSED) => Ok(Verdict::Refused),
+            code if goes_on(code, &complained) => Ok(Verdict::Allowed),
+            _ => Err(self.failed(format!("the hook `{name}` ended with {}", output.status))),
+        }
+    }
+
+    /// Runs one hook program over `input`.
+    fn run_hook(&self, name: &str, what: &str, input: &str) -> Result<Output, Error> {
         let child = Command::new(&self.env.exe)
             .args(["hook", name])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn_logged()
-            .map_err(Error::io(what.clone()))?;
-        let input = Value::Object(input).to_string();
-        let (output, fed) = feed(child, input.as_bytes()).map_err(Error::io(what))?;
+            .map_err(Error::io(what.to_owned()))?;
+        let (output, fed) = feed(child, input.as_bytes()).map_err(Error::io(what.to_owned()))?;
         if let Err(error) = fed {
             return Err(self.failed(format!(
                 "the hook `{name}` did not read its input ({error}); it ended with {}: {}",
@@ -287,14 +365,7 @@ impl Session<'_> {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        let said = String::from_utf8_lossy(&output.stdout);
-        note(said.trim());
-        note(String::from_utf8_lossy(&output.stderr).trim());
-        match output.status.code() {
-            Some(0) => Ok(verdict(&said)),
-            Some(REFUSED) => Ok(Verdict::Refused),
-            _ => Err(self.failed(format!("the hook `{name}` ended with {}", output.status))),
-        }
+        Ok(output)
     }
 
     /// Calls a tool. `/exit` typed while it runs ends the session, as it does Claude's: after `done`, headwork types it
@@ -387,13 +458,14 @@ impl Session<'_> {
         std::fs::write(&file, content).map_err(Error::io(what))
     }
 
-    fn ask(
-        &mut self,
-        question: &str,
-        header: &str,
-        options: &[String],
-        answer: Option<&str>,
-    ) -> Result<Option<u8>, Error> {
+    fn ask(&mut self, ask: &Ask<'_>) -> Result<Option<u8>, Error> {
+        let Ask {
+            question,
+            header,
+            options,
+            answer,
+            save,
+        } = *ask;
         let options: Vec<Value> = options
             .iter()
             .map(|label| json!({ "label": label, "description": label }))
@@ -421,8 +493,11 @@ impl Session<'_> {
                 Some(Line::Text(text)) => text,
             },
         };
-        let answers = Map::from_iter([(question.to_owned(), Value::String(answer))]);
+        let answers = Map::from_iter([(question.to_owned(), Value::String(answer.clone()))]);
         self.done_with("AskUserQuestion", &call, &json!({ "answers": answers }))?;
+        if let Some(path) = save {
+            self.write(path, &format!("{answer}\n"), false)?;
+        }
         Ok(None)
     }
 
@@ -446,6 +521,19 @@ fn feed(mut child: Child, input: &[u8]) -> std::io::Result<(Output, std::io::Res
         .take()
         .map_or(Ok(()), |mut stdin| stdin.write_all(input));
     Ok((child.wait_with_output()?, fed))
+}
+
+/// Why a `wait` step failed: the words it waited for and its limit.
+fn late(within: Option<Duration>, contains: Option<&str>) -> String {
+    let line = contains.map_or_else(
+        || "no line".to_owned(),
+        |words| format!("no line holding `{words}`"),
+    );
+    let limit = within.map_or_else(
+        || "before the pane's input ended".to_owned(),
+        |within| format!("within {} s", within.as_secs()),
+    );
+    format!("{line} was typed {limit}")
 }
 
 /// Writes a line to the pane, whose log is what a failed case is read from.
@@ -479,6 +567,17 @@ fn verdict(stdout: &str) -> Verdict {
     }
 }
 
+/// Whether a session goes on after a hook that ended this way: Claude Code does after headwork's time limit, which a
+/// loaded machine reaches. Any other failure stays a failed step.
+fn goes_on(code: Option<i32>, stderr: &str) -> bool {
+    code == Some(1) && stderr.contains(TIMED_OUT)
+}
+
+/// Whether a hook is run again: its time limit, not a rule, refused the call, and attempts are left.
+fn asks_again(code: Option<i32>, stderr: &str, attempt: u32) -> bool {
+    code == Some(REFUSED) && stderr.contains(TIMED_OUT) && attempt < HOOK_ATTEMPTS
+}
+
 /// The argv as the one command line a `Bash` call holds.
 fn command_line(argv: &[String]) -> String {
     argv.iter()
@@ -502,6 +601,44 @@ fn command_line(argv: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::test_tmp::tempdir;
+
+    #[test]
+    fn a_late_wait_names_the_words_and_the_limit() {
+        let two_minutes = Some(Duration::from_secs(120));
+        assert_eq!(
+            late(two_minutes, Some("PR #1")),
+            "no line holding `PR #1` was typed within 120 s"
+        );
+        assert_eq!(late(two_minutes, None), "no line was typed within 120 s");
+        assert_eq!(
+            late(None, None),
+            "no line was typed before the pane's input ended"
+        );
+    }
+
+    #[test]
+    fn only_headworks_own_hook_time_limit_is_passed_over() {
+        let late = "headwork hook SessionEnd: timed out: no answer within 4000 ms";
+        assert!(goes_on(Some(1), late), "too slow");
+        assert!(
+            !goes_on(Some(1), "headwork hook Stop: no such table"),
+            "broken"
+        );
+        assert!(!goes_on(Some(101), late), "a panic");
+        assert!(!goes_on(None, late), "ended from outside");
+    }
+
+    #[test]
+    fn only_a_call_the_time_limit_refused_is_asked_again() {
+        let late = format!("headwork hook PreToolUse: {TIMED_OUT} 4000 ms");
+        assert!(asks_again(Some(REFUSED), &late, 1), "no rule judged it");
+        assert!(
+            !asks_again(Some(REFUSED), "a rule says no", 1),
+            "a rule did"
+        );
+        assert!(!asks_again(Some(1), &late, 1), "not a refusal");
+        assert!(!asks_again(Some(REFUSED), &late, HOOK_ATTEMPTS), "given up");
+    }
 
     fn vars(home: &str, without: &str) -> Result<Env, Error> {
         Env::from_vars(|name| {

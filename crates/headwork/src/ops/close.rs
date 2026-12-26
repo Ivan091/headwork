@@ -467,12 +467,31 @@ pub enum CloseGoBy {
 
 /// The checked close: moves the task to `closing` through the lifecycle's checks, or refuses and leaves it as it was.
 ///
-/// A task already closing or closed is left alone; a `keep` task is refused, since only the user's release clears it.
+/// A task already closing or closed is left alone; a `keep` task is refused, since only the user's release clears it. A
+/// close that fails while another writer moves the task, as the tick does when it sees the pull request merged between
+/// the lookup and the transitions, is checked once more against the new state.
 ///
 /// # Errors
 ///
 /// Fails with the refusal when the task may not close yet, or when the store or the git host fails.
 pub fn begin_checked_close(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: TaskId,
+    go: CloseGoBy,
+    leave_pr_open: bool,
+) -> Result<()> {
+    let seen = store.task(id)?.state;
+    match checked_close(store, env, git, id, go, leave_pr_open) {
+        Err(_) if store.task(id)?.state != seen => {
+            checked_close(store, env, git, id, go, leave_pr_open)
+        }
+        closed => closed,
+    }
+}
+
+fn checked_close(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,

@@ -888,7 +888,7 @@ export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
 | Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` with no `host_bin` gets the fake host. With `[machine] host = "process"` it gets the process host instead |
 | Ending processes | only a pid the store recorded with its start time; `reap` also what such a process started. The rest it lists as left running and logs (`reap-out-of-reach`) |
 | Git host | the home's own forge (below); GitHub is never asked |
-| Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too) |
+| Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too). Disks read as roomy, so a small volume pauses no queue (a sandbox too) |
 | MCP tools | only `ops::sandbox::EVAL_TOOLS`, for workers and the console alike; tests hold it to the commands |
 | Claude's files | `<home>/.claude.json` and `<home>/claude` |
 
@@ -941,16 +941,16 @@ steps = [
 | `mcp` | a tool call over `headwork mcp` | `tool`, `arguments`, `fails` |
 | `run` | a program as a `Bash` call, between `PreToolUse` and `PostToolUse` | `argv`, `blocked`, `fails` |
 | `write` | a file as a `Write` call, under `PreToolUse` | `path`, `content`, `blocked` |
-| `ask` | `PushNotification`, then `AskUserQuestion` | `question`, `header`, `options`, `answer` (else a line typed into the pane, or the text of `<home>/answers/<session name>`, which it reads and deletes; an older such file is dropped when the ask opens) |
+| `ask` | `PushNotification`, then `AskUserQuestion`; with `save`, the answer is then written to that file as a `write` step does | `question`, `header`, `options`, `save`, `answer` (else a line typed into the pane, or the text of `<home>/answers/<session name>`, which it reads and deletes; an older such file is dropped when the ask opens) |
 | `say` | a message in the transcript | `text` |
-| `wait` | a line typed into the pane, submitted as a prompt | `seconds` (fails past it) |
+| `wait` | a line typed into the pane, submitted as a prompt | `seconds` (fails past it), `contains` (a line without these words is submitted and the step waits on) |
 | `sleep` | nothing for a while | `seconds` |
 | `quiet` | nothing for good, typed input included | |
 | `crash` | exit with no hook | `code` (1) |
 | `exit` | the `SessionEnd` hook, then exit | `code` (0) |
 
 A script that ends without `exit` or `crash` leaves the session idle until `/exit` is typed, as headwork does to close
-one; a typed `/exit` ends a session at a `wait`, an open `ask` or a running `mcp` call too. The fake fires `UserPromptSubmit` for each typed
+one; while it waits at a `wait` or idle it draws Claude's empty input line, `❯`, by which headwork types to it; a typed `/exit` ends a session at a `wait`, an open `ask` or a running `mcp` call too. The fake fires `UserPromptSubmit` for each typed
 prompt and `Stop` before it waits at a `wait` or idle, ignoring what `Stop` answers; `SessionStart`, and a
 `UserPromptSubmit` for the first prompt, only when a `hook` step does. A `PreToolUse` hook that rewrites a call fails the
 step. Files a script writes must be committed or removed before `done`, else the close keeps the worktree. `blocked` and `fails` say what is meant to happen; anything else than the step says ends the program with code 70 and
@@ -985,32 +985,47 @@ A case is `evals/cases/<case>/` (kebab-case):
 
 | File | Holds |
 |---|---|
-| `case.toml` | `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the item's review level, default 0); no other field |
+| `case.toml` | `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the items' review level, default 0), `epic`, `[[item]]`, `[[comment]]`, `restarts` (below); no other field |
 | `seed/` | the repository's files |
 | `ticket.md` | the brief; its first non-empty line, without `#`, is the item's text and title |
 | `answers.toml` | optional `[[answer]]` entries: `question` (a substring, any case), `answer` (an option), `unexpected` |
-| `script.toml` | the fake claude's script, required |
+| `script.toml` | the fake claude's script, required: what a session with no script of its own plays |
+| `scripts/<session name>.toml` | optional scripts of single sessions, by the `-n` name |
 | `hidden/` | copied over a fresh clone of the origin before `check` |
 
-Each run makes the home `eval-<case>-<n>`, seeds and pushes the project `app` into the home's forge, adds the ticket and
-starts it (`backlog start --now`), then ticks and answers about every second until the item is done, cancelled, blocked
-with no ask and no running pane, or `timeout_s` passes. It goes on until every task is closed and no pane runs: after done
+| Field | Meaning |
+|---|---|
+| `[[item]]` | one more item: `text`, and in an epic `after`, the earlier `[[item]]` entries it waits for, numbered from 1 |
+| `epic` | the ticket is an epic and the items are its children. It is added as the user's own (`--owner user`), so `backlog start` moves it on with no analysis, and the epic runner starts the children. Children and epic done, the runner plans a re-plan child, whose session plays `script.toml` and calls `plan_finish` |
+| `[[comment]]` | `pr`, `body`: the runner posts it on the forge once that pull request exists and every running pane shows the input line on two looks in a row, so the session has ended its turn |
+| `restarts` | the sessions after a task's first the run is to have, over all its tasks; another number is a mark. Any number passes when absent |
+
+A fresh home numbers its items from 1, the ticket first, so a session's name (`i<id>-<words>`, or `e<epic>-<id>-<words>` for
+a child) is known when the case is written.
+
+Each run makes the home `eval-<case>-<n>`, seeds and pushes the project `app` into the home's forge, adds the items and
+starts them (`backlog start --now`, `backlog start` for an epic), then ticks and answers about every second until the items
+(the epic alone) are done, one is cancelled, all the unfinished ones are blocked with no ask and no running pane, or
+`timeout_s` passes. It goes on until every task is closed and no pane runs: after done
 or cancelled up to `timeout_s`, and at least 30 s after any end. The home is kept afterwards; the processes its store
 recorded are ended, and a store that cannot be read is the run's error. The runner's git calls and the hidden test run
 without the `GIT_DIR` family of variables.
 
 **The scripted user** answers every waiting ask: the sheet's `answer`, else the option marked `(Recommended)`, else the
 first. It uses `headwork answer`; a session's own dialog refuses that, so the answer goes to `<home>/answers/<session
-name>`, which the fake claude reads. Nothing is typed into a pane. It marks an ask the sheet calls unexpected, an ask for
+name>`, which the fake claude reads. The scripted user types nothing into a pane. It marks an ask the sheet calls unexpected, an ask for
 free text, an ask still waiting after `ask_timeout_s` or when the run ends, a failed `headwork tick` (once per exit status
-and message) and an answer that could not be handed over.
+and message) and an answer that could not be handed over. A run is also marked when a session ended on a failed script step
+(exit 70), which a resumed session could otherwise make good, when `restarts` differs, and when a `[[comment]]` was never
+posted.
 
 **Figures**: `hidden_passed`, `marks`, the sums of `headwork numbers` over the home (`merged`, `untouched`, `touches`,
-`asks`, `quiet_gaps`, `quiet_hours`, `lost_tasks`, `lost_sessions`, `cost_micros`), `restarts` (sessions of the item's tasks
-after the first), `hygiene_failures`, `wall_s`. A week or a project of `numbers` without one of those figures is an
+`asks`, `quiet_gaps`, `quiet_hours`, `lost_tasks`, `lost_sessions`, `cost_micros`), `restarts` (sessions of each task
+after its first, summed), `hygiene_failures`, `wall_s`. A week or a project of `numbers` without one of those figures is an
 error. **Hygiene**: `worktree` (only the main checkout), `processes` (`reap --dry-run --just-ended` would end nothing
 and spares nothing of the home's sessions as out of reach, and nothing recorded runs; `--just-ended` drops the 60 s settle
-window and exists only for a dry run), `host` (no pane runs), `recap` and `report` on the item.
+window and exists only for a dry run), `host` (no pane runs), `recap` and `report`, required only on items that had a task
+(when no item had one, both fail).
 
 **Report.** `target/headwork-eval-results/<UTC stamp>/` holds `<case>-<n>.json` (with the headwork and claude versions, the
 models and the config hash) and `summary.md`; `--json` prints the whole report. A baseline holds the smallest and largest value of each figure per case, with the headwork and claude versions, the
@@ -1019,6 +1034,34 @@ models and a hash of the Claude configuration (`AGENTS.md`, `CLAUDE.md`, `machin
 marks, touches, asks, quiet gaps, lost tasks or sessions, restarts or hygiene failures, or less passed, hidden passed,
 merged or untouched. Wall time, quiet hours and cost are only reported. A case the baseline lacks, and other versions,
 models or configuration, are noted.
+
+### The cases
+
+The gate runs headwork's lifecycle end to end on every pull request through eight cases, each aimed at one mechanism, so a
+failure points at headwork (`docs/decisions/2026-12-26-eval-cases.md`).
+
+| Case | Mechanism |
+|---|---|
+| `greenfield` | ticket to merged pull request |
+| `bug-fix` | a hidden test that fails on the seed passes after the fix |
+| `epic` | three children in `after` order, started by the epic runner, then the re-plan child, whose session finishes the epic with `plan_finish` |
+| `ambiguous` | an ask, answered from `answers.toml`; the answer ends up in the committed file |
+| `ci-retry` | failing checks refuse the merge; the fix is pushed and merges |
+| `review-comment` | an `agent:` comment is typed into the waiting session, which answers with `pr_reply` |
+| `crash` | a session dies mid-way; the tick marks it lost and starts a new session in the same worktree, whose first prompt names the handoff with the dead session's recap (takes over a minute: the settle time) |
+| `overlap` | two items change the same file; the second is refused the merge, rebases and pushes with `--force-with-lease` |
+
+`crates/headwork/tests/eval_cases.rs` plays each through `headwork eval run --tier fake`, one test per case, in a checkout of
+its own, so they run side by side; it also checks that every folder of `evals/cases` has a test and that every hidden test
+fails on its seed. Every case's `answers.toml` ends with an entry for `""`, which any question holds, so an ask the sheet
+does not list is marked unexpected. No quiet or lost-session timer is shortened: the quiet timers are constants
+(`crates/core/src/quiet.rs`) with no config key and no case reaches them, and the settle time of a lost session is a
+constant `crash` waits out. The test program is the fake claude. Check commands run through git's own shell
+(`git -c "alias.check=!sh ./hidden.sh" check`), so they need nothing but git on Windows, macOS and Linux.
+
+```bash
+cargo test -p headwork --test eval_cases -- crash
+```
 
 ## PR comments with no live session
 

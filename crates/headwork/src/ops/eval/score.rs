@@ -25,8 +25,8 @@ use super::run::{PROJECT, copy_tree, running_panes};
 /// What the run left when it ended.
 #[derive(Debug)]
 pub(super) struct Ended {
-    /// `backlog show --json` of the item.
-    pub(super) item: Value,
+    /// `backlog show --json` of every item of the home.
+    pub(super) items: Vec<Value>,
     /// How the run ended.
     pub(super) status: String,
     pub(super) marks: Vec<String>,
@@ -43,15 +43,19 @@ pub(super) fn score(
 ) -> Result<RunResult> {
     let (hidden_passed, hidden_detail) = hidden_test(case, home)?;
     let numbers = headwork.json(&["numbers", "--json"])?;
-    let restarts = restarts(headwork, &ended.item)?;
-    let hygiene = hygiene(headwork, home, &ended.item)?;
+    let Sessions {
+        restarts,
+        failed_steps,
+    } = sessions(headwork, &ended.items)?;
+    let marks = marked(ended.marks, &failed_steps, restarts, case.spec.restarts);
+    let hygiene = hygiene(headwork, home, &ended.items)?;
     let failures = hygiene.iter().filter(|check| !check.ok).count();
     let mut figures = Figures::new();
     let mut set = |figure, value: f64| {
         figures.insert(figure, value);
     };
     set(Figure::HiddenPassed, if hidden_passed { 1.0 } else { 0.0 });
-    set(Figure::Marks, count(ended.marks.len()));
+    set(Figure::Marks, count(marks.len()));
     for (figure, key) in [
         (Figure::Merged, "merged"),
         (Figure::Untouched, "untouched"),
@@ -79,7 +83,7 @@ pub(super) fn score(
         hidden_passed,
         hidden_detail,
         figures,
-        marks: ended.marks,
+        marks,
         hygiene,
         models: ended.models,
         numbers,
@@ -88,6 +92,27 @@ pub(super) fn score(
     };
     result.settle_passed();
     Ok(result)
+}
+
+/// The run's marks: the scripted user's, then one for each task with a failed step and one when the restarts are not the
+/// number the case wants.
+fn marked(
+    mut marks: Vec<String>,
+    failed_steps: &[String],
+    restarts: usize,
+    wanted: Option<usize>,
+) -> Vec<String> {
+    marks.extend(failed_steps.iter().map(|task| {
+        format!("a scripted step of task {task} failed: see the home's host/process/logs")
+    }));
+    if let Some(wanted) = wanted
+        && wanted != restarts
+    {
+        marks.push(format!(
+            "{restarts} sessions restarted, the case expects {wanted}"
+        ));
+    }
+    marks
 }
 
 fn count(n: usize) -> f64 {
@@ -150,23 +175,42 @@ fn hidden_test(case: &Case, home: &Path) -> Result<(bool, String)> {
     )
 }
 
-/// The sessions the item's tasks had, after the first.
-fn restarts(headwork: &Harness, item: &Value) -> Result<usize> {
-    let mut sessions = BTreeSet::new();
-    for task in item["tasks"].as_array().into_iter().flatten() {
-        let Some(name) = task["name"].as_str() else {
-            continue;
-        };
+/// The exit code the fake claude ends with when a step does not go as its script says.
+const FAILED_STEP: i64 = 70;
+
+/// What the sessions of the items' tasks did.
+#[derive(Debug, Default)]
+struct Sessions {
+    /// The sessions each task had after its first, summed.
+    restarts: usize,
+    /// The tasks with a session that ended on a failed step, which a later session may have made good.
+    failed_steps: Vec<String>,
+}
+
+fn sessions(headwork: &Harness, items: &[Value]) -> Result<Sessions> {
+    let names: BTreeSet<&str> = items
+        .iter()
+        .flat_map(|item| item["tasks"].as_array().into_iter().flatten())
+        .filter_map(|task| task["name"].as_str())
+        .collect();
+    let mut found = Sessions::default();
+    for name in names {
         let events = headwork.json(&["log", name, "--json", "--limit", "100000"])?;
-        sessions.extend(
-            events
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|event| event["session_id"].as_str().map(str::to_owned)),
-        );
+        let events = events.as_array().map(Vec::as_slice).unwrap_or_default();
+        let ids: BTreeSet<&str> = events
+            .iter()
+            .filter_map(|event| event["session_id"].as_str())
+            .collect();
+        found.restarts += ids.len().saturating_sub(1);
+        if events.iter().any(failed_step) {
+            found.failed_steps.push(name.to_owned());
+        }
     }
-    Ok(sessions.len().saturating_sub(1))
+    Ok(found)
+}
+
+fn failed_step(event: &Value) -> bool {
+    event["type"] == "exited" && event["data"]["exit_code"] == FAILED_STEP
 }
 
 fn check(name: &str, problems: &[String], fine: &str) -> Hygiene {
@@ -196,11 +240,20 @@ struct Left {
     panes: Vec<String>,
 }
 
-/// The five hygiene checks over what is left and the item's `backlog show --json`.
-fn judge(left: &Left, item: &Value) -> Result<Vec<Hygiene>> {
+/// The five hygiene checks over what is left and the items' `backlog show --json`; an item that had a task, and at least
+/// one, holds a recap and a report.
+fn judge(left: &Left, items: &[Value]) -> Result<Vec<Hygiene>> {
+    let filled = |value: &Value| value.as_array().is_some_and(|list| !list.is_empty());
     let present = |key: &str| {
-        let missing = item[key].as_array().is_none_or(Vec::is_empty);
-        missing.then(|| format!("the item holds no {key}"))
+        let tasked: Vec<&Value> = items.iter().filter(|item| filled(&item["tasks"])).collect();
+        if tasked.is_empty() {
+            return vec!["no item had a task".to_owned()];
+        }
+        tasked
+            .into_iter()
+            .filter(|item| !filled(&item[key]))
+            .map(|item| format!("item {} holds no {key}", item["id"]))
+            .collect()
     };
     Ok(vec![
         check(
@@ -210,16 +263,8 @@ fn judge(left: &Left, item: &Value) -> Result<Vec<Hygiene>> {
         ),
         check("processes", &process_problems(left)?, "none left"),
         check("host", &left.panes, "no pane runs"),
-        check(
-            "recap",
-            &present("recaps").into_iter().collect::<Vec<_>>(),
-            "present",
-        ),
-        check(
-            "report",
-            &present("reports").into_iter().collect::<Vec<_>>(),
-            "present",
-        ),
+        check("recap", &present("recaps"), "present"),
+        check("report", &present("reports"), "present"),
     ])
 }
 
@@ -257,7 +302,7 @@ fn process_problems(left: &Left) -> Result<Vec<String>> {
     Ok(problems)
 }
 
-fn hygiene(headwork: &Harness, home: &Path, item: &Value) -> Result<Vec<Hygiene>> {
+fn hygiene(headwork: &Harness, home: &Path, items: &[Value]) -> Result<Vec<Hygiene>> {
     let projects = home.join(PROJECTS_DIR);
     let reading = || format!("reading {}", projects.display());
     let mut folders = Vec::new();
@@ -285,7 +330,7 @@ fn hygiene(headwork: &Harness, home: &Path, item: &Value) -> Result<Vec<Hygiene>
         recorded,
         panes: running_panes(home)?,
     };
-    judge(&left, item)
+    judge(&left, items)
 }
 
 #[cfg(test)]
@@ -307,7 +352,7 @@ mod tests {
     }
 
     fn failed(left: &Left, item: &Value) -> Vec<String> {
-        judge(left, item)
+        judge(left, std::slice::from_ref(item))
             .unwrap()
             .into_iter()
             .filter(|check| !check.ok)
@@ -316,7 +361,7 @@ mod tests {
     }
 
     fn whole() -> Value {
-        json!({ "recaps": [1], "reports": [1] })
+        json!({ "tasks": [1], "recaps": [1], "reports": [1] })
     }
 
     #[test]
@@ -360,15 +405,58 @@ mod tests {
         };
         assert_eq!(failed(&left, &whole()), ["processes"], "recorded");
         assert_eq!(
-            failed(&clean(), &json!({ "recaps": [], "reports": [1] })),
+            failed(
+                &clean(),
+                &json!({ "tasks": [1], "recaps": [], "reports": [1] })
+            ),
             ["recap"],
             "recap"
         );
         assert_eq!(
-            failed(&clean(), &json!({ "recaps": [1] })),
+            failed(&clean(), &json!({ "tasks": [1], "recaps": [1] })),
             ["report"],
             "report"
         );
+    }
+
+    #[test]
+    fn only_an_item_that_had_a_task_needs_a_recap_and_a_report() {
+        let epic = json!({ "tasks": [], "recaps": [], "reports": [] });
+        let checks = |items: &[Value]| {
+            judge(&clean(), items)
+                .unwrap()
+                .into_iter()
+                .filter(|check| !check.ok)
+                .count()
+        };
+        assert_eq!(checks(&[epic.clone(), whole()]), 0, "the epic has none");
+        assert_eq!(checks(&[epic]), 2, "nothing ran");
+    }
+
+    #[test]
+    fn a_failed_step_and_an_unwanted_number_of_restarts_are_marked() {
+        let user = || vec!["unexpected ask".to_owned()];
+        for wanted in [None, Some(1)] {
+            assert_eq!(marked(user(), &[], 1, wanted), user(), "{wanted:?}");
+        }
+        let failed = marked(user(), &["app-a".to_owned()], 0, None);
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[1].contains("task app-a failed"), "{failed:?}");
+        for restarts in [0, 2] {
+            assert_eq!(
+                marked(Vec::new(), &[], restarts, Some(1)),
+                [format!("{restarts} sessions restarted, the case expects 1")]
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_exit_with_the_fakes_code_is_a_failed_step() {
+        assert_eq!(FAILED_STEP, i64::from(headwork_eval::FAILED), "the fake's");
+        let exited = |code: i64| json!({ "type": "exited", "data": { "exit_code": code } });
+        assert!(failed_step(&exited(FAILED_STEP)), "a failed step");
+        assert!(!failed_step(&exited(1)), "a crash the script asks for");
+        assert!(!failed_step(&exited(0)), "an ordinary end");
     }
 
     #[test]

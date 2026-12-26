@@ -20,6 +20,7 @@ use headwork_adapters::host::process::ProcessHost;
 use headwork_adapters::host::{Key, TerminalHost as _};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
 use headwork_adapters::spawn::Logged;
+use headwork_core::watch::{PromptState, prompt_state};
 use headwork_core::{SessionState, TaskState};
 use headwork_store::{EventFilter, Store, TaskId, all_models};
 
@@ -50,7 +51,7 @@ const TYPED_SCRIPT: &str = r#"
 steps = [
     { do = "hook", event = "session-start" },
     { do = "ask", question = "Go on?", header = "Scope", options = ["Yes", "No"] },
-    { do = "wait", seconds = 90 },
+    { do = "wait", seconds = 90, contains = "carry on" },
     { do = "ask", question = "Again?", header = "Scope", options = ["Yes", "No"] },
     { do = "say", text = "not reached" },
     { do = "crash", code = 9 },
@@ -276,8 +277,24 @@ fn typed_lines_drive_a_session() {
     wait_for(&home, "answer", || {
         count(&store, id, "ask-answered", "Yes") == 1
     });
+    let state = || prompt_state(&host.read_screen(&surface, 20).unwrap());
+    wait_for(&home, "input line", || state() == PromptState::Idle);
+    type_line("not yet");
+    wait_for(&home, "input line after the other line", || {
+        let drawn = screens(&home)
+            .lines()
+            .filter(|line| line.trim_end() == "❯")
+            .count();
+        asked(2) || drawn == 2
+    });
+    assert!(!asked(2), "a line without the words ends no wait");
     type_line("carry on");
     wait_for(&home, "second ask", || asked(2));
+    assert_eq!(
+        state(),
+        PromptState::Draft("carry on".to_owned()),
+        "mid-turn the pane takes no line"
+    );
     host.send_key(&surface, Key::Escape).unwrap();
     host.send_key(&surface, Key::Ctrl('u')).unwrap();
     type_line("/exit");

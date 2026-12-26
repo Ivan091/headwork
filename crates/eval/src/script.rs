@@ -79,6 +79,10 @@ pub enum Step {
         /// The answer to give at once; without it the session waits for a line typed into its pane.
         #[serde(default)]
         answer: Option<String>,
+        /// A file, relative to the session's folder, the answer is written to as a `Write` call, as a session that uses
+        /// what it was told does.
+        #[serde(default)]
+        save: Option<String>,
     },
     /// Writes a message to the transcript.
     Say {
@@ -90,6 +94,9 @@ pub enum Step {
         /// How long before the step fails; forever when absent.
         #[serde(default)]
         seconds: Option<u64>,
+        /// Words the line is to hold: a line without them is submitted too and the step waits on.
+        #[serde(default)]
+        contains: Option<String>,
     },
     /// Does nothing for a while.
     Sleep {
