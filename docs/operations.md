@@ -487,7 +487,7 @@ before the merge. `--merge` goes only with `--checks`.
 | Case | Result |
 |---|---|
 | Every check passed or skipped, the same set for a minute (a job that needs another registers late) | merged, the recorded pull request written as merged, exit 0 |
-| A check failed or was cancelled | exit 4 at the first one, with its name and how to read its log |
+| A check failed or was cancelled | exit 4 at the first one, with its name and how to read its log; rebase only if the base already has the fix |
 | No check registered, the repository has no GitHub workflows | merged |
 | No check registered, it has workflows | waits up to 10 minutes from the start, then exit 2 |
 | GitHub refuses for a missing or pending required check | keeps waiting (a summary job registers after the jobs it needs), up to 30 minutes of refusals, then exit 2 with GitHub's text |

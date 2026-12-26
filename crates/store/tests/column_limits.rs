@@ -95,19 +95,6 @@ fn go_item_in(store: &mut Store, project: &str, text: &str) -> i64 {
     id
 }
 
-const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
-     ALTER TABLE pr_comments DROP COLUMN dismissed;
-     DROP TABLE review_yield;
-     DROP TABLE pr_listing_marks;
-     ALTER TABLE backlog_deps DROP COLUMN needs;
-     ALTER TABLE backlog_deps DROP COLUMN installed_at;
-     ALTER TABLE backlog_deps DROP COLUMN merge_commit;
-     ALTER TABLE backlog_deps DROP COLUMN checked_for;
-     ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
-     ALTER TABLE backlog_deps DROP COLUMN read_error;
-     ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;
-     ALTER TABLE backlog_items DROP COLUMN keep; ALTER TABLE jobs DROP COLUMN park_cause;";
-
 #[test]
 fn the_migrations_seed_the_in_progress_and_needs_you_limits_at_five() {
     let store = Store::open_in_memory().unwrap();
@@ -357,12 +344,8 @@ fn an_analysis_claim_counts_the_cards_in_progress_and_not_the_claims_not_started
 }
 
 fn before_the_needs_you_seed(path: &std::path::Path, needs_you: Option<i64>) {
-    let conn = rusqlite::Connection::open(path).unwrap();
-    conn.execute_batch(&format!(
-        "{DROP_DISMISSED} {}",
-        "DROP TABLE wip_full; PRAGMA user_version = 65;"
-    ))
-    .unwrap();
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    headwork_store::testing::store_before(&mut conn, "0066_wip_waiting");
     conn.execute(
         "DELETE FROM column_limits WHERE column_key = 'needs_you'",
         [],
@@ -382,7 +365,6 @@ fn the_needs_you_seed_fills_a_missing_row_and_leaves_an_existing_one_alone() {
     let dir = common::tempdir();
     for (existing, expected) in [(None, 5), (Some(3), 3)] {
         let path = dir.path().join(format!("state-{expected}.db"));
-        drop(Store::open(&path).unwrap());
         before_the_needs_you_seed(&path, existing);
         let store = Store::open(&path).unwrap();
         assert_eq!(

@@ -173,7 +173,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 step "dated tests"
 bash scripts/dated-tests.sh
 
-step "store migration numbers"
+step "store migration names"
 bash scripts/test-migration-numbers.sh
 bash scripts/migration-numbers.sh
 

@@ -64,10 +64,7 @@ fn count(store: &Store, kind: &str) -> usize {
 #[test]
 fn migration_0057_adds_the_pause_columns_to_a_0056_database() {
     let mut conn = Connection::open_in_memory().unwrap();
-    for sql in &MIGRATIONS[..56] {
-        conn.execute_batch(sql).unwrap();
-    }
-    conn.pragma_update(None, "user_version", 56).unwrap();
+    headwork_store::testing::store_before(&mut conn, "0057_dispatch_pause");
     assert_eq!(
         migrate(&mut conn).unwrap(),
         i64::try_from(MIGRATIONS.len()).unwrap()

@@ -733,6 +733,8 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::SchemaTooNew { .. }
         | StoreError::SchemaBehind { .. }
         | StoreError::MigrationRefused { .. }
+        | StoreError::SchemaNamesDisagree { .. }
+        | StoreError::MigrationFailed { .. }
         | StoreError::DanglingRows { .. }
         | StoreError::UnknownWord(_)
         | StoreError::BadRow { .. }
@@ -1219,7 +1221,11 @@ mod tests {
         }
         let broken = [
             StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows),
-            StoreError::SchemaTooNew { found: 9, known: 1 },
+            StoreError::SchemaTooNew {
+                found: 9,
+                known: 1,
+                cause: headwork_store::TooNew::Ahead,
+            },
             StoreError::SchemaBehind { found: 1, known: 9 },
             StoreError::OutOfRange(-1),
             StoreError::BadBacklogDate(backlog()),

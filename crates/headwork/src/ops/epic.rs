@@ -439,7 +439,7 @@ pub struct PlanFields {
     pub model: Option<String>,
     /// The review level.
     pub review: Option<u64>,
-    /// Whether the task adds a numbered store migration.
+    /// Whether the task adds a store migration.
     pub migration: Option<bool>,
     /// The me-sim scene the task works on.
     pub scene: Option<String>,

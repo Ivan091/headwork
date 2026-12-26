@@ -634,13 +634,9 @@ mod tests {
         let dir = crate::test_tmp::tempdir();
         let root = dir.path().join(".headwork");
         std::fs::create_dir_all(&root).unwrap();
-        let version = headwork_store::MIGRATIONS.len() - 1;
-        let conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
-        for sql in &headwork_store::MIGRATIONS[..version] {
-            conn.execute_batch(sql).unwrap();
-        }
-        let version = i64::try_from(version).unwrap();
-        conn.pragma_update(None, "user_version", version).unwrap();
+        let mut conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
+        let newest = headwork_store::testing::newest_migration();
+        let version = headwork_store::testing::store_before(&mut conn, newest);
         drop(conn);
         let home = Home::at(Some(root.clone()))
             .unwrap()

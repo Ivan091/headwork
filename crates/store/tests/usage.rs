@@ -16,8 +16,8 @@ use headwork_core::{
     UsageGroup, UsageRole,
 };
 use headwork_store::{
-    FileMark, MIGRATIONS, NewSession, NewTask, Store, Task, TaskId, UsageBatch, UsageQuery,
-    UsageTag, all_models, migrate,
+    FileMark, NewSession, NewTask, Store, Task, TaskId, UsageBatch, UsageQuery, UsageTag,
+    all_models, migrate,
 };
 
 fn config() -> Config {
@@ -711,15 +711,7 @@ fn a_nested_agent_keeps_its_parent() {
 #[test]
 fn migration_0020_seeds_agents_from_the_usage_rows_already_read() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    let before = MIGRATIONS
-        .iter()
-        .position(|sql| sql.contains("CREATE TABLE agents"))
-        .unwrap();
-    for (number, sql) in MIGRATIONS.iter().take(before).enumerate() {
-        conn.execute_batch(sql).unwrap();
-        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
-            .unwrap();
-    }
+    headwork_store::testing::store_before(&mut conn, "0020_agents");
     for (id, agent, at) in [
         ("m1", Some("a1"), "2026-11-22T10:00:00.000Z"),
         ("m2", Some("a1"), "2026-11-22T11:00:00.000Z"),

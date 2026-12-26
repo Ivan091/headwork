@@ -1301,6 +1301,22 @@ fn daily_copy(rig: &Rig, minutes: u128, schema_version: usize) -> PathBuf {
     copy_named(rig, "backups", &name, schema_version)
 }
 
+/// Takes the record of every migration after the first `version` off the store at `path`, as if never applied.
+fn rewind_to(path: &Path, version: usize) {
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    let tx = conn.transaction().unwrap();
+    for migration in &MIGRATIONS[version..] {
+        tx.execute(
+            "DELETE FROM schema_migrations WHERE name = ?1",
+            [migration.name],
+        )
+        .unwrap();
+    }
+    tx.pragma_update(None, "user_version", i64::try_from(version).unwrap())
+        .unwrap();
+    tx.commit().unwrap();
+}
+
 fn copy_named(rig: &Rig, folder: &str, name: &str, schema_version: usize) -> PathBuf {
     let dir = rig.home.root().join(folder);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1308,9 +1324,7 @@ fn copy_named(rig: &Rig, folder: &str, name: &str, schema_version: usize) -> Pat
     let store = Store::open(&live_path(rig)).unwrap();
     store.copy_to(&path).unwrap();
     drop(store);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.pragma_update(None, "user_version", i64::try_from(schema_version).unwrap())
-        .unwrap();
+    rewind_to(&path, schema_version);
     path
 }
 

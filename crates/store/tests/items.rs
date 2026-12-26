@@ -515,15 +515,7 @@ fn an_item_runner_error_stands_until_an_item_runner_ok_and_the_same_error_is_not
 fn the_migration_turns_a_night_approval_into_a_go() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    let before = headwork_store::MIGRATIONS
-        .iter()
-        .position(|sql| sql.contains("ADD COLUMN go_at"))
-        .unwrap();
-    for (number, sql) in headwork_store::MIGRATIONS.iter().take(before).enumerate() {
-        conn.execute_batch(sql).unwrap();
-        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
-            .unwrap();
-    }
+    headwork_store::testing::store_before(&mut conn, "0052_item_go");
     conn.execute_batch(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');",
     )

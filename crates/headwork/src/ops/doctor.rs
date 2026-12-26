@@ -17,7 +17,7 @@ use headwork_adapters::{proc, shell};
 use headwork_core::config::RetiredHit;
 use headwork_core::vocabulary::RuleMode;
 use headwork_core::{Actor, Config, Platform, Role, RuleId};
-use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store};
+use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store, TooNew};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -562,11 +562,7 @@ fn store_check(d: &Doctor<'_>, checks: &mut Vec<Check>) -> Option<Store> {
             checks.push(Check::fail(
                 "store",
                 format!("{error}"),
-                format!(
-                    "the store is ahead of this build: use a headwork at least as new as the one that wrote it, such as the \
-                     installed {}, or `headwork update`",
-                    slashed(d.home.installed_program())
-                ),
+                too_new_fix(&error, d.home),
             ));
             None
         }
@@ -578,6 +574,29 @@ fn store_check(d: &Doctor<'_>, checks: &mut Vec<Check>) -> Option<Store> {
             ));
             None
         }
+    }
+}
+
+/// How to get past a store with a migration this build does not know: a newer build has it, or perhaps none ever will.
+fn too_new_fix(error: &headwork_store::StoreError, home: &Home) -> String {
+    let installed = slashed(home.installed_program());
+    let ahead = matches!(
+        error,
+        headwork_store::StoreError::SchemaTooNew {
+            cause: TooNew::Ahead,
+            ..
+        }
+    );
+    if ahead {
+        format!(
+            "the store is ahead of this build: use a headwork at least as new as the one that wrote it, such as the \
+             installed {installed}, or `headwork update`"
+        )
+    } else {
+        format!(
+            "another build migrated the store: use that one or the installed {installed}, install a release that has the \
+             migration, or put an older copy back with `headwork restore <copy>`, such as the newest `backups/state-*.db`"
+        )
     }
 }
 

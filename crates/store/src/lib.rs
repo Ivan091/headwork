@@ -17,6 +17,8 @@ mod holds;
 mod hooks;
 mod items;
 mod migrate;
+#[cfg(test)]
+mod migration_names;
 mod migrations;
 mod needs_you;
 mod numbers;
@@ -37,6 +39,8 @@ mod stalled;
 mod stalls;
 #[cfg(test)]
 mod test_tmp;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod tick;
 mod ticket;
 mod unread;
@@ -78,7 +82,7 @@ pub use epics::{
     EVENT_EPIC_CHURN, EVENT_EPIC_REPLAN, EVENT_EPIC_REPLAN_LOST, EVENT_EPIC_REPLAN_REFUSED,
     EVENT_EPIC_RUNNER_ERROR, EVENT_EPIC_RUNNER_OK, EpicClaim, NewReplan, ReplanRow,
 };
-pub use error::StoreError;
+pub use error::{StoreError, TooNew};
 pub use grill::{
     EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PARK_REQUESTED, EVENT_ANALYSIS_PICKED, GoAnswer,
     GrillReply,
@@ -91,7 +95,7 @@ pub use hooks::{
     RulesVersion, SupersedeReason, TurnSoFar,
 };
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
-pub use migrate::{MIGRATIONS, migrate};
+pub use migrate::{MIGRATIONS, Migration, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use needs_you::{
     EVENT_ASK_RESTORED, EVENT_DESK_TOLD, LastingError, NeedsYouAsk, Solved, TopicState,
@@ -189,14 +193,14 @@ pub enum Migrate {
     Refuse,
 }
 
-/// The `user_version` of the store file at `path`, read through a read-only connection.
-fn peek_schema(path: &Path) -> Result<i64, StoreError> {
+/// A connection to the store file at `path` that cannot write it.
+fn read_only(path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    Ok(conn)
 }
 
 /// An open store.
@@ -210,6 +214,8 @@ pub struct Store {
 impl Store {
     /// Opens or creates the store at `path`, in WAL mode, and migrates it.
     ///
+    /// A store with a migration this build does not know is refused before anything is written, the copy below included.
+    ///
     /// Before migrating an existing store older than this build, it copies it to [`BACKUP_DIR`] beside `path`
     /// (`state-<from>-to-<to>-<millis>-<pid>.db`, the newest [`BACKUPS_KEPT`] kept); [`Store::backup`] tells what
     /// happened. A failed copy does not stop the migration: a store this build cannot open would stop every hook.
@@ -221,8 +227,9 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns a [`StoreError`] when the file cannot be opened, a migration fails, or the schema is newer than this
-    /// build knows.
+    /// Returns a [`StoreError`] when the file cannot be opened, a migration fails, the store has a migration this build
+    /// does not know ([`StoreError::SchemaTooNew`]), or its version and names disagree
+    /// ([`StoreError::SchemaNamesDisagree`]).
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Self::open_with(path, Migrate::Allow)
     }
@@ -230,27 +237,36 @@ impl Store {
     /// [`Store::open`] with a migration policy.
     ///
     /// With [`Migrate::Refuse`] an existing store behind this build is refused with
-    /// [`StoreError::MigrationRefused`] after one read-only look at its `user_version`: no backup, no WAL switch, no
-    /// write. A store at this build's schema opens as usual, a newer one fails with [`StoreError::SchemaTooNew`], and a
+    /// [`StoreError::MigrationRefused`] after one read-only look at its version: no backup, no WAL switch, no write. A
+    /// store at this build's schema opens as it is: when it has only the count of its migrations, the build it belongs to
+    /// records their names. One with a migration this build does not know fails with [`StoreError::SchemaTooNew`], and a
     /// missing or empty file is created as a new store.
     ///
     /// # Errors
     ///
     /// As [`Store::open`], and [`StoreError::MigrationRefused`] under [`Migrate::Refuse`].
-    pub fn open_with(path: &Path, migrate: Migrate) -> Result<Self, StoreError> {
-        if migrate == Migrate::Refuse && path.is_file() {
-            let found = peek_schema(path)?;
-            if found > 0 && usize::try_from(found).is_ok_and(|applied| applied < MIGRATIONS.len()) {
+    pub fn open_with(path: &Path, policy: Migrate) -> Result<Self, StoreError> {
+        let refuse_behind = |found| {
+            if policy == Migrate::Refuse && found > 0 && migrate::is_behind(found) {
                 return Err(StoreError::MigrationRefused {
                     found,
                     known: MIGRATIONS.len(),
                 });
             }
+            Ok(())
+        };
+        if policy == Migrate::Refuse && path.is_file() {
+            refuse_behind(Self::schema_of(path)?)?;
         }
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        let found = migrate::schema_version(&conn)?;
+        refuse_behind(found)?;
         enter_wal(&conn)?;
-        let backup = backup::before_migrating(&conn, path);
+        if policy == Migrate::Refuse && found > 0 {
+            return Self::over(conn);
+        }
+        let backup = backup::before_migrating(&conn, path, found);
         let mut store = Self::prepare(conn)?;
         store.backup = backup;
         Ok(store)
@@ -261,23 +277,18 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns a [`StoreError`] when the file cannot be opened, or its schema is newer
-    /// ([`StoreError::SchemaTooNew`]) or older ([`StoreError::SchemaBehind`]) than this build knows.
+    /// Returns a [`StoreError`] when the file cannot be opened, the store has a migration this build does not know
+    /// ([`StoreError::SchemaTooNew`]) or lacks one it knows ([`StoreError::SchemaBehind`]), or its version and names
+    /// disagree ([`StoreError::SchemaNamesDisagree`]).
     pub fn open_read_only(path: &Path) -> Result<Self, StoreError> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let conn = read_only(path)?;
         conn.pragma_update(None, "query_only", true)?;
-        let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let known = MIGRATIONS.len();
-        let applied = usize::try_from(found).map_err(|_| StoreError::OutOfRange(found))?;
-        if applied > known {
-            return Err(StoreError::SchemaTooNew { found, known });
-        }
-        if applied < known {
-            return Err(StoreError::SchemaBehind { found, known });
+        let found = migrate::schema_version(&conn)?;
+        if migrate::is_behind(found) {
+            return Err(StoreError::SchemaBehind {
+                found,
+                known: MIGRATIONS.len(),
+            });
         }
         Ok(Self {
             conn,
@@ -291,20 +302,10 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns a [`StoreError`] when the file cannot be opened as a store, or its schema is newer than this build knows
-    /// ([`StoreError::SchemaTooNew`]).
+    /// Returns a [`StoreError`] when the file cannot be opened as a store, or it has a migration this build does not know
+    /// ([`StoreError::SchemaTooNew`]), or its version and names disagree ([`StoreError::SchemaNamesDisagree`]).
     pub fn schema_of(path: &Path) -> Result<i64, StoreError> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let known = MIGRATIONS.len();
-        let applied = usize::try_from(found).map_err(|_| StoreError::OutOfRange(found))?;
-        if applied > known {
-            return Err(StoreError::SchemaTooNew { found, known });
-        }
-        Ok(found)
+        migrate::schema_version(&read_only(path)?)
     }
 
     /// Opens a fresh store in memory, for tests.
@@ -316,11 +317,17 @@ impl Store {
         Self::prepare(Connection::open_in_memory()?)
     }
 
-    fn prepare(mut conn: Connection) -> Result<Self, StoreError> {
+    fn prepare(conn: Connection) -> Result<Self, StoreError> {
+        let mut store = Self::over(conn)?;
+        migrate(&mut store.conn)?;
+        Ok(store)
+    }
+
+    /// A store over a connection to write with, as it is.
+    fn over(mut conn: Connection) -> Result<Self, StoreError> {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        migrate(&mut conn)?;
         Ok(Self {
             conn,
             backup: None,
@@ -346,7 +353,7 @@ impl Store {
         Ok(())
     }
 
-    /// The schema version.
+    /// The schema version: how many migrations the store has.
     ///
     /// # Errors
     ///

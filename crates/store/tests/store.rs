@@ -18,10 +18,11 @@ use headwork_core::{
     Model, ParkCause, PermissionMode, PlaceKind, ProjectName, RecapKind, Refusal, Role,
     SessionState, Slug, TaskRequest, TaskState, Trigger,
 };
+use headwork_store::testing::{count_only_store, newest_migration, store_before};
 use headwork_store::{
     BACKUP_DIR, Backup, EventFilter, FABLE_ALLOW, Launched, MIGRATIONS, Migrate, NewAsk, NewJob,
     NewPr, NewRecap, NewSession, NewTask, Place, PrSeen, Store, StoreError, SupersedeReason, Task,
-    TaskId,
+    TaskId, TooNew,
 };
 
 fn config() -> Config {
@@ -70,19 +71,6 @@ const LIVE: SessionFacts = SessionFacts {
     launcher_alive: true,
 };
 
-const DROP_DISMISSED: &str = "ALTER TABLE pr_comments DROP COLUMN dismissed_at;
-     ALTER TABLE pr_comments DROP COLUMN dismissed;
-     DROP TABLE review_yield;
-     DROP TABLE pr_listing_marks;
-     ALTER TABLE backlog_deps DROP COLUMN needs;
-     ALTER TABLE backlog_deps DROP COLUMN installed_at;
-     ALTER TABLE backlog_deps DROP COLUMN merge_commit;
-     ALTER TABLE backlog_deps DROP COLUMN checked_for;
-     ALTER TABLE backlog_deps DROP COLUMN read_failed_at;
-     ALTER TABLE backlog_deps DROP COLUMN read_error;
-     ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;
-     ALTER TABLE backlog_items DROP COLUMN keep; ALTER TABLE jobs DROP COLUMN park_cause;";
-
 #[test]
 fn migrations_bring_a_new_database_to_the_latest_version() {
     let store = Store::open_in_memory().unwrap();
@@ -121,26 +109,21 @@ fn reopening_keeps_data_and_newer_schemas_are_refused() {
     );
 }
 
-fn old_store(path: &Path, version: usize) {
-    let conn = rusqlite::Connection::open(path).unwrap();
-    conn.pragma_update(None, "foreign_keys", true).unwrap();
-    for sql in &MIGRATIONS[..version] {
-        conn.execute_batch(sql).unwrap();
-    }
-    conn.pragma_update(None, "user_version", i64::try_from(version).unwrap())
-        .unwrap();
+fn old_store(path: &Path, before: &str) -> i64 {
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    let version = store_before(&mut conn, before);
     conn.execute_batch(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h')",
     )
     .unwrap();
+    version
 }
 
 #[test]
 fn opening_an_older_store_copies_it_before_migrating() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let from = MIGRATIONS.len() - 1;
-    old_store(&path, from);
+    let from = old_store(&path, newest_migration());
     let store = Store::open(&path).unwrap();
     let backup = store.backup().cloned();
     assert!(
@@ -155,11 +138,7 @@ fn opening_an_older_store_copies_it_before_migrating() {
     else {
         return;
     };
-    assert_eq!(
-        copied,
-        i64::try_from(from).unwrap(),
-        "the old version is copied"
-    );
+    assert_eq!(copied, from, "the old version is copied");
     assert_eq!(to, store.schema_version().unwrap(), "the store is migrated");
     assert_eq!(
         copy.parent(),
@@ -199,7 +178,7 @@ fn a_new_store_is_not_copied() {
 fn a_failed_copy_does_not_stop_the_migration() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, MIGRATIONS.len() - 1);
+    old_store(&path, newest_migration());
     std::fs::write(dir.path().join(BACKUP_DIR), "a file where the folder goes").unwrap();
     let store = Store::open(&path).unwrap();
     assert!(
@@ -219,12 +198,9 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        for sql in &MIGRATIONS[..8] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 8).unwrap();
+        store_before(&mut conn, "0009_orchestrator");
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -285,12 +261,9 @@ fn migration_10_ends_the_sessions_and_jobs_of_closed_tasks() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        for sql in &MIGRATIONS[..9] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 9).unwrap();
+        store_before(&mut conn, "0010_closed_task_rows");
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -1603,12 +1576,9 @@ fn migration_13_leaves_every_existing_task_plain() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        for sql in &MIGRATIONS[..12] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 12).unwrap();
+        store_before(&mut conn, "0013_leads");
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -1903,7 +1873,7 @@ fn a_session_found_gone_or_ended_records_its_end_once() {
 fn migration_15_dates_recorded_pids_and_backfills_the_end_of_ended_sessions() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, 14);
+    old_store(&path, "0015_session_identity");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "INSERT INTO sessions (id, role, rc_name, runtime, host, launcher_pid, claude_pid, state, started_at, last_event_at)
@@ -1944,8 +1914,6 @@ fn migration_15_dates_recorded_pids_and_backfills_the_end_of_ended_sessions() {
         "the last event, else the start"
     );
 }
-
-const PR_ROWS_BY_TASK: &str = include_str!("../migrations/0017_pr_rows_by_task.sql");
 
 fn new_pr(repo: &str, number: i64) -> NewPr {
     NewPr {
@@ -2066,20 +2034,12 @@ fn pr_row(repo: &str, number: i64, state: &str) -> PrRowFields {
 
 #[test]
 fn the_pr_rows_migration_moves_rows_named_before_the_re_creation_to_the_archive() {
-    let index = MIGRATIONS
-        .iter()
-        .position(|sql| *sql == PR_ROWS_BY_TASK)
-        .unwrap();
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        for sql in &MIGRATIONS[..index] {
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", i64::try_from(index).unwrap())
-            .unwrap();
+        store_before(&mut conn, "0017_pr_rows_by_task");
         conn.execute_batch(
             r#"INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -2182,7 +2142,7 @@ fn migration_22_makes_kind_silent_tasks_silent() {
     use headwork_core::CloseMode;
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, 21);
+    old_store(&path, "0022_task_flags");
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
@@ -2452,7 +2412,7 @@ fn an_idle_mark_on_a_working_task_frees_its_slot() {
 fn the_backlog_migration_renames_the_tables_and_the_event_types_and_keeps_the_rows() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, 26);
+    old_store(&path, "0027_backlog");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "PRAGMA foreign_keys = OFF;
@@ -2524,7 +2484,7 @@ fn the_backlog_migration_renames_the_tables_and_the_event_types_and_keeps_the_ro
 fn the_status_migration_maps_each_old_state_and_keeps_ids_and_links() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, 30);
+    old_store(&path, "0031_backlog_statuses");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -2626,7 +2586,7 @@ fn the_status_migration_maps_each_old_state_and_keeps_ids_and_links() {
 fn a_backlog_block_is_all_or_nothing_and_a_bad_row_names_its_item() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, 30);
+    old_store(&path, "0031_backlog_statuses");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "INSERT INTO backlog_items (id, project, text, state, owner, position, created_at, updated_at)
@@ -2667,7 +2627,7 @@ fn a_backlog_block_is_all_or_nothing_and_a_bad_row_names_its_item() {
 fn migration_32_reads_existing_items_as_plain_items_with_no_dependencies() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, 31);
+    old_store(&path, "0032_backlog_deps_epics");
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
@@ -2692,8 +2652,7 @@ fn migration_32_reads_existing_items_as_plain_items_with_no_dependencies() {
 fn migration_38_lets_findings_be_reviewer_kept_and_cited_accepted_and_keeps_old_rows() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let before = MIGRATIONS.len() - 1;
-    old_store(&path, before);
+    old_store(&path, "0038_review_decided");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
@@ -2741,31 +2700,22 @@ fn migration_38_lets_findings_be_reviewer_kept_and_cited_accepted_and_keeps_old_
 }
 
 #[test]
-fn the_migration_files_are_numbered_by_their_place_in_the_list() {
+fn every_migration_file_is_listed_once_under_its_name() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     let mut files: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| {
-            Path::new(name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
-        })
+        .filter(|name| !name.starts_with('.'))
         .collect();
     files.sort();
-    assert_eq!(files.len(), MIGRATIONS.len(), "every file is listed once");
-    for (index, (name, listed)) in files.iter().zip(MIGRATIONS).enumerate() {
-        assert!(
-            name.starts_with(&format!("{:04}_", index + 1)),
-            "{name} sits at place {} of the list, so its number must be that place",
-            index + 1
-        );
-        let text = std::fs::read_to_string(dir.join(name)).unwrap();
-        assert_eq!(
-            text.replace("\r\n", "\n"),
-            listed.replace("\r\n", "\n"),
-            "{name} is the migration listed at its place"
-        );
+    let listed: Vec<String> = MIGRATIONS
+        .iter()
+        .map(|migration| format!("{}.sql", migration.name))
+        .collect();
+    assert_eq!(listed, files, "numbered names sort before timed ones");
+    for migration in MIGRATIONS {
+        let text = std::fs::read_to_string(dir.join(format!("{}.sql", migration.name))).unwrap();
+        assert_eq!(migration.sql, text, "{}", migration.name);
     }
 }
 
@@ -2953,20 +2903,15 @@ fn user_version(path: &Path) -> i64 {
 fn refusing_to_migrate_leaves_a_store_behind_untouched_and_takes_no_backup() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let from = MIGRATIONS.len() - 1;
-    old_store(&path, from);
+    let from = old_store(&path, newest_migration());
     let before = std::fs::read(&path).unwrap();
     let error = Store::open_with(&path, Migrate::Refuse).unwrap_err();
     assert!(
         matches!(&error, StoreError::MigrationRefused { found, known }
-            if usize::try_from(*found).unwrap() == from && *known == MIGRATIONS.len()),
+            if *found == from && *known == MIGRATIONS.len()),
         "{error}"
     );
-    assert_eq!(
-        user_version(&path),
-        i64::try_from(from).unwrap(),
-        "the schema is unchanged"
-    );
+    assert_eq!(user_version(&path), from, "the schema is unchanged");
     assert!(
         !dir.path().join(BACKUP_DIR).exists(),
         "no backup was written"
@@ -3010,6 +2955,146 @@ fn refusing_to_migrate_still_reports_a_store_that_is_ahead() {
         matches!(error, StoreError::SchemaTooNew { found: 99, .. }),
         "{error}"
     );
+}
+
+#[test]
+fn a_store_with_an_unknown_migration_is_refused_by_every_open_before_anything_is_written() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    drop(Store::open(&path).unwrap());
+    let newest = newest_migration();
+    let other = "29990101t0000_of_another_branch";
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE schema_migrations SET name = ?1 WHERE name = ?2",
+        [other, newest],
+    )
+    .unwrap();
+    drop(conn);
+    for behind in [false, true] {
+        if behind {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE name = ?1",
+                [MIGRATIONS[MIGRATIONS.len() - 2].name],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", user_version(&path) - 1)
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let refusals = [
+            Store::open(&path).map(drop),
+            Store::open_with(&path, Migrate::Refuse).map(drop),
+            Store::open_read_only(&path).map(drop),
+            Store::schema_of(&path).map(drop),
+        ];
+        for refusal in refusals {
+            assert!(
+                matches!(&refusal, Err(StoreError::SchemaTooNew { cause: TooNew::Unknown(name), .. }) if name == other),
+                "behind {behind}: {refusal:?}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before, "behind {behind}");
+        assert!(
+            !dir.path().join(BACKUP_DIR).exists(),
+            "no copy pushes out an older one"
+        );
+    }
+}
+
+#[test]
+fn a_store_with_only_the_count_opens_everywhere_and_only_its_own_build_records_the_names() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    let version = count_only_store(&mut conn);
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    drop(conn);
+    let current = usize::try_from(version) == Ok(MIGRATIONS.len());
+    let names = || -> i64 {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let kept: bool = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'schema_migrations'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !kept {
+            return 0;
+        }
+        conn.query_row("SELECT count(*) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(Store::schema_of(&path).unwrap(), version);
+    match Store::open_read_only(&path) {
+        Ok(store) => assert!(current && store.schema_version().unwrap() == version),
+        Err(error) => assert!(
+            !current && matches!(error, StoreError::SchemaBehind { .. }),
+            "{error}"
+        ),
+    }
+    match Store::open_with(&path, Migrate::Refuse) {
+        Ok(store) => assert!(current && store.schema_version().unwrap() == version),
+        Err(error) => assert!(
+            !current && matches!(error, StoreError::MigrationRefused { .. }),
+            "{error}"
+        ),
+    }
+    assert_eq!(names(), 0, "another build records nothing");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nor writes anything");
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.backup().is_some(), !current, "a copy only to migrate");
+    drop(store);
+    assert_eq!(usize::try_from(user_version(&path)), Ok(MIGRATIONS.len()));
+    assert_eq!(usize::try_from(names()), Ok(MIGRATIONS.len()));
+}
+
+#[test]
+fn processes_that_open_an_older_store_at_once_name_and_migrate_it_once() {
+    const OPENERS: usize = 6;
+    let dir = common::tempdir();
+    for (before, projects) in [("0001_initial", 0), ("0060_pr_comments", 1)] {
+        let path = dir.path().join(format!("{before}.db"));
+        if projects == 1 {
+            old_store(&path, before);
+        }
+        let start = std::sync::Barrier::new(OPENERS);
+        std::thread::scope(|scope| {
+            let openers: Vec<_> = (0..OPENERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        Store::open(&path).map(|store| store.schema_version().unwrap())
+                    })
+                })
+                .collect();
+            for opener in openers {
+                let version = opener.join().unwrap();
+                assert!(
+                    matches!(version, Ok(found) if usize::try_from(found) == Ok(MIGRATIONS.len())),
+                    "{before}: {version:?}"
+                );
+            }
+        });
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            usize::try_from(count("schema_migrations")).unwrap(),
+            MIGRATIONS.len()
+        );
+        assert_eq!(count("projects"), projects, "{before}: the data is kept");
+    }
 }
 
 fn ask_for(store: &mut Store, task: &Task, session: Option<&str>) -> headwork_store::AskId {
@@ -3278,39 +3363,26 @@ fn a_session_end_closes_the_keyed_starts_before_it() {
 }
 
 #[test]
-fn the_events_session_index_exists_and_its_migration_reruns() {
+fn the_events_session_index_is_created_and_its_migration_runs_over_an_existing_one() {
     let dir = common::tempdir();
-    let path = dir.path().join("state.db");
-    drop(Store::open(&path).unwrap());
-    let count = |conn: &rusqlite::Connection| -> i64 {
-        conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'events_session' AND tbl_name = 'events'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
-    };
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(count(&conn), 1, "a fresh store has the index");
-    conn.execute_batch(&format!(
-        "{DROP_DISMISSED} {}",
-        "DROP INDEX events_session; PRAGMA user_version = 66;"
-    ))
-    .unwrap();
-    drop(conn);
-    drop(Store::open(&path).unwrap());
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(count(&conn), 1, "migration 67 recreated it");
-    conn.execute_batch(&format!("{DROP_DISMISSED} {}", "PRAGMA user_version = 66;"))
-        .unwrap();
-    drop(conn);
-    drop(Store::open(&path).unwrap());
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(
-        count(&conn),
-        1,
-        "rerunning over an existing index does not fail"
-    );
+    for exists in [false, true] {
+        let path = dir.path().join(format!("state-{exists}.db"));
+        old_store(&path, "0067_events_session");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        if exists {
+            conn.execute_batch("CREATE INDEX events_session ON events (session_id)")
+                .unwrap();
+        }
+        drop(Store::open(&path).unwrap());
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'events_session' AND tbl_name = 'events'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "existed before: {exists}");
+    }
 }
 
 #[test]
@@ -3478,13 +3550,12 @@ fn the_installed_commit_is_read_from_the_newest_update_event() {
 fn the_runaway_and_reap_migration_resolves_their_open_findings_only() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    drop(Store::open(&path).unwrap());
+    old_store(&path, "0083_retire_runaway_and_reap");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "INSERT INTO findings (key, rule, detail, first_at) VALUES
              ('runaway:a', 'runaway', '{}', 'now'), ('reap-stray:1', 'reap-stray', '{}', 'now'),
-             ('disk-warn:c', 'disk-warn', '{}', 'now');
-         ALTER TABLE machine ADD COLUMN runaway_sampled_at TEXT; PRAGMA user_version = 82;",
+             ('disk-warn:c', 'disk-warn', '{}', 'now');",
     )
     .unwrap();
     drop(conn);
@@ -3511,14 +3582,11 @@ fn the_runaway_and_reap_migration_resolves_their_open_findings_only() {
 fn the_ask_kind_migration_keeps_every_ask_and_allows_input() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    drop(Store::open(&path).unwrap());
+    old_store(&path, "0074_ask_kind_input");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "INSERT INTO asks (kind, question, options, state, created_at, header)
-         VALUES ('question', 'Which?', '[\"A\"]', 'open', 'now', 'H');
-         ALTER TABLE machine DROP COLUMN migrations_checked_at; DROP TABLE tick_passes;
-         ALTER TABLE backlog_items DROP COLUMN keep;
-         ALTER TABLE jobs DROP COLUMN park_cause; PRAGMA user_version = 73;",
+         VALUES ('question', 'Which?', '[\"A\"]', 'open', 'now', 'H');",
     )
     .unwrap();
     drop(conn);
@@ -3583,7 +3651,7 @@ fn a_store_holding_events_of_the_deleted_restart_ladder_still_opens_and_reads() 
 fn the_park_cause_migration_reads_the_old_notes_of_parked_jobs() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, 81);
+    old_store(&path, "0082_job_park_cause");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
         "INSERT INTO jobs (id, project, label, park_policy, argv, cwd, state, log_path, started_at, note)

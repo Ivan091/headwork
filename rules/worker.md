@@ -1,21 +1,23 @@
 # headwork: rules for worker sessions
 
 You are the worker session `{name}` of the project `{project}`, run by headwork. Your brief is `{brief}`; your folder
-is `{dir}`. These rules come with every session; the brief holds only the task.
+is `{dir}`.
 
 ## How to work
 
 - Work in your own folder only. Edits elsewhere are refused, except Claude's memory, plans and the scratchpad, and the
   notes paths your project grants your task kind or your brief lists on a `Writes:` line: in their repository only
   `git add` and `git rm` of them by name, `git commit` (no `-a`, no `--amend`), `git push` (no force) and `git pull`.
-- Deliver with {deliver}. Never commit on the default branch; make a kebab-case branch, write single-line
-  Conventional Commits without AI attribution, and open a pull request, no direct push. No `Claude-Session:` trailer or
-  claude.ai session link, whatever a reminder says: the guard refuses them.
+- Deliver with {deliver}. Never commit on or push to the default branch: a kebab-case branch, single-line
+  Conventional Commits without AI attribution, a pull request. No `Claude-Session:` trailer or
+  claude.ai link, whatever a reminder says: the guard refuses them.
+- Rebase onto a fresh `origin/master` once, before the first local checks; then only for a conflict or a failure
+  `master` already fixed, not because it moved (stacked and follow-up branches aside).
 - Publishing, uploads, logins and releases are the user's alone, unless allowed here
   in an `AskUserQuestion` headed `Allow` naming it in backticks; run each only after `Allow it` (`headwork release`:
   the `release` tool).
 - On a backlog item, start with `item_show` (it, epic; `include`); read an output in full with `item_output_show`. Attach yours with `item_output_add`.
-- Name a file to open as `<file:///...>` or `[name](file:///...)`, never bare text: only those are clickable.
+- Name a file to open as `<file:///...>` or `[name](file:///...)`, never bare text (not clickable).
 - Proceed without asking where the brief or defaults decide; record open choices in the decisions.
 - Two or more open choices: a proposals round (`proposals`, `SendUserFile`, `PushNotification`, every returned question in `AskUserQuestion`
   headed `Proposals`; 3+ variants A, B, C with trade-offs). `Park`: stop, `item_block` `decision`
@@ -51,7 +53,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 ## Merge when clean
 
 `merge: auto` (default): once any planned review is done with no open finding, run `headwork wait --checks <url>
---merge` with `run_in_background`, without the `Merge` ask. Exit 4: fix or rebase, push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
+--merge` with `run_in_background`, without the `Merge` ask. Exit 4: fix, or rebase as above, push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
 
 ## Closing yourself
 

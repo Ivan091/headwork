@@ -8,15 +8,34 @@ pub enum StoreError {
     /// SQLite failed.
     #[error("database: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    /// The database was written by a newer headwork.
-    #[error(
-        "the database schema is version {found}, newer than the {known} this headwork knows; update headwork"
-    )]
+    /// The database has a migration this build does not know, as `cause` says.
+    #[error("{}", too_new(*.found, *.known, .cause))]
     SchemaTooNew {
         /// The database's version.
         found: i64,
         /// The newest version this build knows.
         known: usize,
+        /// How that shows.
+        cause: TooNew,
+    },
+    /// The database's version is lower than the names of its migrations explain, which no headwork leaves behind.
+    #[error(
+        "the database schema is version {version}, but it names {names} migrations; put a copy back with `headwork restore`"
+    )]
+    SchemaNamesDisagree {
+        /// The database's version.
+        version: i64,
+        /// How many migrations it names.
+        names: usize,
+    },
+    /// A migration failed; it was rolled back.
+    #[error("migration {migration} failed and was rolled back: {source}")]
+    MigrationFailed {
+        /// The migration's name.
+        migration: &'static str,
+        /// What SQLite said.
+        #[source]
+        source: rusqlite::Error,
     },
     /// A read-only open found a database older than this build, which only a writable open migrates.
     #[error(
@@ -40,11 +59,11 @@ pub enum StoreError {
     },
     /// A migration that rebuilds a table left rows of it pointing at nothing; it was rolled back.
     #[error(
-        "migration {version}: the rebuilt table {table} has {dangling} rows that point at nothing"
+        "migration {migration}: the rebuilt table {table} has {dangling} rows that point at nothing"
     )]
     DanglingRows {
-        /// The schema version the migration makes.
-        version: i64,
+        /// The migration's name.
+        migration: &'static str,
         /// The rebuilt table.
         table: &'static str,
         /// How many of its rows point at nothing.
@@ -167,6 +186,34 @@ pub enum StoreError {
     /// An output was refused.
     #[error("item output: {0}")]
     OutputRefused(#[source] headwork_core::backlog::OutputRefusal),
+}
+
+/// How a database shows a migration that this build does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TooNew {
+    /// It names this one. A newer headwork applied it, or a build of a branch that was never merged or renamed it since.
+    Unknown(String),
+    /// Its version is higher than the number of migrations this build knows, with no unknown name to tell why.
+    Ahead,
+    /// Its version is higher than its names and the numbered migrations explain: a branch build that kept no names.
+    Unnamed,
+}
+
+fn too_new(found: i64, known: usize, cause: &TooNew) -> String {
+    let migration = match cause {
+        TooNew::Ahead => {
+            return format!(
+                "the database schema is version {found}, newer than the {known} this headwork knows; update headwork"
+            );
+        }
+        TooNew::Unknown(name) => format!("the migration {name}"),
+        TooNew::Unnamed => "a migration without a name".to_owned(),
+    };
+    format!(
+        "the database (schema {found}) has {migration}, which this headwork (schema {known}) does not know: a newer headwork \
+         applied it, or a build of a branch that was not merged or has renamed it; use that build, install a release that has \
+         it, or put an older copy back with `headwork restore <copy>`"
+    )
 }
 
 fn answered(answer: Option<&str>, at: Option<&str>) -> String {

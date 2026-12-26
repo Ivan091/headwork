@@ -169,7 +169,7 @@ pub struct ItemPlan {
     pub close: Option<CloseMode>,
     /// The planned effort; the flag table's when absent.
     pub effort: Option<Effort>,
-    /// Whether the task adds a numbered store migration (`docs/backlog.md`, holds).
+    /// Whether the task adds a store migration (`docs/backlog.md`, holds).
     pub migration: Option<bool>,
     /// The me-sim scene the task works on; on an edit `None` keeps the stored scene and a blank one clears it.
     pub scene: Option<String>,

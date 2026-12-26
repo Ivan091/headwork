@@ -161,7 +161,7 @@ swapped), and Actions allowed to create releases.
 
 Versions: `CARGO_PKG_VERSION` stays `0.1.0`; the release's build sets `HEADWORK_VERSION=<year>.<MM>.<DD>.<n>` (a `version` job computes it) and
 `HEADWORK_COMMIT=<sha>`, read with `option_env!`, so `--version` prints `headwork 2026.12.11.1 (<sha>, schema 14)`. A local
-build prints `headwork 0.1.0 (dev, schema 14)`. MCP `serverInfo` and `headwork snapshot` carry the same version as `--version` (`version::number()`). No `build.rs`. The parser (`Version` in `core`) also reads four-part tags such as
+build prints `headwork 0.1.0 (dev, schema 14)`. MCP `serverInfo` and `headwork snapshot` carry the same version as `--version` (`version::number()`), without a `build.rs`. The schema number counts the migrations a build knows; comparing counts is enough because releases follow `master` and migrations are never removed (`docs/internals.md`, "Store migrations"). The parser (`Version` in `core`) also reads four-part tags such as
 `v2026.12.11.1` (month and day zero-padded, a missing fourth number sorts lowest); releases carry that shape from epic #592 on
 (`n` counts the UTC day's releases from 1), and the `version` job fails when the new tag would not sort above the newest one.
 
@@ -216,8 +216,8 @@ a store copy the older release can open and installs that release, in this order
    before and `headwork resume` after, so no session or tick holds the store while it is swapped.
 2. It downloads the release, checks the hash and reads its `--version`, whose schema is `S`.
 3. It picks the copy: the one named (a path, or a file name in `<home>/backups` or `backup_dir`), else the newest
-   `state-*` migration copy in `<home>/backups` whose schema is at most `S`, else the newest such daily copy in
-   `backup_dir`. It refuses when none qualifies, or when a named copy is newer than `S`.
+   `state-*` migration copy in `<home>/backups` whose schema is at most `S` and whose migrations this build knows, else the newest such daily copy in
+   `backup_dir`. It refuses when none qualifies, or when a named copy is newer than `S` or has a migration this build does not know.
 4. It smoke-tests the release: `doctor --json` on a scratch home holding the live config and a file copy of the chosen
    copy; the release fails it when its `store` check fails. There is no comparison with the installed build, which
    would migrate the scratch copy.
@@ -250,7 +250,7 @@ quietly with the event `checkout-not-forwarded` and retried at the next update. 
 ### The store backup belongs in the store
 
 Independent of autoupdate, `Store::open` backs the store up before it migrates: when `user_version` is below the
-migrations it knows, it copies the database with `VACUUM INTO <home>/backups/state-<from>-to-<to>-<millis>.db` before
+number of migrations it knows, it copies the database with `VACUUM INTO <home>/backups/state-<from>-to-<to>-<millis>.db` before
 applying any (the newest three kept). That covers hand installs, a hook from a running session that opens the store
 first after a swap, and the update alike, and replaces the hand-made `state.db.pre-*` copies.
 

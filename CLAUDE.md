@@ -23,7 +23,7 @@ by step (`docs/history/design.md`, section 7.3).
 Cargo.toml              workspace: shared package settings, dependencies, lints, profiles
 crates/
   core/                 headwork-core: lifecycle state machine, guards, config model; pure, no I/O
-  store/                headwork-store: SQLite (rusqlite, bundled), numbered migrations, queries
+  store/                headwork-store: SQLite (rusqlite, bundled), migrations by name, queries
   adapters/             headwork-adapters: process trees (Job Objects), the terminal host (zellij, fake), the git host (gh,
                         fake), disks, the claude
                         runtime, worktrees, releases (curl, fake), release and gate workflows (gh, fake), timed runs
@@ -93,8 +93,8 @@ The user's global rules in `~/.claude/AGENTS.md` apply. The points that matter m
 - Follow the Rust API Guidelines; make invalid states unrepresentable (validated constructors, enums, newtypes); borrow
   by default; no global mutable state; pure functions are `#[must_use]`.
 - `core` stays pure: no file, process or database access. Guards take the facts they need as arguments.
-- Schema changes are new numbered files in `crates/store/migrations/`, never edits of a released one. The store refuses
-  a database whose schema is newer than it knows.
+- Schema changes are new files in `crates/store/migrations/` named by UTC time (`20261225t1530_job_cause.sql`), never edits
+  of a released one; the build lists them. The store refuses a database with a migration it does not know.
 - Tests: table tests for every transition and guard, `proptest` for random event sequences, store tests on in-memory
   databases, CLI tests on a temporary `HEADWORK_HOME`.
 

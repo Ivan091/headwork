@@ -103,7 +103,7 @@ Create a task and start it in its own pane when the project has room; otherwise 
 - `--review`: The review planned for the task, started at its first pull request or `done`: 0 none, 1 light, 2 standard, 3 strict
 - `--merge` (ask|auto): Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or `auto` (refused only in a project with `merge = "human"`); absent, the flag table's: `auto` at every review level unless the kind is a `done_check` kind, else `ask`
 - `--after`: Start only after this task is merged
-- `--migration`: The task adds a numbered store migration: it does not start while another live task of the project plans one
+- `--migration`: The task adds a store migration: it does not start while another live task of the project plans one
 - `--scene`: The me-sim scene the task works on: it does not start while another live task of the project works on it
 - `--backlog`: The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task, and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as `task_lost` or `partial` (a respawn). The link also brings the item's planned migration and scene
 - `--json`: Print JSON instead of text
@@ -675,7 +675,7 @@ Change an item
 - `--merge` (ask|auto): The planned merge mode; the flag table's when never set
 - `--close` (confirm|silent|auto-when-clean): The planned close mode; the flag table's when never set
 - `--effort` (low|medium|high|xhigh|max): The planned effort; the flag table's when never set
-- `--migration` (on|off): Whether the task adds a numbered store migration (`on`), so a second such task of the project waits; `off` clears it
+- `--migration` (on|off): Whether the task adds a store migration (`on`), so a second such task of the project waits; `off` clears it
 - `--scene`: The me-sim scene the task works on, so a second task on the same scene waits; an empty value clears it
 - `--keep` (on|off): Whether the item's task starts as a standing session (`on`); `off` clears it. Only the user's own flag
 - `--json`: Print JSON instead of text

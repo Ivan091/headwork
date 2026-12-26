@@ -293,7 +293,7 @@ fn note_title(dir: &Path, to: &str, path: &str) -> Option<String> {
     table.get("title")?.as_str().map(str::to_owned)
 }
 
-/// The migrations added between `from` and `to`: store migrations by number and name, and the notes under `migrations/`.
+/// The migrations added between `from` and `to`: store migrations by name, and the notes under `migrations/`.
 ///
 /// # Errors
 ///

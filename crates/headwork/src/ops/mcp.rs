@@ -93,7 +93,7 @@ const PLAN_MODEL_HELP: &str = concat!(
 
 /// The help text of a plan's `migration` field.
 const MIGRATION_HELP: &str =
-    "Whether the task adds a numbered store migration; a second such task of the project waits.";
+    "Whether the task adds a store migration; a second such task of the project waits.";
 /// The help text of a plan's or part's `scene` field.
 const SCENE_HELP: &str = concat!(
     "The me-sim scene id the task works on (at most 100 characters, no control characters); ",

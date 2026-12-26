@@ -13,7 +13,7 @@ The store (`~/.headwork/state.db`) holds the backlog, tasks, asks and the event 
 - `headwork doctor` check `store-backup` warns when the newest daily copy is older than two days; a store with no copy yet passes, since the `tick` check covers a tick that never ran.
 - There is no off-machine copy, by choice (`#223` grill decision 18).
 - To restore: stop headwork sessions and the tick, run `headwork restore` to list the copies, then `headwork restore <name>`.
-  `restore` holds the tick lock, so a running tick makes it refuse. The copy must be a store of a schema this build knows or an older one (the next open migrates it); a step that fails moves everything back; the replaced `state.db` and its `-wal` and `-shm` files are moved
+  `restore` holds the tick lock, so a running tick makes it refuse. The copy must be a store of a schema this build knows or an older one, without a migration it does not know (the next open migrates it); a step that fails moves everything back; the replaced `state.db` and its `-wal` and `-shm` files are moved
   to `state.db.before-restore-<millis>*`, never deleted.
 
 `headwork update --to <tag> --restore-store [<copy>]` uses these copies to roll back to a release that knows an older

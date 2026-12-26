@@ -1300,7 +1300,7 @@ enum BacklogAction {
         /// The planned effort; the flag table's when never set.
         #[arg(long, value_parser = one_of::<Effort>())]
         effort: Option<Effort>,
-        /// Whether the task adds a numbered store migration (`on`), so a second such task of the project waits; `off` clears it.
+        /// Whether the task adds a store migration (`on`), so a second such task of the project waits; `off` clears it.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         migration: Option<String>,
         /// The me-sim scene the task works on, so a second task on the same scene waits; an empty value clears it.
@@ -1654,7 +1654,7 @@ struct SpawnArgs {
     /// Start only after this task is merged.
     #[arg(long)]
     after: Option<String>,
-    /// The task adds a numbered store migration: it does not start while another live task of the project plans one.
+    /// The task adds a store migration: it does not start while another live task of the project plans one.
     #[arg(long)]
     migration: bool,
     /// The me-sim scene the task works on: it does not start while another live task of the project works on it.
