@@ -1354,6 +1354,10 @@ fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
             "a new item takes none",
         ),
         (
+            vec!["backlog", "add", "demo", "Never", "--loop", "Off"],
+            "a new item takes none",
+        ),
+        (
             vec!["backlog", "add", "demo", "Never", "--loop", "  "],
             "the loop goal is empty",
         ),
@@ -1365,7 +1369,7 @@ fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
     let plan = plan_of_item(&w, 1);
     assert_eq!((plan.loop_spec, plan.keep), (None, None), "both ended");
     ok(&["backlog", "edit", "1", "--loop", "faster"]);
-    ok(&["backlog", "edit", "1", "--loop", "off", "--keep", "on"]);
+    ok(&["backlog", "edit", "1", "--loop", " OFF ", "--keep", "on"]);
     let plan = plan_of_item(&w, 1);
     assert_eq!(
         (plan.loop_spec, plan.keep),
@@ -1378,6 +1382,24 @@ fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
         Some(true),
         "with no loop, `off` leaves keep alone"
     );
+}
+
+#[test]
+fn a_stored_goal_off_of_an_older_build_is_ended_by_loop_off() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "Loop work"]);
+    m.ok(&["backlog", "edit", "1", "--loop", "faster"]);
+    let changed = rusqlite::Connection::open(m.home().join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE backlog_items SET loop_goal = 'Off' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the goal an older build could write");
+    m.ok(&["backlog", "edit", "1", "--loop", "off"]);
+    let store = Store::open(&m.home().join("state.db")).unwrap();
+    assert_eq!(store.backlog_plan(1).unwrap().loop_spec, None, "ended");
 }
 
 #[test]

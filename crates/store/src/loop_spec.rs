@@ -16,7 +16,7 @@ pub(crate) fn from_columns(
     let max_cycles = max_cycles
         .map(|cycles| u32::try_from(cycles).map_err(|_| StoreError::OutOfRange(cycles)))
         .transpose()?;
-    Ok(Some(LoopSpec::new(
+    Ok(Some(LoopSpec::stored(
         goal.unwrap_or_default(),
         max_cycles,
         metric,
@@ -35,6 +35,12 @@ mod tests {
             matches!(from_columns(text("g"), Some(2), None), Ok(Some(_))),
             "a loop"
         );
+        for off in ["off", "Off"] {
+            assert!(
+                matches!(from_columns(text(off), None, None), Ok(Some(_))),
+                "a stored {off} still loads"
+            );
+        }
         for (goal, max_cycles, metric) in [
             (None, Some(2), None),
             (None, None, text("m")),

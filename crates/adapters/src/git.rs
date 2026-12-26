@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use headwork_core::pr_comments::CommentKind;
 
+use crate::pr_files;
 use crate::timed::{self, TimedError};
 
 /// Why the git host could not answer.
@@ -645,26 +646,7 @@ impl GitHost for Gh {
     }
 
     fn pr_files(&self, url: &str) -> Result<Vec<String>, GitHostError> {
-        let (host, owner, name, number) =
-            split_pr_url(url).ok_or_else(|| GitHostError::Failed {
-                command: "api pulls/files".to_owned(),
-                message: format!("`{url}` is not a pull request URL"),
-            })?;
-        let shown = format!("api repos/{owner}/{name}/pulls/{number}/files");
-        let mut args = vec!["api".to_owned(), "--paginate".to_owned()];
-        if host != "github.com" {
-            args.extend(["--hostname".to_owned(), host]);
-        }
-        args.extend([
-            format!("repos/{owner}/{name}/pulls/{number}/files?per_page=100"),
-            "--jq".to_owned(),
-            ".[] | [.filename, .previous_filename] | @json".to_owned(),
-        ]);
-        let text = self.run_gh(&args, &shown)?;
-        parse_pr_files(&text).map_err(|message| GitHostError::Failed {
-            command: shown,
-            message,
-        })
+        pr_files::read(&|args, shown| self.run_gh(args, shown), url)
     }
 
     fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
@@ -953,29 +935,6 @@ impl Gh {
         }
         Ok(ran.stdout)
     }
-}
-
-/// The most files the host lists of one pull request; a longer one is cut off without a word.
-const FILES_CAP: usize = 3000;
-
-/// Reads one `[filename, previous_filename]` array per line.
-fn parse_pr_files(text: &str) -> Result<Vec<String>, String> {
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    if lines.len() >= FILES_CAP {
-        return Err(format!(
-            "the host lists no more than {FILES_CAP} files of a pull request"
-        ));
-    }
-    let mut files = Vec::new();
-    for line in lines {
-        let names: Vec<Option<String>> =
-            serde_json::from_str(line).map_err(|error| error.to_string())?;
-        files.extend(names.into_iter().flatten());
-    }
-    Ok(files)
 }
 
 const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
@@ -1374,7 +1333,7 @@ pub fn parse_batch(text: &str, numbers: &[i64]) -> Result<Vec<PrBatchRead>, serd
 }
 
 /// The host, owner, repository and number a pull request URL names.
-fn split_pr_url(url: &str) -> Option<(String, String, String, i64)> {
+pub(crate) fn split_pr_url(url: &str) -> Option<(String, String, String, i64)> {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let mut parts = rest.split('/');
     let host = parts.next()?;
@@ -2474,21 +2433,6 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
-
-    #[test]
-    fn the_file_list_names_a_renamed_file_twice_and_refuses_a_cut_one() {
-        let text = "[\"a.rs\",null]\n[\"b.rs\",\"old/b.rs\"]\n";
-        assert_eq!(
-            parse_pr_files(text),
-            Ok(vec![
-                "a.rs".to_owned(),
-                "b.rs".to_owned(),
-                "old/b.rs".to_owned()
-            ])
-        );
-        assert!(parse_pr_files(&"[\"a\",null]\n".repeat(FILES_CAP)).is_err());
-        assert!(parse_pr_files("not json").is_err());
-    }
 
     #[test]
     fn the_merge_commit_is_read_from_the_view() {

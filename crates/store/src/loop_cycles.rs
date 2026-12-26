@@ -1155,7 +1155,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// As [`Store::continue_loop`], [`StoreError::NotALoop`], or [`StoreError::BadLoopSpec`] for a blank goal.
+    /// As [`Store::continue_loop`], [`StoreError::NotALoop`], or [`StoreError::BadLoopSpec`] for a blank goal or `off`.
     pub fn continue_loop_with_goal(
         &mut self,
         task: TaskId,

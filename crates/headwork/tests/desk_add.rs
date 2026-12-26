@@ -970,7 +970,7 @@ fn the_console_tools_set_and_end_a_loop() {
     let plan = w.store.backlog_plan(second).unwrap();
     assert_eq!(plan.keep, Some(true), "a loop sets keep");
     assert_eq!(plan.loop_spec.unwrap().metric(), Some("bash size.sh"));
-    let (error, reply) = edit(&mut w, json!({ "id": second, "loop": "off" }));
+    let (error, reply) = edit(&mut w, json!({ "id": second, "loop": "Off" }));
     assert!(!error, "{reply}");
     let plan = w.store.backlog_plan(second).unwrap();
     assert_eq!((plan.loop_spec, plan.keep), (None, None), "both ended");
@@ -983,7 +983,7 @@ fn the_console_tools_set_and_end_a_loop() {
     assert_eq!(w.ids().len(), 2, "nothing added");
 
     let mut never = planned("Never");
-    never["loop"] = json!("off");
+    never["loop"] = json!(" OFF ");
     let (error, reply) = w.add(&never);
     assert!(error && reply.contains("a new item takes none"), "{reply}");
     assert_eq!(w.ids().len(), 2, "nothing added");

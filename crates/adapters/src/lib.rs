@@ -14,6 +14,7 @@ pub mod host;
 pub mod host_close_log;
 pub mod jobhold;
 pub mod notes;
+mod pr_files;
 pub mod proc;
 pub mod release;
 pub mod runtime;

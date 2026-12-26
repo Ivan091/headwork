@@ -12,6 +12,7 @@
 use anyhow::{Result, bail};
 use headwork_adapters::git::{GitHost, PrState};
 use headwork_core::Actor;
+use headwork_core::backlog::ends_loop;
 use headwork_core::loop_cycle::{
     CHANGE_GOAL, COUNT_CLOSED, CycleOutcome, LOOP_GOAL_HEADER, LOOP_HEADER, LOOP_OPTIONS,
     LOST_PR_HEADER, LOST_PR_OPTIONS, LoopAnswer, LoopStop, RELEASE, StartRefusal, goal_of, picks,
@@ -399,6 +400,13 @@ fn take_goal(store: &mut Store, task: &Task, answer: &str) -> Result<String> {
     let Some(goal) = goal_of(answer) else {
         return Ok("the answer names no goal; the loop stays stopped.".to_owned());
     };
+    if ends_loop(&goal) {
+        return Ok(format!(
+            "`{goal}` is no goal, so the loop stays stopped. Tell the user: to end the loop they type `release` in this tab and \
+             run `headwork backlog edit {} --loop off`; to go on, ask headed `{LOOP_GOAL_HEADER}` again.",
+            now.item
+        ));
+    }
     let done = store.continue_loop_with_goal(task.id, &goal, Actor::User)?;
     let metric = task
         .loop_spec
