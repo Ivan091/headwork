@@ -384,12 +384,14 @@ pub struct HostEvent {
 }
 
 /// What the sidebar shows a Claude session doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarStatus {
     /// A turn runs.
     Running,
     /// It waits on the user.
     Pending,
+    /// Its turn is over and it waits for background work it started: these, never empty.
+    Waiting(Vec<SidebarTask>),
     /// Its turn finished.
     Done,
     /// Nothing to show.
@@ -399,12 +401,32 @@ pub enum SidebarStatus {
 impl SidebarStatus {
     /// The word of the sidebar's status payload.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::Running => "running",
+            Self::Running | Self::Waiting(_) => "running",
             Self::Pending => "pending",
             Self::Done => "done",
             Self::Idle => "idle",
+        }
+    }
+}
+
+/// One piece of work a waiting session waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarTask {
+    /// What tells it from the session's other work.
+    pub id: String,
+    /// What it is, in a few words; never a command line.
+    pub label: String,
+}
+
+impl SidebarStatus {
+    /// The work it waits for; none unless [`SidebarStatus::Waiting`].
+    #[must_use]
+    pub fn tasks(&self) -> &[SidebarTask] {
+        match self {
+            Self::Waiting(tasks) => tasks,
+            Self::Running | Self::Pending | Self::Done | Self::Idle => &[],
         }
     }
 }

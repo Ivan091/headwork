@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::zellij::{SIDEBAR_PLUGIN_FILE, Sidebar};
-use headwork_adapters::host::{SidebarState, SidebarStatus, SurfaceId, TerminalHost};
+use headwork_adapters::host::{SidebarState, SidebarStatus, SidebarTask, SurfaceId, TerminalHost};
 use headwork_adapters::release::ReleaseSource;
-use headwork_core::{Config, SessionState};
-use headwork_store::Store;
+use headwork_core::{Config, JobState, SessionState};
+use headwork_store::{Store, TaskId};
 
 use super::update::sha256_file;
 use super::{slashed, stage_file};
@@ -30,6 +30,12 @@ const PLUGIN_PLACEHOLDER: &str = "{plugin}";
 const LAYOUT_FILE: &str = "sidebar.kdl";
 
 const CLIENTS_FILE: &str = "clients.json";
+
+const WAITING_FOLDER: &str = "waiting";
+
+/// The age in seconds after which background work no longer makes a session look busy: work that never ends by itself,
+/// such as a dev server, stops counting. A registered job has no such limit.
+pub const BACKGROUND_SHOWN_AGE: u32 = 2 * 60 * 60;
 
 /// The folder of the sidebar's files under the home `root`.
 #[must_use]
@@ -117,8 +123,8 @@ fn fetch(releases: &dyn ReleaseSource, to: &Path, sha256: &str) -> Result<()> {
 /// What the sidebar shows for `session` now, with the surface it runs in; `None` for an unknown session or one with no
 /// surface.
 ///
-/// An ended session is idle; else a waiting ask makes it pending with the question, an open turn running, a finished one
-/// done.
+/// An ended session is idle; else a waiting ask makes it pending with the question, an open turn running, background work
+/// or a running job of its task waiting ([`waits_for`]), a finished turn done.
 ///
 /// # Errors
 ///
@@ -136,10 +142,16 @@ pub fn state_of(store: &Store, session: &str) -> Result<Option<(SurfaceId, Sideb
         (SidebarStatus::Pending, question)
     } else if store.turn_open(session)? {
         (SidebarStatus::Running, String::new())
-    } else if store.turn_finished(session)? {
-        (SidebarStatus::Done, String::new())
     } else {
-        (SidebarStatus::Idle, String::new())
+        let waits = waits_for(store, session, task)?;
+        let status = if !waits.is_empty() {
+            SidebarStatus::Waiting(waits)
+        } else if store.turn_finished(session)? {
+            SidebarStatus::Done
+        } else {
+            SidebarStatus::Idle
+        };
+        (status, String::new())
     };
     let project = match task {
         Some(id) => store.task(id)?.project().as_str().to_owned(),
@@ -156,14 +168,119 @@ pub fn state_of(store: &Store, session: &str) -> Result<Option<(SurfaceId, Sideb
     )))
 }
 
+/// The work `session` waits for: its task's running jobs, then its background work younger than
+/// [`BACKGROUND_SHOWN_AGE`]. A label is the job's or the call's own description, never its command line.
+fn waits_for(store: &Store, session: &str, task: Option<TaskId>) -> Result<Vec<SidebarTask>> {
+    let mut waits = Vec::new();
+    if let Some(task) = task {
+        for job in store.jobs_in(JobState::Running, Some(task))? {
+            waits.push(SidebarTask {
+                id: format!("job-{}", job.id),
+                label: job.label,
+            });
+        }
+    }
+    for work in store.background_open(session, BACKGROUND_SHOWN_AGE)? {
+        let label = work
+            .label
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| generic_label(&work.tool).to_owned());
+        let id = work.key.unwrap_or_else(|| format!("bg-{}", work.event));
+        waits.retain(|wait| wait.id != id);
+        waits.push(SidebarTask { id, label });
+    }
+    Ok(waits)
+}
+
+fn generic_label(tool: &str) -> &'static str {
+    match tool {
+        "Bash" => "background command",
+        "Monitor" => "monitor",
+        "Workflow" => "workflow",
+        _ => "background agent",
+    }
+}
+
 /// Sends the state of `session` to its sidebar, when the sidebar is on. Never fails.
-pub fn send(store: &Store, config: &Config, host: &dyn TerminalHost, session: &str) {
+///
+/// The plugin keeps the lines of work it was told of, even after a snapshot without them; only an idle state drops them.
+/// So the ids shown waiting are kept in a file under the home `root`, and an idle state goes first when one of them is no
+/// longer waited for.
+pub fn send(store: &Store, config: &Config, host: &dyn TerminalHost, root: &Path, session: &str) {
     if !config.machine.zellij_sidebar {
         return;
     }
-    if let Ok(Some((surface, state))) = state_of(store, session) {
-        drop(host.show_state(&surface, &state));
+    let Ok(Some((surface, state))) = state_of(store, session) else {
+        return;
+    };
+    let file = waiting_file(root, session);
+    let shown = std::fs::read_to_string(&file).ok();
+    let now: Vec<&str> = state
+        .status
+        .tasks()
+        .iter()
+        .map(|it| it.id.as_str())
+        .collect();
+    let lingering = shown
+        .as_deref()
+        .is_some_and(|shown| shown.lines().any(|id| !now.contains(&id)));
+    if lingering {
+        let clear = SidebarState {
+            status: SidebarStatus::Idle,
+            message: String::new(),
+            ..state.clone()
+        };
+        if host.show_state(&surface, &clear).is_err() {
+            return;
+        }
     }
+    let sent = host.show_state(&surface, &state).is_ok();
+    if !now.is_empty() {
+        drop(std::fs::create_dir_all(folder(root).join(WAITING_FOLDER)));
+        drop(std::fs::write(&file, now.join("\n")));
+    } else if sent && shown.is_some() {
+        drop(std::fs::remove_file(&file));
+    }
+}
+
+fn waiting_file(root: &Path, session: &str) -> PathBuf {
+    folder(root).join(WAITING_FOLDER).join(session)
+}
+
+/// Sends the state again of every session shown waiting whose waited-for work changed, since work can end with no hook:
+/// a job's process exits, a background start gets too old, the session's process is gone.
+fn refresh_waiting(
+    store: &Store,
+    config: &Config,
+    host: &dyn TerminalHost,
+    root: &Path,
+) -> Result<()> {
+    let Ok(entries) = std::fs::read_dir(folder(root).join(WAITING_FOLDER)) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let Ok(session) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some((_, state)) = state_of(store, &session)? else {
+            drop(std::fs::remove_file(entry.path()));
+            continue;
+        };
+        let now: Vec<&str> = state
+            .status
+            .tasks()
+            .iter()
+            .map(|it| it.id.as_str())
+            .collect();
+        let shown = std::fs::read_to_string(entry.path()).unwrap_or_default();
+        if shown.lines().ne(now.iter().copied()) {
+            send(store, config, host, root, &session);
+            if matches!(state.status, SidebarStatus::Idle) {
+                drop(std::fs::remove_file(entry.path()));
+            }
+        }
+    }
+    Ok(())
 }
 
 type Clients = BTreeMap<String, BTreeSet<u32>>;
@@ -227,9 +344,10 @@ pub fn resend(
     }
     if appeared {
         for session in &live {
-            send(store, config, host, session);
+            send(store, config, host, root, session);
         }
     }
+    refresh_waiting(store, config, host, root)?;
     if current != previous {
         drop(std::fs::create_dir_all(folder(root)));
         drop(std::fs::write(&file, serde_json::to_string(&current)?));

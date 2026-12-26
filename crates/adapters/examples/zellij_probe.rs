@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use headwork_adapters::host::zellij::{Cli, Runner, Sidebar, TOUCH_WAIT, Zellij};
 use headwork_adapters::host::{
-    AgentId, Choice, Key, PaneId, SidebarState, SidebarStatus, SurfaceId, Target, TerminalHost,
-    WorkspaceId,
+    AgentId, Choice, Key, PaneId, SidebarState, SidebarStatus, SidebarTask, SurfaceId, Target,
+    TerminalHost, WorkspaceId,
 };
 use headwork_adapters::proc::{self, OwnedChild};
 use headwork_core::watch;
@@ -27,7 +27,7 @@ const USAGE: &str = "usage: zellij_probe [--sidebar <layout file>] <command> ...
   screen <surface> [lines] | prompt <surface> | text <surface> <text> | key <surface> enter|esc|ctrl-<c>|<char>
   rename <surface> <title> | focus <surface> | close <surface> | kill <agent>
   blocked <surface> <question> [<key>=<label>...] | unblocked <surface> | notify <text>
-  state <surface> running|pending|done|idle <message>   what the sidebar shows; needs --sidebar
+  state <surface> running|waiting|pending|done|idle <message>   what the sidebar shows; needs --sidebar
   touch <session>     one real-client Enter (the touch); then leave the session with `Ctrl o w` to see it survive
   stray <session> <surface> <touches>   touches the session that many times, then fails when the DA1 reply is on the surface
   hold -- <argv...>   runs argv in a kill-on-close Job Object and waits, as `headwork launch` runs claude";
@@ -69,6 +69,10 @@ fn main() -> Outcome {
 fn status(word: &str) -> Result<SidebarStatus, Box<dyn Error>> {
     Ok(match word {
         "running" => SidebarStatus::Running,
+        "waiting" => SidebarStatus::Waiting(vec![SidebarTask {
+            id: "probe".to_owned(),
+            label: "probe work".to_owned(),
+        }]),
         "pending" => SidebarStatus::Pending,
         "done" => SidebarStatus::Done,
         "idle" => SidebarStatus::Idle,

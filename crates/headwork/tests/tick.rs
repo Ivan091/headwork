@@ -4862,7 +4862,9 @@ mod review_part_failure {
             .rfind(|(at, _)| *at == surface)
             .map(|(_, state)| state.status);
         assert!(
-            after.is_some_and(|status| status != SidebarStatus::Pending),
+            after
+                .as_ref()
+                .is_some_and(|status| *status != SidebarStatus::Pending),
             "{after:?}"
         );
     }

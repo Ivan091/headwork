@@ -31,8 +31,8 @@ use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::standing::ReleaseVia;
 use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
-use headwork_adapters::host::SidebarStatus;
 use headwork_adapters::host::fake::FakeHost;
+use headwork_adapters::host::{SidebarStatus, SidebarTask};
 use headwork_core::digest::DecidedBy;
 use headwork_core::review::{Level, ReviewTrigger};
 use headwork_core::usage::{Tokens, UsageLine};
@@ -11779,6 +11779,156 @@ fn a_turn_that_ended_shows_done() {
     assert_eq!(
         shown(&w).last(),
         Some(&(SidebarStatus::Done, String::new()))
+    );
+}
+
+fn waiting(tasks: &[(&str, &str)]) -> SidebarStatus {
+    SidebarStatus::Waiting(
+        tasks
+            .iter()
+            .map(|(id, label)| SidebarTask {
+                id: (*id).to_owned(),
+                label: (*label).to_owned(),
+            })
+            .collect(),
+    )
+}
+
+fn end_turn(w: &mut World) {
+    w.reported();
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Waiting for it." }),
+    );
+}
+
+fn statuses(w: &World) -> Vec<SidebarStatus> {
+    shown(w).into_iter().map(|(status, _)| status).collect()
+}
+
+fn resend(w: &World) {
+    headwork::ops::sidebar::resend(&w.store, &w.config, &w.host, w.home.root()).unwrap();
+}
+
+#[test]
+fn a_finished_turn_with_a_background_shell_shows_waiting_until_it_ends() {
+    let mut w = sidebar_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    post_tool(
+        &mut w,
+        "Bash",
+        &json!({ "command": "cargo build --secret", "description": "Build the thing", "run_in_background": true }),
+        &json!({ "backgroundTaskId": "b1" }),
+    );
+    end_turn(&mut w);
+    assert_eq!(
+        statuses(&w).last(),
+        Some(&waiting(&[("b1", "Build the thing")]))
+    );
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &notification("b1", "<status>completed</status>"),
+    );
+    end_turn(&mut w);
+    let sent = statuses(&w);
+    assert_eq!(
+        sent.get(sent.len() - 3..).unwrap(),
+        [
+            SidebarStatus::Idle,
+            SidebarStatus::Running,
+            SidebarStatus::Done
+        ],
+        "an idle state drops the plugin's line of the ended work first"
+    );
+}
+
+#[test]
+fn a_finished_turn_with_a_monitor_shows_waiting_until_its_final_notice() {
+    let mut w = sidebar_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    post_tool(
+        &mut w,
+        "Monitor",
+        &json!({ "command": "tail -f log" }),
+        &json!({ "taskId": "m1" }),
+    );
+    end_turn(&mut w);
+    assert_eq!(statuses(&w).last(), Some(&waiting(&[("m1", "monitor")])));
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &notification("m1", "<status>completed</status>"),
+    );
+    end_turn(&mut w);
+    assert_eq!(statuses(&w).last(), Some(&SidebarStatus::Done));
+}
+
+#[test]
+fn a_running_job_shows_waiting_and_the_tick_shows_done_when_it_ends() {
+    let mut w = sidebar_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    let argv = vec!["train".to_owned()];
+    let job = w
+        .store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: Some(w.task.id),
+                session_id: None,
+                project: "demo",
+                label: "training",
+                park_policy: headwork_core::config::ParkPolicy::Finish,
+                argv: &argv,
+                cwd: ".",
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    end_turn(&mut w);
+    let id = format!("job-{job}");
+    assert_eq!(statuses(&w).last(), Some(&waiting(&[(&id, "training")])));
+    let sent = statuses(&w).len();
+    resend(&w);
+    assert_eq!(statuses(&w).len(), sent, "nothing changed");
+    w.store
+        .set_job_state(job, headwork_core::JobMove::Done, None, Actor::Tick)
+        .unwrap();
+    resend(&w);
+    let after = statuses(&w).split_off(sent);
+    assert_eq!(after, [SidebarStatus::Idle, SidebarStatus::Done]);
+    resend(&w);
+    assert_eq!(statuses(&w).len(), sent + 2, "once");
+}
+
+#[test]
+fn background_work_that_never_ends_stops_counting_for_the_sidebar() {
+    let mut w = sidebar_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "server");
+    end_turn(&mut w);
+    assert_eq!(
+        statuses(&w).last(),
+        Some(&waiting(&[("server", "background command")]))
+    );
+    let age = headwork::ops::sidebar::BACKGROUND_SHOWN_AGE + 60;
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            &format!(
+                "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{age} seconds')"
+            ),
+            [],
+        )
+        .unwrap();
+    resend(&w);
+    assert_eq!(statuses(&w).last(), Some(&SidebarStatus::Done));
+    assert!(
+        w.store.background_live(&w.session).unwrap(),
+        "the stop rule still counts it"
     );
 }
 
