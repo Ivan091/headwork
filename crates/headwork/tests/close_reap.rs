@@ -792,12 +792,16 @@ mod held_helpers {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use headwork::ops::helpers::remove_all;
 
     const SHARE_READ: u32 = 1;
 
     /// A working task with a helper headwork made and one the worker made itself.
     fn two_helpers() -> (World, Task, [PathBuf; 2]) {
-        let mut w = world();
+        two_helpers_in(world())
+    }
+
+    fn two_helpers_in(mut w: World) -> (World, Task, [PathBuf; 2]) {
         for name in ["a.txt", "m.txt", "z.txt"] {
             std::fs::write(w.main.join(name), name).unwrap();
         }
@@ -850,6 +854,34 @@ mod held_helpers {
         })
     }
 
+    fn helper_states(w: &World, dir: &Path) -> Vec<String> {
+        w.store
+            .recorded_worktrees()
+            .unwrap()
+            .into_iter()
+            .filter(|(_, row, _)| headwork_adapters::worktree::same_path(Path::new(&row.path), dir))
+            .map(|(_, row, _)| row.state)
+            .collect()
+    }
+
+    #[test]
+    fn a_held_file_after_a_failed_remove_script_leaves_the_made_helper_for_the_user() {
+        let (mut w, task, [made, by_hand]) = two_helpers_in(world_removing("exit 1"));
+        let handle = hold(&made);
+        let env = env!(w);
+        remove_all(&mut w.store, &env, task.id).unwrap();
+        drop(handle);
+        let refused = all_events(&w.store, "helper-worktree-refused");
+        let error = refused[0]["error"].as_str().unwrap();
+        assert!(
+            error.starts_with(headwork_core::removal::HALF_REMOVED),
+            "{error}"
+        );
+        assert!(error.ends_with("; remove the rest by hand"), "{error}");
+        assert_eq!(helper_states(&w, &made), ["kept"]);
+        assert!(!by_hand.exists(), "the self-made one went");
+    }
+
     #[test]
     fn a_held_file_leaves_each_helper_for_the_user_and_the_task_closes() {
         let (mut w, task, helpers) = two_helpers();
@@ -871,6 +903,7 @@ mod held_helpers {
         for dir in &helpers {
             assert!(dir.join("m.txt").is_file(), "the held file stays");
             assert!(!dir.join("a.txt").exists(), "half removed");
+            assert_eq!(helper_states(&w, dir), ["kept"]);
         }
     }
 
@@ -894,17 +927,7 @@ mod held_helpers {
         );
         for dir in &helpers {
             assert!(!dir.exists(), "gone: {}", dir.display());
-            let states: Vec<String> = w
-                .store
-                .recorded_worktrees()
-                .unwrap()
-                .into_iter()
-                .filter(|(_, row, _)| {
-                    headwork_adapters::worktree::same_path(Path::new(&row.path), dir)
-                })
-                .map(|(_, row, _)| row.state)
-                .collect();
-            assert_eq!(states, ["removed"], "{}", dir.display());
+            assert_eq!(helper_states(&w, dir), ["removed"], "{}", dir.display());
         }
     }
 }

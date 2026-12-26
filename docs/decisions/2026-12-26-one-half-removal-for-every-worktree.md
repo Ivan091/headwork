@@ -16,6 +16,6 @@ Either folder may hold unsaved work. The exit code (255 for a stopped deletion, 
 does not promise it. The price is a `git worktree prune` and a `git worktree list` before each removal, and again after a
 failed one.
 
-A helper worktree that stays held longer than the retries (about 1.5 s) is left and logged, with no later retry and no hold
+A helper worktree that stays held longer than the retries (about 1.5 s) is left, logged and recorded `kept`, with no later retry and no hold
 on the close. Turned down by the user: fixing only the two places the item named, a stored retry for helpers, and holding
 the close.

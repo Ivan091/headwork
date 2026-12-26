@@ -138,13 +138,17 @@ pub fn remove_one(
     let error = match worktrees.remove(&env.project(task)?.worktree_remove, &vars) {
         Ok(()) if !dir.exists() => None,
         Ok(()) => Some("the remove command left the folder in place".to_owned()),
-        Err(half @ WorktreeError::HalfRemoved { .. }) => return Ok(Some(by_hand(&half))),
+        Err(half @ WorktreeError::HalfRemoved { .. }) => {
+            return leave_half_removed(store, env, task, helper, &half);
+        }
         Err(error) => Some(error.to_string()),
     };
     let removed = error.is_none()
         || match worktrees.remove_if_pristine(&vars) {
             Ok(removed) => removed && !dir.exists(),
-            Err(half @ WorktreeError::HalfRemoved { .. }) => return Ok(Some(by_hand(&half))),
+            Err(half @ WorktreeError::HalfRemoved { .. }) => {
+                return leave_half_removed(store, env, task, helper, &half);
+            }
             Err(error) => return Err(error.into()),
         };
     if !removed {
@@ -155,9 +159,17 @@ pub fn remove_one(
     Ok(None)
 }
 
-/// Why a helper git left half removed stays: git no longer counts it as a worktree, so no later call removes it.
-fn by_hand(error: &WorktreeError) -> String {
-    format!("{error}; remove the rest by hand")
+/// Records a helper git left half removed as `kept`, since git no longer counts it as a worktree and no later call
+/// removes it, and returns why it stays.
+fn leave_half_removed(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    helper: &WorktreeRow,
+    error: &WorktreeError,
+) -> Result<Option<String>> {
+    store.set_helper_worktree_state(task.id, &helper.path, "kept", env.actor)?;
+    Ok(Some(format!("{error}; remove the rest by hand")))
 }
 
 /// What recording the worktrees a worker made itself did.
@@ -183,7 +195,9 @@ fn remove_self_made(
     let dir = PathBuf::from(&helper.path);
     let went = match worktrees.remove_plain(&helper.path) {
         Ok(went) => went,
-        Err(half @ WorktreeError::HalfRemoved { .. }) => return Ok(Some(by_hand(&half))),
+        Err(half @ WorktreeError::HalfRemoved { .. }) => {
+            return leave_half_removed(store, env, task, helper, &half);
+        }
         Err(error) => return Err(error.into()),
     };
     if !went || dir.exists() {

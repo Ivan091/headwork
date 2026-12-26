@@ -99,7 +99,7 @@ goes through one function in `adapters/src/worktree.rs`. When git stops halfway 
 the folder, never following links, only if git listed the worktree just before the call and no longer lists it after the
 failure. For a task's worktree, what cannot be deleted yet backs off like a transient failure, and a later try deletes only
 while no file left has changed since the last one began. A helper worktree is not tried again: it is logged
-`helper-worktree-refused` for removal by hand and the close goes on. What a project's own remove script leaves is never
+`helper-worktree-refused` for removal by hand, recorded `kept`, and the close goes on. What a project's own remove script leaves is never
 deleted this way (`docs/decisions/2026-12-26-one-half-removal-for-every-worktree.md`). A folder
 git does not list that holds files is never deleted otherwise: it is kept and the close finishes. One holding only a `.git`
 file whose `gitdir:` target is gone counts as empty (`docs/decisions/2026-12-26-half-removed-worktrees.md`).
