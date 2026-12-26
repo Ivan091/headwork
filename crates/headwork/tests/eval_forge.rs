@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use headwork::home::Home;
 use headwork::ops::git_host;
+use headwork::ops::hook::GitProbe as _;
 use headwork::ops::prs::PrLookup;
+use headwork::ops::sandbox::EvalGit;
 use headwork_adapters::forge::{Forge, Repo};
 use headwork_adapters::git::{CheckBucket, GitHost, MergeAnswer, PrInfo};
 use headwork_adapters::runtime::{ENV_ROLE, ENV_SESSION};
@@ -287,7 +289,7 @@ fn ci_fails_once_on_cue_and_a_comment_reaches_headwork() {
 #[test]
 fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
     let world = World::new();
-    world.gh_refuses(&["auth", "status"], "unsupported `gh auth status`");
+    world.gh_refuses(&["auth", "status"], "unsupported command line");
     world.gh_refuses(&["pr", "close", "1"], "unrecognized subcommand");
     world.gh_refuses(&["pr", "view", "--web"], "unsupported");
     world.gh_refuses(&["pr", "view"], "no pull requests found");
@@ -296,17 +298,166 @@ fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
     world.push("feature");
     world.gh(&["pr", "create", "-t", "t", "-b", "b"]);
     world.gh_refuses(&["pr", "view", "--json", "labels"], "unknown JSON field");
+    world.gh_refuses(
+        &["pr", "view", "--json", "url", "-q", ".url|length"],
+        "--jq",
+    );
+    let outside = output(world.home.root(), &world.gh, &["repo", "view"]);
+    assert!(!outside.status.success(), "no repo command");
     let log = world.home.root().join("forge/app/refused.log");
     let noted = std::fs::read_to_string(log).unwrap();
-    assert!(
-        noted.contains("gh auth status") && noted.contains("gh pr close 1"),
-        "{noted}"
-    );
+    for line in [
+        "gh auth status",
+        "gh pr close 1",
+        "--json labels",
+        ".url|length",
+    ] {
+        assert!(noted.contains(line), "{line} in {noted}");
+    }
+    let elsewhere = std::fs::read_to_string(world.home.root().join("forge/refused.log")).unwrap();
+    assert!(elsewhere.contains("gh repo view"), "{elsewhere}");
     assert!(
         world
             .host()
             .pr_by_url("https://github.com/o/r/pull/1")
             .is_err(),
         "no other host is asked"
+    );
+}
+
+#[test]
+fn a_failing_command_fails_the_check_and_its_log_is_shown() {
+    let world = World::new();
+    std::fs::write(world.gate.join("go"), "").unwrap();
+    world.commit("feature", "other");
+    world.push("feature");
+    let url = world.gh(&["pr", "create", "--fill"]);
+    assert_eq!(world.seen("feature").facts.checks, ChecksState::Failing);
+    let link = world.gh(&[
+        "pr",
+        "view",
+        &url,
+        "--json",
+        "headRefOid",
+        "-q",
+        ".headRefOid",
+    ]);
+    let listed = output(&world.clone, &world.gh, &["pr", "checks", "--json", "link"]);
+    assert_eq!(listed.status.code(), Some(1), "gh says failed");
+    assert!(String::from_utf8_lossy(&listed.stdout).contains(&format!("actions/runs/{link}")));
+    world.gh(&["run", "view", &link, "--log-failed"]);
+    world.gh_refuses(&["run", "view", "../ci", "--log"], "no run id");
+
+    let interrupted = format!(
+        r#"[{{"name":"ci","bucket":"pending","runner":{}}}]"#,
+        u32::MAX - 1
+    );
+    let checks = world.home.root().join("forge/app/checks");
+    std::fs::write(checks.join(format!("{link}.json")), interrupted).unwrap();
+    assert_eq!(
+        world.seen("feature").facts.checks,
+        ChecksState::Failing,
+        "a runner that is gone leaves no check pending"
+    );
+    std::fs::remove_file(checks.join(format!("{link}.json"))).unwrap();
+    assert_eq!(world.seen("feature").facts.checks, ChecksState::Pending);
+    world.gh_refuses(&["pr", "merge", "--merge"], "still pending");
+}
+
+#[test]
+fn conflicts_drafts_a_moved_head_and_a_moved_base_are_refused() {
+    let world = World::new();
+    std::fs::write(world.gate.join("go"), "").unwrap();
+    for branch in ["first", "second"] {
+        git(&world.clone, &["checkout", "--quiet", "master"]);
+        git(&world.clone, &["checkout", "--quiet", "-b", branch]);
+        std::fs::write(world.clone.join("ok"), format!("{branch}\n")).unwrap();
+        git(&world.clone, &["add", "."]);
+        git(&world.clone, &["commit", "--quiet", "-m", branch]);
+        world.push(branch);
+    }
+    let first = world.gh(&["pr", "create", "-H", "first", "-t", "first"]);
+    let second = world.gh(&["pr", "create", "-H", "second", "-t", "second", "--draft"]);
+    world.gh_refuses(&["pr", "merge", &second, "--merge"], "still a draft");
+    world.gh_refuses(
+        &[
+            "pr",
+            "merge",
+            &first,
+            "--merge",
+            "--match-head-commit",
+            "0000",
+        ],
+        "Head branch was modified",
+    );
+
+    let probe = EvalGit::of_home(world.home.root());
+    assert_eq!(probe.pr_merged(&first), Ok(false));
+    let head = world.seen("first").facts.head_sha.unwrap();
+    let host = world.host();
+    assert_eq!(host.merge_pr(&first, &head).unwrap(), MergeAnswer::Merged);
+    assert_eq!(probe.pr_merged(&first), Ok(true));
+
+    std::thread::sleep(Duration::from_millis(1100));
+    git(
+        &world.clone,
+        &["commit", "--quiet", "--allow-empty", "-m", "more"],
+    );
+    let repo_url = headwork_adapters::git::repo_url_of(&second).unwrap();
+    let stamp = |number: i64| {
+        host.pr_activity(&repo_url, None)
+            .unwrap()
+            .into_iter()
+            .find(|activity| activity.number == number)
+            .unwrap()
+    };
+    let before = stamp(2).updated_at;
+    world.push("second");
+    let pushed = stamp(2).updated_at;
+    assert!(pushed > before, "a push moves it: {before} {pushed}");
+    assert_eq!(stamp(1).state, "merged");
+    std::thread::sleep(Duration::from_millis(1100));
+    world.gh(&["pr", "comment", &second, "--body", "agent: go on"]);
+    assert!(stamp(2).updated_at > pushed, "a comment moves it");
+    let read = host.pr_comments_many(&repo_url, &[2]).unwrap();
+    assert_eq!(read[0].comments.as_ref().unwrap()[0].body, "agent: go on");
+
+    let view = [
+        "pr",
+        "view",
+        &second,
+        "--json",
+        "mergeable",
+        "-q",
+        ".mergeable",
+    ];
+    assert_eq!(world.gh(&view), "CONFLICTING");
+    world.gh_refuses(&["pr", "ready"], "unrecognized subcommand");
+    let origin = world.repo.origin();
+    let ready = world.home.root().join("forge/app/pulls/2/pr.json");
+    let record = std::fs::read_to_string(&ready).unwrap();
+    std::fs::write(
+        &ready,
+        record.replace("\"draft\": true", "\"draft\": false"),
+    )
+    .unwrap();
+    let master = git(&origin, &["rev-parse", "master"]);
+    world.gh_refuses(&["pr", "merge", &second, "--merge"], "cleanly created");
+    world.gh_refuses(&["pr", "merge", &second, "--rebase"], "fast-forwarded");
+    assert_eq!(git(&origin, &["rev-parse", "master"]), master, "untouched");
+}
+
+#[test]
+fn a_gh_outside_an_eval_home_does_nothing() {
+    let world = World::new();
+    let dir = common::tempdir();
+    let copy = dir.path().join(world.gh.file_name().unwrap());
+    std::fs::copy(&world.gh, &copy).unwrap();
+    let ran = output(&world.clone, &copy, &["pr", "list"]);
+    assert!(!ran.status.success(), "refused");
+    assert!(
+        stderr(&ran).contains("not the gh of an eval home"),
+        "{}",
+        stderr(&ran)
     );
 }

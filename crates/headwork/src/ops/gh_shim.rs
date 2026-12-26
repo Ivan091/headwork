@@ -1,7 +1,7 @@
 //! The `gh` of an eval home: the `headwork` program installed as `<home>/bin/gh`.
 //!
-//! It answers the `pr` commands workers call from the home's [`Forge`]. Every other command, flag and field fails, and
-//! is noted in the repository's `refused.log`.
+//! It answers the `pr` and `run view` commands workers call from the home's [`Forge`]. Every other command, flag, field
+//! and `--jq` form fails and is noted in a `refused.log` of the forge.
 
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
@@ -16,6 +16,11 @@ use serde_json::{Value, json};
 
 /// The exit code `gh pr checks` has while a check is pending.
 const EXIT_PENDING: u8 = 8;
+
+/// What the shim does not know, as opposed to what the forge says no to; it is noted for the run's scoring.
+#[derive(Debug, thiserror::Error)]
+#[error("eval gh shim: unsupported {0}")]
+struct Unsupported(String);
 
 #[derive(Debug, Parser)]
 #[command(
@@ -34,8 +39,24 @@ enum Top {
         #[command(subcommand)]
         command: Pr,
     },
+    #[command(about = "CI runs, named by their commit")]
+    Run {
+        #[command(subcommand)]
+        command: Runs,
+    },
     #[command(hide = true)]
     CiReceive { repository: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum Runs {
+    View {
+        id: String,
+        #[arg(long)]
+        log: bool,
+        #[arg(long)]
+        log_failed: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -185,34 +206,15 @@ fn run(exe: &Path, args: Vec<OsString>) -> Result<ExitCode> {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let here = std::env::current_dir().context("reading the current directory")?;
-    let parsed = match Gh::try_parse_from(args) {
-        Ok(parsed) => parsed,
-        Err(error) if !error.use_stderr() => {
-            write!(std::io::stdout(), "{error}")?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Err(error) => {
-            if let Ok(repo) = forge.repo_of_dir(&here) {
-                repo.note_refused(&format!("gh {}", line.join(" ")))?;
-            }
-            bail!("eval gh shim: unsupported `gh {}`\n{error}", line.join(" "));
-        }
-    };
-    let mut out = std::io::stdout().lock();
-    match parsed.command {
-        Top::CiReceive { repository } => {
-            let mut lines = String::new();
-            std::io::stdin()
-                .read_to_string(&mut lines)
-                .context("reading the pushed branches")?;
-            forge.repo(&repository)?.receive(&lines)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Top::Pr { command } => {
-            let shim = Shim { forge, here };
-            shim.pr(command, &mut out)
-        }
+    let shim = Shim { forge, here };
+    let done = shim.answer(args);
+    if let Err(error) = &done
+        && error.is::<Unsupported>()
+    {
+        shim.forge
+            .note_refused(&shim.here, &format!("gh {}", line.join(" ")))?;
     }
+    done
 }
 
 struct Shim {
@@ -221,6 +223,36 @@ struct Shim {
 }
 
 impl Shim {
+    fn answer(&self, args: Vec<OsString>) -> Result<ExitCode> {
+        let parsed = match Gh::try_parse_from(args) {
+            Ok(parsed) => parsed,
+            Err(error) if !error.use_stderr() => {
+                write!(std::io::stdout(), "{error}")?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            Err(error) => return Err(Unsupported(format!("command line\n{error}")).into()),
+        };
+        let mut out = std::io::stdout().lock();
+        match parsed.command {
+            Top::CiReceive { repository } => {
+                let mut lines = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut lines)
+                    .context("reading the pushed branches")?;
+                self.forge.repo(&repository)?.receive(&lines)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            Top::Run {
+                command: Runs::View { id, .. },
+            } => {
+                let log = self.forge.repo_of_dir(&self.here)?.ci_log(&id)?;
+                writeln!(out, "{}", log.trim_end())?;
+                Ok(ExitCode::SUCCESS)
+            }
+            Top::Pr { command } => self.pr(command, &mut out),
+        }
+    }
+
     fn current_branch(&self) -> Result<String> {
         let output = Command::new("git")
             .args(["symbolic-ref", "--short", "HEAD"])
@@ -306,7 +338,8 @@ impl Shim {
                 }
             }
             Pr::Checks { target, format } => {
-                return checks(&self.find(target.as_deref())?.1, &format, out);
+                let (repo, view) = self.find(target.as_deref())?;
+                return checks(&repo, &view, &format, out);
             }
             Pr::Merge(merge) => {
                 let (repo, view) = self.find(merge.target.as_deref())?;
@@ -374,11 +407,19 @@ const fn word(state: State) -> &'static str {
     }
 }
 
-fn checks(view: &View, format: &Format, out: &mut impl std::io::Write) -> Result<ExitCode> {
+fn checks(
+    repo: &Repo,
+    view: &View,
+    format: &Format,
+    out: &mut impl std::io::Write,
+) -> Result<ExitCode> {
     if view.checks.is_empty() {
         bail!("no checks reported on the '{}' branch", view.record.branch);
     }
-    let link = format!("{}/checks", view.url);
+    let link = view
+        .head
+        .as_deref()
+        .map_or_else(|| view.url.clone(), |head| repo.run_url(head));
     let rows: Vec<(&str, &str, &str)> = view
         .checks
         .iter()
@@ -472,7 +513,7 @@ fn pick(known: &Value, names: &[String]) -> Result<Value> {
     for name in names {
         let value = known
             .get(name)
-            .with_context(|| format!("eval gh shim: unknown JSON field: \"{name}\""))?;
+            .ok_or_else(|| Unsupported(format!("JSON field, unknown JSON field: \"{name}\"")))?;
         picked.insert(name.clone(), value.clone());
     }
     Ok(Value::Object(picked))
@@ -485,14 +526,14 @@ fn emit(value: &Value, path: Option<&str>, out: &mut impl std::io::Write) -> Res
         writeln!(out, "{value}")?;
         return Ok(());
     };
-    let unknown = || anyhow!("eval gh shim: unsupported --jq `{path}`: only field paths and `[]`");
+    let unknown = || Unsupported(format!("--jq `{path}`: only field paths and `[]`"));
     let mut found = vec![value];
     for part in path.strip_prefix('.').ok_or_else(unknown)?.split('.') {
         let (name, each) = part
             .strip_suffix("[]")
             .map_or((part, false), |name| (name, true));
         if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(unknown());
+            return Err(unknown().into());
         }
         if !name.is_empty() {
             found = found

@@ -902,10 +902,12 @@ with `Forge::create` (`headwork_adapters::forge`) and clones it into `projects/`
 run fail, and `Repo::comment` adds a comment.
 
 - **`gh`.** `eval init` copies `headwork` to `<home>/bin/gh`; started under that name it knows only `pr create`, `view`,
-  `list`, `checks`, `merge` and `comment`, with `--json` shaped like gh's and `--jq` field paths. Anything else fails and
-  is noted in `refused.log`. Putting `bin` first on a session's `PATH` comes with the fake claude (#903).
+  `list`, `checks`, `merge`, `comment` and `run view <commit> --log-failed`, with `--json` shaped like gh's and `--jq`
+  field paths. Any other command, flag, field or `--jq` form fails and is noted in the repository's `refused.log`, or in
+  `<home>/forge/refused.log` outside a checkout. Putting `bin` first on a session's `PATH` comes with the fake claude (#903).
 - **CI.** The origin's `post-receive` hook runs the command in a checkout of each pushed branch but `master`. Checks are
-  pending while it runs and the push returns when it ends (at most 10 minutes).
+  pending while it runs and the push returns when it ends (at most 10 minutes). A commit CI has not reached is pending,
+  and one whose run was killed has failed; push a new commit to run it again.
 - **Merging.** `--merge` makes a merge commit, `--rebase` only fast-forwards. A draft, a conflict and checks that are
   pending or failing are refused, as a protected branch refuses them.
 - **Reading.** headwork reads the same files (`LocalGit`); pull requests are `https://eval.invalid/eval/<name>/pull/<n>`

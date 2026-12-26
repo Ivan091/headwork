@@ -19,6 +19,7 @@ use crate::git::{
     CheckBucket, CheckInfo, GitHost, GitHostError, MergeAnswer, PrActivity, PrBatchRead, PrComment,
     PrInfo, PrState,
 };
+use crate::proc;
 use crate::timed::{self, Ran};
 
 /// The folder of an eval home its forge lives in.
@@ -237,6 +238,9 @@ pub struct Check {
     pub name: String,
     /// How it stands.
     pub bucket: Bucket,
+    /// The process running it while it is pending; a pending check whose runner is gone has failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<u32>,
 }
 
 /// A comment in a pull request's conversation.
@@ -435,6 +439,26 @@ impl Forge {
         }
     }
 
+    /// Adds `line` to the log of what the shim does not support, which a run's scoring reads: the `refused.log` of the
+    /// repository checked out in `dir`, or the forge's own when `dir` is no checkout of one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the log cannot be written.
+    pub fn note_refused(&self, dir: &Path, line: &str) -> Result<()> {
+        let folder = self
+            .repo_of_dir(dir)
+            .map_or_else(|_| self.root.clone(), |repo| repo.dir);
+        std::fs::create_dir_all(&folder).map_err(io_at(&folder))?;
+        let log = folder.join("refused.log");
+        let mut file = File::options()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .map_err(io_at(&log))?;
+        writeln!(file, "{line}").map_err(io_at(&log))
+    }
+
     /// The repository a web address of this forge names, and the pull request number when it names one.
     ///
     /// # Errors
@@ -494,6 +518,12 @@ impl Repo {
         format!("{WEB}{}/pull/{number}", self.name)
     }
 
+    /// The web address of the CI run of `commit`, whose last part `gh run view` takes.
+    #[must_use]
+    pub fn run_url(&self, commit: &str) -> String {
+        format!("{WEB}{}/actions/runs/{commit}", self.name)
+    }
+
     /// Makes the next CI run fail without running its command.
     ///
     /// # Errors
@@ -502,21 +532,6 @@ impl Repo {
     pub fn fail_next_ci(&self) -> Result<()> {
         let switch = self.dir.join("fail-once");
         std::fs::write(&switch, "").map_err(io_at(&switch))
-    }
-
-    /// Adds `line` to the log of what the shim refused, which a run's scoring reads.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the log cannot be written.
-    pub fn note_refused(&self, line: &str) -> Result<()> {
-        let log = self.dir.join("refused.log");
-        let mut file = File::options()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .map_err(io_at(&log))?;
-        writeln!(file, "{line}").map_err(io_at(&log))
     }
 
     /// Holds the repository's lock until the returned file is dropped, so numbers and lists are not written over.
@@ -676,6 +691,45 @@ impl Repo {
         }
     }
 
+    /// The checks of `commit`. With CI configured a commit without any is still waiting for it, and a pending check
+    /// whose runner is gone has failed.
+    fn checks_of(&self, commit: &str) -> Result<Vec<Check>> {
+        let Some(mut checks) = read_json::<Vec<Check>>(&self.checks_path(commit))? else {
+            return Ok(if self.ci()?.is_empty() {
+                Vec::new()
+            } else {
+                vec![Check {
+                    name: "ci".to_owned(),
+                    bucket: Bucket::Pending,
+                    runner: None,
+                }]
+            });
+        };
+        for check in &mut checks {
+            if check.bucket == Bucket::Pending
+                && check
+                    .runner
+                    .is_some_and(|pid| proc::identify(pid).is_none())
+            {
+                check.bucket = Bucket::Fail;
+            }
+        }
+        Ok(checks)
+    }
+
+    /// What CI printed for `commit`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `commit` is no commit id or CI has written nothing for it.
+    pub fn ci_log(&self, commit: &str) -> Result<String> {
+        let log = self.dir.join("checks").join(format!("{commit}.log"));
+        if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ForgeError::Refused(format!("`{commit}` is no run id")));
+        }
+        std::fs::read_to_string(&log).map_err(io_at(&log))
+    }
+
     /// `record` with what the repository says about it now.
     ///
     /// # Errors
@@ -687,7 +741,7 @@ impl Repo {
             None => self.tip(&record.branch)?,
         };
         let checks = match &head {
-            Some(head) => read_json(&self.checks_path(head))?.unwrap_or_default(),
+            Some(head) => self.checks_of(head)?,
             None => Vec::new(),
         };
         let mergeable = match (&head, record.state) {
@@ -891,6 +945,20 @@ impl Repo {
                 (branch != default && new.bytes().any(|byte| byte != b'0')).then_some((branch, new))
             })
             .collect();
+        let runs = !self.ci()?.is_empty();
+        let check = |bucket, runner| {
+            vec![Check {
+                name: "ci".to_owned(),
+                bucket,
+                runner,
+            }]
+        };
+        if runs {
+            let pending = check(Bucket::Pending, Some(std::process::id()));
+            for (_, commit) in &pushed {
+                write_json(&self.checks_path(commit), &pending)?;
+            }
+        }
         for (branch, _) in &pushed {
             let _lock = self.lock()?;
             if let Some(mut record) = self.of_branch(branch)?
@@ -900,34 +968,30 @@ impl Repo {
                 self.save(&record)?;
             }
         }
-        if self.ci()?.is_empty() {
+        if !runs {
             return Ok(());
         }
-        let check = |bucket| {
-            vec![Check {
-                name: "ci".to_owned(),
-                bucket,
-            }]
-        };
         for (_, commit) in &pushed {
-            write_json(&self.checks_path(commit), &check(Bucket::Pending))?;
-        }
-        for (_, commit) in &pushed {
-            let passed = self.run_ci(commit)?;
+            let (passed, output) = self
+                .run_ci(commit)
+                .unwrap_or_else(|error| (false, error.to_string()));
+            let log = self.dir.join("checks").join(format!("{commit}.log"));
+            std::fs::write(&log, output).map_err(io_at(&log))?;
             let bucket = if passed { Bucket::Pass } else { Bucket::Fail };
-            write_json(&self.checks_path(commit), &check(bucket))?;
+            write_json(&self.checks_path(commit), &check(bucket, None))?;
         }
         Ok(())
     }
 
-    /// Runs the CI command in a checkout of `commit`; the switch of [`Repo::fail_next_ci`] is used up instead.
-    fn run_ci(&self, commit: &str) -> Result<bool> {
+    /// Runs the CI command in a checkout of `commit` and returns whether it passed and what it printed; the switch of
+    /// [`Repo::fail_next_ci`] is used up instead.
+    fn run_ci(&self, commit: &str) -> Result<(bool, String)> {
         if std::fs::remove_file(self.dir.join("fail-once")).is_ok() {
-            return Ok(false);
+            return Ok((false, "ci: failed on cue".to_owned()));
         }
         let command_line = self.ci()?;
         let Some((program, args)) = command_line.split_first() else {
-            return Ok(true);
+            return Ok((true, String::new()));
         };
         let work = self
             .dir
@@ -950,14 +1014,14 @@ impl Repo {
         for name in GIT_VARIABLES {
             command.env_remove(name);
         }
-        let (passed, output) = match timed::run(&mut command, CI_TIMEOUT) {
+        let (passed, mut output) = match timed::run(&mut command, CI_TIMEOUT) {
             Ok(ran) => (ran.success(), format!("{}{}", ran.stdout, ran.stderr)),
             Err(error) => (false, error.to_string()),
         };
-        let log = self.dir.join("checks").join(format!("{commit}.log"));
-        std::fs::write(&log, output).map_err(io_at(&log))?;
-        git(&origin, &["worktree", "remove", "--force", &slashed(&work)])?;
-        Ok(passed)
+        if let Err(error) = git(&origin, &["worktree", "remove", "--force", &slashed(&work)]) {
+            output = format!("{output}\nci: the checkout stays behind: {error}");
+        }
+        Ok((passed, output))
     }
 }
 
