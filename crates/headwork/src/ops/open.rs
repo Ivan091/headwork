@@ -1,12 +1,12 @@
 //! `open`: the one way a task's session opens, whoever asks for it.
 //!
-//! The queue start, the tick's one retry of a start, `resume`, the tick's automatic resume, the relaunch for a pull request
+//! The queue start, the tick's further tries of a start, `resume`, the tick's automatic resume, the relaunch for a pull request
 //! comment and `backlog retry` on an interrupted task all call `open::open`; each keeps its own conditions (dispatch pause,
 //! parking, room, a lead before its parts) and moves the task to `spawning` first.
 //!
 //! An error here decides nothing: the host may have made the pane all the same, and a working `claude` may appear in it
-//! later. The error is logged and the task stays `spawning`. The one test is whether its session starts within
-//! `[watch] spawn_timeout_s`; the tick's `starts` stage makes it, and starts the task once more when it did not.
+//! later. The error is logged and the task stays `spawning`. The one test is whether its session starts in time, counted from
+//! the last sign of life of its start; the tick's `starts` stage makes it, and tries the start again when it did not.
 
 use std::path::Path;
 
@@ -159,7 +159,7 @@ fn open_pane(
     argv.extend(["--home".to_owned(), env.home.root().display().to_string()]);
     super::trust::before_start(store, env, task)?;
     let (workspace, fresh) = place::workspace_for(store, env, task, &main)?;
-    store.set_session_workspace(session, workspace.as_str())?;
+    store.set_session_workspace(session, workspace.as_str(), env.actor)?;
     place::open(
         store,
         env,

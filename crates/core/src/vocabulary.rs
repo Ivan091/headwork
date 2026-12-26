@@ -922,7 +922,7 @@ impl RuleId {
 text_enum!(
     /// A reconciliation the tick makes or a condition it reports; every tick finding in the event log names one.
     FindingId, "finding" {
-        /// A task failed: its session did not start in time, twice.
+        /// A task failed: its session did not start in time in any of its tries.
         SpawnTimeout => "spawn-timeout",
         /// A task whose session did not start in time was started once more.
         LaunchRetry => "launch-retry",

@@ -431,6 +431,24 @@ impl Store {
             .optional()?)
     }
 
+    /// How many events of `kind` the task logged after event `after`, all of them for `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_events_after(
+        &self,
+        task: TaskId,
+        kind: &str,
+        after: Option<i64>,
+    ) -> Result<u32, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2 AND id > coalesce(?3, 0)",
+            params![task.0, kind, after],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The data of the newest event of `kind` of the task, when there is one.
     ///
     /// # Errors

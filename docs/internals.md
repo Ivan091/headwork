@@ -35,16 +35,20 @@ prompt since), with no open pull request or review, idle with no tool in flight 
 `reported-done`; a refusal stands as `reported-idle:<task>` with its reason). The stage acts
 (`TickStage::ReportedDone`).
 A task's session opens one way (`ops/open.rs`, `docs/decisions/2026-12-25-one-way-to-open-a-task.md`): the queue start, the
-tick's retry, `resume`, the automatic resume, the relaunch for a pull request comment and `backlog retry` on an interrupted task
+tick's further tries, `resume`, the automatic resume, the relaunch for a pull request comment and `backlog retry` on an interrupted task
 all call it, each under its own conditions. It passes the newest recap whenever the task has one, or was ever lost or parked. An
 error from the host, the launcher or a `claude` that exits before `SessionStart` decides nothing: it is logged as `launch-error`, the
 task stays `spawning` and the caller sees `unconfirmed`. The worktree is made first, before the session is
 recorded: one that cannot be made, or is gone, fails the task at once, and a start that records no session within 10 minutes
-fails without a retry. The one test is whether the session, once recorded, starts within `[watch] spawn_timeout_s` (120). The tick stage `starts` retries a start once: it ends the processes,
+fails without another try. The one test is whether the session, once recorded, starts in time. The tick stage `starts` gives a start three tries (`core::watch::START_TRIES`),
+which may stay without a sign of life for `[watch] spawn_timeout_s` (120), twice and four times that. The signs are the session recorded, an answer of the host
+(its workspace, the pane placed, a `launch-error`) and the launcher started (`Store::start_silent_s`), so neither a slow host nor a launcher that comes up
+late uses up the time. When a try is over the stage ends the processes,
 the recorded pane and any pane with the task's label, waits until they are gone, logs `launch-retry` and opens the task again
-(finding `launch-retry`, counted in the digest). The second time the task is `failed` (`spawn-timed-out`) and the user is asked. The retry waits, unused, while
+(finding `launch-retry`, counted in the digest). After the third the task is `failed` (`spawn-timed-out`) and the user is asked, about 14 minutes after
+the start (`docs/decisions/2026-12-26-starts-survive-a-busy-machine.md`). A further try waits, unused, while
 dispatch is paused, the machine is not in normal mode, a part's lead is not back, the host cannot run or the task's Zellij session
-is hidden; a user who declined the folder trust prompt gets no retry. `headwork launch` refuses a second live session of a task
+is hidden; a user who declined the folder trust prompt gets no further try. `headwork launch` refuses a second live session of a task
 (`duplicate-launch-refused`) and a session that is no longer the newest (`late-launch-refused`), and `SessionStart` accepts only
 the newest.
 Tick stage `auto_resumes`, at any hour: while the machine is in normal mode (checked again before each task), an `interrupted`
@@ -185,7 +189,7 @@ off), and the built-in `plan` flow (target `files`) reviews plan documents; the 
 `review-cancel`, `review-fail`, `review-unsettled` (`docs/review-flows.md`, section 16), `review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
 reviewer part has left `queued` (from `set_review_target` or `start_task`), once per part, with `{review, part, queued_s}`:
 the seconds between the part's creation and its first move to `spawning`, 0 when it started at once (`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part is a session like
-any other: it is started again once, or reopened once, and when that fails the review ends `failed` and its lead is told
+any other: its start gets the same three tries, it is reopened once, and when that fails the review ends `failed` and its lead is told
 (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15). A reviewer that
 reported it has no headwork tools (event `mcp-probe`, from `headwork mcp-missing` only; `ops/mcp_missing.rs`) is ended and counts as
 lost. The same stage closes a reviewer part left open 10 minutes after its review finished and cancels a review left `requested` with nothing left to review (`ops/review_leftovers.rs`, findings `review-part-closed` and `review-never-started`; `docs/review-flows.md`, section 17). Every change of a finding's resolution is a `review-finding` event (`{review, round, finding, from, to, note, by}`, written by `Store::resolve_finding`; an unchanged write logs nothing), and `headwork review show <review> [--json]` lists the findings with that history (`docs/review-flows.md`, section 18). The digest's `Decided for you` lines name `headwork review drop` for a kept finding and skip a finding the user resolved since (`Store::digest_decided`). Ask rows keep the first question's `AskUserQuestion` header in `asks.header`.

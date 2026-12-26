@@ -651,12 +651,48 @@ impl Store {
     /// # Errors
     ///
     /// Returns the SQLite error.
-    pub fn set_session_workspace(&self, id: &str, workspace: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE sessions SET host_workspace = ?1 WHERE id = ?2",
+    pub fn set_session_workspace(
+        &mut self,
+        id: &str,
+        workspace: &str,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let task: Option<i64> = tx.query_row(
+            "UPDATE sessions SET host_workspace = ?1 WHERE id = ?2 RETURNING task_id",
             params![workspace, id],
+            |row| row.get(0),
         )?;
+        insert_event(
+            &tx,
+            actor,
+            task.map(TaskId),
+            Some(id),
+            "session-workspace",
+            &serde_json::json!({ "workspace": workspace }),
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Seconds since the last sign of life of the start of session `session`: it was recorded, the host answered (its workspace,
+    /// its pane or an error), or its launcher started. `None` for a session never recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn start_silent_s(&self, session: &str) -> Result<Option<u64>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM events WHERE session_id = ?1
+             AND type IN ('session-recorded', 'session-workspace', 'session-placed', 'session-surface', 'launch-error', 'launched')
+             ORDER BY id DESC LIMIT 1",
+            crate::tick::age_of("at")
+        );
+        let age: Option<i64> = self
+            .conn
+            .query_row(&sql, params![session], |row| row.get(0))
+            .optional()?;
+        Ok(age.map(crate::tick::seconds))
     }
 
     /// Records the host surface a session runs in when only the surface is known, such as a session started by

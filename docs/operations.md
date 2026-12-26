@@ -363,7 +363,7 @@ Automatic resume, at any hour: while the machine mode is normal (checked again b
 `interrupted` task whose session was lost, 60 s after it became interrupted (event `auto-resume`). One that was lost again within an hour of its
 last reopening is not reopened: headwork asks you (below). A session that ended by itself is never reopened without your word, except the reviewer
 part of an open review, since its lead waits on it. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is
-left silently and tried on a later tick. A resume that does not start in time is retried once like any start (`docs/internals.md`).
+left silently and tried on a later tick. A resume that does not start in time gets three tries like any start (`docs/internals.md`).
 
 ### Questions of headwork's own
 
@@ -375,7 +375,7 @@ more until you answer:
 
 | It asks when | Choices |
 |---|---|
-| a task could not be started, its second try included | start its item again (when it has one), close, leave |
+| a task could not be started in three tries, which wait 2, 4 and 8 minutes, so about 14 minutes after a start that can never work | start its item again (when it has one), close, leave |
 | a lost task cannot be reopened, or was lost again within an hour of its last reopening | reopen, close, leave |
 | the session of an open task ended and headwork had not asked it to, your own `/exit` included | reopen, close, leave |
 | the session left on headwork's request and the task is still open after an hour | reopen, close, leave |
