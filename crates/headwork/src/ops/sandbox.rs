@@ -27,8 +27,10 @@ pub fn refuse_outside(home: &Home, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuses `what` over a sandbox or an eval home: it changes what belongs to the machine or to the real headwork (a
-/// release, the installed build, the migration notes, a desk), which neither may reach.
+/// Refuses `what` over a sandbox or an eval home.
+///
+/// It changes what belongs to the machine or to the real headwork (a release, the installed build, the migration notes, a
+/// desk), which neither may reach.
 ///
 /// # Errors
 ///

@@ -224,8 +224,9 @@ impl Env<'_> {
     }
 }
 
-/// The terminal host: Zellij; the fake one over a sandbox home or a test scratch home. An eval home's Zellij is kept to the
-/// one session `hw-eval-<name>` ([`OnlySession`]), whatever its config and its store name.
+/// The terminal host: Zellij; the fake one over a sandbox home or a test scratch home.
+///
+/// An eval home's Zellij is kept to the one session `hw-eval-<name>` ([`OnlySession`]), whatever its config and its store name.
 ///
 /// A test scratch home is one in `target/tmp` whose config names no `host_bin`: no pane is touched and no Claude session starts.
 ///

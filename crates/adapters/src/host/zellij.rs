@@ -1649,8 +1649,10 @@ fn terminal_only(mut listed: Vec<ListedPane>) -> Vec<ListedPane> {
     listed
 }
 
-/// A [`Runner`] kept to one session: a command that names another session, or none it could be held to, is refused before
-/// it runs ([`headwork_core::test_guard::zellij_stays_in`]), and the only listing it lets through is the session list.
+/// A [`Runner`] kept to one session.
+///
+/// A command that names another session, or none it could be held to, is refused before it runs
+/// ([`headwork_core::test_guard::zellij_stays_in`]), and the only listing it lets through is the session list.
 ///
 /// An eval home's host runs behind it, so a store that names a pane of the user's session reaches nothing there.
 #[derive(Debug)]

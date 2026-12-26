@@ -217,7 +217,7 @@ mod tests {
         let nameless = proc::RecordedPid {
             identity: None,
             recorded_at: Some(u64::MAX - 10),
-            ..own.clone()
+            ..own
         };
         assert!(
             end(&eval, &[nameless]).is_err(),

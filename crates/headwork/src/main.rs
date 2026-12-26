@@ -24,7 +24,7 @@ use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::hook::{
-    Git, HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for,
+    Git, GitProbe, HookEnv, HookEvent, parse_input, release_facts, run_hook, scope_for,
 };
 use headwork::ops::hook_journal;
 use headwork::ops::identity::Identity;
@@ -4180,6 +4180,17 @@ struct RuleProbe<'a> {
     background: bool,
 }
 
+/// The git facts `rule test` decides with, by the home's class.
+const fn rule_test_git(home: &Home) -> &'static dyn GitProbe {
+    if home.is_sandbox() {
+        &OfflineGit
+    } else if home.is_eval() {
+        &EvalGit
+    } else {
+        &Git
+    }
+}
+
 fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<ExitCode> {
     let home = Home::locate()?;
     let config = home.load_config()?;
@@ -4205,13 +4216,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: if home.is_sandbox() {
-            &OfflineGit
-        } else if home.is_eval() {
-            &EvalGit
-        } else {
-            &Git
-        },
+        git: rule_test_git(&home),
         prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,

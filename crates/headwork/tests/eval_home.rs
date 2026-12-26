@@ -193,8 +193,9 @@ fn a_project_inside_the_home_runs_and_one_that_leads_outside_is_refused_at_load(
         "extra_writable = [{{ path = \"{}\" }}]\n",
         slashed(&outside)
     );
+    let worktrees = format!("worktree_path = \"{}/{{slug}}\"\n", slashed(&outside));
     let cases = [
-        ("worktree_path = \"{main}/../../../{slug}\"\n", needle),
+        (worktrees.as_str(), needle),
         (writable.as_str(), needle),
         (
             "worktree_new = \"git worktree add ../../../{slug}\"\n",

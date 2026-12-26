@@ -30,8 +30,10 @@ pub fn is_sandbox_home(path: &str) -> bool {
     home_name(path, SANDBOX_DIR).is_some()
 }
 
-/// Whether `path` names an eval home: written as [`is_sandbox_home`] asks, under [`EVAL_DIR`], with a name of lowercase
-/// letters, digits and inner hyphens, so the name is also a terminal session's ([`eval_session`]) as it stands.
+/// Whether `path` names an eval home.
+///
+/// It is written as [`is_sandbox_home`] asks, under [`EVAL_DIR`], with a name of lowercase letters, digits and inner
+/// hyphens, so the name is also a terminal session's ([`eval_session`]) as it stands.
 #[must_use]
 pub fn is_eval_home(path: &str) -> bool {
     eval_name(path).is_some()

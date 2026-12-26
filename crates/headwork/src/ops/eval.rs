@@ -40,8 +40,9 @@ impl Initialized {
     }
 }
 
-/// Makes the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects, a migrated empty store and an
-/// empty `projects` folder. `force` replaces a home of that name that holds anything.
+/// Makes the eval home `<checkout>/target/headwork-eval/<name>`.
+///
+/// It holds a config with no projects, a migrated empty store and an empty `projects` folder. `force` replaces a home of that name that holds anything.
 ///
 /// # Errors
 ///
