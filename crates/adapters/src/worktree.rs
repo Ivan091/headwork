@@ -56,6 +56,13 @@ pub enum WorktreeError {
     },
 }
 
+impl WorktreeError {
+    /// Whether git ran and may have deleted part of a folder: it exited with a failure or was ended at its timeout.
+    const fn may_stop_halfway(&self) -> bool {
+        matches!(self, Self::Failed { .. } | Self::TimedOut { .. })
+    }
+}
+
 /// What became of a task's branch once its worktree was removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchEnd {
@@ -711,11 +718,11 @@ impl Worktrees {
             Force::Yes => self.git(&["worktree", "remove", "--force", path]),
         };
         match removed {
-            Err(refused @ WorktreeError::Failed { .. }) => {
+            Err(stopped) if stopped.may_stop_halfway() => {
                 if listed && matches!(self.is_registered(Path::new(path)), Ok(false)) {
                     delete_rest(path)
                 } else {
-                    Err(refused)
+                    Err(stopped)
                 }
             }
             other => other,
@@ -930,5 +937,41 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => norm(&a) == norm(&b),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_git_that_ran_may_have_stopped_halfway() {
+        let table = [
+            (
+                WorktreeError::Failed {
+                    command: String::new(),
+                    output: String::new(),
+                },
+                true,
+            ),
+            (
+                WorktreeError::TimedOut {
+                    command: String::new(),
+                    seconds: 1,
+                    output: String::new(),
+                },
+                true,
+            ),
+            (
+                WorktreeError::Run {
+                    program: String::new(),
+                    source: std::io::Error::other("no git"),
+                },
+                false,
+            ),
+        ];
+        for (error, expected) in table {
+            assert_eq!(error.may_stop_halfway(), expected, "{error}");
+        }
     }
 }

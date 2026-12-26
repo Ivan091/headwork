@@ -95,7 +95,7 @@ a finding; an ask an older build left is still carried out when answered;
 `close --force` and a user's `headwork clean` try at once (`RemovalMode::Now`), and a close still backing off skips
 its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 Every built-in `git worktree remove` (a task's, a helper's, a review's, `headwork clean`'s, the fallback after a failed script)
-goes through one function in `adapters/src/worktree.rs`. When git stops halfway (a held file), headwork deletes the rest of
+goes through one function in `adapters/src/worktree.rs`. When git stops halfway (a held file, or ended at its timeout), headwork deletes the rest of
 the folder, never following links, only if git listed the worktree just before the call and no longer lists it after the
 failure. For a task's worktree, what cannot be deleted yet backs off like a transient failure, and a later try deletes only
 while no file left has changed since the last one began. A helper worktree is not tried again: it is logged
