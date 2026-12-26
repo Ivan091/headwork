@@ -20,7 +20,7 @@
 //! idea, so one idea that cannot start never holds up the others. Its error is logged once as
 //! `analysis-runner-error`; `analysis-runner-ok` follows only a pass that tried every idea, with none waiting out a failed start.
 //! An analyzer whose folder cannot be made has a task, which failed: its idea is blocked `task_lost` for the user, and no other idea
-//! of the project starts for the same hour.
+//! of the project starts for the same hour, unless an analyzer of the project starts meanwhile.
 
 use std::collections::BTreeSet;
 
@@ -32,7 +32,7 @@ use headwork_store::{
     AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store, StoreError,
 };
 
-use super::backlog::{Started, analyze_one, has_live_task, planned_item_project};
+use super::backlog::{FailedAtLaunch, Started, analyze_one, has_live_task, planned_item_project};
 use super::kanban;
 use super::spawn::Pumped;
 use crate::ops::Env;
@@ -170,14 +170,14 @@ fn candidate(
     };
     let spawned = match start(store, env, item.id) {
         Ok(spawned) => spawned,
-        Err(_) if has_live_task(store, item.id)? => return Ok(None),
-        Err(error) if is_full(&error) => {
+        Err(error) if is_full(&error) || has_live_task(store, item.id)? => {
             store.release_analysis_claim(item.id, env.actor)?;
             return Ok(None);
         }
         Err(error) => {
             let note = block_note_from_error(&format!("{error:#}"));
-            store.analysis_start_failed(item.id, &note, env.actor)?;
+            let launched = error.is::<FailedAtLaunch>();
+            store.analysis_start_failed(item.id, &note, launched, env.actor)?;
             return Err(error);
         }
     };

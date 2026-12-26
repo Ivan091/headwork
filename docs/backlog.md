@@ -1238,13 +1238,14 @@ lost its slot that way gives its claim back (`analysis-claim-released`), and one
 its claim logs `analysis-start-failed` (`item`, `error`): that frees the slot at once, the idea waits an hour
 (`ANALYSIS_RETRY_AFTER_S`) before it is tried again, and the pass goes on with the next idea, so one idea that cannot
 start never holds up the others. An analyzer whose folder cannot be made is different, since its task exists and is `failed`: the
-idea is blocked `task_lost` and waits for the user (`backlog analyze`), and the runner starts no other idea of that project for an hour, so a broken
-worktree command does not block them all. The guard lets headwork make the `analyze` move only from `backlog` and only for an
+idea is blocked `task_lost` and waits for the user (`backlog analyze`), and the runner starts no other idea of that project for an hour, or until
+an analyzer of the project starts, so a broken worktree command does not block them all (`launched` on `analysis-start-failed`). The guard lets headwork make the `analyze` move only from `backlog` and only for an
 item never analyzed (section 15, Guard rows), so the once-only rule holds in core as well as in the store's query. The runner always acts as headwork (`Actor::Tick`), whoever ran the pump.
 
 Events:
 
 - `analysis-claimed` (`item`) per claim;
+- `analysis-claim-released` (`item`) when another start took the slot or the item before the claimed one started;
 - `analysis-started` (`item`, `task`: the analyzer) per start;
 - `analysis-start-failed` (`item`, `error`) per start that failed after its claim;
 - `analysis-runner-error` (`error`) when a pass or a start fails; the same error once until the next error-free pass;
@@ -1477,4 +1478,4 @@ holds. The holds are written in the task's INSERT (`NewTask.holds`).
 
 ## 23. The follow-up item of a PR comment
 
-A counting comment on a pull request that is merged or closed, whose task is closed, has nobody to receive it. The tick files a backlog item for it (epic #501, `docs/internals.md`, "Comments with no live session"): in the closed task's project, owned by the agent, task kind `code`, with the text `Answer the user's comment on <url>: "<quote>"`, the title `Answer the comment on PR #N`, the stored brief that holds every comment in full, and the notes that name the pull request and the old item (`Follows #N`). It is started at once as an ordinary item spawn linked to the item, so it shows on the board like any other item. The task opens a new branch and pull request and answers each comment with `pr_reply`; the comments are routed to it. There is one item per pull request while it is open: later comments go to its task. The old task and its item are never reopened. The event is `pr-comment-followup`.
+A counting comment on a pull request that is merged or closed, whose task is closed, has nobody to receive it. The tick files a backlog item for it (epic #501, `docs/internals.md`, "Comments with no live session"): in the closed task's project, owned by the agent, task kind `code`, with the text `Answer the user's comment on <url>: "<quote>"`, the title `Answer the comment on PR #N`, the stored brief that holds every comment in full, and the notes that name the pull request and the old item (`Follows #N`). It is started at once as an ordinary item spawn linked to the item, so it shows on the board like any other item. The task opens a new branch and pull request and answers each comment with `pr_reply`; the comments are routed to it. There is one item per pull request while it is open: later comments go to its task. When that task was lost, a comment it never had starts the item again with a new task; the same comments never do, only the user. The old task and its item are never reopened. The event is `pr-comment-followup`.

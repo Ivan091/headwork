@@ -48,7 +48,7 @@ fn world(extra: &str) -> World {
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{extra}"
     );
-    let config = Config::parse_tuned(&text, "test").unwrap();
+    let config = Config::parse_tuned(&text.replace("@MAIN@", &main_text), "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -761,12 +761,41 @@ fn the_cap_holds_for_headwork_and_not_for_the_user() {
     assert_eq!(analyze(Actor::User, ideas[2]), None, "the user's own");
 }
 
-#[test]
-fn an_analyzer_that_fails_at_launch_blocks_its_idea_and_holds_the_project_for_an_hour() {
-    let mut w = world("");
-    w.config.projects.values_mut().for_each(|project| {
-        project.worktree_new = headwork_core::config::WorktreeCommand::Command("exit 3".to_owned());
-    });
+impl World {
+    fn worktree_command(&mut self, project: &str, command: &str) {
+        let name = headwork_core::ProjectName::new(project).unwrap();
+        self.config.projects.get_mut(&name).unwrap().worktree_new = command.to_owned().into();
+    }
+
+    fn analyze_as_user(&mut self, id: i64) -> Option<String> {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        headwork::ops::backlog::analyze(&mut self.store, &env, &[id], (None, false))
+            .unwrap()
+            .remove(0)
+            .refused
+    }
+
+    fn move_as_user(&mut self, id: i64, target: Target) {
+        let request = BacklogMove::new(target, BacklogActor::User, Actor::User, true)
+            .with_reason(Some("not now"));
+        self.store.move_backlog_item(id, &request).unwrap();
+    }
+}
+
+/// A world of two projects where the worktree command of `demo` is broken and the runner has met it with the returned idea; the
+/// second idea of `demo` waits.
+fn broken_demo() -> (World, i64, i64) {
+    let mut w = world(
+        "[project.rock]\nmain = \"@MAIN@\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
+         worktree_path = \"{main}-rock-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/rock\"]\n",
+    );
+    w.worktree_command("demo", "exit 3");
     let first = w.idea("First idea");
     let second = w.idea("Second idea");
     for _ in 0..3 {
@@ -774,6 +803,12 @@ fn an_analyzer_that_fails_at_launch_blocks_its_idea_and_holds_the_project_for_an
     }
     assert!(w.status(first).block().is_some(), "{:?}", w.status(first));
     assert_eq!(w.status(second), BacklogStatus::Backlog, "not tried");
+    (w, first, second)
+}
+
+#[test]
+fn an_analyzer_that_fails_at_launch_blocks_its_idea_and_holds_the_project_for_an_hour() {
+    let (mut w, first, second) = broken_demo();
     let errors = w.events("analysis-runner-error");
     assert_eq!(errors.len(), 1, "{errors:?}");
     let error = errors[0]["error"].as_str().unwrap();
@@ -782,9 +817,38 @@ fn an_analyzer_that_fails_at_launch_blocks_its_idea_and_holds_the_project_for_an
         "{error}"
     );
     assert!(w.events("analysis-runner-ok").is_empty(), "still failing");
+    w.move_as_user(first, Target::Cancelled);
+    w.pump();
+    assert_eq!(
+        w.status(second),
+        BacklogStatus::Backlog,
+        "held whatever becomes of the first"
+    );
     w.sql(
         "UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type = 'analysis-start-failed';",
     );
     w.pump();
     assert!(w.status(second).block().is_some(), "tried an hour later");
+}
+
+#[test]
+fn a_failed_launch_holds_only_its_own_project() {
+    let (mut w, _, second) = broken_demo();
+    let rock = w.add(&draft("rock", "Rock idea"), &ItemShape::default());
+    w.pump();
+    assert_eq!(w.status(rock), BacklogStatus::InProgress, "rock is sound");
+    assert_eq!(w.status(second), BacklogStatus::Backlog, "demo is held");
+}
+
+#[test]
+fn an_analyzer_that_starts_ends_the_hold_and_one_that_fails_does_not() {
+    let (mut w, first, second) = broken_demo();
+    assert!(w.analyze_as_user(first).is_some(), "still broken");
+    w.pump();
+    assert_eq!(w.status(second), BacklogStatus::Backlog, "still held");
+    w.worktree_command("demo", "builtin");
+    assert_eq!(w.analyze_as_user(first), None, "repaired");
+    w.config.dispatch.max_analyzers = 2;
+    w.pump();
+    assert_eq!(w.status(second), BacklogStatus::InProgress, "free again");
 }

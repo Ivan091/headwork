@@ -33,5 +33,7 @@ runs without its link, a half-made task and the link made later: none of them ca
 - A start by hand whose folder cannot be made leaves its item blocked `task_lost`, no longer in the backlog, because it is linked by
   then. The same holds for an idea the analysis runner starts, which was tried again an hour later before: it now waits for the
   user. So that a broken worktree command does not block every idea of a project, the runner starts no other one there for an
-  hour after such a failure.
+  hour after such a failure, or until an analyzer of the project starts.
+- A follow-up item of a pull request comment whose task was lost starts again by itself only for a comment that task never had.
+  Before, a follow-up that could not start was tried again on every pass.
 - An unreadable session costs a pass of the tick up to 15 s, once.
