@@ -7405,7 +7405,7 @@ fn done_types_exit_before_its_answer_is_written() {
         .serve(format!("{message}\n").as_bytes(), &mut output)
         .unwrap();
 
-    let before = output.before.expect("an answer was written");
+    let before = output.before.unwrap();
     assert!(
         before.contains(&format!("send {surface} /exit")),
         "{before:?}"
