@@ -344,6 +344,9 @@ pub enum MergeAsk {
     /// The unanswered comments of a task on `merge: auto` could not be read: `gh pr merge` is refused under
     /// `merge-auto-comment`, with this error.
     CommentsUnread(String),
+    /// The task runs an improvement loop and no `Merge` answer covers the pull request in hand: only `headwork wait
+    /// --merge`, which reads its files, may merge it.
+    LoopUnchecked,
 }
 
 /// The first refusal among `denies` whose rule blocks, else the first refusal.

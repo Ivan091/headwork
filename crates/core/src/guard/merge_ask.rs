@@ -2,7 +2,8 @@
 //! user answered its `Merge` ask, and a task on `merge: auto` does not merge while a comment of the user's on its pull
 //! requests has no `pr_reply`, so the asks that remain once every task merges by itself stay real. A merge is a
 //! `gh pr merge`, a `headwork wait --merge` or a run of the project's own delivery command (`scripts/ship.sh`) without
-//! `--no-merge`. A fact that cannot be read refuses the merge.
+//! `--no-merge`. A fact that cannot be read refuses the merge. The rule `merge-loop-unchecked` blocks every merge of an
+//! improvement loop but `headwork wait --merge`, which reads the pull request in hand.
 
 use super::shell::SimpleCommand;
 use super::{Decision, MergeAsk, RuleId, Scope, is_wait_merge};
@@ -89,6 +90,12 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
     }
     match &scope.merge_ask {
         MergeAsk::Clear => None,
+        MergeAsk::LoopUnchecked if is_wait_merge(command) => None,
+        MergeAsk::LoopUnchecked => Some(Decision::deny(
+            RuleId::MergeLoopUnchecked,
+            "an improvement loop merges only with `headwork wait --checks <url> --merge`, which holds a pull request that \
+             changes a path of `[loop] ask_paths`; with a delivery script, run it with `--no-merge` first",
+        )),
         MergeAsk::Unanswered => Some(Decision::deny(
             RuleId::MergeAskUnanswered,
             "this task's merge mode is `ask`: ask the user with a `Merge` question and merge only after they answer",
@@ -161,6 +168,28 @@ mod tests {
             MergeAsk::Unanswered,
             "ask stays the ask rule's"
         );
+    }
+
+    #[test]
+    fn an_unchecked_loop_merges_only_through_the_wait() {
+        let scope = Scope {
+            merge_ask: MergeAsk::LoopUnchecked,
+            deliver_command: Some("scripts/ship.sh".to_owned()),
+            ..Scope::default()
+        };
+        let table = [
+            ("headwork wait --checks 5 --merge", false),
+            ("gh pr merge 5 --merge", true),
+            ("bash scripts/ship.sh msg", true),
+            ("bash scripts/ship.sh --no-merge msg", false),
+        ];
+        for (line, denied) in table {
+            assert_eq!(
+                check_merge_ask(&scope, &command(line)).is_some(),
+                denied,
+                "{line}"
+            );
+        }
     }
 
     #[test]

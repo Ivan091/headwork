@@ -829,6 +829,8 @@ text_enum!(
         MergeAutoDeletes => "merge-auto-deletes",
         /// A task on `merge: auto` runs `gh pr merge` while a comment of the user's on its pull requests is unanswered.
         MergeAutoComment => "merge-auto-comment",
+        /// A loop merges its pull requests only with `headwork wait --merge`, which holds a risky or `merge: ask` one.
+        MergeLoopUnchecked => "merge-loop-unchecked",
         /// A worker stops while a comment of the user's on its pull request is not yet delivered to it; the refusal
         /// delivers it.
         StopPrComment => "stop-pr-comment",
@@ -877,6 +879,7 @@ impl RuleId {
             | Self::UserOnly
             | Self::StopUnfinished
             | Self::StopReportedDone
+            | Self::MergeLoopUnchecked
             | Self::StopMergedNotDone
             | Self::WorkerAdmin
             | Self::HeavyUngated

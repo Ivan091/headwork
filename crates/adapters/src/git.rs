@@ -243,6 +243,18 @@ pub trait GitHost: fmt::Debug {
     /// Returns [`GitHostError`] when the host cannot answer.
     fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError>;
 
+    /// The paths the pull request at `url` changes, a renamed file under both its names. The default cannot list them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer or cannot list every changed file.
+    fn pr_files(&self, url: &str) -> Result<Vec<String>, GitHostError> {
+        Err(GitHostError::Failed {
+            command: format!("api pulls/files {url}"),
+            message: "this host cannot list the files of a pull request".to_owned(),
+        })
+    }
+
     /// The commit a merged pull request left on its base branch, `None` while the host names none (not merged, or not
     /// told). The default names none.
     ///
@@ -632,6 +644,29 @@ impl GitHost for Gh {
         })
     }
 
+    fn pr_files(&self, url: &str) -> Result<Vec<String>, GitHostError> {
+        let (host, owner, name, number) =
+            split_pr_url(url).ok_or_else(|| GitHostError::Failed {
+                command: "api pulls/files".to_owned(),
+                message: format!("`{url}` is not a pull request URL"),
+            })?;
+        let shown = format!("api repos/{owner}/{name}/pulls/{number}/files");
+        let mut args = vec!["api".to_owned(), "--paginate".to_owned()];
+        if host != "github.com" {
+            args.extend(["--hostname".to_owned(), host]);
+        }
+        args.extend([
+            format!("repos/{owner}/{name}/pulls/{number}/files?per_page=100"),
+            "--jq".to_owned(),
+            ".[] | [.filename, .previous_filename] | @json".to_owned(),
+        ]);
+        let text = self.run_gh(&args, &shown)?;
+        parse_pr_files(&text).map_err(|message| GitHostError::Failed {
+            command: shown,
+            message,
+        })
+    }
+
     fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
         let args = ["pr", "view", url, "--json", "mergeCommit"];
         let shown = args.join(" ");
@@ -918,6 +953,29 @@ impl Gh {
         }
         Ok(ran.stdout)
     }
+}
+
+/// The most files the host lists of one pull request; a longer one is cut off without a word.
+const FILES_CAP: usize = 3000;
+
+/// Reads one `[filename, previous_filename]` array per line.
+fn parse_pr_files(text: &str) -> Result<Vec<String>, String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.len() >= FILES_CAP {
+        return Err(format!(
+            "the host lists no more than {FILES_CAP} files of a pull request"
+        ));
+    }
+    let mut files = Vec::new();
+    for line in lines {
+        let names: Vec<Option<String>> =
+            serde_json::from_str(line).map_err(|error| error.to_string())?;
+        files.extend(names.into_iter().flatten());
+    }
+    Ok(files)
 }
 
 const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
@@ -1902,6 +1960,8 @@ pub struct FakeGit {
     texts: RefCell<HashMap<String, String>>,
     merge_commits: RefCell<HashMap<String, String>>,
     merge_commit_reads: std::cell::Cell<u64>,
+    files: RefCell<HashMap<String, Vec<String>>>,
+    files_down: std::cell::Cell<bool>,
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     lost: RefCell<Vec<String>>,
@@ -1968,6 +2028,19 @@ impl FakeGit {
     #[must_use]
     pub fn merges(&self) -> Vec<(String, String)> {
         self.merges.borrow().clone()
+    }
+
+    /// Sets the paths the pull request at `url` changes; it changes none until told.
+    pub fn set_files(&self, url: &str, files: &[&str]) {
+        self.files.borrow_mut().insert(
+            url.to_owned(),
+            files.iter().map(|file| (*file).to_owned()).collect(),
+        );
+    }
+
+    /// Makes every read of a pull request's files fail (`down`) or work again.
+    pub fn set_files_down(&self, down: bool) {
+        self.files_down.set(down);
     }
 
     /// Sets what the pull request at `url` says about itself.
@@ -2232,6 +2305,17 @@ impl GitHost for FakeGit {
         Ok(self.texts.borrow().get(url).cloned().unwrap_or_default())
     }
 
+    fn pr_files(&self, url: &str) -> Result<Vec<String>, GitHostError> {
+        self.lookups.set(self.lookups.get() + 1);
+        if self.files_down.get() {
+            return Err(GitHostError::Failed {
+                command: "api pulls/files".to_owned(),
+                message: "files unavailable".to_owned(),
+            });
+        }
+        Ok(self.files.borrow().get(url).cloned().unwrap_or_default())
+    }
+
     fn pr_merge_commit(&self, url: &str) -> Result<Option<String>, GitHostError> {
         self.merge_commit_reads
             .set(self.merge_commit_reads.get() + 1);
@@ -2390,6 +2474,21 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
+
+    #[test]
+    fn the_file_list_names_a_renamed_file_twice_and_refuses_a_cut_one() {
+        let text = "[\"a.rs\",null]\n[\"b.rs\",\"old/b.rs\"]\n";
+        assert_eq!(
+            parse_pr_files(text),
+            Ok(vec![
+                "a.rs".to_owned(),
+                "b.rs".to_owned(),
+                "old/b.rs".to_owned()
+            ])
+        );
+        assert!(parse_pr_files(&"[\"a\",null]\n".repeat(FILES_CAP)).is_err());
+        assert!(parse_pr_files("not json").is_err());
+    }
 
     #[test]
     fn the_merge_commit_is_read_from_the_view() {

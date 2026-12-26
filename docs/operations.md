@@ -488,7 +488,7 @@ asking.
 `headwork wait --checks <N|URL> --merge`, run with `run_in_background`, is the one way to wait for a pull request's
 checks and merge it. It merges with a merge commit pinned to the head seen at the start (`gh pr merge --merge
 --match-head-commit`) and reads the task's merge mode and the user's unanswered comments at the start and again just
-before the merge. `--merge` goes only with `--checks`.
+before the merge; for a loop it also reads the pull request's file list from the host. `--merge` goes only with `--checks`.
 
 | Case | Result |
 |---|---|
@@ -504,7 +504,8 @@ before the merge. `--merge` goes only with `--checks`.
 | The folder is on the pull request's branch with another HEAD | refused at the start: push first |
 | A comment of the user's, new or without a `pr_reply` | exit 3 |
 | `merge: ask` without an answered `Merge` ask | refused (exit 2): wait with plain `--checks`, ask `Merge`, run `--merge` |
-| The project has a `deliver` script | refused (exit 2): run the script |
+| The project has a `deliver` script, and the task is no loop | refused (exit 2): run the script |
+| A loop's pull request changes a path of `[loop] ask_paths`, or the loop is `merge: ask` | refused (exit 2) until a `Merge` ask naming its URL is answered `Good...` |
 | Already merged, or closed unmerged | exit 0, or exit 2 |
 
 With no task (`HEADWORK_TASK` and the session's task both absent) it works on the pull request alone, without comment or

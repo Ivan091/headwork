@@ -1753,7 +1753,7 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
     let merge = args.merge.then(|| {
         wait::Caller::from_env(&store, |project| {
             let config = Home::locate()?.load_config()?;
-            wait::delivery_of(&config, project)
+            wait::settings_of(&config, project)
         })
     });
     let options = Options {

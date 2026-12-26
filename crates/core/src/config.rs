@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ask_paths::DEFAULT_ASK_PATHS;
 use crate::lifecycle::MergePolicy;
 use crate::names::ProjectName;
 use crate::vocabulary::{CloseMode, Effort, FindingId, Model, RuleId, RuleMode, Severity};
@@ -1744,8 +1745,9 @@ impl Default for StandingConfig {
     }
 }
 
-/// `[loop]`: the stops of an improvement loop's cycles, checked at each `loop_cycle` `start`. 0 turns a stop off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// `[loop]`: the stops of an improvement loop's cycles, checked at each `loop_cycle` `start` (0 turns a stop off), and
+/// the paths whose pull requests wait for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LoopConfig {
     /// The most cycles one loop starts in 24 hours.
@@ -1754,6 +1756,9 @@ pub struct LoopConfig {
     pub max_failed: u32,
     /// This many cycles in a row without a better metric stop a measured loop until the user answers.
     pub plateau: u32,
+    /// Path globs a loop's pull request may not change and merge unattended: one that does waits for the user's `Merge`
+    /// answer. `**` spans folders, `*` and `?` stay inside one name. An empty list turns this off.
+    pub ask_paths: Vec<String>,
 }
 
 impl Default for LoopConfig {
@@ -1762,6 +1767,7 @@ impl Default for LoopConfig {
             max_cycles_per_day: 12,
             max_failed: 3,
             plateau: 5,
+            ask_paths: DEFAULT_ASK_PATHS.map(str::to_owned).to_vec(),
         }
     }
 }

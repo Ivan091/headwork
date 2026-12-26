@@ -28,6 +28,7 @@ const LIMITS: LoopConfig = LoopConfig {
     max_cycles_per_day: 12,
     max_failed: 3,
     plateau: 2,
+    ask_paths: Vec::new(),
 };
 
 struct World {
@@ -116,7 +117,7 @@ fn new_task(
 }
 
 impl World {
-    fn start_with(&mut self, limits: LoopConfig) -> StartOutcome {
+    fn start_with(&mut self, limits: &LoopConfig) -> StartOutcome {
         let start = CycleStart {
             task: self.task,
             session: None,
@@ -130,7 +131,7 @@ impl World {
     }
 
     fn start(&mut self) -> LoopCycle {
-        match self.start_with(LIMITS) {
+        match self.start_with(&LIMITS) {
             StartOutcome::Started(cycle) => *cycle,
             other @ (StartOutcome::Refused(_) | StartOutcome::Stopped { .. }) => {
                 unreachable!("not started: {other:?}")
@@ -139,7 +140,7 @@ impl World {
     }
 
     fn refusal(&mut self) -> StartRefusal {
-        match self.start_with(LIMITS) {
+        match self.start_with(&LIMITS) {
             StartOutcome::Refused(refusal) => refusal,
             other @ (StartOutcome::Started(_) | StartOutcome::Stopped { .. }) => {
                 unreachable!("not refused: {other:?}")
@@ -148,7 +149,7 @@ impl World {
     }
 
     fn stopped(&mut self) -> (LoopStop, StopBlock) {
-        match self.start_with(LIMITS) {
+        match self.start_with(&LIMITS) {
             StartOutcome::Stopped { stop, block, .. } => (stop, block),
             other @ (StartOutcome::Started(_) | StartOutcome::Refused(_)) => {
                 unreachable!("not stopped: {other:?}")
@@ -306,7 +307,7 @@ fn a_start_is_refused_on_what_the_store_holds_and_writes_only_the_refusal() {
         ..LIMITS
     };
     assert_eq!(
-        w.start_with(daily),
+        w.start_with(&daily),
         StartOutcome::Refused(StartRefusal::DailyCap(1))
     );
 
@@ -345,12 +346,12 @@ fn only_the_cycles_of_the_last_day_count_against_the_cap() {
             .unwrap()
     };
     w.fail(2);
-    assert_eq!(w.start_with(daily), capped);
+    assert_eq!(w.start_with(&daily), capped);
     assert_eq!(backdate("-23 hours"), 1);
-    assert_eq!(w.start_with(daily), capped, "23 hours ago counts");
+    assert_eq!(w.start_with(&daily), capped, "23 hours ago counts");
     assert_eq!(backdate("-25 hours"), 1);
     assert!(
-        matches!(w.start_with(daily), StartOutcome::Started(_)),
+        matches!(w.start_with(&daily), StartOutcome::Started(_)),
         "25 hours ago does not"
     );
     drop(w);
@@ -387,7 +388,7 @@ fn a_loop_started_again_on_the_item_keeps_its_cycles() {
         ..LIMITS
     };
     assert_eq!(
-        w.start_with(daily),
+        w.start_with(&daily),
         StartOutcome::Refused(StartRefusal::DailyCap(3)),
         "the day's cap"
     );
@@ -431,7 +432,7 @@ fn a_stop_is_recorded_blocks_the_item_and_stands_whatever_the_limits_become() {
         ..LIMITS
     };
     assert!(
-        matches!(w.start_with(raised), StartOutcome::Stopped { stop: now, .. } if now == stop),
+        matches!(w.start_with(&raised), StartOutcome::Stopped { stop: now, .. } if now == stop),
         "still stopped"
     );
     let done = w.store.continue_loop(w.item, Actor::User).unwrap();
@@ -690,7 +691,7 @@ fn a_task_without_a_loop_or_an_item_has_no_cycles() {
 #[test]
 fn the_loop_turn_says_whether_the_next_cycle_may_start() {
     let mut w = world(None, None);
-    let turn = |w: &World| w.store.loop_turn(w.task, LIMITS).unwrap();
+    let turn = |w: &World| w.store.loop_turn(w.task, &LIMITS).unwrap();
     assert_eq!(turn(&w), Some(LoopTurn::Next));
     w.start();
     assert_eq!(turn(&w), Some(LoopTurn::Open(1)));
@@ -713,7 +714,7 @@ fn a_block_of_somebody_elses_holds_the_loop_turn() {
     };
     let block = BacklogMove::new(target, BacklogActor::User, Actor::User, true);
     w.store.move_backlog_item(w.item, &block).unwrap();
-    let turn = |w: &World| w.store.loop_turn(w.task, LIMITS).unwrap();
+    let turn = |w: &World| w.store.loop_turn(w.task, &LIMITS).unwrap();
     assert_eq!(turn(&w), Some(LoopTurn::Held), "no cycle open");
     w.start();
     assert_eq!(turn(&w), Some(LoopTurn::Held), "a cycle open");
@@ -728,7 +729,7 @@ fn a_recorded_stop_holds_the_loop_turn_on_an_unblocked_item_too() {
     w.store.move_backlog_item(w.item, &unblock).unwrap();
     assert_eq!(w.block(), None, "unblocked");
     assert_eq!(
-        w.store.loop_turn(w.task, LIMITS).unwrap(),
+        w.store.loop_turn(w.task, &LIMITS).unwrap(),
         Some(LoopTurn::Held)
     );
 }
@@ -737,7 +738,11 @@ fn a_recorded_stop_holds_the_loop_turn_on_an_unblocked_item_too() {
 fn a_task_that_is_not_a_kept_loop_has_no_loop_turn() {
     let mut w = world(None, None);
     let other = new_task(&mut w.store, &w.config, "plain", TaskShape::Lead, None);
-    assert_eq!(w.store.loop_turn(other, LIMITS).unwrap(), None, "no loop");
+    assert_eq!(w.store.loop_turn(other, &LIMITS).unwrap(), None, "no loop");
     w.store.clear_task_keep(w.task, "tab", Actor::User).unwrap();
-    assert_eq!(w.store.loop_turn(w.task, LIMITS).unwrap(), None, "released");
+    assert_eq!(
+        w.store.loop_turn(w.task, &LIMITS).unwrap(),
+        None,
+        "released"
+    );
 }

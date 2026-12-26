@@ -9,6 +9,7 @@ crates/headwork/tests/console_mcp.rs 1
 crates/headwork/tests/digest.rs 2
 crates/headwork/tests/doctor.rs 4
 crates/headwork/tests/hooks.rs 12
+crates/headwork/tests/loop_cycle.rs 1
 crates/headwork/tests/park_resume.rs 3
 crates/headwork/tests/pr_comments_batched.rs 4
 crates/headwork/tests/relay.rs 1

@@ -922,3 +922,79 @@ fn an_unblock_by_headwork_or_of_another_block_leaves_the_stop() {
         assert!(stop.is_some(), "the user answered another question");
     }
 }
+
+impl World {
+    /// What the `PreToolUse` hook answers a Bash command of the loop's session: its exit code and its reason.
+    fn bash(&mut self, command: &str) -> (u8, String) {
+        let temp = self.dir.path().join("temp");
+        let env = HookEnv {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            git: &NoGit,
+            prs: &self.prs,
+            exe: Path::new(EXE),
+            temp: &temp,
+            slots: &self.slots,
+        };
+        let input = json!({ "tool_name": "Bash", "tool_input": { "command": command } });
+        let reply = run_hook(
+            &mut self.store,
+            &env,
+            HookEvent::PreToolUse,
+            SESSION,
+            &input,
+        )
+        .unwrap();
+        (reply.exit, reply.stderr.unwrap_or_default())
+    }
+}
+
+#[test]
+fn a_loop_never_merges_with_gh_whatever_the_user_answered() {
+    let mut w = world("", Some(spec()));
+    let url = w.open_pr(w.task, 4);
+    let ask = headwork_store::NewAsk {
+        task_id: Some(w.task),
+        session_id: None,
+        kind: headwork_core::AskKind::Review,
+        question: format!("Merge {url}?"),
+        options: vec!["Good, merge".to_owned()],
+        header: Some("Merge".to_owned()),
+    };
+    let id = w.store.open_ask(&ask, Actor::Hook).unwrap();
+    w.store.answer_ask(id, "Good, merge", Actor::Hook).unwrap();
+    let refused = w.bash("gh pr merge 4 --merge");
+    assert_eq!(refused.0, 2, "enforced by its mode: {refused:?}");
+    assert!(refused.1.contains("merge-loop-unchecked"), "{refused:?}");
+    let waits = w.bash("headwork wait --checks 4 --merge");
+    assert!(!waits.1.contains("merge-loop-unchecked"), "{waits:?}");
+}
+
+#[test]
+fn an_unanswered_comment_does_not_open_another_way_to_merge_a_loop() {
+    let mut w = world("", Some(spec()));
+    w.open_pr(w.task, 4);
+    let pr_id = w.store.prs_to_poll(36500).unwrap()[0].pr_id;
+    let seen = headwork_store::SeenComment {
+        gh_id: "IC_1",
+        database_id: Some(1),
+        kind: headwork_core::pr_comments::CommentKind::Issue,
+        thread_id: None,
+        resolved: false,
+        author: "me",
+        body: "please rename",
+        path: None,
+        line: None,
+        created_at: "2026-12-01T10:00:00Z",
+        edited_at: None,
+        review_id: None,
+        counting: headwork_core::pr_comments::Counting::Counts,
+    };
+    w.store
+        .record_pr_comment(pr_id, &seen, Actor::Tick)
+        .unwrap();
+    let refused = w.bash("gh pr merge 4 --merge");
+    assert_eq!(refused.0, 2, "{refused:?}");
+    assert!(refused.1.contains("merge-loop-unchecked"), "{refused:?}");
+}

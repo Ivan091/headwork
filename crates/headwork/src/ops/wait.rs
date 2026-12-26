@@ -13,6 +13,7 @@ use headwork_adapters::git::{GitHost, MergeAnswer, PrInfo};
 use headwork_adapters::proc;
 use headwork_adapters::runtime::{ENV_SESSION, ENV_TASK};
 use headwork_adapters::spawn::Logged as _;
+use headwork_core::ask_paths::ask_path;
 use headwork_core::config::{Config, Delivery};
 use headwork_core::guard::{MergeAsk, merge_ask, repo_from_url};
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
@@ -22,7 +23,7 @@ use headwork_core::wait::{
     WaitedOn, checks_settled, job_over, merge_step, pr_merged, refusal, review_settled,
     task_merged,
 };
-use headwork_core::{Actor, Mergeable, ProjectName, PullState, ReviewDecision};
+use headwork_core::{Actor, MergeMode, Mergeable, ProjectName, PullState, ReviewDecision};
 use headwork_store::{PrSeen, Store, TaskId};
 
 /// Exit code: the event happened.
@@ -48,6 +49,8 @@ pub enum Caller {
         task: TaskId,
         /// The project's `deliver` command.
         deliver: Option<String>,
+        /// `[loop] ask_paths`, read by a loop's merge.
+        ask_paths: Vec<String>,
     },
     /// A fact about the task could not be read, so nothing is merged.
     Unreadable(String),
@@ -61,7 +64,7 @@ impl Caller {
         store: &Store,
         task: Option<&str>,
         session: Option<&str>,
-        deliver_of: impl FnOnce(&ProjectName) -> Result<Option<String>>,
+        settings_of: impl FnOnce(&ProjectName) -> Result<MergeSettings>,
     ) -> Self {
         let found = || -> Result<Self> {
             let named = task
@@ -91,8 +94,12 @@ impl Caller {
             let Some(id) = named.or(recorded) else {
                 return Ok(Self::Alone);
             };
-            let deliver = deliver_of(store.task(id)?.project())?;
-            Ok(Self::Task { task: id, deliver })
+            let MergeSettings { deliver, ask_paths } = settings_of(store.task(id)?.project())?;
+            Ok(Self::Task {
+                task: id,
+                deliver,
+                ask_paths,
+            })
         };
         found().unwrap_or_else(|error| Self::Unreadable(format!("{error:#}")))
     }
@@ -101,11 +108,11 @@ impl Caller {
     #[must_use]
     pub fn from_env(
         store: &Store,
-        deliver_of: impl FnOnce(&ProjectName) -> Result<Option<String>>,
+        settings_of: impl FnOnce(&ProjectName) -> Result<MergeSettings>,
     ) -> Self {
         let task = std::env::var(ENV_TASK).ok();
         let session = std::env::var(ENV_SESSION).ok();
-        Self::resolve(store, task.as_deref(), session.as_deref(), deliver_of)
+        Self::resolve(store, task.as_deref(), session.as_deref(), settings_of)
     }
 }
 
@@ -413,18 +420,30 @@ fn look(
     })
 }
 
-/// The project's delivery command, which `--merge` leaves the merge to.
+/// What the config says about a task's merge.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeSettings {
+    /// The project's `deliver` command.
+    pub deliver: Option<String>,
+    /// `[loop] ask_paths`.
+    pub ask_paths: Vec<String>,
+}
+
+/// The [`MergeSettings`] of `project`.
 ///
 /// # Errors
 ///
-/// Fails when the config does not name the project.
-pub fn delivery_of(config: &Config, project: &ProjectName) -> Result<Option<String>> {
+/// Fails when the config has no such project.
+pub fn settings_of(config: &Config, project: &ProjectName) -> Result<MergeSettings> {
     let found = config
         .project(project)
         .ok_or_else(|| anyhow::anyhow!("project {project} is not in the config"))?;
-    Ok(match &found.deliver {
-        Delivery::Command(command) => Some(command.clone()),
-        Delivery::Pr => None,
+    Ok(MergeSettings {
+        deliver: match &found.deliver {
+            Delivery::Command(command) => Some(command.clone()),
+            Delivery::Pr => None,
+        },
+        ask_paths: config.loop_limits.ask_paths.clone(),
     })
 }
 
@@ -472,7 +491,8 @@ fn tell_comments(
 }
 
 /// The merge rules of the calling task, read anew: a delivery script, the user's comments without a `pr_reply` and the
-/// `Merge` answer of `merge: ask`.
+/// `Merge` answer of `merge: ask`. A loop's merge mode is [`held_loop`]'s to read, which knows the pull request, and a
+/// loop merges here whatever its project delivers with.
 fn held(
     store: &mut Store,
     caller: &Caller,
@@ -483,9 +503,15 @@ fn held(
     let (task, deliver) = match caller {
         Caller::Alone => return Ok(None),
         Caller::Unreadable(why) => return refuse(err, why),
-        Caller::Task { task, deliver } => (*task, deliver),
+        Caller::Task { task, deliver, .. } => (*task, deliver),
     };
-    if let Some(script) = deliver {
+    let looping = match store.loop_of(task) {
+        Ok(owner) => owner.is_some(),
+        Err(error) => return refuse(err, &format!("could not read the merge rules: {error}")),
+    };
+    if let Some(script) = deliver
+        && !looping
+    {
         return refuse(
             err,
             &format!("this project merges with `{script}`: run it instead"),
@@ -505,12 +531,16 @@ fn held(
     if !comments.is_empty() {
         return tell_comments(store, &comments, out).map(Some);
     }
+    if looping {
+        return Ok(None);
+    }
     match merge_ask(mode, Ok(answered), Ok(0)) {
         MergeAsk::Clear => Ok(None),
         MergeAsk::Unanswered
         | MergeAsk::Unread(_)
         | MergeAsk::Comments(_)
-        | MergeAsk::CommentsUnread(_) => refuse(
+        | MergeAsk::CommentsUnread(_)
+        | MergeAsk::LoopUnchecked => refuse(
             err,
             &format!(
                 "this task's merge mode is `ask`: wait with `headwork wait --checks {}`, then ask the user with a `Merge` \
@@ -519,6 +549,52 @@ fn held(
             ),
         ),
     }
+}
+
+/// Holds a loop's merge of the pull request `seen` until a `Merge` answer names it: always on `merge: ask`, else when it
+/// changes a path of `[loop] ask_paths`. A file list the host cannot give is a failed look, never "no risky path".
+fn held_loop(
+    store: &Store,
+    git: &dyn GitHost,
+    caller: &Caller,
+    seen: &PrInfo,
+    err: &mut impl Write,
+) -> Result<Ended> {
+    let Caller::Task {
+        task, ask_paths, ..
+    } = caller
+    else {
+        return Ok(None);
+    };
+    let facts = store.loop_of(*task).and_then(|owner| {
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        let answered = store.loop_merge_answered(owner, *task, &seen.url)?;
+        Ok(Some((answered, store.task(*task)?.merge)))
+    });
+    let mode = match facts {
+        Ok(None | Some((true, _))) => return Ok(None),
+        Ok(Some((false, mode))) => mode,
+        Err(error) => return refuse(err, &format!("could not read the merge rules: {error}")),
+    };
+    let why = if mode == MergeMode::Ask {
+        "this loop's merge mode is `ask`".to_owned()
+    } else {
+        let files = git.pr_files(&seen.url)?;
+        let Some(path) = ask_path(&files, ask_paths) else {
+            return Ok(None);
+        };
+        format!("this loop's pull request changes `{path}`, a path of `[loop] ask_paths`")
+    };
+    refuse(
+        err,
+        &format!(
+            "{why}: ask the user with a `Merge` question that names {}, and run this wait again once they answer \
+             `Good, merge`",
+            seen.url
+        ),
+    )
 }
 
 /// What one `git` run in the folder said; `Err` when it did not start or exited with a failure.
@@ -633,6 +709,9 @@ fn merge_look(
             let Some(start) = head.clone() else {
                 return refuse(err, "the host names no head commit to pin the merge to");
             };
+            if let Some(code) = held_loop(store, git, caller, &seen, err)? {
+                return Ok(Some(code));
+            }
             merging.pinned = Some(start.clone());
             start
         }
@@ -665,6 +744,9 @@ fn merge_look(
         }
         MergeStep::Merge => {
             if let Some(code) = held(store, caller, pr, out, err)? {
+                return Ok(Some(code));
+            }
+            if let Some(code) = held_loop(store, git, caller, &seen, err)? {
                 return Ok(Some(code));
             }
             match merge_now(store, git, task, seen, &start, out, err)? {

@@ -1400,7 +1400,12 @@ fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
         .unanswered_pr_comments(task.id)
         .map(|rows| rows.len())
         .map_err(|error| error.to_string());
-    headwork_core::guard::merge_ask(task.merge, answered, comments)
+    let verdict = headwork_core::guard::merge_ask(task.merge, answered, comments);
+    match (store.loop_of(task.id), verdict) {
+        (Ok(Some(_)), _) => MergeAsk::LoopUnchecked,
+        (Ok(None), verdict) => verdict,
+        (Err(error), _) => MergeAsk::Unread(error.to_string()),
+    }
 }
 
 /// The paths outside its folder a task may write: its project's `extra_writable` for its kind, and the files its brief
