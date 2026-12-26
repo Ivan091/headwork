@@ -126,7 +126,7 @@ pub enum ReportExport {
     Current,
     /// The file is missing or holds what headwork last wrote: write the body.
     Write,
-    /// The file changed by hand since headwork last wrote it: keep a copy, then write the body.
+    /// The file changed by hand since headwork last wrote it, or holds another owner's text: keep a copy, then write.
     BackUpThenWrite,
 }
 
@@ -134,17 +134,19 @@ pub enum ReportExport {
 ///
 /// `on_disk` is the hash of the file now (`None` when there is no file), `stored` the hash of the stored body, and
 /// `last_written` the hash of what headwork wrote there last (`None` when it never wrote it). A file headwork never wrote
-/// that differs from the body is kept as a copy too.
+/// that differs from the body is kept as a copy too, and so is one whose last text came from another item or another kind
+/// of output (`another_owner`).
 #[must_use]
 pub fn report_export(
     on_disk: Option<&str>,
     stored: &str,
     last_written: Option<&str>,
+    another_owner: bool,
 ) -> ReportExport {
     match on_disk {
         None => ReportExport::Write,
         Some(found) if found == stored => ReportExport::Current,
-        Some(found) if Some(found) == last_written => ReportExport::Write,
+        Some(found) if Some(found) == last_written && !another_owner => ReportExport::Write,
         Some(_) => ReportExport::BackUpThenWrite,
     }
 }
@@ -233,23 +235,22 @@ mod tests {
 
     #[test]
     fn report_export_table() {
+        use ReportExport::{BackUpThenWrite, Current, Write};
         let cases = [
-            (None, "s", None, ReportExport::Write),
-            (Some("s"), "s", None, ReportExport::Current),
-            (Some("old"), "s", Some("old"), ReportExport::Write),
-            (
-                Some("hand"),
-                "s",
-                Some("old"),
-                ReportExport::BackUpThenWrite,
-            ),
-            (Some("hand"), "s", None, ReportExport::BackUpThenWrite),
+            (None, "s", None, false, Write),
+            (None, "s", Some("old"), true, Write),
+            (Some("s"), "s", None, false, Current),
+            (Some("s"), "s", Some("old"), true, Current),
+            (Some("old"), "s", Some("old"), false, Write),
+            (Some("old"), "s", Some("old"), true, BackUpThenWrite),
+            (Some("hand"), "s", Some("old"), false, BackUpThenWrite),
+            (Some("hand"), "s", None, false, BackUpThenWrite),
         ];
-        for (on_disk, stored, last, expected) in cases {
+        for (on_disk, stored, last, another, expected) in cases {
             assert_eq!(
-                report_export(on_disk, stored, last),
+                report_export(on_disk, stored, last, another),
                 expected,
-                "{on_disk:?} {stored} {last:?}"
+                "{on_disk:?} {stored} {last:?} {another}"
             );
         }
     }

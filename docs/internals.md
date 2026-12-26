@@ -568,8 +568,10 @@ grill answers do (`ops::analysis::ANSWERS_OUTPUT_TITLE`, rebuilt by the `AskUser
 `headwork backlog output add|list` reach them. The MCP `item_show` is compact (`ops::item_digest`): history only on `include`, the rest counted under `omitted`; it trims outputs (`ops::outputs::OutputsDigest`): current ones carry facts and `body_chars` (a 400-character `excerpt` on `include`), replaced ones (on `include`) facts and `body_chars`, children's ones id, kind, title and item id; `item_output_add` answers with the stored output's facts, `body_chars` and the `replaced` id. The CLI keeps the full bodies. A `preview` or `render` records the size, SHA-256 and media type of its file
 in `meta` when it is added and is marked `missing` by the readers when the file is gone (`ops::outputs::file_facts`,
 `mark_missing`); a `Merge` ask attaches the file it sent as a `preview` of the task's item
-(`ops::outputs::attach_review_preview`, called from the `AskUserQuestion` hook), deduplicated by hash. A body is exported only under `[hooks] brief_writable`, and a hand-edited file
-is copied to `<home>/output-backups` first. `docs/backlog.md`, section 19, "Outputs stored on a ticket";
+(`ops::outputs::attach_review_preview`, called from the `AskUserQuestion` hook), deduplicated by hash. A body is exported only under `[hooks] brief_writable`, and a hand-edited file,
+or one whose last text came from another item or kind, is copied to `<home>/output-backups` first. Which file holds an
+exploration's own report is one rule (`ops::outputs::granted_file`): never the plan of the item's epic, which `done`
+stores on the epic when edited. `docs/backlog.md`, section 19, "Outputs stored on a ticket";
 `docs/decisions/2026-12-01-item-outputs.md`, `docs/decisions/2026-12-01-preview-outputs-by-path.md`.
 
 Decisions and review outcomes (migration 0042): answering an ask stores a `decision` output on its task's item

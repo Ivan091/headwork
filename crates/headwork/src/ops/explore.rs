@@ -294,7 +294,8 @@ fn stored_report(store: &Store, task: &Task) -> Result<Option<String>> {
     }))
 }
 
-/// `Missing` while the explorer's report has an `Open questions` heading and no ask of the task was answered yet.
+/// `Missing` while the file its brief grants or the explorer's stored report has an `Open questions` heading and no ask of
+/// the task was answered yet.
 ///
 /// # Errors
 ///
@@ -305,11 +306,12 @@ pub fn open_questions_precondition(
     task: &Task,
 ) -> Result<Precondition> {
     let from_file = report_path(env, task).and_then(|path| std::fs::read_to_string(path).ok());
-    let report = match from_file {
-        Some(report) => report,
-        None => stored_report(store, task)?.unwrap_or_default(),
-    };
-    if !has_open_questions(&report) {
+    let stored = stored_report(store, task)?;
+    if ![from_file, stored]
+        .iter()
+        .flatten()
+        .any(|report| has_open_questions(report))
+    {
         return Ok(Precondition::NotRequired);
     }
     if store.answered_ask_count(task.id)? > 0 {

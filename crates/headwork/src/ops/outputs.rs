@@ -58,7 +58,7 @@ pub enum Exported {
     Written {
         /// The file.
         path: String,
-        /// The copy of the hand edit it replaced.
+        /// The copy of a hand edit or of another owner's text it replaced.
         backup: Option<String>,
     },
 }
@@ -72,7 +72,7 @@ pub fn exported_line(exported: &Exported) -> String {
         Exported::Written {
             path,
             backup: Some(backup),
-        } => format!("wrote {path}; its hand edit is kept at {backup}"),
+        } => format!("wrote {path}; its earlier text is kept at {backup}"),
     }
 }
 
@@ -596,7 +596,8 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
 /// Writes a stored output's body to its path.
 ///
 /// Nothing when the file already holds it, a plain write when the file is
-/// missing or holds what headwork wrote last, and a copy to [`OUTPUT_BACKUP_DIR`] first when it changed by hand.
+/// missing or holds what headwork wrote last for this item and kind, and a copy to [`OUTPUT_BACKUP_DIR`] first when it
+/// changed by hand or its last text came from another item or another kind of output.
 ///
 /// # Errors
 ///
@@ -616,7 +617,10 @@ pub fn export(store: &Store, home: &Home, output: &ItemOutput) -> Result<Exporte
     };
     let stored = content_hash(&output.body);
     let last = store.output_export_hash(path)?;
-    let plan = report_export(on_disk.as_deref(), &stored, last.as_deref());
+    let another_owner = store
+        .last_exported_output(path)?
+        .is_some_and(|held| held.item_id != output.item_id || held.kind != output.kind);
+    let plan = report_export(on_disk.as_deref(), &stored, last.as_deref(), another_owner);
     if plan == ReportExport::Current {
         store.record_output_export(path, output.id, &stored)?;
         return Ok(Exported::Current {
@@ -733,10 +737,51 @@ pub fn store_desk_plan(
     Ok(added.output)
 }
 
+/// What the file granted by a task's brief is to its report on an item.
+#[derive(Debug)]
+enum Granted {
+    /// The file of the task's own report.
+    Report(String),
+    /// The plan file of the epic the item is a child of.
+    EpicPlan { path: String, epic: i64 },
+    /// A file that holds the text of another item's output, or of another kind of output of this item.
+    Taken(String),
+}
+
+/// The one rule for which file holds a task's own report: the file its brief grants, unless that is the plan of the epic
+/// `item` belongs to or holds a current output that is not this report's. `None` when the brief grants no file.
+fn granted_file(store: &Store, env: &Env<'_>, task: &Task, item: i64) -> Result<Option<Granted>> {
+    let Some(path) = report_path(env, task).and_then(|path| normal_path(env.home, &path)) else {
+        return Ok(None);
+    };
+    if let Some(parent) = store.backlog_item(item)?.parent {
+        let epic = store.backlog_item(parent)?;
+        let plan = super::epic::epic_plan_file(env, &epic);
+        if epic.kind == ItemKind::Epic && normal_path(env.home, &plan).as_ref() == Some(&path) {
+            return Ok(Some(Granted::EpicPlan {
+                path,
+                epic: epic.id,
+            }));
+        }
+    }
+    let taken = store.current_outputs_at(&path)?.iter().any(|output| {
+        if output.item_id == item {
+            output.kind != OutputKind::Report.as_str()
+        } else {
+            output.kind.parse().is_ok_and(carries_text)
+        }
+    });
+    Ok(Some(if taken {
+        Granted::Taken(path)
+    } else {
+        Granted::Report(path)
+    }))
+}
+
 /// The file a body-only `report` of an exploration on `item` is exported to.
 ///
-/// The `Writes:` file of its brief when it has one (not for an analyzer, whose file is its plan, nor when the item holds
-/// a non-report output at that path), else
+/// The `Writes:` file of its brief when it is the task's own report file (not for an analyzer, whose file is its plan, nor
+/// for the plan of the item's epic, nor a file that holds another item's or another kind of output), else
 /// `<home>/reports/<item id>-<slug of the title>.md` (so reports with other titles do not replace each other, and one with
 /// the same title is a new version; never committed); `None` for a task that is not an exploration.
 ///
@@ -753,20 +798,10 @@ pub fn explorer_report_path(
     if !super::explore::is_explorer(task) {
         return Ok(None);
     }
-    let analyzer = store.is_analyzer(item, task.id)?;
-    let held = store.item_outputs(item)?.current;
-    let own = store.task_items(task.id.0)?.contains(item);
-    let writes = report_path(env, task)
-        .filter(|_| own)
-        .and_then(|path| normal_path(env.home, &path))
-        .filter(|path| {
-            !analyzer
-                && !held.iter().any(|output| {
-                    output.kind != OutputKind::Report.as_str()
-                        && output.path.as_deref() == Some(path.as_str())
-                })
-        });
-    if let Some(path) = writes {
+    if store.task_items(task.id.0)?.contains(item)
+        && !store.is_analyzer(item, task.id)?
+        && let Some(Granted::Report(path)) = granted_file(store, env, task, item)?
+    {
         return Ok(Some(path));
     }
     Ok(Some(format!(
@@ -898,9 +933,11 @@ pub fn store_file_output(
 /// Stores an exploration's report at its `done`.
 ///
 /// The text of the `Writes:` file of its brief, as a `report` output on
-/// the item the task works on, then exports the stored body back to the file. Nothing for a task that is not an
-/// exploration, has no single item, no report file, or whose file is missing, empty or already stored as it is; an
-/// analyzer's plan is stored at `analysis_finish` instead. `done` treats a failure as a warning, never as a refusal.
+/// the item the task works on, then exports the stored body back to the file. When that file is the plan of the item's
+/// epic, an edited text is stored as a new version on the epic instead, never on the item. Nothing for a task that is not
+/// an exploration, has no single item, no report file, or whose file is missing, empty, already stored as it is or holds
+/// the text of another item's output; an analyzer's plan is stored at `analysis_finish` instead. `done` treats a failure
+/// as a warning, never as a refusal.
 ///
 /// # Errors
 ///
@@ -919,10 +956,20 @@ pub fn store_exploration_report(
     if store.is_analyzer(item, task.id)? {
         return Ok(None);
     }
-    let Some(path) = report_path(env, task).and_then(|path| normal_path(env.home, &path)) else {
-        return Ok(None);
+    let path = match granted_file(store, env, task, item)? {
+        None => return Ok(None),
+        Some(Granted::EpicPlan { path, epic }) => {
+            return store_epic_plan(store, env, task, epic, &path);
+        }
+        Some(Granted::Report(path) | Granted::Taken(path)) => path,
     };
     if !Path::new(&path).exists() {
+        return Ok(None);
+    }
+    let held_elsewhere = holds_text_of(store, &path, &read_text(&path)?, |output| {
+        output.item_id != item || output.kind != OutputKind::Report.as_str()
+    })?;
+    if held_elsewhere {
         return Ok(None);
     }
     store_file_output(
@@ -934,6 +981,76 @@ pub fn store_exploration_report(
         OutputKind::Report,
         EXPLORATION_REPORT_TITLE,
     )
+}
+
+/// Whether a current output at `path` that `of` picks already has `text`.
+fn holds_text_of(
+    store: &Store,
+    path: &str,
+    text: &str,
+    of: impl Fn(&ItemOutput) -> bool,
+) -> Result<bool> {
+    let hash = content_hash(text);
+    Ok(store
+        .current_outputs_at(path)?
+        .iter()
+        .any(|output| of(output) && content_hash(&output.body) == hash))
+}
+
+/// Stores the edited plan file of `epic` as a new version on the epic, with the kind, title and meta of the epic's current
+/// output at that path, else as its analysis plan. Nothing when the file is missing or empty, or the epic already holds
+/// its text at that path or in an output without one (a plan kept in the home is stored with no path), or the text is
+/// another item's report written there.
+fn store_epic_plan(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    epic: i64,
+    path: &str,
+) -> Result<Option<Added>> {
+    if !Path::new(path).exists() {
+        return Ok(None);
+    }
+    let body = read_text(path)?;
+    let hash = content_hash(&body);
+    let current = store.item_outputs(epic)?.current;
+    let unchanged = current.iter().any(|output| {
+        output.path.as_deref().is_none_or(|held| held == path) && content_hash(&output.body) == hash
+    });
+    let another_report = holds_text_of(store, path, &body, |output| {
+        output.item_id != epic && output.kind == OutputKind::Report.as_str()
+    })?;
+    if body.trim().is_empty() || unchanged || another_report {
+        return Ok(None);
+    }
+    let held = current
+        .iter()
+        .find(|output| output.path.as_deref() == Some(path));
+    let kind = match held {
+        Some(output) => output.kind.parse()?,
+        None => OutputKind::Plan,
+    };
+    let report_env = Env {
+        actor: Actor::Worker,
+        ..*env
+    };
+    let added = add(
+        store,
+        &report_env,
+        &OutputRequest {
+            item_id: epic,
+            task_id: Some(task.id.0),
+            kind,
+            title: held.map_or(ANALYSIS_PLAN_TITLE, |output| output.title.as_str()),
+            body: Some(&body),
+            path: Some(path),
+            url: None,
+            meta: held.map(|output| &output.meta),
+            created_by: &task.name.to_string(),
+            replaces: headwork_store::Replaces::ByKind,
+        },
+    )?;
+    Ok(Some(added))
 }
 
 /// Stores what a task wrote at its `done`, on the item its brief names in its first line as `Backlog #<id>`, else the one item it works on.

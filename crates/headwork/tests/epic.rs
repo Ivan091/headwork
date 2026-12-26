@@ -20,6 +20,7 @@ use headwork::ops::rules::{
 };
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
+use headwork_core::backlog::OutputKind;
 use headwork_core::backlog::{BacklogStatus, BlockReason, ItemStatus};
 use headwork_core::guard::ask::Precondition;
 use headwork_core::lifecycle::{SessionFacts, Trigger};
@@ -531,9 +532,7 @@ fn an_analysis_without_a_brief_writable_folder_keeps_its_file_in_the_home_and_st
             .contains("## Risks")
     );
     let outputs = w.store.item_outputs(id).unwrap();
-    let plan = outputs
-        .newest(headwork_core::backlog::OutputKind::Plan)
-        .unwrap();
+    let plan = outputs.newest(OutputKind::Plan).unwrap();
     assert_eq!(plan.path, None, "a home-local file is not exported");
     assert!(plan.body.contains("## Summary\n\nSmall."), "{}", plan.body);
     assert_eq!(plan.meta["summary"], json!("Small."));
@@ -576,9 +575,7 @@ fn an_analysis_with_a_root_stays_in_the_home_and_stores_meta_too() {
     assert_eq!(finished["plan_file"], json!(path));
     assert!(Path::new(&path).is_file());
     let outputs = w.store.item_outputs(id).unwrap();
-    let plan = outputs
-        .newest(headwork_core::backlog::OutputKind::Plan)
-        .unwrap();
+    let plan = outputs.newest(OutputKind::Plan).unwrap();
     assert_eq!(plan.path, None, "a home file is not exported");
     assert_eq!(plan.meta["summary"], json!("Small."));
     assert!(
@@ -614,7 +611,7 @@ fn a_go_without_a_brief_writable_folder_spawns_a_task_that_names_the_stored_plan
         .store
         .item_outputs(id)
         .unwrap()
-        .newest(headwork_core::backlog::OutputKind::Plan)
+        .newest(OutputKind::Plan)
         .unwrap()
         .id;
     let spawned = w.store.backlog_item(id).unwrap().task.unwrap().name;
@@ -2386,9 +2383,7 @@ fn an_explorers_done_stores_its_report_file_as_a_report_output_on_its_item() {
     let (is_error, text) = w.worker("demo-look", "done", &json!({ "summary": "looked" }));
     assert!(!is_error, "{text}");
     let outputs = w.store.item_outputs(item).unwrap();
-    let report = outputs
-        .newest(headwork_core::backlog::OutputKind::Report)
-        .unwrap();
+    let report = outputs.newest(OutputKind::Report).unwrap();
     assert_eq!(
         report.body, "# Findings\n\nThe cache is cold.\n",
         "the body is the file text"
@@ -2516,9 +2511,7 @@ fn a_non_explore_task_stores_its_writes_file_as_a_report_at_done() {
     assert!(!is_error, "{text}");
     assert_eq!(reports(&w, item), 1, "the Writes: file is a report row");
     let outputs = w.store.item_outputs(item).unwrap();
-    let report = outputs
-        .newest(headwork_core::backlog::OutputKind::Report)
-        .unwrap();
+    let report = outputs.newest(OutputKind::Report).unwrap();
     assert_eq!(
         report.path.as_deref(),
         Some(path.as_str()),
@@ -2640,9 +2633,7 @@ fn analysis_finish_stores_the_plan_file_as_a_plan_output() {
     );
     let path = finished["plan_file"].as_str().unwrap().to_owned();
     let outputs = w.store.item_outputs(id).unwrap();
-    let plan = outputs
-        .newest(headwork_core::backlog::OutputKind::Plan)
-        .unwrap();
+    let plan = outputs.newest(OutputKind::Plan).unwrap();
     assert_eq!(
         plan.body,
         std::fs::read_to_string(&path).unwrap(),
@@ -2760,9 +2751,7 @@ fn a_linked_exploration_needs_no_writes_line_and_finishes_with_a_stored_report()
     let (is_error, text) = w.worker(name, "done", &json!({ "summary": "looked" }));
     assert!(!is_error, "{text}");
     let outputs = w.store.item_outputs(item).unwrap();
-    let report = outputs
-        .newest(headwork_core::backlog::OutputKind::Report)
-        .unwrap();
+    let report = outputs.newest(OutputKind::Report).unwrap();
     assert_eq!(report.body, "# Findings\n\nThe cache is cold.\n");
     let path = report.path.clone().unwrap();
     assert!(
@@ -4630,4 +4619,287 @@ fn a_planning_explorer_stores_outputs_on_its_epic_and_its_children() {
         is_error && text.contains(&format!("you may add to #{epic}, #{child}")),
         "{text}"
     );
+}
+
+fn every_output(w: &World, item: i64) -> usize {
+    let outputs = w.store.item_outputs(item).unwrap();
+    outputs.current.len() + outputs.history.len()
+}
+
+fn file_text(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+}
+
+/// An `explore` task on a child of an epic whose brief grants the epic's plan file, which holds `# Plan` and is stored on
+/// the epic as `stored`, when given.
+fn explorer_of_a_child(w: &mut World, stored: Option<OutputKind>) -> (i64, i64, String) {
+    let epic = w.add_epic("Measured plan");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Measure it" }),
+    );
+    let child = w.last_item();
+    w.ok("backlog_edit", &json!({ "id": child, "parent": epic }));
+    let held = w.store.backlog_item(epic).unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let plan = headwork::ops::epic::epic_plan_file(&env, &held);
+    std::fs::create_dir_all(Path::new(&plan).parent().unwrap()).unwrap();
+    if let Some(kind) = stored {
+        headwork::ops::outputs::add(
+            &mut w.store,
+            &env,
+            &headwork::ops::outputs::OutputRequest {
+                item_id: epic,
+                task_id: None,
+                kind,
+                title: "The plan",
+                body: Some("# Plan\n"),
+                path: Some(&plan),
+                url: None,
+                meta: Some(&json!({ "summary": "Small." })),
+                created_by: "user",
+                replaces: headwork_store::Replaces::ByKind,
+            },
+        )
+        .unwrap();
+    } else {
+        std::fs::write(&plan, "# Plan\n").unwrap();
+    }
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "measure", "kind": "explore", "backlog": child,
+                 "brief": format!("# Goal: Measure\nWrites: {plan}\n") }),
+    );
+    (epic, child, plan)
+}
+
+fn child_report(w: &mut World, body: &str) -> Value {
+    w.worker_ok(
+        "demo-measure",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": body }),
+    )
+}
+
+fn finish_child(w: &mut World) {
+    w.reported("demo-measure");
+    let (is_error, text) = w.worker("demo-measure", "done", &json!({ "summary": "measured" }));
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Warning"), "{text}");
+}
+
+#[test]
+fn an_epic_childs_report_goes_to_its_own_file_and_leaves_the_plan_alone() {
+    for stored in [Some(OutputKind::Plan), Some(OutputKind::Report), None] {
+        let mut w = world();
+        let (epic, child, plan) = explorer_of_a_child(&mut w, stored);
+        let held = every_output(&w, epic);
+        let added = child_report(&mut w, "# Findings\n");
+        assert_eq!(file_text(&plan), "# Plan\n", "{stored:?}");
+        let path = added["output"]["path"].as_str().unwrap();
+        assert!(
+            path.starts_with(&format!("{}/reports/", w.home_dir())),
+            "{stored:?}: {path}"
+        );
+        assert_eq!(every_output(&w, epic), held, "{stored:?}");
+        assert_eq!(every_output(&w, child), 1, "{stored:?}");
+    }
+}
+
+#[test]
+fn an_epic_childs_done_with_an_unedited_plan_stores_nothing() {
+    for stored in [OutputKind::Plan, OutputKind::Report] {
+        let mut w = world();
+        let (epic, child, _) = explorer_of_a_child(&mut w, Some(stored));
+        child_report(&mut w, "# Findings\n");
+        let before = (every_output(&w, epic), every_output(&w, child));
+        finish_child(&mut w);
+        assert_eq!(
+            (every_output(&w, epic), every_output(&w, child)),
+            before,
+            "{stored}"
+        );
+        let report = w.store.item_outputs(child).unwrap().current;
+        assert_eq!(report[0].body, "# Findings\n", "{stored}");
+    }
+}
+
+#[test]
+fn an_epic_childs_edit_of_the_plan_is_a_new_version_on_the_epic() {
+    for stored in [Some(OutputKind::Plan), Some(OutputKind::Report), None] {
+        let mut w = world();
+        let (epic, child, plan) = explorer_of_a_child(&mut w, stored);
+        child_report(&mut w, "# Findings\n");
+        std::fs::write(&plan, "# Plan, again\n").unwrap();
+        finish_child(&mut w);
+        let outputs = w.store.item_outputs(epic).unwrap();
+        assert_eq!(outputs.current.len(), 1, "{stored:?}");
+        let now = &outputs.current[0];
+        assert_eq!(now.body, "# Plan, again\n", "{stored:?}");
+        assert_eq!(now.kind, stored.unwrap_or(OutputKind::Plan).as_str());
+        let title = stored.map_or("Analysis plan", |_| "The plan");
+        assert_eq!(now.title, title, "{stored:?}");
+        assert_eq!(outputs.history.len(), usize::from(stored.is_some()));
+        if stored.is_some() {
+            assert_eq!(now.meta["summary"], json!("Small."), "{stored:?}");
+        }
+        let report = w.store.item_outputs(child).unwrap().current;
+        assert_eq!(report.len(), 1, "{stored:?}");
+        assert_eq!(report[0].body, "# Findings\n", "{stored:?}");
+    }
+}
+
+#[test]
+fn an_explicit_path_holding_another_items_text_is_backed_up_once() {
+    let mut w = world();
+    let (epic, _, plan) = explorer_of_a_child(&mut w, Some(OutputKind::Plan));
+    let write = |w: &mut World, body: &str| {
+        w.worker_ok(
+            "demo-measure",
+            "item_output_add",
+            &json!({ "kind": "report", "title": "Findings", "body": body, "path": plan }),
+        )
+    };
+    let first = write(&mut w, "# One\n");
+    assert_eq!(file_text(&plan), "# One\n");
+    let backup = first["exported"]["backup"].as_str().unwrap();
+    assert_eq!(file_text(backup), "# Plan\n");
+    let second = write(&mut w, "# Two\n");
+    assert_eq!(file_text(&plan), "# Two\n");
+    assert!(second["exported"]["backup"].is_null(), "{second}");
+    let held = every_output(&w, epic);
+    finish_child(&mut w);
+    assert_eq!(every_output(&w, epic), held);
+    assert_eq!(
+        w.store.item_outputs(epic).unwrap().current[0].body,
+        "# Plan\n"
+    );
+}
+
+#[test]
+fn a_report_over_the_same_items_plan_file_backs_it_up() {
+    let mut w = world();
+    let (_, _, plan) = explorer_of_a_child(&mut w, Some(OutputKind::Plan));
+    let own = Path::new(&plan)
+        .with_file_name("own.md")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut write = |kind: &str, body: &str| {
+        w.worker_ok(
+            "demo-measure",
+            "item_output_add",
+            &json!({ "kind": kind, "title": "Mine", "body": body, "path": own }),
+        )
+    };
+    write("plan", "# Mine\n");
+    let report = write("report", "# Findings\n");
+    let backup = report["exported"]["backup"].as_str().unwrap();
+    assert_eq!(file_text(backup), "# Mine\n");
+}
+
+#[test]
+fn an_epic_childs_done_keeps_a_plan_stored_without_a_path() {
+    let mut w = world();
+    let (epic, _, _) = explorer_of_a_child(&mut w, None);
+    store_output(&mut w, epic, OutputKind::Plan, "# Plan\n", None);
+    child_report(&mut w, "# Findings\n");
+    let held = every_output(&w, epic);
+    finish_child(&mut w);
+    assert_eq!(every_output(&w, epic), held);
+}
+
+fn store_output(w: &mut World, item: i64, kind: OutputKind, body: &str, path: Option<&str>) {
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    headwork::ops::outputs::add(
+        &mut w.store,
+        &env,
+        &headwork::ops::outputs::OutputRequest {
+            item_id: item,
+            task_id: None,
+            kind,
+            title: "Theirs",
+            body: Some(body),
+            path,
+            url: None,
+            meta: None,
+            created_by: "user",
+            replaces: headwork_store::Replaces::ByKind,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_epic_childs_stored_report_with_open_questions_needs_an_answer() {
+    let mut w = world();
+    explorer_of_a_child(&mut w, Some(OutputKind::Plan));
+    child_report(&mut w, "# Findings\n\n## Open questions\n\n1. Why?\n");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let task = w.store.find_task("demo-measure").unwrap().unwrap();
+    let asked = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
+    assert!(matches!(asked, Ok(Precondition::Missing)), "{asked:?}");
+}
+
+/// An exploration whose granted file holds the current report of another item, as `(file, its item, its name)`.
+fn writer_over_another_items_report(w: &mut World) -> (String, i64, String) {
+    let (path, item, name) = spawn_writer(w, "copy", "explore");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Somebody else's" }),
+    );
+    let other = w.last_item();
+    store_output(w, other, OutputKind::Report, "# Theirs\n", Some(&path));
+    (path, item, name)
+}
+
+#[test]
+fn a_report_file_holding_another_items_text_is_not_stored_at_done() {
+    let mut w = world();
+    let (_, item, name) = writer_over_another_items_report(&mut w);
+    assert!(!stored_a_report(&mut w, &name));
+    assert_eq!(reports(&w, item), 0);
+}
+
+#[test]
+fn a_report_without_a_path_never_goes_over_another_items_file() {
+    let mut w = world();
+    let (path, _, name) = writer_over_another_items_report(&mut w);
+    let added = w.worker_ok(
+        &name,
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# Findings\n" }),
+    );
+    let own = added["output"]["path"].as_str().unwrap();
+    assert!(
+        own.starts_with(&format!("{}/reports/", w.home_dir())),
+        "{own}"
+    );
+    assert_eq!(file_text(&path), "# Theirs\n");
+}
+
+#[test]
+fn a_report_file_holding_this_items_plan_is_not_stored_as_its_report() {
+    let mut w = world();
+    let (path, item, name) = spawn_writer(&mut w, "keep", "explore");
+    store_output(&mut w, item, OutputKind::Plan, "# Plan\n", Some(&path));
+    assert!(!stored_a_report(&mut w, &name));
+    assert_eq!(reports(&w, item), 0);
 }

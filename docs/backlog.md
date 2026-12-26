@@ -652,7 +652,8 @@ explorer`); main-only from the kind; slug
 from the child's text and notes and the epic's text (`core::backlog::child_brief`). The runner alone chooses a child's write
 grant (`core::backlog::runner_brief`): every `Writes:` line of the brief is dropped (`plan_add` and `plan_edit` refuse one
 already), and an `explore` child, spawned with `epic` set so it is an epic explorer with the `plan_*` tools, gets one
-`Writes:` line naming the epic's plan notes file; any other child gets none.
+`Writes:` line naming the epic's plan notes file; any other child gets none. That line grants editing the plan; it does not
+make the plan the file of the child's report (section 19, "Outputs stored on a ticket").
 
 ### Re-plans
 
@@ -1303,7 +1304,8 @@ own. Each store logs `item-output-added`.
 
 The store row is authoritative and a file is its export, as `backlog.md` is the export of the backlog. `output_exports`
 keeps, per path, the hash headwork last wrote. Writing a body to its file does nothing when the file already holds it,
-writes it when the file is missing or holds what headwork wrote last, and copies a file changed by hand to
+writes it when the file is missing or holds what headwork wrote last, and copies a file changed by hand, or one whose last
+text came from another item or another kind of output, to
 `<home>/output-backups/<millis>-<output id>-<file name>` before it overwrites it (`core::backlog::report_export`). headwork
 only exports to paths under `[hooks] brief_writable`; a path elsewhere is kept as a pointer.
 
@@ -1313,8 +1315,11 @@ Who stores what:
   `Analysis plan` with the file's path; a re-analysis replaces it.
 - An exploration (a top-level task of kind `explore`) linked to an item stores its report at `done`: the text of the first
   `Writes:` path of its brief becomes a `report` output titled `Exploration report`, and that body is exported back to the
-  file. A missing or empty file, an unchanged report or a task with several items stores nothing; an analyzer's file is its
-  plan and is not stored twice. A failure never refuses `done`: it is logged as `report-store-failed` and `done`'s reply
+  file. A missing or empty file, an unchanged report, the text of a current output at that path that is another item's or not a `report`, or a task with
+  several items stores nothing; an analyzer's file is its plan and is not stored twice. When that file is the plan of the
+  epic the item is a child of, it is never the child's report: an edited text becomes a new version on the epic, with the
+  kind, title and meta of the epic's output at that path (else a `plan` titled `Analysis plan`), and a text the epic already
+  holds at that path, or in an output without a path, stores nothing; so does the text of another item's `report` at that path. A failure never refuses `done`: it is logged as `report-store-failed` and `done`'s reply
   carries it as a warning.
 - A task of any other kind (not a part, not an analyzer) stores every `.md` or `.txt` file its brief lists on `Writes:` lines
   under `[hooks] brief_writable` at `done`, on the item its brief names in its first line as `Backlog #<id>`, else on its single
@@ -1398,10 +1403,11 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
   name the item id and `item_show` instead of a notes path to read.
 - **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a
   `body` and no `path` gets one in `outputs::explorer_report_path`: the brief's `Writes:` file when it has one, unless the task is an analyzer
-  (its `Writes:` file is its plan) or the item holds a non-report output at that path (never overwritten), else
+  (its `Writes:` file is its plan), the file is the plan of the item's epic, or a current text output of another item or a
+  non-report output of this item is at that path (never overwritten), else
   `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (`<home>/reports/...` when no root is configured, written but never committed: the
   report stays on the ticket only). A report with another title is a file of its own; the same title is a new version.
-  The open-questions ask rule reads the task's stored reports when it has no file. The re-plan explorer
+  The open-questions ask rule reads both the `Writes:` file and the task's stored reports. The re-plan explorer
   stores its plan notes file as a `plan` output on the epic (`item_output_add` with kind `plan` and the path), exported as before.
 - **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
   ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a

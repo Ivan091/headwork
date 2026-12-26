@@ -5,7 +5,7 @@
 use headwork_core::Actor;
 use headwork_core::backlog::{MAX_OUTPUT_TITLE, OutputDraft, OutputKind, check_output};
 use headwork_core::config::REVIEW_KIND;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde::Serialize;
 
 use crate::queries::insert_event;
@@ -158,12 +158,16 @@ fn output_row(row: &Row<'_>) -> rusqlite::Result<(ItemOutput, String)> {
     ))
 }
 
-fn outputs_where(conn: &Connection, filter: &str, id: i64) -> Result<Vec<ItemOutput>, StoreError> {
+fn outputs_where(
+    conn: &Connection,
+    filter: &str,
+    value: impl ToSql,
+) -> Result<Vec<ItemOutput>, StoreError> {
     let sql = format!(
         "SELECT {COLUMNS} FROM item_outputs o LEFT JOIN tasks k ON k.id = o.task_id WHERE {filter} ORDER BY o.id DESC"
     );
     let mut statement = conn.prepare(&sql)?;
-    let rows = statement.query_map(params![id], output_row)?;
+    let rows = statement.query_map(params![value], output_row)?;
     rows.map(|row| {
         let (mut output, meta) = row?;
         output.meta = serde_json::from_str(&meta)?;
@@ -318,6 +322,30 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// The current outputs of any item whose path is `path`, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn current_outputs_at(&self, path: &str) -> Result<Vec<ItemOutput>, StoreError> {
+        outputs_where(&self.conn, "o.superseded_by IS NULL AND o.path = ?1", path)
+    }
+
+    /// The output headwork last wrote to the export file `path`, when it wrote one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn last_exported_output(&self, path: &str) -> Result<Option<ItemOutput>, StoreError> {
+        Ok(outputs_where(
+            &self.conn,
+            "o.id = (SELECT output_id FROM output_exports WHERE path = ?1)",
+            path,
+        )?
+        .into_iter()
+        .next())
     }
 
     /// The hash headwork last wrote to the export file `path`, when it wrote one.

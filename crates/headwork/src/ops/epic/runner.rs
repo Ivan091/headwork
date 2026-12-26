@@ -837,7 +837,6 @@ fn prepare(
         None
     };
     let brief = runner_brief(&brief, plan.as_deref());
-    let brief = runner_brief(&brief, plan.as_deref());
     Ok(ChildSpawn {
         request,
         brief,
