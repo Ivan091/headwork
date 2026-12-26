@@ -2,15 +2,15 @@
 
 `docs/internals.md`, "Improvement loops", describes the result. The brief left these open:
 
-- **A `Merge` answer counts for the pull request its question names.** Elsewhere one answered `Merge` ask releases every
-  later merge of the task. A loop merges many pull requests in one task, so that would end the hold after its first one.
-  A time cut ("answered after the last merge") was dropped: a merge's time is recorded only by a later poll.
-- **The merge is read from the files, the hook is not.** Only `headwork wait --merge` asks the git host for the file list; the
-  hook stays on the store and holds a loop's other ways to merge until the user answered. It does so under the existing
-  `merge-ask-unanswered`, which logs and does not block yet, as for every `merge: ask` task.
-- **A project with a delivery script holds every loop merge,** under the same rule. The script merges before headwork can read the pull request's
-  files. Its loops run the script with `--no-merge` and merge after the `Merge` answer. Letting them merge unattended needs a
-  look at the branch's files before the script, which no project needs before loops are switched on (#872).
+- **A `Merge` answer counts for the pull request its question names, and only when it starts with `Good`.** Elsewhere one
+  answered `Merge` ask releases every later merge of the task. A loop merges many pull requests in one task, so that would end
+  the hold after its first one. A time cut ("answered after the last merge") was dropped: a merge's time is recorded only by a
+  later poll. It is not tied to the head commit, as no `Merge` answer is.
+- **A loop merges only with `headwork wait --merge`,** which alone reads the pull request's files. The new rule
+  `merge-loop-unchecked` blocks every other merge from the start, unlike the logged merge rules: logging would let a risky
+  pull request merge unattended, which is what the item is against.
+- **A delivery-script project's loop runs the script with `--no-merge`** and merges with the wait. Whatever the script does
+  only when it merges is skipped for loops; none are switched on yet (#872).
 - **`[loop] ask_paths` is one list for all projects,** like the rest of `[loop]`; its default names headwork's own paths.
 - **The charter's frozen areas are not paths here,** though the plan named them: they are areas of features, and the loop
   rules (#869) forbid picking them.

@@ -504,7 +504,8 @@ before the merge. `--merge` goes only with `--checks`.
 | The folder is on the pull request's branch with another HEAD | refused at the start: push first |
 | A comment of the user's, new or without a `pr_reply` | exit 3 |
 | `merge: ask` without an answered `Merge` ask | refused (exit 2): wait with plain `--checks`, ask `Merge`, run `--merge` |
-| The project has a `deliver` script | refused (exit 2): run the script |
+| The project has a `deliver` script, and the task is no loop | refused (exit 2): run the script |
+| A loop's pull request changes a path of `[loop] ask_paths`, or the loop is `merge: ask` | refused (exit 2) until a `Merge` ask naming its URL is answered `Good...` |
 | Already merged, or closed unmerged | exit 0, or exit 2 |
 
 With no task (`HEADWORK_TASK` and the session's task both absent) it works on the pull request alone, without comment or

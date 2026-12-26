@@ -115,7 +115,8 @@ impl RuleId {
             | Self::SubagentOpus
             | Self::PrCommentRaw
             | Self::ReleaseRaw
-            | Self::SessionLinkAttribution => None,
+            | Self::SessionLinkAttribution
+            | Self::MergeLoopUnchecked => None,
         }
     }
 

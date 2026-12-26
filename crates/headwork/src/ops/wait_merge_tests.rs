@@ -5,6 +5,8 @@ use std::process::Command;
 
 use headwork_adapters::git::{CheckBucket, CheckInfo, FakeGit, PrInfo, PrState};
 
+use headwork_core::config::LoopConfig;
+
 use super::*;
 
 const URL: &str = "https://github.com/o/r/pull/5";
@@ -328,7 +330,7 @@ impl World {
         Store::open(&self.path()).unwrap()
     }
 
-    fn new(merge: headwork_core::MergeMode) -> (Self, TaskId) {
+    fn new(merge: MergeMode) -> (Self, TaskId) {
         let world = Self {
             dir: crate::test_tmp::tempdir(),
         };
@@ -353,7 +355,14 @@ impl World {
     }
 }
 
-fn request(merge: headwork_core::MergeMode) -> headwork_store::NewTask {
+fn settings() -> MergeSettings {
+    MergeSettings {
+        deliver: None,
+        ask_paths: LoopConfig::default().ask_paths,
+    }
+}
+
+fn request(merge: MergeMode) -> headwork_store::NewTask {
     headwork_store::NewTask {
         loop_spec: None,
         request: headwork_core::TaskRequest {
@@ -401,12 +410,13 @@ fn of(task: TaskId) -> Caller {
     Caller::Task {
         task,
         deliver: None,
+        ask_paths: LoopConfig::default().ask_paths,
     }
 }
 
 #[test]
 fn a_task_merges_and_records_the_merge() {
-    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let (world, task) = World::new(MergeMode::Auto);
     let mut store = world.store();
     let ran = drive(
         &mut Steps::new(|_| {}),
@@ -421,7 +431,7 @@ fn a_task_merges_and_records_the_merge() {
 
 #[test]
 fn a_comment_during_the_wait_stops_the_merge_and_still_does_until_answered() {
-    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let (world, task) = World::new(MergeMode::Auto);
     let mut store = world.store();
     let git = host(vec![check("a", CheckBucket::Pending)]);
     let mut clock = Steps::new(|_| {
@@ -444,7 +454,7 @@ fn a_comment_during_the_wait_stops_the_merge_and_still_does_until_answered() {
 
 #[test]
 fn ask_mode_needs_an_answered_merge_ask() {
-    let (world, task) = World::new(headwork_core::MergeMode::Ask);
+    let (world, task) = World::new(MergeMode::Ask);
     let mut store = world.store();
     let git = green();
     let ran = drive(
@@ -484,13 +494,14 @@ fn ask_mode_needs_an_answered_merge_ask() {
 
 #[test]
 fn a_delivery_script_and_an_unreadable_fact_refuse_the_merge() {
-    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let (world, task) = World::new(MergeMode::Auto);
     let mut store = world.store();
     let cases = [
         (
             Caller::Task {
                 task,
                 deliver: Some("scripts/ship.sh".to_owned()),
+                ask_paths: LoopConfig::default().ask_paths,
             },
             "scripts/ship.sh",
         ),
@@ -516,9 +527,9 @@ fn a_delivery_script_and_an_unreadable_fact_refuse_the_merge() {
 
 #[test]
 fn the_caller_comes_from_the_environment_and_refuses_what_it_cannot_read() {
-    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let (world, task) = World::new(MergeMode::Auto);
     let store = world.store();
-    let deliver = |_: &ProjectName| Ok(None);
+    let deliver = |_: &ProjectName| Ok(settings());
     let id = task.0.to_string();
     assert_eq!(Caller::resolve(&store, None, None, deliver), Caller::Alone);
     assert_eq!(Caller::resolve(&store, Some(&id), None, deliver), of(task));
@@ -539,7 +550,7 @@ fn the_caller_comes_from_the_environment_and_refuses_what_it_cannot_read() {
 
 #[test]
 fn a_comment_delivered_and_not_answered_during_the_wait_stops_the_merge_just_before_it() {
-    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let (world, task) = World::new(MergeMode::Auto);
     let mut store = world.store();
     let git = host(vec![check("a", CheckBucket::Pending)]);
     let mut clock = Steps::new(|sleeps| {
@@ -614,7 +625,7 @@ fn a_check_that_registers_after_the_others_passed_is_waited_for() {
 
 #[test]
 fn the_session_s_task_holds_when_the_variable_is_gone_and_a_mismatch_refuses() {
-    let (world, task) = World::new(headwork_core::MergeMode::Auto);
+    let (world, task) = World::new(MergeMode::Auto);
     let mut store = world.store();
     let session = headwork_store::NewSession {
         id: "s9".to_owned(),
@@ -626,11 +637,11 @@ fn the_session_s_task_holds_when_the_variable_is_gone_and_a_mismatch_refuses() {
         host_surface: None,
     };
     store.record_session(&session, Actor::User).unwrap();
-    let deliver = |_: &ProjectName| Ok(None);
+    let deliver = |_: &ProjectName| Ok(settings());
     assert_eq!(Caller::resolve(&store, None, Some("s9"), deliver), of(task));
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     let config = Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap();
-    let mut other = request(headwork_core::MergeMode::Auto);
+    let mut other = request(MergeMode::Auto);
     other.request.slug = headwork_core::Slug::new("other").unwrap();
     let other = store
         .create_task(&config, &other, Actor::User)
@@ -646,17 +657,21 @@ fn the_session_s_task_holds_when_the_variable_is_gone_and_a_mismatch_refuses() {
 
 /// A loop's session: a lead task with a loop, linked to its item.
 fn loop_world() -> (World, TaskId) {
+    loop_world_on(MergeMode::Auto)
+}
+
+fn loop_world_on(merge: MergeMode) -> (World, TaskId) {
     use headwork_core::backlog::{
         BacklogActor, BacklogDraft, BacklogOwner, LoopSpec, MoveVia, Target as Column,
     };
     use headwork_store::{BacklogMove, ItemPlan, ItemShape};
 
-    let (world, _) = World::new(headwork_core::MergeMode::Auto);
+    let (world, _) = World::new(MergeMode::Auto);
     let mut store = world.store();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
     let config = Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap();
     let spec = LoopSpec::new("fewer spawns", None, None).unwrap();
-    let mut new = request(headwork_core::MergeMode::Auto);
+    let mut new = request(merge);
     new.loop_spec = Some(spec.clone());
     new.request.slug = headwork_core::Slug::new("loop").unwrap();
     new.request.kind = "code".to_owned();
@@ -700,6 +715,10 @@ fn merge_loop_pr(store: &mut Store, task: TaskId, files: &[&str]) -> (Ran, FakeG
 }
 
 fn answer_merge(store: &mut Store, task: TaskId, question: &str) {
+    answer_merge_with(store, task, question, "Good, merge");
+}
+
+fn answer_merge_with(store: &mut Store, task: TaskId, question: &str, answer: &str) {
     let ask = headwork_store::NewAsk {
         task_id: Some(task),
         session_id: None,
@@ -709,7 +728,7 @@ fn answer_merge(store: &mut Store, task: TaskId, question: &str) {
         header: Some("Merge".to_owned()),
     };
     let id = store.open_ask(&ask, Actor::Hook).unwrap();
-    store.answer_ask(id, "Good, merge", Actor::Hook).unwrap();
+    store.answer_ask(id, answer, Actor::Hook).unwrap();
 }
 
 #[test]
@@ -754,4 +773,101 @@ fn a_merge_answer_releases_only_the_loop_pull_request_its_question_names() {
     let (ran, git) = merge_loop_pr(&mut store, task, &["plugin/hooks.json"]);
     assert_eq!(ran.code, EXIT_HOLDS, "{}", ran.err);
     assert_eq!(git.merges().len(), 1, "answered");
+}
+
+#[test]
+fn only_a_good_answer_releases_a_loop_pull_request() {
+    let (world, task) = loop_world();
+    let mut store = world.store();
+    for answer in ["Leave it open", "no"] {
+        answer_merge_with(&mut store, task, &format!("Merge {URL}?"), answer);
+    }
+    let (ran, git) = merge_loop_pr(&mut store, task, &["plugin/hooks.json"]);
+    assert_eq!(ran.code, EXIT_CANNOT_TELL, "{}", ran.out);
+    assert!(git.merges().is_empty(), "a refusal is no consent");
+}
+
+#[test]
+fn a_loop_on_merge_ask_waits_for_each_pull_request_whatever_it_changes() {
+    let (world, task) = loop_world_on(MergeMode::Ask);
+    let mut store = world.store();
+    answer_merge(&mut store, task, &format!("Merge {URL}0?"));
+    let (ran, git) = merge_loop_pr(&mut store, task, &["README.md"]);
+    assert_eq!(ran.code, EXIT_CANNOT_TELL, "{}", ran.out);
+    assert!(ran.err.contains("merge mode is `ask`"), "{}", ran.err);
+    assert!(git.merges().is_empty(), "another pull request's answer");
+
+    answer_merge(&mut store, task, &format!("Merge {URL}?"));
+    let (ran, _) = merge_loop_pr(&mut store, task, &["README.md"]);
+    assert_eq!(ran.code, EXIT_HOLDS, "{}", ran.err);
+}
+
+#[test]
+fn a_loop_whose_file_list_cannot_be_read_does_not_merge() {
+    let (world, task) = loop_world();
+    let mut store = world.store();
+    let git = green();
+    git.set_files_down(true);
+    let ran = drive(
+        &mut Steps::new(|_| {}),
+        &mut store,
+        &git,
+        Path::new("."),
+        &options(of(task)),
+    );
+    assert_eq!(ran.code, EXIT_CANNOT_TELL, "{}", ran.out);
+    assert!(ran.err.contains("files unavailable"), "{}", ran.err);
+    assert!(git.merges().is_empty(), "a failed read is never safe");
+}
+
+#[test]
+fn a_part_of_a_loop_is_held_too_and_the_loop_s_answer_releases_it() {
+    let (world, lead) = loop_world();
+    let mut store = world.store();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    let config = Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap();
+    let mut new = request(MergeMode::Auto);
+    new.request.slug = headwork_core::Slug::new("part").unwrap();
+    new.shape = headwork_core::TaskShape::Part { parent: lead };
+    let part = store.create_task(&config, &new, Actor::User).unwrap().id;
+    let (ran, _) = merge_loop_pr(&mut store, part, &["plugin/hooks.json"]);
+    assert_eq!(ran.code, EXIT_CANNOT_TELL, "{}", ran.out);
+
+    answer_merge(&mut store, lead, &format!("Merge {URL}?"));
+    let (ran, _) = merge_loop_pr(&mut store, part, &["plugin/hooks.json"]);
+    assert_eq!(ran.code, EXIT_HOLDS, "{}", ran.err);
+}
+
+#[test]
+fn a_loop_merges_here_in_a_delivery_project_with_the_configured_paths() {
+    let (world, task) = loop_world();
+    let mut store = world.store();
+    let config = Config::parse_tuned(
+        "[machine]\n\n[loop]\nask_paths = [\"secret/\"]\n\n[project.me-sim]\nmain = \"S:/demo\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\n\
+         deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"o/r\"]\n",
+        "test",
+    )
+    .unwrap();
+    let settings = settings_of(&config, &ProjectName::new("me-sim").unwrap()).unwrap();
+    let caller = Caller::Task {
+        task,
+        deliver: settings.deliver,
+        ask_paths: settings.ask_paths,
+    };
+    for (file, code) in [
+        ("secret/key.rs", EXIT_CANNOT_TELL),
+        ("plugin/x", EXIT_HOLDS),
+    ] {
+        let git = green();
+        git.set_files(URL, &[file]);
+        let ran = drive(
+            &mut Steps::new(|_| {}),
+            &mut store,
+            &git,
+            Path::new("."),
+            &options(caller.clone()),
+        );
+        assert_eq!(ran.code, code, "{file}: {}", ran.err);
+    }
 }

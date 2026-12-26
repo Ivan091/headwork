@@ -1753,19 +1753,12 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
     let merge = args.merge.then(|| {
         wait::Caller::from_env(&store, |project| {
             let config = Home::locate()?.load_config()?;
-            wait::delivery_of(&config, project)
+            wait::settings_of(&config, project)
         })
     });
     let options = Options {
         poll: args.poll_ms.map(std::time::Duration::from_millis),
         merge,
-        ask_paths: Home::locate()
-            .and_then(|home| home.load_config())
-            .map_or_else(
-                |_| headwork_core::config::LoopConfig::default(),
-                |config| config.loop_limits,
-            )
-            .ask_paths,
         ..Options::new(target, args.timeout)
     };
     let registration = Registration::from_env(&store, &mut err)?;

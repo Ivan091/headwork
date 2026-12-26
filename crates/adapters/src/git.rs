@@ -1961,6 +1961,7 @@ pub struct FakeGit {
     merge_commits: RefCell<HashMap<String, String>>,
     merge_commit_reads: std::cell::Cell<u64>,
     files: RefCell<HashMap<String, Vec<String>>>,
+    files_down: std::cell::Cell<bool>,
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     lost: RefCell<Vec<String>>,
@@ -2035,6 +2036,11 @@ impl FakeGit {
             url.to_owned(),
             files.iter().map(|file| (*file).to_owned()).collect(),
         );
+    }
+
+    /// Makes every read of a pull request's files fail (`down`) or work again.
+    pub fn set_files_down(&self, down: bool) {
+        self.files_down.set(down);
     }
 
     /// Sets what the pull request at `url` says about itself.
@@ -2301,6 +2307,12 @@ impl GitHost for FakeGit {
 
     fn pr_files(&self, url: &str) -> Result<Vec<String>, GitHostError> {
         self.lookups.set(self.lookups.get() + 1);
+        if self.files_down.get() {
+            return Err(GitHostError::Failed {
+                command: "api pulls/files".to_owned(),
+                message: "files unavailable".to_owned(),
+            });
+        }
         Ok(self.files.borrow().get(url).cloned().unwrap_or_default())
     }
 

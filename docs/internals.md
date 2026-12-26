@@ -398,12 +398,13 @@ The user's own words, another question or other options change nothing. The reas
 `docs/decisions/2026-12-26-loop-cycles.md`.
 
 **Risky paths.** A loop's pull request (its session's or a part's) that changes a path of `[loop] ask_paths`
-(`core::ask_paths`; default: store migrations, `plugin/`, the guard rules, `.github/`, `scripts/release*`) is `merge: ask` for
-that pull request only. `headwork wait --checks <url> --merge` reads its file list from the git host, a renamed file under
-both names, and refuses; a list the host cannot give, or one cut off at 3000 files, is a failed look. A loop's `Merge`
-answer counts only for a pull request whose URL its question names, so one answer never releases the next cycle's. Neither
-`gh pr merge` nor a delivery script reads the files, so the hook holds a loop's run of either without such an answer, under
-`merge-ask-unanswered` (logged, refused when enforced, as for every `merge: ask` task).
+(`core::ask_paths`; default: store migrations, `plugin/`, the guard rules and hook, `.github/`, `scripts/release*`) is
+`merge: ask` for that pull request only. `headwork wait --checks <url> --merge` reads its file list from the git host, a renamed
+file under both names, and refuses; a list the host cannot give, or one cut off at 3000 files, is a failed look. A loop's
+`Merge` answer counts only when it starts with `Good` and its question names the pull request's URL, so neither a refusal nor
+an earlier cycle's answer releases it. A loop merges no other way: the rule `merge-loop-unchecked` blocks its `gh pr merge`
+and delivery-script merge, and a project with a delivery script has its loops run it with `--no-merge` and merge with the wait.
+The answer is tied to the pull request, not to its head: a push after it merges under the same answer.
 
 ## Numbers
 

@@ -3,10 +3,13 @@
 use crate::vocabulary::MergeMode;
 
 /// The default of `[loop] ask_paths`: store migrations, the plugin, the guard rules, workflows and release scripts.
-pub const DEFAULT_ASK_PATHS: [&str; 5] = [
+pub const DEFAULT_ASK_PATHS: [&str; 8] = [
     "crates/store/migrations/**",
     "plugin/**",
     "crates/core/src/guard/**",
+    "crates/core/src/vocabulary.rs",
+    "crates/core/src/ask_paths.rs",
+    "crates/headwork/src/ops/hook.rs",
     ".github/**",
     "scripts/release*",
 ];
@@ -14,14 +17,33 @@ pub const DEFAULT_ASK_PATHS: [&str; 5] = [
 /// The first of `paths` that one of `globs` matches.
 ///
 /// A glob is matched against the whole repository path, segment by segment: `**` stands for any number of segments, `*`
-/// for any characters of one segment and `?` for one character. Letter case counts.
+/// for any characters of one segment and `?` for one character. Letter case counts. `\` reads as `/`, a leading `./` or
+/// `/` is dropped, a trailing `/` means everything below, and a glob without `*` or `?` also matches what lies below it.
 #[must_use]
 pub fn ask_path<'a>(paths: &'a [String], globs: &[String]) -> Option<&'a str> {
-    let globs: Vec<Vec<&str>> = globs.iter().map(|glob| glob.split('/').collect()).collect();
+    let globs: Vec<String> = globs.iter().filter_map(|glob| normalized(glob)).collect();
     paths.iter().map(String::as_str).find(|path| {
         let segments: Vec<&str> = path.split('/').collect();
-        globs.iter().any(|glob| matches_segments(glob, &segments))
+        globs.iter().any(|glob| {
+            let pattern: Vec<&str> = glob.split('/').collect();
+            matches_segments(&pattern, &segments)
+        })
     })
+}
+
+fn normalized(glob: &str) -> Option<String> {
+    let slashed = glob.trim().replace('\\', "/");
+    let mut rest = slashed.as_str();
+    while let Some(stripped) = rest.strip_prefix("./").or_else(|| rest.strip_prefix('/')) {
+        rest = stripped;
+    }
+    let folder = rest.ends_with('/') || !rest.contains(['*', '?']);
+    let trimmed = rest.trim_end_matches('/');
+    match (trimmed.is_empty(), folder) {
+        (true, _) => None,
+        (false, true) => Some(format!("{trimmed}/**")),
+        (false, false) => Some(trimmed.to_owned()),
+    }
 }
 
 /// How a loop's pull request that changes `paths` merges: `ask` when one of them matches one of `globs`, else `auto`.
@@ -130,6 +152,22 @@ mod tests {
                 "{glob} {path}"
             );
         }
+    }
+
+    #[test]
+    fn a_glob_written_another_way_still_holds() {
+        let paths = owned(&[".github/workflows/gate.yml"]);
+        for glob in [
+            ".github",
+            ".github/",
+            "./.github/**",
+            "/.github/**",
+            ".github\\**",
+            " .github/** ",
+        ] {
+            assert!(ask_path(&paths, &owned(&[glob])).is_some(), "{glob}");
+        }
+        assert!(ask_path(&paths, &owned(&["", ".git"])).is_none());
     }
 
     #[test]

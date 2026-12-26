@@ -609,8 +609,9 @@ impl Store {
         }
     }
 
-    /// Whether the user answered a `Merge` ask of `task` or of its loop `owner` whose question names the pull request at
-    /// `url`. A loop opens many pull requests, so an answer releases only the one it was asked about.
+    /// Whether the user answered `Good...` to a `Merge` ask of `task` or of its loop `owner` whose question names the pull
+    /// request at `url`. A loop opens many pull requests, so an answer releases only the one it was asked about, and only
+    /// the `Good` action consents: any other answer holds.
     ///
     /// # Errors
     ///
@@ -623,7 +624,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT question FROM asks
-             WHERE task_id IN (?1, ?2) AND kind = 'review' AND answer IS NOT NULL AND answer NOT LIKE 'headwork:%'",
+             WHERE task_id IN (?1, ?2) AND kind = 'review' AND answer LIKE 'good%'",
         )?;
         let questions = statement
             .query_map(params![owner.0, task.0], |row| row.get::<_, String>(0))?

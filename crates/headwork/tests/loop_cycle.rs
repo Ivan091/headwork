@@ -951,14 +951,9 @@ impl World {
 }
 
 #[test]
-fn a_loop_merges_with_gh_only_after_a_merge_answer_naming_the_pull_request() {
+fn a_loop_never_merges_with_gh_whatever_the_user_answered() {
     let mut w = world("", Some(spec()));
-    w.config.hooks.also_enforced = headwork_core::RuleId::ALL.to_vec();
     let url = w.open_pr(w.task, 4);
-    let refused = w.bash("gh pr merge 4 --merge");
-    assert_eq!(refused.0, 2, "{refused:?}");
-    assert!(refused.1.contains("headwork wait --checks"), "{refused:?}");
-
     let ask = headwork_store::NewAsk {
         task_id: Some(w.task),
         session_id: None,
@@ -969,6 +964,9 @@ fn a_loop_merges_with_gh_only_after_a_merge_answer_naming_the_pull_request() {
     };
     let id = w.store.open_ask(&ask, Actor::Hook).unwrap();
     w.store.answer_ask(id, "Good, merge", Actor::Hook).unwrap();
-    let allowed = w.bash("gh pr merge 4 --merge");
-    assert_eq!(allowed.0, 0, "{allowed:?}");
+    let refused = w.bash("gh pr merge 4 --merge");
+    assert_eq!(refused.0, 2, "enforced by its mode: {refused:?}");
+    assert!(refused.1.contains("merge-loop-unchecked"), "{refused:?}");
+    let waits = w.bash("headwork wait --checks 4 --merge");
+    assert!(!waits.1.contains("merge-loop-unchecked"), "{waits:?}");
 }
