@@ -413,11 +413,11 @@ fn a_worker_cannot_plan_a_loop() {
     };
     let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", None, None).unwrap();
     let plan = ItemPlan {
-        loop_spec: Some(Box::new(spec)),
+        loop_spec: Some(Box::new(spec.clone())),
         ..ItemPlan::default()
     };
     let edit = headwork_store::BacklogEdit {
-        plan: plan.clone(),
+        loop_change: headwork_core::backlog::LoopChange::Set(spec),
         ..headwork_store::BacklogEdit::default()
     };
     let error = headwork::ops::backlog::edit(&mut w.store, &env, id, &edit).unwrap_err();
@@ -938,4 +938,53 @@ fn backlog_edit_sets_and_clears_keep() {
             "{reply}"
         );
     }
+}
+
+#[test]
+fn the_console_tools_set_and_end_a_loop() {
+    let mut w = world("");
+    w.typed();
+    let mut arguments = planned("Loop it");
+    arguments["loop"] = json!("fewer spawns");
+    arguments["loop_max_cycles"] = json!(3);
+    let (error, reply) = w.add(&arguments);
+    assert!(!error, "{reply}");
+    let id = w.ids()[0];
+    let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", Some(3), None).unwrap();
+    let task = task_of(&w, id);
+    assert!(task.keep, "a standing session");
+    assert_eq!(task.loop_spec, Some(spec));
+
+    let mut idea = planned("Later loop");
+    idea["start"] = json!("idea");
+    let (error, reply) = w.add(&idea);
+    assert!(!error, "{reply}");
+    let second = w.ids()[1];
+    let edit =
+        |w: &mut World, arguments: Value| w.call(DESK, Role::Desk, "backlog_edit", &arguments);
+    let (error, reply) = edit(
+        &mut w,
+        json!({ "id": second, "loop": "smaller", "loop_metric": "bash size.sh" }),
+    );
+    assert!(!error, "{reply}");
+    let plan = w.store.backlog_plan(second).unwrap();
+    assert_eq!(plan.keep, Some(true), "a loop sets keep");
+    assert_eq!(plan.loop_spec.unwrap().metric(), Some("bash size.sh"));
+    let (error, reply) = edit(&mut w, json!({ "id": second, "loop": "off" }));
+    assert!(!error, "{reply}");
+    let plan = w.store.backlog_plan(second).unwrap();
+    assert_eq!((plan.loop_spec, plan.keep), (None, None), "both ended");
+
+    let mut unkept = planned("Unkept");
+    unkept["loop"] = json!("x");
+    unkept["keep"] = json!(false);
+    let (error, reply) = w.add(&unkept);
+    assert!(error && reply.contains("`loop off` ends both"), "{reply}");
+    assert_eq!(w.ids().len(), 2, "nothing added");
+
+    let mut never = planned("Never");
+    never["loop"] = json!("off");
+    let (error, reply) = w.add(&never);
+    assert!(error && reply.contains("a new item takes none"), "{reply}");
+    assert_eq!(w.ids().len(), 2, "nothing added");
 }

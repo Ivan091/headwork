@@ -150,7 +150,11 @@ pub fn brief(
         )?;
     }
     let edit = BacklogEdit {
-        plan,
+        plan: headwork_store::ItemPlan {
+            loop_spec: None,
+            ..plan
+        },
+        loop_change: fields.loop_change,
         ..BacklogEdit::default()
     };
     let change = edit_for(store, env, item.id, &edit, Some(analyzer.task.id))?;

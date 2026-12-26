@@ -45,7 +45,7 @@ is the shareable view. Section numbers below are unchanged.
 
 ```bash
 headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--go] [--json]
-headwork backlog add <project> <text> [--title T] [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]... [--keep]
+headwork backlog add <project> <text> [--title T] [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]... [--keep] [--loop GOAL [--loop-max-cycles N] [--loop-metric CMD]]
 headwork backlog analyze <id>... [--note N]   # spawn an analyzer per item (section 15)
 headwork backlog later <id>          # an item in Review back to the backlog (section 15)
 headwork backlog start <id> [--keep] # an analyzed item: spawn its task from the plan, or run an epic (section 15)
@@ -56,7 +56,7 @@ headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # respawn an item that is blocked task_lost or partial, or stranded (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--migration on|off] [--scene ID] [--keep on|off]   # the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--migration on|off] [--scene ID] [--keep on|off] [--loop GOAL|off [--loop-max-cycles N] [--loop-metric CMD]]   # the --model to --effort plan fields: the flag table fills those never set
 ```
 
 A list line is `#<id> [<project>/<section>] <text> (owner, status, dates, task <name>, <state>)`; the status is left out
@@ -493,10 +493,10 @@ Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (l
 
 | Field | Set by | Never set |
 |---|---|---|
-| `keep` (migration 0081): the item's task starts as a standing session | the user: `backlog add --keep`, `backlog start --keep`, `backlog edit --keep on\|off`, the console's and desk's `backlog_add`, `backlog_edit` and `backlog_start`; `plan_add`, `plan_edit` and `analysis_brief` have no such field, and `plan_list`, `item_show` and `backlog show` read it | a plain task |
-| `loop_goal` (migration `20261226t0235_loop_spec`): what the task's improvement loop works towards | the user's answer to the ask headed `Loop goal` of a stopped loop; nothing else sets it yet | the item's own analyzer and epic explorer do not take it |
-| `loop_max_cycles` (migration `20261226t0235_loop_spec`): the most cycles the loop runs | nothing but the store sets it yet | the item's own analyzer and epic explorer do not take it |
-| `loop_metric` (migration `20261226t0235_loop_spec`): the command that measures the goal | nothing but the store sets it yet; the user's answer to `Loop goal` clears it | the item's own analyzer and epic explorer do not take it |
+| `keep` (migration 0081): the item's task starts as a standing session | the user: `backlog add --keep`, `backlog start --keep`, `backlog edit --keep on\|off`, the console's and desk's `backlog_add`, `backlog_edit` and `backlog_start`; setting a loop sets it too; `plan_add`, `plan_edit` and `analysis_brief` have no such field, and `plan_list`, `item_show` and `backlog show` read it | a plain task |
+| `loop_goal` (migration `20261226t0235_loop_spec`): what the task's improvement loop works towards | the user: `backlog add\|edit --loop`, `loop` on the console's and desk's `backlog_add` and `backlog_edit`, and the answer to the ask headed `Loop goal` of a stopped loop; `loop off` clears all three; `plan_add`, `plan_edit` and `analysis_brief` refuse it | no loop: the item's own analyzer and epic explorer do not set it |
+| `loop_max_cycles` (migration `20261226t0235_loop_spec`): the most cycles the loop runs | the user: `backlog add\|edit --loop-max-cycles`, `loop_max_cycles` on the console's and desk's `backlog_add` and `backlog_edit`; `loop off` clears all three; `plan_add`, `plan_edit` and `analysis_brief` refuse it | no cycle limit |
+| `loop_metric` (migration `20261226t0235_loop_spec`): the command that measures the goal | the user: `backlog add\|edit --loop-metric`, `loop_metric` on the console's and desk's `backlog_add` and `backlog_edit`; `loop off` clears all three; `plan_add`, `plan_edit` and `analysis_brief` refuse it; the answer to `Loop goal` clears it | no metric |
 
 ### Spawn: the epic's analyzer
 

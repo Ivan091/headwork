@@ -193,10 +193,7 @@ fn an_explorer_takes_none_of_the_items_planned_holds() {
 fn plan_loop(w: &mut World, item: i64) {
     let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", None, None).unwrap();
     let edit = BacklogEdit {
-        plan: ItemPlan {
-            loop_spec: Some(Box::new(spec)),
-            ..ItemPlan::default()
-        },
+        loop_change: headwork_core::backlog::LoopChange::Set(spec),
         ..BacklogEdit::default()
     };
     w.store.edit_backlog_item(item, &edit, Actor::User).unwrap();

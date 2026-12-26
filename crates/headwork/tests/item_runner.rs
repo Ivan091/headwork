@@ -1112,8 +1112,8 @@ fn a_started_loop_item_gives_its_task_the_loop_and_keep() {
         .edit_backlog_item(
             id,
             &BacklogEdit {
+                loop_change: headwork_core::backlog::LoopChange::Set(spec.clone()),
                 plan: ItemPlan {
-                    loop_spec: Some(Box::new(spec.clone())),
                     close: Some(headwork_core::CloseMode::Confirm),
                     ..ItemPlan::default()
                 },
@@ -1167,8 +1167,8 @@ fn a_loop_task_counts_against_the_standing_cap() {
         .edit_backlog_item(
             id,
             &BacklogEdit {
+                loop_change: headwork_core::backlog::LoopChange::Set(spec),
                 plan: ItemPlan {
-                    loop_spec: Some(Box::new(spec)),
                     close: Some(headwork_core::CloseMode::Confirm),
                     ..ItemPlan::default()
                 },

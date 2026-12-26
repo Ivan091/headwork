@@ -6,9 +6,9 @@ use anyhow::Result;
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, DepNeeds, ItemBrief, ItemKind, ItemStatus, LimitedField,
-    LinkedTask, MoveVia, OutputKind, Relation, Target, TaskHolds, TooLong, analysis_brief,
-    analysis_slug, block_note_from_error, check_length, child_refusal, clean_note, item_brief,
-    item_slug, runner_brief,
+    LinkedTask, LoopChange, LoopSpec, MoveVia, OutputKind, Relation, Target, TaskHolds, TooLong,
+    analysis_brief, analysis_slug, block_note_from_error, check_length, child_refusal, clean_note,
+    item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::wip::ColumnKey;
@@ -246,8 +246,36 @@ pub fn add_item_for(
 ///
 /// A guard refusal naming the rule `keep-not-user`.
 pub(super) fn check_keep_plan(env: &Env<'_>, plan: &ItemPlan) -> Result<()> {
-    if plan.keep == Some(true) || plan.loop_spec.is_some() {
+    if plan.loop_spec.is_some() {
+        super::standing::check_may_loop(env.actor)?;
+        if plan.keep == Some(false) {
+            return Err(Refusal::bad_input(LOOP_IS_KEPT).into());
+        }
+    }
+    if plan.keep == Some(true) {
         super::standing::check_may_keep(env.actor)?;
+    }
+    Ok(())
+}
+
+const LOOP_IS_KEPT: &str = "an improvement loop's task is a standing session: `keep` stays on while the item has a loop; \
+                            `loop off` ends both";
+
+/// [`check_keep_plan`] for an edit of item `id`, which also gates the end of a loop and refuses to take `keep` from one.
+fn check_keep_edit(store: &Store, env: &Env<'_>, id: i64, edit: &BacklogEdit) -> Result<()> {
+    if edit.loop_change != LoopChange::Stay {
+        super::standing::check_may_loop(env.actor)?;
+    }
+    check_keep_plan(env, &edit.plan)?;
+    if edit.plan.keep == Some(false) {
+        let looped = match edit.loop_change {
+            LoopChange::Set(_) => true,
+            LoopChange::Off => false,
+            LoopChange::Stay => store.backlog_plan(id)?.loop_spec.is_some(),
+        };
+        if looped {
+            return Err(Refusal::bad_input(LOOP_IS_KEPT).into());
+        }
     }
     Ok(())
 }
@@ -329,7 +357,7 @@ pub fn check_request_lengths(request: &AddRequest) -> Result<()> {
     for note in &request.notes {
         check_length(LimitedField::Note, note).map_err(too_long)?;
     }
-    Ok(())
+    check_loop_lengths(request.shape.plan.loop_spec.as_deref())
 }
 
 /// Checks the fields `edit` writes against the length rule; a field the edit leaves alone is not checked, so an item
@@ -358,6 +386,17 @@ pub fn check_edit_lengths(edit: &BacklogEdit) -> Result<()> {
         if let Some(text) = text {
             check_length(field, text).map_err(too_long)?;
         }
+    }
+    check_loop_lengths(edit.loop_change.spec())
+}
+
+fn check_loop_lengths(spec: Option<&LoopSpec>) -> Result<()> {
+    let Some(spec) = spec else {
+        return Ok(());
+    };
+    check_length(LimitedField::Other("loop"), spec.goal()).map_err(too_long)?;
+    if let Some(metric) = spec.metric() {
+        check_length(LimitedField::Other("loop_metric"), metric).map_err(too_long)?;
     }
     Ok(())
 }
@@ -868,6 +907,12 @@ pub fn plan_at_desk(
     session: &str,
     fields: &PlanFields,
 ) -> Result<Change> {
+    if fields.loop_change == LoopChange::Off {
+        return Err(Refusal::bad_input(
+            "a planned go does not end a loop: end it with `loop off` on an edit",
+        )
+        .into());
+    }
     let item = store.backlog_item(id)?;
     let mut plan = fields.checked_as(BriefOf::Item)?;
     let kind = plan
@@ -927,6 +972,7 @@ pub fn add_planned(
     session: &str,
 ) -> Result<PlannedAdded> {
     check_request_lengths(request)?;
+    check_keep_plan(env, &request.shape.plan)?;
     let own = &request.shape.plan;
     let fields = PlanFields {
         brief: own.brief.clone(),
@@ -935,6 +981,7 @@ pub fn add_planned(
         review: own.review.map(u64::from),
         migration: own.migration,
         scene: own.scene.clone(),
+        ..PlanFields::default()
     };
     let checked = fields.checked_as(BriefOf::Item)?;
     let plan = ItemPlan {
@@ -1794,7 +1841,7 @@ pub fn edit_for(
     task: Option<TaskId>,
 ) -> Result<Change> {
     check_edit_lengths(edit)?;
-    check_keep_plan(env, &edit.plan)?;
+    check_keep_edit(store, env, id, edit)?;
     let mut edit = edit.clone();
     if let Some(text) = &edit.text {
         let found = backlog::normalize(text.trim());

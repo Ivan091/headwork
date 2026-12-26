@@ -66,7 +66,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | WIP limit | A per-column cap (`headwork limit`); In progress is seeded to 5. It limits only the runners. There are no session caps any more. |
 | dispatch pause | Nothing new starts and nothing stopped comes back; live work keeps running. |
 | runners | Item runner, epic runner, analysis runner. |
-| improvement loop | A standing session with a `loop_goal`, which works in cycles until the user releases it (`docs/internals.md`, "Improvement loops"). |
+| improvement loop | A standing session with a goal (`loop_goal`), which works in cycles, one change and at most one pull request each, until a stop or your release. Only the user starts one (`--loop` on `headwork backlog add\|edit`, or `loop` through the console or the desk) and ends it (`loop off`) (`docs/internals.md`, "Improvement loops"). |
 | stop (of a loop) | A refused cycle start that stands until the user answers: too many cycles in a row without a merge, or without a better metric. |
 | cycle (of a loop) | One change of an improvement loop, from `loop_cycle` `start` to `end`, with at most one pull request. |
 | tick | The reconcile loop: a full pass every 300 s, a fast pass every 60 s. A tick condition is a standing condition it reports. |

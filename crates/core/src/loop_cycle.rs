@@ -323,6 +323,9 @@ pub struct StartFacts<'a> {
     pub open_pr: Option<&'a str>,
     /// Every cycle so far, oldest first.
     pub cycles: &'a [PastCycle],
+    /// The number of the last cycle before the current loop, 0 when the item had no other: the cycle limit and the stops see
+    /// only the cycles after it.
+    pub earlier: u32,
 }
 
 /// The number of the cycle that may start now.
@@ -346,10 +349,15 @@ pub fn check_start(facts: &StartFacts<'_>, limits: &LoopConfig) -> Result<u32, S
         return Err(StartRefusal::CycleOpen(open.n));
     }
     let done = facts.cycles.last().map_or(0, |cycle| cycle.n);
-    if let Some(max) = facts.max_cycles.filter(|max| done >= max.get()) {
+    let ran = done.saturating_sub(facts.earlier);
+    if let Some(max) = facts.max_cycles.filter(|max| ran >= max.get()) {
         return Err(StartRefusal::MaxCycles(max.get()));
     }
-    if let Some(stop) = LoopStop::of(facts.cycles, facts.measured, limits) {
+    let from = facts
+        .cycles
+        .partition_point(|cycle| cycle.n <= facts.earlier);
+    let current = facts.cycles.get(from..).unwrap_or_default();
+    if let Some(stop) = LoopStop::of(current, facts.measured, limits) {
         return Err(StartRefusal::Stopped(stop));
     }
     if let Some(url) = facts.open_pr {
@@ -630,6 +638,7 @@ mod tests {
             last_day: 0,
             open_pr: None,
             cycles,
+            earlier: 0,
         }
     }
 
@@ -737,6 +746,18 @@ mod tests {
         for (name, facts, expected) in cases {
             assert_eq!(check_start(&facts, &LIMITS), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn an_earlier_loops_cycles_count_against_no_limit_and_stop_nothing() {
+        let failed = &all(&[CycleOutcome::Failed; 3]);
+        let after = with(failed, |f| {
+            f.max_cycles = NonZeroU32::new(1);
+            f.earlier = 3;
+        });
+        assert_eq!(check_start(&after, &LIMITS), Ok(4));
+        let part = with(failed, |f| f.earlier = 1);
+        assert_eq!(check_start(&part, &LIMITS), Ok(4), "two of its own");
     }
 
     #[test]

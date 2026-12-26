@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use headwork_adapters::git::GitHost;
-use headwork_core::backlog::{BacklogOwner, DepNeeds, TaskHolds};
+use headwork_core::backlog::{BacklogOwner, DepNeeds, LoopChange, TaskHolds};
 use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
@@ -102,6 +102,10 @@ const SCENE_HELP: &str = concat!(
     "The me-sim scene id the task works on (at most 100 characters, no control characters); ",
     "a second task on the same scene waits. A blank value is none on a new task and clears the scene on `plan_edit`."
 );
+
+/// The help text of a plan's `loop` field.
+const PLAN_LOOP_HELP: &str =
+    "An improvement loop's goal: only the user and the console set one, so yours is refused.";
 
 /// The help text of `loop_cycle`'s `metric_value`.
 const METRIC_HELP: &str = "`end`: the number the loop's metric command prints now (lower is better); needed for `merged` when it has one.";
@@ -398,6 +402,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "migration": { "type": "boolean", "description": MIGRATION_HELP },
                     "scene": { "type": "string", "description": SCENE_HELP },
+                    "loop": { "type": "string", "description": PLAN_LOOP_HELP },
+                    "loop_max_cycles": { "type": "integer", "minimum": 1 },
+                    "loop_metric": { "type": "string" },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
                     "project": { "type": "string", "description": "A project headwork runs; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
@@ -424,6 +431,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "migration": { "type": "boolean", "description": MIGRATION_HELP },
                     "scene": { "type": "string", "description": SCENE_HELP },
+                    "loop": { "type": "string", "description": PLAN_LOOP_HELP },
+                    "loop_max_cycles": { "type": "integer", "minimum": 1 },
+                    "loop_metric": { "type": "string" },
                 }),
                 &["id"],
             )
@@ -505,6 +515,9 @@ pub(super) const TOOLS: &[ToolDef] = &[
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "migration": { "type": "boolean", "description": MIGRATION_HELP },
                     "scene": { "type": "string", "description": SCENE_HELP },
+                    "loop": { "type": "string", "description": PLAN_LOOP_HELP },
+                    "loop_max_cycles": { "type": "integer", "minimum": 1 },
+                    "loop_metric": { "type": "string" },
                     "touches": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -1471,23 +1484,6 @@ impl<'a> Server<'a> {
             epic: epic_id,
         };
         let optional = |key| args.get(key).and_then(Value::as_str).map(str::to_owned);
-        let fields = || -> Result<PlanFields> {
-            Ok(PlanFields {
-                brief: optional("brief"),
-                kind: optional("kind"),
-                model: optional("model"),
-                review: match args.get("review") {
-                    None | Some(Value::Null) => None,
-                    Some(value) => Some(
-                        value
-                            .as_u64()
-                            .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3"))?,
-                    ),
-                },
-                migration: migration_arg(args)?,
-                scene: scene_arg(args)?,
-            })
-        };
         match name {
             "plan_list" => to_text(&epic::list(self.store, &explorer)?),
             "plan_add" => {
@@ -1496,7 +1492,7 @@ impl<'a> Server<'a> {
                     title: optional("title"),
                     plan: PlanFields {
                         brief: Some(text(args, "brief")?),
-                        ..fields()?
+                        ..plan_fields(args)?
                     },
                     after: ids(args, "after")?,
                     project: optional("project"),
@@ -1511,7 +1507,7 @@ impl<'a> Server<'a> {
                 &explorer,
                 backlog_id(args)?,
                 optional("text"),
-                &fields()?,
+                &plan_fields(args)?,
             )?),
             "plan_depend" => {
                 let on = ids(args, "on")?;
@@ -1853,6 +1849,7 @@ impl<'a> Server<'a> {
                 .collect::<Result<_>>()?,
             Some(_) => bail!("`notes` is a list of lines"),
         };
+        let loop_spec = loop_arg(args)?.for_new_item()?;
         let request = super::backlog::AddRequest {
             project: text(args, "project")?,
             text: text(args, "text")?,
@@ -1877,10 +1874,12 @@ impl<'a> Server<'a> {
                 installed: ids(args, "installed")?,
                 plan: headwork_store::ItemPlan {
                     brief: optional("brief").map(str::to_owned),
+                    loop_spec: loop_spec.map(Box::new),
                     ..headwork_store::ItemPlan::default()
                 },
             },
         };
+        super::backlog::check_keep_plan(&self.env, &request.shape.plan)?;
         if let Some((session, Role::Worker)) = self.identity.managed() {
             let task = self.own_task(session)?;
             if super::explore::is_explorer(&task) {
@@ -2839,7 +2838,31 @@ fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
         },
         migration: migration_arg(args)?,
         scene: scene_arg(args)?,
+        loop_change: loop_arg(args)?,
     })
+}
+
+/// The loop fields of a tool call: `loop`, `loop_max_cycles` and `loop_metric`.
+fn loop_arg(args: &Value) -> Result<LoopChange> {
+    let text = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(anyhow!("`{key}` must be a string")),
+    };
+    let max_cycles = match args.get("loop_max_cycles") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|cycles| u32::try_from(cycles).ok())
+                .ok_or_else(|| anyhow!("`loop_max_cycles` must be a number from 1"))?,
+        ),
+    };
+    Ok(LoopChange::from_fields(
+        text("loop")?,
+        max_cycles,
+        text("loop_metric")?,
+    )?)
 }
 
 /// The optional boolean `migration` of a tool call.

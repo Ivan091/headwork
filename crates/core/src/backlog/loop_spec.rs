@@ -14,6 +14,76 @@ pub enum LoopSpecError {
     /// The metric command is blank.
     #[error("the loop metric command is empty")]
     BlankMetric,
+    /// A cycle limit or a metric with no goal to go with.
+    #[error("`loop_max_cycles` and `loop_metric` go only with a loop goal: pass `loop` with them")]
+    NoGoal,
+    /// An end of the loop on an item being added.
+    #[error("`loop off` ends the loop of an item that has one: a new item takes none")]
+    OffOnAdd,
+}
+
+/// The goal word that ends an item's loop.
+const OFF: &str = "off";
+
+/// What a call asks of an item's loop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LoopChange {
+    /// Nothing: the call names no loop field.
+    #[default]
+    Stay,
+    /// End the loop.
+    Off,
+    /// Set or replace the loop.
+    Set(LoopSpec),
+}
+
+impl LoopChange {
+    /// The change the fields `loop`, `loop_max_cycles` and `loop_metric` name; the goal `off` ends the loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoopSpecError::NoGoal`] for a limit or a metric without a goal or with `off`, else as [`LoopSpec::new`].
+    pub fn from_fields(
+        goal: Option<&str>,
+        max_cycles: Option<u32>,
+        metric: Option<&str>,
+    ) -> Result<Self, LoopSpecError> {
+        let settings = max_cycles.is_some() || metric.is_some();
+        match goal {
+            None if settings => Err(LoopSpecError::NoGoal),
+            None => Ok(Self::Stay),
+            Some(goal) if goal.trim() == OFF => {
+                if settings {
+                    Err(LoopSpecError::NoGoal)
+                } else {
+                    Ok(Self::Off)
+                }
+            }
+            Some(goal) => LoopSpec::new(goal, max_cycles, metric.map(str::to_owned)).map(Self::Set),
+        }
+    }
+
+    /// The loop it sets, when it sets one.
+    #[must_use]
+    pub const fn spec(&self) -> Option<&LoopSpec> {
+        match self {
+            Self::Set(spec) => Some(spec),
+            Self::Stay | Self::Off => None,
+        }
+    }
+
+    /// The loop of an item being added.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoopSpecError::OffOnAdd`] for [`LoopChange::Off`].
+    pub fn for_new_item(self) -> Result<Option<LoopSpec>, LoopSpecError> {
+        match self {
+            Self::Stay => Ok(None),
+            Self::Off => Err(LoopSpecError::OffOnAdd),
+            Self::Set(spec) => Ok(Some(spec)),
+        }
+    }
 }
 
 /// What an improvement loop works towards and when it stops.
@@ -94,6 +164,35 @@ mod tests {
         assert_eq!(made, LoopSpec::new("smaller", Some(3), None));
         let blank = made.and_then(|spec| spec.with_goal(" "));
         assert_eq!(blank, Err(LoopSpecError::BlankGoal));
+    }
+
+    #[test]
+    fn fields_name_a_change() {
+        let set = LoopSpec::new("faster", Some(2), Some("bench.sh".to_owned()));
+        assert_eq!(
+            LoopChange::from_fields(Some("faster"), Some(2), Some("bench.sh")),
+            set.map(LoopChange::Set)
+        );
+        assert_eq!(
+            LoopChange::from_fields(None, None, None),
+            Ok(LoopChange::Stay)
+        );
+        assert_eq!(
+            LoopChange::from_fields(Some(" off "), None, None),
+            Ok(LoopChange::Off)
+        );
+        for (goal, max_cycles, metric) in [
+            (None, Some(2), None),
+            (None, None, Some("bench.sh")),
+            (Some("off"), Some(2), None),
+        ] {
+            assert_eq!(
+                LoopChange::from_fields(goal, max_cycles, metric),
+                Err(LoopSpecError::NoGoal),
+                "{goal:?} {max_cycles:?} {metric:?}"
+            );
+        }
+        assert_eq!(LoopChange::Off.for_new_item(), Err(LoopSpecError::OffOnAdd));
     }
 
     #[test]

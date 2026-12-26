@@ -1,9 +1,11 @@
 //! The cycles of an improvement loop (`loop_cycles`): each start and end, decided by [`headwork_core::loop_cycle`] on facts
 //! read in the same transaction that writes the row, its `loop-cycle` event and its ticket output.
 //!
-//! The cycles are numbered and counted per item, not per task, so a loop whose session was lost and started again keeps
-//! its streaks and its day's cap. A stop is written on the cycle it follows in the transaction that blocks the item, and the
-//! user's answer to it in the transaction that unblocks it, so the two never disagree.
+//! The cycles are numbered per item, not per task, so a loop whose session was lost and started again keeps its streaks. The
+//! cycle limit, the streaks and the stops see only the current loop: the trailing run of cycles whose task has its goal and
+//! metric. The day's cap, the open cycle and the pull requests see every cycle of the item. A stop is written on the cycle it
+//! follows in the transaction that blocks the item, and the user's answer to it in the transaction that unblocks it, so the
+//! two never disagree.
 
 use headwork_core::backlog::{BacklogActor, BlockReason, LoopSpec, OutputKind, Target};
 use headwork_core::config::LoopConfig;
@@ -233,9 +235,15 @@ struct LoadedLoop {
     spec: LoopSpec,
     item: i64,
     cycles: Vec<LoopCycle>,
+    earlier: u32,
 }
 
 impl LoadedLoop {
+    fn current(&self) -> &[LoopCycle] {
+        let from = self.cycles.partition_point(|cycle| cycle.n <= self.earlier);
+        self.cycles.get(from..).unwrap_or_default()
+    }
+
     fn past(&self) -> Vec<PastCycle> {
         self.cycles.iter().map(LoopCycle::past).collect()
     }
@@ -251,12 +259,41 @@ fn load_loop(conn: &Connection, id: TaskId) -> Result<LoadedLoop, StoreError> {
         .single()
         .ok_or_else(|| StoreError::NotALoop(task.name.to_string()))?;
     let cycles = cycles_of(conn, item)?;
+    let earlier = earlier_cycles(conn, item, Some(id))?;
     Ok(LoadedLoop {
         task,
         spec,
         item,
         cycles,
+        earlier,
     })
+}
+
+/// The number of the last cycle of item `item` before its current loop, 0 when every cycle is of it. The current loop is the
+/// trailing run of cycles whose task has the goal and metric of the loop of `task`, or of the last cycle's task when `task`
+/// runs none.
+fn earlier_cycles(conn: &Connection, item: i64, task: Option<TaskId>) -> Result<u32, StoreError> {
+    Ok(conn.query_row(
+        "WITH current_loop AS (SELECT loop_goal, loop_metric FROM tasks WHERE id = coalesce(
+             (SELECT id FROM tasks WHERE id = ?2 AND loop_goal IS NOT NULL),
+             (SELECT task_id FROM loop_cycles WHERE item_id = ?1 ORDER BY n DESC LIMIT 1)))
+         SELECT coalesce(max(c.n), 0) FROM loop_cycles c JOIN tasks t ON t.id = c.task_id, current_loop l
+         WHERE c.item_id = ?1 AND (t.loop_goal IS NOT l.loop_goal OR t.loop_metric IS NOT l.loop_metric)",
+        params![item, task.map(|task| task.0)],
+        |row| row.get(0),
+    )?)
+}
+
+/// The cycles of the current loop of item `item` ([`earlier_cycles`]), oldest first.
+fn current_cycles(
+    conn: &Connection,
+    item: i64,
+    task: Option<TaskId>,
+) -> Result<Vec<LoopCycle>, StoreError> {
+    let earlier = earlier_cycles(conn, item, task)?;
+    let mut cycles = cycles_of(conn, item)?;
+    cycles.retain(|cycle| cycle.n > earlier);
+    Ok(cycles)
 }
 
 /// The last cycle and its stop, when the user did not answer that yet.
@@ -307,7 +344,7 @@ fn block_item(
 ) -> Result<StopBlock, StoreError> {
     let now = load(tx, item)?.draft.status;
     if let Some(block) = now.block() {
-        if own_block(tx, Some(task), item, &cycles_of(tx, item)?)?.is_none() {
+        if own_block(tx, Some(task), item, &current_cycles(tx, item, Some(task))?)?.is_none() {
             return Ok(StopBlock::Other(block.reason));
         }
         if block.note.as_deref() == Some(note) {
@@ -373,7 +410,7 @@ pub(crate) fn lift_block_of_released(
         Err(StoreError::NotALoop(_)) => return Ok(()),
         Err(error) => return Err(error),
     };
-    if own_block(tx, Some(task), loaded.item, &loaded.cycles)?.is_some() {
+    if own_block(tx, Some(task), loaded.item, loaded.current())?.is_some() {
         lift(tx, Some(task), loaded.item, actor)?;
     }
     Ok(())
@@ -537,6 +574,7 @@ fn decide(
             last_day,
             open_pr: open_pr_of(&recorded),
             cycles: &loaded.past(),
+            earlier: loaded.earlier,
         },
         limits,
     ))
@@ -695,12 +733,12 @@ impl Store {
         };
         let turn = match decide(&self.conn, &loaded, limits)? {
             Ok(_) => LoopTurn::Next,
-            Err(StartRefusal::Stopped(_)) if standing(&loaded.cycles).is_none() => LoopTurn::Next,
+            Err(StartRefusal::Stopped(_)) if standing(loaded.current()).is_none() => LoopTurn::Next,
             Err(StartRefusal::CycleOpen(n)) => LoopTurn::Open(n),
             Err(_) => LoopTurn::Held,
         };
         let settled = matches!(
-            own_block(&self.conn, Some(task), loaded.item, &loaded.cycles)?,
+            own_block(&self.conn, Some(task), loaded.item, loaded.current())?,
             Some(OwnBlock::Settled)
         );
         Ok(Some(
@@ -754,7 +792,7 @@ impl Store {
     /// As [`Store::loop_item`].
     pub fn standing_loop_stop(&self, task: TaskId) -> Result<Option<StandingStop>, StoreError> {
         let loaded = load_loop(&self.conn, task)?;
-        Ok(standing(&loaded.cycles).map(|(last, stop)| StandingStop {
+        Ok(standing(loaded.current()).map(|(last, stop)| StandingStop {
             item: loaded.item,
             stop,
             goal_wanted: last.goal_wanted_at.is_some(),
@@ -769,7 +807,7 @@ impl Store {
     pub fn asks_a_loop_stop(&self, task: TaskId, question: &str) -> Result<bool, StoreError> {
         let loaded = load_loop(&self.conn, task)?;
         Ok(loaded
-            .cycles
+            .current()
             .iter()
             .filter_map(LoopCycle::stop)
             .any(|stop| stop.question(loaded.item) == question))
@@ -785,7 +823,7 @@ impl Store {
     pub fn answer_loop_by_unblock(&mut self, item: i64, actor: Actor) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
         let task = load(&tx, item)?.task.map(|task| TaskId(task.id));
-        let cycles = cycles_of(&tx, item)?;
+        let cycles = current_cycles(&tx, item, task)?;
         match own_block(&tx, task, item, &cycles)? {
             Some(OwnBlock::Stop) => {
                 go_on(&tx, item, task, None, actor)?;
@@ -818,7 +856,7 @@ impl Store {
         let loaded = load_loop(&tx, start.task)?;
         let item = loaded.item;
         if matches!(
-            own_block(&tx, Some(start.task), item, &loaded.cycles)?,
+            own_block(&tx, Some(start.task), item, loaded.current())?,
             Some(OwnBlock::Settled)
         ) {
             lift(&tx, Some(start.task), item, actor)?;
@@ -1025,7 +1063,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let loaded = load_loop(&tx, task)?;
         let item = loaded.item;
-        let own = own_block(&tx, Some(task), item, &loaded.cycles)?;
+        let own = own_block(&tx, Some(task), item, loaded.current())?;
         let closed = write_off(&tx, Some(task), item, question, actor)?;
         if let Some(via) = release {
             clear_keep_in(&tx, task, via, actor)?;
@@ -1077,7 +1115,7 @@ impl Store {
     pub fn want_loop_goal(&mut self, task: TaskId, actor: Actor) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
         let loaded = load_loop(&tx, task)?;
-        let Some((last, _)) = standing(&loaded.cycles) else {
+        let Some((last, _)) = standing(loaded.current()) else {
             return Ok(false);
         };
         tx.execute(
@@ -1112,7 +1150,8 @@ impl Store {
     }
 
     /// As [`Store::continue_loop`] for the loop of `task`, towards the `goal` the user gave: the task and its item take
-    /// [`LoopSpec::with_goal`], so the old goal's metric goes with it.
+    /// [`LoopSpec::with_goal`], so the old goal's metric goes with it. It stays the same loop, so the item's earlier tasks
+    /// with the old goal and metric take the new ones too, which keeps their cycles in the current loop.
     ///
     /// # Errors
     ///
@@ -1128,18 +1167,23 @@ impl Store {
         let spec = loaded.spec.with_goal(goal)?;
         let done = go_on(&tx, loaded.item, Some(task), Some(spec.goal()), actor)?;
         if done.cleared {
-            for (sql, id) in [
-                (
-                    "UPDATE tasks SET loop_goal = ?2, loop_metric = ?3 WHERE id = ?1",
+            tx.execute(
+                "UPDATE tasks SET loop_goal = ?3, loop_metric = ?4
+                 WHERE id IN (SELECT ?1 UNION SELECT task_id FROM loop_cycles WHERE item_id = ?2)
+                   AND loop_goal = ?5 AND loop_metric IS ?6",
+                params![
                     task.0,
-                ),
-                (
-                    "UPDATE backlog_items SET loop_goal = ?2, loop_metric = ?3 WHERE id = ?1 AND loop_goal IS NOT NULL",
                     loaded.item,
-                ),
-            ] {
-                tx.execute(sql, params![id, spec.goal(), spec.metric()])?;
-            }
+                    spec.goal(),
+                    spec.metric(),
+                    loaded.spec.goal(),
+                    loaded.spec.metric()
+                ],
+            )?;
+            tx.execute(
+                "UPDATE backlog_items SET loop_goal = ?2, loop_metric = ?3 WHERE id = ?1 AND loop_goal IS NOT NULL",
+                params![loaded.item, spec.goal(), spec.metric()],
+            )?;
         }
         tx.commit()?;
         Ok(done)
@@ -1153,7 +1197,7 @@ fn go_on(
     goal: Option<&str>,
     actor: Actor,
 ) -> Result<Continued, StoreError> {
-    let cycles = cycles_of(tx, item)?;
+    let cycles = current_cycles(tx, item, task)?;
     let Some((last, _)) = standing(&cycles) else {
         return Ok(Continued::default());
     };

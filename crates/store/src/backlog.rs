@@ -7,9 +7,9 @@ use std::num::NonZeroU32;
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     DESK_PLAN_REASON, DateEffect, DepNeeds, DepNode, DeskPlanFacts, EndedBy, GrillPick, ItemBrief,
-    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, LoopSpec, MakeEpicFacts,
-    MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation, Target,
-    TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
+    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, LoopChange, LoopSpec,
+    MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation,
+    Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
     check_parent, check_title, dependency_block, derive_title, drop_cancels_child, item_brief,
     on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
@@ -178,7 +178,8 @@ pub struct ItemPlan {
     pub scene: Option<String>,
     /// Whether the task spawned for the item is a standing session (`keep`); only the user sets it, `Some(false)` clears it.
     pub keep: Option<bool>,
-    /// The improvement loop the task spawned for the item works; on an edit `None` keeps the stored one.
+    /// The improvement loop the task spawned for the item works; setting one sets `keep`, and on an edit `None` keeps the
+    /// stored one. An edit leaves it `None` and names its loop in [`BacklogEdit::loop_change`].
     #[serde(skip)]
     pub loop_spec: Option<Box<LoopSpec>>,
 }
@@ -374,6 +375,9 @@ pub struct BacklogEdit {
     pub added: Option<BacklogDate>,
     /// The brief, task kind, model and review level to set; a field that is `None` stays.
     pub plan: ItemPlan,
+    /// What becomes of the item's improvement loop. [`LoopChange::Off`] clears its goal, cycle limit and metric, and `keep`
+    /// with them unless `plan.keep` sets it; an item with no loop stays as it is.
+    pub loop_change: LoopChange,
     /// The user's go: `true` sets it now, `false` takes it back.
     pub go: Option<bool>,
     /// The new epic; `Some(None)` takes the item out of its epic.
@@ -690,7 +694,7 @@ fn insert(
             plan.effort.map(Effort::as_str),
             plan.migration.unwrap_or(false),
             plan.scene.as_deref().map(str::trim).filter(|scene| !scene.is_empty()),
-            plan.keep.unwrap_or(false),
+            plan.keep.unwrap_or(false) || plan.loop_spec.is_some(),
             plan.loop_spec.as_deref().map(LoopSpec::goal),
             plan.loop_spec.as_deref().and_then(LoopSpec::max_cycles).map(NonZeroU32::get),
             plan.loop_spec.as_deref().and_then(LoopSpec::metric),
@@ -1160,7 +1164,7 @@ fn write_plan(tx: &Transaction<'_>, id: i64, plan: &ItemPlan) -> Result<(), Stor
                                           merge = coalesce(?6, merge), close = coalesce(?7, close),
                                           effort = coalesce(?8, effort), migration = coalesce(?9, migration),
                                           scene = CASE WHEN ?10 IS NULL THEN scene WHEN trim(?10) = '' THEN NULL ELSE trim(?10) END,
-                                          keep = coalesce(?11, keep),
+                                          keep = CASE WHEN ?12 IS NULL THEN coalesce(?11, keep) ELSE 1 END,
                                           loop_goal = coalesce(?12, loop_goal),
                                           loop_max_cycles = CASE WHEN ?12 IS NULL THEN loop_max_cycles ELSE ?13 END,
                                           loop_metric = CASE WHEN ?12 IS NULL THEN loop_metric ELSE ?14 END,
@@ -1184,6 +1188,19 @@ fn write_plan(tx: &Transaction<'_>, id: i64, plan: &ItemPlan) -> Result<(), Stor
                 plan.loop_spec.as_deref().and_then(LoopSpec::metric),
             ],
         )?;
+    Ok(())
+}
+
+/// Clears the loop of item `id`, and the `keep` it set unless `keep` asks to hold on to it; an item with no loop is left alone.
+fn end_loop(tx: &Transaction<'_>, id: i64, keep: bool) -> Result<(), StoreError> {
+    tx.execute(
+        &format!(
+            "UPDATE backlog_items SET loop_goal = NULL, loop_max_cycles = NULL, loop_metric = NULL,
+                                      keep = CASE WHEN ?2 THEN keep ELSE 0 END, updated_at = {NOW}
+             WHERE id = ?1 AND loop_goal IS NOT NULL"
+        ),
+        params![id, keep],
+    )?;
     Ok(())
 }
 
@@ -2764,7 +2781,24 @@ impl Store {
                 params![id, title],
             )?;
         }
+        if edit.plan.loop_spec.is_some() {
+            return Err(refused(
+                id,
+                "an edit names its loop in `loop_change`, not in the plan".to_owned(),
+            ));
+        }
         write_plan(&tx, id, &edit.plan)?;
+        match &edit.loop_change {
+            LoopChange::Stay => {}
+            LoopChange::Off => end_loop(&tx, id, edit.plan.keep == Some(true))?,
+            LoopChange::Set(spec) => {
+                let plan = ItemPlan {
+                    loop_spec: Some(Box::new(spec.clone())),
+                    ..ItemPlan::default()
+                };
+                write_plan(&tx, id, &plan)?;
+            }
+        }
         if let Some(go) = edit.go {
             tx.execute(
                 &format!(

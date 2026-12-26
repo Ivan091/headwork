@@ -206,16 +206,25 @@ impl World {
     }
 
     fn respawn(&mut self) -> TaskId {
+        self.respawn_with(LoopSpec::new("fewer spawns", None, None).unwrap())
+    }
+
+    fn respawn_with(&mut self, spec: LoopSpec) -> TaskId {
         let first = self.task;
         self.store.drop_task(first, Actor::User).unwrap();
-        let spec = LoopSpec::new("fewer spawns", None, None).unwrap();
+        let slug = format!("loop-after-{}", first.0);
         self.task = new_task(
             &mut self.store,
             &self.config,
-            "loop-again",
+            &slug,
             TaskShape::Lead,
             Some(spec),
         );
+        let status = self.store.backlog_item(self.item).unwrap().draft.status;
+        if status.kind() == ItemStatus::Done {
+            let reopen = BacklogMove::new(Target::Backlog, BacklogActor::User, Actor::User, true);
+            self.store.move_backlog_item(self.item, &reopen).unwrap();
+        }
         link(&mut self.store, self.item, self.task);
         first
     }
@@ -406,6 +415,70 @@ fn a_loop_started_again_on_the_item_keeps_its_cycles() {
     );
     w.see(first, 7, "merged");
     assert_eq!(w.start().n, 4, "numbered on");
+}
+
+fn spec_of(goal: &str, max_cycles: u32, metric: Option<&str>) -> LoopSpec {
+    LoopSpec::new(goal, Some(max_cycles), metric.map(str::to_owned)).unwrap()
+}
+
+impl World {
+    fn merge(&mut self, number: i64, metric: f64) -> u32 {
+        let n = self.start().n;
+        let url = self.see(self.task, number, "merged");
+        self.end(CycleOutcome::Merged, Some(&url), Some(metric))
+            .unwrap();
+        n
+    }
+}
+
+#[test]
+fn a_replaced_loop_has_its_own_limit_stops_and_best_metric() {
+    let mut w = world(Some(5), Some("bash count.sh"));
+    assert_eq!(w.merge(1, 1.0), 1);
+    w.fail(2);
+    w.stopped();
+    let unblock = BacklogMove::new(Target::Unblock, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(w.item, &unblock).unwrap();
+    w.respawn_with(spec_of("smaller binary", 3, Some("bash size.sh")));
+    assert_eq!(w.store.standing_loop_stop(w.task).unwrap(), None);
+    assert_eq!(
+        w.store.loop_turn(w.task, &LIMITS).unwrap(),
+        Some(LoopTurn::Next)
+    );
+    for (number, metric, n) in [(2, 9.0, 4), (3, 8.0, 5), (4, 7.0, 6)] {
+        assert_eq!(w.merge(number, metric), n, "numbered on");
+    }
+    assert_eq!(w.refusal(), StartRefusal::MaxCycles(3));
+}
+
+#[test]
+fn the_same_loop_with_a_higher_limit_counts_on() {
+    let mut w = world(Some(2), None);
+    w.fail(2);
+    assert_eq!(w.refusal(), StartRefusal::MaxCycles(2));
+    w.respawn_with(spec_of("fewer spawns", 3, None));
+    w.fail(1);
+    assert_eq!(w.refusal(), StartRefusal::MaxCycles(3));
+}
+
+#[test]
+fn another_goal_at_a_stop_keeps_the_count_across_tasks() {
+    let mut w = world(Some(4), Some("bash count.sh"));
+    w.fail(1);
+    let first = w.task;
+    w.respawn_with(spec_of("fewer spawns", 4, Some("bash count.sh")));
+    w.fail(1);
+    w.stopped();
+    w.store
+        .continue_loop_with_goal(w.task, "smaller binary", Actor::User)
+        .unwrap();
+    let earlier = w.store.task(first).unwrap().loop_spec;
+    assert_eq!(earlier, Some(spec_of("smaller binary", 4, None)));
+    w.respawn_with(spec_of("smaller binary", 4, None));
+    assert_eq!(w.start().n, 3);
+    w.end(CycleOutcome::Failed, None, None).unwrap();
+    w.fail(1);
+    assert_eq!(w.refusal(), StartRefusal::MaxCycles(4));
 }
 
 #[test]

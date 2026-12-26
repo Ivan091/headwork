@@ -18,7 +18,7 @@ use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::close::close;
 use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
-use headwork_core::backlog::{BacklogDraft, BacklogStatus, MoveVia};
+use headwork_core::backlog::{BacklogDraft, BacklogStatus, LoopSpec, MoveVia};
 use headwork_core::{
     Actor, Config, Model, PermissionMode, ProjectName, Role, Slug, TaskRequest, TaskState,
 };
@@ -1257,4 +1257,199 @@ fn backlog_start_keep_is_refused_for_a_silent_plan() {
     assert!(!refused.status.success());
     let error = String::from_utf8_lossy(&refused.stderr);
     assert!(error.contains("keep is refused with close"), "{error}");
+}
+
+fn plan_of_item(w: &World, id: i64) -> headwork_store::ItemPlan {
+    w.home.open_store().unwrap().backlog_plan(id).unwrap()
+}
+
+#[test]
+fn a_loop_added_from_the_cli_starts_as_a_keep_task_with_its_goal() {
+    let mut w = world();
+    let added = cli(
+        &w,
+        &[
+            "backlog",
+            "add",
+            "demo",
+            "Fewer spawns",
+            "--loop",
+            "fewer spawns",
+            "--loop-max-cycles",
+            "3",
+            "--loop-metric",
+            "bash count.sh",
+        ],
+    );
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let spec = LoopSpec::new("fewer spawns", Some(3), Some("bash count.sh".to_owned())).unwrap();
+    let plan = plan_of_item(&w, 1);
+    assert_eq!(plan.keep, Some(true), "a loop sets keep");
+    assert_eq!(plan.loop_spec.as_deref(), Some(&spec), "the stored loop");
+    let env = env!(w);
+    backlog::start_now(&mut w.store, &env, 1).unwrap();
+    let linked = w.store.backlog_item(1).unwrap().task.unwrap();
+    let task = w.store.task(headwork_store::TaskId(linked.id)).unwrap();
+    assert!(task.keep, "a standing session");
+    assert_eq!(task.loop_spec, Some(spec), "with its goal");
+}
+
+#[test]
+fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
+    let w = world();
+    let run = |args: &[&str]| {
+        let output = cli(&w, args);
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let ok = |args: &[&str]| {
+        let (success, error) = run(args);
+        assert!(success, "{args:?}: {error}");
+    };
+    ok(&["backlog", "add", "demo", "Loop work"]);
+    ok(&[
+        "backlog",
+        "edit",
+        "1",
+        "--loop",
+        "faster",
+        "--loop-max-cycles",
+        "2",
+    ]);
+    assert_eq!(plan_of_item(&w, 1).keep, Some(true));
+    ok(&["backlog", "edit", "1", "--loop", "smaller"]);
+    assert_eq!(
+        plan_of_item(&w, 1).loop_spec.as_deref(),
+        Some(&LoopSpec::new("smaller", None, None).unwrap())
+    );
+    for (args, words) in [
+        (
+            vec!["backlog", "edit", "1", "--keep", "off"],
+            "`loop off` ends both",
+        ),
+        (
+            vec![
+                "backlog",
+                "edit",
+                "1",
+                "--loop",
+                "off",
+                "--loop-metric",
+                "m",
+            ],
+            "go only with a loop goal",
+        ),
+        (
+            vec!["backlog", "edit", "1", "--loop-max-cycles", "2"],
+            "--loop <GOAL>",
+        ),
+        (
+            vec!["backlog", "add", "demo", "Never", "--loop", "off"],
+            "a new item takes none",
+        ),
+        (
+            vec!["backlog", "add", "demo", "Never", "--loop", "  "],
+            "the loop goal is empty",
+        ),
+    ] {
+        let (success, error) = run(&args);
+        assert!(!success && error.contains(words), "{args:?}: {error}");
+    }
+    ok(&["backlog", "edit", "1", "--loop", "off"]);
+    let plan = plan_of_item(&w, 1);
+    assert_eq!((plan.loop_spec, plan.keep), (None, None), "both ended");
+    ok(&["backlog", "edit", "1", "--loop", "faster"]);
+    ok(&["backlog", "edit", "1", "--loop", "off", "--keep", "on"]);
+    let plan = plan_of_item(&w, 1);
+    assert_eq!(
+        (plan.loop_spec, plan.keep),
+        (None, Some(true)),
+        "keep stays"
+    );
+    ok(&["backlog", "edit", "1", "--loop", "off"]);
+    assert_eq!(
+        plan_of_item(&w, 1).keep,
+        Some(true),
+        "with no loop, `off` leaves keep alone"
+    );
+}
+
+#[test]
+fn a_loop_shows_on_the_ticket_and_takes_no_keep_off_in_the_same_edit() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "Loop work"]);
+    let refused = m.run(&["backlog", "edit", "1", "--loop", "x", "--keep", "off"]);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && error.contains("`loop off` ends both"),
+        "{error}"
+    );
+    assert!(
+        !m.ok(&["backlog", "show", "1"]).contains("loop goal"),
+        "none"
+    );
+    m.ok(&[
+        "backlog",
+        "edit",
+        "1",
+        "--loop",
+        "faster",
+        "--loop-max-cycles",
+        "2",
+        "--loop-metric",
+        "bash size.sh",
+    ]);
+    let shown = m.ok(&["backlog", "show", "1"]);
+    for line in [
+        "loop goal: faster",
+        "loop cycle limit: 2",
+        "loop metric: bash size.sh",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    let shown: serde_json::Value =
+        serde_json::from_str(&m.ok(&["backlog", "show", "1", "--json"])).unwrap();
+    assert_eq!(
+        (
+            &shown["loop_goal"],
+            &shown["loop_max_cycles"],
+            &shown["loop_metric"]
+        ),
+        (&"faster".into(), &2.into(), &"bash size.sh".into()),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_worker_can_neither_set_nor_end_a_loop_from_the_cli() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "Loop work", "--loop", "faster"]);
+    m.ok(&["backlog", "add", "demo", "Plain work"]);
+    for args in [
+        vec!["backlog", "add", "demo", "Sneaky", "--loop", "more loops"],
+        vec!["backlog", "edit", "2", "--loop", "more loops"],
+        vec!["backlog", "edit", "1", "--loop", "off"],
+    ] {
+        let refused = m.run_as(m.dir.path(), Some("worker"), &args);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{args:?}");
+        assert!(
+            error.contains("only the user or the console sets or ends an improvement loop"),
+            "{args:?}: {error}"
+        );
+    }
+    let items = json_items(&m, &[]);
+    assert_eq!(items.as_array().unwrap().len(), 2, "nothing added");
+    let store = Store::open(&m.home().join("state.db")).unwrap();
+    assert!(store.backlog_plan(1).unwrap().loop_spec.is_some(), "kept");
+    assert!(
+        store.backlog_plan(2).unwrap().loop_spec.is_none(),
+        "not set"
+    );
 }

@@ -4,7 +4,8 @@
 //! here reads a store, a file or a socket.
 
 use headwork_core::backlog::{
-    BacklogDate, BacklogOwner, BlockReason, LimitedField, check_length, check_scene, parse_scene,
+    BacklogDate, BacklogOwner, BlockReason, LimitedField, LoopChange, check_length, check_scene,
+    parse_scene,
 };
 use headwork_core::{CloseMode, Effort, MergeMode, Model};
 use headwork_store::{BacklogEdit, ItemPlan};
@@ -57,6 +58,10 @@ struct AddBody {
     migration: Option<bool>,
     scene: Option<String>,
     keep: Option<bool>,
+    #[serde(rename = "loop")]
+    loop_goal: Option<String>,
+    loop_max_cycles: Option<u32>,
+    loop_metric: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,6 +158,10 @@ struct EditBody {
     migration: Option<bool>,
     scene: Option<String>,
     keep: Option<bool>,
+    #[serde(rename = "loop")]
+    loop_goal: Option<String>,
+    loop_max_cycles: Option<u32>,
+    loop_metric: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -364,6 +373,11 @@ impl EditBody {
             .map(|scene| check_scene(scene).map(str::to_owned))
             .transpose()
             .map_err(|error| Refused::new(400, error.to_string()))?;
+        let loop_change = loop_change(
+            self.loop_goal.as_deref(),
+            self.loop_max_cycles,
+            self.loop_metric.as_deref(),
+        )?;
         Ok(BacklogEdit {
             text: self.text,
             title: self.title,
@@ -390,6 +404,7 @@ impl EditBody {
                 scene,
                 keep: self.keep,
             },
+            loop_change,
             go: self.go,
             parent: self.parent.into_edit(|parent| parent),
         })
@@ -445,8 +460,15 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         .transpose()
         .map_err(|error| Refused::new(400, error.to_string()))?
         .flatten();
+    let loop_spec = loop_change(
+        add.loop_goal.as_deref(),
+        add.loop_max_cycles,
+        add.loop_metric.as_deref(),
+    )?
+    .for_new_item()
+    .map_err(|error| Refused::new(400, error.to_string()))?;
     Ok(ItemPlan {
-        loop_spec: None,
+        loop_spec: loop_spec.map(Box::new),
         brief: add.brief.clone(),
         task_kind: kind.map(str::to_owned),
         model: model.map(|model| model.to_string()),
@@ -458,6 +480,15 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         scene,
         keep: add.keep,
     })
+}
+
+fn loop_change(
+    goal: Option<&str>,
+    max_cycles: Option<u32>,
+    metric: Option<&str>,
+) -> Result<LoopChange, Refused> {
+    LoopChange::from_fields(goal, max_cycles, metric)
+        .map_err(|error| Refused::new(400, error.to_string()))
 }
 
 fn limit(field: LimitedField, text: &str) -> Result<(), Refused> {
