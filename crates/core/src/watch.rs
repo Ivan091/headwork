@@ -169,36 +169,50 @@ const EXIT_DIALOG_WINDOW: usize = 30;
 /// selected, so that Enter ends the session.
 ///
 /// The heading, the prompt marker on that option and the footer must all stand in the last lines, with no input line
-/// after the footer: the same words higher up in a transcript do not count. Rows the host glued together do.
+/// after the footer: the same words higher up in a transcript do not count. Nothing above an earlier footer counts, and
+/// the last marked line under the heading must be that option, so a quoted copy above another dialog gives false. Rows
+/// the host glued together do count.
 #[must_use]
 pub fn exit_confirm(screen: &str) -> bool {
     let lines: Vec<&str> = screen
         .lines()
         .filter(|line| !line.trim().is_empty())
         .collect();
-    let Some(footer) = lines
-        .iter()
-        .rposition(|line| line.to_lowercase().contains(EXIT_DIALOG_FOOTER))
-    else {
+    let Some(footer) = lines.iter().rposition(|line| is_exit_footer(line)) else {
         return false;
     };
     let below = lines.get(footer.saturating_add(1)..).unwrap_or_default();
     if below.len() >= EXIT_FOOTER_WINDOW || below.iter().any(|line| prompt_rest(line).is_some()) {
         return false;
     }
+    let above = lines
+        .get(footer.saturating_sub(EXIT_DIALOG_WINDOW)..footer)
+        .unwrap_or_default();
+    let own = above
+        .iter()
+        .rposition(|line| is_exit_footer(line))
+        .map_or(0, |earlier| earlier.saturating_add(1));
     let dialog = lines
-        .get(footer.saturating_sub(EXIT_DIALOG_WINDOW)..=footer)
+        .get(footer.saturating_sub(above.len()).saturating_add(own)..=footer)
         .unwrap_or_default();
     dialog
         .iter()
         .rposition(|line| line.contains(EXIT_DIALOG_HEADING))
         .is_some_and(|heading| {
-            dialog.iter().skip(heading).any(|line| {
-                PROMPT_MARKERS
-                    .iter()
-                    .any(|marker| line.contains(&format!("{marker} {EXIT_DIALOG_CHOICE}")))
-            })
+            dialog
+                .iter()
+                .skip(heading)
+                .rfind(|line| line.contains('❯') || prompt_rest(line).is_some())
+                .is_some_and(|marked| {
+                    PROMPT_MARKERS
+                        .iter()
+                        .any(|marker| marked.contains(&format!("{marker} {EXIT_DIALOG_CHOICE}")))
+                })
         })
+}
+
+fn is_exit_footer(line: &str) -> bool {
+    line.to_lowercase().contains(EXIT_DIALOG_FOOTER)
 }
 
 /// How many non-blank lines, and at most how many characters, [`pane_tail`] keeps.
@@ -819,7 +833,13 @@ mod exit_dialog_tests {
         let several = [SHELL, SHELL, "  monitor · watch the log"].join("\n");
         let question = "  Which one?\n  ❯ 1. Exit and stop tasks\n    2. Stay\n  Enter to select · Esc to cancel";
         let trust = "  Is this a project you created or one you trust?\n  ❯ 1. Yes, I trust this folder\n  Enter to confirm";
-        let table: [(&str, String, bool); 11] = [
+        let other =
+            "  Switch model?\n  ❯ 1. Yes, switch\n    2. No\n  Enter to confirm · Esc to cancel";
+        let above_another = format!("{}{other}", dialog(SHELL, OPTIONS));
+        let cut_above_another =
+            format!("  Background work is running\n  ❯ 1. Exit and stop tasks\n{other}");
+        let unmarked = format!("{}  Press Enter to confirm", dialog(SHELL, OPTIONS));
+        let table: [(&str, String, bool); 14] = [
             ("a shell", dialog(SHELL, OPTIONS), true),
             (
                 "a monitor",
@@ -849,6 +869,13 @@ mod exit_dialog_tests {
             ),
             ("a question", question.to_owned(), false),
             ("the trust dialog", trust.to_owned(), false),
+            ("quoted above another dialog", above_another, false),
+            (
+                "quoted without its footer above another dialog",
+                cut_above_another,
+                false,
+            ),
+            ("quoted above an unmarked prompt", unmarked, false),
             ("an empty screen", String::new(), false),
         ];
         for (case, screen, expected) in table {
