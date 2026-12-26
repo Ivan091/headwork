@@ -7,9 +7,9 @@ use std::num::NonZeroU32;
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     DESK_PLAN_REASON, DateEffect, DepNeeds, DepNode, DeskPlanFacts, EndedBy, GrillPick, ItemBrief,
-    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, LoopSpec, MakeEpicFacts,
-    MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation, Target,
-    TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
+    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, LoopChange, LoopSpec,
+    MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation,
+    Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
     check_parent, check_title, dependency_block, derive_title, drop_cancels_child, item_brief,
     on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
@@ -179,7 +179,7 @@ pub struct ItemPlan {
     /// Whether the task spawned for the item is a standing session (`keep`); only the user sets it, `Some(false)` clears it.
     pub keep: Option<bool>,
     /// The improvement loop the task spawned for the item works; setting one sets `keep`, and on an edit `None` keeps the
-    /// stored one ([`BacklogEdit::loop_off`] ends it).
+    /// stored one. An edit leaves it `None` and names its loop in [`BacklogEdit::loop_change`].
     #[serde(skip)]
     pub loop_spec: Option<Box<LoopSpec>>,
 }
@@ -375,9 +375,9 @@ pub struct BacklogEdit {
     pub added: Option<BacklogDate>,
     /// The brief, task kind, model and review level to set; a field that is `None` stays.
     pub plan: ItemPlan,
-    /// Ends the item's improvement loop: its goal, cycle limit and metric are cleared, and `keep` with them unless
-    /// `plan.keep` sets it. An item with no loop stays as it is.
-    pub loop_off: bool,
+    /// What becomes of the item's improvement loop. [`LoopChange::Off`] clears its goal, cycle limit and metric, and `keep`
+    /// with them unless `plan.keep` sets it; an item with no loop stays as it is.
+    pub loop_change: LoopChange,
     /// The user's go: `true` sets it now, `false` takes it back.
     pub go: Option<bool>,
     /// The new epic; `Some(None)` takes the item out of its epic.
@@ -2781,9 +2781,23 @@ impl Store {
                 params![id, title],
             )?;
         }
+        if edit.plan.loop_spec.is_some() {
+            return Err(refused(
+                id,
+                "an edit names its loop in `loop_change`, not in the plan".to_owned(),
+            ));
+        }
         write_plan(&tx, id, &edit.plan)?;
-        if edit.loop_off {
-            end_loop(&tx, id, edit.plan.keep == Some(true))?;
+        match &edit.loop_change {
+            LoopChange::Stay => {}
+            LoopChange::Off => end_loop(&tx, id, edit.plan.keep == Some(true))?,
+            LoopChange::Set(spec) => {
+                let plan = ItemPlan {
+                    loop_spec: Some(Box::new(spec.clone())),
+                    ..ItemPlan::default()
+                };
+                write_plan(&tx, id, &plan)?;
+            }
         }
         if let Some(go) = edit.go {
             tx.execute(

@@ -413,11 +413,11 @@ fn a_worker_cannot_plan_a_loop() {
     };
     let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", None, None).unwrap();
     let plan = ItemPlan {
-        loop_spec: Some(Box::new(spec)),
+        loop_spec: Some(Box::new(spec.clone())),
         ..ItemPlan::default()
     };
     let edit = headwork_store::BacklogEdit {
-        plan: plan.clone(),
+        loop_change: headwork_core::backlog::LoopChange::Set(spec),
         ..headwork_store::BacklogEdit::default()
     };
     let error = headwork::ops::backlog::edit(&mut w.store, &env, id, &edit).unwrap_err();
@@ -974,6 +974,13 @@ fn the_console_tools_set_and_end_a_loop() {
     assert!(!error, "{reply}");
     let plan = w.store.backlog_plan(second).unwrap();
     assert_eq!((plan.loop_spec, plan.keep), (None, None), "both ended");
+
+    let mut unkept = planned("Unkept");
+    unkept["loop"] = json!("x");
+    unkept["keep"] = json!(false);
+    let (error, reply) = w.add(&unkept);
+    assert!(error && reply.contains("`loop off` ends both"), "{reply}");
+    assert_eq!(w.ids().len(), 2, "nothing added");
 
     let mut never = planned("Never");
     never["loop"] = json!("off");

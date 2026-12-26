@@ -13,9 +13,9 @@ use anyhow::{Result, anyhow, bail};
 use headwork_core::Actor;
 use headwork_core::backlog::{
     AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
-    GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, LoopChange, MoveVia, OutputKind,
-    Target, Verdict, VerdictFacts, check_verdict, meta_digest, needs_number, number_of, plan_meta,
-    previous_digest, ready_note, render_answers_decided, render_plan, verdict_line,
+    GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Target, Verdict,
+    VerdictFacts, check_verdict, meta_digest, needs_number, number_of, plan_meta, previous_digest,
+    ready_note, render_answers_decided, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
 use headwork_core::proposals::is_proposals_header;
@@ -150,8 +150,11 @@ pub fn brief(
         )?;
     }
     let edit = BacklogEdit {
-        plan,
-        loop_off: fields.loop_change == LoopChange::Off,
+        plan: headwork_store::ItemPlan {
+            loop_spec: None,
+            ..plan
+        },
+        loop_change: fields.loop_change,
         ..BacklogEdit::default()
     };
     let change = edit_for(store, env, item.id, &edit, Some(analyzer.task.id))?;

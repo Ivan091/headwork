@@ -1381,6 +1381,52 @@ fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
 }
 
 #[test]
+fn a_loop_shows_on_the_ticket_and_takes_no_keep_off_in_the_same_edit() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "Loop work"]);
+    let refused = m.run(&["backlog", "edit", "1", "--loop", "x", "--keep", "off"]);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && error.contains("`loop off` ends both"),
+        "{error}"
+    );
+    assert!(
+        !m.ok(&["backlog", "show", "1"]).contains("loop goal"),
+        "none"
+    );
+    m.ok(&[
+        "backlog",
+        "edit",
+        "1",
+        "--loop",
+        "faster",
+        "--loop-max-cycles",
+        "2",
+        "--loop-metric",
+        "bash size.sh",
+    ]);
+    let shown = m.ok(&["backlog", "show", "1"]);
+    for line in [
+        "loop goal: faster",
+        "loop cycle limit: 2",
+        "loop metric: bash size.sh",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    let shown: serde_json::Value =
+        serde_json::from_str(&m.ok(&["backlog", "show", "1", "--json"])).unwrap();
+    assert_eq!(
+        (
+            &shown["loop_goal"],
+            &shown["loop_max_cycles"],
+            &shown["loop_metric"]
+        ),
+        (&"faster".into(), &2.into(), &"bash size.sh".into()),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_worker_can_neither_set_nor_end_a_loop_from_the_cli() {
     let m = Machine::new();
     m.ok(&["backlog", "add", "demo", "Loop work", "--loop", "faster"]);

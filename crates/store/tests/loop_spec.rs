@@ -42,22 +42,21 @@ fn an_items_loop_is_stored_kept_by_an_edit_without_one_and_replaced_by_one_with_
         Some(Box::new(spec()))
     );
     assert_eq!(store.backlog_item(id).unwrap().loop_spec, Some(spec()));
-    let edit = |store: &mut Store, plan: ItemPlan| {
-        let edit = BacklogEdit {
-            plan,
-            ..BacklogEdit::default()
-        };
+    let edit = |store: &mut Store, edit: BacklogEdit| {
         store.edit_backlog_item(id, &edit, Actor::User).unwrap()
     };
-    let other = ItemPlan {
-        keep: Some(false),
-        ..ItemPlan::default()
+    let other = BacklogEdit {
+        plan: ItemPlan {
+            keep: Some(false),
+            ..ItemPlan::default()
+        },
+        ..BacklogEdit::default()
     };
     assert_eq!(edit(&mut store, other).loop_spec, Some(spec()), "kept");
     let bare = LoopSpec::new("smaller binary", None, None).unwrap();
-    let replaced = ItemPlan {
-        loop_spec: Some(Box::new(bare.clone())),
-        ..ItemPlan::default()
+    let replaced = BacklogEdit {
+        loop_change: headwork_core::backlog::LoopChange::Set(bare.clone()),
+        ..BacklogEdit::default()
     };
     assert_eq!(edit(&mut store, replaced).loop_spec, Some(bare), "replaced");
 }

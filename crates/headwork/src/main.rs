@@ -3432,7 +3432,6 @@ fn backlog_change_command(
         } => {
             let loop_change = loop_args.change()?;
             let plan = headwork_store::ItemPlan {
-                loop_spec: loop_change.spec().cloned().map(Box::new),
                 migration: migration.map(|word| word == "on"),
                 scene,
                 keep: keep.map(|word| word == "on"),
@@ -3454,7 +3453,7 @@ fn backlog_change_command(
                 append,
                 added: None,
                 plan,
-                loop_off: loop_change == LoopChange::Off,
+                loop_change,
                 go: go.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)

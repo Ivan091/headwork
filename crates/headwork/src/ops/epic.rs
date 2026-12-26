@@ -693,8 +693,11 @@ pub fn edit(
     }
     let edit = BacklogEdit {
         text,
-        plan,
-        loop_off: fields.loop_change == LoopChange::Off,
+        plan: ItemPlan {
+            loop_spec: None,
+            ..plan
+        },
+        loop_change: fields.loop_change.clone(),
         ..BacklogEdit::default()
     };
     edit_for(store, env, id, &edit, Some(explorer.task.id))

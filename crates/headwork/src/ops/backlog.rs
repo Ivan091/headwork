@@ -6,7 +6,7 @@ use anyhow::Result;
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, DepNeeds, ItemBrief, ItemKind, ItemStatus, LimitedField,
-    LinkedTask, LoopSpec, MoveVia, OutputKind, Relation, Target, TaskHolds, TooLong,
+    LinkedTask, LoopChange, LoopSpec, MoveVia, OutputKind, Relation, Target, TaskHolds, TooLong,
     analysis_brief, analysis_slug, block_note_from_error, check_length, child_refusal, clean_note,
     item_brief, item_slug, runner_brief,
 };
@@ -263,15 +263,19 @@ const LOOP_IS_KEPT: &str = "an improvement loop's task is a standing session: `k
 
 /// [`check_keep_plan`] for an edit of item `id`, which also gates the end of a loop and refuses to take `keep` from one.
 fn check_keep_edit(store: &Store, env: &Env<'_>, id: i64, edit: &BacklogEdit) -> Result<()> {
-    if edit.loop_off {
+    if edit.loop_change != LoopChange::Stay {
         super::standing::check_may_loop(env.actor)?;
     }
     check_keep_plan(env, &edit.plan)?;
-    if edit.plan.keep == Some(false)
-        && !edit.loop_off
-        && store.backlog_plan(id)?.loop_spec.is_some()
-    {
-        return Err(Refusal::bad_input(LOOP_IS_KEPT).into());
+    if edit.plan.keep == Some(false) {
+        let looped = match edit.loop_change {
+            LoopChange::Set(_) => true,
+            LoopChange::Off => false,
+            LoopChange::Stay => store.backlog_plan(id)?.loop_spec.is_some(),
+        };
+        if looped {
+            return Err(Refusal::bad_input(LOOP_IS_KEPT).into());
+        }
     }
     Ok(())
 }
@@ -383,7 +387,7 @@ pub fn check_edit_lengths(edit: &BacklogEdit) -> Result<()> {
             check_length(field, text).map_err(too_long)?;
         }
     }
-    check_loop_lengths(edit.plan.loop_spec.as_deref())
+    check_loop_lengths(edit.loop_change.spec())
 }
 
 fn check_loop_lengths(spec: Option<&LoopSpec>) -> Result<()> {
@@ -903,6 +907,12 @@ pub fn plan_at_desk(
     session: &str,
     fields: &PlanFields,
 ) -> Result<Change> {
+    if fields.loop_change == LoopChange::Off {
+        return Err(Refusal::bad_input(
+            "a planned go does not end a loop: end it with `loop off` on an edit",
+        )
+        .into());
+    }
     let item = store.backlog_item(id)?;
     let mut plan = fields.checked_as(BriefOf::Item)?;
     let kind = plan

@@ -363,7 +363,10 @@ drop `## You are the lead of this task` and `## Silent or confirm, and review`
 A task with a loop (`tasks.loop_goal`) works in cycles, one change and at most one pull request each. Its session calls the
 MCP tool `loop_cycle` (listed only for such a task): `start` with `pick`, `why` and the `skipped` alternatives, `end` with
 `outcome` (`merged`, `failed`, `reverted`, `abandoned`), `pr` and `metric_value`. Each cycle is a row of `loop_cycles`,
-numbered per item. A start and an end each log `loop-cycle` (`step`), and the cycle has one `decision` output on the ticket:
+numbered per item and counting up for as long as the item lives. The cycles of the current loop are the trailing run of rows
+whose task has its goal and metric. The cycle limit, the streaks, the best metric and the stops see only that run, so a loop
+replaced with another goal or metric starts with its whole budget and no old stop, while the same goal and metric set again,
+with a higher limit or not, counts on. The open cycle, the day's cap and the pull requests see every cycle of the item. A start and an end each log `loop-cycle` (`step`), and the cycle has one `decision` output on the ticket:
 `Cycle N: <pick> because <why>, skipped <alternatives>; outcome <...>`, stored at the start and replaced at the end.
 
 `Store::start_loop_cycle` reads the facts and writes the row in one transaction; `core::loop_cycle::check_start` decides. It
@@ -374,7 +377,7 @@ refuses (event `loop-cycle-refused`), in this order, when:
 | the user released the task | never |
 | the machine is not `normal`, or dispatch is paused | the user resumes it |
 | the last cycle is still open | it is ended |
-| `loop_max_cycles` are used up | never; the loop reports and waits |
+| `loop_max_cycles` cycles of the current loop are used up | never; the loop reports and waits |
 | the last `[loop] max_failed` (3) cycles did not merge | the user answers |
 | the loop has a metric and the last `[loop] plateau` (5) cycles gave no lower one than the best merged cycle before them; a cycle that did not merge or gave none counts | the user answers |
 | a pull request of the loop is open: the task's, its parts', or an earlier task's of the item | it merges or closes |
@@ -408,7 +411,8 @@ hook acts on the answer (`loop_cycle::record_answers`) when question and options
 - `Go on` sets `continued_at` on that cycle, from which both streaks count anew (event `loop-continued`), and takes the stop's
   block off the item. The user's own unblock of that block does the same; a worker's `item_unblock` does not.
 - `Change the goal` leaves the stop (event `loop-goal-wanted`) until an ask headed `Loop goal` is answered. The answer becomes
-  `loop_goal` of the task and the item, their `loop_metric` is cleared, and the loop goes on.
+  `loop_goal` of the task and the item, their `loop_metric` is cleared, and the loop goes on. It is the same loop: the item's
+  earlier tasks with the old goal and metric take the new ones too, so it keeps its count.
 - `Release the loop` clears `keep`, even when the stop was cleared meanwhile. Every release takes the loop's own block off the
   item (`Store::clear_task_keep`), whether picked here, typed, or by a close.
 

@@ -75,6 +75,11 @@ fn fields(view: &ItemView) -> Vec<String> {
     if view.keep {
         lines.push("keep: yes (standing session)".to_owned());
     }
+    field(&mut lines, "loop goal", view.loop_goal.as_deref());
+    if let Some(max) = view.loop_max_cycles {
+        lines.push(format!("loop cycle limit: {max}"));
+    }
+    field(&mut lines, "loop metric", view.loop_metric.as_deref());
     if let Some(review) = view.review {
         lines.push(format!("review: {review}"));
     }
@@ -491,6 +496,9 @@ mod tests {
             review: None,
             respawns: 0,
             keep: false,
+            loop_goal: None,
+            loop_max_cycles: None,
+            loop_metric: None,
             task_id: None,
             task: None,
             deps: Vec::new(),

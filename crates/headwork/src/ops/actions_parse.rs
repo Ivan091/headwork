@@ -379,7 +379,6 @@ impl EditBody {
             self.loop_metric.as_deref(),
         )?;
         Ok(BacklogEdit {
-            loop_off: loop_change == LoopChange::Off,
             text: self.text,
             title: self.title,
             project: self.project,
@@ -393,7 +392,7 @@ impl EditBody {
             append: self.append,
             added: None,
             plan: ItemPlan {
-                loop_spec: loop_change.spec().cloned().map(Box::new),
+                loop_spec: None,
                 brief: self.brief,
                 task_kind: self.task_kind,
                 model: self.model.map(|model| model.as_str().to_owned()),
@@ -405,6 +404,7 @@ impl EditBody {
                 scene,
                 keep: self.keep,
             },
+            loop_change,
             go: self.go,
             parent: self.parent.into_edit(|parent| parent),
         })
