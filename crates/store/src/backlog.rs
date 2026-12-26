@@ -208,6 +208,9 @@ pub struct BacklogMove<'a> {
     /// of a child that is not `explore` is refused, in the move's own transaction, while that many other non-explore
     /// children of the epic are in progress. `None` checks no cap.
     pub epic_cap: Option<u32>,
+    /// `[dispatch] max_analyzers` for a start of the analysis runner: the move is refused, in its own transaction, while that
+    /// many other analyzers hold a slot. `None` checks no cap: the user's own analysis is never held back.
+    pub analyzer_cap: Option<u32>,
     /// What a planned go from the console tier names ([`MoveVia::DeskPlan`]); `None` for every other move.
     pub desk_plan: Option<DeskPlanRequest<'a>>,
 }
@@ -301,6 +304,7 @@ impl<'a> BacklogMove<'a> {
             actor_epic: None,
             via: MoveVia::Plain,
             epic_cap: None,
+            analyzer_cap: None,
             desk_plan: None,
         }
     }
@@ -333,6 +337,15 @@ impl<'a> BacklogMove<'a> {
     pub fn with_epic_cap(self, cap: u32) -> Self {
         Self {
             epic_cap: Some(cap),
+            ..self
+        }
+    }
+
+    /// The same move checked against the cap `max` of analyzers ([`BacklogMove::analyzer_cap`]).
+    #[must_use]
+    pub fn with_analyzer_cap(self, max: u32) -> Self {
+        Self {
+            analyzer_cap: Some(max),
             ..self
         }
     }
@@ -1117,12 +1130,27 @@ fn check_typed(
             refusal: Some(refusal),
         })
     })?;
+    check_caps(conn, item, request)?;
+    Ok(step)
+}
+
+/// Refuses a move that a cap it carries holds back: the stages of the item's epic, or the analyzers.
+fn check_caps(
+    conn: &Connection,
+    item: &BacklogItem,
+    request: &BacklogMove<'_>,
+) -> Result<(), StoreError> {
     if let (Some(cap), Target::InProgress) = (request.epic_cap, &request.target)
         && let Some(reason) = crate::epics::stage_cap_refusal(conn, item, cap)?
     {
-        return Err(refused(item.id, reason).into());
+        return Err(refused(item.id, reason));
     }
-    Ok(step)
+    if let Some(max) = request.analyzer_cap
+        && let Some(reason) = crate::analyses::cap_refusal(conn, item.id, max)?
+    {
+        return Err(refused(item.id, reason));
+    }
+    Ok(())
 }
 
 /// Writes the fields of `plan` that are set; the others stay.
@@ -3004,26 +3032,7 @@ impl Store {
         actor: Actor,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        if let Some(parent) = load(&tx, epic)?.parent {
-            return Err(refused(
-                epic,
-                format!(
-                    "it is not an epic: it belongs to epic #{parent}, whose plan it is part of"
-                ),
-            ));
-        }
-        tx.execute(
-            &format!("UPDATE tasks SET epic_id = ?2, updated_at = {NOW} WHERE id = ?1"),
-            params![task.0, epic],
-        )?;
-        insert_event(
-            &tx,
-            actor,
-            Some(task),
-            None,
-            EVENT_TASK_EPIC,
-            &serde_json::json!({ "epic": epic }),
-        )?;
+        set_epic_in(&tx, task, epic, actor)?;
         tx.commit()?;
         Ok(())
     }
@@ -3167,6 +3176,33 @@ impl Store {
         tx.commit()?;
         Ok(item)
     }
+}
+
+/// Records the item a task explores inside `tx`, as [`Store::set_task_epic`] describes.
+pub(crate) fn set_epic_in(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    epic: i64,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    if let Some(parent) = load(tx, epic)?.parent {
+        return Err(refused(
+            epic,
+            format!("it is not an epic: it belongs to epic #{parent}, whose plan it is part of"),
+        ));
+    }
+    tx.execute(
+        &format!("UPDATE tasks SET epic_id = ?2, updated_at = {NOW} WHERE id = ?1"),
+        params![task.0, epic],
+    )?;
+    insert_event(
+        tx,
+        actor,
+        Some(task),
+        None,
+        EVENT_TASK_EPIC,
+        &serde_json::json!({ "epic": epic }),
+    )
 }
 
 fn event_count(conn: &Connection, task: TaskId, kind: &str) -> Result<u64, StoreError> {

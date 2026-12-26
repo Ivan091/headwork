@@ -201,7 +201,7 @@ impl World {
             .unwrap();
     }
 
-    /// Makes every write that links a backlog item to a task fail while `on`, as a link refused after a spawn would.
+    /// Makes every write that links a backlog item to a task fail while `on`, as a full disk would.
     fn refuse_links(&self, on: bool) {
         self.sql(if on {
             "CREATE TRIGGER refuse_links BEFORE UPDATE OF task_id ON backlog_items WHEN NEW.task_id IS NOT NULL
@@ -570,115 +570,25 @@ fn a_claim_no_task_took_is_blocked_task_lost_by_the_next_pass() {
     assert!(item.go_at.is_some(), "the go stays");
 }
 
-/// Starts flagged item `text` while every link is refused, so its task runs unlinked; returns the item and its task.
-fn unlinked_start(w: &mut World, text: &str) -> (i64, headwork_store::Task) {
-    let id = w.flagged(text, true);
+#[test]
+fn a_link_that_fails_leaves_no_task_and_no_brief() {
+    let mut w = world(ITEMS);
+    let id = w.flagged("Unlinkable work", true);
     w.refuse_links(true);
     let lines = w.pump();
     w.refuse_links(false);
-    assert_eq!(lines.len(), 1, "the queue lines are kept: {lines:?}");
-    let started = w.events("item-started");
-    assert_eq!(started.len(), 1, "{started:?}");
-    assert_eq!(started[0]["unlinked"], true, "{started:?}");
-    assert_eq!(started[0]["linked"], false, "{started:?}");
-    let name = started[0]["task"].as_str().unwrap().to_owned();
-    let task = w.store.find_task(&name).unwrap().unwrap();
-    (id, task)
-}
-
-#[test]
-fn a_task_started_without_its_link_counts_as_started_and_the_reconcile_links_it() {
-    let mut w = world(ITEMS);
-    let (id, task) = unlinked_start(&mut w, "Unlinked work");
+    assert!(lines.is_empty(), "nothing was started: {lines:?}");
+    assert!(w.events("item-started").is_empty(), "not started");
+    assert_eq!(w.events("item-start-failed").len(), 1, "logged");
+    assert!(w.events("task-created").is_empty(), "no task");
+    let briefs = std::fs::read_dir(w.home.root().join("briefs")).map_or(0, Iterator::count);
+    assert_eq!(briefs, 0, "no brief of a task that never was");
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(
-        item.draft.status,
-        BacklogStatus::InProgress,
-        "left in progress"
+        item.draft.status.block().map(|block| block.reason),
+        Some(BlockReason::TaskLost),
+        "the claim is settled"
     );
-    assert!(item.task.is_none(), "not linked yet");
-    assert!(
-        w.events("item-start-failed").is_empty(),
-        "not a failed start"
-    );
-    w.backdate_moves(id);
-    w.pump();
-    let item = w.store.backlog_item(id).unwrap();
-    assert_eq!(
-        item.draft.status,
-        BacklogStatus::InProgress,
-        "still running"
-    );
-    assert_eq!(
-        item.task.map(|linked| linked.id),
-        Some(task.id.0),
-        "linked to its task"
-    );
-}
-
-#[test]
-fn the_reconcile_links_a_live_task_whose_slug_has_a_number() {
-    let mut w = world(ITEMS);
-    let (id, task) = unlinked_start(&mut w, "Numbered work");
-    w.sql(&format!(
-        "UPDATE tasks SET slug = slug || '-2' WHERE id = {}",
-        task.id.0
-    ));
-    w.backdate_moves(id);
-    w.pump();
-    let item = w.store.backlog_item(id).unwrap();
-    assert_eq!(
-        item.task.map(|linked| linked.id),
-        Some(task.id.0),
-        "linked to the numbered task"
-    );
-}
-
-#[test]
-fn the_reconcile_links_a_live_task_with_the_old_item_prefix() {
-    let mut w = world(ITEMS);
-    let (id, task) = unlinked_start(&mut w, "Old prefix work");
-    assert!(
-        task.slug().as_str().starts_with(&format!("i{id}")),
-        "new marker"
-    );
-    w.sql(&format!(
-        "UPDATE tasks SET slug = 'item-' || substr(slug, 2) WHERE id = {}",
-        task.id.0
-    ));
-    w.backdate_moves(id);
-    w.pump();
-    let item = w.store.backlog_item(id).unwrap();
-    assert_eq!(
-        item.task.map(|linked| linked.id),
-        Some(task.id.0),
-        "linked to the item-<id> task"
-    );
-}
-
-#[test]
-fn the_reconcile_blocks_a_claim_whose_task_with_its_slug_is_closed_or_dropped() {
-    for state in ["closed", "dropped"] {
-        let mut w = world(ITEMS);
-        let (id, task) = unlinked_start(&mut w, "Ended work");
-        w.sql(&format!(
-            "UPDATE tasks SET state = '{state}' WHERE id = {}",
-            task.id.0
-        ));
-        w.backdate_moves(id);
-        w.pump();
-        let item = w.store.backlog_item(id).unwrap();
-        let Some(block) = item.draft.status.block() else {
-            panic!("{state}: blocked: {:?}", item.draft.status);
-        };
-        assert_eq!(block.reason, BlockReason::TaskLost, "{state}");
-        assert_eq!(
-            block.note.as_deref(),
-            Some("claimed but never linked"),
-            "{state}"
-        );
-        assert!(item.task.is_none(), "{state}: an ended task is not linked");
-    }
 }
 
 #[test]

@@ -165,9 +165,13 @@ fn the_brief_holds_the_task_only_because_the_plugin_brings_the_rules() {
 #[test]
 fn spawn_refuses_to_overwrite_a_different_brief_and_accepts_the_same_text() {
     let mut w = world("builtin");
-    let (first, _) = w.spawn("kept", false);
-    let path = w.home.brief_path(&first.name);
-    let real = std::fs::read_to_string(&path).unwrap();
+    let path = w.home.brief_path(&headwork_core::TaskName::new(
+        ProjectName::new("demo").unwrap(),
+        Slug::new("kept").unwrap(),
+    ));
+    let real = "# Real\n\nAn ended task's brief.\n";
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, real).unwrap();
     let pointer = w.brief.with_file_name("pointer.md");
     std::fs::write(&pointer, "# Pointer\n\nSee elsewhere.\n").unwrap();
     let request = request(&pointer, "kept", false);
@@ -188,13 +192,7 @@ fn spawn_refuses_to_overwrite_a_different_brief_and_accepts_the_same_text() {
         real,
         "the real brief is untouched"
     );
-    assert!(
-        w.store
-            .find_task("demo-kept")
-            .unwrap()
-            .is_some_and(|task| task.id == first.id),
-        "no second task"
-    );
+    assert!(w.store.find_task("demo-kept").unwrap().is_none(), "no task");
 
     let stale = w.home.brief_path(&headwork_core::TaskName::new(
         ProjectName::new("demo").unwrap(),

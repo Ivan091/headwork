@@ -8,7 +8,7 @@ use headwork_adapters::git::{
     COMMENTS_BATCH, GitHost, GitHostError, PrActivity, PrComment, number_of_url, repo_url_of,
 };
 use headwork_adapters::host::{HostError, Key, SurfaceId};
-use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, MoveVia};
+use headwork_core::backlog::{BacklogActor, BacklogOwner, DEFAULT_CHILD_KIND, ItemStatus, MoveVia};
 use headwork_core::config::PrCommentsConfig;
 use headwork_core::pr_comments::{
     CommentFacts, Delivered, EVENT_PR_COMMENT_FOLLOWUP, EVENT_PR_COMMENT_HELD, decide,
@@ -930,6 +930,11 @@ fn follow_up_one(
                     item.id,
                     task.name,
                     task.state
+                ),
+                None if item.draft.status.kind() != ItemStatus::Backlog => anyhow::bail!(
+                    "the follow-up item #{} is {} with no task; start it again or cancel it",
+                    item.id,
+                    item.draft.status.kind()
                 ),
                 None => {
                     let plan = store.backlog_plan(item.id)?;

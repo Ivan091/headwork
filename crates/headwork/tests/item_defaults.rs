@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
-use headwork::ops::spawn::{Explored, SpawnRequest, spawn_on_item};
+use headwork::ops::spawn::{Explored, SpawnRequest};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{MoveVia, TaskHolds};
 use headwork_core::{
@@ -247,7 +247,9 @@ fn an_items_own_analyzer_and_epic_explorer_take_neither_its_loop_nor_keep() {
             }),
         };
         let env = env_of!(w);
-        let (task, _) = spawn_on_item(&mut w.store, &env, &request, id).unwrap();
+        let task = backlog::spawn_linked(&mut w.store, &env, &request, Some(id), MoveVia::Spawn)
+            .unwrap()
+            .task;
         assert_eq!(task.loop_spec, None, "{slug}");
         assert!(!task.keep, "{slug}");
     }

@@ -23,7 +23,8 @@ pub(crate) const EVENT_TRANSITION: &str = "transition";
 /// The event of a new task; its actor is who created it.
 pub(crate) const EVENT_TASK_CREATED: &str = "task-created";
 
-/// The event of a task's second start, logged before it: `after_s` and the first start's `error`.
+/// The event of a further try of a task's start, logged before it: `after_s`, how long the try before it was silent, and its
+/// `error`.
 pub const EVENT_LAUNCH_RETRY: &str = "launch-retry";
 
 /// The event a change of a task's close mode or planned review logs.
@@ -481,6 +482,99 @@ fn check_lead(conn: &Connection, lead: TaskId, project: &ProjectName) -> Result<
     Ok(())
 }
 
+/// Creates a task in `queued` inside `tx`, as [`Store::create_task`] describes.
+pub(crate) fn create_in(
+    tx: &Transaction<'_>,
+    config: &Config,
+    new: &NewTask,
+    actor: Actor,
+    despite_pause: bool,
+) -> Result<TaskId, StoreError> {
+    let request = &TaskRequest {
+        keep: new.request.keep || new.loop_spec.is_some(),
+        ..new.request.clone()
+    };
+    let name_taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE project = ?1 AND slug = ?2 AND state <> 'closed')",
+        params![request.project.as_str(), request.slug.as_str()],
+        |row| row.get(0),
+    )?;
+    let parent = new.shape.parent();
+    let dispatch = crate::dispatch::gate_for_new(tx, parent, despite_pause)?;
+    let standing = if request.keep {
+        Store::standing_holders(tx)?
+    } else {
+        Vec::new()
+    };
+    let machine = machine_mode(tx)?;
+    let admitted = admit(config, request, name_taken, machine, dispatch, &standing)?;
+    if let TaskShape::Part { parent } = new.shape {
+        check_lead(tx, parent, &request.project)?;
+    }
+    if let Some(project) = config.project(&request.project) {
+        upsert_project(tx, &request.project, project)?;
+    }
+    tx.execute(
+        &format!(
+            "INSERT INTO tasks (project, slug, kind, state, model, keep, in_main, depends_on, brief_path, queued_at,
+                 updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode,
+                 migration, scene, loop_goal, loop_max_cycles, loop_metric)
+             VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+        ),
+        params![
+            request.project.as_str(),
+            request.slug.as_str(),
+            request.kind,
+            admitted.model.as_str(),
+            request.keep,
+            request.in_main,
+            new.depends_on.map(|id| id.0),
+            new.brief_path,
+            new.permission_mode.as_str(),
+            request.effort.map(Effort::as_str),
+            new.shape.parent().map(|id| id.0),
+            new.shape.is_lead(),
+            request.close.as_str(),
+            request.review.map(Level::number),
+            request.merge.as_str(),
+            new.holds.migration,
+            new.holds.scene,
+            new.loop_spec.as_ref().map(LoopSpec::goal),
+            new.loop_spec.as_ref().and_then(LoopSpec::max_cycles).map(NonZeroU32::get),
+            new.loop_spec.as_ref().and_then(LoopSpec::metric),
+        ],
+    )?;
+    let id = TaskId(tx.last_insert_rowid());
+    let name = TaskName::new(request.project.clone(), request.slug.clone());
+    if admitted.needs_fable_approval {
+        let ask = NewAsk {
+            task_id: Some(id),
+            session_id: None,
+            kind: AskKind::Tool,
+            question: format!("Allow Fable for {name}?"),
+            options: vec![FABLE_ALLOW.to_owned(), FABLE_DECLINE.to_owned()],
+            header: None,
+        };
+        let ask_id = insert_ask(tx, &ask, AskState::Pending)?;
+        tx.execute(
+            "UPDATE tasks SET fable_ask = ?1 WHERE id = ?2",
+            params![ask_id.0, id.0],
+        )?;
+    }
+    let data = serde_json::json!({
+        "name": name.to_string(), "kind": request.kind, "model": admitted.model, "effort": admitted.effort, "in_main": request.in_main,
+        "keep": request.keep, "shape": new.shape, "close": request.close, "merge": request.merge,
+        "review": request.review.map_or(0, Level::number),
+        "decided_by": request.decision.as_ref().map(|decision| decision.decided_by),
+        "reason": request.decision.as_ref().map(|decision| decision.reason.as_str()),
+    });
+    insert_event(tx, actor, Some(id), None, EVENT_TASK_CREATED, &data)?;
+    if dispatch == headwork_core::DispatchGate::Overridden {
+        crate::dispatch::override_in(tx, id, actor)?;
+    }
+    Ok(id)
+}
+
 fn count(n: usize) -> Result<u32, StoreError> {
     u32::try_from(n).map_err(|_| StoreError::OutOfRange(i64::MAX))
 }
@@ -556,90 +650,9 @@ impl Store {
         new: &NewTask,
         actor: Actor,
     ) -> Result<Task, StoreError> {
-        let request = &TaskRequest {
-            keep: new.request.keep || new.loop_spec.is_some(),
-            ..new.request.clone()
-        };
-        let tx = self.conn.transaction()?;
-        let name_taken: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tasks WHERE project = ?1 AND slug = ?2 AND state <> 'closed')",
-            params![request.project.as_str(), request.slug.as_str()],
-            |row| row.get(0),
-        )?;
         let despite_pause = self.despite_pause;
-        let parent = new.shape.parent();
-        let dispatch = crate::dispatch::gate_for_new(&tx, parent, despite_pause)?;
-        let standing = if request.keep {
-            Self::standing_holders(&tx)?
-        } else {
-            Vec::new()
-        };
-        let machine = machine_mode(&tx)?;
-        let admitted = admit(config, request, name_taken, machine, dispatch, &standing)?;
-        if let TaskShape::Part { parent } = new.shape {
-            check_lead(&tx, parent, &request.project)?;
-        }
-        if let Some(project) = config.project(&request.project) {
-            upsert_project(&tx, &request.project, project)?;
-        }
-        tx.execute(
-            &format!(
-                "INSERT INTO tasks (project, slug, kind, state, model, keep, in_main, depends_on, brief_path, queued_at,
-                     updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode,
-                     migration, scene, loop_goal, loop_max_cycles, loop_metric)
-                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
-            ),
-            params![
-                request.project.as_str(),
-                request.slug.as_str(),
-                request.kind,
-                admitted.model.as_str(),
-                request.keep,
-                request.in_main,
-                new.depends_on.map(|id| id.0),
-                new.brief_path,
-                new.permission_mode.as_str(),
-                request.effort.map(Effort::as_str),
-                new.shape.parent().map(|id| id.0),
-                new.shape.is_lead(),
-                request.close.as_str(),
-                request.review.map(Level::number),
-                request.merge.as_str(),
-                new.holds.migration,
-                new.holds.scene,
-                new.loop_spec.as_ref().map(LoopSpec::goal),
-                new.loop_spec.as_ref().and_then(LoopSpec::max_cycles).map(NonZeroU32::get),
-                new.loop_spec.as_ref().and_then(LoopSpec::metric),
-            ],
-        )?;
-        let id = TaskId(tx.last_insert_rowid());
-        let name = TaskName::new(request.project.clone(), request.slug.clone());
-        if admitted.needs_fable_approval {
-            let ask = NewAsk {
-                task_id: Some(id),
-                session_id: None,
-                kind: AskKind::Tool,
-                question: format!("Allow Fable for {name}?"),
-                options: vec![FABLE_ALLOW.to_owned(), FABLE_DECLINE.to_owned()],
-                header: None,
-            };
-            let ask_id = insert_ask(&tx, &ask, AskState::Pending)?;
-            tx.execute(
-                "UPDATE tasks SET fable_ask = ?1 WHERE id = ?2",
-                params![ask_id.0, id.0],
-            )?;
-        }
-        let data = serde_json::json!({
-            "name": name.to_string(), "kind": request.kind, "model": admitted.model, "effort": admitted.effort, "in_main": request.in_main,
-            "keep": request.keep, "shape": new.shape, "close": request.close, "merge": request.merge,
-            "review": request.review.map_or(0, Level::number),
-            "decided_by": request.decision.as_ref().map(|decision| decision.decided_by),
-            "reason": request.decision.as_ref().map(|decision| decision.reason.as_str()),
-        });
-        insert_event(&tx, actor, Some(id), None, EVENT_TASK_CREATED, &data)?;
-        if dispatch == headwork_core::DispatchGate::Overridden {
-            crate::dispatch::override_in(&tx, id, actor)?;
-        }
+        let tx = self.conn.transaction()?;
+        let id = create_in(&tx, config, new, actor, despite_pause)?;
         tx.commit()?;
         load_task(&self.conn, id)
     }

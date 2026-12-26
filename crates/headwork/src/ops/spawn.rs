@@ -10,11 +10,11 @@ use std::cell::OnceCell;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use headwork_core::backlog::{LoopSpec, TaskHolds};
+use headwork_core::backlog::{BacklogDraft, LoopSpec, TaskHolds};
 use headwork_core::config::EXPLORE_KIND;
 use headwork_core::user_go::{self, GoFacts};
 use headwork_core::{CloseMode, PermissionMode, TaskName, TaskRequest, TaskShape};
-use headwork_store::{NewTask, Store, StoreError, Task, TaskId};
+use headwork_store::{BacklogMove, NewTask, Store, StoreError, Task, TaskId, TaskItem, TaskStart};
 use serde::Serialize;
 
 use super::backlog::item_holds;
@@ -47,8 +47,7 @@ pub struct SpawnRequest<'a> {
 pub enum Explored {
     /// An epic it plans: a re-plan explorer of the epic runner, or a respawn.
     Epic(i64),
-    /// An item it analyzes (`backlog analyze`). Its rules are the analyzer's from the spawn on, before the analyze move
-    /// links the task, so rules baked into the brief without the plugin are right too.
+    /// An item it analyzes (`backlog analyze`).
     Analysis(i64),
 }
 
@@ -98,6 +97,18 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// Why the task is `failed`, of [`Outcome::Failed`].
+    #[must_use]
+    pub fn failure(&self) -> Option<String> {
+        match self {
+            Self::Failed { error } => Some(error.clone()),
+            Self::Started { .. }
+            | Self::Waiting { .. }
+            | Self::Unconfirmed { .. }
+            | Self::Errored { .. } => None,
+        }
+    }
+
     /// The task, the error and whether the host cannot be run, of [`Outcome::Errored`].
     #[must_use]
     pub fn errored(&self) -> Option<(TaskId, String, bool)> {
@@ -124,34 +135,21 @@ pub struct Pumped {
     pub outcome: Outcome,
 }
 
-/// Creates the task, copies its brief, and runs the queue.
-///
-/// # Errors
-///
-/// Fails when the brief cannot be read or written, the user-only check or the admission guard refuses, or the store
-/// fails.
-pub fn spawn(
-    store: &mut Store,
-    env: &Env<'_>,
-    new: &SpawnRequest<'_>,
-) -> Result<(Task, Vec<Pumped>)> {
-    let shape = TaskShape::Lead;
-    spawn_shaped(store, env, new, shape)
-}
-
-/// [`spawn`] for a task linked to backlog item `item`: an exploration then needs no `Writes:` report path.
+/// [`spawn_shaped`] for a top-level task that works on backlog item `item`: the task is created and the item moved by `start`,
+/// linked to it, in one transaction. An exploration then needs no `Writes:` report path.
 ///
 /// The request is joined with the item's planned holds (`item_holds`) before the task exists. The task also takes the item's
 /// loop, unless it is the item's own analyzer or epic explorer, and is then a standing session.
 ///
 /// # Errors
 ///
-/// As [`spawn`]; a loop is also refused with close `silent`.
-pub fn spawn_on_item(
+/// As [`spawn_shaped`], and when the move is refused; a loop is also refused with close `silent`.
+pub(super) fn spawn_on_item(
     store: &mut Store,
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
     item: i64,
+    start: BacklogMove<'_>,
 ) -> Result<(Task, Vec<Pumped>)> {
     let mut merged = SpawnRequest {
         holds: item_holds(store, new, item)?,
@@ -171,23 +169,39 @@ pub fn spawn_on_item(
         }
         merged.request.keep = true;
     }
-    let shape = TaskShape::Lead;
-    spawn_checked(store, env, &merged, shape, true, loop_spec)
+    let on = TaskItem::Start { id: item, start };
+    spawn_checked(store, env, &merged, TaskShape::Lead, &on, loop_spec)
 }
 
-/// Creates the task in the given shape, copies its brief, and runs the queue: [`spawn`] for a top-level task, a lead's
-/// `part_spawn` for a part.
+/// [`spawn_shaped`] for a top-level task that gets the backlog item `draft` of its own, added and linked in the transaction
+/// that creates the task.
 ///
 /// # Errors
 ///
-/// As [`spawn`]; the store also refuses a part whose lead is not a live lead of the same project.
+/// As [`spawn_shaped`].
+pub(super) fn spawn_with_own_item(
+    store: &mut Store,
+    env: &Env<'_>,
+    new: &SpawnRequest<'_>,
+    draft: &BacklogDraft,
+) -> Result<(Task, Vec<Pumped>)> {
+    let on = TaskItem::Own(draft);
+    spawn_checked(store, env, new, TaskShape::Lead, &on, None)
+}
+
+/// Creates the task in the given shape with no backlog item, copies its brief, and runs the queue: a lead's `part_spawn`.
+///
+/// # Errors
+///
+/// Fails when the brief cannot be read or written, the user-only check or the admission guard refuses, or the store fails
+/// before the task exists; the store also refuses a part whose lead is not a live lead of the same project.
 pub fn spawn_shaped(
     store: &mut Store,
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
     shape: TaskShape<TaskId>,
 ) -> Result<(Task, Vec<Pumped>)> {
-    spawn_checked(store, env, new, shape, false, None)
+    spawn_checked(store, env, new, shape, &TaskItem::None, None)
 }
 
 /// `request` with the model and effort it leaves out: the flag table's (`flags::default_model`, `flags::default_effort`),
@@ -217,15 +231,21 @@ fn with_table_flags(env: &Env<'_>, mut request: TaskRequest) -> TaskRequest {
     request
 }
 
+/// Creates the task, its brief file and its item's link as one step, then runs the queue.
+///
+/// Another process may start the task as soon as it is stored, so its brief is written inside the transaction, once nothing can
+/// refuse the task any more; a brief written for a task that was not stored after all is removed. From then on the task's own
+/// lifecycle settles what fails, so a queue that cannot be read is told as the task's outcome, never as an error.
 fn spawn_checked(
     store: &mut Store,
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
     shape: TaskShape<TaskId>,
-    linked: bool,
+    item: &TaskItem<'_>,
     loop_spec: Option<LoopSpec>,
 ) -> Result<(Task, Vec<Pumped>)> {
     super::sandbox::refuse_outside(env.home, "spawning a task")?;
+    let linked = matches!(item, TaskItem::Start { .. });
     super::sandbox::refuse_path(env.home, "the brief", new.brief)?;
     let brief = std::fs::read_to_string(new.brief)
         .with_context(|| format!("reading the brief {}", new.brief.display()))?;
@@ -264,42 +284,50 @@ fn spawn_checked(
             lead_allowed: lead_allowed.as_deref(),
         })?;
     }
-    keeps_brief(&brief_path, &brief)?;
-    let task = store.create_task(
-        env.config,
-        &NewTask {
-            request: with_table_flags(env, new.request.clone()),
-            brief_path: slashed(&brief_path),
-            depends_on: new.depends_on,
-            permission_mode: new.permission_mode,
-            shape,
-            holds: new.holds.clone(),
-            loop_spec,
-        },
-        env.actor,
-    )?;
-    record_origin(store, env, task.id, new)?;
-    if let Some(parent) = brief_path.parent() {
+    let task = NewTask {
+        request: with_table_flags(env, new.request.clone()),
+        brief_path: slashed(&brief_path),
+        depends_on: new.depends_on,
+        permission_mode: new.permission_mode,
+        shape,
+        holds: new.holds.clone(),
+        loop_spec,
+    };
+    let start = TaskStart {
+        task: &task,
+        item: item.clone(),
+        explores: new.epic.map(Explored::item),
+    };
+    let mut written = false;
+    let created = store.create_task_on(env.config, &start, env.actor, || {
+        keeps_brief(&brief_path, &brief)?;
+        written = !brief_path.exists();
+        write_brief(&brief_path, &brief)
+    });
+    let task = created.inspect_err(|_| {
+        if written {
+            std::fs::remove_file(&brief_path).ok();
+        }
+    })?;
+    let pumped = pump_queue(store, env).unwrap_or_else(|error| {
+        vec![Pumped {
+            name: task.name.to_string(),
+            outcome: Outcome::Errored {
+                task: task.id,
+                error: format!("{error:#}"),
+                host_cannot_run: false,
+            },
+        }]
+    });
+    Ok((store.task(task.id).unwrap_or(task), pumped))
+}
+
+fn write_brief(path: &Path, brief: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    std::fs::write(&brief_path, brief)
-        .with_context(|| format!("writing {}", brief_path.display()))?;
-    let pumped = pump_queue(store, env)?;
-    Ok((store.task(task.id)?, pumped))
-}
-
-/// Records what a task is for: the epic an explorer plans.
-fn record_origin(
-    store: &mut Store,
-    env: &Env<'_>,
-    task: TaskId,
-    new: &SpawnRequest<'_>,
-) -> Result<()> {
-    if let Some(explored) = new.epic {
-        store.set_task_epic(task, explored.item(), env.actor)?;
-    }
-    Ok(())
+    std::fs::write(path, brief).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Refuses to replace a brief file that holds another task's text: the file at `path` may be absent, or start with the

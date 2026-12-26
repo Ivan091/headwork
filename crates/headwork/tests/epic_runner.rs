@@ -617,7 +617,7 @@ fn a_spawn_that_fails_before_its_task_exists_blocks_the_child_and_logs_the_error
 }
 
 #[test]
-fn a_spawn_that_fails_after_its_task_exists_drops_the_half_made_task_and_blocks_the_child() {
+fn a_spawn_whose_brief_cannot_be_written_makes_no_task_and_blocks_the_child() {
     let mut rig = world();
     let epic = rig.epic("Half failing epic");
     let piece = rig.child(epic, "Row piece", &[]);
@@ -627,16 +627,10 @@ fn a_spawn_that_fails_after_its_task_exists_drops_the_half_made_task_and_blocks_
     );
     std::fs::create_dir_all(rig.home.brief_path(&name)).unwrap();
     rig.pump();
-    assert_eq!(
-        rig.task_of(piece),
-        None,
-        "never linked to the half-made task"
-    );
-    let task = rig.store.find_task(&name.to_string()).unwrap().unwrap();
-    assert_eq!(
-        task.state,
-        TaskState::Dropped,
-        "dropped through its transition, so it never starts"
+    assert_eq!(rig.task_of(piece), None, "not linked");
+    assert!(
+        rig.store.find_task(&name.to_string()).unwrap().is_none(),
+        "no task"
     );
     let block = rig.status(piece).block().cloned().unwrap();
     assert_eq!(block.reason, BlockReason::TaskLost);
@@ -652,12 +646,12 @@ fn a_spawn_that_fails_after_its_task_exists_drops_the_half_made_task_and_blocks_
 }
 
 #[test]
-fn a_stale_claim_is_linked_to_its_task_or_blocked_as_never_linked() {
+fn a_stale_claim_is_blocked_as_never_linked() {
     let mut rig = world_with("max_parallel = 0\n", "");
     let epic = rig.epic("Stale epic");
     let lone = rig.child(epic, "Lone piece", &[]);
-    let found = rig.child(epic, "Found piece", &[]);
-    for id in [lone, found] {
+    let fresh = rig.child(epic, "Fresh piece", &[]);
+    for id in [lone, fresh] {
         let claim = rig.store.claim_epic_child(id, 0, Actor::Tick).unwrap();
         assert!(
             matches!(claim, headwork_store::EpicClaim::Claimed(_)),
@@ -670,46 +664,18 @@ fn a_stale_claim_is_linked_to_its_task_or_blocked_as_never_linked() {
         BacklogStatus::InProgress,
         "a fresh claim is left alone"
     );
-    let brief = rig.home.root().join("found.md");
-    std::fs::write(&brief, "Goal: found\n").unwrap();
-    let env = Env {
-        home: &rig.home,
-        config: &rig.config,
-        host: &rig.host,
-        exe: Path::new(EXE),
-        actor: Actor::Tick,
-    };
-    let request = SpawnRequest {
-        holds: headwork_core::backlog::TaskHolds::default(),
-        request: headwork_core::TaskRequest {
-            project: headwork_core::ProjectName::new("demo").unwrap(),
-            slug: headwork_core::Slug::new(format!("e{epic}-{found}-found-piece")).unwrap(),
-            kind: "code".to_owned(),
-            model: None,
-            effort: None,
-            in_main: false,
-            keep: false,
-            close: headwork_core::CloseMode::Confirm,
-            review: None,
-            decision: None,
-            merge: headwork_core::MergeMode::Ask,
-        },
-        brief: &brief,
-        depends_on: None,
-        permission_mode: headwork_core::PermissionMode::Auto,
-        epic: None,
-    };
-    let (task, _) = headwork::ops::spawn::spawn(&mut rig.store, &env, &request).unwrap();
     rig.backdate_claim(lone);
-    rig.backdate_claim(found);
     rig.pump();
     let block = rig.status(lone).block().cloned().unwrap();
     assert_eq!(
         (block.reason, block.note.as_deref()),
         (BlockReason::TaskLost, Some("claimed but never linked"))
     );
-    assert_eq!(rig.task_of(found).map(|linked| linked.id), Some(task.id));
-    assert_eq!(rig.status(found), BacklogStatus::InProgress);
+    assert_eq!(
+        rig.status(fresh),
+        BacklogStatus::InProgress,
+        "still inside its grace"
+    );
 }
 
 #[test]
@@ -1022,7 +988,7 @@ fn a_child_whose_worktree_cannot_be_made_is_blocked_as_failed_to_start() {
     assert_eq!(block.reason, BlockReason::TaskLost);
     assert_eq!(
         block.note.as_deref(),
-        Some(format!("task broken-e{epic}-{piece}-piece failed to start").as_str())
+        Some(format!("task broken-e{epic}-{piece}-piece failed").as_str())
     );
 }
 
@@ -1420,51 +1386,6 @@ fn a_re_plan_that_could_never_start_blocks_the_epic_with_its_reason() {
     assert_eq!(rig.events("epic-replan-refused").len(), 1);
 }
 
-#[test]
-fn reconcile_links_a_task_by_the_id_prefix_whatever_its_words() {
-    let mut rig = world_with("max_parallel = 0\n", "");
-    let epic = rig.epic("Named epic");
-    let piece = rig.child(epic, "Named piece", &[]);
-    let claim = rig.store.claim_epic_child(piece, 0, Actor::Tick).unwrap();
-    assert!(matches!(claim, headwork_store::EpicClaim::Claimed(_)));
-    let brief = rig.home.root().join("longer.md");
-    std::fs::write(&brief, "Goal: longer").unwrap();
-    let env = Env {
-        home: &rig.home,
-        config: &rig.config,
-        host: &rig.host,
-        exe: Path::new(EXE),
-        actor: Actor::Tick,
-    };
-    let request = SpawnRequest {
-        holds: headwork_core::backlog::TaskHolds::default(),
-        request: headwork_core::TaskRequest {
-            project: headwork_core::ProjectName::new("demo").unwrap(),
-            slug: headwork_core::Slug::new(format!("e{epic}-{piece}-named-piece-by-hand")).unwrap(),
-            kind: "code".to_owned(),
-            model: None,
-            effort: None,
-            in_main: false,
-            keep: false,
-            close: headwork_core::CloseMode::Confirm,
-            review: None,
-            decision: None,
-            merge: headwork_core::MergeMode::Ask,
-        },
-        brief: &brief,
-        depends_on: None,
-        permission_mode: headwork_core::PermissionMode::Auto,
-        epic: None,
-    };
-    headwork::ops::spawn::spawn(&mut rig.store, &env, &request).unwrap();
-    rig.backdate_claim(piece);
-    rig.pump();
-    assert!(
-        rig.task_of(piece).is_some(),
-        "a task named e<epic>-<child>-<any words> is the child's, so a title edit loses nothing"
-    );
-}
-
 impl World {
     fn brief_of(task: &Task) -> String {
         std::fs::read_to_string(&task.brief_path).unwrap()
@@ -1536,7 +1457,7 @@ Done when tests pass.
 }
 
 #[test]
-fn a_hand_spawn_that_fails_removes_the_staged_brief_and_leaves_the_item_unlinked() {
+fn a_hand_spawn_that_fails_makes_no_task_and_leaves_the_item_as_it_was() {
     let mut rig = world();
     let epic = rig.epic("Hand failing epic");
     let a = rig.child(epic, "A piece", &[]);
@@ -1550,13 +1471,8 @@ fn a_hand_spawn_that_fails_removes_the_staged_brief_and_leaves_the_item_unlinked
     let incoming = rig.home.root().join("incoming");
     let left = std::fs::read_dir(&incoming).map_or(0, Iterator::count);
     assert_eq!(left, 0, "the staged brief is removed");
-    assert!(
-        rig.status(a)
-            .block()
-            .is_some_and(|block| block.reason == BlockReason::TaskLost),
-        "a failed hand start puts the claimed item back out of progress: {:?}",
-        rig.status(a)
-    );
+    assert_eq!(rig.status(a), BacklogStatus::Backlog, "as it was");
+    assert_eq!(rig.tasks(), 0, "no task");
     assert_eq!(rig.task_of(a), None);
 }
 

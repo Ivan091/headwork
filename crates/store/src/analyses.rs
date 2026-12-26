@@ -59,8 +59,9 @@ pub enum AnalysisClaim {
 }
 
 /// The analyzers that hold a slot: tasks not over that a move of kind `analyze` linked to an item, whoever started them,
-/// plus claims younger than [`CLAIM_HOLD_S`] whose item no analyze move and no failed start followed.
-fn holding(conn: &Connection) -> Result<u32, StoreError> {
+/// plus claims younger than [`CLAIM_HOLD_S`] whose item no analyze move and no failed start followed; a claim of the item
+/// `except` is left out.
+fn holding(conn: &Connection, except: Option<i64>) -> Result<u32, StoreError> {
     let count: i64 = conn.query_row(
         "SELECT
            (SELECT count(DISTINCT k.id) FROM events e JOIN tasks k ON k.id = json_extract(e.data, '$.task')
@@ -68,6 +69,7 @@ fn holding(conn: &Connection) -> Result<u32, StoreError> {
             AND k.state NOT IN ('closed', 'dropped', 'failed'))
          + (SELECT count(*) FROM events c WHERE c.type = ?2
             AND c.at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds')
+            AND json_extract(c.data, '$.item') IS NOT ?5
             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = ?1 AND e.id > c.id AND json_valid(e.data)
                             AND json_extract(e.data, '$.item') = json_extract(c.data, '$.item')
                             AND json_extract(e.data, '$.kind') = 'analyze')
@@ -77,11 +79,24 @@ fn holding(conn: &Connection) -> Result<u32, StoreError> {
             EVENT_BACKLOG_MOVED,
             EVENT_ANALYSIS_CLAIMED,
             CLAIM_HOLD_S,
-            EVENT_ANALYSIS_START_FAILED
+            EVENT_ANALYSIS_START_FAILED,
+            except
         ],
         |row| row.get(0),
     )?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// Why no analyzer of item `id` may start beside the others under a cap of `max`, or `None` when it may. Its own claim does not
+/// count, so the runner that holds it is stopped only by an analyzer that took the slot after the claim.
+pub(crate) fn cap_refusal(
+    conn: &Connection,
+    id: i64,
+    max: u32,
+) -> Result<Option<String>, StoreError> {
+    let others = holding(conn, Some(id))?;
+    Ok((others >= max)
+        .then(|| format!("{others} other analyzers hold a slot, max_analyzers {max}")))
 }
 
 fn is_candidate(conn: &Connection, id: i64) -> Result<bool, StoreError> {
@@ -141,7 +156,7 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn analyzers_holding(&self) -> Result<u32, StoreError> {
-        holding(&self.conn)
+        holding(&self.conn, None)
     }
 
     /// Claims a slot for the analyzer of item `id`: in one immediate transaction it reads the item again and logs
@@ -171,7 +186,7 @@ impl Store {
         if claimed_lately(&tx, id)? {
             return Ok(AnalysisClaim::Skipped(format!("#{id} is claimed already")));
         }
-        let now = holding(&tx)?;
+        let now = holding(&tx, None)?;
         if now >= max {
             return Ok(AnalysisClaim::Skipped(format!(
                 "{now} analyzers hold a slot, max_analyzers {max}"

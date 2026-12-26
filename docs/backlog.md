@@ -104,8 +104,15 @@ first, the answers in a `User's answers` section of the report, and only then th
 
 - The item moves to `in_progress`, linked to the task: from `backlog`, from `in_progress` when no live task holds it, or
   from `blocked` for `task_lost` or `partial` (a respawn). Anything else is refused by the guard before the task exists
-  (a live task is one that is not closed, dropped or failed). A move refused after the task started leaves it running
-  unlinked: the spawn output and the MCP result (`backlog_unlinked`) say so and why.
+  (a live task is one that is not closed, dropped or failed).
+- The task is created and the item moved, linked to it, in one immediate transaction (`Store::create_task_on`), and the
+  worktree and the launch come after it. Every way to start an item goes through it: `spawn --backlog`, `backlog analyze`, Start and Start
+  now, `backlog retry`, a pull request comment's follow-up and the three runners. Whoever comes second creates no task, worktree or
+  brief and is told which task already works on the item. The brief file is written inside the transaction, since another
+  process may start the task as soon as it is committed
+  (`docs/decisions/2026-12-26-starts-survive-a-busy-machine.md`).
+- A refusal leaves the item as it was. After the commit the task's own lifecycle settles a failure: a task whose folder
+  cannot be made is `failed` at once, its item is blocked `task_lost`, and the caller is told so.
 - `backlog_list` shows the task and its state.
 - Where a task's state changes (`apply_in` in `crates/store/src/queries.rs`, the one place every path goes through:
   the finisher, the tick, `close --force`, a part's drop), the task-end table of section 10 moves every in-progress item
@@ -184,7 +191,7 @@ what remains is listed below.
 | Item state `open`, `done`, `dropped` (migration 0031) | status `backlog`, `in_progress`, `blocked`, `done`, `cancelled` | `/api/backlog` still reads `state` with `open` (backlog, in progress, blocked), `done`, `dropped` (cancelled) and `all`; the CLI `--state` and the `state` argument of `backlog_list` are gone |
 | Event `backlog-moved` for a move of the generated file | `backlog-file-moved` | events written before keep the old name |
 
-The spawn result carries `backlog_unlinked`; events are `backlog-*` with no alias. The earlier migration note `2026-11-26-todo-in-store` now uses the backlog names and points
+Events are `backlog-*` with no alias. The earlier migration note `2026-11-26-todo-in-store` now uses the backlog names and points
 to `2026-11-26-todo-to-backlog`.
 
 ## 10. Stored statuses
@@ -321,11 +328,10 @@ the column; decision: `docs/decisions/2026-12-09-analyze-column.md`).
 - **Worker tools**: `item_block` (`decision` or `event`, a note, optional `id`) and `item_unblock` for the item the worker's
   task is linked to; the guard's worker rows refuse any other item (`NotLinked`) and any other reason. The block keeps
   the link, so the task ending does not make the item `task_lost`; once the task is over the link ends and the block stays.
-- **An item for every spawn** (decision D1): `spawn` without `--backlog` adds an item for the task after it started
-  (`ops::backlog::auto_item`): text the goal line of the brief (`core::backlog::goal_line`: the first line with words,
+- **An item for every spawn** (decision D1): `spawn` without `--backlog` adds an item for the task in the
+  transaction that creates the task (`ops::backlog::own_item`): text the goal line of the brief (`core::backlog::goal_line`: the first line with words,
   without markdown marks and a leading `Goal:`, at most 160 characters; `Task <name>` when it cannot be written), project
-  the task's, owner `agent`, added and moved to `in_progress` linked to the task, both by headwork. A failure leaves the
-  task running and says so in `backlog_unlinked`.
+  the task's, owner `agent`, added and moved to `in_progress` linked to the task, both by headwork.
 - **Cancel drops the task**: `backlog cancel` and `backlog_cancel` on an item with a live task first drop and close the
   task through the checked drop (`ops::backlog::drop_live_task`; nothing is dropped when the cancel itself would be
   refused: the item is not open, or no reason was given), then cancel the item. A close that fails after
@@ -629,22 +635,19 @@ with no task, as headwork through the guard, only while its epic is `in_progress
 `in_progress`, and, for a child that is not `explore`, `max_parallel` holds. A second runner in another process (a tick, a
 close's finish) waits for the first and then finds the child `in_progress` and skips it. The claim of an `explore` child
 that no trigger added (an explorer planned it) records an `epic_replans` row with no cause, so it counts toward the churn
-cap. Then the ordinary `spawn` runs and the task is linked (`Relink`, allowed to headwork while no live task holds the
-item).
+cap. Then the ordinary spawn creates the task and links it to the child in one transaction (`Relink`, allowed to headwork
+while no live task holds the item; section 6).
 
-A spawn can return an error after its task row exists (a later step of `spawn_shaped` failed). The runner finds that task by
-the name it chose and links the child to it only when the task is whole: its brief file written and, for an explore task,
-its epic recorded; then the task's lifecycle settles it. A half-made task is dropped through the store's own transition, so
-it never starts. With such a task, no row or a task already over (`failed`), the child is blocked `task_lost` with the
-error as its note (one line, at most 300 characters), which is a re-plan trigger. When the spawn was refused because the brief
+A spawn that is refused leaves no task, and the child is blocked `task_lost` with the
+error as its note (one line, at most 300 characters), which is a re-plan trigger. A child whose task failed at launch was blocked by
+that task's end, and one that another start took first simply has its task. When the spawn was refused because the brief
 names a user-only command (`GoRefusal::NotMainOnly`), the note instead says `#<id>'s brief names `<pattern>`, a user-only
 command; edit the brief (console backlog_edit) to forbid ("never run `<pattern>`") or drop it, then unblock #<id>`. The spawn error is logged in `epic-runner-error` with the child either
-way, and a link or block that fails is logged with it and left to the reconcile.
+way, and a block that fails is logged with it and left to the reconcile.
 
 **Reconcile.** Before its step, each pass settles every child of the epic headwork claimed more than ten minutes ago (the
-newest move into `in_progress` was headwork's) that still has no task: a crash, a killed tick or a failed link between
-claim and link. It is linked to the live task with exactly the name the runner gives it (`child_slug`, or that slug with
-the runner's `-<number>` suffix, case-sensitive; a longer slug a user chose does not match), or blocked `task_lost` with the
+newest move into `in_progress` was headwork's) that still has no task: a crash or a killed tick between
+claim and spawn. It is blocked `task_lost` with the
 note `claimed but never linked`. A child a user
 moved to `in_progress` by hand is left alone, and only the newest move into `in_progress` counts.
 
@@ -1153,10 +1156,8 @@ the same way. Each start is a claim, then the start:
 - The start is `start_item` (the pump-free part of `backlog start`, also used by `backlog unblock`): a plain item spawns its
   task from its stored plan, linked to it. A claimed epic needs nothing more: its runner starts its children in the same
   pass.
-- A task that started but whose link to the item was refused counts as started: `item-started` names it with
-  `unlinked: true`, its queue lines go out as for any start, and the runner links the item to it again right away. When
-  that link is refused too, the item stays `in_progress` with no task and the stale-claim reconcile links it later; it is
-  never blocked `task_lost` while its task runs, so a Retry cannot spawn a duplicate.
+- A start that lost its item to another one, such as the user's own, changes nothing: the item has its task, so it is not
+  blocked and nothing is logged as failed.
 
 The starts of one pass are also bounded by the constant `many_sessions` (20) minus the live sessions, as in the epic runner's pass; worker caps, gates and start holds apply as to any spawn. The pass reads the board's column counts (`ops::kanban::wip`) and pulls no plain item while the In progress column holds at least
 its limit of active cards or at least the Needs you limit of cards wait on the user (the Needs you column plus the In progress tasks that only wait: a dialog ask, or the idle mark in working, review or merged; `docs/decisions/2026-12-13-wip-counts-active-work.md`), instead of trying a claim for every remaining candidate; it reads them again
@@ -1172,9 +1173,8 @@ start's error, never in its place.
 
 At the start of every pass the runner settles stale claims: a top-level plain item `in_progress` with no task whose
 newest move into `in_progress` was a runner claim (by its reason, `item claim` or the old `night claim`, whatever the go
-says now, so a claim whose go the user cleared within the grace is still settled) more than 10 minutes ago is linked to
-the live task named for it (its item slug, or that slug with `-<number>`), else blocked `task_lost` with the note
-`claimed but never linked`. A closed, dropped or failed task with that slug is not linked.
+says now, so a claim whose go the user cleared within the grace is still settled) more than 10 minutes ago is blocked
+`task_lost` with the note `claimed but never linked`.
 
 ### The go's lifetime
 
@@ -1185,8 +1185,7 @@ the Retry. A move that clears a set go says so with `go_cleared: true` in its `b
 
 ### Events
 
-- `item-started` (`item`, `task`: the spawned task, null for an epic) per start; a task whose spawn could not link it adds
-  `unlinked: true`, `linked` (whether the link made again right away took) and `why`;
+- `item-started` (`item`, `task`: the spawned task, null for an epic) per start;
 - `item-start-failed` (`item`, `error`) when a claimed item could not start and was blocked `task_lost`;
 - `item-runner-error` (`error`) when the pass, or a store write inside it, fails, the same error once until the next error-free pass;
 - `item-runner-ok` after a full pass (the machine `normal`, every candidate tried) with no error that follows an
@@ -1233,7 +1232,9 @@ Caps, all of which apply at once:
 Each start is a claim first (`Store::claim_analysis`): one immediate transaction reads the item again, checks it is
 still an idea, that no fresh claim holds it, and that fewer than `max_analyzers` hold a slot, then logs
 `analysis-claimed` (`item`). The claim holds its slot until the analyzer's `analyze` move links it, or for 10 minutes
-(`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap. A start that fails after
+(`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap. The start checks the cap again in the
+transaction that links the analyzer (`BacklogMove::analyzer_cap`), so an analysis the user starts after the claim counts too; a start that
+lost its slot or its item that way is left without an error. A start that fails after
 its claim logs `analysis-start-failed` (`item`, `error`): that frees the slot at once, the idea waits an hour
 (`ANALYSIS_RETRY_AFTER_S`) before it is tried again, and the pass goes on with the next idea, so one idea that cannot
 start never holds up the others. The guard lets headwork make the `analyze` move only from `backlog` and only for an

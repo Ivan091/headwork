@@ -23,7 +23,7 @@ use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::Env;
-use super::backlog::{block_stranded, spawn_linked};
+use super::backlog::{FailedAtLaunch, block_stranded, refuse_started, spawn_linked};
 use super::epic::{
     self, DEFAULT_CHILD_KIND, PlannedDefaults, planned_request, with_old_keep, write_new,
 };
@@ -249,7 +249,6 @@ fn settle_lost(
                 Ok(done) => {
                     out.section.respawned.push(done.respawned);
                     out.pumped.extend(done.pumped);
-                    out.section.errors.extend(done.unlinked);
                     out.section.errors.extend(done.uncounted);
                 }
                 Err(error) => out
@@ -273,9 +272,6 @@ pub struct Retried {
     pub respawned: Respawned,
     /// The queued tasks the spawn started.
     pub queue: Vec<Pumped>,
-    /// Why the new task runs unlinked from the item, when the link was refused after it started.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unlinked: Option<String>,
     /// Why the respawn was not counted, when counting it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncounted: Option<String>,
@@ -301,7 +297,7 @@ impl Retried {
             let _ = write!(text, " (was {old})");
         }
         text.push('\n');
-        for problem in self.unlinked.iter().chain(&self.uncounted) {
+        if let Some(problem) = &self.uncounted {
             let _ = writeln!(text, "warning: {problem}");
         }
         text
@@ -311,7 +307,7 @@ impl Retried {
 /// The user's retry of a plain item whose task was lost or ended partial, or of an item in progress with no live task
 /// (`docs/backlog.md`, section 15).
 ///
-/// It is the same respawn a resume makes, with its brief, its "Before the restart" handoff, its undo of a half-spawned task and its
+/// It is the same respawn a resume makes, with its brief, its "Before the restart" handoff and its
 /// respawn count. Who may be retried is the core guard [`retry_route`]: the resume's respawn cap and its rule for a
 /// dropped task do not apply, since the retry is the user's own act, and it is counted.
 ///
@@ -324,6 +320,11 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     let item = store.backlog_item(id)?;
     let block = item.draft.status.block().map(|block| block.reason);
     let lost = matches!(block, Some(BlockReason::TaskLost | BlockReason::Partial));
+    let working = item
+        .task
+        .as_ref()
+        .filter(|task| task.is_live() && task.state != TaskState::Interrupted);
+    refuse_started(id, working)?;
     let stranded = item.draft.status == BacklogStatus::InProgress
         && !item.task.as_ref().is_some_and(LinkedTask::is_live);
     if stranded && item.kind != ItemKind::Epic {
@@ -389,7 +390,6 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
             Ok(Retried {
                 respawned: done.respawned,
                 queue: done.pumped,
-                unlinked: done.unlinked,
                 uncounted: done.uncounted,
                 resumed: false,
             })
@@ -495,7 +495,6 @@ fn resume_now(
             task: name,
         },
         queue: Vec::new(),
-        unlinked: None,
         uncounted: None,
         resumed: true,
     })
@@ -535,7 +534,6 @@ pub(super) fn reopen(store: &mut Store, env: &Env<'_>, task: &Task, who: &str) -
 struct Done {
     respawned: Respawned,
     pumped: Vec<Pumped>,
-    unlinked: Option<String>,
     uncounted: Option<String>,
 }
 
@@ -566,7 +564,6 @@ fn respawn(
     plan.brief
         .push_str(&before_the_restart(store, env, old.as_ref()));
     let via = headwork_core::backlog::MoveVia::Spawn;
-    let name = format!("{}/{}", plan.request.project, plan.request.slug);
     let incoming = env.home.root().join("incoming");
     std::fs::create_dir_all(&incoming)
         .with_context(|| format!("creating {}", incoming.display()))?;
@@ -585,12 +582,15 @@ fn respawn(
     let linked = match spawned {
         Ok(linked) => linked,
         Err(error) => {
-            let notes = undo_failed(store, env, item.id, old_task, &name);
-            return Err(if notes.is_empty() {
-                error
-            } else {
-                error.context(format!("also: {}", notes.join("; ")))
-            });
+            let failed = error
+                .downcast_ref::<FailedAtLaunch>()
+                .map(|failed| failed.task);
+            if let Some(failed) = failed
+                && let Err(uncounted) = store.count_respawn(item.id, old_task, failed, env.actor)
+            {
+                return Err(error.context(format!("also: counting the respawn: {uncounted}")));
+            }
+            return Err(error);
         }
     };
     let uncounted = store
@@ -610,33 +610,8 @@ fn respawn(
             task: linked.task.name.to_string(),
         },
         pumped: linked.pumped,
-        unlinked: linked.unlinked,
         uncounted,
     })
-}
-
-/// Drops the task a failed respawn left behind, if any, and counts the attempt; what went wrong on the way is returned.
-fn undo_failed(
-    store: &mut Store,
-    env: &Env<'_>,
-    item: i64,
-    old_task: Option<TaskId>,
-    name: &str,
-) -> Vec<String> {
-    let mut notes = Vec::new();
-    match store.find_task(name) {
-        Ok(Some(task)) if old_task != Some(task.id) => {
-            if let Err(error) = store.drop_task(task.id, env.actor) {
-                notes.push(format!("dropping {name}: {error}"));
-            }
-            if let Err(error) = store.count_respawn(item, old_task, task.id, env.actor) {
-                notes.push(format!("counting the respawn: {error}"));
-            }
-        }
-        Ok(_) => {}
-        Err(error) => notes.push(format!("looking for {name}: {error}")),
-    }
-    notes
 }
 
 fn remove(file: &Path) {

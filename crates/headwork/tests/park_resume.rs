@@ -22,7 +22,7 @@ use headwork::ops::launch::{StartMode, claude_command, first_prompt};
 use headwork::ops::park::{ParkOptions, RecapSource, park};
 use headwork::ops::recap::mechanical;
 use headwork::ops::resume::{ResumeOptions, TaskOutcome, last_mode, resume};
-use headwork::ops::spawn::{Outcome, SpawnRequest, pump, spawn};
+use headwork::ops::spawn::{Outcome, SpawnRequest, pump, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{SurfaceState, TerminalHost};
 use headwork_adapters::proc::is_alive;
@@ -147,7 +147,9 @@ impl World {
             epic: None,
         };
         let env = env!(self);
-        let task = spawn(&mut self.store, &env, &request).unwrap().0;
+        let task = spawn_shaped(&mut self.store, &env, &request, TaskShape::Lead)
+            .unwrap()
+            .0;
         let pid = self.sleeper();
         let session = self.store.session_of(task.id).unwrap().unwrap();
         self.store
@@ -451,7 +453,7 @@ fn spawn_park_resume_round_trip() {
     );
     let refused = {
         let env = env!(w);
-        spawn(
+        spawn_shaped(
             &mut w.store,
             &env,
             &SpawnRequest {
@@ -474,6 +476,7 @@ fn spawn_park_resume_round_trip() {
                 permission_mode: PermissionMode::Auto,
                 epic: None,
             },
+            TaskShape::Lead,
         )
     };
     assert!(refused.is_err(), "no spawn while parked");
@@ -2439,7 +2442,9 @@ fn spawned_task(w: &mut World, slug: &str) -> Task {
         epic: None,
     };
     let env = env!(w);
-    spawn(&mut w.store, &env, &request).unwrap().0
+    spawn_shaped(&mut w.store, &env, &request, TaskShape::Lead)
+        .unwrap()
+        .0
 }
 
 fn lose_worktree(w: &World, slug: &str) {
@@ -2585,8 +2590,13 @@ fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
         "{:?}",
         report.backlog
     );
-    let newest = w.store.backlog_item(item).unwrap().task.unwrap();
-    assert_eq!(newest.state, TaskState::Failed, "{:?}", report.backlog);
+    let newest = w.store.blocked_task(item).unwrap().unwrap();
+    assert_eq!(
+        w.store.task(newest).unwrap().state,
+        TaskState::Failed,
+        "the end of the failed task blocked its item: {:?}",
+        report.backlog
+    );
     let second = resume_report(&mut w, &[]);
     assert!(second.backlog.respawned.is_empty(), "{:?}", second.backlog);
     assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
@@ -2747,7 +2757,7 @@ fn an_item_whose_task_was_dropped_while_parked_is_not_respawned_and_is_listed_so
 }
 
 #[test]
-fn a_spawn_that_fails_after_its_task_row_exists_is_undone_counted_and_listed_as_failed() {
+fn a_respawn_whose_brief_cannot_be_written_makes_no_task_and_is_listed_as_failed() {
     let mut w = world();
     let item = backlog_item(&mut w, "Nail the board", Some("Goal: nail."));
     let (task, session, _) = w.working("nail");
@@ -2767,10 +2777,8 @@ fn a_spawn_that_fails_after_its_task_row_exists_is_undone_counted_and_listed_as_
         "{:?}",
         report.backlog
     );
-    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
-    let half_made = w.store.find_task("demo/nail-2").unwrap().unwrap();
-    assert_eq!(half_made.state, TaskState::Dropped);
-    assert_eq!(event_data(&w, "backlog-respawned").len(), 1);
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0, "no respawn");
+    assert!(w.store.find_task("demo/nail-2").unwrap().is_none());
 }
 
 #[test]
@@ -4079,7 +4087,9 @@ fn spawned(w: &mut World, slug: &str) -> (Task, String) {
         epic: None,
     };
     let env = env!(w);
-    let task = spawn(&mut w.store, &env, &request).unwrap().0;
+    let task = spawn_shaped(&mut w.store, &env, &request, TaskShape::Lead)
+        .unwrap()
+        .0;
     let session = w.store.session_of(task.id).unwrap().unwrap().id;
     (task, session)
 }
