@@ -20,13 +20,16 @@ use headwork_core::config::ResumeOccasion;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
+use headwork_core::needs_you::{LOST_AGAIN_S, SETTLE_S, SettledBy, settled_by};
 use headwork_core::tick_cadence::Pass;
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, TickStage};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, PullState, SessionState, TaskShape, TaskState,
     Trigger, UnsettledFallback,
 };
-use headwork_store::{EVENT_LAUNCH_RETRY, ReviewRow, SessionRow, Store, Task, TaskId, WaitingAsk};
+use headwork_store::{
+    EVENT_LAUNCH_RETRY, ReviewRow, SessionRow, Store, StoreError, Task, TaskId, WaitingAsk,
+};
 use serde::Serialize;
 
 use super::close::{
@@ -45,6 +48,7 @@ use super::update::{self as updates, ReleaseWatch, Reminded, UpdateStarter};
 use super::{Env, slashed};
 use headwork_core::removal::RemovalDecision;
 
+mod needs_you;
 mod quiet;
 
 /// How long a held item waits before `item-held-long` stands.
@@ -70,15 +74,6 @@ pub fn merged_idle_reason(stage_acts: bool, refusal: Option<String>) -> String {
 /// Seconds a start may take before it records its session, which it does once its worktree stands: two worktree commands at
 /// their own limit.
 const PREPARE_LIMIT_S: u64 = 2 * headwork_adapters::worktree::COMMAND_TIMEOUT.as_secs();
-
-/// Seconds a task must have been interrupted before the tick resumes it by itself.
-pub(super) const AUTO_RESUME_SETTLE_S: u64 = 600;
-
-/// Seconds after one automatic resume of a task during which the tick resumes it no more.
-pub(super) const AUTO_RESUME_CAP_S: u64 = 12 * 3600;
-
-/// Seconds an interrupted task must have been down before the tick resumes it after a machine-wide loss.
-const MACHINE_LOSS_SETTLE_S: u64 = 60;
 
 /// The event of a machine-wide loss: two or more running tasks were lost in one pass.
 ///
@@ -122,41 +117,31 @@ pub(super) fn lost_not_ended(store: &Store, id: TaskId) -> Result<bool> {
 /// Whether the tick reopens an interrupted task by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reopening {
-    /// No: its session was ended, or the tick reopened it already within [`AUTO_RESUME_CAP_S`].
+    /// No: its session was ended, or it was lost again within [`LOST_AGAIN_S`] of its last reopening. The user is asked.
     Never,
-    /// Once it has been down for its settle time.
+    /// Once it has been down for [`SETTLE_S`].
     Settling,
     /// Now, when dispatch runs and its project has room.
     Due,
 }
 
-/// How the tick treats the interrupted `task`: a lost session is reopened once per [`AUTO_RESUME_CAP_S`], after
-/// [`AUTO_RESUME_SETTLE_S`]; one lost with the whole machine after [`MACHINE_LOSS_SETTLE_S`], whatever the cap says, once per
-/// machine loss. A session that ended stays ended, except a reviewer's while its review is open, since its lead waits on it.
+/// How the tick treats the interrupted `task`: a lost session is reopened after [`SETTLE_S`], unless it was lost within
+/// [`LOST_AGAIN_S`] of the task's last reopening, whoever reopened it. A session that ended stays ended, except a reviewer's
+/// while its review is open, since its lead waits on it.
 pub(super) fn reopening(store: &Store, task: &Task) -> Result<Reopening> {
     let id = task.id;
     if !lost_not_ended(store, id)? && store.open_review_of_part(id)?.is_none() {
         return Ok(Reopening::Never);
     }
-    let loss = store
-        .last_global_event(EVENT_MACHINE_LOSS)?
-        .and_then(|(_, data)| data.get("since_event").and_then(serde_json::Value::as_i64));
-    let lost_with_machine = loss.is_some()
-        && store.transition_event_id(id, TaskState::Interrupted)? > loss
-        && store.last_task_event_id(id, EVENT_AUTO_RESUME)? <= loss;
-    let settle = if lost_with_machine {
-        MACHINE_LOSS_SETTLE_S
-    } else if store
-        .seconds_since_event(id, EVENT_AUTO_RESUME)?
-        .is_some_and(|age| age < AUTO_RESUME_CAP_S)
+    if store
+        .reopened_before_loss_s(id)?
+        .is_some_and(|gap| gap < LOST_AGAIN_S)
     {
         return Ok(Reopening::Never);
-    } else {
-        AUTO_RESUME_SETTLE_S
-    };
+    }
     let settled = store
         .seconds_since_transition_to(id, TaskState::Interrupted)?
-        .is_none_or(|age| age >= settle);
+        .is_none_or(|age| age >= SETTLE_S);
     Ok(if settled {
         Reopening::Due
     } else {
@@ -248,6 +233,17 @@ pub struct TickEnv<'a> {
     pub slots: &'a dyn super::waiting::SlotProbe,
     /// Stages that act besides those [`TickStage::acts`] fixes in code; empty in production, set by tests that exercise an acting stage.
     pub also_acting: &'a [TickStage],
+}
+
+/// Why a pass could not close a task that is finished or closing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotClosed {
+    /// Something of the task's own still runs and its end lets the close go on.
+    Waits,
+    /// The look at it failed, so nothing is known; the failure is a tick error.
+    Unknown,
+    /// It goes no further by itself, for this reason.
+    Stands(String),
 }
 
 /// Event: the tick took away a gate slot or waiter file whose process is gone.
@@ -393,6 +389,9 @@ pub fn tick_pass(
         pass,
         seen: BTreeMap::new(),
         stopped: Vec::new(),
+        unsure: Vec::new(),
+        told_errors: Vec::new(),
+        refused: BTreeMap::new(),
         report: TickReport {
             queue_paused: pass == Pass::Fast && cache.queue_paused,
             lines: Vec::new(),
@@ -443,6 +442,7 @@ pub fn tick_pass(
     run.stage("push_outbox", Run::push_outbox)?;
     run.stage("usage", Run::usage)?;
     run.stage("hooks", Run::hooks)?;
+    run.stage("needs_you", Run::needs_you)?;
     cache.queue_paused = run.report.queue_paused;
     if pass == Pass::Full {
         run.sweep(FindingId::TickError)?;
@@ -465,6 +465,12 @@ struct Run<'a, 'b> {
     pass: Pass,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
+    /// The keys of the tick errors that have a notice of their own, with the way out.
+    told_errors: Vec<String>,
+    /// The tasks a step of this pass failed for: what is known of them may be out of date.
+    unsure: Vec<TaskId>,
+    /// Why this pass could not close a finished or closing task.
+    refused: BTreeMap<TaskId, NotClosed>,
     report: TickReport,
 }
 
@@ -560,6 +566,11 @@ impl<'b> Run<'_, 'b> {
         !self.env().config.notify.pushes(rule) || self.notify(text)
     }
 
+    /// Whether a notification of `text` reached a terminal somebody has open.
+    fn delivered(&self, text: &str) -> bool {
+        self.env().host.notify(text).is_ok()
+    }
+
     fn notify(&self, text: &str) -> bool {
         !matches!(self.env().host.notify(text), Err(error) if error.cannot_run())
     }
@@ -605,6 +616,7 @@ impl<'b> Run<'_, 'b> {
         let Err(error) = result else {
             return Ok(());
         };
+        self.unsure.push(id);
         for (rule, key) in self.store.open_task_findings(id)? {
             if rules.contains(&rule) {
                 self.seen.entry(rule).or_default().push(key);
@@ -740,8 +752,10 @@ impl<'b> Run<'_, 'b> {
             items.join(", "),
             ways.join(", ")
         );
+        let key = format!("tick-error:{key}");
+        self.told_errors.push(key.clone());
         let is_new = self.standing(
-            &format!("tick-error:{key}"),
+            &key,
             FindingId::TickError,
             None,
             Status::Standing,
@@ -1254,51 +1268,33 @@ impl<'b> Run<'_, 'b> {
             &detail,
         )?;
         let opened = super::open::open(self.store, self.env(), task, self.env().home.claude_dir())?;
-        let answer = match opened {
-            Opened::Pane { .. } => String::new(),
-            Opened::Unconfirmed { error } => format!(" The second start answered: {error}"),
-            Opened::Failed { error } => return self.tell_start_failed(task, age, Some(&error)),
-        };
-        self.applied(FindingId::LaunchRetry, Some(task.id), detail)?;
-        self.notify_finding(
-            FindingId::LaunchRetry,
-            &format!(
-                "the tick started {} again: its session did not start within {age} s.{answer}",
-                task.name
-            ),
-        );
-        Ok(())
+        if let Opened::Failed { error } = opened {
+            return self.note_start_failed(task, age, Some(&error));
+        }
+        self.applied(FindingId::LaunchRetry, Some(task.id), detail)
     }
 
     fn start_failed(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
         let actor = self.actor();
         self.store
             .transition(task.id, &Trigger::SpawnTimedOut, actor)?;
-        self.tell_start_failed(task, age, error)
+        self.note_start_failed(task, age, error)
     }
 
-    fn tell_start_failed(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
+    fn note_start_failed(&mut self, task: &Task, age: u64, error: Option<&str>) -> Result<()> {
         self.applied(
             FindingId::SpawnTimeout,
             Some(task.id),
             serde_json::json!({ "after_s": age, "error": error }),
-        )?;
-        let why = error.map_or_else(String::new, |error| format!(" ({error})"));
-        self.notify_finding(
-            FindingId::SpawnTimeout,
-            &format!(
-                "the tick failed {}: its session did not start within {age} s{why}.",
-                task.name
-            ),
-        );
-        Ok(())
+        )
     }
 
-    /// At any hour, with the machine in normal mode, an interrupted task is resumed at most once per 12 h as a crash
-    /// resume does, so a lost session does not wait for the user. Only a session found gone is resumed: one the user ended
-    /// (its `SessionEnd`) stays as it is, unless it is a reviewer whose review is still open. Leads and plain
-    /// tasks come before parts; a part whose lead is not back is skipped without a trace and tried again on a later tick.
-    /// The machine mode is read again before each task, so a park that starts meanwhile stops the loop.
+    /// At any hour, with the machine in normal mode, an interrupted task whose session was lost is resumed once as a crash
+    /// resume does; lost again within an hour, it is asked about instead ([`Self::needs_you`]), as is one whose session
+    /// ended by itself, unless its work is finished, which closes it. A reviewer whose review is still open is resumed
+    /// however its session ended. Leads and plain tasks come before parts; a part whose lead is not back is
+    /// skipped without a trace and tried again on a later tick. The machine mode is read again before each task, so a park
+    /// that starts meanwhile stops the loop.
     fn auto_resumes(&mut self) -> Result<()> {
         if self.over_sandbox() || !ResumeOccasion::Tick.resumes_after_crash() {
             return Ok(());
@@ -1316,6 +1312,9 @@ impl<'b> Run<'_, 'b> {
     fn auto_resume(&mut self, id: TaskId) -> Result<()> {
         let task = self.store.task(id)?;
         let machine = self.store.machine_mode()?;
+        if machine == MachineMode::Normal && self.close_ended(&task)? {
+            return Ok(());
+        }
         if !super::dispatch::may_dispatch(self.store)?
             || reopening(self.store, &task)? != Reopening::Due
             || self.store.room_refusal(id)?.is_some()
@@ -1324,25 +1323,13 @@ impl<'b> Run<'_, 'b> {
         }
         self.env().host.ping()?;
         let resumed = super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
-        let word = match &resumed.outcome {
-            TaskOutcome::Skipped { .. } => return Ok(()),
-            TaskOutcome::Fresh { .. } => "resumed",
-            TaskOutcome::Unconfirmed { .. } => "is resuming",
-            TaskOutcome::Failed { .. } => "failed to resume",
-            TaskOutcome::Dropped { .. } => "dropped",
-        };
+        if matches!(resumed.outcome, TaskOutcome::Skipped { .. }) {
+            return Ok(());
+        }
         let detail = serde_json::to_value(&resumed.outcome)?;
         self.store
             .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
-        self.applied(FindingId::AutoResume, Some(id), detail)?;
-        self.notify_finding(
-            FindingId::AutoResume,
-            &format!(
-                "the tick {word} {} after its session was lost.",
-                resumed.name
-            ),
-        );
-        Ok(())
+        self.applied(FindingId::AutoResume, Some(id), detail)
     }
 
     /// Settles running jobs whose process is gone and starts again the ones a machine loss killed.
@@ -1368,13 +1355,12 @@ impl<'b> Run<'_, 'b> {
                 serde_json::json!({ "job": job.id, "label": job.label, "outcome": outcome });
             self.store
                 .append_event(self.actor(), task, None, EVENT_JOB_LOST_RESTART, &detail)?;
-            self.notify_finding(
-                FindingId::AutoResume,
-                &format!(
-                    "the tick tried to start job `{}` again after the machine loss: {outcome}.",
+            if !outcome.starts_with(super::jobs::STARTED_AGAIN) {
+                self.notify(&format!(
+                    "the tick could not bring job `{}` back after the machine loss: {outcome}.",
                     job.label
-                ),
-            );
+                ));
+            }
         }
         Ok(())
     }
@@ -1615,16 +1601,7 @@ impl<'b> Run<'_, 'b> {
             FindingId::PaneLost,
             Some(id),
             serde_json::json!({ "from": state, "lost": cause.as_str() }),
-        )?;
-        let name = self.name(id)?;
-        self.notify_finding(
-            FindingId::PaneLost,
-            &format!(
-                "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
-                cause.as_str()
-            ),
-        );
-        Ok(())
+        )
     }
 
     fn lost_cause(&mut self, id: TaskId, session: &SessionRow) -> Result<Option<LostCause>> {
@@ -2003,12 +1980,15 @@ impl<'b> Run<'_, 'b> {
             facts.report_sent = true;
         }
         let actor = self.actor();
-        if self
-            .store
-            .transition(id, &Trigger::Close(facts), actor)
-            .is_err()
-        {
-            return Ok(());
+        match self.store.transition(id, &Trigger::Close(facts), actor) {
+            Ok(_) => {}
+            Err(StoreError::Refused { refusal, .. }) => {
+                if session == MergedSession::Gone || age >= self.limits.merged_idle {
+                    self.note_refusal(id, &refusal);
+                }
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
         }
         drop(super::close::note_auto_close(self.store, self.env(), &task));
         if let Some(session) = self.store.session_of(id)?
@@ -2028,15 +2008,20 @@ impl<'b> Run<'_, 'b> {
             FindingId::MergedGrace,
             Some(id),
             serde_json::json!({ "age_s": age }),
-        )?;
-        self.notify_finding(
-            FindingId::MergedGrace,
-            &format!(
-                "the tick began closing {} after its pull request merged and the grace ran out.",
-                task.name
-            ),
-        );
-        Ok(())
+        )
+    }
+
+    /// Keeps a refusal only the user can settle for [`Self::needs_you`].
+    fn note_refusal(&mut self, id: TaskId, refusal: &headwork_core::Refusal) {
+        if settled_by(refusal) == SettledBy::User {
+            self.refused
+                .insert(id, NotClosed::Stands(refusal.to_string()));
+        }
+    }
+
+    /// The notice of a finished task that is still open, unless the user is asked about it instead.
+    fn unless_asked<'t>(&self, id: TaskId, text: &'t str) -> Option<&'t str> {
+        (!self.refused.contains_key(&id)).then_some(text)
     }
 
     /// Stores the merged pull request's title, body and commit messages as the ticket's `report` output of a task that
@@ -2136,6 +2121,11 @@ impl<'b> Run<'_, 'b> {
             }
             Err(error) => {
                 let why = format!("{error:#}");
+                if (session == MergedSession::Gone || age >= self.limits.merged_idle)
+                    && let Some(refusal) = error.downcast_ref::<headwork_core::Refusal>()
+                {
+                    self.note_refusal(id, refusal);
+                }
                 let text = format!(
                     "{} reported done {} min ago and is still open ({why})",
                     task.name,
@@ -2147,7 +2137,7 @@ impl<'b> Run<'_, 'b> {
                     Some(id),
                     Status::Standing,
                     &serde_json::json!({ "age_s": age, "why": why }),
-                    Some(&text),
+                    self.unless_asked(id, &text),
                 )?;
             }
         }
@@ -2194,7 +2184,7 @@ impl<'b> Run<'_, 'b> {
             Some(id),
             Status::Standing,
             &serde_json::json!({ "age_s": age, "why": reasons }),
-            Some(&text),
+            self.unless_asked(id, &text),
         )?;
         Ok(())
     }
@@ -2276,8 +2266,13 @@ impl<'b> Run<'_, 'b> {
         }
         carry_out_worktree_answer(self.store, self.env(), id)?;
         let report = finish(self.store, self.env(), id)?;
-        if report.pending.is_some() && self.settle_worktree(id)? {
-            finish(self.store, self.env(), id)?;
+        let report = if report.pending.is_some() && self.settle_worktree(id)? {
+            finish(self.store, self.env(), id)?
+        } else {
+            report
+        };
+        if let Some(pending) = report.pending {
+            self.refused.insert(id, NotClosed::Stands(pending));
         }
         Ok(())
     }
@@ -2830,10 +2825,15 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::ManySessions)
     }
 
+    /// Takes asks nobody can answer any more away, then, in a full pass, reminds once of each that waits for `[watch]
+    /// ask_remind_min`. A reminder that reached nobody is tried again on the next full pass.
     fn asks(&mut self) -> Result<()> {
         let actor = self.actor();
         self.store.supersede_asks_of_closed(actor)?;
         self.store.supersede_dead_session_asks(actor)?;
+        if self.pass == Pass::Fast {
+            return Ok(());
+        }
         for ask in self.store.overdue_asks(self.limits.ask_remind)? {
             if !watch::ask_due(ask.age_s, ask.since_notified_s, &self.limits) {
                 continue;
@@ -2852,11 +2852,13 @@ impl<'b> Run<'_, 'b> {
             Some(id) => self.name(id)?,
             None => "headwork".to_owned(),
         };
-        self.notify(&format!(
+        if !self.delivered(&format!(
             "{who} has waited {} min for your answer: {}",
             ask.age_s / 60,
             ask.question
-        ));
+        )) {
+            return Ok(());
+        }
         self.store.mark_ask_notified(ask.id)?;
         self.applied(
             FindingId::AskStale,

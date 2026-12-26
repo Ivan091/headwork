@@ -48,7 +48,7 @@ needs no park. Pane numbers grow within a session and are not reused.
 | `rename_surface` | `action rename-pane --pane-id` **[V]** | a missing pane exits 0 |
 | `show_blocked` | rename to `<title> · needs you: <question> (1 … · 2 …)` **[V]**, with project sessions also `action rename-tab-by-id T "<tab> · needs you"` **[V]**, then `prompt notify` | see "Blocked state" |
 | `clear_blocked` | strips the ` · needs you: ` suffix from the current title **[V]**, and ` · needs you` from the tab name **[V]** once no other pane of the tab carries the mark | the tab renames are best effort |
-| `notify` | `prompt notify` in the first terminal pane of every live session that has a client attached (`action list-clients`) **[V]** | no session: nothing to do; no client attached to any session: an error (see "Blocked state") |
+| `notify` | `prompt notify` in the first terminal pane of every live session that has a client attached (`action list-clients`) **[V]** | no session, or no client attached to any session: an error, since nobody could see it (see "Blocked state") |
 
 ## Environment
 
@@ -406,7 +406,7 @@ it whole (`af6b718a`).
 | Change | What broke | What fixed it | Covered by |
 |---|---|---|---|
 | item 778, #484 | `notify` reported success with no client attached, so the push outbox moved its cursor past a notice nobody saw | No client is an error from `notify` (not from `show_blocked`), so the outbox retries | `notify_fails_when_no_client_is_attached_but_show_blocked_does_not` |
-| item 789, #487 | `notify` went to the first session only, so a user attached to another session got nothing | `notify` asks each live session for its clients (`action list-clients`, `parse_clients`) and sends to every session with one (`deliver_notice`); a session gone in between is skipped; none reached is the error above | `list_clients_rows_with_a_numeric_id_are_the_clients`, `notify_goes_to_the_session_that_has_a_client_and_to_no_other`, `notify_reaches_every_session_with_a_client`, `notify_with_no_client_anywhere_fails_without_a_prompt`, `notify_without_a_session_makes_no_further_call`, `notify_skips_a_session_that_went_away_and_notifies_the_rest`, `notify_fails_when_the_only_client_detached_before_the_send` |
+| item 789, #487 | `notify` went to the first session only, so a user attached to another session got nothing | `notify` asks each live session for its clients (`action list-clients`, `parse_clients`) and sends to every session with one (`deliver_notice`); a session gone in between is skipped; none reached is the error above | `list_clients_rows_with_a_numeric_id_are_the_clients`, `notify_goes_to_the_session_that_has_a_client_and_to_no_other`, `notify_reaches_every_session_with_a_client`, `notify_with_no_client_anywhere_fails_without_a_prompt`, `notify_without_a_session_fails_and_makes_no_further_call`, `notify_skips_a_session_that_went_away_and_notifies_the_rest`, `notify_fails_when_the_only_client_detached_before_the_send` |
 
 ### Desk and console layout
 

@@ -435,7 +435,8 @@ A review lives as long as its reviewer part, a task of kind `review`. The part's
 any other (`docs/decisions/2026-12-25-one-way-to-open-a-task.md`):
 
 - A start whose session does not begin within `[watch] spawn_timeout_s` is retried once; the second time the part is `failed`.
-- A lost part is reopened once per 12 h, and once more per machine loss, as an automatic resume, also when its session ended by itself, since its lead waits on it. It is
+- A lost part is reopened 60 s after it was interrupted, as an automatic resume, also when its session ended by itself, since its lead
+  waits on it; one lost again within an hour of its last reopening is not, and its review fails. It is
   the same part with the same review. The nodes its dead session had running are forgotten, so it takes them again with
   `review_next`; finished nodes and findings stay.
 

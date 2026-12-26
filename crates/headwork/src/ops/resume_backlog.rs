@@ -30,6 +30,7 @@ use super::epic::{
 use super::refusal::Refusal;
 use super::resume::{ResumedTask, TaskOutcome};
 use super::spawn::{self, Outcome, Pumped, SpawnRequest};
+use super::tick::Reopening;
 use headwork_core::user_go::GoRefusal;
 
 /// What settling the backlog at a resume did.
@@ -462,22 +463,14 @@ pub fn interrupted_note(store: &Store, task: &Task) -> Result<Option<String>> {
             "its project has no room for a session now, so the tick resumes it once there is"
                 .to_owned()
         }
-        Revival::Ready => {
-            let settle = store
-                .seconds_since_transition_to(task.id, TaskState::Interrupted)?
-                .map_or(0, |age| {
-                    super::tick::AUTO_RESUME_SETTLE_S.saturating_sub(age)
-                });
-            let capped = store
-                .seconds_since_event(task.id, super::tick::EVENT_AUTO_RESUME)?
-                .map_or(0, |age| super::tick::AUTO_RESUME_CAP_S.saturating_sub(age));
-            let wait = settle.max(capped);
-            if wait == 0 {
-                "the tick resumes it on its next pass".to_owned()
-            } else {
-                format!("the tick resumes it in about {} min", wait.div_ceil(60))
+        Revival::Ready => match super::tick::reopening(store, task)? {
+            Reopening::Due => "the tick resumes it on its next pass".to_owned(),
+            Reopening::Settling => "the tick resumes it in about 1 min".to_owned(),
+            Reopening::Never => {
+                "it was lost again soon after it was reopened, so headwork asks you what to do"
+                    .to_owned()
             }
-        }
+        },
     };
     Ok(Some(format!(
         "task {} is interrupted: its session was lost; {reason}, or resume it now with `backlog retry`",
@@ -485,34 +478,14 @@ pub fn interrupted_note(store: &Store, task: &Task) -> Result<Option<String>> {
     )))
 }
 
-/// Resumes the interrupted task of an item in a fresh session at once, and records the `auto-resume` event the tick's
-/// 12 h cap counts.
+/// Resumes the interrupted task of an item in a fresh session at once, and records the `auto-resume` event.
 fn resume_now(
     store: &mut Store,
     env: &Env<'_>,
     item: &BacklogItem,
     task: &Task,
 ) -> Result<Retried> {
-    let machine = store.machine_mode()?;
-    let resumed = super::resume::resume_interrupted(store, env, task, machine)?;
-    if let TaskOutcome::Skipped { reason } = &resumed.outcome {
-        return Err(Refusal::wrong_state(format!("#{} was not resumed: {reason}", item.id)).into());
-    }
-    let detail = serde_json::to_value(&resumed.outcome)?;
-    store.append_event(
-        env.actor,
-        Some(task.id),
-        None,
-        super::tick::EVENT_AUTO_RESUME,
-        &detail,
-    )?;
-    if let TaskOutcome::Failed { error } | TaskOutcome::Dropped { reason: error } = &resumed.outcome
-    {
-        return Err(anyhow::anyhow!(
-            "#{} could not be resumed: {error}",
-            item.id
-        ));
-    }
+    reopen(store, env, task, &format!("#{}", item.id))?;
     let name = task.name.to_string();
     Ok(Retried {
         respawned: Respawned {
@@ -526,6 +499,37 @@ fn resume_now(
         uncounted: None,
         resumed: true,
     })
+}
+
+/// Reopens the interrupted `task` at once on the user's word, whatever the tick's own rule says, and records the
+/// `auto-resume` event; `who` names it in a refusal.
+///
+/// # Errors
+///
+/// Refused when the task cannot be reopened now, which leaves it `interrupted`; fails when its folder is gone or its items
+/// ended meanwhile, and when the store fails.
+pub(super) fn reopen(store: &mut Store, env: &Env<'_>, task: &Task, who: &str) -> Result<()> {
+    let machine = store.machine_mode()?;
+    let resumed = super::resume::resume_interrupted(store, env, task, machine)?;
+    if let TaskOutcome::Skipped { reason } = &resumed.outcome {
+        return Err(Refusal::wrong_state(format!("{who} was not resumed: {reason}")).into());
+    }
+    let detail = serde_json::to_value(&resumed.outcome)?;
+    store.append_event(
+        env.actor,
+        Some(task.id),
+        None,
+        super::tick::EVENT_AUTO_RESUME,
+        &detail,
+    )?;
+    match &resumed.outcome {
+        TaskOutcome::Failed { error } | TaskOutcome::Dropped { reason: error } => {
+            Err(anyhow::anyhow!("{who} could not be resumed: {error}"))
+        }
+        TaskOutcome::Fresh { .. }
+        | TaskOutcome::Unconfirmed { .. }
+        | TaskOutcome::Skipped { .. } => Ok(()),
+    }
 }
 
 struct Done {

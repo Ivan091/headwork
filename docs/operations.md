@@ -156,7 +156,7 @@ push = "failures"
 ```
 
 - `all` (the default): every finding that carries a notice pushes, as before.
-- `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
+- `failures`: only failures push (`FindingId::is_failure`): a worktree that cannot be removed,
   disk stop, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
   and epic or item runner trouble. Every other finding (`merged-idle`, `rules-stale`,
   ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
@@ -193,9 +193,10 @@ The orchestrator session was removed on 2026-12-08 (`docs/decisions/2026-12-08-r
 preceded it is `docs/decisions/2026-12-08-orchestrator-off.md`, which maps each standing orchestrator rule to the code
 that replaced it). The console (`headwork console`, from the PC or through the Claude app with Remote Control on the phone) and the CLI are where tickets are made, analyzed, started and answered; the tick's notifications are how failures reach the user. The web dashboard was removed on 2026-12-12 (`docs/decisions/2026-12-12-dashboard-removed.md`).
 
-- What the tick reports (a spawn that timed out, a start it retried, a lost session, a close after the merge grace, a
-  failed review, a stall) goes to the notifier under its finding, so `[notify] push` decides what pushes; the
-  me-studio push outbox goes out as the host notification alone.
+- What the tick reports (a failed review, a full disk) goes to the notifier under its finding, so `[notify] push` decides what
+  pushes. What it put right itself (a start it retried, a lost session it reopened, a close after the merge grace) is only
+  counted in the digest, and what it cannot put right becomes a question ("Questions of headwork's own"), whatever `push`
+  says. The me-studio push outbox goes out as the host notification alone.
 - Workers' rules name `headwork` where a parent is named and carry a "No orchestrator" section: the report on the ticket
   and the `report` tool are what reach the user.
 - `headwork doctor` checks `notifier` (the terminal host answers); a failing notifier fails doctor.
@@ -358,19 +359,53 @@ is refused, in any mode, instead of starting a second process. The park process 
 
 `--logon` leaves sessions a crash interrupted to the user; by hand they are resumed too.
 
-Automatic resume, at any hour: while the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an
-`interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
-interrupted and at most once per 12 h (event `auto-resume`). One exception: the reviewer part of an open review is reopened the same
-way after its session ended by itself or was ended, since its lead waits on it. The retired `machine.resume_after_crash` no longer changes it: `ask` does not stop the resume, because the user asked for unattended
-recovery and nobody may be there to answer. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
-later tick. A resume that does not start in time is retried once like any start (`docs/internals.md`).
+Automatic resume, at any hour: while the machine mode is normal (checked again before each task, so a park stops it), the tick reopens an
+`interrupted` task whose session was lost, 60 s after it became interrupted (event `auto-resume`). One that was lost again within an hour of its
+last reopening is not reopened: headwork asks you (below). A session that ended by itself is never reopened without your word, except the reviewer
+part of an open review, since its lead waits on it. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is
+left silently and tried on a later tick. A resume that does not start in time is retried once like any start (`docs/internals.md`).
+
+### Questions of headwork's own
+
+When headwork cannot bring a task back or finish it by itself, it asks you one question with choices it carries out itself, and does nothing
+more until you answer:
+
+> demo-sand was lost again within an hour of its last reopening. Last: "tuning friction, run 12 of 20". What should headwork do?
+> 1 Reopen it (Recommended), 2 Close it, 3 Leave it
+
+| It asks when | Choices |
+|---|---|
+| a task could not be started, its second try included | start its item again (when it has one), close, leave |
+| a lost task cannot be reopened, or was lost again within an hour of its last reopening | reopen, close, leave |
+| the session of an open task ended and headwork had not asked it to, your own `/exit` included | reopen, close, leave |
+| the session left on headwork's request and the task is still open after an hour | reopen, close, leave |
+| a closing task still has a process after 10 minutes, or is not closed after an hour | end what runs and close, leave |
+| a finished task needs your go to close, or its session ended and its close is refused | close, reopen (when the session is over), leave |
+| the tick has met the same error for an hour, on one task or on one stage for several | leave, ask again tomorrow, close or end and close (one task) |
+
+A merged task, or one that reported `done`, whose session ended is closed with no question. A dead reviewer fails its review and its lead is told.
+While a job, a part or a review of a finished task still runs, headwork waits for its end and does not ask.
+Nothing is asked while the machine parks, is parked or resumes.
+
+- **Where you see it:** under Needs you on the board and in the digest, in `headwork control`, as a notification, and through the newest desk:
+  headwork types one line into it, only when its prompt is empty, no turn runs and it has rested for a minute; the desk then asks you. A notice needs
+  an open terminal or a desk. With neither, the question waits and the notice is tried again on every full pass.
+- **Answer** in the desk, or with `headwork answer <id> <number>`. When the answer cannot be carried out, the reason is shown and the question stays.
+- **It ends by itself** when its situation does. The same situation is never asked about twice, so "Leave it" is final.
+- **Reminders,** for every open question, a worker's too: once after `[watch] ask_remind_min` (120), then only in the 09:00 digest.
+- What headwork put right by itself is not pushed. The digest counts it in one line: `Solved by headwork in the last day: 2 lost sessions reopened,
+  1 start tried again`.
+- **How many there were:** `headwork log --limit 100000 | grep ask-opened | grep -c needs-you:` counts the questions, and
+  `headwork log --limit 100000 | grep -c quiet-push` the notices about quiet workers. About two a day together is expected.
+
+Decision: `docs/decisions/2026-12-25-headwork-asks-the-user.md`.
 
 A terminal host that cannot be run at all (`zellij` fails to start, or `ping` finds it not running) is one tick error,
 `tick-error:host`, however many stages, tasks and sessions met it. It marks no task lost on the host's word; a session whose
 process is gone is still marked lost. Automatic resumes, pull request comment relaunches and desk restarts `ping` the host
 first and do nothing while it cannot be run.
 
-Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when two or more running tasks are lost in one pass. A task interrupted after the newest `machine-loss` is resumed 60 s after it became interrupted even within the 12 h cap, once per machine loss; the other checks (user-ended sessions stay down, except an open review's reviewer, park, dispatch pause, lead before part, free room) stay. A task lost alone keeps the 10 minute settle and the 12 h cap. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. A single killed or crashed `claude` is resumed after the usual 10 minutes, under the 12 h cap. Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
+Machine-wide loss: the tick logs a `machine-loss` event (its `since_event` is the event id before the loss) when two or more running tasks are lost in one pass. It tells the jobs that they were killed with the host; tasks are reopened by the one rule above, however many were lost. A third source is the launchers: when `claude`'s launcher reports an exit that is not the user's (a non-zero code and no `prompt_input_exit` or `logout` `SessionEnd`, as when the Zellij session is killed) and at least two tasks went `process-lost` within 10 s, `launch::exited` logs a `machine-loss` with cause `launchers-lost` unless one already covers them. Decision: `docs/decisions/2026-12-11-machine-loss-resume.md`.
 
 Jobs and a machine loss: a running job whose process vanished after a `machine-loss` event logged since the job was registered, last started or last seen
 alive was killed with the host, so it is not `done`. The tick stage `lost_jobs` (fast; skipped over a sandbox and while the
@@ -378,7 +413,7 @@ machine is not normal) first logs `job-survived` for every running job that stil
 its later normal end is `done`, then settles the gone ones: `parked` as lost (with a `lost: ` note) when it has `restart` and policy `rerun` or `checkpoint`, otherwise `failed`
 with the same note. Only the tick and a park settle gone jobs; `job_status` and `headwork jobs` show the stored state, at most a minute behind. While dispatch is
 paused lost jobs wait. The stage then starts every lost job again from its stored command line, `checkpoint` jobs first (`jobs::restart_parked`, shared with `resume`),
-and logs `job-lost-restart` with a notice; a job of an interrupted task waits for the task. A job that cannot start becomes `failed`. A `parked` job records why (`jobs.park_cause`):
+and logs `job-lost-restart`, with a notice only when the job could not start; a job of an interrupted task waits for the task. A job that cannot start becomes `failed`. A `parked` job records why (`jobs.park_cause`):
 `park` (a park, or `headwork restart`, stopped it; `resume` starts it), `lost` (above; the tick and `resume` start it) or `stopped` (its session called `job_stop`;
 nothing starts it by itself). A stopped job is shown as `stopped on purpose, waiting for a start by hand` in the resume summary, `headwork jobs`, `job_status` and the
 recap; it starts only by its id, with `job_start` and `id` (the session's own job) or `headwork job start <id>` (any parked job). `job_stop` on a job headwork

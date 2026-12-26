@@ -15,7 +15,7 @@ pub struct Limits {
     pub disk_stop: u64,
     /// Seconds a spawning task may take to report `SessionStart`.
     pub spawn_timeout: u64,
-    /// Seconds an ask may wait before each reminder.
+    /// Seconds an ask may wait before its one reminder.
     pub ask_remind: u64,
     /// Seconds a merged task lingers before it starts closing.
     pub merged_grace: u64,
@@ -98,15 +98,17 @@ pub const fn spawn_timed_out(age_s: u64, limits: &Limits) -> bool {
     age_s >= limits.spawn_timeout
 }
 
-/// Whether an ask waiting `age_s` seconds, last notified `since_notified_s` seconds ago (none: never), is due a
+/// Whether an ask waiting `age_s` seconds, last notified `since_notified_s` seconds ago (none: never), is due its one
 /// reminder.
+///
+/// It is when no notice reached the user since the ask was `ask_remind` old. The daily digest lists it from then on.
 #[must_use]
 pub const fn ask_due(age_s: u64, since_notified_s: Option<u64>, limits: &Limits) -> bool {
     if age_s < limits.ask_remind {
         return false;
     }
     match since_notified_s {
-        Some(since) => since >= limits.ask_remind,
+        Some(since) => age_s.saturating_sub(since) < limits.ask_remind,
         None => true,
     }
 }
@@ -477,12 +479,15 @@ Is this a project you created or one you trust?
     }
 
     #[test]
-    fn asks_are_reminded_once_per_interval() {
+    fn an_ask_is_reminded_of_once_and_a_late_first_notice_counts_as_the_reminder() {
         for (age, since, due) in [
             (599, None, false),
             (600, None, true),
             (900, Some(100), false),
-            (1300, Some(600), true),
+            (900, Some(300), false),
+            (900, Some(301), true),
+            (1300, Some(1300), true),
+            (90_000, Some(89_000), false),
         ] {
             assert_eq!(
                 ask_due(age, since, &LIMITS),

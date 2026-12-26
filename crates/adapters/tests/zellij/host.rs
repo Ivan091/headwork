@@ -282,7 +282,7 @@ fn surfaces_and_the_layout_come_from_list_panes() {
 }
 
 #[test]
-fn ping_needs_the_program_and_notify_without_a_session_is_fine() {
+fn ping_needs_the_program_and_notify_without_a_session_reaches_nobody() {
     let labels = common::tempdir();
     let up = Recorder::answering(&["zellij 0.46.1\n"]);
     host(&up, labels.path()).ping().unwrap();
@@ -297,7 +297,7 @@ fn ping_needs_the_program_and_notify_without_a_session_is_fine() {
     );
 
     let none = Recorder::answering(&[""]);
-    host(&none, labels.path()).notify("hi").unwrap();
+    host(&none, labels.path()).notify("hi").unwrap_err();
     assert_eq!(none.calls().len(), 1, "no session: only the listing");
 
     let listing = listing(&[plugin(), json_pane(0, "a", None, (0, 1, 50, 48), "Idle")]);

@@ -19,6 +19,9 @@ pub const HEADER: &str = "Needs you";
 /// The heading over the decisions the tick made for the user.
 pub const DECIDED_HEADER: &str = "Decided for you";
 
+/// The start of the line that counts what headwork put right by itself.
+pub const SOLVED_HEADER: &str = "Solved by headwork in the last day";
+
 /// The most decisions the digest lists; the rest are counted.
 pub const MAX_DECIDED: usize = 4;
 
@@ -274,6 +277,32 @@ pub struct Facts {
     pub finding_hours: u32,
     /// The dispatch pause, when dispatch is paused.
     pub dispatch: Option<DispatchFact>,
+    /// What headwork put right by itself in the last day, as counts with their words, such as `(3, "lost session reopened")`.
+    pub solved: Vec<SolvedFact>,
+}
+
+/// One kind of thing headwork put right by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SolvedFact {
+    /// How often.
+    pub count: u64,
+    /// The words for one.
+    pub one: &'static str,
+    /// The words for any other number.
+    pub many: &'static str,
+}
+
+/// The one line of what headwork put right by itself; none when there was nothing.
+fn solved_line(solved: &[SolvedFact]) -> Option<String> {
+    let parts: Vec<String> = solved
+        .iter()
+        .filter(|fact| fact.count > 0)
+        .map(|fact| {
+            let words = if fact.count == 1 { fact.one } else { fact.many };
+            format!("{} {words}", fact.count)
+        })
+        .collect();
+    (!parts.is_empty()).then(|| format!("{SOLVED_HEADER}: {}", parts.join(", ")))
 }
 
 /// The digest: its lines in order, and how many more did not fit.
@@ -285,6 +314,9 @@ pub struct Digest {
     pub more: usize,
     /// The decisions made for the user, listed under their own heading.
     pub decided: Vec<String>,
+    /// What headwork put right by itself, as one line; it never makes a digest by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solved: Option<String>,
 }
 
 impl Digest {
@@ -315,6 +347,9 @@ impl Digest {
             for line in &self.decided {
                 let _ = writeln!(text, "- {line}");
             }
+        }
+        if let Some(solved) = &self.solved {
+            let _ = writeln!(text, "{solved}");
         }
         text
     }
@@ -610,6 +645,7 @@ pub fn build(facts: &Facts) -> Digest {
     lines.extend(merged_lines(&facts.merged, &facts.closed));
     let mut digest = trim(lines, 0);
     let decided = decided_lines(&facts.decided);
+    digest.solved = solved_line(&facts.solved);
     let rest = decided.len().saturating_sub(MAX_DECIDED);
     digest.decided = decided.into_iter().take(MAX_DECIDED).collect();
     if rest > 0 {
@@ -836,6 +872,7 @@ mod tests {
             unread: Vec::new(),
             finding_hours: 3,
             dispatch: None,
+            solved: Vec::new(),
         }
     }
 

@@ -152,6 +152,8 @@ disputes settled without the user in the last 48 hours, each kept finding with t
 line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them; to drop: headwork review drop 30 31 --note "<why>"`), each cited
 accept on its own line (`Review 12 of x: finding 33 (summary) accepted on x's citation <file:line>`),
 and the timeout decisions of older builds as before (`docs/review-flows.md`, section 16).
+The last line, `Solved by headwork in the last day: ...`, counts the lost sessions reopened, starts tried again, merged tasks closed and
+lost jobs restarted; it never makes a digest by itself.
 
 A pull request waits for the user when it is open in the `prs` rows, its task is `in_review`, and the task's newest
 session has ended or is marked as waiting on the user (`sessions.waiting_since`), or there is no session. The user is
@@ -1044,7 +1046,7 @@ for a dropped task (the user's retry overrides a drop), counted all the same. Wh
 respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. A stranded item may be an epic's child: its runner never picks an item in progress up again, so the retry respawns it. A stranded item is refused while a live task holds its runner name, or for ten minutes after a runner claimed it, so it never gets a second task. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
 `backlog start`. A retry also revives an in-progress item whose linked task is `interrupted` by `process-lost` with its session `gone`
 (`core::backlog::retry_route`, `Revival`): the task is resumed in a fresh session at once through `resume::resume_interrupted`, and an
-`auto-resume` event is logged, so the tick's 12 h cap counts it. It is refused with the reason while dispatch is paused (or the machine is not
+`auto-resume` event is logged; lost again within an hour, the user is asked. It is refused with the reason while dispatch is paused (or the machine is not
 in normal mode) or the project has no room; the refusal of `backlog start` ("task X already works on it") then also names that the task is
 interrupted, why it waits and when the tick resumes it (`resume_backlog::interrupted_note`). Retry is `headwork backlog retry <id>` and the console's `backlog_retry`; they call the same op and refuse as it
 does. A retry or a `backlog start` of a stranded item whose brief the user-only check refuses blocks it `task_lost` with the refusal. An op's refusals are a typed `ops::refusal::Refusal`, which the console reports as a refusal; an error of any other type is a failure.

@@ -5,15 +5,18 @@
 //! ask the tick raised has no dialog: its session may be gone, as when a dropped task's worktree holds changes. The
 //! user answers it with `headwork answer <id> <choice>`, and
 //! passes on only the user's pick through its `answer` tool. Either way the answer names one of the ask's options, is
-//! recorded with who gave it, and is carried out at once.
+//! recorded with who gave it, and is carried out at once. An answer to a question about a task headwork cannot bring back or
+//! finish (`super::needs_you`) that cannot be carried out leaves the ask waiting.
 
 use anyhow::Result;
+use headwork_core::needs_you::{Choice, Topic};
 use headwork_core::{Actor, AskKind, SessionState, TaskState};
 use headwork_store::{AskId, Store, StoreError, StoredAsk};
 use serde::Serialize;
 
 use super::Env;
 use super::close::{CloseReport, finish};
+use super::needs_you;
 use super::refusal::Refusal;
 use super::tick::{WORKTREE_TOPIC, carry_out_worktree_answer};
 
@@ -30,6 +33,9 @@ pub struct AnswerReport {
     pub by: Actor,
     /// The close the answer let finish, when it was a closing task's worktree ask.
     pub close: Option<CloseReport>,
+    /// What headwork did about a task it had asked about by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub did: Option<String>,
     /// The session that asked, when it is gone: nobody reads the answer until the resumed session looks.
     pub session_gone: Option<String>,
 }
@@ -68,6 +74,13 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
         ))
         .into());
     };
+    let topic = ask.topic.as_deref().and_then(Topic::parse);
+    let before = ask.task.map(|task| store.task(task)).transpose()?;
+    if let Some(topic) = &topic
+        && ask.state.is_waiting()
+    {
+        needs_you::refuse_when_over(store, env, &ask, topic, before.as_ref())?;
+    }
     match store.answer_ask(id, &option, env.actor) {
         Ok(()) => {}
         Err(error @ StoreError::AskNotWaiting { .. }) => {
@@ -75,7 +88,25 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
         }
         Err(error) => return Err(error.into()),
     }
-    let task = ask.task.map(|task| store.task(task)).transpose()?;
+    if let (Some(_), Some(choice)) = (topic, Choice::of(&option)) {
+        let carried = match needs_you::carry_out(store, env, before.as_ref(), choice) {
+            Ok(carried) => carried,
+            Err(error) => {
+                store.restore_ask(id, env.actor, &format!("{error:#}"))?;
+                return Err(error);
+            }
+        };
+        return Ok(AnswerReport {
+            ask: id.0,
+            task: before.map(|task| task.name.to_string()),
+            answer: option,
+            by: env.actor,
+            close: carried.close,
+            did: carried.did,
+            session_gone: None,
+        });
+    }
+    let task = before;
     let close = match &task {
         Some(task) if ask.topic.as_deref() == Some(WORKTREE_TOPIC) => {
             carry_out_worktree_answer(store, env, task.id)?;
@@ -93,6 +124,7 @@ pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Resu
         answer: option,
         by: env.actor,
         close,
+        did: None,
         session_gone: gone_session,
     })
 }

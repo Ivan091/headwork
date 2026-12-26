@@ -14,11 +14,11 @@ pub(crate) const EVENT_PR_STATE: &str = "pr-state";
 
 const AGE: &str = "CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', ";
 
-fn age_of(column: &str) -> String {
+pub(crate) fn age_of(column: &str) -> String {
     format!("{AGE}{column}) AS INTEGER)")
 }
 
-fn seconds(value: i64) -> u64 {
+pub(crate) fn seconds(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
@@ -564,14 +564,19 @@ impl Store {
         )?)
     }
 
-    /// Whether an ask of the task still waits on the user.
+    /// Whether an ask of the task still waits on the user. One headwork raised about a task it cannot bring back or finish
+    /// does not count: it is there because the task does not close, so it must not keep the task from closing.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn has_waiting_ask(&self, task: TaskId) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM asks WHERE task_id = ?1 AND state IN ('pending', 'open'))",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM asks WHERE task_id = ?1 AND state IN ('pending', 'open')
+                     AND NOT {})",
+                crate::needs_you::NEEDS_YOU_TOPIC
+            ),
             params![task.0],
             |row| row.get(0),
         )?)
@@ -676,8 +681,8 @@ impl Store {
         Ok(dead.len())
     }
 
-    /// Open asks of running sessions older than `older_than_s`, oldest first, with how long ago the user was
-    /// reminded.
+    /// Asks that wait on the user for longer than `older_than_s`, oldest first, with how long ago the user was last told:
+    /// those open in a session's dialog, and the tick's own, which wait as `pending`.
     ///
     /// # Errors
     ///
@@ -686,7 +691,8 @@ impl Store {
         let limit = i64::try_from(older_than_s).unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT id, task_id, question, {}, CASE WHEN notified_at IS NULL THEN NULL ELSE {} END
-             FROM asks a WHERE state = 'open' AND {} >= ?1 AND NOT {} ORDER BY id",
+             FROM asks a WHERE (state = 'open' OR (state = 'pending' AND session_id IS NULL)) AND {} >= ?1
+               AND NOT {} ORDER BY id",
             age_of("created_at"),
             age_of("notified_at"),
             age_of("created_at"),
@@ -715,7 +721,7 @@ impl Store {
         .collect()
     }
 
-    /// Records that the user was reminded of an ask.
+    /// Records that a notice of an ask reached the user.
     ///
     /// # Errors
     ///
@@ -728,20 +734,21 @@ impl Store {
         Ok(())
     }
 
-    /// Puts a question of the tick's own to the user, found again by its topic. The ask waits in `pending` until
-    /// whoever talks to the user puts it.
+    /// Puts a question of the tick's own to the user, found again by its topic; it is about a task or about none. The ask
+    /// waits in `pending` until whoever talks to the user puts it.
     ///
     /// # Errors
     ///
     /// Returns the SQLite error.
     pub fn open_topic_ask(
         &mut self,
-        task: TaskId,
+        task: impl Into<Option<TaskId>>,
         topic: &str,
         question: &str,
         options: &[String],
         actor: Actor,
     ) -> Result<AskId, StoreError> {
+        let task = task.into();
         let tx = self.conn.transaction()?;
         tx.execute(
             &format!(
@@ -749,7 +756,7 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, 'pending', {NOW})"
             ),
             params![
-                task.0,
+                task.map(|task| task.0),
                 AskKind::Tool.as_str(),
                 topic,
                 question,
@@ -758,7 +765,7 @@ impl Store {
         )?;
         let id = AskId(tx.last_insert_rowid());
         let data = serde_json::json!({ "ask": id.0, "topic": topic, "question": question });
-        insert_event(&tx, actor, Some(task), None, "ask-opened", &data)?;
+        insert_event(&tx, actor, task, None, "ask-opened", &data)?;
         tx.commit()?;
         Ok(id)
     }
@@ -795,7 +802,7 @@ impl Store {
     pub fn supersede_ask(
         &mut self,
         ask: AskId,
-        task: TaskId,
+        task: impl Into<Option<TaskId>>,
         actor: Actor,
         reason: crate::hooks::SupersedeReason,
     ) -> Result<(), StoreError> {
@@ -808,7 +815,7 @@ impl Store {
             insert_event(
                 &tx,
                 actor,
-                Some(task),
+                task.into(),
                 None,
                 crate::hooks::EVENT_ASK_SUPERSEDED,
                 &serde_json::json!({ "ask": ask.0, "reason": reason.as_str() }),
