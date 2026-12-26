@@ -635,8 +635,8 @@ mod tests {
         let root = dir.path().join(".headwork");
         std::fs::create_dir_all(&root).unwrap();
         let mut conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
-        let newest = headwork_store::testing::newest_migration().unwrap();
-        let version = headwork_store::testing::store_before(&mut conn, newest).unwrap();
+        let newest = headwork_store::testing::newest_migration();
+        let version = headwork_store::testing::store_before(&mut conn, newest);
         drop(conn);
         let home = Home::at(Some(root.clone()))
             .unwrap()

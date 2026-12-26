@@ -61,6 +61,7 @@ if [[ "$base" == origin/* ]]; then
 fi
 
 on_base=$(git ls-tree --name-only "$base" -- "$dir/" | sed 's|.*/||')
+latest_allowed=$(stamp 3600)
 newest=$(grep -E '^[0-9]{8}t' <<< "$on_base" | sort | tail -1 || true)
 
 if fork=$(git merge-base "$base" HEAD 2> /dev/null); then
@@ -74,18 +75,22 @@ else
   echo "note: no common history with $base, so removed migrations are not looked for" >&2
 fi
 
+late=0
 while read -r name; do
   if [[ -z "$name" ]] || grep -qxF "$name" <<< "$on_base"; then continue; fi
+  late=1
   echo "$dir/$name is new, and new store migrations are named by their UTC creation time, not by a number" >&2
   hint "$name" "${name#*_}"
   fail=1
 done <<< "$numbered"
 
-late=0
 while read -r name; do
   if [[ -z "$name" ]] || grep -qxF "$name" <<< "$on_base"; then continue; fi
   if [[ "$name" < "$newest" ]]; then
     echo "$dir/$name sorts before $newest, which $base already has" >&2
+    late=1
+  elif [[ "${name%%_*}" > "$latest_allowed" ]]; then
+    echo "$dir/$name is dated in the future (UTC): once merged it cannot be renamed, and every later one would sort before it" >&2
     late=1
   elif ((late)); then
     echo "$dir/$name comes after a renamed one of this branch, so it moves too" >&2

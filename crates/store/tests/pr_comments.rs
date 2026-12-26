@@ -820,7 +820,7 @@ fn the_migration_keeps_every_row_marks_old_rows_unread_and_accepts_unaddressed()
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        headwork_store::testing::store_before(&mut conn, "0077_pr_comments_addressed").unwrap();
+        headwork_store::testing::store_before(&mut conn, "0077_pr_comments_addressed");
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)

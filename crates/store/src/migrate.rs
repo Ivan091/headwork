@@ -89,14 +89,14 @@ impl Catalog {
             known: self.migrations.len(),
             cause,
         };
-        if count > self.migrations.len() {
-            return Err(too_new(TooNew::Ahead));
-        }
         if let Some(name) = names
             .iter()
             .find(|name| !self.migrations.iter().any(|known| known.name == **name))
         {
             return Err(too_new(TooNew::Unknown(name.clone())));
+        }
+        if count > self.migrations.len() {
+            return Err(too_new(TooNew::Ahead));
         }
         let disagree = || StoreError::SchemaNamesDisagree {
             version,
@@ -323,7 +323,12 @@ mod tests {
          DROP TABLE children;
          ALTER TABLE children_new RENAME TO children;",
     );
+    const BROKEN_REBUILD: Migration = named(
+        "20260401t0000_broken_rebuild",
+        "INSERT INTO ran VALUES ('broken'); DROP TABLE nowhere;",
+    );
     const TEST_REBUILDS: &[(&str, &str)] = &[
+        (BROKEN_REBUILD.name, "parents"),
         (REBUILD.name, "parents"),
         (REBUILD_CHILDREN.name, "children"),
     ];
@@ -509,28 +514,43 @@ mod tests {
         let mut conn = database();
         knowing(&[BASE, SECOND, LATE]).migrate(&mut conn).unwrap();
         let before = everything(&conn);
-        let unknown = TooNew::Unknown(LATE.name.to_owned());
-        for (known, expected) in [
-            (knowing(&[BASE, SECOND]), TooNew::Ahead),
-            (knowing(&[BASE, SECOND, EARLY]), unknown.clone()),
-            (knowing(&[BASE, SECOND, EARLY, BROKEN]), unknown),
+        for known in [
+            knowing(&[BASE, SECOND]),
+            knowing(&[BASE, SECOND, EARLY]),
+            knowing(&[BASE, SECOND, EARLY, BROKEN]),
         ] {
             let error = known.migrate(&mut conn).unwrap_err();
             assert!(
-                matches!(&error, StoreError::SchemaTooNew { found: 3, cause, .. } if *cause == expected),
+                matches!(&error, StoreError::SchemaTooNew { found: 3, cause: TooNew::Unknown(name), .. } if name == LATE.name),
                 "{error}"
             );
             let text = error.to_string();
-            if expected == TooNew::Ahead {
-                assert!(text.contains("version 3, newer than the 2"), "{text}");
-            } else {
-                assert!(
-                    text.contains(LATE.name) && text.contains("headwork restore"),
-                    "{text}"
-                );
-            }
+            assert!(
+                text.contains(LATE.name) && text.contains("headwork restore"),
+                "{text}"
+            );
             assert_eq!(everything(&conn), before);
         }
+    }
+
+    #[test]
+    fn a_count_above_every_known_migration_without_an_unknown_name_is_ahead() {
+        let mut never_named = count_only(&[BASE, SECOND]);
+        let error = knowing(&[BASE]).migrate(&mut never_named).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                StoreError::SchemaTooNew {
+                    cause: TooNew::Ahead,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("version 2, newer than the 1"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -576,22 +596,25 @@ mod tests {
 
     #[test]
     fn a_failing_migration_leaves_neither_its_name_nor_a_raised_count() {
-        let mut conn = database();
-        NUMBERED.migrate(&mut conn).unwrap();
-        let before = everything(&conn);
-        let error = knowing(&[BASE, SECOND, BROKEN])
-            .migrate(&mut conn)
-            .unwrap_err();
-        assert!(
-            matches!(error, StoreError::MigrationFailed { migration, .. } if migration == BROKEN.name),
-            "{error}"
-        );
-        let text = error.to_string();
-        assert!(
-            text.contains(BROKEN.name) && text.contains("nowhere"),
-            "{text}"
-        );
-        assert_eq!(everything(&conn), before);
+        for (known, broken) in [
+            (knowing(&[BASE, SECOND, BROKEN]), BROKEN),
+            (knowing(&[BASE, SECOND, BROKEN_REBUILD]), BROKEN_REBUILD),
+        ] {
+            let mut conn = database();
+            NUMBERED.migrate(&mut conn).unwrap();
+            let before = everything(&conn);
+            let error = known.migrate(&mut conn).unwrap_err();
+            assert!(
+                matches!(error, StoreError::MigrationFailed { migration, .. } if migration == broken.name),
+                "{error}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.contains(broken.name) && text.contains("nowhere"),
+                "{text}"
+            );
+            assert_eq!(everything(&conn), before);
+        }
     }
 
     #[test]

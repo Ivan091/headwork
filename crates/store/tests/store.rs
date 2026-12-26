@@ -111,7 +111,7 @@ fn reopening_keeps_data_and_newer_schemas_are_refused() {
 
 fn old_store(path: &Path, before: &str) -> i64 {
     let mut conn = rusqlite::Connection::open(path).unwrap();
-    let version = store_before(&mut conn, before).unwrap();
+    let version = store_before(&mut conn, before);
     conn.execute_batch(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h')",
     )
@@ -123,7 +123,7 @@ fn old_store(path: &Path, before: &str) -> i64 {
 fn opening_an_older_store_copies_it_before_migrating() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let from = old_store(&path, newest_migration().unwrap());
+    let from = old_store(&path, newest_migration());
     let store = Store::open(&path).unwrap();
     let backup = store.backup().cloned();
     assert!(
@@ -178,7 +178,7 @@ fn a_new_store_is_not_copied() {
 fn a_failed_copy_does_not_stop_the_migration() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    old_store(&path, newest_migration().unwrap());
+    old_store(&path, newest_migration());
     std::fs::write(dir.path().join(BACKUP_DIR), "a file where the folder goes").unwrap();
     let store = Store::open(&path).unwrap();
     assert!(
@@ -200,7 +200,7 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        store_before(&mut conn, "0009_orchestrator").unwrap();
+        store_before(&mut conn, "0009_orchestrator");
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -263,7 +263,7 @@ fn migration_10_ends_the_sessions_and_jobs_of_closed_tasks() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        store_before(&mut conn, "0010_closed_task_rows").unwrap();
+        store_before(&mut conn, "0010_closed_task_rows");
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -1578,7 +1578,7 @@ fn migration_13_leaves_every_existing_task_plain() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        store_before(&mut conn, "0013_leads").unwrap();
+        store_before(&mut conn, "0013_leads");
         conn.execute_batch(
             "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -2039,7 +2039,7 @@ fn the_pr_rows_migration_moves_rows_named_before_the_re_creation_to_the_archive(
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        store_before(&mut conn, "0017_pr_rows_by_task").unwrap();
+        store_before(&mut conn, "0017_pr_rows_by_task");
         conn.execute_batch(
             r#"INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
              INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
@@ -2903,7 +2903,7 @@ fn user_version(path: &Path) -> i64 {
 fn refusing_to_migrate_leaves_a_store_behind_untouched_and_takes_no_backup() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
-    let from = old_store(&path, newest_migration().unwrap());
+    let from = old_store(&path, newest_migration());
     let before = std::fs::read(&path).unwrap();
     let error = Store::open_with(&path, Migrate::Refuse).unwrap_err();
     assert!(
@@ -2962,7 +2962,7 @@ fn a_store_with_an_unknown_migration_is_refused_by_every_open_before_anything_is
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     drop(Store::open(&path).unwrap());
-    let newest = newest_migration().unwrap();
+    let newest = newest_migration();
     let other = "29990101t0000_of_another_branch";
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute(
@@ -3008,7 +3008,7 @@ fn a_store_with_only_the_count_opens_everywhere_and_only_its_own_build_records_t
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut conn = rusqlite::Connection::open(&path).unwrap();
-    let version = count_only_store(&mut conn).unwrap();
+    let version = count_only_store(&mut conn);
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
     drop(conn);
     let current = usize::try_from(version) == Ok(MIGRATIONS.len());

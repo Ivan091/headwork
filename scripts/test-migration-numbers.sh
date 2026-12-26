@@ -101,6 +101,21 @@ fi
 check 0 'the printed renames settle several files' "$repo" master
 (cd "$repo" && git add -A && git commit -q -m renamed)
 
+on -b future master
+add 29990101t0000_typo.sql
+check 1 'a timed file from the future' "$repo" master
+says 'dated in the future'
+(cd "$repo" && eval "$(sed -n 's/^rename it: //p' "$dir/err")")
+check 0 'the printed rename settles a date in the future' "$repo" master
+(cd "$repo" && git reset -q --hard)
+
+on -b base-ahead master
+add 29990101t0000_typo.sql
+on -b after-ahead master
+add 20260301t0200_mine.sql
+check 1 'a base that is dated ahead' "$repo" base-ahead
+says 'take a time after it instead'
+
 for gone in 0001_a.sql 20260201t0000_other.sql; do
   on -b "gone-$gone" master
   (cd "$repo" && git rm -q "m/$gone" && git commit -q -m gone)

@@ -61,7 +61,7 @@ fn a_store_made_before_the_desk_upgrades_and_then_takes_desk_rows() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut conn = rusqlite::Connection::open(&path).unwrap();
-    headwork_store::testing::store_before(&mut conn, "0063_desk_role").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0063_desk_role");
     conn.execute(
         "INSERT INTO sessions (id, role, rc_name, runtime, host, state, started_at)
          VALUES ('old-console', 'console', 'console', 'pane', 'zellij', 'live', datetime('now'))",

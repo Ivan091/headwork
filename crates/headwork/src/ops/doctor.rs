@@ -594,8 +594,8 @@ fn too_new_fix(error: &headwork_store::StoreError, home: &Home) -> String {
         )
     } else {
         format!(
-            "another build migrated the store: use that one or the installed {installed}, run `headwork update` once the \
-             migration is released, or put an older copy back with `headwork restore`"
+            "another build migrated the store: use that one or the installed {installed}, install a release that has the \
+             migration, or put an older copy back with `headwork restore <copy>`, such as the newest `backups/state-*.db`"
         )
     }
 }

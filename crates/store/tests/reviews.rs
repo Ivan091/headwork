@@ -571,7 +571,7 @@ fn late_commits_are_flagged_and_reset_when_the_next_round_starts() {
 fn the_failed_state_migration_keeps_reviews_nodes_and_findings() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    headwork_store::testing::store_before(&mut conn, "0036_review_failed").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0036_review_failed");
     conn.execute(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h')",
         [],

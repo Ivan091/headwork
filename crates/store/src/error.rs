@@ -191,10 +191,10 @@ pub enum StoreError {
 /// How a database shows a migration that this build does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TooNew {
-    /// It has more migrations than this build knows, so a newer headwork wrote it.
-    Ahead,
     /// It names this one. A newer headwork applied it, or a build of a branch that was never merged or renamed it since.
     Unknown(String),
+    /// Its version is higher than the number of migrations this build knows, with no unknown name to tell why.
+    Ahead,
     /// Its version is higher than its names and the numbered migrations explain: a branch build that kept no names.
     Unnamed,
 }
@@ -211,8 +211,8 @@ fn too_new(found: i64, known: usize, cause: &TooNew) -> String {
     };
     format!(
         "the database (schema {found}) has {migration}, which this headwork (schema {known}) does not know: a newer headwork \
-         applied it, or a build of a branch that was not merged or has renamed it; update headwork, use that build, or put an \
-         older copy back with `headwork restore`"
+         applied it, or a build of a branch that was not merged or has renamed it; use that build, install a release that has \
+         it, or put an older copy back with `headwork restore <copy>`"
     )
 }
 

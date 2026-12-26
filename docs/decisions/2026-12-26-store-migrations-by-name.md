@@ -24,6 +24,8 @@ numbered list with a renumbering script. `docs/internals.md`, "Store migrations"
 - **Late migrations are accepted.** One that reaches `master` after a later name runs after it in existing stores and
   before it in new ones. `scripts/migration-numbers.sh` asks for a rename while it can still see the problem; nothing is
   checked again at the merge.
+- **A date in the future is refused** by the script (an hour of tolerance for clocks). Once merged a name cannot change, so
+  one wrong year would make every later migration late for good. This check was not in the brief.
 - **Tests build an old store by name** (`headwork_store::testing`). The tests that undid every later migration by hand
   were one more list each migration had to extend.
 

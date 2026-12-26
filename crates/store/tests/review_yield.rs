@@ -211,7 +211,7 @@ fn reviews_from_before_the_record_are_backfilled_and_marked() {
     let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut conn = rusqlite::Connection::open(&path).unwrap();
-    headwork_store::testing::store_before(&mut conn, "0069_review_yield").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0069_review_yield");
     conn.execute_batch(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('me-sim', 'S:/m', 'h');
          INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)

@@ -114,7 +114,7 @@ fn the_migration_backfills_titles_the_way_derive_title_does() {
     let long = "word ".repeat(40);
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    headwork_store::testing::store_before(&mut conn, "0041_pr_facts").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0041_pr_facts");
     conn.execute_batch(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');",
     )

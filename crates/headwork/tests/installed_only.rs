@@ -18,7 +18,7 @@ use headwork_store::{MIGRATIONS, Store};
 
 fn old_store(path: &Path) -> i64 {
     let mut conn = rusqlite::Connection::open(path).unwrap();
-    store_before(&mut conn, newest_migration().unwrap()).unwrap()
+    store_before(&mut conn, newest_migration())
 }
 
 fn user_version(path: &Path) -> i64 {

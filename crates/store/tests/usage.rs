@@ -711,7 +711,7 @@ fn a_nested_agent_keeps_its_parent() {
 #[test]
 fn migration_0020_seeds_agents_from_the_usage_rows_already_read() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    headwork_store::testing::store_before(&mut conn, "0020_agents").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0020_agents");
     for (id, agent, at) in [
         ("m1", Some("a1"), "2026-11-22T10:00:00.000Z"),
         ("m2", Some("a1"), "2026-11-22T11:00:00.000Z"),

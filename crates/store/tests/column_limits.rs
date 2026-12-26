@@ -345,7 +345,7 @@ fn an_analysis_claim_counts_the_cards_in_progress_and_not_the_claims_not_started
 
 fn before_the_needs_you_seed(path: &std::path::Path, needs_you: Option<i64>) {
     let mut conn = rusqlite::Connection::open(path).unwrap();
-    headwork_store::testing::store_before(&mut conn, "0066_wip_waiting").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0066_wip_waiting");
     conn.execute(
         "DELETE FROM column_limits WHERE column_key = 'needs_you'",
         [],

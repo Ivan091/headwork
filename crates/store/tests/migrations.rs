@@ -110,7 +110,7 @@ fn migration_0061_drops_the_integration_tables_and_column_of_a_database_that_has
     use rusqlite::Connection;
 
     let mut conn = Connection::open_in_memory().unwrap();
-    headwork_store::testing::store_before(&mut conn, "0061_drop_epic_integration").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0061_drop_epic_integration");
     conn.pragma_update(None, "foreign_keys", false).unwrap();
     conn.execute_batch(
         "INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at, integration)
@@ -189,7 +189,7 @@ fn migration_0070_rewrites_the_retired_spellings_and_drops_the_backlog_file_tabl
     use rusqlite::Connection;
 
     let mut conn = Connection::open_in_memory().unwrap();
-    headwork_store::testing::store_before(&mut conn, "0070_retired_spellings").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0070_retired_spellings");
     conn.execute_batch(
         "INSERT INTO events (at, actor, type, data) VALUES ('t', 'orchestrator', 'x', '{\"role\":\"orchestrator\"}');
          INSERT INTO events (at, actor, type, data) VALUES ('t', 'root', 'x', '{\"role\":\"root\"}');
@@ -271,7 +271,7 @@ fn migration_0072_gives_each_edge_a_merged_need_and_refuses_other_words() {
     use rusqlite::Connection;
 
     let mut conn = Connection::open_in_memory().unwrap();
-    headwork_store::testing::store_before(&mut conn, "0072_backlog_deps_needs").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0072_backlog_deps_needs");
     conn.execute_batch(
         "INSERT INTO backlog_items (id, project, text, status, owner, created_at, updated_at, position)
          VALUES (1, 'p', 'a', 'backlog', 'agent', 't', 't', 1), (2, 'p', 'b', 'backlog', 'agent', 't', 't', 2);
@@ -299,7 +299,7 @@ fn migration_0072_gives_each_edge_a_merged_need_and_refuses_other_words() {
 #[test]
 fn the_migration_that_retires_four_finding_rules_resolves_their_open_findings_only() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    headwork_store::testing::store_before(&mut conn, "0079_resolve_retired_findings").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0079_resolve_retired_findings");
     for (key, rule, resolved) in [
         ("config-stale", "config-stale", None),
         ("config-drift", "config-drift", None),
@@ -340,7 +340,7 @@ fn the_migration_that_retires_four_finding_rules_resolves_their_open_findings_on
 #[test]
 fn migration_0081_plans_every_existing_item_without_keep() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    headwork_store::testing::store_before(&mut conn, "0081_backlog_keep").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0081_backlog_keep");
     conn.execute(
         "INSERT INTO backlog_items (project, text, status, owner, position, kind, created_at, updated_at)
          VALUES ('demo', 'Old item', 'backlog', 'agent', 1, 'item', 'now', 'now')",

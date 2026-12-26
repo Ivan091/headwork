@@ -213,7 +213,7 @@ fn an_analyze_links_an_analyzer_and_a_later_task_is_a_worker() {
 fn old_schema() -> rusqlite::Connection {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    headwork_store::testing::store_before(&mut conn, "0040_item_tasks").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0040_item_tasks");
     conn.execute(
         "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h')",
         [],

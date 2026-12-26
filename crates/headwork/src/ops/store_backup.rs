@@ -476,8 +476,8 @@ mod tests {
         drop(store);
         let older = home.path().join("daily-2.db");
         let mut conn = rusqlite::Connection::open(&older).unwrap();
-        let newest = headwork_store::testing::newest_migration().unwrap();
-        headwork_store::testing::store_before(&mut conn, newest).unwrap();
+        let newest = headwork_store::testing::newest_migration();
+        headwork_store::testing::store_before(&mut conn, newest);
         drop(conn);
         restore(&older, &live, 5).unwrap();
         assert_eq!(

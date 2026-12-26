@@ -367,7 +367,7 @@ fn the_migration_keeps_rows_that_reference_items() {
     let path = dir.path().join("state.db");
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    headwork_store::testing::store_before(&mut conn, "0048_paused_items").unwrap();
+    headwork_store::testing::store_before(&mut conn, "0048_paused_items");
     for (id, text) in [(1, "base"), (2, "follow-up")] {
         conn.execute(
             "INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at)

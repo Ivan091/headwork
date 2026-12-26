@@ -217,7 +217,7 @@ a store copy the older release can open and installs that release, in this order
 2. It downloads the release, checks the hash and reads its `--version`, whose schema is `S`.
 3. It picks the copy: the one named (a path, or a file name in `<home>/backups` or `backup_dir`), else the newest
    `state-*` migration copy in `<home>/backups` whose schema is at most `S` and whose migrations this build knows, else the newest such daily copy in
-   `backup_dir`. It refuses when none qualifies, or when a named copy is newer than `S`.
+   `backup_dir`. It refuses when none qualifies, or when a named copy is newer than `S` or has a migration this build does not know.
 4. It smoke-tests the release: `doctor --json` on a scratch home holding the live config and a file copy of the chosen
    copy; the release fails it when its `store` check fails. There is no comparison with the installed build, which
    would migrate the scratch copy.

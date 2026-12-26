@@ -53,7 +53,7 @@ is `{dir}`.
 ## Merge when clean
 
 `merge: auto` (default): once any planned review is done with no open finding, run `headwork wait --checks <url>
---merge` with `run_in_background`, without the `Merge` ask. Exit 4: fix, or rebase on a conflict, push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
+--merge` with `run_in_background`, without the `Merge` ask. Exit 4: fix, or rebase as above, push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
 
 ## Closing yourself
 

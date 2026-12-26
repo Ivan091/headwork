@@ -663,8 +663,9 @@ follow `master` and migrations are never removed or renamed once merged, so a la
 store's version checks its names first (below).
 
 `scripts/migration-numbers.sh` in `check.sh` checks the numbered files (no duplicate, no gap) and, against the local
-`origin/master` (a missing ref only prints a note), refuses a removed or renamed migration, a new numbered file and a
-new timed one that sorts before the newest there, and prints the `git mv`. Two migrations can still clash in meaning: a table
+`origin/master` (a missing ref only prints a note), refuses a new numbered file and a new timed one that sorts
+before the newest there or is dated in the future, and prints the `git mv`; it also refuses a branch that removed or renamed a
+migration of the commit it forked from. Two migrations can still clash in meaning: a table
 rebuild with a fixed column list drops a column another task just added, with no text conflict, and when it landed late only on existing stores. Tests build a store of an
 earlier version with `headwork_store::testing::store_before(conn, "<name>")`
 (cargo feature `testing`; `docs/decisions/2026-12-26-store-migrations-by-name.md`).
@@ -675,9 +676,10 @@ earlier version with `headwork_store::testing::store_before(conn, "<name>")`
 reads the version through a read-only connection first and returns `StoreError::MigrationRefused { found, known }`
 when the store is behind, before the copy, before WAL and before any write; a store at the schema opens as it is, without recording
 names it lacks, a missing file is created. Every open and `Store::schema_of` refuse a store with a migration this build does
-not know, before the copy and any write: `SchemaTooNew`, whose `cause` is `Ahead` (a higher count: update), `Unknown` (a name
-at any count) or `Unnamed` (a count the names and the numbered migrations do not explain; for both, use the build that
-applied it or `headwork restore`). `SchemaNamesDisagree` is a count lower than the names: restore a copy. `Home::open_store` picks the policy with `home::migration_policy(default home,
+not know, before the copy and any write: `SchemaTooNew`, whose `cause` is `Unknown` (a name, at
+any count), `Ahead` (a higher count and no unknown name) or `Unnamed` (a count the names and the numbered migrations do not
+explain). The way out is the build that applied it, a release that has it, or `headwork restore <copy>`; `headwork update` opens
+the store first, so it cannot help. `SchemaNamesDisagree` is a count lower than the names: restore a copy. `Home::open_store` picks the policy with `home::migration_policy(default home,
 sandbox, test scratch, running is installed)`: `Refuse` only for the default home (`~/.headwork`, compared as resolved
 paths) run by a program that is not the installed one (`~/.local/bin/headwork`, compared with `install::same_file`).
 Every opener of the live store goes through it (`ops/gate.rs` too); `open_read_only` and `Store::schema_of` never migrate.

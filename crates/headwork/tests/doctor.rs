@@ -1203,7 +1203,7 @@ fn replace_with_old_store(install: &Install, migrates: bool) -> i64 {
         drop(std::fs::remove_file(root.join(name)));
     }
     let mut conn = rusqlite::Connection::open(root.join("state.db")).unwrap();
-    let version = store_before(&mut conn, newest_migration().unwrap()).unwrap();
+    let version = store_before(&mut conn, newest_migration());
     if !migrates {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY NOT NULL, applied_at TEXT);
@@ -1290,10 +1290,10 @@ fn a_store_ahead_of_this_build_points_to_a_newer_headwork() {
         "{}",
         detail(&report, "store")
     );
+    let text = fix(&report, "store");
     assert!(
-        fix(&report, "store").contains("headwork update"),
-        "{}",
-        fix(&report, "store")
+        text.contains("ahead of this build") && !text.contains("headwork restore"),
+        "{text}"
     );
 }
 
@@ -1932,7 +1932,7 @@ fn a_store_another_build_migrated_points_to_that_build_or_a_copy() {
     let conn = rusqlite::Connection::open(install.home.root().join("state.db")).unwrap();
     conn.execute(
         "UPDATE schema_migrations SET name = '29990101t0000_of_another_branch' WHERE name = ?1",
-        [newest_migration().unwrap()],
+        [newest_migration()],
     )
     .unwrap();
     drop(conn);
