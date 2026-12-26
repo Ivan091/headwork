@@ -4165,7 +4165,7 @@ macro_rules! built {
 fn start_dummy(w: &mut World, task: &Task, session: &str) -> anyhow::Result<JobRow> {
     let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
     let script = w.dir.path().join("worker.sh");
-    std::fs::write(&script, SCRIPT).unwrap();
+    std::fs::write(&script, SCRIPT)?;
     let line = format!(
         "HEADWORK_HOME='{}' HEADWORK_GATE_OFF=1 '{}' gate run cpu -- bash '{}' '{}'",
         slashed(w.home.root()),

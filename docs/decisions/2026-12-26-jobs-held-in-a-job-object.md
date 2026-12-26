@@ -23,7 +23,9 @@ Consequences:
   no longer leaves it running.
 - A program a job starts detached (`spawn_detached`) stays in the job and ends with it. A Zellij server is never ended
   by a stop, and the holder stays while one runs.
-- Jobs started by an older headwork or registered with `job_register` have no holder and end as their pid's tree.
+- Jobs started by an older headwork or registered with `job_register` have no holder and end as their pid's tree; a
+  Git Bash grandchild such a job already lost its link to is not found.
+- On unix nothing changed: a job leads its process group.
 
 A job that ends non-zero right after a resume still goes unreported: headwork starts jobs detached and records that the
 process ended, not how, and the refusal removes the case that was seen. No rule was added for it.

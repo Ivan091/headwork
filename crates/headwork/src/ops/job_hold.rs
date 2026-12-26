@@ -1,9 +1,9 @@
 //! `headwork job hold`: the process that runs a job on Windows and holds everything the job starts
 //! ([`headwork_adapters::jobhold`]).
 //!
-//! It and a stop talk through files beside the job's log: `.held` names the holder's pid, `.stop` asks it to end the
-//! job, and `.left` names what would not end. The holder leaves only when its job is empty, so while it lives the job
-//! does.
+//! It and a stop talk through files named `<log>.<job id>` and an ending: `.held` names the holder's pid, `.stop`
+//! asks it to end the job, and `.left` names what would not end. The holder leaves only when its job is empty, so while
+//! it lives the job does.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -25,18 +25,18 @@ const POLL: Duration = Duration::from_millis(200);
 /// How long the holder tries before it names what would not end.
 pub const GIVE_UP_AFTER: Duration = Duration::from_secs(10);
 
-/// The holder's file of the given kind beside the job log `log`.
+/// The file of the given kind of the holder whose files begin with `files`.
 #[must_use]
-pub fn file(log: &Path, kind: &str) -> PathBuf {
-    let mut name = log.as_os_str().to_owned();
+pub fn file(files: &Path, kind: &str) -> PathBuf {
+    let mut name = files.as_os_str().to_owned();
     name.push(format!(".{kind}"));
     PathBuf::from(name)
 }
 
-/// The pid of the holder of the job with the log `log`.
+/// The pid of the holder whose files begin with `files`.
 #[must_use]
-pub fn holder_pid(log: &Path) -> Option<u32> {
-    std::fs::read_to_string(file(log, "held"))
+pub fn holder_pid(files: &Path) -> Option<u32> {
+    std::fs::read_to_string(file(files, "held"))
         .ok()?
         .trim()
         .parse()
@@ -51,22 +51,22 @@ pub fn holder_pid(log: &Path) -> Option<u32> {
 /// Fails when the job object cannot be made or read, or the command cannot run.
 pub fn hold(
     home: Option<Home>,
-    log: &Path,
+    files: &Path,
     gate: Option<GateClass>,
     argv: Vec<OsString>,
 ) -> Result<u8> {
     let holder = Holder::new()?;
     for kind in ["stop", "left"] {
-        std::fs::remove_file(file(log, kind)).ok();
+        std::fs::remove_file(file(files, kind)).ok();
     }
-    std::fs::write(file(log, "held"), std::process::id().to_string())
-        .with_context(|| format!("writing {}", file(log, "held").display()))?;
+    std::fs::write(file(files, "held"), std::process::id().to_string())
+        .with_context(|| format!("writing {}", file(files, "held").display()))?;
     let run = std::thread::spawn(move || run(home, gate, &argv));
     let mut asked: Option<Instant> = None;
-    let jobs_dir = log.parent().unwrap_or(log);
+    let jobs_dir = files.parent().unwrap_or(files);
     loop {
         std::thread::sleep(POLL);
-        if asked.is_none() && file(log, "stop").exists() {
+        if asked.is_none() && file(files, "stop").exists() {
             asked = Some(Instant::now());
         }
         let others = holder.others()?;
@@ -77,7 +77,7 @@ pub fn hold(
             holder.end_others(jobs_dir)?;
             if since.elapsed() >= GIVE_UP_AFTER {
                 let left = names(&holder.others()?);
-                std::fs::write(file(log, "left"), left).ok();
+                std::fs::write(file(files, "left"), left).ok();
             }
         } else if run.is_finished() && !others.iter().any(|pid| proc::is_zellij_server(*pid)) {
             break;
@@ -88,7 +88,7 @@ pub fn hold(
         std::thread::sleep(POLL);
     }
     for kind in ["held", "stop", "left"] {
-        std::fs::remove_file(file(log, kind)).ok();
+        std::fs::remove_file(file(files, kind)).ok();
     }
     if run.is_finished() {
         run.join()
@@ -103,8 +103,8 @@ fn run(home: Option<Home>, gate: Option<GateClass>, argv: &[OsString]) -> Result
     if let (Some(class), Some(home)) = (gate, home) {
         return super::gate::run(&home, class, false, argv, &mut err);
     }
-    let (program, args) = argv.split_first().context("no command to run")?;
-    match Command::new(program).args(args).status_logged() {
+    let (program, rest) = argv.split_first().context("no command to run")?;
+    match Command::new(program).args(rest).status_logged() {
         Ok(status) => Ok(status
             .code()
             .and_then(|code| u8::try_from(code).ok())

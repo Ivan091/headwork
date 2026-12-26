@@ -29,6 +29,11 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How long a stop waits for a job's holder to leave: longer than it takes the holder to name what would not end.
 const HOLDER_WAIT: Duration = job_hold::GIVE_UP_AFTER.saturating_add(Duration::from_secs(5));
 
+/// What the names of a job's holder files begin with: its log, told apart from another job sharing the log by the id.
+fn holder_files(job: &JobRow) -> PathBuf {
+    PathBuf::from(format!("{}.{}", job.log_path, job.id))
+}
+
 /// The job's recorded pid while it still names the job's process.
 fn live_root(job: &JobRow) -> Option<u32> {
     job.pid
@@ -54,14 +59,14 @@ fn end_all(job: &JobRow) -> Result<Option<String>> {
     let Some(root) = live_root(job) else {
         return Ok(None);
     };
-    let log = Path::new(&job.log_path);
-    if job_hold::holder_pid(log) == Some(root) {
-        let request = job_hold::file(log, "stop");
+    let files = holder_files(job);
+    if job_hold::holder_pid(&files) == Some(root) {
+        let request = job_hold::file(&files, "stop");
         std::fs::write(&request, "").with_context(|| format!("writing {}", request.display()))?;
         if gone_within(HOLDER_WAIT, || live_root(job).is_some()) {
             return Ok(None);
         }
-        let named = std::fs::read_to_string(job_hold::file(log, "left")).unwrap_or_default();
+        let named = std::fs::read_to_string(job_hold::file(&files, "left")).unwrap_or_default();
         return Ok(Some(if named.is_empty() {
             job_hold::names(&[root])
         } else {
@@ -750,7 +755,9 @@ fn job_command(
 /// `headwork job hold`, which runs the job as [`job_process`] would and holds everything it starts.
 fn held_process(job: &JobRow, program: &str, args: &[String], shell: &Path, exe: &Path) -> Command {
     let mut command = Command::new(exe);
-    command.args(["job", "hold", "--log", &job.log_path]);
+    command
+        .args(["job", "hold", "--files"])
+        .arg(holder_files(job));
     if let Some(class) = job.gate {
         command.args(["--gate", class.as_str(), "--", program]);
         if let Some(task) = job.task_id {
