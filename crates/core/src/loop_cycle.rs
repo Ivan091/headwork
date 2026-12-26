@@ -62,7 +62,7 @@ pub const LOST_PR_OPTIONS: [&str; 2] = [COUNT_CLOSED, RELEASE];
 pub fn lost_pr_question(item: i64, url: &str) -> String {
     format!(
         "{url} holds the loop of #{item} as open, but the git host finds no such pull request or this login may not see it. \
-         Count it as closed and go on, or release the loop?"
+         Count it as closed and go on, or count it as closed and release the loop?"
     )
 }
 

@@ -300,6 +300,7 @@ fn answer_lost_pr(store: &mut Store, task: &Task, given: &Answered) -> Result<St
     };
     if picks(&given.answer, RELEASE) {
         super::standing::release_loop(store, Actor::User, task.id)?;
+        store.count_loop_pr_closed(item, &url, Actor::User)?;
         return Ok(RELEASED.to_owned());
     }
     if !picks(&given.answer, COUNT_CLOSED) {

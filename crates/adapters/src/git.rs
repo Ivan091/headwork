@@ -1893,6 +1893,7 @@ pub struct FakeGit {
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     lost: RefCell<Vec<String>>,
+    repository_lost: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
     workflows: std::cell::Cell<bool>,
     workflows_down: std::cell::Cell<bool>,
@@ -1987,7 +1988,21 @@ impl FakeGit {
         self.lookups_down.set(down);
     }
 
-    /// Makes the pull request at `url` one the host cannot resolve, as after its repository was deleted.
+    /// Makes the host unable to resolve the repository, as after it was deleted: every lookup by branch or URL fails with that.
+    pub fn lose_repository(&self) {
+        self.repository_lost.set(true);
+    }
+
+    fn unresolvable() -> GitHostError {
+        GitHostError::Failed {
+            command: "pr view".to_owned(),
+            message:
+                "GraphQL: Could not resolve to a Repository with the name 'acme/demo'. (repository)"
+                    .to_owned(),
+        }
+    }
+
+    /// Makes the pull request at `url` alone one the host cannot resolve.
     pub fn lose(&self, url: &str) {
         self.lost.borrow_mut().push(url.to_owned());
     }
@@ -2098,6 +2113,9 @@ impl GitHost for FakeGit {
                 message: "host unreachable".to_owned(),
             });
         }
+        if self.repository_lost.get() {
+            return Err(Self::unresolvable());
+        }
         Ok(self.prs.borrow().get(branch).cloned())
     }
 
@@ -2109,12 +2127,8 @@ impl GitHost for FakeGit {
                 message: "host unreachable".to_owned(),
             });
         }
-        if self.lost.borrow().iter().any(|lost| lost == url) {
-            return Err(GitHostError::Failed {
-                command: "pr view".to_owned(),
-                message: "GraphQL: Could not resolve to a Repository with the name 'acme/demo'. (repository)"
-                    .to_owned(),
-            });
+        if self.repository_lost.get() || self.lost.borrow().iter().any(|lost| lost == url) {
+            return Err(Self::unresolvable());
         }
         Ok(self.prs.borrow().values().find(|pr| pr.url == url).cloned())
     }

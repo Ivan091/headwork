@@ -21,6 +21,7 @@ use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BlockReason, ItemStatus, LoopSpec, MoveVia, Target,
 };
+use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::loop_cycle::{LOOP_OPTIONS, LOST_PR_OPTIONS, lost_pr_question};
 use headwork_core::{Actor, Config, Role};
 use headwork_store::{BacklogMove, EVENT_LOOP_CYCLE_REFUSED, NewSession, PrSeen, Store, TaskId};
@@ -298,6 +299,18 @@ impl World {
         headwork::ops::backlog::unblock(&mut self.store, &env, self.item).unwrap();
     }
 
+    /// Moves the task to working, as its session's start does.
+    fn work(&mut self) {
+        self.store.start_task(self.task, Actor::User).unwrap();
+        let started = Trigger::SessionStarted(SessionFacts {
+            session_matches: true,
+            launcher_alive: true,
+        });
+        self.store
+            .transition(self.task, &started, Actor::Hook)
+            .unwrap();
+    }
+
     fn goal(&self) -> String {
         let spec = self.store.task(self.task).unwrap().loop_spec.unwrap();
         spec.goal().to_owned()
@@ -457,6 +470,45 @@ fn a_lost_pull_request_is_cleared_by_the_users_unblock_a_release_or_the_host_its
     let (refused, text) = w.start();
     assert!(!refused, "{text}");
     assert_eq!(w.block_reason(), None, "the start takes its block off");
+}
+
+#[test]
+fn a_lost_repository_neither_wedges_the_loop_nor_the_close_after_a_release() {
+    for answer in ["Count it as closed (Recommended)", "Release the loop"] {
+        let mut w = world("", Some(spec()));
+        w.work();
+        let url = w.open_pr(w.task, 4);
+        w.prs.lose_repository();
+        let question = lost_pr_question(w.item, &url);
+        let (refused, text) = w.start();
+        assert!(refused && text.contains(&question), "{text}");
+        assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
+        w.answer_of("Loop PR", &question, &LOST_PR_OPTIONS, answer);
+        assert_eq!(w.block_reason(), None, "{answer}");
+        if w.store.task(w.task).unwrap().keep {
+            let (refused, text) = w.start();
+            assert!(!refused, "{text}");
+            continue;
+        }
+        w.store
+            .record_report(w.task, SESSION, "done", "stopped", &[], None)
+            .unwrap();
+        let close = "Close it (Recommended)";
+        w.answer_of("Close", "Close it?", &[close, "Keep it open"], close);
+        let result = w.rpc(
+            "tools/call",
+            &json!({ "name": "done", "arguments": { "summary": "stopped" } }),
+        );
+        assert_eq!(result["isError"], false, "{result}");
+    }
+}
+
+#[test]
+fn a_lost_repository_with_no_recorded_pull_request_holds_nothing() {
+    let mut w = world("", Some(spec()));
+    w.prs.lose_repository();
+    let (refused, text) = w.start();
+    assert!(!refused, "{text}");
 }
 
 #[test]

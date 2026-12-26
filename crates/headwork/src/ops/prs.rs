@@ -6,7 +6,7 @@ use headwork_adapters::git::{GitHost, PrInfo, PrState};
 use headwork_core::TaskState;
 use headwork_core::guard::DEFAULT_BRANCHES;
 use headwork_core::lifecycle::PrEnd;
-use headwork_store::{PrSeen, Store, Task};
+use headwork_store::{PrSeen, RecordedPr, Store, Task};
 
 use super::hook::{Git, GitProbe};
 use super::{Env, slashed};
@@ -67,9 +67,12 @@ pub fn opened_before(pr: &PrInfo, queued_at: &str) -> bool {
 /// out. A closed task is asked only about its recorded pull requests not merged yet (a queued task may wait on them),
 /// never about its branches, whose names a later task may reuse. A task in the main checkout has none.
 ///
+/// One recorded as closed that the host cannot resolve any more stays closed, and its lost repository does not fail the lookup
+/// of the branches either.
+///
 /// # Errors
 ///
-/// Fails when the store or the git host fails, including a recorded URL the host cannot resolve.
+/// Fails when the store or the git host fails, including a URL recorded as open that the host cannot resolve.
 pub fn lookup(
     store: &mut Store,
     env: &Env<'_>,
@@ -79,8 +82,8 @@ pub fn lookup(
     look_up(store, env, git, task, None)
 }
 
-/// [`lookup`] that goes on past a recorded pull request the host cannot resolve; returns the URLs of those, whose rows stay
-/// as they were.
+/// [`lookup`] that goes on past every pull request and repository the host cannot resolve; returns the recorded URLs among
+/// them, whose rows stay as they were.
 ///
 /// # Errors
 ///
@@ -108,30 +111,33 @@ fn look_up(
     }
     let mut seen: Vec<PrInfo> = Vec::new();
     let mut fresh: Vec<PrInfo> = Vec::new();
+    let mut past_lost = lost.is_some();
     for recorded in store.recorded_prs(task.id)? {
         if recorded.state == PrState::Merged.as_str() {
-            seen.push(PrInfo {
-                repo: recorded.repo,
-                number: recorded.number,
-                url: recorded.url,
-                state: PrState::Merged,
-                created_at: None,
-                facts: headwork_core::PrFacts::default(),
-            });
+            seen.push(as_recorded(recorded, PrState::Merged));
             continue;
         }
-        match (git.pr_by_url(&recorded.url), lost.as_deref_mut()) {
-            (Ok(Some(pr)), _) => {
+        let closed = recorded.state == PrState::Closed.as_str();
+        match git.pr_by_url(&recorded.url) {
+            Ok(Some(pr)) => {
                 seen.push(pr.clone());
                 fresh.push(pr);
             }
-            (Ok(None), _) => {}
-            (Err(error), Some(lost)) if error.is_unresolvable() => lost.push(recorded.url),
-            (Err(error), _) => return Err(error.into()),
+            Ok(None) => {}
+            Err(error) if error.is_unresolvable() && (closed || lost.is_some()) => {
+                past_lost = true;
+                if let Some(lost) = lost.as_deref_mut() {
+                    lost.push(recorded.url.clone());
+                }
+                if closed {
+                    seen.push(as_recorded(recorded, PrState::Closed));
+                }
+            }
+            Err(error) => return Err(error.into()),
         }
     }
     if task.state != TaskState::Closed {
-        for pr in branch_prs(store, env, git, task)? {
+        for pr in branch_prs(store, env, git, task, past_lost)? {
             if !seen.iter().any(|known| known.url == pr.url) {
                 seen.push(pr.clone());
                 fresh.push(pr);
@@ -161,9 +167,27 @@ fn look_up(
     Ok(PrLookup { seen })
 }
 
+/// A recorded pull request as its row has it, without asking the host.
+fn as_recorded(recorded: RecordedPr, state: PrState) -> PrInfo {
+    PrInfo {
+        repo: recorded.repo,
+        number: recorded.number,
+        url: recorded.url,
+        state,
+        created_at: None,
+        facts: headwork_core::PrFacts::default(),
+    }
+}
+
 /// The pull requests of the task's stored branch and of the branch checked out in its folder, those opened before the
-/// task left out.
-fn branch_prs(store: &Store, env: &Env<'_>, git: &dyn GitHost, task: &Task) -> Result<Vec<PrInfo>> {
+/// task left out. With `past_lost` a repository the host cannot resolve has none, else it fails.
+fn branch_prs(
+    store: &Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    task: &Task,
+    past_lost: bool,
+) -> Result<Vec<PrInfo>> {
     let dir = env.task_dir(task)?;
     let dir = if dir.is_dir() {
         dir
@@ -183,7 +207,11 @@ fn branch_prs(store: &Store, env: &Env<'_>, git: &dyn GitHost, task: &Task) -> R
     }
     let mut found: Vec<PrInfo> = Vec::new();
     for branch in &branches {
-        if let Some(pr) = git.pr_for_branch(&dir, branch)?
+        let answer = match git.pr_for_branch(&dir, branch) {
+            Err(error) if past_lost && error.is_unresolvable() => None,
+            answer => answer?,
+        };
+        if let Some(pr) = answer
             && !opened_before(&pr, &task.queued_at)
             && !found.iter().any(|known| known.url == pr.url)
         {

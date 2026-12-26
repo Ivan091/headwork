@@ -31,5 +31,6 @@
   asked only when nothing the store holds refuses already, so an outage never hides a stop. In an outage the start is
   refused. A used-up `loop_max_cycles` only refuses, with no ask, as the brief names two stops.
 - **A pull request the host cannot resolve is the user's call.** Its row would refuse every start for good. headwork does not
-  count it as closed by itself, since a login that lost access looks the same and the pull request may still be open.
+  count it as closed by itself, since a login that lost access looks the same and the pull request may still be open. With no
+  pull request recorded a lost repository refuses nothing: the cycle fails on its own, and three of those ask the user.
 - **An open cycle refuses the next start.** Not in the brief, but without it a failure that is never ended never counts.
