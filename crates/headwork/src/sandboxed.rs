@@ -216,6 +216,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// test`), changing it (`backlog` but the subcommands that spawn or ask git), and `dev`. Over a sandbox home those run on
 /// the fake terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
+#[expect(clippy::too_many_lines, reason = "one arm per command")]
 pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
     match command {
         Command::Dispatch {
