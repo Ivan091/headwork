@@ -1315,11 +1315,11 @@ Who stores what:
   `Analysis plan` with the file's path; a re-analysis replaces it.
 - An exploration (a top-level task of kind `explore`) linked to an item stores its report at `done`: the text of the first
   `Writes:` path of its brief becomes a `report` output titled `Exploration report`, and that body is exported back to the
-  file. A missing or empty file, an unchanged report, the text of another item's current output at that path or a task with
+  file. A missing or empty file, an unchanged report, the text of a current output at that path that is another item's or not a `report`, or a task with
   several items stores nothing; an analyzer's file is its plan and is not stored twice. When that file is the plan of the
   epic the item is a child of, it is never the child's report: an edited text becomes a new version on the epic, with the
   kind, title and meta of the epic's output at that path (else a `plan` titled `Analysis plan`), and a text the epic already
-  holds at that path, or in an output without a path, stores nothing. A failure never refuses `done`: it is logged as `report-store-failed` and `done`'s reply
+  holds at that path, or in an output without a path, stores nothing; so does the text of another item's `report` at that path. A failure never refuses `done`: it is logged as `report-store-failed` and `done`'s reply
   carries it as a warning.
 - A task of any other kind (not a part, not an analyzer) stores every `.md` or `.txt` file its brief lists on `Writes:` lines
   under `[hooks] brief_writable` at `done`, on the item its brief names in its first line as `Backlog #<id>`, else on its single

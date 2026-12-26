@@ -966,12 +966,10 @@ pub fn store_exploration_report(
     if !Path::new(&path).exists() {
         return Ok(None);
     }
-    let text = content_hash(&read_text(&path)?);
-    let another_items = store
-        .current_outputs_at(&path)?
-        .iter()
-        .any(|output| output.item_id != item && content_hash(&output.body) == text);
-    if another_items {
+    let held_elsewhere = holds_text_of(store, &path, &read_text(&path)?, |output| {
+        output.item_id != item || output.kind != OutputKind::Report.as_str()
+    })?;
+    if held_elsewhere {
         return Ok(None);
     }
     store_file_output(
@@ -985,9 +983,24 @@ pub fn store_exploration_report(
     )
 }
 
+/// Whether a current output at `path` that `of` picks already has `text`.
+fn holds_text_of(
+    store: &Store,
+    path: &str,
+    text: &str,
+    of: impl Fn(&ItemOutput) -> bool,
+) -> Result<bool> {
+    let hash = content_hash(text);
+    Ok(store
+        .current_outputs_at(path)?
+        .iter()
+        .any(|output| of(output) && content_hash(&output.body) == hash))
+}
+
 /// Stores the edited plan file of `epic` as a new version on the epic, with the kind, title and meta of the epic's current
 /// output at that path, else as its analysis plan. Nothing when the file is missing or empty, or the epic already holds
-/// its text at that path or in an output without one (a plan kept in the home is stored with no path).
+/// its text at that path or in an output without one (a plan kept in the home is stored with no path), or the text is
+/// another item's report written there.
 fn store_epic_plan(
     store: &mut Store,
     env: &Env<'_>,
@@ -1004,7 +1017,10 @@ fn store_epic_plan(
     let unchanged = current.iter().any(|output| {
         output.path.as_deref().is_none_or(|held| held == path) && content_hash(&output.body) == hash
     });
-    if body.trim().is_empty() || unchanged {
+    let another_report = holds_text_of(store, path, &body, |output| {
+        output.item_id != epic && output.kind == OutputKind::Report.as_str()
+    })?;
+    if body.trim().is_empty() || unchanged || another_report {
         return Ok(None);
     }
     let held = current
