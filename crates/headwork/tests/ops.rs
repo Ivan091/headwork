@@ -408,6 +408,12 @@ fn the_launcher_starts_claude_with_identity_name_model_and_mode() {
     )
     .unwrap();
     assert_eq!(command.get_program(), "claude", "program");
+    assert!(
+        command
+            .get_envs()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("PATH")),
+        "PATH is left alone outside an eval home"
+    );
     let args: Vec<String> = command
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())

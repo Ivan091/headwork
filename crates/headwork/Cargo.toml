@@ -29,10 +29,15 @@ toml = "1.2.1"
 uuid = { version = "1.29.2", features = ["v4"] }
 
 [dev-dependencies]
+headwork-eval = { path = "../eval" }
 headwork-store = { workspace = true, features = ["testing"] }
 rusqlite = { version = "0.42.0", features = ["bundled"] }
 tempfile = "3.27.0"
 
 [[test]]
 name = "relay_serve"
+harness = false
+
+[[test]]
+name = "fake_claude"
 harness = false
