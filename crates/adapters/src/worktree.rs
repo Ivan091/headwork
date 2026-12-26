@@ -8,6 +8,7 @@ use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use headwork_core::config::{TaskVars, TemplateProblem, WorktreeCommand};
+use headwork_core::removal::HALF_REMOVED;
 
 /// Why a worktree command failed.
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +44,15 @@ pub enum WorktreeError {
         command: String,
         /// What it printed.
         output: String,
+    },
+    /// Git approved a removal and stopped halfway, and the rest of the folder could not be deleted.
+    #[error("{}: {path}: {source}", HALF_REMOVED)]
+    HalfRemoved {
+        /// The folder.
+        path: String,
+        /// The OS error.
+        #[source]
+        source: std::io::Error,
     },
 }
 
@@ -176,9 +186,10 @@ impl Worktrees {
     ///
     /// # Errors
     ///
-    /// Returns a [`WorktreeError`] when git cannot run or times out.
+    /// Returns a [`WorktreeError`] when git cannot run or times out, or [`WorktreeError::HalfRemoved`] when the folder is
+    /// left half deleted.
     pub fn remove_plain(&self, path: &str) -> Result<bool, WorktreeError> {
-        match self.git(&["worktree", "remove", path]) {
+        match self.git_remove(path, Force::No) {
             Ok(()) => Ok(true),
             Err(WorktreeError::Failed { .. }) => Ok(false),
             Err(error) => Err(error),
@@ -315,7 +326,7 @@ impl Worktrees {
         vars: &TaskVars<'_>,
     ) -> Result<(), WorktreeError> {
         match command {
-            WorktreeCommand::Builtin => self.git(&["worktree", "remove", vars.worktree]),
+            WorktreeCommand::Builtin => self.git_remove(vars.worktree, Force::No),
             WorktreeCommand::Command(template) => self.script(&vars.expand(template)?),
         }
     }
@@ -327,12 +338,13 @@ impl Worktrees {
     ///
     /// # Errors
     ///
-    /// Returns a [`WorktreeError`] when git cannot run or times out.
+    /// Returns a [`WorktreeError`] when git cannot run or times out, or [`WorktreeError::HalfRemoved`] when the folder is
+    /// left half deleted.
     pub fn remove_if_pristine(&self, vars: &TaskVars<'_>) -> Result<bool, WorktreeError> {
         if !self.branch_exists(vars.branch)? || !self.branch_is_empty(vars.branch)? {
             return Ok(false);
         }
-        match self.git(&["worktree", "remove", vars.worktree]) {
+        match self.git_remove(vars.worktree, Force::No) {
             Ok(()) => Ok(true),
             Err(WorktreeError::Failed { .. }) => Ok(false),
             Err(error) => Err(error),
@@ -351,7 +363,7 @@ impl Worktrees {
         vars: &TaskVars<'_>,
     ) -> Result<(), WorktreeError> {
         match command {
-            WorktreeCommand::Builtin => self.git(&["worktree", "remove", "--force", vars.worktree]),
+            WorktreeCommand::Builtin => self.git_remove(vars.worktree, Force::Yes),
             WorktreeCommand::Command(template) => self.script(&vars.expand(template)?),
         }
     }
@@ -460,7 +472,7 @@ impl Worktrees {
     ///
     /// Returns a [`WorktreeError`] when git refuses or fails.
     pub fn remove_path(&self, path: &str) -> Result<(), WorktreeError> {
-        self.git(&["worktree", "remove", path])
+        self.git_remove(path, Force::No)
     }
 
     /// Makes a detached worktree at `path` on `revision`, with no branch: the read-only checkout a review reads.
@@ -478,7 +490,7 @@ impl Worktrees {
     ///
     /// Returns a [`WorktreeError`] when git refuses or fails.
     pub fn remove_detached(&self, path: &str) -> Result<(), WorktreeError> {
-        self.git(&["worktree", "remove", "--force", path])
+        self.git_remove(path, Force::Yes)
     }
 
     /// Moves the detached worktree at `path` to `revision`.
@@ -689,6 +701,27 @@ impl Worktrees {
             .any(|(listed, _)| same_path(listed, path)))
     }
 
+    /// Runs `git worktree remove` and finishes a deletion git had approved and left halfway: git listed the worktree
+    /// just before the call and no longer lists it after the failure. Any other failure deletes nothing, since a refusal
+    /// of a worktree git never listed (another repository's, or one without its `.git` file) checked no files.
+    fn git_remove(&self, path: &str, force: Force) -> Result<(), WorktreeError> {
+        let listed = self.is_registered(Path::new(path))?;
+        let removed = match force {
+            Force::No => self.git(&["worktree", "remove", path]),
+            Force::Yes => self.git(&["worktree", "remove", "--force", path]),
+        };
+        match removed {
+            Err(refused @ WorktreeError::Failed { .. }) => {
+                if listed && matches!(self.is_registered(Path::new(path)), Ok(false)) {
+                    delete_rest(path)
+                } else {
+                    Err(refused)
+                }
+            }
+            other => other,
+        }
+    }
+
     fn git(&self, args: &[&str]) -> Result<(), WorktreeError> {
         let shown = format!("git {}", args.join(" "));
         self.output(Command::new("git").args(args), &shown)
@@ -747,6 +780,51 @@ impl Worktrees {
                 seconds: self.timeout.as_secs(),
                 output: printed,
             }),
+        }
+    }
+}
+
+/// Whether `git worktree remove` takes a worktree that holds changes.
+#[derive(Debug, Clone, Copy)]
+enum Force {
+    No,
+    Yes,
+}
+
+/// Deletes what `git worktree remove` left when it stopped halfway, [`retried`], never following links or junctions.
+/// Only for a removal git had approved.
+///
+/// # Errors
+///
+/// Returns [`WorktreeError::HalfRemoved`] when the rest cannot be deleted.
+pub fn delete_rest(path: &str) -> Result<(), WorktreeError> {
+    retried(|| std::fs::remove_dir_all(path)).map_err(|source| WorktreeError::HalfRemoved {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+const DELETE_TRIES: u32 = 5;
+
+/// Runs a deletion, retrying with a doubling wait while something briefly holds a file (a scanner, a shell that is
+/// leaving); what is already gone counts as deleted.
+///
+/// # Errors
+///
+/// Returns the last error when every try failed.
+pub fn retried(delete: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut wait = Duration::from_millis(100);
+    let mut tries = 1;
+    loop {
+        match delete() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if tries >= DELETE_TRIES => return Err(error),
+            Err(_) => {
+                std::thread::sleep(wait);
+                wait *= 2;
+                tries += 1;
+            }
         }
     }
 }
