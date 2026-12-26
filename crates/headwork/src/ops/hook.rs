@@ -1402,8 +1402,8 @@ fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
         .map_err(|error| error.to_string());
     let verdict = headwork_core::guard::merge_ask(task.merge, answered, comments);
     match (store.loop_of(task.id), verdict) {
-        (Ok(Some(_)), MergeAsk::Clear | MergeAsk::Unanswered) => MergeAsk::LoopUnchecked,
-        (Ok(_), verdict) => verdict,
+        (Ok(Some(_)), _) => MergeAsk::LoopUnchecked,
+        (Ok(None), verdict) => verdict,
         (Err(error), _) => MergeAsk::Unread(error.to_string()),
     }
 }

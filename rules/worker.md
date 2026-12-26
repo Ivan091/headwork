@@ -54,7 +54,6 @@ is `{dir}`.
 
 `merge: auto` (default): once any planned review is done with no open finding, run `headwork wait --checks <url>
 --merge` with `run_in_background`, without the `Merge` ask. Exit 4: fix, or rebase as above, push, rerun. A `deliver` script merges instead. Then `report` (`review`, `pr` URL).
-Loops merge only so (`deliver`: `--no-merge`).
 
 ## Closing yourself
 
@@ -86,7 +85,8 @@ You run an improvement loop, so you do not wait for the next ask: after each cyc
 2. Pick one change. In a frozen area of the project's charter, only a fix or a deletion.
 3. `loop_cycle` `start`. When it is refused, do what the refusal says and start nothing else.
 4. Implement with Sonnet subagents. One pull request, from a fresh branch off `origin/master`; review (at least 1) and CI
-   as any task; merge.
+   as any task; merge only with
+   `headwork wait --checks <url> --merge` (`deliver`: `--no-merge` first). Its `Merge` question names the PR URL.
 5. `loop_cycle` `end`, then `recap`, then the next cycle.
 
 Other work goes to `backlog_add`. Never run `headwork spawn`, `queue`, `dispatch`, `drop`, `park`, `resume` or `close` through

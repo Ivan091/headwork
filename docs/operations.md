@@ -488,7 +488,7 @@ asking.
 `headwork wait --checks <N|URL> --merge`, run with `run_in_background`, is the one way to wait for a pull request's
 checks and merge it. It merges with a merge commit pinned to the head seen at the start (`gh pr merge --merge
 --match-head-commit`) and reads the task's merge mode and the user's unanswered comments at the start and again just
-before the merge. `--merge` goes only with `--checks`.
+before the merge; for a loop it also reads the pull request's file list from the host. `--merge` goes only with `--checks`.
 
 | Case | Result |
 |---|---|

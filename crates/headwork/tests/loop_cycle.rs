@@ -970,3 +970,31 @@ fn a_loop_never_merges_with_gh_whatever_the_user_answered() {
     let waits = w.bash("headwork wait --checks 4 --merge");
     assert!(!waits.1.contains("merge-loop-unchecked"), "{waits:?}");
 }
+
+#[test]
+fn an_unanswered_comment_does_not_open_another_way_to_merge_a_loop() {
+    let mut w = world("", Some(spec()));
+    w.open_pr(w.task, 4);
+    let pr_id = w.store.prs_to_poll(36500).unwrap()[0].pr_id;
+    let seen = headwork_store::SeenComment {
+        gh_id: "IC_1",
+        database_id: Some(1),
+        kind: headwork_core::pr_comments::CommentKind::Issue,
+        thread_id: None,
+        resolved: false,
+        author: "me",
+        body: "please rename",
+        path: None,
+        line: None,
+        created_at: "2026-12-01T10:00:00Z",
+        edited_at: None,
+        review_id: None,
+        counting: headwork_core::pr_comments::Counting::Counts,
+    };
+    w.store
+        .record_pr_comment(pr_id, &seen, Actor::Tick)
+        .unwrap();
+    let refused = w.bash("gh pr merge 4 --merge");
+    assert_eq!(refused.0, 2, "{refused:?}");
+    assert!(refused.1.contains("merge-loop-unchecked"), "{refused:?}");
+}

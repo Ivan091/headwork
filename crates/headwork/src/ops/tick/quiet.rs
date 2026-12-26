@@ -256,7 +256,7 @@ impl Run<'_, '_> {
         let mut facts =
             cause::stuck_facts(self.store, &task, &session.id, seen, &|| slots.processes())?;
         if task.loop_spec.is_some() {
-            facts.loop_turn = self.store.loop_turn(id, self.env().config.loop_limits)?;
+            facts.loop_turn = self.store.loop_turn(id, &self.env().config.loop_limits)?;
         }
         Ok(Some(Look {
             task,

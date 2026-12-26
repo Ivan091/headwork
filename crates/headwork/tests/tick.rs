@@ -8930,9 +8930,9 @@ mod quiet_stage {
                 task.id.0
             ),
         );
-        let limits = w.config.loop_limits;
+        let limits = w.config.loop_limits.clone();
         if w.store
-            .loop_turn(task.id, limits)
+            .loop_turn(task.id, &limits)
             .is_ok_and(|turn| turn.is_some())
         {
             return;
@@ -8948,7 +8948,7 @@ mod quiet_stage {
                 .with_via(MoveVia::Spawn)
         };
         w.store.move_backlog_item(item, &link).unwrap();
-        let turn = w.store.loop_turn(task.id, limits).unwrap();
+        let turn = w.store.loop_turn(task.id, &limits).unwrap();
         assert!(turn.is_some(), "a loop");
     }
 

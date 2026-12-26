@@ -691,7 +691,7 @@ fn a_task_without_a_loop_or_an_item_has_no_cycles() {
 #[test]
 fn the_loop_turn_says_whether_the_next_cycle_may_start() {
     let mut w = world(None, None);
-    let turn = |w: &World| w.store.loop_turn(w.task, LIMITS).unwrap();
+    let turn = |w: &World| w.store.loop_turn(w.task, &LIMITS).unwrap();
     assert_eq!(turn(&w), Some(LoopTurn::Next));
     w.start();
     assert_eq!(turn(&w), Some(LoopTurn::Open(1)));
@@ -714,7 +714,7 @@ fn a_block_of_somebody_elses_holds_the_loop_turn() {
     };
     let block = BacklogMove::new(target, BacklogActor::User, Actor::User, true);
     w.store.move_backlog_item(w.item, &block).unwrap();
-    let turn = |w: &World| w.store.loop_turn(w.task, LIMITS).unwrap();
+    let turn = |w: &World| w.store.loop_turn(w.task, &LIMITS).unwrap();
     assert_eq!(turn(&w), Some(LoopTurn::Held), "no cycle open");
     w.start();
     assert_eq!(turn(&w), Some(LoopTurn::Held), "a cycle open");
@@ -729,7 +729,7 @@ fn a_recorded_stop_holds_the_loop_turn_on_an_unblocked_item_too() {
     w.store.move_backlog_item(w.item, &unblock).unwrap();
     assert_eq!(w.block(), None, "unblocked");
     assert_eq!(
-        w.store.loop_turn(w.task, LIMITS).unwrap(),
+        w.store.loop_turn(w.task, &LIMITS).unwrap(),
         Some(LoopTurn::Held)
     );
 }
@@ -738,7 +738,11 @@ fn a_recorded_stop_holds_the_loop_turn_on_an_unblocked_item_too() {
 fn a_task_that_is_not_a_kept_loop_has_no_loop_turn() {
     let mut w = world(None, None);
     let other = new_task(&mut w.store, &w.config, "plain", TaskShape::Lead, None);
-    assert_eq!(w.store.loop_turn(other, LIMITS).unwrap(), None, "no loop");
+    assert_eq!(w.store.loop_turn(other, &LIMITS).unwrap(), None, "no loop");
     w.store.clear_task_keep(w.task, "tab", Actor::User).unwrap();
-    assert_eq!(w.store.loop_turn(w.task, LIMITS).unwrap(), None, "released");
+    assert_eq!(
+        w.store.loop_turn(w.task, &LIMITS).unwrap(),
+        None,
+        "released"
+    );
 }

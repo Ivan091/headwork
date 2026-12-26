@@ -656,7 +656,7 @@ impl Store {
     pub fn loop_turn(
         &self,
         task: TaskId,
-        limits: LoopConfig,
+        limits: &LoopConfig,
     ) -> Result<Option<LoopTurn>, StoreError> {
         let loaded = match load_loop(&self.conn, task) {
             Ok(loaded) if loaded.task.keep => loaded,
