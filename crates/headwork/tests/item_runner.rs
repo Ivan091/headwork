@@ -895,6 +895,7 @@ fn a_standing_session_on_a_blocked_item_counts_in_needs_you_for_the_board_and_th
         .create_task(
             &w.config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("demo").unwrap(),
                     slug: headwork_core::Slug::new("watcher").unwrap(),
@@ -1190,4 +1191,31 @@ fn a_brief_naming_a_user_only_command_is_blocked_task_lost_without_a_runner_erro
     assert_eq!(w.events("item-start-failed").len(), 1);
     let errors = w.events("item-runner-error");
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn a_started_loop_item_gives_its_task_the_loop_and_keep() {
+    let mut w = world(ITEMS);
+    let id = w.flagged("Improve it", true);
+    let spec = headwork_core::backlog::LoopSpec::new("fewer spawns", Some(3), None).unwrap();
+    w.store
+        .edit_backlog_item(
+            id,
+            &BacklogEdit {
+                plan: ItemPlan {
+                    loop_spec: Some(Box::new(spec.clone())),
+                    keep: Some(false),
+                    close: Some(headwork_core::CloseMode::Confirm),
+                    ..ItemPlan::default()
+                },
+                ..BacklogEdit::default()
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.pump();
+    let linked = w.store.backlog_item(id).unwrap().task.unwrap();
+    let task = w.store.task(headwork_store::TaskId(linked.id)).unwrap();
+    assert_eq!(task.loop_spec, Some(spec), "the loop");
+    assert!(task.keep, "a loop is a standing session");
 }

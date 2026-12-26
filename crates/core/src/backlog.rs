@@ -16,6 +16,7 @@ mod deps;
 mod epic;
 mod hold;
 mod limits;
+mod loop_spec;
 mod named;
 mod number;
 mod outputs;
@@ -53,6 +54,7 @@ pub use hold::{
     check_scene, parse_scene, start_hold,
 };
 pub use limits::{BRIEF_MAX, LINE_MAX, LimitedField, TEXT_MAX, TooLong, check_length};
+pub use loop_spec::{LoopSpec, LoopSpecError};
 pub use named::named_items;
 pub use number::{
     CHECK_AFTER_DAYS, CHECK_AFTER_SECONDS, Exemption, NUMBERED_PROJECT, NumberLine, NumberRefusal,
@@ -413,6 +415,9 @@ pub struct BacklogItem {
     /// When the user last marked the results of this item read; none when never (`docs/backlog.md`, "Unread results"); not
     /// exported.
     pub results_read_at: Option<String>,
+    /// The improvement loop it asks for; its task is then a standing session. Not exported.
+    #[serde(skip)]
+    pub loop_spec: Option<LoopSpec>,
     /// What the row holds besides those.
     #[serde(flatten)]
     pub draft: BacklogDraft,

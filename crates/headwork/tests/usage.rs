@@ -28,6 +28,7 @@ fn store_with_session(dir: &Path) -> (Store, PathBuf) {
     let mut store = Store::open(&path).unwrap();
     store.sync_projects(&config).unwrap();
     let new = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new("sand").unwrap(),

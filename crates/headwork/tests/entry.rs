@@ -412,6 +412,7 @@ fn asks_and_the_queue_show_in_the_block() {
             .create_task(
                 &config,
                 &NewTask {
+                    loop_spec: None,
                     request: headwork_core::TaskRequest {
                         project: headwork_core::ProjectName::new("demo").unwrap(),
                         slug: headwork_core::Slug::new(slug).unwrap(),

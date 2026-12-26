@@ -378,6 +378,7 @@ impl EditBody {
             append: self.append,
             added: None,
             plan: ItemPlan {
+                loop_spec: None,
                 brief: self.brief,
                 task_kind: self.task_kind,
                 model: self.model.map(|model| model.as_str().to_owned()),
@@ -445,6 +446,7 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         .map_err(|error| Refused::new(400, error.to_string()))?
         .flatten();
     Ok(ItemPlan {
+        loop_spec: None,
         brief: add.brief.clone(),
         task_kind: kind.map(str::to_owned),
         model: model.map(|model| model.to_string()),
@@ -616,6 +618,7 @@ mod tests {
                 notes: Vec::new(),
                 section: None,
                 plan: ItemPlan {
+                    loop_spec: None,
                     brief: None,
                     task_kind: Some("explore".to_owned()),
                     model: Some("sonnet".to_owned()),

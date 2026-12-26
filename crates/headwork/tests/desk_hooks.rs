@@ -280,6 +280,7 @@ fn a_typed_prompt_does_not_open_a_pull_in_a_recorded_worktree() {
         .create_task(
             &w.config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("demo").unwrap(),
                     slug: headwork_core::Slug::new("sand").unwrap(),

@@ -26,6 +26,7 @@ fn store() -> (Store, Config) {
 
 fn lead(store: &mut Store, config: &Config, slug: &str) -> Task {
     let new = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new(slug).unwrap(),

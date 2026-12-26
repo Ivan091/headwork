@@ -108,6 +108,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
         .create_task(
             config,
             &NewTask {
+                loop_spec: None,
                 request: TaskRequest {
                     project: ProjectName::new("me-sim").unwrap(),
                     slug: Slug::new(slug).unwrap(),

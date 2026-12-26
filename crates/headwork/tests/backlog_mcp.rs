@@ -124,6 +124,7 @@ fn a_worker_without_a_linked_item_is_refused() {
         .create_task(
             &w.config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("demo").unwrap(),
                     slug: headwork_core::Slug::new("loose").unwrap(),
@@ -166,6 +167,7 @@ fn lead_task(
         .create_task(
             &w.config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("demo").unwrap(),
                     slug: headwork_core::Slug::new(slug).unwrap(),

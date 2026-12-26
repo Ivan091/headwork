@@ -164,6 +164,7 @@ impl World {
 
     fn part(&mut self, lead: &Task, part: &str) -> (Task, String, u32) {
         let new = NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("demo").unwrap(),
                 slug: Slug::new(format!("{}-{part}", lead.slug())).unwrap(),
@@ -1144,6 +1145,7 @@ fn park_leaves_a_pane_alone_that_the_host_numbered_again_for_another_task() {
 
 fn plain_task(w: &mut World, slug: &str) -> Task {
     let new = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),
@@ -3763,6 +3765,7 @@ fn a_job_headwork_parked_then_stopped_by_its_session_is_left_by_a_resume() {
 
 fn queued_task(w: &mut World, slug: &str) -> Task {
     let new = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),

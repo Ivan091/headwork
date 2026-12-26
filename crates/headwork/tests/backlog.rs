@@ -904,6 +904,7 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
             .create_task(
                 &config,
                 &NewTask {
+                    loop_spec: None,
                     request: TaskRequest {
                         project: ProjectName::new("me-sim").unwrap(),
                         slug: Slug::new(slug).unwrap(),

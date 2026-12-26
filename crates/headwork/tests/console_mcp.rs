@@ -447,6 +447,7 @@ fn task_kept(w: &mut World, slug: &str, kind: &str, keep: bool) -> headwork_stor
         .create_task(
             &w.config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: headwork_core::TaskRequest {
                     project: headwork_core::ProjectName::new("demo").unwrap(),
                     slug: headwork_core::Slug::new(slug).unwrap(),
@@ -1028,6 +1029,7 @@ fn task_keep_refuses_a_part() {
             .create_task(
                 &w.config,
                 &headwork_store::NewTask {
+                    loop_spec: None,
                     request: request(slug),
                     brief_path: format!("briefs/demo-{slug}.md"),
                     depends_on: None,

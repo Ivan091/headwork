@@ -218,6 +218,7 @@ fn new_task(store: &mut Store, config: &headwork_core::Config, slug: &str) -> he
         .create_task(
             config,
             &headwork_store::NewTask {
+                loop_spec: None,
                 request: TaskRequest {
                     project: ProjectName::new("me-sim").unwrap(),
                     slug: Slug::new(slug).unwrap(),

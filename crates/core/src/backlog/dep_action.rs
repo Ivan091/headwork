@@ -401,6 +401,7 @@ mod tests {
 
     fn node(id: i64, status: BacklogStatus, deps: &[i64]) -> BacklogItem {
         BacklogItem {
+            loop_spec: None,
             id,
             position: id,
             task: None,

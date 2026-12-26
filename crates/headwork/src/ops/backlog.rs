@@ -939,6 +939,7 @@ pub fn add_planned(
         close: own.close,
         effort: own.effort,
         keep: own.keep,
+        loop_spec: own.loop_spec.clone(),
         ..checked
     };
     let kind = plan

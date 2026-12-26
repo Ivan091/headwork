@@ -1151,6 +1151,7 @@ impl World {
     fn part(&mut self, lead: &headwork_store::Task, part: &str) -> headwork_store::Task {
         let slug = format!("{}-{part}", lead.slug());
         let new = NewTask {
+            loop_spec: None,
             request: request(&self.brief, &slug, false).request,
             brief_path: self.brief.display().to_string(),
             depends_on: None,

@@ -2403,6 +2403,7 @@ fn done_partial_is_refused_without_an_event_block_or_for_another_reason() {
 
 fn other_plain_task(w: &mut World) -> headwork_store::TaskId {
     let new = headwork_store::NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new("elsewhere").unwrap(),
@@ -3485,6 +3486,7 @@ const LEADS: &str = "\n[leads]\nenabled = true\n";
 impl World {
     fn part(&mut self, part: &str) -> Task {
         let new = headwork_store::NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("demo").unwrap(),
                 slug: Slug::new(format!("sand-{part}")).unwrap(),
@@ -9389,6 +9391,7 @@ fn a_bash_command_without_a_git_or_gh_word_asks_git_nothing() {
 impl World {
     fn unrelated_task(&mut self, slug: &str) -> Task {
         let new = headwork_store::NewTask {
+            loop_spec: None,
             request: TaskRequest {
                 project: ProjectName::new("demo").unwrap(),
                 slug: Slug::new(slug).unwrap(),

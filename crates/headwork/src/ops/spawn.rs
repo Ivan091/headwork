@@ -10,10 +10,10 @@ use std::cell::OnceCell;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use headwork_core::backlog::TaskHolds;
+use headwork_core::backlog::{LoopSpec, TaskHolds};
 use headwork_core::config::EXPLORE_KIND;
 use headwork_core::user_go::{self, GoFacts};
-use headwork_core::{PermissionMode, TaskName, TaskRequest, TaskShape};
+use headwork_core::{CloseMode, PermissionMode, TaskName, TaskRequest, TaskShape};
 use headwork_store::{NewTask, Store, StoreError, Task, TaskId};
 use serde::Serialize;
 
@@ -21,6 +21,7 @@ use super::backlog::item_holds;
 use super::explore;
 use super::open::{self, Opened};
 use super::place;
+use super::refusal::Refusal;
 use super::{Env, slashed};
 
 /// A task to create.
@@ -140,11 +141,12 @@ pub fn spawn(
 
 /// [`spawn`] for a task linked to backlog item `item`: an exploration then needs no `Writes:` report path.
 ///
-/// The request is joined with the item's planned holds (`item_holds`) before the task exists.
+/// The request is joined with the item's planned holds (`item_holds`) before the task exists. The task also takes the item's
+/// loop, unless it is the item's own analyzer or epic explorer, and is then a standing session.
 ///
 /// # Errors
 ///
-/// As [`spawn`].
+/// As [`spawn`]; a loop is also refused with close `silent`.
 pub fn spawn_on_item(
     store: &mut Store,
     env: &Env<'_>,
@@ -155,8 +157,19 @@ pub fn spawn_on_item(
         holds: item_holds(store, new, item)?,
         ..new.clone()
     };
+    let loop_spec = if new.epic.is_some_and(|explored| explored.item() == item) {
+        None
+    } else {
+        store.backlog_plan(item)?.loop_spec.map(|spec| *spec)
+    };
+    if loop_spec.is_some() && merged.request.close == CloseMode::Silent {
+        return Err(Refusal::bad_input(
+            "a loop is refused with close `silent`: its task is a standing session; plan `close` confirm or auto",
+        )
+        .into());
+    }
     let shape = TaskShape::Lead;
-    spawn_checked(store, env, &merged, shape, true)
+    spawn_checked(store, env, &merged, shape, true, loop_spec)
 }
 
 /// Creates the task in the given shape, copies its brief, and runs the queue: [`spawn`] for a top-level task, a lead's
@@ -171,7 +184,7 @@ pub fn spawn_shaped(
     new: &SpawnRequest<'_>,
     shape: TaskShape<TaskId>,
 ) -> Result<(Task, Vec<Pumped>)> {
-    spawn_checked(store, env, new, shape, false)
+    spawn_checked(store, env, new, shape, false, None)
 }
 
 /// `request` with the model and effort it leaves out: the flag table's (`flags::default_model`, `flags::default_effort`),
@@ -207,6 +220,7 @@ fn spawn_checked(
     new: &SpawnRequest<'_>,
     shape: TaskShape<TaskId>,
     linked: bool,
+    loop_spec: Option<LoopSpec>,
 ) -> Result<(Task, Vec<Pumped>)> {
     super::sandbox::refuse_outside(env.home, "spawning a task")?;
     let brief = std::fs::read_to_string(new.brief)
@@ -256,6 +270,7 @@ fn spawn_checked(
             permission_mode: new.permission_mode,
             shape,
             holds: new.holds.clone(),
+            loop_spec,
         },
         env.actor,
     )?;

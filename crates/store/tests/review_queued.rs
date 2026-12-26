@@ -38,6 +38,7 @@ fn create(
     shape: TaskShape<TaskId>,
 ) -> Task {
     let request = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new(slug).unwrap(),

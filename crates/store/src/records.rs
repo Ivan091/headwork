@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use headwork_core::backlog::LoopSpec;
 use headwork_core::process::{ProcessIdentity, RecordedPid};
 use headwork_core::review::Level;
 use headwork_core::{
@@ -56,6 +57,9 @@ pub struct Task {
     pub permission_mode: PermissionMode,
     /// A standing role.
     pub keep: bool,
+    /// The improvement loop it works, taken from its backlog item at spawn.
+    #[serde(skip)]
+    pub loop_spec: Option<LoopSpec>,
     /// Whether its lead asks the user before it closes.
     pub close: CloseMode,
     /// Whether its worker merges its own pull request once the review passed and the gate is green.

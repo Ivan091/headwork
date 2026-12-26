@@ -744,6 +744,7 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::BadNode(_)
         | StoreError::BadBacklogRow { .. }
         | StoreError::BadBacklogDate(_)
+        | StoreError::BadLoopSpec(_)
         | StoreError::Json(_) => 500,
     }
 }

@@ -21,6 +21,7 @@ fn an_open_review_shows_level_flow_and_round_and_none_shows_null() {
     let mut store = Store::open_in_memory().unwrap();
     store.sync_projects(&config).unwrap();
     let request = NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new("feature").unwrap(),

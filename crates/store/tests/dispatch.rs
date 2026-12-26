@@ -30,6 +30,7 @@ fn store() -> (Store, Config) {
 
 fn new_task(slug: &str, shape: TaskShape<TaskId>) -> NewTask {
     NewTask {
+        loop_spec: None,
         request: TaskRequest {
             project: ProjectName::new("me-sim").unwrap(),
             slug: Slug::new(slug).unwrap(),

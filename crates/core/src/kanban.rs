@@ -1086,6 +1086,7 @@ mod tests {
         task: Option<(i64, TaskState)>,
     ) -> BacklogItem {
         BacklogItem {
+            loop_spec: None,
             id,
             position: id,
             task: task.map(|(task, state)| LinkedTask {

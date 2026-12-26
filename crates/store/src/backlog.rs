@@ -2,14 +2,16 @@
 //!
 //! `backlog_items.position` orders the list; a new item goes last. `backlog_items.notes` holds the sub-bullets one per line.
 
+use std::num::NonZeroU32;
+
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     DESK_PLAN_REASON, DateEffect, DepNeeds, DepNode, DeskPlanFacts, EndedBy, GrillPick, ItemBrief,
-    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts,
-    MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation, Target, TaskEndEffect,
-    TaskOutcome, WaitingDependencies, check_dependency, check_make_epic, check_parent, check_title,
-    dependency_block, derive_title, drop_cancels_child, item_brief, on_analyzer_end, on_linked_end,
-    on_task_end, transition, with_relation_note,
+    ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, LoopSpec, MakeEpicFacts,
+    MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSED_BY, ParentFacts, Relation, Target,
+    TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
+    check_parent, check_title, dependency_block, derive_title, drop_cancels_child, item_brief,
+    on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -93,7 +95,8 @@ const TODAY: &str = "date('now', 'localtime')";
 
 pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
-                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.go_at, t.title, t.results_read_at";
+                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.go_at, t.title, t.results_read_at, \
+                       t.loop_goal, t.loop_max_cycles, t.loop_metric";
 
 /// Which items to list; an absent field matches everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -175,6 +178,9 @@ pub struct ItemPlan {
     pub scene: Option<String>,
     /// Whether the task spawned for the item is a standing session (`keep`); only the user sets it, `Some(false)` clears it.
     pub keep: Option<bool>,
+    /// The improvement loop the task spawned for the item works; on an edit `None` keeps the stored one.
+    #[serde(skip)]
+    pub loop_spec: Option<Box<LoopSpec>>,
 }
 
 /// A move of an item's status, checked by [`transition`].
@@ -379,6 +385,7 @@ pub(crate) struct RawBacklogItem {
     go_at: Option<String>,
     title: String,
     results_read_at: Option<String>,
+    loop_columns: (Option<String>, Option<i64>, Option<String>),
 }
 
 impl RawBacklogItem {
@@ -406,6 +413,7 @@ impl RawBacklogItem {
             go_at: row.get(22)?,
             title: row.get(23)?,
             results_read_at: row.get(24)?,
+            loop_columns: (row.get(25)?, row.get(26)?, row.get(27)?),
         })
     }
 
@@ -448,6 +456,10 @@ impl RawBacklogItem {
             },
             go_at: self.go_at,
             results_read_at: self.results_read_at,
+            loop_spec: {
+                let (goal, max_cycles, metric) = self.loop_columns;
+                crate::loop_spec::from_columns(goal, max_cycles, metric)?
+            },
             draft: BacklogDraft {
                 project: self.project,
                 section: self.section,
@@ -632,9 +644,10 @@ fn insert(
         &format!(
             "INSERT INTO backlog_items (project, section, text, notes, status, owner, added, not_before, due, done_on, done_note,
                                 position, blocked_reason, blocked_note, status_before_block, kind, parent_id, brief, task_kind,
-                                model, review, title, merge, close, effort, migration, scene, keep, created_at, updated_at)
+                                model, review, title, merge, close, effort, migration, scene, keep, loop_goal, loop_max_cycles,
+                                loop_metric, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25, ?26, ?27, ?28, {NOW}, {NOW})"
+                     ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, {NOW}, {NOW})"
         ),
         params![
             draft.project,
@@ -665,6 +678,9 @@ fn insert(
             plan.migration.unwrap_or(false),
             plan.scene.as_deref().map(str::trim).filter(|scene| !scene.is_empty()),
             plan.keep.unwrap_or(false),
+            plan.loop_spec.as_deref().map(LoopSpec::goal),
+            plan.loop_spec.as_deref().and_then(LoopSpec::max_cycles).map(NonZeroU32::get),
+            plan.loop_spec.as_deref().and_then(LoopSpec::metric),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -1119,6 +1135,9 @@ fn write_plan(tx: &Transaction<'_>, id: i64, plan: &ItemPlan) -> Result<(), Stor
                                           effort = coalesce(?8, effort), migration = coalesce(?9, migration),
                                           scene = CASE WHEN ?10 IS NULL THEN scene WHEN trim(?10) = '' THEN NULL ELSE trim(?10) END,
                                           keep = coalesce(?11, keep),
+                                          loop_goal = coalesce(?12, loop_goal),
+                                          loop_max_cycles = CASE WHEN ?12 IS NULL THEN loop_max_cycles ELSE ?13 END,
+                                          loop_metric = CASE WHEN ?12 IS NULL THEN loop_metric ELSE ?14 END,
                                           updated_at = {NOW}
                  WHERE id = ?1"
             ),
@@ -1133,7 +1152,10 @@ fn write_plan(tx: &Transaction<'_>, id: i64, plan: &ItemPlan) -> Result<(), Stor
                 plan.effort.map(Effort::as_str),
                 plan.migration,
                 plan.scene.as_deref().map(str::trim),
-                plan.keep
+                plan.keep,
+                plan.loop_spec.as_deref().map(LoopSpec::goal),
+                plan.loop_spec.as_deref().and_then(LoopSpec::max_cycles).map(NonZeroU32::get),
+                plan.loop_spec.as_deref().and_then(LoopSpec::metric),
             ],
         )?;
     Ok(())
@@ -2771,18 +2793,22 @@ impl Store {
         Ok(item)
     }
 
-    /// The brief, task kind, model, review level, merge mode, close mode, effort, migration flag and scene stored for an item.
+    /// The brief, task kind, model, review level, merge mode, close mode, effort, migration flag, scene, `keep` and loop stored
+    /// for an item.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, [`StoreError::BadLoopSpec`] or
+    /// [`StoreError::OutOfRange`] when the stored loop does not read back, or a read error.
     pub fn backlog_plan(&self, id: i64) -> Result<ItemPlan, StoreError> {
-        self.conn
+        let (plan, goal, max_cycles, metric) = self
+            .conn
             .query_row(
-                "SELECT brief, task_kind, model, review, merge, close, effort, migration, scene, keep FROM backlog_items WHERE id = ?1",
+                "SELECT brief, task_kind, model, review, merge, close, effort, migration, scene, keep, loop_goal, loop_max_cycles,
+                        loop_metric FROM backlog_items WHERE id = ?1",
                 params![id],
                 |row| {
-                    Ok(ItemPlan {
+                    let plan = ItemPlan {
                         brief: row.get(0)?,
                         task_kind: row.get(1)?,
                         model: row.get(2)?,
@@ -2793,11 +2819,17 @@ impl Store {
                         migration: row.get::<_, bool>(7)?.then_some(true),
                         scene: row.get(8)?,
                         keep: row.get::<_, bool>(9)?.then_some(true),
-                    })
+                        loop_spec: None,
+                    };
+                    Ok((plan, row.get(10)?, row.get(11)?, row.get(12)?))
                 },
             )
             .optional()?
-            .ok_or(StoreError::UnknownBacklogItem(id))
+            .ok_or(StoreError::UnknownBacklogItem(id))?;
+        Ok(ItemPlan {
+            loop_spec: crate::loop_spec::from_columns(goal, max_cycles, metric)?.map(Box::new),
+            ..plan
+        })
     }
 
     /// How many times headwork respawned an item.

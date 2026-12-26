@@ -821,6 +821,7 @@ mod tests {
 
     fn item(id: i64, text: &str, owner: BacklogOwner) -> BacklogItem {
         BacklogItem {
+            loop_spec: None,
             id,
             position: id,
             task: None,

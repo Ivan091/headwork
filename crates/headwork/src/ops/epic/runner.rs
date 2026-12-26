@@ -303,6 +303,7 @@ fn add_replan(
         after: Vec::new(),
         installed: Vec::new(),
         plan: ItemPlan {
+            loop_spec: None,
             brief: Some(brief),
             task_kind: Some(EXPLORE_KIND.to_owned()),
             model: None,
