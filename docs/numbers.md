@@ -34,12 +34,10 @@ does. It runs the same on Windows and macOS (the date arithmetic is in `headwork
 | (f) estimate per merged item | `micros_per_item` | The estimate of every task linked to the item (`item_tasks`, any role) with its parts, from `usage`, over the items merged in the week. |
 | (g) Opus share of subagent cost | `spend.worker_subagent_opus_pct`, `spend.task_subagent_opus_pct` | The `usage` rows of subagents (`agent_id` set), priced; the share of them on `claude-opus*` models. |
 | (h) what the tick costs | `tick.tick_full_spawns`, `tick.tick_full_ms`, `tick.tick_ms_per_hour` | One row per full tick pass in `tick_passes` (spawns and milliseconds, written by `headwork tick --loop` after each full pass that succeeded; fast passes are not recorded; a pass that found `tick.lock` busy ran nothing and is not recorded; rows older than 120 days are dropped, so older weeks read `null` too). Per week, for the whole machine, not per project: the median spawns and the median milliseconds of a full pass, and the sum of their milliseconds per hour of the week in which at least one full pass finished (week and hour are of the finish time). `null` for a week with no recorded pass. |
-
 | (h) item tool calls that fail | `tools.failed_pct` | `item-tool-call` events (`tool`, `ok`, `chars`), one per MCP call of `board`, `item_*`, `backlog_*` or `plan_*` by a managed session; the share with `ok` false. `headwork log` and the console's `log` tool leave these events out. |
 | (h) refused outputs | `tools.outputs_refused_pct` | The `item_output_add` calls among them that failed. |
 | (h) large `item_show` results | `tools.large_shows_pct` | The `item_show` calls that answered with over 20,000 characters, of those that answered. |
 | (h) ticket reads around the tools | `tools.db_reads` | `ticket-db-read` events: a shell command (seen by `PreToolUse`) of a managed session that runs a database reader (`sqlite3`, `python` and the like) and names both `state.db` and `backlog_items`, `backlog_deps`, `item_tasks` or `item_outputs`. |
-
 | (i) loop cycles | `loop_cycles` | Rows of `loop_cycles` that ended in the week (#863). |
 | (i) loop merges | `loop_merged` | Pull requests of cycles that ended `merged` or `reverted`, each once, in the week of the first such cycle. A `reverted` cycle with no pull request counts by itself. |
 | (i) untouched loop merges | `loop_untouched` | Those whose cycle's task had no touch (below) between the cycle's start and end. |

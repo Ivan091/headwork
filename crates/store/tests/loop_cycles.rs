@@ -786,3 +786,79 @@ fn the_board_the_digest_and_the_numbers_read_a_loops_cycles() {
     assert_eq!(outcomes, [("failed", false), ("merged", false)]);
     assert_eq!(ended.last().unwrap().pr_url.as_deref(), Some(url.as_str()));
 }
+
+#[derive(Debug, Clone, Copy)]
+enum Touch {
+    TypedPrompt,
+    ManualMove,
+    FirstPrompt,
+    CrossSessionPrompt,
+    NotificationPrompt,
+}
+
+impl World {
+    fn touch(&self, touch: Touch) {
+        let prompt = |session: &str, flag: &str| {
+            let mut data = serde_json::json!({ "cross_session": false, "notification": false });
+            if !flag.is_empty() {
+                data[flag] = true.into();
+            }
+            self.store
+                .append_event(Actor::Hook, Some(self.task), Some(session), "prompt", &data)
+                .unwrap();
+        };
+        match touch {
+            Touch::TypedPrompt => prompt("launched", ""),
+            Touch::FirstPrompt => prompt("fresh", ""),
+            Touch::CrossSessionPrompt => prompt("launched", "cross_session"),
+            Touch::NotificationPrompt => prompt("launched", "notification"),
+            Touch::ManualMove => self
+                .store
+                .append_event(
+                    Actor::User,
+                    Some(self.task),
+                    None,
+                    "transition",
+                    &serde_json::json!({ "trigger": "resume" }),
+                )
+                .unwrap(),
+        }
+    }
+}
+
+#[test]
+fn a_cycle_is_touched_by_what_the_user_did_while_it_ran() {
+    use Touch::{CrossSessionPrompt, FirstPrompt, ManualMove, NotificationPrompt, TypedPrompt};
+    for (touch, expected) in [
+        (TypedPrompt, true),
+        (ManualMove, true),
+        (FirstPrompt, false),
+        (CrossSessionPrompt, false),
+        (NotificationPrompt, false),
+    ] {
+        let mut w = world(None, None);
+        w.touch(TypedPrompt);
+        w.start();
+        w.touch(touch);
+        w.end(CycleOutcome::Failed, None, None).unwrap();
+        let ended = w.store.ended_loop_cycles().unwrap();
+        assert_eq!(ended.last().unwrap().touched, expected, "{touch:?}");
+    }
+}
+
+#[test]
+fn a_touch_outside_the_cycle_does_not_count() {
+    let apart = || std::thread::sleep(std::time::Duration::from_millis(20));
+    for touch in [Touch::TypedPrompt, Touch::ManualMove] {
+        let mut w = world(None, None);
+        w.touch(Touch::TypedPrompt);
+        w.touch(touch);
+        apart();
+        w.start();
+        w.end(CycleOutcome::Failed, None, None).unwrap();
+        apart();
+        w.touch(touch);
+        let ended = w.store.ended_loop_cycles().unwrap();
+        assert!(!ended.last().unwrap().touched, "{touch:?}");
+    }
+}

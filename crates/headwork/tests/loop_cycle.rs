@@ -23,6 +23,8 @@ use headwork_core::backlog::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::loop_cycle::{LOOP_OPTIONS, LOST_PR_OPTIONS, lost_pr_question};
+use headwork_core::numbers::LoopFigures;
+use headwork_core::usage::UsageConfig;
 use headwork_core::{Actor, Config, Role};
 use headwork_store::{BacklogMove, EVENT_LOOP_CYCLE_REFUSED, NewSession, PrSeen, Store, TaskId};
 use serde_json::{Value, json};
@@ -997,4 +999,69 @@ fn an_unanswered_comment_does_not_open_another_way_to_merge_a_loop() {
     let refused = w.bash("gh pr merge 4 --merge");
     assert_eq!(refused.0, 2, "{refused:?}");
     assert!(refused.1.contains("merge-loop-unchecked"), "{refused:?}");
+}
+
+#[test]
+fn the_standing_entry_of_a_loop_shows_its_cycle_pick_and_open_pull_request() {
+    let mut w = world("", Some(spec()));
+    assert!(!w.start().0, "start");
+    let part = w.part();
+    let loops = w.open_pr(part, 7);
+    let own = w.open_pr(w.task, 8);
+    assert_ne!(loops, own);
+    let board = w.store.board(false).unwrap();
+    let value =
+        headwork::ops::board_json::board_value(&w.home, &w.config, &w.store, board).unwrap();
+    let standing = value["standing"].as_array().unwrap();
+    let [entry] = standing.as_slice() else {
+        unreachable!("one standing session: {standing:?}");
+    };
+    assert_eq!(entry["name"], "demo-loop");
+    assert_eq!(entry["cycle"], 1);
+    assert_eq!(entry["pick"], "cache the build");
+    assert_eq!(entry["pr"], loops.as_str());
+}
+
+#[test]
+fn the_numbers_count_a_loop_change_that_the_default_branch_reverted() {
+    let mut w = world("", Some(spec()));
+    assert!(!w.start().0, "start");
+    let url = w.open_pr(w.task, 1);
+    w.host_says(1, PrState::Merged);
+    let (refused, text) = w.cycle(&json!({ "action": "end", "outcome": "merged", "pr": url }));
+    assert!(!refused, "{text}");
+
+    let main = w.dir.path().join("demo");
+    common::git(&main, &["checkout", "-q", "-b", "change"]);
+    common::git(&main, &["commit", "-q", "--allow-empty", "-m", "fix: one"]);
+    common::git(&main, &["checkout", "-q", "master"]);
+    let title = "Merge pull request #1 from acme/change";
+    common::git(&main, &["merge", "-q", "--no-ff", "-m", title, "change"]);
+    let merge = common::git(&main, &["rev-parse", "HEAD"]);
+    let body = format!("This reverts commit {merge}.");
+    let subject = "Revert \"fix: one\"";
+    common::git(
+        &main,
+        &["commit", "-q", "--allow-empty", "-m", subject, "-m", &body],
+    );
+    common::git(&main, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+
+    let report = headwork::ops::numbers::report(&w.store, &UsageConfig::default(), None).unwrap();
+    let found: Vec<LoopFigures> = report
+        .weeks
+        .iter()
+        .flat_map(|week| &week.projects)
+        .map(|project| project.loops)
+        .filter(|loops| loops.loop_cycles > 0)
+        .collect();
+    assert_eq!(
+        found,
+        [LoopFigures {
+            loop_cycles: 1,
+            loop_merged: 1,
+            loop_failed: 0,
+            loop_untouched: 1,
+            loop_reverted_30d: Some(1),
+        }]
+    );
 }

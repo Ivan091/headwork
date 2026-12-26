@@ -35,8 +35,8 @@ fn numbers_after<'a>(text: &'a str, marker: &'a str) -> impl Iterator<Item = i64
 /// The pull requests the commits take back, each with the time of the commit that did.
 ///
 /// A revert is a commit whose subject starts with `Revert "`, or the merge of a `revert-<number>-` branch. It names a pull
-/// request as `#<number>` in its subject, as `Reverts ...#<number>` in its body, or by the hash of the commit that merged
-/// it. A revert of a revert takes nothing back.
+/// request as `#<number>` in the quoted subject of the commit it reverts, as `Reverts ...#<number>` in its body, or by the
+/// hash of the commit that merged it. A revert of a revert takes nothing back.
 #[must_use]
 pub fn reverted_pull_requests(commits: &[CommitFact]) -> Vec<(i64, i64)> {
     let subject = |commit: &CommitFact| commit.message.lines().next().unwrap_or("").to_owned();
@@ -62,7 +62,10 @@ pub fn reverted_pull_requests(commits: &[CommitFact]) -> Vec<(i64, i64)> {
         if !line.starts_with("Revert \"") || line.starts_with("Revert \"Revert ") {
             continue;
         }
-        reverted.extend(numbers_after(&line, "#").map(|number| (number, commit.at)));
+        let quoted = line
+            .rsplit_once('"')
+            .map_or(line.as_str(), |(quoted, _)| quoted);
+        reverted.extend(numbers_after(quoted, "#").map(|number| (number, commit.at)));
         for body in commit.message.lines().skip(1) {
             if body.starts_with("Reverts ") {
                 reverted.extend(numbers_after(body, "#").map(|number| (number, commit.at)));
@@ -635,10 +638,11 @@ mod loop_tests {
             commit("r4", 5, "Merge pull request #9 from o/revert-3-branch"),
             commit("r5", 6, "Revert \"Revert \"fix: four (#4)\"\""),
             commit("r6", 7, "fix: see #6"),
+            commit("r7", 8, "Revert \"feat: x (#7)\" (#9)"),
         ];
         assert_eq!(
             reverted_pull_requests(&commits),
-            [(1, 2), (2, 3), (5, 4), (3, 5)]
+            [(1, 2), (2, 3), (5, 4), (3, 5), (7, 8)]
         );
     }
 
