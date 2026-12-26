@@ -86,6 +86,7 @@ pub const EVAL_TOOLS: &[&str] = &[
     "item_show",
     "job_status",
     "log",
+    "loop_cycle",
     "part_drop",
     "part_spawn",
     "plan_add",
