@@ -6,6 +6,7 @@
 //! as started.
 
 use headwork_adapters::spawn::Logged;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,6 +21,7 @@ use headwork_core::lifecycle::Trigger;
 use headwork_core::{Actor, Config, MachineMode, Role, TaskState};
 use headwork_store::{Launched, PrCommentRow, SessionRow, Store, Task, TaskId};
 
+use super::eval::BIN_DIR;
 use super::lost::{self, LostCause};
 use super::reload::{EVENT_BUILD, build_event};
 use super::tick::EVENT_MACHINE_LOSS;
@@ -144,8 +146,21 @@ pub fn claude_command_with(
         .env(ENV_HOME, home.root())
         .env(ENV_EXE, exe)
         .env(ENV_PLUGIN_DIR, &plugin.dir);
+    if home.is_eval() {
+        command.env(
+            "PATH",
+            eval_path(home, std::env::var_os("PATH").as_deref())?,
+        );
+    }
     force_hyperlink(&mut command);
     Ok(command)
+}
+
+/// `inherited` with the eval home's `bin` before it, so the session finds the home's `claude` and `gh`.
+fn eval_path(home: &Home, inherited: Option<&OsStr>) -> Result<OsString> {
+    let rest = inherited.into_iter().flat_map(std::env::split_paths);
+    std::env::join_paths(std::iter::once(home.root().join(BIN_DIR)).chain(rest))
+        .context("putting the eval home's bin on PATH")
 }
 
 /// [`claude_command_with`] for a session about to start: its prompt names the task's undelivered pull request comments

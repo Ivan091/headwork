@@ -1,0 +1,31 @@
+[package]
+name = "headwork-eval"
+description = "The scripted fake claude that drives headwork's lifecycle in the evaluation suite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "fake-claude"
+path = "src/main.rs"
+
+[dependencies]
+headwork-adapters.workspace = true
+headwork-core.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+toml = "1.2.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"

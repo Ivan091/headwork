@@ -439,6 +439,7 @@ dependencies = [
  "clap",
  "headwork-adapters",
  "headwork-core",
+ "headwork-eval",
  "headwork-store",
  "rusqlite",
  "serde",
@@ -476,6 +477,19 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "headwork-eval"
+version = "0.1.0"
+dependencies = [
+ "headwork-adapters",
+ "headwork-core",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
 ]

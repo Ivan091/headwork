@@ -1,0 +1,611 @@
+//! Plays a session's steps against the real `headwork`, as Claude Code would drive it.
+
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
+
+use headwork_adapters::runtime::{ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_SESSION};
+use headwork_adapters::spawn::Logged as _;
+use headwork_core::hook_event::HookEvent;
+use headwork_core::sandbox::is_eval_home;
+use serde_json::{Map, Value, json};
+
+use crate::input::{Line, Typed};
+use crate::mcp::Client;
+use crate::transcript::Transcript;
+use crate::{Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step};
+
+/// The exit code a hook refuses with.
+const REFUSED: i32 = 2;
+
+/// What a hook said about the call it was run for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Allowed,
+    /// Allowed with another input than the one asked for.
+    Rewritten,
+    Refused,
+}
+
+/// What headwork tells the session through the environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Env {
+    /// The headwork home.
+    pub home: PathBuf,
+    /// The `headwork` program.
+    pub exe: PathBuf,
+}
+
+impl Env {
+    /// Reads the variables a session is started with.
+    ///
+    /// # Errors
+    ///
+    /// Fails when one of them is not set or the home is not an eval home.
+    pub fn read() -> Result<Self, Error> {
+        Self::from_vars(|name| std::env::var_os(name))
+    }
+
+    fn from_vars(value: impl Fn(&str) -> Option<OsString>) -> Result<Self, Error> {
+        let var = |name: &'static str| value(name).map(PathBuf::from).ok_or(Error::Unset(name));
+        var(ENV_SESSION)?;
+        var(ENV_PLUGIN_DIR)?;
+        let env = Self {
+            home: var(ENV_HOME)?,
+            exe: var(ENV_EXE)?,
+        };
+        if env.home.to_str().is_some_and(is_eval_home) {
+            Ok(env)
+        } else {
+            Err(Error::NotEval(env.home))
+        }
+    }
+}
+
+/// Plays the script the home holds for the session and returns the exit code. A script that ends without `exit` or `crash`
+/// leaves the session idle until `/exit` is typed into its pane.
+///
+/// # Errors
+///
+/// Fails when there is no script, it does not parse, or a step does not go as it says.
+pub fn play(args: &Args, env: &Env) -> Result<u8, Error> {
+    let (name, script) = find_script(&env.home.join(SCRIPTS_DIR), &args.name)?;
+    let launch = count_launch(&env.home.join(SCRIPTS_DIR), &name)?;
+    let cwd = std::env::current_dir().map_err(Error::io("reading the current folder"))?;
+    let mut transcript = Transcript::new(
+        &env.home.join("claude"),
+        &args.session_id,
+        &cwd,
+        args.model.as_deref(),
+    );
+    transcript.user(&args.prompt)?;
+    let mut session = Session {
+        args,
+        env,
+        cwd,
+        transcript,
+        typed: Typed::read(std::io::stdin()),
+        mcp: None,
+        step: 0,
+        turn_open: true,
+    };
+    session.steps(script.steps(launch))
+}
+
+fn find_script(folder: &Path, session: &str) -> Result<(String, Script), Error> {
+    for name in [session, DEFAULT_SCRIPT] {
+        let path = folder.join(format!("{name}.toml"));
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let script =
+                    Script::parse(&text).map_err(|source| Error::Script { path, source })?;
+                return Ok((session.to_owned(), script));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(Error::Io {
+                    what: format!("reading {}", path.display()),
+                    source,
+                });
+            }
+        }
+    }
+    Err(Error::NoScript {
+        name: session.to_owned(),
+        folder: folder.to_owned(),
+    })
+}
+
+/// How many launches the task had before this one, counted in `<folder>/<name>.launches`.
+fn count_launch(folder: &Path, name: &str) -> Result<usize, Error> {
+    let path = folder.join(format!("{name}.launches"));
+    let what = format!("counting the launches in {}", path.display());
+    let before = match std::fs::read_to_string(&path) {
+        Ok(text) => text
+            .trim()
+            .parse::<usize>()
+            .map_err(|error| Error::io(what.clone())(std::io::Error::other(error)))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(Error::io(what)(error)),
+    };
+    std::fs::write(&path, (before + 1).to_string()).map_err(Error::io(what))?;
+    Ok(before)
+}
+
+struct Session<'a> {
+    args: &'a Args,
+    env: &'a Env,
+    cwd: PathBuf,
+    transcript: Transcript,
+    typed: Typed,
+    mcp: Option<Client>,
+    step: usize,
+    turn_open: bool,
+}
+
+impl Session<'_> {
+    fn steps(&mut self, steps: &[Step]) -> Result<u8, Error> {
+        for (at, step) in steps.iter().enumerate() {
+            self.step = at + 1;
+            note(&format!("step {}: {step:?}", self.step));
+            if let Some(code) = self.one(step)? {
+                return Ok(code);
+            }
+        }
+        loop {
+            self.end_turn()?;
+            match self.typed.line(None) {
+                None => return Ok(0),
+                Some(Line::Exit) => return self.end(0),
+                Some(Line::Text(text)) => self.submit(&text)?,
+            }
+        }
+    }
+
+    /// Plays one step; `Some` is the exit code of a step that ends the session.
+    fn one(&mut self, step: &Step) -> Result<Option<u8>, Error> {
+        match step {
+            Step::Hook {
+                event,
+                input,
+                blocked,
+            } => {
+                let refused = self.hook(*event, input.clone())? == Verdict::Refused;
+                self.turn_open &= *event != HookEvent::Stop;
+                let name = event.command_name();
+                self.expect(refused == *blocked, || {
+                    format!("the hook `{name}` refused: {refused}")
+                })?;
+            }
+            Step::Mcp {
+                tool,
+                arguments,
+                fails,
+            } => return self.mcp(tool, arguments, *fails),
+            Step::Run {
+                argv,
+                blocked,
+                fails,
+            } => self.run(argv, *blocked, *fails)?,
+            Step::Write {
+                path,
+                content,
+                blocked,
+            } => self.write(path, content, *blocked)?,
+            Step::Ask {
+                question,
+                header,
+                options,
+                answer,
+            } => return self.ask(question, header, options, answer.as_deref()),
+            Step::Say { text } => self.transcript.assistant(text)?,
+            Step::Wait { seconds } => {
+                self.end_turn()?;
+                match self.typed.line(seconds.map(Duration::from_secs)) {
+                    None => return Err(self.failed("nothing was typed in time")),
+                    Some(Line::Exit) => return self.end(0).map(Some),
+                    Some(Line::Text(text)) => self.submit(&text)?,
+                }
+            }
+            Step::Sleep { seconds } => {
+                let time = Duration::try_from_secs_f64(*seconds)
+                    .map_err(|error| self.failed(error.to_string()))?;
+                thread::sleep(time);
+            }
+            Step::Quiet => loop {
+                thread::sleep(Duration::from_secs(3600));
+            },
+            Step::Crash { code } => return Ok(Some(*code)),
+            Step::Exit { code } => return self.end(*code).map(Some),
+        }
+        Ok(None)
+    }
+
+    fn submit(&mut self, text: &str) -> Result<(), Error> {
+        self.transcript.user(text)?;
+        self.turn_open = true;
+        self.hook(
+            HookEvent::UserPromptSubmit,
+            object(json!({ "prompt": text })),
+        )?;
+        Ok(())
+    }
+
+    /// Runs the `Stop` hook when a turn is open, as Claude Code does before it waits for the user. What the hook says is
+    /// left in the pane's log: the script alone decides what the session does next.
+    fn end_turn(&mut self) -> Result<(), Error> {
+        if std::mem::take(&mut self.turn_open) {
+            self.hook(HookEvent::Stop, Map::new())?;
+        }
+        Ok(())
+    }
+
+    fn end(&self, code: u8) -> Result<u8, Error> {
+        self.hook(
+            HookEvent::SessionEnd,
+            object(json!({ "reason": "prompt_input_exit" })),
+        )?;
+        Ok(code)
+    }
+
+    /// Runs one hook and says what it said.
+    fn hook(&self, event: HookEvent, extra: Map<String, Value>) -> Result<Verdict, Error> {
+        let mut input = object(json!({
+            "session_id": self.args.session_id,
+            "transcript_path": self.transcript.path(),
+            "cwd": self.cwd,
+            "permission_mode": self.args.permission_mode,
+            "hook_event_name": event.claude_name(),
+        }));
+        if event == HookEvent::SessionStart {
+            let source = if self.args.resume {
+                "resume"
+            } else {
+                "startup"
+            };
+            input.insert("source".to_owned(), source.into());
+        }
+        input.extend(extra);
+        let name = event.command_name();
+        let what = format!("running the hook `{name}`");
+        let child = Command::new(&self.env.exe)
+            .args(["hook", name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn_logged()
+            .map_err(Error::io(what.clone()))?;
+        let input = Value::Object(input).to_string();
+        let (output, fed) = feed(child, input.as_bytes()).map_err(Error::io(what))?;
+        if let Err(error) = fed {
+            return Err(self.failed(format!(
+                "the hook `{name}` did not read its input ({error}); it ended with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        let said = String::from_utf8_lossy(&output.stdout);
+        note(said.trim());
+        note(String::from_utf8_lossy(&output.stderr).trim());
+        match output.status.code() {
+            Some(0) => Ok(verdict(&said)),
+            Some(REFUSED) => Ok(Verdict::Refused),
+            _ => Err(self.failed(format!("the hook `{name}` ended with {}", output.status))),
+        }
+    }
+
+    /// Calls a tool. `/exit` typed while it runs ends the session, as it does Claude's: after `done`, headwork types it
+    /// before the server answers.
+    fn mcp(
+        &mut self,
+        tool: &str,
+        arguments: &Map<String, Value>,
+        fails: bool,
+    ) -> Result<Option<u8>, Error> {
+        let client = match &mut self.mcp {
+            Some(client) => client,
+            empty => empty.insert(Client::start(&self.env.exe)?),
+        };
+        let typed = &mut self.typed;
+        let arguments = Value::Object(arguments.clone());
+        let answer = client.call(tool, &arguments, || typed.asked_to_exit())?;
+        let Some((text, failed)) = answer else {
+            return self.end(0).map(Some);
+        };
+        note(&text);
+        self.transcript.assistant(&format!("{tool}: {text}"))?;
+        self.expect(failed == fails, || {
+            format!("the tool `{tool}` answered: {text}")
+        })?;
+        Ok(None)
+    }
+
+    /// The `PreToolUse` hook of a call; says whether the call goes on, and fails when that is not what the step says.
+    fn permitted(&mut self, tool: &str, tool_input: &Value, blocked: bool) -> Result<bool, Error> {
+        self.transcript
+            .assistant(&format!("{tool}: {tool_input}"))?;
+        let call = object(json!({ "tool_name": tool, "tool_input": tool_input }));
+        let verdict = self.hook(HookEvent::PreToolUse, call)?;
+        self.expect(verdict != Verdict::Rewritten, || {
+            format!("the hook rewrote the `{tool}` call, which the script cannot follow")
+        })?;
+        let refused = verdict == Verdict::Refused;
+        self.expect(refused == blocked, || {
+            format!("the `{tool}` call was refused: {refused}")
+        })?;
+        Ok(!refused)
+    }
+
+    fn done_with(&self, tool: &str, tool_input: &Value, response: &Value) -> Result<(), Error> {
+        let input =
+            json!({ "tool_name": tool, "tool_input": tool_input, "tool_response": response });
+        self.hook(HookEvent::PostToolUse, object(input))?;
+        Ok(())
+    }
+
+    fn run(&mut self, argv: &[String], blocked: bool, fails: bool) -> Result<(), Error> {
+        let call = json!({ "command": command_line(argv) });
+        if !self.permitted("Bash", &call, blocked)? {
+            return Ok(());
+        }
+        let (program, rest) = argv
+            .split_first()
+            .ok_or_else(|| self.failed("an empty argv"))?;
+        let output = Command::new(program)
+            .args(rest)
+            .current_dir(&self.cwd)
+            .stdin(Stdio::null())
+            .output_logged()
+            .map_err(Error::io(format!("running {program}")))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        note(stdout.trim());
+        note(stderr.trim());
+        self.expect(output.status.success() != fails, || {
+            format!("`{program}` ended with {}", output.status)
+        })?;
+        self.done_with(
+            "Bash",
+            &call,
+            &json!({ "stdout": stdout, "stderr": stderr, "interrupted": false }),
+        )
+    }
+
+    fn write(&mut self, path: &str, content: &str, blocked: bool) -> Result<(), Error> {
+        let file = self.cwd.join(path);
+        let call = json!({ "file_path": file, "content": content });
+        if !self.permitted("Write", &call, blocked)? {
+            return Ok(());
+        }
+        let what = format!("writing {}", file.display());
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).map_err(Error::io(what.clone()))?;
+        }
+        std::fs::write(&file, content).map_err(Error::io(what))
+    }
+
+    fn ask(
+        &mut self,
+        question: &str,
+        header: &str,
+        options: &[String],
+        answer: Option<&str>,
+    ) -> Result<Option<u8>, Error> {
+        let options: Vec<Value> = options
+            .iter()
+            .map(|label| json!({ "label": label, "description": label }))
+            .collect();
+        let call = json!({
+            "questions": [{ "question": question, "header": header, "options": options, "multiSelect": false }]
+        });
+        let push = json!({ "message": question, "status": "proactive" });
+        self.permitted("PushNotification", &push, false)?;
+        self.done_with("PushNotification", &push, &json!({ "sent": true }))?;
+        self.permitted("AskUserQuestion", &call, false)?;
+        let answer = match answer {
+            Some(answer) => answer.to_owned(),
+            None => match self.typed.line(None) {
+                None => return Err(self.failed("the pane's input ended")),
+                Some(Line::Exit) => return self.end(0).map(Some),
+                Some(Line::Text(text)) => text,
+            },
+        };
+        let answers = Map::from_iter([(question.to_owned(), Value::String(answer))]);
+        self.done_with("AskUserQuestion", &call, &json!({ "answers": answers }))?;
+        Ok(None)
+    }
+
+    fn failed(&self, why: impl Into<String>) -> Error {
+        Error::Step {
+            step: self.step,
+            why: why.into(),
+        }
+    }
+
+    fn expect(&self, met: bool, why: impl FnOnce() -> String) -> Result<(), Error> {
+        if met { Ok(()) } else { Err(self.failed(why())) }
+    }
+}
+
+/// Writes `input` to the child's standard input, closes it and waits for the child. A child that ends without reading
+/// fails the write; its status and what it said come back beside that error, as they say why.
+fn feed(mut child: Child, input: &[u8]) -> std::io::Result<(Output, std::io::Result<()>)> {
+    let fed = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(input));
+    Ok((child.wait_with_output()?, fed))
+}
+
+/// Writes a line to the pane, whose log is what a failed case is read from.
+fn note(line: &str) {
+    if !line.is_empty() {
+        drop(writeln!(std::io::stdout(), "{line}"));
+    }
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Map::new()
+        }
+    }
+}
+
+/// What a hook that exited with 0 said in its JSON: a denied tool call or a blocked stop, a replaced tool input, or neither.
+fn verdict(stdout: &str) -> Verdict {
+    let Ok(reply) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return Verdict::Allowed;
+    };
+    let specific = &reply["hookSpecificOutput"];
+    if reply["decision"] == "block" || specific["permissionDecision"] == "deny" {
+        Verdict::Refused
+    } else if specific["updatedInput"].is_null() {
+        Verdict::Allowed
+    } else {
+        Verdict::Rewritten
+    }
+}
+
+/// The argv as the one command line a `Bash` call holds.
+fn command_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            let plain = !arg.is_empty()
+                && arg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c));
+            if plain {
+                arg.clone()
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
+mod tests {
+    use super::*;
+    use crate::test_tmp::tempdir;
+
+    fn vars(home: &str, without: &str) -> Result<Env, Error> {
+        Env::from_vars(|name| {
+            (name != without).then(|| {
+                if name == ENV_HOME {
+                    home.into()
+                } else {
+                    "x".into()
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn only_an_eval_home_with_every_variable_is_played_in() {
+        let home = "/c/target/headwork-eval/demo";
+        assert!(vars(home, "").is_ok(), "an eval home");
+        for other in [
+            "/home/u/.headwork",
+            "/c/target/headwork-dev/demo",
+            "/c/target/headwork-eval",
+        ] {
+            assert!(matches!(vars(other, ""), Err(Error::NotEval(_))), "{other}");
+        }
+        for name in [ENV_SESSION, ENV_PLUGIN_DIR, ENV_HOME, ENV_EXE] {
+            assert!(
+                matches!(vars(home, name), Err(Error::Unset(unset)) if unset == name),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_sessions_own_script_comes_before_the_default() {
+        let dir = tempdir();
+        let script = |name: &str, step: &str| {
+            let text = format!("[[session]]\nsteps = [{{ do = \"{step}\" }}]\n");
+            std::fs::write(dir.path().join(format!("{name}.toml")), text).unwrap();
+        };
+        assert!(
+            matches!(
+                find_script(dir.path(), "thing"),
+                Err(Error::NoScript { .. })
+            ),
+            "none yet"
+        );
+        script(DEFAULT_SCRIPT, "quiet");
+        let (name, found) = find_script(dir.path(), "thing").unwrap();
+        assert_eq!(
+            (name.as_str(), found.steps(0)),
+            ("thing", &[Step::Quiet][..]),
+            "counted per session"
+        );
+        script("thing", "crash");
+        let (_, found) = find_script(dir.path(), "thing").unwrap();
+        assert_eq!(found.steps(0), [Step::Crash { code: 1 }], "its own");
+    }
+
+    #[test]
+    fn each_launch_of_a_name_counts_on_from_the_last() {
+        let dir = tempdir();
+        for (name, before) in [("a", 0), ("a", 1), ("b", 0), ("a", 2)] {
+            assert_eq!(count_launch(dir.path(), name).unwrap(), before, "{name}");
+        }
+        std::fs::write(dir.path().join("a.launches"), "many").unwrap();
+        assert!(
+            count_launch(dir.path(), "a").is_err(),
+            "an unreadable count is not a first launch"
+        );
+    }
+
+    #[test]
+    fn a_hook_reply_is_read_as_allowed_rewritten_or_refused() {
+        for (reply, said) in [
+            ("", Verdict::Allowed),
+            (
+                r#"{"hookSpecificOutput":{"additionalContext":"x"}}"#,
+                Verdict::Allowed,
+            ),
+            (r#"{"decision":"block","reason":"x"}"#, Verdict::Refused),
+            (
+                r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#,
+                Verdict::Refused,
+            ),
+            (
+                r#"{"hookSpecificOutput":{"updatedInput":{"command":"x"}}}"#,
+                Verdict::Rewritten,
+            ),
+        ] {
+            assert_eq!(verdict(reply), said, "{reply}");
+        }
+    }
+
+    #[test]
+    fn a_command_line_quotes_what_a_shell_would_split() {
+        let argv = ["git", "commit", "-m", "a b", "it's", ""].map(str::to_owned);
+        assert_eq!(command_line(&argv), r"git commit -m 'a b' 'it'\''s' ''");
+    }
+
+    #[test]
+    fn a_child_that_does_not_read_keeps_its_status_and_what_it_said() {
+        let child = Command::new("git")
+            .args(["no-such-command"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn_logged()
+            .unwrap();
+        let (output, fed) = feed(child, &vec![b'x'; 4 << 20]).unwrap();
+        assert!(fed.is_err(), "nothing read the input");
+        assert!(!output.status.success(), "its status");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("no-such-command"), "{said}");
+    }
+}

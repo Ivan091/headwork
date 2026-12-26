@@ -27,6 +27,7 @@ crates/
   adapters/             headwork-adapters: process trees (Job Objects), the terminal host (zellij, fake, process), the git host (gh,
                         fake), disks, the claude
                         runtime, worktrees, releases (curl, fake), release and gate workflows (gh, fake), timed runs
+  eval/                 headwork-eval: the `fake-claude` binary that plays an eval case's script (`docs/operations.md`, "The fake claude")
   headwork/             the binary: CLI (board, log, spawn, queue, close, launch, hook, mcp, tick, install) over a small
                         lib (home, ops)
 plugin/                 the Claude Code plugin sources: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`);

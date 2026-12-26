@@ -904,7 +904,7 @@ run fail, and `Repo::comment` adds a comment.
 - **`gh`.** `eval init` copies `headwork` to `<home>/bin/gh`; started under that name it knows only `pr create`, `view`,
   `list`, `checks`, `merge`, `comment` and `run view <commit> --log-failed`, with `--json` shaped like gh's and `--jq`
   field paths. Any other command, flag, field or `--jq` form fails and is noted in the repository's `refused.log`, or in
-  `<home>/forge/refused.log` outside a checkout. Putting `bin` first on a session's `PATH` comes with the fake claude (#903).
+  `<home>/forge/refused.log` outside a checkout. `launch` puts `bin` first on a session's `PATH`.
 - **CI.** The origin's `post-receive` hook runs the command in a checkout of each pushed branch but `master`. Checks are
   pending while it runs and the push returns when it ends (at most 10 minutes). A commit CI has not reached is pending,
   and one whose run was killed has failed; push a new commit to run it again.
@@ -912,6 +912,49 @@ run fail, and `Repo::comment` adds a comment.
   pending or failing are refused, as a protected branch refuses them.
 - **Reading.** headwork reads the same files (`LocalGit`); pull requests are `https://eval.invalid/eval/<name>/pull/<n>`
   and every one and every comment belongs to `eval-user`.
+
+### The fake claude
+
+`fake-claude` (`crates/eval`, `cargo build -p headwork-eval`) stands in for Claude Code. Installed as `<home>/bin/claude`
+(`claude.exe` on Windows), it is what `launch` starts over that home, since `launch` puts `bin` first on the session's
+`PATH`; no other home gets that prefix. It runs over an eval home only, and nothing installs it there by itself (`eval
+init` installs only `gh`): without it a spawn over the home starts the real `claude` found later on `PATH`, and pays for it.
+
+It reads `<home>/scripts/<session name>.toml`, the `-n` name it was started with, else `<home>/scripts/default.toml`. Each
+`[[session]]` is one launch of that name, in order, counted in `<name>.launches`; a launch past the last plays the last.
+
+```toml
+[[session]]
+steps = [
+    { do = "hook", event = "session-start" },
+    { do = "run", argv = ["git", "status"] },
+    { do = "mcp", tool = "report", arguments = { status = "done", summary = "answered" } },
+    { do = "mcp", tool = "done", arguments = { summary = "answered" } },
+    { do = "exit" },
+]
+```
+
+| `do` | What it does | Fields |
+|---|---|---|
+| `hook` | `headwork hook <event>` with Claude's JSON on stdin | `event`, `input` (added to the JSON), `blocked` |
+| `mcp` | a tool call over `headwork mcp` | `tool`, `arguments`, `fails` |
+| `run` | a program as a `Bash` call, between `PreToolUse` and `PostToolUse` | `argv`, `blocked`, `fails` |
+| `write` | a file as a `Write` call, under `PreToolUse` | `path`, `content`, `blocked` |
+| `ask` | `PushNotification`, then `AskUserQuestion` | `question`, `header`, `options`, `answer` (else a line typed into the pane) |
+| `say` | a message in the transcript | `text` |
+| `wait` | a line typed into the pane, submitted as a prompt | `seconds` (fails past it) |
+| `sleep` | nothing for a while | `seconds` |
+| `quiet` | nothing for good, typed input included | |
+| `crash` | exit with no hook | `code` (1) |
+| `exit` | the `SessionEnd` hook, then exit | `code` (0) |
+
+A script that ends without `exit` or `crash` leaves the session idle until `/exit` is typed, as headwork does to close
+one; a typed `/exit` ends a session at a `wait`, an open `ask` or a running `mcp` call too. The fake fires `UserPromptSubmit` for each typed
+prompt and `Stop` before it waits at a `wait` or idle, ignoring what `Stop` answers; `SessionStart`, and a
+`UserPromptSubmit` for the first prompt, only when a `hook` step does. A `PreToolUse` hook that rewrites a call fails the
+step. Files a script writes must be committed or removed before `done`, else the close keeps the worktree. `blocked` and `fails` say what is meant to happen; anything else than the step says ends the program with code 70 and
+the reason in the pane's log (`<home>/host/process/logs/`). The transcript is `<home>/claude/projects/<folder>/<session>.jsonl`
+with a fixed token count per response, so usage and cost are counted.
 
 ## PR comments with no live session
 
