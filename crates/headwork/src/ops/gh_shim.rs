@@ -17,6 +17,31 @@ use serde_json::{Value, json};
 /// The exit code `gh pr checks` has while a check is pending.
 const EXIT_PENDING: u8 = 8;
 
+/// The `--json` fields of a pull request the shim answers.
+const PR_FIELDS: [&str; 18] = [
+    "number",
+    "state",
+    "url",
+    "title",
+    "body",
+    "isDraft",
+    "createdAt",
+    "updatedAt",
+    "mergedAt",
+    "mergeCommit",
+    "headRefName",
+    "headRefOid",
+    "baseRefName",
+    "statusCheckRollup",
+    "reviewDecision",
+    "mergeable",
+    "commits",
+    "comments",
+];
+
+/// The `--json` fields of a check the shim answers.
+const CHECK_FIELDS: [&str; 4] = ["name", "bucket", "state", "link"];
+
 /// What the shim does not know, as opposed to what the forge says no to; it is noted for the run's scoring.
 #[derive(Debug, thiserror::Error)]
 #[error("eval gh shim: unsupported {0}")]
@@ -96,6 +121,23 @@ struct Format {
     json: Vec<String>,
     #[arg(short = 'q', long, requires = "json")]
     jq: Option<String>,
+}
+
+impl Format {
+    /// Fails on a field or a `--jq` form the shim does not answer, whether or not there is anything to list.
+    fn check(&self, fields: &[&str]) -> Result<()> {
+        if let Some(name) = self
+            .json
+            .iter()
+            .find(|name| !fields.contains(&name.as_str()))
+        {
+            return Err(Unsupported(format!("JSON field, unknown JSON field: \"{name}\"")).into());
+        }
+        if let Some(path) = &self.jq {
+            steps(path)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Args)]
@@ -292,6 +334,7 @@ impl Shim {
         match command {
             Pr::Create(create) => self.create(&create, out)?,
             Pr::View { target, format } => {
+                format.check(&PR_FIELDS)?;
                 let (repo, view) = self.find(target.as_deref())?;
                 if format.json.is_empty() {
                     writeln!(out, "title:\t{}", view.record.title)?;
@@ -312,6 +355,7 @@ impl Shim {
                 limit,
                 format,
             } => {
+                format.check(&PR_FIELDS)?;
                 let repo = self.forge.repo_of_dir(&self.here)?;
                 let records = repo.list()?.into_iter().filter(|record| {
                     (state == "all" || word(record.state).eq_ignore_ascii_case(&state))
@@ -338,6 +382,7 @@ impl Shim {
                 }
             }
             Pr::Checks { target, format } => {
+                format.check(&CHECK_FIELDS)?;
                 let (repo, view) = self.find(target.as_deref())?;
                 return checks(&repo, &view, &format, out);
             }
@@ -440,7 +485,7 @@ fn checks(
         let mut listed = Vec::new();
         for (name, bucket, state) in &rows {
             let known = json!({"name": name, "bucket": bucket, "state": state, "link": link});
-            listed.push(pick(&known, &format.json)?);
+            listed.push(pick(&known, &format.json));
         }
         emit(&Value::Array(listed), format.jq.as_deref(), out)?;
     }
@@ -504,37 +549,50 @@ fn fields_of(repo: &Repo, view: &View, names: &[String]) -> Result<Value> {
         "commits": commits,
         "comments": comments,
     });
-    pick(&known, names)
+    Ok(pick(&known, names))
 }
 
-/// The fields of `known` named by `names`.
-fn pick(known: &Value, names: &[String]) -> Result<Value> {
-    let mut picked = serde_json::Map::new();
-    for name in names {
-        let value = known
-            .get(name)
-            .ok_or_else(|| Unsupported(format!("JSON field, unknown JSON field: \"{name}\"")))?;
-        picked.insert(name.clone(), value.clone());
-    }
-    Ok(Value::Object(picked))
+/// The fields of `known` named by `names`, which [`Format::check`] has let through.
+fn pick(known: &Value, names: &[String]) -> Value {
+    Value::Object(
+        names
+            .iter()
+            .map(|name| {
+                let value = known.get(name).cloned().unwrap_or(Value::Null);
+                (name.clone(), value)
+            })
+            .collect(),
+    )
 }
 
-/// Writes `value` as JSON, or what the `--jq` path `path` leads to in it, strings bare. Only paths of field names and
-/// `[]` are known, such as `.url`, `.[].number` or `.commits[].oid`.
+/// The steps of a `--jq` path, each a field name (empty for none) and whether `[]` follows it. Only such paths are
+/// known, such as `.url`, `.[].number` or `.commits[].oid`.
+fn steps(path: &str) -> Result<Vec<(&str, bool)>> {
+    let unknown = || Unsupported(format!("--jq `{path}`: only field paths and `[]`"));
+    path.strip_prefix('.')
+        .ok_or_else(unknown)?
+        .split('.')
+        .map(|part| {
+            let (name, each) = part
+                .strip_suffix("[]")
+                .map_or((part, false), |name| (name, true));
+            if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                Ok((name, each))
+            } else {
+                Err(unknown().into())
+            }
+        })
+        .collect()
+}
+
+/// Writes `value` as JSON, or what the `--jq` path `path` leads to in it, strings bare.
 fn emit(value: &Value, path: Option<&str>, out: &mut impl std::io::Write) -> Result<()> {
     let Some(path) = path else {
         writeln!(out, "{value}")?;
         return Ok(());
     };
-    let unknown = || Unsupported(format!("--jq `{path}`: only field paths and `[]`"));
     let mut found = vec![value];
-    for part in path.strip_prefix('.').ok_or_else(unknown)?.split('.') {
-        let (name, each) = part
-            .strip_suffix("[]")
-            .map_or((part, false), |name| (name, true));
-        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(unknown().into());
-        }
+    for (name, each) in steps(path)? {
         if !name.is_empty() {
             found = found
                 .into_iter()
@@ -544,7 +602,11 @@ fn emit(value: &Value, path: Option<&str>, out: &mut impl std::io::Write) -> Res
         if each {
             let mut items = Vec::new();
             for value in found {
-                items.extend(value.as_array().ok_or_else(unknown)?);
+                items.extend(
+                    value
+                        .as_array()
+                        .with_context(|| format!("--jq `{path}`: cannot iterate over {value}"))?,
+                );
             }
             found = items;
         }

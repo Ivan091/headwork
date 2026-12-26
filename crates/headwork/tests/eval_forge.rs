@@ -293,6 +293,11 @@ fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
     world.gh_refuses(&["pr", "close", "1"], "unrecognized subcommand");
     world.gh_refuses(&["pr", "view", "--web"], "unsupported");
     world.gh_refuses(&["pr", "view"], "no pull requests found");
+    world.gh_refuses(&["pr", "list", "--json", "assignees"], "unknown JSON field");
+    world.gh_refuses(
+        &["pr", "checks", "--json", "workflow"],
+        "unknown JSON field",
+    );
     std::fs::write(world.gate.join("go"), "").unwrap();
     world.commit("feature", "ok");
     world.push("feature");
@@ -311,6 +316,8 @@ fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
         "gh pr close 1",
         "--json labels",
         ".url|length",
+        "pr list --json assignees",
+        "pr checks --json workflow",
     ] {
         assert!(noted.contains(line), "{line} in {noted}");
     }
