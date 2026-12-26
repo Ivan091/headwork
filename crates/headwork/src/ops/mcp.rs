@@ -15,13 +15,15 @@ use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
+use headwork_core::loop_cycle::CycleOutcome;
 use headwork_core::numbers::is_item_tool;
 use headwork_core::{
     AskKind, CloseMode, MachineMode, MergeMode, Model, ParkCause, PermissionMode, ProjectName,
     RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{
-    Board, EVENT_ITEM_TOOL_CALL, JobRow, NewPr, NewRecap, Store, StoreError, Task, TaskId,
+    Board, CycleEnd, CycleStart, EVENT_ITEM_TOOL_CALL, JobRow, NewPr, NewRecap, Store, StoreError,
+    Task, TaskId,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +32,7 @@ use super::close::{
 };
 use super::identity::Identity;
 use super::jobs::{self, Registration};
+use super::loop_cycle::{self, LOOP_TOOL};
 use super::mcp_release::RELEASE_TOOL;
 use super::review_loop;
 use super::spawn::{SpawnRequest, pump, spawn_shaped};
@@ -99,6 +102,9 @@ const SCENE_HELP: &str = concat!(
     "The me-sim scene id the task works on (at most 100 characters, no control characters); ",
     "a second task on the same scene waits. A blank value is none on a new task and clears the scene on `plan_edit`."
 );
+
+/// The help text of `loop_cycle`'s `metric_value`.
+const METRIC_HELP: &str = "`end`: the number the loop's metric command prints now (lower is better); needed for `merged` when it has one.";
 
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
 /// still under analysis.
@@ -335,6 +341,31 @@ pub(super) const TOOLS: &[ToolDef] = &[
             object(
                 json!({ "id": { "type": "integer", "description": "Optional." } }),
                 &[],
+            )
+        },
+    },
+    ToolDef {
+        name: LOOP_TOOL,
+        description: concat!(
+            "Your improvement loop's cycle: `start` one before its change, `end` it when its pull request merged or it ",
+            "failed. A refused `start` says why, and gives the ask to put to the user when only they can clear it."
+        ),
+        schema: || {
+            object(
+                json!({
+                    "action": { "type": "string", "enum": ["start", "end"] },
+                    "pick": { "type": "string", "description": "`start`: the one change." },
+                    "why": { "type": "string", "description": "`start`." },
+                    "skipped": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "`start`: the alternatives you skipped.",
+                    },
+                    "outcome": { "type": "string", "enum": CycleOutcome::WORDS, "description": "`end`." },
+                    "pr": { "type": "string", "description": "`end`: the pull request's URL, `report`ed before; needed for `merged`." },
+                    "metric_value": { "type": "number", "description": METRIC_HELP },
+                }),
+                &["action"],
             )
         },
     },
@@ -1150,6 +1181,9 @@ impl<'a> Server<'a> {
         if REVIEWER_TOOLS.contains(&name) && !self.is_reviewer() {
             bail!("`{name}` is a reviewer lead's tool; your task is not a review");
         }
+        if name == LOOP_TOOL && !self.view().runs_loop() {
+            bail!("`{name}` is a tool of an improvement loop; your task runs none");
+        }
         if name == RELEASE_TOOL {
             return self.release(&session, role, args);
         }
@@ -1210,6 +1244,10 @@ impl<'a> Server<'a> {
             }
             "job_forget" => self.job_forget(&session, role, args),
             "migrate_list" => self.migrate_list(args),
+            LOOP_TOOL => {
+                let task = self.own_task(&session)?;
+                self.loop_cycle(&session, &task, args)
+            }
             "item_block" | "item_unblock" => self.item_tool(name, &session, args),
             backlog if backlog.starts_with("backlog_") => self.backlog_tool(backlog, args),
             other => bail!("unknown tool `{other}`"),
@@ -1931,6 +1969,75 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// `error` of a close that failed, with the ask to put to the user when a loop's lost pull request is why.
+    fn lost_at_close(&mut self, task: &Task, error: anyhow::Error) -> Result<anyhow::Error> {
+        if task.loop_spec.is_none() || !super::prs::is_unresolvable(&error) {
+            return Ok(error);
+        }
+        let ask = loop_cycle::lost_at_close(self.store, &self.env, self.git, task)?;
+        let next = ask.unwrap_or_else(|| {
+            format!(
+                "No pull request of this task is recorded there, so nothing can be counted as closed. Tell the user: either \
+                 this login has to see the repository again, or they close the released loop themselves with `headwork close {}`",
+                task.name
+            )
+        });
+        Ok(anyhow!("{error:#}. {next}"))
+    }
+
+    fn loop_cycle(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
+        let done = match text(args, "action")?.as_str() {
+            "start" => {
+                let (pick, why) = (text(args, "pick")?, text(args, "why")?);
+                let skipped = strings(args, "skipped")?.join("; ");
+                loop_cycle::start(
+                    self.store,
+                    &self.env,
+                    self.git,
+                    task,
+                    &CycleStart {
+                        task: task.id,
+                        session: Some(session),
+                        pick: pick.trim(),
+                        why: why.trim(),
+                        skipped: Some(skipped.trim()).filter(|text| !text.is_empty()),
+                    },
+                )?
+            }
+            "end" => {
+                let pr = args
+                    .get("pr")
+                    .and_then(Value::as_str)
+                    .map(parse_pr)
+                    .transpose()?;
+                let metric = args
+                    .get("metric_value")
+                    .filter(|value| !value.is_null())
+                    .map(|value| {
+                        value
+                            .as_f64()
+                            .ok_or_else(|| anyhow!("`metric_value` must be a number"))
+                    })
+                    .transpose()?;
+                loop_cycle::end(
+                    self.store,
+                    &self.env,
+                    self.git,
+                    &CycleEnd {
+                        task: task.id,
+                        session: Some(session),
+                        outcome: text(args, "outcome")?.parse()?,
+                        pr: pr.as_ref().map(|pr| pr.url.as_str()),
+                        pr_state: None,
+                        metric,
+                    },
+                )?
+            }
+            other => bail!("`action` must be `start` or `end`, not `{other}`"),
+        };
+        to_text(&done)
+    }
+
     fn store_report(&mut self, task: &Task) -> Option<String> {
         let warning = match super::outputs::store_done_outputs(self.store, &self.env, task) {
             Ok(stored) => stored
@@ -2550,7 +2657,9 @@ impl<'a> Server<'a> {
         let summary = said.unwrap_or("done").to_owned();
         let outcome = outcome_of(args)?;
         let report_warning = self.store_report(&task);
-        begin_done_close(self.store, &self.env, self.git, task.id, outcome)?;
+        if let Err(error) = begin_done_close(self.store, &self.env, self.git, task.id, outcome) {
+            return Err(self.lost_at_close(&task, error)?);
+        }
         self.store
             .record_report(task.id, session, "done", &summary, &[], None)?;
         let partial = self.record_outcome(&task, session, outcome, said)?;
@@ -2952,8 +3061,8 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::{
-        BacklogOwner, GateClass, MergeMode, Model, ParkPolicy, SANDBOX_HOST_TOOLS,
-        SANDBOX_REFUSED_TOOLS, TOOLS, TaskOutcome, Value, Words, parse_pr,
+        BacklogOwner, CycleOutcome, GateClass, LOOP_TOOL, MergeMode, Model, ParkPolicy,
+        SANDBOX_HOST_TOOLS, SANDBOX_REFUSED_TOOLS, TOOLS, TaskOutcome, Value, Words, parse_pr,
     };
 
     fn enum_sets(value: &Value, found: &mut Vec<(String, Vec<String>)>) {
@@ -2988,6 +3097,10 @@ mod tests {
             for (key, words) in found {
                 let owner_ok = key != "owner" || words == BacklogOwner::WORDS;
                 assert!(owner_ok, "{}: owner enum drifted", tool.name);
+                if tool.name == LOOP_TOOL && key == "outcome" {
+                    assert_eq!(words, CycleOutcome::WORDS, "the cycle outcomes drifted");
+                    continue;
+                }
                 if let Some((_, want)) = expected.iter().find(|(name, _)| *name == key) {
                     assert_eq!(
                         &words, want,
@@ -3016,6 +3129,7 @@ mod tests {
             "backlog_list",
             "backlog_add",
             "item_block",
+            LOOP_TOOL,
             "plan_list",
             "plan_add",
             "plan_edit",
@@ -3209,8 +3323,10 @@ impl<'a> ToolView<'a> {
         let plans = self.epic_explorer().ok().flatten().is_some();
         let analyzes = self.analyzer_task().ok().flatten().is_some();
         let releases = self.may_release();
+        let loops = self.runs_loop();
         TOOLS
             .iter()
+            .filter(|tool| loops || tool.name != LOOP_TOOL)
             .filter(|tool| releases || tool.name != RELEASE_TOOL)
             .filter(|tool| lead || !LEAD_TOOLS.contains(&tool.name))
             .filter(|tool| under_review || !REVIEWED_TOOLS.contains(&tool.name))
@@ -3243,6 +3359,14 @@ impl<'a> ToolView<'a> {
         self.identity.managed().is_some_and(|(session, _)| {
             self.own_task(session)
                 .is_ok_and(|task| super::mcp_release::may_release(self.config, &task))
+        })
+    }
+
+    /// Whether the calling session is a worker whose task runs an improvement loop, released or not.
+    fn runs_loop(&self) -> bool {
+        self.identity.managed().is_some_and(|(session, _)| {
+            self.own_task(session)
+                .is_ok_and(|task| task.loop_spec.is_some())
         })
     }
 

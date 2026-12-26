@@ -4,7 +4,7 @@ The per-feature detail that used to follow the layout tree in `CLAUDE.md`, uncha
 ladders, leads, review flows, explorations, the delivery policy, migration notes, the
 backlog, gates, jobs, park and resume hooks, and token usage.
 
-The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the worker tools (the orchestrator's tools went with the orchestrator on 2026-12-08; an explorer, a worker of kind `explore`, and a lead also get `backlog_add`; every role gets `backlog_list`) (board, inbox, item_show, item_output_add, item_output_show, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), pr_reply, recap, item_block, item_unblock, await_input, job_start,
+The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the worker tools (the orchestrator's tools went with the orchestrator on 2026-12-08; an explorer, a worker of kind `explore`, and a lead also get `backlog_add`; every role gets `backlog_list`) (board, inbox, item_show, item_output_add, item_output_show, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), pr_reply, recap, item_block, item_unblock, loop_cycle (a task with a loop only), await_input, job_start,
 job_register, job_status, job_stop, job_forget, helper_tab, worktree_add, and for a lead part_spawn and part_drop; an epic explorer also gets plan_list, plan_add, plan_edit, plan_depend, plan_undepend, plan_cancel and plan_finish, and an
 item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md`, and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
 `headwork mcp --serve`, replaced when a new build is installed; every build must keep accepting `mcp --serve`. Hot
@@ -129,9 +129,9 @@ Standing sessions have a place of their own (`docs/decisions/2026-12-23-standing
 
 A keep task's worker rules (`ops/rules.rs`) drop `## Closing yourself` and gain `## Standing session` (`STANDING_HEADING`), which every other task drops: stay open until the user releases you, one pull request per change from a new branch off fresh `origin/master`, report each, store its report and write a recap after each merge, never `done`, long work through `job_start`. The merged line for a keep task reads "headwork: PR #N merged: store its report, write a recap and wait." (`StuckCause::line`). When a keep task's pull request merges, the tick re-arms its planned review at the level of its latest review (`rearm_review_plan`), so the next pull request's first `report` with status `review` requests a review again; other tasks keep a plan only until it is used. See `docs/decisions/2026-12-19-standing-session-worker-rules.md`.
 
-Only the user makes a standing session (`ops/standing.rs`, item #134, `docs/decisions/2026-12-21-user-starts-standing-session.md`): `--keep` on `headwork backlog add|start`, `keep: true` on the console's and desk's `backlog_add` (also a `backlog_edit` field) and `backlog_start`, `task_keep` for a live task, or `keep` typed in the task's tab (`FlagPrompt::Keep`). A start stores `plan.keep` (`backlog_items.keep`, migration 0081; `ops::backlog::mark_keep`), so the first spawn and every respawn from the plan set `tasks.keep` and `task-created` logs `keep: true`, followed by the event `keep-set` (`via` `start`, the actor in the event). The live paths call `Store::set_task_keep` (event `keep-set` with `via`: `console`, `desk`, `cli` or `tab`) and mark the rules of the live session unseen, so its next prompt gets `## Standing session`; the typed `keep` reply carries that section. `standing::check_may_keep` refuses every actor but the user, the console and the desk with the rule `keep-not-user` (a worker, a lead's part, a reviewer, the item runner and the tick; the worker tools have no `keep` field), and `keep` is refused with `close` `silent` (a start with a planned `close` of `silent`, `task_keep` and the typed word on a silent task). A live task is also refused when it is a part or a review task (`standing::keep_refusal`) and when `[standing] max` sessions already live (`Store::set_task_keep`). `backlog edit --keep on|off` edits the plan; the worker's `plan_add`, `plan_edit` and `analysis_brief` have no `keep`. A release clears it as before. An item's loop (`backlog_items.loop_goal`, `loop_max_cycles`, `loop_metric`; only the store sets it) is copied to the task spawned for the item, not to its own analyzer or epic explorer, and such a task gets `keep` at spawn (a release still clears it).
+Only the user makes a standing session (`ops/standing.rs`, item #134, `docs/decisions/2026-12-21-user-starts-standing-session.md`): `--keep` on `headwork backlog add|start`, `keep: true` on the console's and desk's `backlog_add` (also a `backlog_edit` field) and `backlog_start`, `task_keep` for a live task, or `keep` typed in the task's tab (`FlagPrompt::Keep`). A start stores `plan.keep` (`backlog_items.keep`, migration 0081; `ops::backlog::mark_keep`), so the first spawn and every respawn from the plan set `tasks.keep` and `task-created` logs `keep: true`, followed by the event `keep-set` (`via` `start`, the actor in the event). The live paths call `Store::set_task_keep` (event `keep-set` with `via`: `console`, `desk`, `cli` or `tab`) and mark the rules of the live session unseen, so its next prompt gets `## Standing session`; the typed `keep` reply carries that section. `standing::check_may_keep` refuses every actor but the user, the console and the desk with the rule `keep-not-user` (a worker, a lead's part, a reviewer, the item runner and the tick; the worker tools have no `keep` field), and `keep` is refused with `close` `silent` (a start with a planned `close` of `silent`, `task_keep` and the typed word on a silent task). A live task is also refused when it is a part or a review task (`standing::keep_refusal`) and when `[standing] max` sessions already live (`Store::set_task_keep`). `backlog edit --keep on|off` edits the plan; the worker's `plan_add`, `plan_edit` and `analysis_brief` have no `keep`. A release clears it as before. An item's loop (`backlog_items.loop_goal`, `loop_max_cycles`, `loop_metric`; the user's answer to the ask headed `Loop goal` of a stopped loop changes `loop_goal` and clears `loop_metric`, nothing else sets them yet) is copied to the task spawned for the item, not to its own analyzer or epic explorer, and such a task gets `keep` at spawn (a release still clears it).
 
-Only the user releases a standing session (`ops/standing.rs`, item #830): `headwork close <name>` from a plain terminal, the console's or desk's `task_close` (actor `console` or `desk`, after the user's go), or `release` typed in its tab (`FlagPrompt::Release` beside `silent`, `confirm` and `merge auto`). Each clears `tasks.keep` (`Store::clear_task_keep`, event `keep-cleared` with `via`: `cli`, `console`, `desk` or `tab`) and marks the rules of the task's live session unseen, so its next prompt gets the plain worker rules. `close` and `task_close` of a keep task then run the ordinary checked close (`close::begin_checked_close`, the user's close counting as a lead's go) instead of the force-close they run on other tasks, unless the task has no session to finish it (queued, failed, interrupted, parked), which closes as any user's close does; `--force` and a forced `task_close` do not release (they act only on a task stuck in closing); an open pull request, ask, job, live part or missing report refuses with its usual reason, `keep` stays cleared, and the reply says the session now finishes with `done` and that a second `headwork close` closes it unchecked. The typed `release` only clears `keep`: its hook reply carries the filled `## Closing yourself` section and no rules render in that reply, so a rules change in the same prompt reaches the session at its next prompt as plain worker rules. A worker's own close (`close_own`, `done`), the Stop hook and the tick never clear `keep`: `standing::release` refuses every actor but the user, the console and the desk, and a worker's close of its own keep task is refused "a standing session is released by the user". See `docs/decisions/2026-12-19-user-releases-standing-session.md`.
+Only the user releases a standing session (`ops/standing.rs`, item #830): `headwork close <name>` from a plain terminal, the console's or desk's `task_close` (actor `console` or `desk`, after the user's go), `release` typed in its tab (`FlagPrompt::Release` beside `silent`, `confirm` and `merge auto`), or `Release the loop` picked in the ask of a stopped loop ("Improvement loops"). Each clears `tasks.keep` (`Store::clear_task_keep`, event `keep-cleared` with `via`: `cli`, `console`, `desk`, `tab`, or `ask` for the ask of a stopped loop) and marks the rules of the task's live session unseen, so its next prompt gets the plain worker rules. `close` and `task_close` of a keep task then run the ordinary checked close (`close::begin_checked_close`, the user's close counting as a lead's go) instead of the force-close they run on other tasks, unless the task has no session to finish it (queued, failed, interrupted, parked), which closes as any user's close does; `--force` and a forced `task_close` do not release (they act only on a task stuck in closing); an open pull request, ask, job, live part or missing report refuses with its usual reason, `keep` stays cleared, and the reply says the session now finishes with `done` and that a second `headwork close` closes it unchecked. The typed `release` and the loop's ask only clear `keep` and start no close; the typed one's hook reply carries the filled `## Closing yourself` section and no rules render in that reply, so a rules change in the same prompt reaches the session at its next prompt as plain worker rules. A worker's own close (`close_own`, `done`), the Stop hook and the tick never clear `keep`: `standing::release` refuses every actor but the user, the console and the desk, and a worker's close of its own keep task is refused "a standing session is released by the user". See `docs/decisions/2026-12-19-user-releases-standing-session.md`.
 Leads (`docs/leads.md`) start with L1: a task's shape (`core/src/lead.rs`: `Lead`, `Part { parent }`, `Plain`, from
 `tasks.parent_id` and `tasks.lead`, migration 0013), `[leads]` (`part_title`), a
 part waiting behind its lead in the queue, a lead's `done` refused while a part is not
@@ -313,6 +313,63 @@ A wait that sees its pull request merged or closed writes that state to the task
 `core::wait::refusal` what a refused `gh pr merge` means, and reads the merge rules through `guard::merge_ask`. The host
 calls are `GitHost::merge_pr` and `GitHost::has_workflows` (the latter lists `actions/workflows` and counts only files
 under `.github/workflows/`).
+
+## Improvement loops
+
+A task with a loop (`tasks.loop_goal`) works in cycles, one change and at most one pull request each. Its session calls the
+MCP tool `loop_cycle` (listed only for such a task): `start` with `pick`, `why` and the `skipped` alternatives, `end` with
+`outcome` (`merged`, `failed`, `reverted`, `abandoned`), `pr` and `metric_value`. Each cycle is a row of `loop_cycles`,
+numbered per item. A start and an end each log `loop-cycle` (`step`), and the cycle has one `decision` output on the ticket:
+`Cycle N: <pick> because <why>, skipped <alternatives>; outcome <...>`, stored at the start and replaced at the end.
+
+`Store::start_loop_cycle` reads the facts and writes the row in one transaction; `core::loop_cycle::check_start` decides. It
+refuses (event `loop-cycle-refused`), in this order, when:
+
+| Refusal | Passes when |
+|---|---|
+| the user released the task | never |
+| the machine is not `normal`, or dispatch is paused | the user resumes it |
+| the last cycle is still open | it is ended |
+| `loop_max_cycles` are used up | never; the loop reports and waits |
+| the last `[loop] max_failed` (3) cycles did not merge | the user answers |
+| the loop has a metric and the last `[loop] plateau` (5) cycles gave no lower one than the best merged cycle before them; a cycle that did not merge or gave none counts | the user answers |
+| a pull request of the loop is open: the task's, its parts', or an earlier task's of the item | it merges or closes |
+| `[loop] max_cycles_per_day` (12) cycles started in the last 24 hours | the oldest is a day old |
+
+0 turns a `[loop]` limit off. When nothing the store holds refuses the start, or only an open pull request does,
+`ops/loop_cycle.rs` first asks the git host about the loop's pull requests; in an outage the start is refused.
+
+A pull request or repository the host cannot resolve (it was deleted, or this login lost it) does not fail that lookup. When
+recorded open ones are lost and hold the loop, the start marks their rows (`prs.lost_at`, with the block's note and the
+question), blocks the item as `decision` and gives an ask headed `Loop PR` that names them all. `Count it as closed` closes the
+rows (`prs.written_off_at`, event `loop-pr-closed`) and takes the block off, as the user's own unblock does; `Release the loop`
+does both and releases the session. When the host resolves one again, its row is the host's once more. A `done` that fails on
+a lost pull request of a loop gives the same ask, since a released loop starts no cycle that would. With only the repository
+lost and nothing recorded, the cycle starts with a `warning` (event `loop-repository-lost`). What the plain lookup of every
+close and the tick makes of a row the user wrote off is in `docs/decisions/2026-12-26-lost-pull-requests-written-off.md`.
+
+A start first takes off a block of the loop's own whose cause is settled, whatever it comes to. When the task begins to close, a
+block of the loop's own goes too (`task_ended`), so the item finishes with the task.
+
+`core::loop_cycle::check_end` decides an end, which works while the loop is released or paused too. It needs an open cycle, a
+finite metric and, when `pr` is given, a pull request that a task of the loop reported. `merged` also needs `pr`, the git
+host calling it merged, no earlier cycle that ended as merged with it, and `metric_value` when the loop has a metric.
+
+The two refusals that wait for an answer are a stop (`LoopStop`). The refused start records it on the last cycle
+(`stop_reason`, `stop_note`) and blocks the item as `decision` with that note, unless something else blocks it; from then on
+the stop stands whatever the limits say. The refusal gives the ask: header `Loop`, a question to repeat word for word that
+names the item, the cycle and the reason, and the options `Go on`, `Change the goal` and `Release the loop`. The `PostToolUse`
+hook acts on the answer (`loop_cycle::record_answers`) when question and options are those:
+
+- `Go on` sets `continued_at` on that cycle, from which both streaks count anew (event `loop-continued`), and takes the stop's
+  block off the item. The user's own unblock of that block does the same; a worker's `item_unblock` does not.
+- `Change the goal` leaves the stop (event `loop-goal-wanted`) until an ask headed `Loop goal` is answered. The answer becomes
+  `loop_goal` of the task and the item, their `loop_metric` is cleared, and the loop goes on.
+- `Release the loop` clears `keep`, even when the stop was cleared meanwhile. Every release takes the loop's own block off the
+  item (`Store::clear_task_keep`), whether picked here, typed, or by a close.
+
+The user's own words, another question or other options change nothing. The reasons are in
+`docs/decisions/2026-12-26-loop-cycles.md`.
 
 ## Numbers
 

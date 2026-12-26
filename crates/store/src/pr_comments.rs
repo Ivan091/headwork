@@ -464,21 +464,22 @@ impl Store {
         actor: Actor,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let (state, merged_at, checked_at): (String, Option<String>, Option<String>) = tx
-            .query_row(
-                "SELECT state, merged_at, checked_at FROM prs WHERE id = ?1",
+        let (state, merged_at, checked_at, lost): (String, Option<String>, Option<String>, bool) =
+            tx.query_row(
+                "SELECT state, merged_at, checked_at, lost_at IS NOT NULL OR written_off_at IS NOT NULL
+                 FROM prs WHERE id = ?1",
                 params![pr_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
         let over = host.state != "open";
         let over_at = host.merged_at.or(host.closed_at);
         let merged_differs = host.state == "merged" && merged_at.as_deref() != host.merged_at;
         let undated = over && checked_at.is_none() && over_at.is_some();
-        if state == host.state && !merged_differs && !undated {
+        if state == host.state && !merged_differs && !undated && !lost {
             return Ok(false);
         }
         tx.execute(
-            "UPDATE prs SET state = ?2, merged_at = COALESCE(?3, merged_at),
+            "UPDATE prs SET state = ?2, merged_at = COALESCE(?3, merged_at), lost_at = NULL, written_off_at = NULL,
                  checked_at = CASE WHEN ?4 IS NULL THEN checked_at ELSE ?4 END WHERE id = ?1",
             params![
                 pr_id,

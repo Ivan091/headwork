@@ -174,6 +174,12 @@ pub enum StoreError {
     /// Stored loop columns do not make a loop.
     #[error("stored loop: {0}")]
     BadLoopSpec(#[from] headwork_core::backlog::LoopSpecError),
+    /// The task runs no improvement loop, or works on no single item to count its cycles on.
+    #[error("task `{0}` runs no improvement loop on one backlog item")]
+    NotALoop(String),
+    /// The open cycle of a loop cannot end as asked.
+    #[error("loop cycle: {0}")]
+    LoopEnd(#[from] headwork_core::loop_cycle::EndRefusal),
     /// A backlog item cannot be written as it is.
     #[error("backlog item: {0}")]
     InvalidBacklogItem(#[source] headwork_core::backlog::BacklogError),

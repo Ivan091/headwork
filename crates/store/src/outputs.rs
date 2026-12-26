@@ -430,7 +430,7 @@ pub(crate) fn add_output_in(
     add_output_with(tx, new, Replaces::ByKind, actor)
 }
 
-fn add_output_with(
+pub(crate) fn add_output_with(
     tx: &Connection,
     new: &NewOutput<'_>,
     rule: Replaces,

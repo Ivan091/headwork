@@ -320,7 +320,8 @@ const CONSOLE_TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_unblock",
-        description: "Take a blocked item back to where it was.",
+        description: "Take a blocked item back to where it was. On an improvement loop's own block it is the user's answer: the \
+                      loop goes on, a pull request the git host cannot resolve counts as closed.",
         schema: item_only,
     },
     ToolDef {

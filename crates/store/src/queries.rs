@@ -30,7 +30,7 @@ pub const EVENT_LAUNCH_RETRY: &str = "launch-retry";
 pub const EVENT_FLAGS_SET: &str = "flags-set";
 
 /// The event the user's release of a standing session logs when it clears the task's `keep`, with `via`: how the user
-/// released it (`cli`, `console`, `desk` or `tab`).
+/// released it (`cli`, `console`, `desk`, `tab`, or `ask` for the ask of a stopped loop).
 pub const EVENT_KEEP_CLEARED: &str = "keep-cleared";
 
 /// The event the user's start or typed word logs when it sets a task's `keep`, with `via` (`start`, `cli`, `console`,
@@ -229,6 +229,42 @@ pub(crate) fn insert_event(
     Ok(())
 }
 
+/// Clears a task's `keep` inside a transaction, as [`Store::clear_task_keep`] says; returns whether it was set.
+pub(crate) fn clear_keep_in(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    via: &str,
+    actor: Actor,
+) -> Result<bool, StoreError> {
+    let keep: Option<bool> = tx
+        .query_row(
+            "SELECT keep FROM tasks WHERE id = ?1",
+            params![task.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(keep) = keep else {
+        return Err(StoreError::UnknownTask(task.0));
+    };
+    if !keep {
+        return Ok(false);
+    }
+    tx.execute("UPDATE tasks SET keep = 0 WHERE id = ?1", params![task.0])?;
+    tx.execute(
+        "UPDATE sessions SET rules_seen = 0 WHERE task_id = ?1 AND state = 'live'",
+        params![task.0],
+    )?;
+    insert_event(
+        tx,
+        actor,
+        Some(task),
+        None,
+        EVENT_KEEP_CLEARED,
+        &serde_json::json!({ "via": via }),
+    )?;
+    Ok(true)
+}
+
 fn parts_of(conn: &Connection, lead: TaskId) -> Result<Vec<TaskId>, StoreError> {
     Ok(conn
         .prepare("SELECT id FROM tasks WHERE parent_id = ?1 ORDER BY id")?
@@ -314,7 +350,7 @@ pub(crate) fn load_task(conn: &Connection, id: TaskId) -> Result<Task, StoreErro
     .into_task()
 }
 
-fn machine_mode(conn: &Connection) -> Result<MachineMode, StoreError> {
+pub(crate) fn machine_mode(conn: &Connection) -> Result<MachineMode, StoreError> {
     let mode: String = conn.query_row("SELECT mode FROM machine WHERE id = 1", [], |row| {
         row.get(0)
     })?;
@@ -644,7 +680,8 @@ impl Store {
         load_task(&self.conn, id)
     }
 
-    /// Clears a task's `keep`, logging [`EVENT_KEEP_CLEARED`] with `via`, and marks the rules of its live session unseen,
+    /// Clears a task's `keep` and takes a block of its own loop off the item, since a released loop has nothing left to decide;
+    /// logs [`EVENT_KEEP_CLEARED`] with `via`, and marks the rules of its live session unseen,
     /// so the session's next prompt gets the plain worker rules (with `Closing yourself`). Returns whether it was set; a
     /// task already without `keep` is left alone and logs nothing. Who may call it is the caller's check: only the user
     /// releases a standing session.
@@ -659,34 +696,12 @@ impl Store {
         actor: Actor,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let keep: Option<bool> = tx
-            .query_row(
-                "SELECT keep FROM tasks WHERE id = ?1",
-                params![task.0],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(keep) = keep else {
-            return Err(StoreError::UnknownTask(task.0));
-        };
-        if !keep {
-            return Ok(false);
+        let was_set = clear_keep_in(&tx, task, via, actor)?;
+        if was_set {
+            crate::loop_cycles::lift_block_of_released(&tx, task, actor)?;
         }
-        tx.execute("UPDATE tasks SET keep = 0 WHERE id = ?1", params![task.0])?;
-        tx.execute(
-            "UPDATE sessions SET rules_seen = 0 WHERE task_id = ?1 AND state = 'live'",
-            params![task.0],
-        )?;
-        insert_event(
-            &tx,
-            actor,
-            Some(task),
-            None,
-            EVENT_KEEP_CLEARED,
-            &serde_json::json!({ "via": via }),
-        )?;
         tx.commit()?;
-        Ok(true)
+        Ok(was_set)
     }
 
     /// Sets a task's `keep`, logging [`EVENT_KEEP_SET`] with `via`, and marks the rules of its live session unseen, so the

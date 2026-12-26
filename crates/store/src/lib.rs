@@ -16,6 +16,7 @@ mod history;
 mod holds;
 mod hooks;
 mod items;
+mod loop_cycles;
 mod loop_spec;
 mod migrate;
 #[cfg(test)]
@@ -96,6 +97,11 @@ pub use hooks::{
     EVENT_WOULD_DENY, HookSession, RulesVersion, SupersedeReason, TurnSoFar,
 };
 pub use items::{EVENT_ITEM_RUNNER_ERROR, EVENT_ITEM_RUNNER_OK, ITEM_CLAIM_REASON, ItemClaim};
+pub use loop_cycles::{
+    Continued, CycleEnd, CycleStart, EVENT_LOOP_CONTINUED, EVENT_LOOP_CYCLE,
+    EVENT_LOOP_CYCLE_REFUSED, EVENT_LOOP_GOAL_WANTED, EVENT_LOOP_PR_CLOSED, LoopCycle, LostHold,
+    StandingStop, StartOutcome, StopBlock,
+};
 pub use migrate::{MIGRATIONS, Migration, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use needs_you::{

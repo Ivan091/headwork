@@ -1701,11 +1701,16 @@ pub fn unblock(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 /// in progress, and a plain item then spawns its task from its stored plan ([`spawn_planned`]). A spawn that fails after the
 /// unblock is said in [`Change::spawn_failed`]; the item stays in progress.
 ///
+/// The user's unblock of an item that its loop's stop blocked lets the loop go on ([`super::loop_cycle::unblocked_by_user`]).
+///
 /// # Errors
 ///
 /// As [`move_item`].
 pub fn approve_item(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let analysis = store.analysis_blocked(id)?;
+    if super::loop_cycle::unblocked_by_user(store, env, id)? {
+        return Ok(changed(&[store.backlog_item(id)?]));
+    }
     let mut change = move_item(store, env, None, id, Target::Unblock, None)?;
     if analysis {
         start_analyzed(store, env, id, &mut change)?;

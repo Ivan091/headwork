@@ -1591,6 +1591,9 @@ pub(crate) fn task_ended(
     to: TaskState,
     actor: Actor,
 ) -> Result<(), StoreError> {
+    if to == TaskState::Closing {
+        lift_loop_block(tx, task, actor)?;
+    }
     let in_progress = linked_ids(tx, task.id, ItemStatus::InProgress)?;
     let done = linked_ids(tx, task.id, ItemStatus::Done)?;
     let blocked = linked_ids(tx, task.id, ItemStatus::Blocked)?;
@@ -1656,6 +1659,17 @@ pub(crate) fn task_ended(
         }
     }
     Ok(())
+}
+
+/// Takes a block that the loop of `task`, now closing, put on its item off, so the item ends with the task.
+///
+/// Nobody is left to act on the answer, and once the task is closed the unblock would send the item back to the backlog. A move
+/// the guard refuses leaves the block, and never fails the end.
+fn lift_loop_block(tx: &Transaction<'_>, task: &Task, actor: Actor) -> Result<(), StoreError> {
+    match crate::loop_cycles::lift_block_of_released(tx, task.id, actor) {
+        Err(StoreError::BacklogRefused { .. }) => Ok(()),
+        outcome => outcome,
+    }
 }
 
 /// How a task that reached `to` ended, and the summary a forced close puts in the block note.

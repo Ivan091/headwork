@@ -2267,6 +2267,7 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         EVENT_TOOL,
         &tool_used(tool, call.input.get("tool_input")),
     )?;
+    let mut loop_told = None;
     if tool == "AskUserQuestion" {
         let response = call
             .input
@@ -2307,6 +2308,12 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
                     &response,
                 )?;
             }
+            loop_told = super::loop_cycle::record_answers(
+                store,
+                &call.session.id,
+                task,
+                &answered(asked, &response),
+            )?;
             if close_kept(asked, &response) {
                 store.append_event(
                     Actor::Hook,
@@ -2333,7 +2340,26 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             note(store, call, &json!({ "blocked-state": error.to_string() }))?;
         }
     }
-    Ok(HookReply::default())
+    Ok(loop_told.map_or_else(HookReply::default, |text| {
+        HookReply::context(HookEvent::PostToolUse, &text)
+    }))
+}
+
+/// The questions of an ask that got an answer.
+fn answered(asked: &Value, response: &Value) -> Vec<super::loop_cycle::Answered> {
+    let answers = response.get("answers");
+    questions(asked)
+        .into_iter()
+        .filter_map(|(question, header, options)| {
+            let answer = answers?.get(&question)?.as_str()?.to_owned();
+            Some(super::loop_cycle::Answered {
+                question,
+                header,
+                options,
+                answer,
+            })
+        })
+        .collect()
 }
 
 /// What a background `Agent` call's response holds: its status, or the text the harness shows the model.

@@ -230,6 +230,7 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | any open item with no live task | `blocked` (`paused`) | user (`backlog block --reason paused --note "<why>"`); never a worker (`item_block` does not offer it); a blocked item may be paused too, and its earlier block is kept in the event (see Paused) |
 | `blocked` (`paused`) | the block before the pause, else the status before | user (`backlog unblock`); a worker's `item_unblock` and headwork are refused (`PausedByUser`) |
 | `blocked` (`depends`, `dep_cancelled`) | `blocked` (`dep_paused`), and back | headwork only, keeping the status before the block (section 11) |
+| `blocked` by its improvement loop | the status before | user (`backlog unblock`), as the answer to what the block asks: a stopped loop goes on, a pull request the git host cannot resolve counts as closed (`docs/internals.md`, "Improvement loops"); a worker's `item_unblock` answers nothing |
 | `blocked` | the status before; but `backlog` for any block but a dependency one that came from `in_progress` when no live task is linked (not an epic, not an analysis block) | user (`backlog unblock`), worker on its own item (`item_unblock`, its own task is live, so it returns to `in_progress`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
 | `blocked` (`task_lost`, `partial`) | `in_progress` | user, headwork: a respawn |
 | `blocked` (`task_lost`, `partial`) | `backlog` (an epic: `in_progress`) | user (`backlog unblock`) with no live task: the item starts again as any in the backlog, a plain item by its go or `backlog start`, an epic's child, a re-plan too, by its runner |
@@ -482,9 +483,9 @@ Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (l
 | Field | Set by | Never set |
 |---|---|---|
 | `keep` (migration 0081): the item's task starts as a standing session | the user: `backlog add --keep`, `backlog start --keep`, `backlog edit --keep on\|off`, the console's and desk's `backlog_add`, `backlog_edit` and `backlog_start`; `plan_add`, `plan_edit` and `analysis_brief` have no such field, and `plan_list`, `item_show` and `backlog show` read it | a plain task |
-| `loop_goal` (migration `20261226t0235_loop_spec`): what the task's improvement loop works towards | nothing but the store sets it yet | the item's own analyzer and epic explorer do not take it |
+| `loop_goal` (migration `20261226t0235_loop_spec`): what the task's improvement loop works towards | the user's answer to the ask headed `Loop goal` of a stopped loop; nothing else sets it yet | the item's own analyzer and epic explorer do not take it |
 | `loop_max_cycles` (migration `20261226t0235_loop_spec`): the most cycles the loop runs | nothing but the store sets it yet | the item's own analyzer and epic explorer do not take it |
-| `loop_metric` (migration `20261226t0235_loop_spec`): the command that measures the goal | nothing but the store sets it yet | the item's own analyzer and epic explorer do not take it |
+| `loop_metric` (migration `20261226t0235_loop_spec`): the command that measures the goal | nothing but the store sets it yet; the user's answer to `Loop goal` clears it | the item's own analyzer and epic explorer do not take it |
 
 ### Spawn: the epic's analyzer
 
@@ -1386,8 +1387,8 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
   several stores nothing). Title: the question on one line; body: question, options and `Answer: <choice>`; `meta`: `ask`,
   `kind`, `topic`, `options`, `answer`, `channel` (`dialog` for an ask asked in a session's own dialog, else the answering
   actor: `user`, `hook`) and `answered_at`. Only `question` and `review` asks count; permission and tool asks
-  and answers that headwork settled itself (`headwork: ...`) leave none. One row per ask, and decisions never replace one
-  another by title. Long-form decisions stay in `docs/decisions/*.md`; a session that records one stores a `decision` output
+  and answers that headwork settled itself (`headwork: ...`) leave none. One row per ask, and the decisions of answered
+  asks never replace one another by title; the grill's answers, `Proposals` and a loop's cycles are rebuilt under theirs. Long-form decisions stay in `docs/decisions/*.md`; a session that records one stores a `decision` output
   with `item_output_add {kind: "decision", path: "docs/decisions/<file>.md"}`, so the ticket only indexes it.
 - **Reviews.** `Store::move_review` fills `summary` and `outcome` when a review ends (done, cancelled or failed, so
   `review_finish`, a cancel by the close or the user and a failed reviewer all count) and stores a `review_summary` output

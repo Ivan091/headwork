@@ -15,7 +15,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | shown name | What the Claude app lists and the default tab title shows: the slug (`i878-short-names`), or `<project>-<slug>` when a live task of another project has that slug. Stored in `sessions.rc_name` at spawn; the CLI also takes a bare slug when it is unambiguous (`docs/decisions/2026-12-19-short-session-names.md`). Slugs start `a<id>` for an analyzer, `i<id>` for a build task, `e<epic>-<child>` for a child. |
 | standing session | A task whose `keep` flag is on: it stays open across many pull requests until the user releases it, and its rules carry `## Standing session` instead of `## Closing yourself`. |
 | keep (verb) | The user making a task a standing session: `--keep` on `headwork backlog add|start`, `keep: true` on the console's or desk's `backlog_add` and `backlog_start`, `task_keep` for a live task after the user's go, or `keep` typed in the task's tab. It sets `keep` (event `keep-set`, with `via`); a worker never does (`keep-not-user`), and `keep` is refused with `close` `silent`. |
-| release (a session) | The user ending a standing session: `headwork close <name>`, the console's or desk's `task_close` after the user's go, or `release` typed in its tab. It clears `keep` (event `keep-cleared`); `close` and `task_close` then run the checked close, and a worker never releases one. |
+| release (a session) | The user ending a standing session: `headwork close <name>`, the console's or desk's `task_close` after the user's go, `release` typed in its tab, or `Release the loop` picked in the ask of a stopped improvement loop. It clears `keep` (event `keep-cleared`); `close` and `task_close` then run the checked close, and a worker never releases one. |
 | headwork release | A published version of headwork, and making one: `headwork release`, the `release` tool (`docs/autoupdate.md`). What a typed `release` means is in "Words with several meanings". |
 | part | A session a task starts as a tab (`part_spawn`), slug `<task>-<part>`. A part has no parts of its own. It is not a child item. |
 | kind | A free-text word on a task. `code` is the default for an item and a planned epic child; `spawn` without `--kind` uses `task`, a kind with no special treatment. `explore` is read-only and writes a report. `silent` closes without asking. `review` is a reviewer part. Main-only kinds run in the main checkout with no PR. |
@@ -66,6 +66,9 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 | WIP limit | A per-column cap (`headwork limit`); In progress is seeded to 5. It limits only the runners. There are no session caps any more. |
 | dispatch pause | Nothing new starts and nothing stopped comes back; live work keeps running. |
 | runners | Item runner, epic runner, analysis runner. |
+| improvement loop | A standing session with a `loop_goal`, which works in cycles until the user releases it (`docs/internals.md`, "Improvement loops"). |
+| stop (of a loop) | A refused cycle start that stands until the user answers: too many cycles in a row without a merge, or without a better metric. |
+| cycle (of a loop) | One change of an improvement loop, from `loop_cycle` `start` to `end`, with at most one pull request. |
 | tick | The reconcile loop: a full pass every 300 s, a fast pass every 60 s. A tick condition is a standing condition it reports. |
 | close | The checked end of a task: session, pane, process tree and worktree removed and verified. |
 | drop / cancel (task) | `task_drop` and `task_cancel` (console tools) both drop the task and close it; they differ only in the reason recorded (`task_drop` takes one, default "dropped from the console"). |
