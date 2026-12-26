@@ -53,7 +53,7 @@ pub enum LoopTurn {
     Next,
     /// The cycle with this number never ended.
     Open(u32),
-    /// Something holds the next cycle: the pause, the machine, a limit, a stop or a block.
+    /// Something holds the next cycle: the pause, the machine, a limit, a stop, an open pull request or a block.
     Held,
 }
 
@@ -165,9 +165,14 @@ impl StuckCause {
         if facts.background_wait {
             return Self::BackgroundWait;
         }
+        let settled = if facts.loop_turn.is_some() {
+            facts.open_pr.is_none()
+        } else {
+            facts.merged_pr.is_some()
+        };
         let review = facts
             .review
-            .and_then(|review| Self::of_review(review, facts.merged_pr.is_some()));
+            .and_then(|review| Self::of_review(review, settled));
         let waiting = matches!(
             review,
             Some(Self::ReviewRunning(_) | Self::ReviewerWaitsOnLead(_))
@@ -204,6 +209,9 @@ impl StuckCause {
             }
             if facts.open_pr_checks == Some(ChecksState::Failing) {
                 return Self::PrChecksFailing(number);
+            }
+            if let Some(LoopTurn::Open(n)) = facts.loop_turn {
+                return Self::CycleOpen(n);
             }
             return Self::PrOpen(number);
         }
@@ -1053,13 +1061,39 @@ mod tests {
                 open_pr: Some(9),
                 ..facts
             };
-            assert_eq!(StuckCause::of(&open), StuckCause::PrOpen(9), "{turn:?}");
+            let expected = match turn {
+                LoopTurn::Open(n) => StuckCause::CycleOpen(n),
+                LoopTurn::Next | LoopTurn::Held => StuckCause::PrOpen(9),
+            };
+            assert_eq!(StuckCause::of(&open), expected, "{turn:?} with an open PR");
         }
         let plain = StuckFacts {
             merged_pr: Some(4),
             ..StuckFacts::default()
         };
         assert_eq!(StuckCause::of(&plain), StuckCause::PrMerged(4));
+    }
+
+    #[test]
+    fn a_loop_counts_a_review_result_only_while_its_pull_request_is_open() {
+        let done = StuckFacts {
+            review: Some(ReviewView {
+                id: 7,
+                state: ReviewState::Done,
+                has_part: true,
+                as_reviewer: false,
+            }),
+            loop_turn: Some(LoopTurn::Next),
+            ..StuckFacts::default()
+        };
+        assert_eq!(StuckCause::of(&done), StuckCause::NextCycle);
+        let open = StuckFacts {
+            merged_pr: Some(4),
+            open_pr: Some(9),
+            loop_turn: Some(LoopTurn::Open(2)),
+            ..done
+        };
+        assert_eq!(StuckCause::of(&open), StuckCause::ReviewFinished(7));
     }
 
     #[test]

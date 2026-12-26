@@ -705,6 +705,35 @@ fn the_loop_turn_says_whether_the_next_cycle_may_start() {
 }
 
 #[test]
+fn a_block_of_somebody_elses_holds_the_loop_turn() {
+    let mut w = world(None, None);
+    let target = Target::Blocked {
+        reason: BlockReason::Event,
+        note: Some("the release".to_owned()),
+    };
+    let block = BacklogMove::new(target, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(w.item, &block).unwrap();
+    let turn = |w: &World| w.store.loop_turn(w.task, LIMITS).unwrap();
+    assert_eq!(turn(&w), Some(LoopTurn::Held), "no cycle open");
+    w.start();
+    assert_eq!(turn(&w), Some(LoopTurn::Held), "a cycle open");
+}
+
+#[test]
+fn a_recorded_stop_holds_the_loop_turn_on_an_unblocked_item_too() {
+    let mut w = world(None, None);
+    w.fail(3);
+    w.stopped();
+    let unblock = BacklogMove::new(Target::Unblock, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(w.item, &unblock).unwrap();
+    assert_eq!(w.block(), None, "unblocked");
+    assert_eq!(
+        w.store.loop_turn(w.task, LIMITS).unwrap(),
+        Some(LoopTurn::Held)
+    );
+}
+
+#[test]
 fn a_task_that_is_not_a_kept_loop_has_no_loop_turn() {
     let mut w = world(None, None);
     let other = new_task(&mut w.store, &w.config, "plain", TaskShape::Lead, None);

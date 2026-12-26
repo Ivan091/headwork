@@ -1804,6 +1804,18 @@ fn unknown_sessions_are_left_alone() {
 
 const SIZE_MARGIN_PERCENT: usize = 3;
 
+/// The rules of a loop's size case hold the loop section and not the lead's scope, so the size measured is no pointer's.
+fn assert_loop_rules(label: &str, text: &str) {
+    if !label.ends_with(" loop") {
+        return;
+    }
+    assert!(text.contains("## Improvement loop"), "{label}: {text}");
+    assert!(
+        !text.contains("You are the lead of this task"),
+        "{label}: {text}"
+    );
+}
+
 const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\\"]";
 
 #[test]
@@ -1882,6 +1894,7 @@ fn every_role_text_stays_three_percent_under_the_hook_limit() {
             analyzer,
         };
         let text = files.render(Role::Worker, &w.config, live_exe, Some(&card));
+        assert_loop_rules(label, &text);
         sizes.push((label.to_owned(), text.len()));
     }
     let limit = CONTEXT_LIMIT * (100 - SIZE_MARGIN_PERCENT) / 100;

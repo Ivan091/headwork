@@ -8579,6 +8579,26 @@ mod quiet_stage {
     }
 
     #[test]
+    fn a_loop_told_three_times_with_no_cycle_moving_gets_no_further_line() {
+        let mut w = world();
+        let (task, _, surface) = quiet_session(&mut w, "sand");
+        make_loop(&mut w, &task);
+        sql_for(
+            &w,
+            &format!(
+                "INSERT INTO events (at, actor, task_id, type, data)
+                 SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'tick', {}, 'nudge', '{{\"cause\":\"next-cycle\"}}'
+                 FROM (VALUES (1), (2), (3))",
+                task.id.0
+            ),
+        );
+        after(&mut w, 21);
+        run_tick(&mut w);
+        let lines = typed(&w, &surface);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
     fn no_next_cycle_line_for_a_plain_standing_task_a_pause_or_an_open_pull_request() {
         for case in ["standing", "paused", "open-pr"] {
             let mut w = world();

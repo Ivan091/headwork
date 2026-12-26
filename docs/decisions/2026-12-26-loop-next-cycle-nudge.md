@@ -12,4 +12,9 @@
   told nothing would stand still unasked.
 - **Any block of the item holds the nudge**, not only the loop's own: somebody waits on an answer or an event.
 - **The goal is in the rules**, as `item_show` does not give it; `loop_cycle` `start` answers with the current one.
+- **Three lines without a cycle moving, then only the push.** A start or an end that keeps failing (`gh` logged out) would
+  otherwise be asked for every 20 minutes for good.
+- **A loop drops the lead's scope and parts sections.** It picks its own work and confirms no scope, and the rules would not
+  fit the hook limit with them.
+- **A finished review tells a standing session to carry on**, not to call `done`.
 - **The loop section overrides one clause of `## Standing session`** (wait for the next ask) instead of repeating the rest.

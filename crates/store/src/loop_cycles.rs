@@ -620,11 +620,32 @@ impl Store {
             Err(StartRefusal::CycleOpen(n)) => LoopTurn::Open(n),
             Err(_) => LoopTurn::Held,
         };
-        Ok(Some(if blocked_now(&self.conn, loaded.item)?.is_some() {
-            LoopTurn::Held
-        } else {
-            turn
-        }))
+        let settled = matches!(
+            own_block(&self.conn, Some(task), loaded.item, &loaded.cycles)?,
+            Some(OwnBlock::Settled)
+        );
+        Ok(Some(
+            if !settled && blocked_now(&self.conn, loaded.item)?.is_some() {
+                LoopTurn::Held
+            } else {
+                turn
+            },
+        ))
+    }
+
+    /// How many loop lines the tick typed into `task` since a cycle of it last started or ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn loop_lines_since_cycle(&self, task: TaskId) -> Result<u32, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM events
+             WHERE task_id = ?1 AND type = ?2 AND json_extract(data, '$.cause') IN ('next-cycle', 'cycle-open')
+               AND id > coalesce((SELECT max(id) FROM events WHERE task_id = ?1 AND type = ?3), 0)",
+            params![task.0, crate::EVENT_NUDGE, EVENT_LOOP_CYCLE],
+            |row| row.get(0),
+        )?)
     }
 
     /// The recorded stop of the loop of `task` that the user did not answer yet.
