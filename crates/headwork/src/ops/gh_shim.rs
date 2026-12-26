@@ -568,21 +568,27 @@ fn pick(known: &Value, names: &[String]) -> Value {
 /// The steps of a `--jq` path, each a field name (empty for none) and whether `[]` follows it. Only such paths are
 /// known, such as `.url`, `.[].number` or `.commits[].oid`.
 fn steps(path: &str) -> Result<Vec<(&str, bool)>> {
-    let unknown = || Unsupported(format!("--jq `{path}`: only field paths and `[]`"));
-    path.strip_prefix('.')
-        .ok_or_else(unknown)?
-        .split('.')
+    let unknown = || unsupported_jq(path);
+    let rest = path.strip_prefix('.').ok_or_else(unknown)?;
+    rest.split('.')
         .map(|part| {
             let (name, each) = part
                 .strip_suffix("[]")
                 .map_or((part, false), |name| (name, true));
-            if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let recurses = part.is_empty() && !rest.is_empty();
+            if !recurses && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 Ok((name, each))
             } else {
                 Err(unknown().into())
             }
         })
         .collect()
+}
+
+fn unsupported_jq(path: &str) -> Unsupported {
+    Unsupported(format!(
+        "--jq `{path}`: only field paths and `[]` over arrays"
+    ))
 }
 
 /// Writes `value` as JSON, or what the `--jq` path `path` leads to in it, strings bare.
@@ -602,11 +608,7 @@ fn emit(value: &Value, path: Option<&str>, out: &mut impl std::io::Write) -> Res
         if each {
             let mut items = Vec::new();
             for value in found {
-                items.extend(
-                    value
-                        .as_array()
-                        .with_context(|| format!("--jq `{path}`: cannot iterate over {value}"))?,
-                );
+                items.extend(value.as_array().ok_or_else(|| unsupported_jq(path))?);
             }
             found = items;
         }

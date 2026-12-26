@@ -307,6 +307,8 @@ fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
         &["pr", "view", "--json", "url", "-q", ".url|length"],
         "--jq",
     );
+    world.gh_refuses(&["pr", "view", "--json", "number", "-q", ".[]"], "--jq");
+    world.gh_refuses(&["pr", "view", "--json", "number", "-q", ".."], "--jq");
     let outside = output(world.home.root(), &world.gh, &["repo", "view"]);
     assert!(!outside.status.success(), "no repo command");
     let log = world.home.root().join("forge/app/refused.log");
@@ -318,6 +320,8 @@ fn the_gh_of_an_eval_home_refuses_what_it_does_not_know_and_notes_it() {
         ".url|length",
         "pr list --json assignees",
         "pr checks --json workflow",
+        "number -q .[]",
+        "number -q ..",
     ] {
         assert!(noted.contains(line), "{line} in {noted}");
     }
