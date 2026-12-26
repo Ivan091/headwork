@@ -40,6 +40,12 @@ does. It runs the same on Windows and macOS (the date arithmetic is in `headwork
 | (h) large `item_show` results | `tools.large_shows_pct` | The `item_show` calls that answered with over 20,000 characters, of those that answered. |
 | (h) ticket reads around the tools | `tools.db_reads` | `ticket-db-read` events: a shell command (seen by `PreToolUse`) of a managed session that runs a database reader (`sqlite3`, `python` and the like) and names both `state.db` and `backlog_items`, `backlog_deps`, `item_tasks` or `item_outputs`. |
 
+| (i) loop cycles | `loop_cycles` | Rows of `loop_cycles` that ended in the week (#863). |
+| (i) loop merges | `loop_merged` | Pull requests of cycles that ended `merged` or `reverted`, each once, in the week of the first such cycle. A `reverted` cycle with no pull request counts by itself. |
+| (i) untouched loop merges | `loop_untouched` | Those whose cycle's task had no touch (below) between the cycle's start and end. |
+| (i) failed cycles | `loop_failed` | Cycles that ended `failed` or `abandoned`. |
+| (i) loop merges reverted | `loop_reverted_30d` | Merged loop changes taken back within 30 days of the cycle's end: a cycle ended `reverted` with the same pull request, or the project's default branch (as last fetched) has a `Revert "` commit naming it (`#N`, `Reverts ...#N` or the hash of its merge) or merges a `revert-N-` branch. `null` when the commits cannot be read. Counted in the week the change merged, so the newest 30 days can still rise. |
+
 The (h) figures are all projects together, per week and as `last_21_days`
 (`docs/decisions/2026-12-22-agent-backlog-tools.md`). Nothing before the change that added the events is counted. A read
 through a script file the command only runs is not seen, a refused command is counted, and sessions headwork did not
@@ -47,6 +53,11 @@ start leave no event.
 
 Project and week of a merged item are its backlog item's project and the week of its merge; a stall belongs to the project
 of its task; a lost task, lost session or long wait to its task's project. Figures in millionths of a dollar are `*_micros`.
+
+### The feature number of improvement loops (#854)
+
+Untouched merged changes per week from loops (`loop_untouched`): at least 5 a week 30 days after the switch (#872), with
+fewer than 1 in 10 loop merges reverted (`loop_reverted_30d` against `loop_merged`).
 
 ### Touches (b)
 

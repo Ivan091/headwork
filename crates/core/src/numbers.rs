@@ -4,8 +4,164 @@
 
 use serde::Serialize;
 
+use std::collections::BTreeMap;
+
 use crate::guard::{SimpleCommand, commands};
+use crate::loop_cycle::CycleOutcome;
 use crate::usage::{median, percent};
+
+/// A revert counts against a loop's change when it came within this many seconds of the change's merge.
+pub const REVERT_WINDOW_S: i64 = 30 * 86_400;
+
+/// A commit of a project's default branch that may be a merge of a pull request or a revert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitFact {
+    /// Its hash.
+    pub sha: String,
+    /// When it was committed, seconds since the Unix epoch.
+    pub at: i64,
+    /// Its whole message.
+    pub message: String,
+}
+
+/// The numbers that follow `marker` in `text`, one per occurrence that digits follow.
+fn numbers_after<'a>(text: &'a str, marker: &'a str) -> impl Iterator<Item = i64> + 'a {
+    text.split(marker).skip(1).filter_map(|rest| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    })
+}
+
+/// The pull requests the commits take back, each with the time of the commit that did.
+///
+/// A revert is a commit whose subject starts with `Revert "`, or the merge of a `revert-<number>-` branch. It names a pull
+/// request as `#<number>` in its subject, as `Reverts ...#<number>` in its body, or by the hash of the commit that merged
+/// it. A revert of a revert takes nothing back.
+#[must_use]
+pub fn reverted_pull_requests(commits: &[CommitFact]) -> Vec<(i64, i64)> {
+    let subject = |commit: &CommitFact| commit.message.lines().next().unwrap_or("").to_owned();
+    let mut merges: BTreeMap<&str, i64> = BTreeMap::new();
+    for commit in commits {
+        let line = subject(commit);
+        if line.starts_with("Revert ") {
+            continue;
+        }
+        let number = numbers_after(&line, "Merge pull request #")
+            .next()
+            .or_else(|| numbers_after(&line, "(#").last());
+        if let Some(number) = number {
+            merges.insert(commit.sha.as_str(), number);
+        }
+    }
+    let mut reverted = Vec::new();
+    for commit in commits {
+        let line = subject(commit);
+        if line.starts_with("Merge pull request #") {
+            reverted.extend(numbers_after(&line, "/revert-").map(|number| (number, commit.at)));
+        }
+        if !line.starts_with("Revert \"") || line.starts_with("Revert \"Revert ") {
+            continue;
+        }
+        reverted.extend(numbers_after(&line, "#").map(|number| (number, commit.at)));
+        for body in commit.message.lines().skip(1) {
+            if body.starts_with("Reverts ") {
+                reverted.extend(numbers_after(body, "#").map(|number| (number, commit.at)));
+            }
+            if let Some(rest) = body.strip_prefix("This reverts commit ") {
+                let sha: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+                if let Some(number) = merges.get(sha.as_str()) {
+                    reverted.push((*number, commit.at));
+                }
+            }
+        }
+    }
+    reverted
+}
+
+/// An ended cycle of an improvement loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CycleFact {
+    /// The item of the loop.
+    pub item: i64,
+    /// The Monday of the ISO week it ended in.
+    pub week: String,
+    /// When it ended, seconds since the Unix epoch.
+    pub ended: i64,
+    /// How it ended.
+    pub outcome: CycleOutcome,
+    /// Its pull request.
+    pub pr_url: Option<String>,
+    /// The number of that pull request.
+    pub pr_number: Option<i64>,
+    /// Whether the user typed to its session or moved its task by hand while it ran.
+    pub touched: bool,
+}
+
+/// The loop figures of one project in one week.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct LoopFigures {
+    /// Cycles that ended in the week.
+    pub loop_cycles: u64,
+    /// Changes that merged in the week, those taken back later among them.
+    pub loop_merged: u64,
+    /// Cycles that failed or were given up.
+    pub loop_failed: u64,
+    /// Merged changes whose cycle the user did not touch.
+    pub loop_untouched: u64,
+    /// Merged changes of the week taken back within 30 days; none when the project's commits could not be read.
+    pub loop_reverted_30d: Option<u64>,
+}
+
+/// The figures of one project's `cycles`, oldest first, by week.
+///
+/// A change is a pull request of a loop, counted in the week of the first cycle that ended merged or reverted with it. It
+/// was taken back when a cycle ended reverted with it, or `reverts` (of [`reverted_pull_requests`]) names it, within
+/// [`REVERT_WINDOW_S`]. `reverts` is none when the commits could not be read.
+#[must_use]
+pub fn loop_figures(
+    cycles: &[CycleFact],
+    reverts: Option<&[(i64, i64)]>,
+) -> BTreeMap<String, LoopFigures> {
+    let mut weeks: BTreeMap<String, LoopFigures> = BTreeMap::new();
+    let mut changes: BTreeMap<(i64, String), (&CycleFact, bool)> = BTreeMap::new();
+    for (index, cycle) in cycles.iter().enumerate() {
+        let figures = weeks.entry(cycle.week.clone()).or_default();
+        figures.loop_cycles += 1;
+        match cycle.outcome {
+            CycleOutcome::Failed | CycleOutcome::Abandoned => figures.loop_failed += 1,
+            CycleOutcome::Merged | CycleOutcome::Reverted => {
+                let key = cycle
+                    .pr_url
+                    .clone()
+                    .unwrap_or_else(|| format!("cycle {index}"));
+                let (first, taken_back) =
+                    changes.entry((cycle.item, key)).or_insert((cycle, false));
+                *taken_back |= cycle.outcome == CycleOutcome::Reverted
+                    && cycle.ended - first.ended <= REVERT_WINDOW_S;
+            }
+        }
+    }
+    for figures in weeks.values_mut() {
+        figures.loop_reverted_30d = reverts.map(|_| 0);
+    }
+    for (first, taken_back) in changes.values() {
+        let Some(figures) = weeks.get_mut(&first.week) else {
+            continue;
+        };
+        figures.loop_merged += 1;
+        figures.loop_untouched += u64::from(!first.touched);
+        let named = first.pr_number.is_some_and(|number| {
+            reverts
+                .unwrap_or_default()
+                .iter()
+                .any(|(reverted, at)| *reverted == number && at - first.ended <= REVERT_WINDOW_S)
+        });
+        if let Some(count) = figures.loop_reverted_30d.as_mut() {
+            *count += u64::from(*taken_back || named);
+        }
+    }
+    weeks
+}
 
 /// An `item_show` result longer than this many characters counts as large.
 pub const LARGE_SHOW_CHARS: u64 = 20_000;
@@ -442,5 +598,85 @@ mod tests {
         ] {
             assert!(!reads_ticket_tables(command), "{command}");
         }
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    fn cycle(week: &str, ended: i64, outcome: CycleOutcome, number: Option<i64>) -> CycleFact {
+        CycleFact {
+            item: 1,
+            week: week.to_owned(),
+            ended,
+            outcome,
+            pr_url: number.map(|number| format!("https://github.com/o/r/pull/{number}")),
+            pr_number: number,
+            touched: number == Some(2),
+        }
+    }
+
+    fn commit(sha: &str, at: i64, message: &str) -> CommitFact {
+        CommitFact {
+            sha: sha.to_owned(),
+            at,
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_revert_names_a_pull_request_in_each_of_its_forms() {
+        let commits = [
+            commit("aa11", 1, "Merge pull request #5 from o/five\n\nfix: five"),
+            commit("r1", 2, "Revert \"fix: one (#1)\""),
+            commit("r2", 3, "Revert \"x\"\n\nReverts o/r#2"),
+            commit("r3", 4, "Revert \"y\"\n\nThis reverts commit aa11."),
+            commit("r4", 5, "Merge pull request #9 from o/revert-3-branch"),
+            commit("r5", 6, "Revert \"Revert \"fix: four (#4)\"\""),
+            commit("r6", 7, "fix: see #6"),
+        ];
+        assert_eq!(
+            reverted_pull_requests(&commits),
+            [(1, 2), (2, 3), (5, 4), (3, 5)]
+        );
+    }
+
+    #[test]
+    fn loop_changes_count_once_and_reverts_only_within_30_days() {
+        use CycleOutcome::{Abandoned, Failed, Merged, Reverted};
+        let cycles = [
+            cycle("w1", 0, Merged, Some(1)),
+            cycle("w1", 10, Merged, Some(2)),
+            cycle("w1", 20, Failed, None),
+            cycle("w1", 30, Abandoned, None),
+            cycle("w1", 40, Merged, Some(3)),
+            cycle("w2", 50, Reverted, Some(1)),
+        ];
+        let reverts = [(2, REVERT_WINDOW_S + 11), (3, REVERT_WINDOW_S)];
+        let found = loop_figures(&cycles, Some(&reverts));
+        assert_eq!(
+            found.get("w1"),
+            Some(&LoopFigures {
+                loop_cycles: 5,
+                loop_merged: 3,
+                loop_failed: 2,
+                loop_untouched: 2,
+                loop_reverted_30d: Some(2),
+            })
+        );
+        assert_eq!(
+            found
+                .get("w2")
+                .map(|week| (week.loop_cycles, week.loop_merged)),
+            Some((1, 0))
+        );
+        assert_eq!(
+            loop_figures(&cycles, None)
+                .get("w1")
+                .and_then(|week| week.loop_reverted_30d),
+            None,
+            "unread commits give no figure"
+        );
     }
 }

@@ -93,6 +93,36 @@ impl LoopCycle {
     }
 }
 
+/// What the board shows of a loop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoopRow {
+    /// The number of its latest cycle, 0 before the first.
+    pub cycle: u32,
+    /// The change that cycle picked.
+    pub pick: Option<String>,
+    /// The loop's open pull request.
+    pub open_pr: Option<String>,
+}
+
+/// The board's row of the loop `task` runs; `None` for a task with no loop, no single item, or a released one.
+pub(crate) fn row_of(conn: &Connection, task: &Task) -> Result<Option<LoopRow>, StoreError> {
+    if task.loop_spec.is_none() || !task.keep {
+        return Ok(None);
+    }
+    let loaded = match load_loop(conn, task.id) {
+        Ok(loaded) => loaded,
+        Err(StoreError::NotALoop(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let recorded = loop_prs(conn, Some(task.id), loaded.item)?;
+    let last = loaded.cycles.last();
+    Ok(Some(LoopRow {
+        cycle: last.map_or(0, |cycle| cycle.n),
+        pick: last.map(|cycle| cycle.pick.clone()),
+        open_pr: open_pr_of(&recorded).map(str::to_owned),
+    }))
+}
+
 /// A cycle about to start.
 #[derive(Debug, Clone, Copy)]
 pub struct CycleStart<'a> {

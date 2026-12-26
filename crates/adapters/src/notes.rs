@@ -122,6 +122,39 @@ impl NoteRepo {
         Err(NotesError::NoDefaultBranch(self.dir.clone()))
     }
 
+    /// The commits of `reference` since `since` whose message looks like a revert or the merge of a pull request, newest
+    /// first, each as its hash, its commit time in seconds since the Unix epoch and its whole message.
+    ///
+    /// # Errors
+    ///
+    /// Fails when git fails.
+    pub fn merges_and_reverts(
+        &self,
+        reference: &str,
+        since: &str,
+    ) -> Result<Vec<(String, i64, String)>, NotesError> {
+        let since = format!("--since={since}");
+        let log = self.git(&[
+            "log",
+            "--format=%H%x1f%ct%x1f%B%x1e",
+            &since,
+            "--grep=^Revert ",
+            "--grep=^Merge pull request #",
+            "--grep=(#[0-9][0-9]*)",
+            reference,
+            "--",
+        ])?;
+        Ok(log
+            .split('\u{1e}')
+            .filter_map(|entry| {
+                let mut fields = entry.trim_start().splitn(3, '\u{1f}');
+                let sha = fields.next()?.to_owned();
+                let at = fields.next()?.parse().ok()?;
+                Some((sha, at, fields.next()?.to_owned()))
+            })
+            .collect())
+    }
+
     /// The commit a remote ref such as `origin/main` points at, read from the repository's files.
     #[must_use]
     pub fn sha_of(&self, reference: &str) -> Option<String> {

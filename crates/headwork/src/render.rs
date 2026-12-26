@@ -25,7 +25,10 @@ use headwork_core::stalls::stamp;
 use headwork_core::usage::{UsageConfig, short_count};
 use headwork_core::verdict::Deadline;
 use headwork_core::{PlaceKind, TaskShape, UsageGroup};
-use headwork_store::{AskRow, Board, BoardTask, EventRecord, ProjectRow};
+use headwork_store::{AskRow, Board, BoardTask, EventRecord, LoopRow, ProjectRow};
+
+/// The most characters of a loop's pick a row shows.
+const LOOP_PICK_LIMIT: usize = 60;
 
 /// What a queue run did, one line per queued task.
 #[must_use]
@@ -197,6 +200,7 @@ fn board_standing(text: &mut String, board: &Board) {
                 .collect(),
             age_s: entry.age_s,
             asks: &entry.asks,
+            loop_row: entry.loop_row.as_ref(),
         });
     standing_group(text, rows);
 }
@@ -206,6 +210,21 @@ struct StandingRow<'a> {
     prs: Vec<String>,
     age_s: u64,
     asks: &'a [AskRow],
+    loop_row: Option<&'a LoopRow>,
+}
+
+/// What a loop's row says after its state: the latest cycle and its pick.
+fn loop_text(row: &LoopRow) -> String {
+    row.pick.as_deref().map_or_else(
+        || "  no cycle yet".to_owned(),
+        |pick| {
+            format!(
+                "  cycle {}: {}",
+                row.cycle,
+                headwork_core::digest::shorten(pick, LOOP_PICK_LIMIT)
+            )
+        },
+    )
 }
 
 /// Writes the `Standing` heading, one line per standing session and its waiting asks under it; nothing when there is none.
@@ -216,14 +235,21 @@ fn standing_group<'a>(text: &mut String, rows: impl Iterator<Item = StandingRow<
     }
     text.push_str("\nStanding\n");
     for row in rows {
-        let prs = if row.prs.is_empty() {
+        let own = if row.prs.is_empty() {
             "none".to_owned()
         } else {
             row.prs.join(" ")
         };
+        let (cycle, prs) = row.loop_row.map_or_else(
+            || (String::new(), own),
+            |found| {
+                let open = found.open_pr.clone();
+                (loop_text(found), open.unwrap_or_else(|| "none".to_owned()))
+            },
+        );
         let _ = writeln!(
             text,
-            "  {}  PR {prs}  age {}",
+            "  {}{cycle}  PR {prs}  age {}",
             row.head,
             headwork_core::digest::age(row.age_s)
         );
@@ -487,6 +513,7 @@ pub(crate) fn statuses(lines: &[StatusLine]) -> String {
                 prs: line.prs.clone(),
                 age_s: line.age_s,
                 asks: &[],
+                loop_row: line.loop_row.as_ref(),
             }),
     );
     if lines.is_empty() {
@@ -1482,6 +1509,36 @@ mod tests {
         let (_, standing) = text.split_once("\nStanding\n").unwrap();
         assert!(standing.starts_with("  me-sim-lead: needs you"), "{text}");
         assert!(standing.contains("  PR none  age 0m"), "{text}");
+    }
+
+    #[test]
+    fn a_loop_row_shows_the_cycle_the_pick_and_the_open_pull_request() {
+        let open = headwork_store::LoopRow {
+            cycle: 3,
+            pick: Some("cache the build".to_owned()),
+            open_pr: Some("https://github.com/o/r/pull/7".to_owned()),
+        };
+        let fresh = headwork_store::LoopRow {
+            cycle: 0,
+            pick: None,
+            open_pr: None,
+        };
+        let rows = [("one", &open), ("two", &fresh)]
+            .into_iter()
+            .map(|(head, row)| super::StandingRow {
+                head: head.to_owned(),
+                prs: vec!["https://github.com/o/r/pull/1".to_owned()],
+                age_s: 0,
+                asks: &[],
+                loop_row: Some(row),
+            });
+        let mut text = String::new();
+        super::standing_group(&mut text, rows);
+        assert_eq!(
+            text,
+            "\nStanding\n  one  cycle 3: cache the build  PR https://github.com/o/r/pull/7  age 0m\n  \
+             two  no cycle yet  PR none  age 0m\n"
+        );
     }
 
     #[test]

@@ -746,3 +746,43 @@ fn a_task_that_is_not_a_kept_loop_has_no_loop_turn() {
         "released"
     );
 }
+
+#[test]
+fn the_board_the_digest_and_the_numbers_read_a_loops_cycles() {
+    let mut w = world(None, None);
+    let row = |w: &World| {
+        let board = w.store.board(false).unwrap();
+        let entry = board.tasks.iter().find(|entry| entry.task.id == w.task);
+        entry.unwrap().loop_row.clone().unwrap()
+    };
+    assert_eq!((row(&w).cycle, row(&w).pick), (0, None));
+    assert!(w.store.digest_loops().unwrap().is_empty(), "no cycle");
+
+    w.fail(1);
+    w.start();
+    let url = w.see(w.task, 7, "open");
+    let open = row(&w);
+    assert_eq!(open.cycle, 2);
+    assert_eq!(open.pick.as_deref(), Some("cache the build"));
+    assert_eq!(open.open_pr.as_deref(), Some(url.as_str()));
+
+    w.see(w.task, 7, "merged");
+    w.end(CycleOutcome::Merged, Some(&url), None).unwrap();
+    assert_eq!(row(&w).open_pr, None);
+    let facts = w.store.digest_loops().unwrap();
+    let [fact] = facts.as_slice() else {
+        unreachable!("one loop: {facts:?}");
+    };
+    assert_eq!(
+        (fact.item, fact.cycles, fact.merged, fact.failed),
+        (w.item, 2, 1, 1)
+    );
+
+    let ended = w.store.ended_loop_cycles().unwrap();
+    let outcomes: Vec<(&str, bool)> = ended
+        .iter()
+        .map(|cycle| (cycle.outcome.as_str(), cycle.touched))
+        .collect();
+    assert_eq!(outcomes, [("failed", false), ("merged", false)]);
+    assert_eq!(ended.last().unwrap().pr_url.as_deref(), Some(url.as_str()));
+}
