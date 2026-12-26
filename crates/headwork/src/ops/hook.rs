@@ -2308,12 +2308,7 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
                     &response,
                 )?;
             }
-            loop_told = super::loop_cycle::record_answers(
-                store,
-                &call.env.ops_env(),
-                task,
-                &answered(asked, &response),
-            )?;
+            loop_told = loop_answer(store, call, task, &answered(asked, &response))?;
             if close_kept(asked, &response) {
                 store.append_event(
                     Actor::Hook,
@@ -2345,16 +2340,36 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     }))
 }
 
+/// Acts on the user's answers about the task's improvement loop. A failure is logged and told to the session, never returned, so
+/// the rest of the ask is still recorded.
+fn loop_answer(
+    store: &mut Store,
+    call: &Call<'_>,
+    task: &Task,
+    answered: &[super::loop_cycle::Answered],
+) -> Result<Option<String>> {
+    match super::loop_cycle::record_answers(store, task, answered) {
+        Ok(told) => Ok(told),
+        Err(error) => {
+            note(store, call, &json!({ "loop-answer": format!("{error:#}") }))?;
+            Ok(Some(format!(
+                "headwork: the answer about the loop was not applied, so the loop is as before: {error:#}. Ask again."
+            )))
+        }
+    }
+}
+
 /// The questions of an ask that got an answer.
 fn answered(asked: &Value, response: &Value) -> Vec<super::loop_cycle::Answered> {
     let answers = response.get("answers");
     questions(asked)
         .into_iter()
-        .filter_map(|(question, header, _)| {
+        .filter_map(|(question, header, options)| {
             let answer = answers?.get(&question)?.as_str()?.to_owned();
             Some(super::loop_cycle::Answered {
                 question,
                 header,
+                options,
                 answer,
             })
         })

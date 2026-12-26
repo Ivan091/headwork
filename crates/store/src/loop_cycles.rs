@@ -2,20 +2,22 @@
 //! read in the same transaction that writes the row, its `loop-cycle` event and its ticket output.
 //!
 //! The cycles are numbered and counted per item, not per task, so a loop whose session was lost and started again keeps
-//! its streaks and its day's cap.
+//! its streaks and its day's cap. A stop is written on the cycle it follows in the transaction that blocks the item, and the
+//! user's answer to it in the transaction that unblocks it, so the two never disagree.
 
-use headwork_core::backlog::{LoopSpec, OutputKind};
+use headwork_core::backlog::{BacklogActor, BlockReason, LoopSpec, OutputKind, Target};
 use headwork_core::config::LoopConfig;
 use headwork_core::loop_cycle::{
-    CycleEnding, CycleOutcome, EndRefusal, LoopStop, PastCycle, StartFacts, check_start,
-    cycle_line, cycle_title,
+    CycleEnding, CycleOutcome, EndFacts, EndPr, LoopStop, PastCycle, StartFacts, StartRefusal,
+    check_end, check_start, cycle_line, cycle_title, same_pr,
 };
-use headwork_core::{Actor, TaskState};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use headwork_core::{Actor, PullState, TaskState};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 
+use crate::backlog::{BacklogMove, check, load, write_move};
 use crate::outputs::{NewOutput, Replaces, add_output_with, task_items_in};
-use crate::queries::{insert_event, load_task, machine_mode};
+use crate::queries::{clear_keep_in, insert_event, load_task, machine_mode};
 use crate::{NOW, Store, StoreError, Task, TaskId};
 
 /// The event of a cycle that started or ended (`step`, `item`, `n`, and what the step recorded).
@@ -24,6 +26,8 @@ pub const EVENT_LOOP_CYCLE: &str = "loop-cycle";
 pub const EVENT_LOOP_CYCLE_REFUSED: &str = "loop-cycle-refused";
 /// The event of the user letting a stopped loop go on (`item`, `n`, and `goal` when it is a new one).
 pub const EVENT_LOOP_CONTINUED: &str = "loop-continued";
+/// The event of the user picking another goal for a stopped loop, before they gave it (`item`, `n`).
+pub const EVENT_LOOP_GOAL_WANTED: &str = "loop-goal-wanted";
 
 /// One stored cycle.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -50,8 +54,16 @@ pub struct LoopCycle {
     pub pr_url: Option<String>,
     /// The metric at its end.
     pub metric_value: Option<f64>,
+    /// Why the loop stopped after it, in a few words.
+    pub stop_reason: Option<String>,
+    /// The note of the block that stop put on the item.
+    pub stop_note: Option<String>,
+    /// When the user asked for another goal at that stop.
+    pub goal_wanted_at: Option<String>,
     /// When the user let the loop go on after it.
     pub continued_at: Option<String>,
+    /// The goal the user gave with that.
+    pub new_goal: Option<String>,
 }
 
 impl LoopCycle {
@@ -61,8 +73,19 @@ impl LoopCycle {
             pick: self.pick.clone(),
             outcome: self.outcome,
             metric: self.metric_value,
+            stopped: self.stop(),
             continued: self.continued_at.is_some(),
+            new_goal: self.new_goal.is_some(),
         }
+    }
+
+    /// The stop recorded after it, answered or not.
+    fn stop(&self) -> Option<LoopStop> {
+        Some(LoopStop {
+            n: self.n,
+            reason: self.stop_reason.clone()?,
+            note: self.stop_note.clone()?,
+        })
     }
 }
 
@@ -90,13 +113,78 @@ pub struct CycleEnd<'a> {
     pub session: Option<&'a str>,
     /// The outcome.
     pub outcome: CycleOutcome,
-    /// Its pull request.
+    /// Its pull request, as the git host spells it.
     pub pr: Option<&'a str>,
+    /// Where the git host says that pull request is.
+    pub pr_state: Option<PullState>,
     /// The metric now.
     pub metric: Option<f64>,
 }
 
-fn load_loop(conn: &Connection, id: TaskId) -> Result<(Task, LoopSpec, i64), StoreError> {
+/// What a start came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartOutcome {
+    /// The cycle started.
+    Started(Box<LoopCycle>),
+    /// It may not start now.
+    Refused(StartRefusal),
+    /// The loop stands still until the user answers.
+    Stopped {
+        /// The item of the loop.
+        item: i64,
+        /// The stop.
+        stop: LoopStop,
+        /// What became of the item's block.
+        block: StopBlock,
+    },
+}
+
+/// Whether the item of a stopped loop is blocked by the stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopBlock {
+    /// It is, as `decision` with the stop's note.
+    Blocked,
+    /// Something else blocks it already, which stays.
+    Other(BlockReason),
+    /// The status guard refused the block.
+    Refused(String),
+}
+
+/// A stop the user did not answer yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandingStop {
+    /// The item of the loop.
+    pub item: i64,
+    /// The stop.
+    pub stop: LoopStop,
+    /// Whether the user asked for another goal at it.
+    pub goal_wanted: bool,
+}
+
+/// What letting a loop go on did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Continued {
+    /// Whether a stop stood, which it cleared.
+    pub cleared: bool,
+    /// Whether it unblocked the item, which only a block of the stop's own is.
+    pub unblocked: bool,
+}
+
+/// A loop as one transaction reads it.
+struct LoadedLoop {
+    task: Task,
+    spec: LoopSpec,
+    item: i64,
+    cycles: Vec<LoopCycle>,
+}
+
+impl LoadedLoop {
+    fn past(&self) -> Vec<PastCycle> {
+        self.cycles.iter().map(LoopCycle::past).collect()
+    }
+}
+
+fn load_loop(conn: &Connection, id: TaskId) -> Result<LoadedLoop, StoreError> {
     let task = load_task(conn, id)?;
     let spec = task
         .loop_spec
@@ -105,7 +193,83 @@ fn load_loop(conn: &Connection, id: TaskId) -> Result<(Task, LoopSpec, i64), Sto
     let item = task_items_in(conn, id.0)?
         .single()
         .ok_or_else(|| StoreError::NotALoop(task.name.to_string()))?;
-    Ok((task, spec, item))
+    let cycles = cycles_of(conn, item)?;
+    Ok(LoadedLoop {
+        task,
+        spec,
+        item,
+        cycles,
+    })
+}
+
+/// The last cycle and its stop, when the user did not answer that yet.
+fn standing(cycles: &[LoopCycle]) -> Option<(&LoopCycle, LoopStop)> {
+    let last = cycles.last().filter(|last| last.continued_at.is_none())?;
+    last.stop().map(|stop| (last, stop))
+}
+
+/// Whether the block of item `item` is the one its loop's stop with this `note` put there.
+fn blocked_by_stop(conn: &Connection, item: i64, note: &str) -> Result<bool, StoreError> {
+    Ok(load(conn, item)?.draft.status.block().is_some_and(|block| {
+        block.reason == BlockReason::Decision && block.note.as_deref() == Some(note)
+    }))
+}
+
+fn block_item(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    item: i64,
+    stop: &LoopStop,
+    actor: Actor,
+) -> Result<StopBlock, StoreError> {
+    let before = load(tx, item)?;
+    if let Some(block) = before.draft.status.block() {
+        let own = block.reason == BlockReason::Decision
+            && block.note.as_deref() == Some(stop.note.as_str());
+        return Ok(if own {
+            StopBlock::Blocked
+        } else {
+            StopBlock::Other(block.reason)
+        });
+    }
+    let target = Target::Blocked {
+        reason: BlockReason::Decision,
+        note: Some(stop.note.clone()),
+    };
+    let request = BacklogMove {
+        actor_task: Some(task),
+        ..BacklogMove::new(target, BacklogActor::from_actor(actor, false), actor, true)
+    };
+    match check(tx, &before, &request) {
+        Ok(allowed) => {
+            write_move(tx, &before, &allowed, &request)?;
+            Ok(StopBlock::Blocked)
+        }
+        Err(StoreError::BacklogRefused { reason, .. }) => Ok(StopBlock::Refused(reason)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Takes the stop's own block off item `item`; another block stays. Returns whether it did.
+fn unblock_item(
+    tx: &Transaction<'_>,
+    item: i64,
+    note: &str,
+    actor: Actor,
+) -> Result<bool, StoreError> {
+    if !blocked_by_stop(tx, item, note)? {
+        return Ok(false);
+    }
+    let before = load(tx, item)?;
+    let request = BacklogMove::new(
+        Target::Unblock,
+        BacklogActor::from_actor(actor, false),
+        actor,
+        true,
+    );
+    let step = check(tx, &before, &request)?;
+    write_move(tx, &before, &step, &request)?;
+    Ok(true)
 }
 
 fn read(row: &Row<'_>) -> rusqlite::Result<(LoopCycle, Option<String>)> {
@@ -122,7 +286,11 @@ fn read(row: &Row<'_>) -> rusqlite::Result<(LoopCycle, Option<String>)> {
             outcome: None,
             pr_url: row.get(9)?,
             metric_value: row.get(10)?,
-            continued_at: row.get(11)?,
+            stop_reason: row.get(11)?,
+            stop_note: row.get(12)?,
+            goal_wanted_at: row.get(13)?,
+            continued_at: row.get(14)?,
+            new_goal: row.get(15)?,
         },
         row.get(8)?,
     ))
@@ -130,7 +298,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<(LoopCycle, Option<String>)> {
 
 fn cycles_of(conn: &Connection, item: i64) -> Result<Vec<LoopCycle>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT task_id, item_id, n, started_at, ended_at, pick, why, skipped, outcome, pr_url, metric_value, continued_at
+        "SELECT task_id, item_id, n, started_at, ended_at, pick, why, skipped, outcome, pr_url, metric_value,
+                stop_reason, stop_note, goal_wanted_at, continued_at, new_goal
          FROM loop_cycles WHERE item_id = ?1 ORDER BY n",
     )?;
     let rows = statement.query_map(params![item], read)?;
@@ -159,6 +328,48 @@ fn open_pr(conn: &Connection, task: TaskId, item: i64) -> Result<Option<String>,
             |row| row.get(0),
         )
         .optional()?)
+}
+
+fn recorded_in_loop(
+    conn: &Connection,
+    task: TaskId,
+    item: i64,
+    url: &str,
+) -> Result<bool, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT url FROM prs WHERE task_id IN ({LOOP_TASKS})"
+    ))?;
+    let urls: Vec<String> = statement
+        .query_map(params![task.0, item], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(urls.iter().any(|known| same_pr(known, url)))
+}
+
+fn decide(
+    conn: &Connection,
+    loaded: &LoadedLoop,
+    limits: LoopConfig,
+) -> Result<Result<u32, StartRefusal>, StoreError> {
+    let last_day: u32 = conn.query_row(
+        "SELECT count(*) FROM loop_cycles
+         WHERE item_id = ?1 AND started_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')",
+        params![loaded.item],
+        |row| row.get(0),
+    )?;
+    let open_pr = open_pr(conn, loaded.task.id, loaded.item)?;
+    Ok(check_start(
+        &StartFacts {
+            released: !loaded.task.keep,
+            machine: machine_mode(conn)?,
+            dispatch_running: crate::dispatch::dispatch_in(conn)?.is_running(),
+            max_cycles: loaded.spec.max_cycles(),
+            measured: loaded.spec.metric().is_some(),
+            last_day,
+            open_pr: open_pr.as_deref(),
+            cycles: &loaded.past(),
+        },
+        limits,
+    ))
 }
 
 fn store_output(
@@ -213,7 +424,7 @@ impl Store {
     ///
     /// Returns [`StoreError::NotALoop`] for a task with no loop or no single item, or a read error.
     pub fn loop_item(&self, task: TaskId) -> Result<i64, StoreError> {
-        load_loop(&self.conn, task).map(|(_, _, item)| item)
+        load_loop(&self.conn, task).map(|loaded| loaded.item)
     }
 
     /// The other tasks of the loop `task` runs whose recorded pull request is open or whose session may still open one:
@@ -241,60 +452,78 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The stop the loop of `task` stands in until the user answers.
+    /// Why the loop of `task` may not start its next cycle by what the store holds now, without writing anything; the pull
+    /// requests are as last recorded.
     ///
     /// # Errors
     ///
     /// As [`Store::loop_item`].
-    pub fn loop_stop(
+    pub fn loop_start_refusal(
         &self,
         task: TaskId,
         limits: LoopConfig,
-    ) -> Result<Option<LoopStop>, StoreError> {
-        let (_, spec, item) = load_loop(&self.conn, task)?;
-        let past: Vec<PastCycle> = cycles_of(&self.conn, item)?
-            .iter()
-            .map(LoopCycle::past)
-            .collect();
-        Ok(LoopStop::of(&past, spec.metric().is_some(), limits))
+    ) -> Result<Option<StartRefusal>, StoreError> {
+        let loaded = load_loop(&self.conn, task)?;
+        Ok(decide(&self.conn, &loaded, limits)?.err())
     }
 
-    /// Starts the loop's next cycle when [`check_start`] lets it: the row, an [`EVENT_LOOP_CYCLE`] and the ticket output
-    /// in one transaction. A refusal logs [`EVENT_LOOP_CYCLE_REFUSED`] and writes nothing else.
+    /// The recorded stop of the loop of `task` that the user did not answer yet.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::LoopStart`] with the refusal, [`StoreError::NotALoop`], or a read or write error.
+    /// As [`Store::loop_item`].
+    pub fn standing_loop_stop(&self, task: TaskId) -> Result<Option<StandingStop>, StoreError> {
+        let loaded = load_loop(&self.conn, task)?;
+        Ok(standing(&loaded.cycles).map(|(last, stop)| StandingStop {
+            item: loaded.item,
+            stop,
+            goal_wanted: last.goal_wanted_at.is_some(),
+        }))
+    }
+
+    /// Whether `question` is the ask of a stop of the loop of `task`, answered or not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::loop_item`].
+    pub fn asks_a_loop_stop(&self, task: TaskId, question: &str) -> Result<bool, StoreError> {
+        let loaded = load_loop(&self.conn, task)?;
+        Ok(loaded
+            .cycles
+            .iter()
+            .filter_map(LoopCycle::stop)
+            .any(|stop| stop.question(loaded.item) == question))
+    }
+
+    /// Whether item `item` is blocked by the standing stop of its loop, and by nothing else.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] or a read error.
+    pub fn loop_stop_blocks(&self, item: i64) -> Result<bool, StoreError> {
+        let cycles = cycles_of(&self.conn, item)?;
+        standing(&cycles).map_or(Ok(false), |(_, stop)| {
+            blocked_by_stop(&self.conn, item, &stop.note)
+        })
+    }
+
+    /// Starts the loop's next cycle when [`check_start`] lets it: the row, an [`EVENT_LOOP_CYCLE`] and the ticket output
+    /// in one transaction. A refusal logs [`EVENT_LOOP_CYCLE_REFUSED`]; one that stops the loop also records the stop on
+    /// the last cycle and blocks the item as `decision`, unless something else blocks it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotALoop`], or a read or write error.
     pub fn start_loop_cycle(
         &mut self,
         start: &CycleStart<'_>,
         limits: LoopConfig,
         actor: Actor,
-    ) -> Result<LoopCycle, StoreError> {
+    ) -> Result<StartOutcome, StoreError> {
         let tx = self.conn.transaction()?;
-        let (task, spec, item) = load_loop(&tx, start.task)?;
-        let past: Vec<PastCycle> = cycles_of(&tx, item)?.iter().map(LoopCycle::past).collect();
-        let last_day: u32 = tx.query_row(
-            "SELECT count(*) FROM loop_cycles
-             WHERE item_id = ?1 AND started_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')",
-            params![item],
-            |row| row.get(0),
-        )?;
-        let open_pr = open_pr(&tx, start.task, item)?;
-        let decided = check_start(
-            &StartFacts {
-                released: !task.keep,
-                machine: machine_mode(&tx)?,
-                dispatch_running: crate::dispatch::dispatch_in(&tx)?.is_running(),
-                max_cycles: spec.max_cycles(),
-                measured: spec.metric().is_some(),
-                last_day,
-                open_pr: open_pr.as_deref(),
-                cycles: &past,
-            },
-            limits,
-        );
-        let n = match decided {
+        let loaded = load_loop(&tx, start.task)?;
+        let item = loaded.item;
+        let n = match decide(&tx, &loaded, limits)? {
             Ok(n) => n,
             Err(refusal) => {
                 insert_event(
@@ -305,8 +534,18 @@ impl Store {
                     EVENT_LOOP_CYCLE_REFUSED,
                     &serde_json::json!({ "item": item, "why": refusal.to_string() }),
                 )?;
+                let outcome = if let StartRefusal::Stopped(stop) = refusal {
+                    tx.execute(
+                        "UPDATE loop_cycles SET stop_reason = ?3, stop_note = ?4 WHERE item_id = ?1 AND n = ?2",
+                        params![item, stop.n, stop.reason, stop.note],
+                    )?;
+                    let block = block_item(&tx, start.task, item, &stop, actor)?;
+                    StartOutcome::Stopped { item, stop, block }
+                } else {
+                    StartOutcome::Refused(refusal)
+                };
                 tx.commit()?;
-                return Err(StoreError::LoopStart(refusal));
+                return Ok(outcome);
             }
         };
         let started_at: String = tx.query_row(
@@ -329,7 +568,11 @@ impl Store {
             outcome: None,
             pr_url: None,
             metric_value: None,
+            stop_reason: None,
+            stop_note: None,
+            goal_wanted_at: None,
             continued_at: None,
+            new_goal: None,
         };
         insert_event(
             &tx,
@@ -341,14 +584,13 @@ impl Store {
                 "step": "start", "item": item, "n": n, "pick": cycle.pick, "why": cycle.why, "skipped": cycle.skipped,
             }),
         )?;
-        store_output(&tx, &task, &cycle, actor)?;
+        store_output(&tx, &loaded.task, &cycle, actor)?;
         tx.commit()?;
-        Ok(cycle)
+        Ok(StartOutcome::Started(Box::new(cycle)))
     }
 
-    /// Ends the loop's open cycle: the row, an [`EVENT_LOOP_CYCLE`] and the ticket output, which replaces the start's, in
-    /// one transaction. A released or paused loop ends its cycle too. Whether the pull request really merged is the
-    /// caller's check.
+    /// Ends the loop's open cycle when [`check_end`] lets it: the row, an [`EVENT_LOOP_CYCLE`] and the ticket output, which
+    /// replaces the start's, in one transaction. A released or paused loop ends its cycle too.
     ///
     /// # Errors
     ///
@@ -359,27 +601,38 @@ impl Store {
         actor: Actor,
     ) -> Result<LoopCycle, StoreError> {
         let tx = self.conn.transaction()?;
-        let (task, spec, item) = load_loop(&tx, end.task)?;
-        let cycles = cycles_of(&tx, item)?;
-        let open = cycles
-            .iter()
-            .find(|cycle| cycle.outcome.is_none())
-            .ok_or(EndRefusal::NoneOpen)?;
-        if end.outcome == CycleOutcome::Merged {
-            let url = end.pr.ok_or(EndRefusal::NoPr)?;
-            if let Some(used) = cycles.iter().find(|cycle| {
-                cycle.outcome == Some(CycleOutcome::Merged) && cycle.pr_url.as_deref() == Some(url)
-            }) {
-                return Err(EndRefusal::PrUsed {
-                    url: url.to_owned(),
-                    n: used.n,
-                }
-                .into());
-            }
-            if let (Some(command), None) = (spec.metric(), end.metric) {
-                return Err(EndRefusal::NoMetric(command.to_owned()).into());
-            }
-        }
+        let loaded = load_loop(&tx, end.task)?;
+        let item = loaded.item;
+        let open = loaded.cycles.iter().find(|cycle| cycle.outcome.is_none());
+        let pr = end
+            .pr
+            .map(|url| {
+                Ok::<_, StoreError>(EndPr {
+                    url,
+                    state: end.pr_state,
+                    of_loop: recorded_in_loop(&tx, end.task, item, url)?,
+                    used_by: loaded
+                        .cycles
+                        .iter()
+                        .filter(|cycle| cycle.outcome == Some(CycleOutcome::Merged))
+                        .find(|cycle| {
+                            cycle
+                                .pr_url
+                                .as_deref()
+                                .is_some_and(|used| same_pr(used, url))
+                        })
+                        .map(|cycle| cycle.n),
+                })
+            })
+            .transpose()?;
+        check_end(&EndFacts {
+            open: open.is_some(),
+            outcome: end.outcome,
+            pr,
+            metric: end.metric,
+            measured_by: loaded.spec.metric(),
+        })?;
+        let open = open.ok_or(headwork_core::loop_cycle::EndRefusal::NoneOpen)?;
         let ended_at: String = tx.query_row(
             &format!(
                 "UPDATE loop_cycles SET ended_at = {NOW}, outcome = ?3, pr_url = ?4, metric_value = ?5
@@ -406,61 +659,138 @@ impl Store {
                 "metric": end.metric,
             }),
         )?;
-        store_output(&tx, &task, &cycle, actor)?;
+        store_output(&tx, &loaded.task, &cycle, actor)?;
         tx.commit()?;
         Ok(cycle)
     }
 
-    /// Lets the stopped loop of `task` go on after its last cycle, with another `goal` when the user gave one (stored on
-    /// the task and its item), and logs [`EVENT_LOOP_CONTINUED`]. Who may call it is the caller's check: only the user's
-    /// answer clears a streak. Returns whether a stop stood; nothing is written when none did.
+    /// Notes on the standing stop of the loop of `task` that the user wants another goal, which the next answer may then
+    /// give, and logs [`EVENT_LOOP_GOAL_WANTED`]. Returns whether a stop stood.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::BadLoopSpec`] for a blank goal, [`StoreError::NotALoop`], or a read or write error.
-    pub fn continue_loop(
-        &mut self,
-        task: TaskId,
-        goal: Option<&str>,
-        limits: LoopConfig,
-        actor: Actor,
-    ) -> Result<bool, StoreError> {
+    /// Returns [`StoreError::NotALoop`], or a read or write error.
+    pub fn want_loop_goal(&mut self, task: TaskId, actor: Actor) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let (_, spec, item) = load_loop(&tx, task)?;
-        let past: Vec<PastCycle> = cycles_of(&tx, item)?.iter().map(LoopCycle::past).collect();
-        let (Some(_), Some(last)) = (
-            LoopStop::of(&past, spec.metric().is_some(), limits),
-            past.last(),
-        ) else {
+        let loaded = load_loop(&tx, task)?;
+        let Some((last, _)) = standing(&loaded.cycles) else {
             return Ok(false);
         };
-        if let Some(goal) = goal {
-            LoopSpec::new(goal, None, None)?;
-            tx.execute(
-                "UPDATE tasks SET loop_goal = ?2 WHERE id = ?1",
-                params![task.0, goal],
-            )?;
-            tx.execute(
-                &format!(
-                    "UPDATE backlog_items SET loop_goal = ?2, updated_at = {NOW}
-                     WHERE id = ?1 AND loop_goal IS NOT NULL"
-                ),
-                params![item, goal],
-            )?;
-        }
         tx.execute(
-            &format!("UPDATE loop_cycles SET continued_at = {NOW} WHERE item_id = ?1 AND n = ?2"),
-            params![item, last.n],
+            &format!("UPDATE loop_cycles SET goal_wanted_at = {NOW} WHERE item_id = ?1 AND n = ?2"),
+            params![loaded.item, last.n],
         )?;
         insert_event(
             &tx,
             actor,
             Some(task),
             None,
-            EVENT_LOOP_CONTINUED,
-            &serde_json::json!({ "item": item, "n": last.n, "goal": goal }),
+            EVENT_LOOP_GOAL_WANTED,
+            &serde_json::json!({ "item": loaded.item, "n": last.n }),
         )?;
         tx.commit()?;
         Ok(true)
     }
+
+    /// Lets the stopped loop of item `item` go on after its last cycle, unblocks the item when the stop blocked it, and logs
+    /// [`EVENT_LOOP_CONTINUED`], in one transaction. Who may call it is the caller's check: only the user clears a stop.
+    /// Nothing is written when none stands.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`], or a read or write error; the stop then stands as before.
+    pub fn continue_loop(&mut self, item: i64, actor: Actor) -> Result<Continued, StoreError> {
+        let tx = self.conn.transaction()?;
+        let task = load(&tx, item)?.task.map(|task| TaskId(task.id));
+        let done = go_on(&tx, item, task, None, actor)?;
+        tx.commit()?;
+        Ok(done)
+    }
+
+    /// As [`Store::continue_loop`] for the loop of `task`, towards the `goal` the user gave: the task and its item take
+    /// [`LoopSpec::with_goal`], so the old goal's metric goes with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::continue_loop`], [`StoreError::NotALoop`], or [`StoreError::BadLoopSpec`] for a blank goal.
+    pub fn continue_loop_with_goal(
+        &mut self,
+        task: TaskId,
+        goal: &str,
+        actor: Actor,
+    ) -> Result<Continued, StoreError> {
+        let tx = self.conn.transaction()?;
+        let loaded = load_loop(&tx, task)?;
+        let spec = loaded.spec.with_goal(goal)?;
+        let done = go_on(&tx, loaded.item, Some(task), Some(spec.goal()), actor)?;
+        if done.cleared {
+            for (sql, id) in [
+                (
+                    "UPDATE tasks SET loop_goal = ?2, loop_metric = ?3 WHERE id = ?1",
+                    task.0,
+                ),
+                (
+                    "UPDATE backlog_items SET loop_goal = ?2, loop_metric = ?3 WHERE id = ?1 AND loop_goal IS NOT NULL",
+                    loaded.item,
+                ),
+            ] {
+                tx.execute(sql, params![id, spec.goal(), spec.metric()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(done)
+    }
+
+    /// Releases the standing session `task` of a loop as [`Store::clear_task_keep`] does and takes the block of its standing
+    /// stop off the item, in one transaction. Returns whether `keep` was set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotALoop`], or a read or write error.
+    pub fn release_loop(
+        &mut self,
+        task: TaskId,
+        via: &str,
+        actor: Actor,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let loaded = load_loop(&tx, task)?;
+        let was_set = clear_keep_in(&tx, task, via, actor)?;
+        if let Some((_, stop)) = standing(&loaded.cycles) {
+            unblock_item(&tx, loaded.item, &stop.note, actor)?;
+        }
+        tx.commit()?;
+        Ok(was_set)
+    }
+}
+
+fn go_on(
+    tx: &Transaction<'_>,
+    item: i64,
+    task: Option<TaskId>,
+    goal: Option<&str>,
+    actor: Actor,
+) -> Result<Continued, StoreError> {
+    let cycles = cycles_of(tx, item)?;
+    let Some((last, stop)) = standing(&cycles) else {
+        return Ok(Continued::default());
+    };
+    tx.execute(
+        &format!(
+            "UPDATE loop_cycles SET continued_at = {NOW}, new_goal = ?3 WHERE item_id = ?1 AND n = ?2"
+        ),
+        params![item, last.n, goal],
+    )?;
+    insert_event(
+        tx,
+        actor,
+        task,
+        None,
+        EVENT_LOOP_CONTINUED,
+        &serde_json::json!({ "item": item, "n": last.n, "goal": goal }),
+    )?;
+    Ok(Continued {
+        cleared: true,
+        unblocked: unblock_item(tx, item, &stop.note, actor)?,
+    })
 }

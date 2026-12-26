@@ -1,53 +1,28 @@
 //! The cycles of an improvement loop (`loop_cycle`): the start and end a loop's session asks for, and the user's answer
 //! that lets a stopped loop go on.
 //!
-//! The decision is [`headwork_core::loop_cycle::check_start`], made by the store in the transaction that writes the row. Here
-//! are the steps around it: the git host is asked first, so a pull request merged a moment ago does not refuse the start,
-//! and a loop that stops has its item blocked as `decision`. Only the user clears a streak: with the ask headed `Loop`,
-//! whose question is the one the refusal gave, or by unblocking the item.
+//! The decisions are [`headwork_core::loop_cycle`]'s, made by the store in the transaction that writes them down. Here are
+//! the steps around it. The git host is asked about the loop's pull requests only when nothing the store holds refuses the
+//! start already. Only the user clears a stop: with the ask headed `Loop`, whose question and options are those the refusal
+//! gave, or by taking the stop's block off the item.
 
-use anyhow::{Context, Result, bail};
-use headwork_adapters::git::{GitHost, PrState};
+use anyhow::{Result, bail};
+use headwork_adapters::git::GitHost;
 use headwork_core::Actor;
-use headwork_core::backlog::{BlockReason, LinkedTask, Target};
 use headwork_core::guard::ask::plain_label;
 use headwork_core::loop_cycle::{
     CHANGE_GOAL, CycleOutcome, LOOP_GOAL_HEADER, LOOP_HEADER, LOOP_OPTIONS, LoopAnswer, LoopStop,
-    StartRefusal,
+    StartRefusal, goal_of,
 };
-use headwork_store::{CycleEnd, CycleStart, Store, StoreError, Task};
+use headwork_store::{
+    Continued, CycleEnd, CycleStart, EVENT_LOOP_CYCLE_REFUSED, StartOutcome, StopBlock, Store, Task,
+};
 use serde_json::{Value, json};
 
 use super::Env;
-use super::standing::{KeepVia, ReleaseVia};
 
 /// The worker tool of a loop's session.
 pub const LOOP_TOOL: &str = "loop_cycle";
-
-/// The event of the user picking another goal for a stopped loop (`n`, its last cycle): the next ask headed `Loop goal` names it.
-pub const EVENT_LOOP_GOAL_WANTED: &str = "loop-goal-wanted";
-
-/// The change a cycle picks.
-#[derive(Debug, Clone, Copy)]
-pub struct Pick<'a> {
-    /// The change.
-    pub pick: &'a str,
-    /// Why that one.
-    pub why: &'a str,
-    /// The alternatives it skips.
-    pub skipped: &'a [String],
-}
-
-/// How the open cycle ends.
-#[derive(Debug, Clone, Copy)]
-pub struct Ending<'a> {
-    /// The outcome.
-    pub outcome: CycleOutcome,
-    /// Its pull request.
-    pub pr: Option<&'a str>,
-    /// The metric now.
-    pub metric: Option<f64>,
-}
 
 /// One answered question of an ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +31,8 @@ pub struct Answered {
     pub question: String,
     /// Its header.
     pub header: String,
+    /// The options it gave.
+    pub options: Vec<String>,
     /// The option picked, or what the user typed.
     pub answer: String,
 }
@@ -64,84 +41,86 @@ pub struct Answered {
 ///
 /// # Errors
 ///
-/// Fails with the refusal's reason; one that stops the loop also blocks its item as `decision` and gives the ask to put to
-/// the user. Fails when a pull request of the loop cannot be looked up, or the store fails.
+/// Fails with the refusal's reason; one that stops the loop also gives the ask to put to the user. Fails when a pull request
+/// of the loop has to be looked up and cannot be, or the store fails.
 pub fn start(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
-    session: &str,
     task: &Task,
-    pick: Pick<'_>,
+    start: &CycleStart<'_>,
 ) -> Result<Value> {
-    for (name, text) in [("pick", pick.pick), ("why", pick.why)] {
+    for (name, text) in [("pick", start.pick), ("why", start.why)] {
         if text.trim().is_empty() {
             bail!("`{name}` is empty");
         }
     }
-    refresh_prs(store, env, git, task)
-        .context("cannot tell whether a pull request of the loop is still open")?;
-    let skipped = pick.skipped.join("; ");
-    let started = store.start_loop_cycle(
-        &CycleStart {
-            task: task.id,
-            session: Some(session),
-            pick: pick.pick.trim(),
-            why: pick.why.trim(),
-            skipped: Some(skipped.as_str()).filter(|text| !text.trim().is_empty()),
-        },
-        env.config.improvement,
-        env.actor,
+    let limits = env.config.loop_limits;
+    let host_decides = matches!(
+        store.loop_start_refusal(task.id, limits)?,
+        None | Some(StartRefusal::OpenPr(_))
     );
-    match started {
-        Ok(cycle) => Ok(json!({
+    if host_decides && let Err(error) = refresh_prs(store, env, git, task) {
+        let why =
+            format!("cannot tell whether a pull request of the loop is still open: {error:#}");
+        store.append_event(
+            env.actor,
+            Some(task.id),
+            start.session,
+            EVENT_LOOP_CYCLE_REFUSED,
+            &json!({ "why": why }),
+        )?;
+        bail!("loop cycle refused: {why}");
+    }
+    match store.start_loop_cycle(start, limits, env.actor)? {
+        StartOutcome::Started(cycle) => Ok(json!({
             "cycle": cycle.n,
             "item": cycle.item_id,
             "goal": task.loop_spec.as_ref().map(headwork_core::backlog::LoopSpec::goal),
             "next": "make this one change, one pull request, then call `loop_cycle` with `action` `end`",
         })),
-        Err(StoreError::LoopStart(StartRefusal::Stopped(stop))) => {
-            let item = store.loop_item(task.id)?;
-            let blocked = block(store, env, task, item, &stop)?;
-            bail!("loop cycle refused: {stop}. {blocked} {}", ask_text(&stop));
+        StartOutcome::Refused(refusal) => bail!("loop cycle refused: {refusal}"),
+        StartOutcome::Stopped { item, stop, block } => {
+            let block = match block {
+                StopBlock::Blocked => format!("#{item} is blocked: the user decides."),
+                StopBlock::Other(reason) => {
+                    format!(
+                        "#{item} was already blocked ({reason}), so only the ask tells the user."
+                    )
+                }
+                StopBlock::Refused(why) => {
+                    format!("#{item} could not be blocked ({why}), so only the ask tells the user.")
+                }
+            };
+            bail!(
+                "loop cycle refused: {stop}. {block} {}",
+                ask_text(item, &stop)
+            );
         }
-        Err(error) => Err(error.into()),
     }
 }
 
-/// Ends the open cycle of the loop `task` runs.
+/// Ends the open cycle of the loop `task` runs; for a `merged` one the git host says where its pull request is and how its URL
+/// is spelled.
 ///
 /// # Errors
 ///
-/// Fails when no cycle is open, when a `merged` one names no pull request that the git host calls merged or misses the metric,
-/// or when the git host or the store fails.
+/// Fails with the refusal's reason, or when the git host or the store fails.
 pub fn end(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
-    session: &str,
-    task: &Task,
-    ending: Ending<'_>,
+    end: &CycleEnd<'_>,
 ) -> Result<Value> {
-    if ending.metric.is_some_and(|value| !value.is_finite()) {
-        bail!("`metric_value` is not a finite number");
-    }
-    if let (CycleOutcome::Merged, Some(url)) = (ending.outcome, ending.pr) {
-        let state = git.pr_by_url(url)?.map(|pr| pr.state);
-        if state != Some(PrState::Merged) {
-            bail!(
-                "{url} is {}, not merged: end the cycle as `merged` only after the merge",
-                state.map_or("unknown to the git host", PrState::as_str)
-            );
-        }
-    }
+    let seen = match end.pr {
+        Some(url) if end.outcome == CycleOutcome::Merged => git.pr_by_url(url)?,
+        _ => None,
+    };
     let cycle = store.end_loop_cycle(
         &CycleEnd {
-            task: task.id,
-            session: Some(session),
-            outcome: ending.outcome,
-            pr: ending.pr,
-            metric: ending.metric,
+            pr: seen.as_ref().map(|pr| pr.url.as_str()).or(end.pr),
+            pr_state: seen.as_ref().map(|pr| pr.state),
+            ..*end
         },
         env.actor,
     )?;
@@ -156,200 +135,164 @@ pub fn end(
 /// Asks the git host about the pull requests of the loop: the task's own, and those of its parts and of earlier tasks of its
 /// item that may still be open.
 fn refresh_prs(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, task: &Task) -> Result<()> {
-    super::prs::lookup(store, env, git, task)?;
-    for other in store.loop_tasks_with_prs(task.id)? {
-        let other = store.task(other)?;
-        super::prs::lookup(store, env, git, &other)?;
+    let mut tasks = vec![task.id];
+    tasks.extend(store.loop_tasks_with_prs(task.id)?);
+    for id in tasks {
+        let one = store.task(id)?;
+        super::prs::lookup(store, env, git, &one)
+            .map_err(|error| error.context(format!("the pull requests of `{}`", one.name)))?;
     }
     Ok(())
 }
 
-/// Blocks the item of a loop that stopped, unless it is blocked already, and says where it stands.
-fn block(
-    store: &mut Store,
-    env: &Env<'_>,
-    task: &Task,
-    item: i64,
-    stop: &LoopStop,
-) -> Result<String> {
-    if store.backlog_item(item)?.draft.status.block().is_none() {
-        super::backlog::block(
-            store,
-            env,
-            Some(task.id),
-            item,
-            BlockReason::Decision,
-            Some(&format!("the loop stopped: {stop}")),
-        )?;
-    }
-    Ok(format!("#{item} is blocked: the user decides."))
-}
-
-fn ask_text(stop: &LoopStop) -> String {
+fn ask_text(item: i64, stop: &LoopStop) -> String {
     format!(
         "Ask once with `AskUserQuestion` (a `PushNotification` just before), header `{LOOP_HEADER}`, this question word for \
          word: \"{}\", options {}. Only the user's answer clears the stop.",
-        stop.question(),
+        stop.question(item),
         LOOP_OPTIONS.map(|option| format!("`{option}`")).join(", ")
     )
 }
 
-/// Acts on the user's answers to the asks headed `Loop` and `Loop goal` of a stopped loop, and returns what to tell its session;
-/// `None` when no question was one of them.
+/// Acts on the user's answers to the asks headed `Loop` and `Loop goal`, and returns what to tell the loop's session; `None` for
+/// a task with no loop or an ask with neither header.
 ///
-/// `Go on` clears the streak and unblocks the item, `Release the loop` releases the standing session, `Change the goal` leaves
-/// the loop stopped until an ask headed `Loop goal` is answered, whose answer becomes the goal. The user's own words change
-/// nothing, and so does an answer to a question other than the one the refusal gave.
+/// `Go on` clears the stop and its block, `Release the loop` releases the standing session, `Change the goal` leaves the loop
+/// stopped until an ask headed `Loop goal` is answered, whose answer becomes the goal. A release counts even when the stop was
+/// cleared meanwhile. The user's own words change nothing, and so does an ask with another question or other options than
+/// the refusal gave.
 ///
 /// # Errors
 ///
-/// Fails when the store fails.
+/// Fails when the store fails; the stop then stands as before.
 pub fn record_answers(
     store: &mut Store,
-    env: &Env<'_>,
     task: &Task,
     answered: &[Answered],
 ) -> Result<Option<String>> {
     if task.loop_spec.is_none() {
         return Ok(None);
     }
-    let headed = |header: &str| {
-        answered
-            .iter()
-            .find(|one| one.header.trim().eq_ignore_ascii_case(header))
-    };
-    let (stop_answer, goal_answer) = (headed(LOOP_HEADER), headed(LOOP_GOAL_HEADER));
-    if stop_answer.is_none() && goal_answer.is_none() {
-        return Ok(None);
-    }
-    let Some(stop) = standing_stop(store, env, task)? else {
-        return Ok(None);
-    };
-    if let Some(goal) = goal_answer {
-        return take_goal(store, env, task, &goal.answer).map(Some);
-    }
-    let Some(given) = stop_answer else {
-        return Ok(None);
-    };
-    if given.question.trim() != stop.question() {
-        return Ok(Some(format!(
-            "headwork: the loop stays stopped, since the question was not the one it gave. {}",
-            ask_text(&stop)
-        )));
-    }
-    let told = match LoopAnswer::of(&given.answer) {
-        Some(LoopAnswer::GoOn) => {
-            go_on(store, env, task, None)?;
-            "headwork: the user lets the loop go on: the streak is cleared and the item unblocked. Start the next cycle with \
-             `loop_cycle` `start`."
-                .to_owned()
+    let mut told = Vec::new();
+    for one in answered {
+        if one.header.trim().eq_ignore_ascii_case(LOOP_HEADER) {
+            told.push(answer_stop(store, task, one)?);
         }
-        Some(LoopAnswer::ChangeGoal) => {
-            store.append_event(
-                Actor::User,
-                Some(task.id),
-                None,
-                EVENT_LOOP_GOAL_WANTED,
-                &json!({ "n": last_cycle(store, task)? }),
-            )?;
-            format!(
-                "headwork: the loop stays stopped until it has another goal. Ask with `AskUserQuestion`, header \
-                 `{LOOP_GOAL_HEADER}`, with at least two concrete goals as options; the user's pick or own words become the goal."
-            )
+    }
+    for one in answered {
+        if one.header.trim().eq_ignore_ascii_case(LOOP_GOAL_HEADER) {
+            told.push(take_goal(store, task, &one.answer)?);
         }
-        Some(LoopAnswer::Release) => {
-            super::standing::release(store, Actor::User, task.id, ReleaseVia::Ask)?;
-            unblock(store, env, task)?;
-            "headwork: the user released this loop: keep is cleared and no new cycle starts. Finish what is open, then close \
-             yourself with `done`."
-                .to_owned()
-        }
-        None => format!(
-            "headwork: the user answered in their own words, which leave the loop stopped. Do what they say; to go on, ask \
-             again. {}",
-            ask_text(&stop)
-        ),
-    };
-    Ok(Some(told))
-}
-
-/// Lets a stopped loop go on when the user unblocks its item from a plain terminal, the console or the desk, `reason` being why
-/// the item was blocked; a no-op for any other actor, block or item.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn unblocked_by_user(
-    store: &mut Store,
-    env: &Env<'_>,
-    item: i64,
-    reason: Option<BlockReason>,
-) -> Result<()> {
-    if reason != Some(BlockReason::Decision) || KeepVia::of_actor(env.actor).is_none() {
-        return Ok(());
     }
-    let Some(linked) = store.backlog_item(item)?.task.filter(LinkedTask::is_live) else {
-        return Ok(());
-    };
-    let task = store.task(headwork_store::TaskId(linked.id))?;
-    if standing_stop(store, env, &task)?.is_some() {
-        store.continue_loop(task.id, None, env.config.improvement, env.actor)?;
-    }
-    Ok(())
+    Ok((!told.is_empty()).then(|| format!("headwork: {}", told.join(" "))))
 }
 
-fn standing_stop(store: &Store, env: &Env<'_>, task: &Task) -> Result<Option<LoopStop>> {
-    match store.loop_stop(task.id, env.config.improvement) {
-        Ok(stop) => Ok(stop),
-        Err(StoreError::NotALoop(_)) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn last_cycle(store: &Store, task: &Task) -> Result<Option<u32>> {
-    let item = store.loop_item(task.id)?;
-    Ok(store.loop_cycles(item)?.last().map(|cycle| cycle.n))
-}
-
-fn take_goal(store: &mut Store, env: &Env<'_>, task: &Task, answer: &str) -> Result<String> {
-    let wanted = store
-        .last_task_event_data(task.id, EVENT_LOOP_GOAL_WANTED)?
-        .and_then(|data| data.get("n").and_then(Value::as_u64));
-    if wanted.is_none() || wanted != last_cycle(store, task)?.map(u64::from) {
+fn answer_stop(store: &mut Store, task: &Task, given: &Answered) -> Result<String> {
+    let question = given.question.trim();
+    let standing = store.standing_loop_stop(task.id)?;
+    let ask_again = standing.as_ref().map_or_else(String::new, |now| {
+        format!(" {}", ask_text(now.item, &now.stop))
+    });
+    let as_given = store.asks_a_loop_stop(task.id, question)? && offers_the_options(&given.options);
+    if !as_given {
         return Ok(format!(
-            "headwork: the goal stays as it is: ask headed `{LOOP_GOAL_HEADER}` only after the user picked `{CHANGE_GOAL}`."
+            "the answer changed nothing, since the question or its options are not those of a stop of this loop.{ask_again}"
         ));
     }
-    let goal = plain_label(answer);
-    if goal.is_empty() {
-        return Ok("headwork: the answer names no goal; the loop stays stopped.".to_owned());
+    let answer = LoopAnswer::of(&given.answer);
+    if answer == Some(LoopAnswer::Release) {
+        super::standing::release_loop(store, Actor::User, task.id)?;
+        return Ok(
+            "the user released this loop: keep is cleared and no new cycle starts. Finish what is open, then close yourself \
+             with `done`."
+                .to_owned(),
+        );
     }
-    go_on(store, env, task, Some(&goal))?;
-    Ok(format!(
-        "headwork: the loop's goal is now: {goal}. The streak is cleared and the item unblocked. Start the next cycle with \
-         `loop_cycle` `start`."
-    ))
+    let Some(now) = standing.filter(|now| now.stop.question(now.item) == question) else {
+        return Ok(format!(
+            "that stop was cleared already, so the answer changed nothing.{ask_again}"
+        ));
+    };
+    Ok(match answer {
+        Some(LoopAnswer::GoOn) => {
+            let done = store.continue_loop(now.item, Actor::User)?;
+            went_on(store, now.item, done, "the user lets the loop go on.")?
+        }
+        Some(LoopAnswer::ChangeGoal) => {
+            store.want_loop_goal(task.id, Actor::User)?;
+            format!(
+                "the loop stays stopped until it has another goal. Ask with `AskUserQuestion`, header `{LOOP_GOAL_HEADER}`, \
+                 with at least two concrete goals as options; the user's pick or own words become the goal."
+            )
+        }
+        Some(LoopAnswer::Release) | None => format!(
+            "the user answered in their own words, which leave the loop stopped. Do what they say; to go on, ask again.{ask_again}"
+        ),
+    })
 }
 
-fn go_on(store: &mut Store, env: &Env<'_>, task: &Task, goal: Option<&str>) -> Result<()> {
-    store.continue_loop(task.id, goal, env.config.improvement, Actor::User)?;
-    unblock(store, env, task)
+fn offers_the_options(options: &[String]) -> bool {
+    let plain = |label: &str| plain_label(label).to_lowercase();
+    options.len() == LOOP_OPTIONS.len()
+        && LOOP_OPTIONS
+            .iter()
+            .all(|wanted| options.iter().any(|given| plain(given) == plain(wanted)))
 }
 
-fn unblock(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<()> {
-    let item = store.loop_item(task.id)?;
-    let blocked = store
+fn take_goal(store: &mut Store, task: &Task, answer: &str) -> Result<String> {
+    let wanted = store
+        .standing_loop_stop(task.id)?
+        .filter(|now| now.goal_wanted);
+    let Some(now) = wanted else {
+        return Ok(format!(
+            "the goal stays as it is: ask headed `{LOOP_GOAL_HEADER}` only after the user picked `{CHANGE_GOAL}`."
+        ));
+    };
+    let Some(goal) = goal_of(answer) else {
+        return Ok("the answer names no goal; the loop stays stopped.".to_owned());
+    };
+    let done = store.continue_loop_with_goal(task.id, &goal, Actor::User)?;
+    let metric = task
+        .loop_spec
+        .as_ref()
+        .and_then(headwork_core::backlog::LoopSpec::metric)
+        .map_or(
+            "",
+            |_| " The old goal's metric is dropped, so no plateau stops the loop now.",
+        );
+    let what = format!("the loop's goal is now: {goal}.{metric}");
+    went_on(store, now.item, done, &what)
+}
+
+/// What a session is told after its loop may go on, the item's block as it really is.
+fn went_on(store: &Store, item: i64, done: Continued, what: &str) -> Result<String> {
+    let block = store
         .backlog_item(item)?
         .draft
         .status
         .block()
-        .is_some_and(|block| block.reason == BlockReason::Decision);
-    if blocked {
-        let env = Env {
-            actor: Actor::User,
-            ..*env
-        };
-        super::backlog::move_item(store, &env, None, item, Target::Unblock, None)?;
+        .map(|block| block.reason);
+    let item = match (done.unblocked, block) {
+        (_, Some(reason)) => format!("#{item} stays blocked for another reason ({reason})."),
+        (true, None) => format!("#{item} is unblocked."),
+        (false, None) => format!("#{item} was not blocked."),
+    };
+    Ok(format!(
+        "{what} The stop is cleared; {item} Start the next cycle with `loop_cycle` `start`."
+    ))
+}
+
+/// Lets a stopped loop go on when the user takes the stop's own block off item `item`, from a plain terminal, the console or
+/// the desk.
+///
+/// Returns whether it did, the item then being unblocked. Another block, or another actor, is left to the plain unblock.
+///
+/// # Errors
+///
+/// Fails when the store fails; the item and the stop are then as before.
+pub fn unblocked_by_user(store: &mut Store, env: &Env<'_>, item: i64) -> Result<bool> {
+    if !super::standing::may_release(env.actor) || !store.loop_stop_blocks(item)? {
+        return Ok(false);
     }
-    Ok(())
+    Ok(store.continue_loop(item, env.actor)?.unblocked)
 }

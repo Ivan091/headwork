@@ -11,7 +11,12 @@ CREATE TABLE loop_cycles (
     outcome TEXT CHECK (outcome IN ('merged', 'failed', 'reverted', 'abandoned')),
     pr_url TEXT,
     metric_value REAL,
+    stop_reason TEXT,
+    stop_note TEXT,
+    goal_wanted_at TEXT,
     continued_at TEXT,
+    new_goal TEXT,
     UNIQUE (item_id, n),
-    CHECK ((ended_at IS NULL) = (outcome IS NULL))
+    CHECK ((ended_at IS NULL) = (outcome IS NULL)),
+    CHECK ((stop_reason IS NULL) = (stop_note IS NULL))
 );

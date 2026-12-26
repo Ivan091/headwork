@@ -55,6 +55,15 @@ impl LoopSpec {
         })
     }
 
+    /// This loop towards another `goal`: with its cycle limit and without its metric, which measured the old goal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoopSpecError::BlankGoal`] for a blank goal.
+    pub fn with_goal(&self, goal: impl Into<String>) -> Result<Self, LoopSpecError> {
+        Self::new(goal, self.max_cycles.map(NonZeroU32::get), None)
+    }
+
     /// What the loop works towards.
     #[must_use]
     pub fn goal(&self) -> &str {
@@ -77,6 +86,15 @@ impl LoopSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_goal_keeps_the_limit_and_drops_the_metric() {
+        let made = LoopSpec::new("faster", Some(3), Some("bench.sh".to_owned()))
+            .and_then(|spec| spec.with_goal("smaller"));
+        assert_eq!(made, LoopSpec::new("smaller", Some(3), None));
+        let blank = made.and_then(|spec| spec.with_goal(" "));
+        assert_eq!(blank, Err(LoopSpecError::BlankGoal));
+    }
 
     #[test]
     fn values_are_checked() {

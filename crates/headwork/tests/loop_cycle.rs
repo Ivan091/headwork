@@ -21,8 +21,9 @@ use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BlockReason, ItemStatus, LoopSpec, MoveVia, Target,
 };
+use headwork_core::loop_cycle::LOOP_OPTIONS;
 use headwork_core::{Actor, Config, Role};
-use headwork_store::{BacklogMove, NewSession, Store, TaskId};
+use headwork_store::{BacklogMove, EVENT_LOOP_CYCLE_REFUSED, NewSession, PrSeen, Store, TaskId};
 use serde_json::{Value, json};
 
 const SESSION: &str = "session-loop";
@@ -75,34 +76,13 @@ fn world(limits: &str, spec: Option<LoopSpec>) -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
-    let task = store
-        .create_task(
-            &config,
-            &headwork_store::NewTask {
-                loop_spec: spec,
-                request: headwork_core::TaskRequest {
-                    project: headwork_core::ProjectName::new("demo").unwrap(),
-                    slug: headwork_core::Slug::new("loop").unwrap(),
-                    kind: "work".to_owned(),
-                    model: None,
-                    effort: None,
-                    in_main: false,
-                    keep: false,
-                    close: headwork_core::CloseMode::Confirm,
-                    review: None,
-                    decision: None,
-                    merge: headwork_core::MergeMode::Auto,
-                },
-                brief_path: "brief.md".to_owned(),
-                depends_on: None,
-                permission_mode: headwork_core::PermissionMode::Auto,
-                shape: headwork_core::TaskShape::Lead,
-                holds: headwork_core::backlog::TaskHolds::default(),
-            },
-            Actor::User,
-        )
-        .unwrap()
-        .id;
+    let task = new_task(
+        &mut store,
+        &config,
+        "loop",
+        headwork_core::TaskShape::Lead,
+        spec,
+    );
     let draft = BacklogDraft {
         owner: BacklogOwner::Agent,
         ..BacklogDraft::from_line("demo", "Improve")
@@ -139,6 +119,37 @@ fn world(limits: &str, spec: Option<LoopSpec>) -> World {
         item,
         dir,
     }
+}
+
+fn new_task(
+    store: &mut Store,
+    config: &Config,
+    slug: &str,
+    shape: headwork_core::TaskShape<TaskId>,
+    loop_spec: Option<LoopSpec>,
+) -> TaskId {
+    let new = headwork_store::NewTask {
+        loop_spec,
+        request: headwork_core::TaskRequest {
+            project: headwork_core::ProjectName::new("demo").unwrap(),
+            slug: headwork_core::Slug::new(slug).unwrap(),
+            kind: "work".to_owned(),
+            model: None,
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: headwork_core::MergeMode::Auto,
+        },
+        brief_path: "brief.md".to_owned(),
+        depends_on: None,
+        permission_mode: headwork_core::PermissionMode::Auto,
+        shape,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    store.create_task(config, &new, Actor::User).unwrap().id
 }
 
 fn spec() -> LoopSpec {
@@ -185,7 +196,7 @@ impl World {
         }
     }
 
-    fn pr(&self, number: i64, state: PrState) -> String {
+    fn host_says(&self, number: i64, state: PrState) -> String {
         let url = format!("https://github.com/acme/demo/pull/{number}");
         self.prs.set(
             &format!("pr-{number}"),
@@ -201,7 +212,35 @@ impl World {
         url
     }
 
+    /// An open pull request of `task`, reported and known to the host.
+    fn open_pr(&mut self, task: TaskId, number: i64) -> String {
+        let url = self.host_says(number, PrState::Open);
+        let pr = PrSeen {
+            repo: "acme/demo",
+            number,
+            url: &url,
+            state: "open",
+        };
+        self.store.record_pr(task, &pr, Actor::Worker).unwrap();
+        url
+    }
+
+    fn part(&mut self) -> TaskId {
+        let shape = headwork_core::TaskShape::Part { parent: self.task };
+        new_task(&mut self.store, &self.config, "loop-part", shape, None)
+    }
+
     fn answer(&mut self, header: &str, question: &str, answer: &str) -> String {
+        self.answer_of(header, question, &LOOP_OPTIONS, answer)
+    }
+
+    fn answer_of(
+        &mut self,
+        header: &str,
+        question: &str,
+        options: &[&str],
+        answer: &str,
+    ) -> String {
         let temp = self.dir.path().join("temp");
         let env = HookEnv {
             home: &self.home,
@@ -213,11 +252,14 @@ impl World {
             temp: &temp,
             slots: &self.slots,
         };
+        let options: Vec<Value> = options
+            .iter()
+            .map(|label| json!({ "label": label, "description": "d" }))
+            .collect();
         let input = json!({
             "tool_name": "AskUserQuestion",
             "tool_input": { "questions": [{
-                "question": question, "header": header, "multiSelect": false,
-                "options": [{ "label": "One", "description": "d" }, { "label": "Two", "description": "d" }],
+                "question": question, "header": header, "multiSelect": false, "options": options,
             }] },
             "tool_response": { "answers": { question: answer } },
         });
@@ -232,12 +274,33 @@ impl World {
         reply.stdout.unwrap_or_default()
     }
 
+    /// The stop's question; the loop has to be refused with it first.
     fn question(&self) -> String {
-        self.store
-            .loop_stop(self.task, self.config.improvement)
-            .unwrap()
-            .unwrap()
-            .question()
+        let now = self.store.standing_loop_stop(self.task).unwrap().unwrap();
+        now.stop.question(now.item)
+    }
+
+    fn stop(&mut self) -> String {
+        let (refused, text) = self.start();
+        let question = self.question();
+        assert!(refused && text.contains(&question), "{text}");
+        question
+    }
+
+    fn unblock_as(&mut self, actor: Actor) {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor,
+        };
+        headwork::ops::backlog::unblock(&mut self.store, &env, self.item).unwrap();
+    }
+
+    fn goal(&self) -> String {
+        let spec = self.store.task(self.task).unwrap().loop_spec.unwrap();
+        spec.goal().to_owned()
     }
 
     fn block_reason(&self) -> Option<BlockReason> {
@@ -263,6 +326,7 @@ fn only_a_loop_task_has_the_tool() {
         assert_eq!(has, expected, "listed");
         let (refused, text) = w.start();
         assert_eq!(!refused, expected, "{text}");
+        assert_eq!(text.contains("your task runs none"), !expected, "{text}");
     }
 }
 
@@ -271,11 +335,11 @@ fn two_cycles_are_recorded_and_a_third_is_refused_over_the_daily_cap() {
     let mut w = world("max_cycles_per_day = 2", Some(spec()));
     let (refused, text) = w.start();
     assert!(!refused && text.contains("fewer spawns"), "{text}");
-    let url = w.pr(1, PrState::Open);
+    let url = w.open_pr(w.task, 1);
     let merged = json!({ "action": "end", "outcome": "merged", "pr": url });
     let (refused, text) = w.cycle(&merged);
     assert!(refused && text.contains("not merged"), "{text}");
-    w.pr(1, PrState::Merged);
+    w.host_says(1, PrState::Merged);
     let (refused, text) = w.cycle(&merged);
     assert!(!refused, "{text}");
     w.fail(1);
@@ -299,30 +363,94 @@ fn two_cycles_are_recorded_and_a_third_is_refused_over_the_daily_cap() {
 }
 
 #[test]
-fn a_pull_request_the_host_calls_merged_no_longer_holds_the_loop() {
+fn the_host_is_asked_about_every_pull_request_of_the_loop() {
     let mut w = world("", Some(spec()));
-    let url = w.pr(3, PrState::Open);
-    let pr = headwork_store::PrSeen {
-        repo: "acme/demo",
-        number: 3,
-        url: &url,
-        state: "open",
+    let part = w.part();
+    for (number, owner) in [(3, w.task), (4, part)] {
+        w.open_pr(owner, number);
+        let (refused, text) = w.start();
+        assert!(refused && text.contains("is still open"), "{text}");
+        w.host_says(number, PrState::Merged);
+        let (refused, text) = w.start();
+        assert!(!refused, "{text}");
+        w.cycle(&json!({ "action": "end", "outcome": "abandoned" }));
+    }
+}
+
+#[test]
+fn no_cycle_starts_while_the_host_cannot_be_asked_about_an_open_pull_request() {
+    let mut w = world("", Some(spec()));
+    let part = w.part();
+    w.open_pr(part, 4);
+    w.prs.set_lookups_down(true);
+    let (refused, text) = w.start();
+    assert!(
+        refused
+            && text.contains("cannot tell whether")
+            && text.contains("the pull requests of `demo-loop`"),
+        "{text}"
+    );
+    assert_eq!(w.cycles(), 0, "nothing started");
+    let filter = headwork_store::EventFilter {
+        task: Some(w.task),
+        limit: 50,
     };
-    w.store.record_pr(w.task, &pr, Actor::Worker).unwrap();
+    let events = w.store.events(filter).unwrap();
+    let logged = events
+        .iter()
+        .filter(|event| event.kind == EVENT_LOOP_CYCLE_REFUSED);
+    assert_eq!(logged.count(), 1, "the refusal is logged");
+}
+
+#[test]
+fn a_stop_or_a_pause_is_told_without_asking_the_host() {
+    let mut w = world("max_failed = 1", Some(spec()));
+    w.fail(1);
+    w.open_pr(w.task, 3);
+    w.prs.set_lookups_down(true);
+    w.stop();
+    assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
+    w.store.pause_dispatch(None, Actor::User).unwrap();
     let (refused, text) = w.start();
-    assert!(refused && text.contains("is still open"), "{text}");
-    w.pr(3, PrState::Merged);
-    let (refused, text) = w.start();
-    assert!(!refused, "{text}");
+    assert!(refused && text.contains("dispatch is paused"), "{text}");
+}
+
+#[test]
+fn a_measured_loop_passes_its_metric_through_the_tool_and_stops_at_a_plateau() {
+    let spec = LoopSpec::new("fewer spawns", None, Some("bash count.sh".to_owned())).unwrap();
+    let mut w = world("plateau = 1", Some(spec));
+    for (number, metric) in [(1, json!(9.5)), (2, json!(10))] {
+        assert!(!w.start().0, "start");
+        let url = w.open_pr(w.task, number);
+        w.host_says(number, PrState::Merged);
+        let mut end = json!({ "action": "end", "outcome": "merged", "pr": url });
+        let (refused, text) = w.cycle(&end);
+        assert!(refused && text.contains("bash count.sh"), "{text}");
+        end["metric_value"] = json!("a lot");
+        let (refused, text) = w.cycle(&end);
+        assert!(refused && text.contains("metric_value"), "{text}");
+        end["metric_value"] = metric;
+        let (refused, text) = w.cycle(&end);
+        assert!(!refused, "{text}");
+    }
+    let values: Vec<Option<f64>> = w
+        .store
+        .loop_cycles(w.item)
+        .unwrap()
+        .iter()
+        .map(|cycle| cycle.metric_value)
+        .collect();
+    assert_eq!(values, [Some(9.5), Some(10.0)]);
+    let question = w.stop();
+    assert!(question.contains("best 9.5"), "{question}");
+    assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
 }
 
 #[test]
 fn a_fail_streak_blocks_the_item_and_only_the_users_go_on_clears_it() {
     let mut w = world("max_failed = 2", Some(spec()));
     w.fail(2);
-    let (refused, text) = w.start();
-    let question = w.question();
-    assert!(refused && text.contains(&question), "{text}");
+    let question = w.stop();
     assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
 
     w.rpc(
@@ -333,16 +461,18 @@ fn a_fail_streak_blocks_the_item_and_only_the_users_go_on_clears_it() {
     assert!(w.start().0, "but the stop stands");
     assert_eq!(w.block_reason(), Some(BlockReason::Decision), "again");
 
-    for (question, answer) in [
-        ("Shall I carry on?", "Go on (Recommended)"),
-        (question.as_str(), "let me think"),
-    ] {
-        let told = w.answer("Loop", question, answer);
-        assert!(told.contains("stopped"), "{told}");
-        assert!(w.start().0, "{answer}");
+    let go_on = "Go on (Recommended)";
+    let told = [
+        w.answer("Loop", "Shall I carry on?", go_on),
+        w.answer_of("Loop", &question, &[go_on, "Stop for today"], go_on),
+        w.answer("Loop", &question, "let me think"),
+    ];
+    for text in told {
+        assert!(text.contains(&question), "asked again: {text}");
     }
-    let told = w.answer("Loop", &question, "Go on (Recommended)");
-    assert!(told.contains("go on"), "{told}");
+    assert!(w.start().0, "nothing cleared it");
+    let told = w.answer("Loop", &question, go_on);
+    assert!(told.contains("is unblocked"), "{told}");
     assert_eq!(w.block_reason(), None, "unblocked");
     let (refused, text) = w.start();
     assert!(!refused, "{text}");
@@ -350,54 +480,93 @@ fn a_fail_streak_blocks_the_item_and_only_the_users_go_on_clears_it() {
 }
 
 #[test]
-fn another_goal_is_taken_only_after_the_user_chose_to_change_it() {
+fn a_pick_with_brackets_still_stops_the_loop() {
+    let mut w = world("max_failed = 1", Some(spec()));
+    let (refused, text) = w.cycle(&json!({
+        "action": "start", "pick": "add #[inline] to hot paths", "why": "they are hot",
+    }));
+    assert!(!refused, "{text}");
+    w.cycle(&json!({ "action": "end", "outcome": "failed" }));
+    w.stop();
+    assert_eq!(w.block_reason(), Some(BlockReason::Decision), "blocked");
+}
+
+#[test]
+fn another_goal_is_taken_only_after_the_user_chose_to_change_it_at_this_stop() {
     let mut w = world("max_failed = 1", Some(spec()));
     w.fail(1);
-    assert!(w.start().0, "stopped");
-    let goal = |w: &World| {
-        let spec = w.store.task(w.task).unwrap().loop_spec.unwrap();
-        spec.goal().to_owned()
-    };
+    let question = w.stop();
     w.answer("Loop goal", "Which goal?", "Smaller binary");
-    assert_eq!(goal(&w), "fewer spawns", "not asked for");
-    let question = w.question();
+    assert_eq!(w.goal(), "fewer spawns", "not asked for");
     w.answer("Loop", &question, "Change the goal");
     assert!(w.start().0, "still stopped");
-    let told = w.answer("Loop goal", "Which goal?", "Smaller binary (Recommended)");
-    assert!(told.contains("Smaller binary"), "{told}");
-    assert_eq!(goal(&w), "Smaller binary");
+    let told = w.answer("Loop goal", "Which goal?", "50% fewer spawns (Recommended)");
+    assert!(told.contains("50% fewer spawns"), "{told}");
+    assert_eq!(w.goal(), "50% fewer spawns");
     let (refused, text) = w.start();
-    assert!(!refused && text.contains("Smaller binary"), "{text}");
+    assert!(!refused && text.contains("50% fewer spawns"), "{text}");
+
+    w.cycle(&json!({ "action": "end", "outcome": "failed" }));
+    w.stop();
+    w.answer("Loop goal", "Which goal?", "Smaller binary");
+    assert_eq!(w.goal(), "50% fewer spawns", "the old choice is used up");
+    assert!(w.start().0, "and the new stop stands");
 }
 
 #[test]
-fn the_ask_releases_the_loop() {
-    let mut w = world("max_failed = 1", Some(spec()));
-    w.fail(1);
-    w.start();
-    let question = w.question();
-    let told = w.answer("Loop", &question, "Release the loop");
-    assert!(told.contains("released"), "{told}");
-    assert!(!w.store.task(w.task).unwrap().keep, "released");
-    let status = w.store.backlog_item(w.item).unwrap().draft.status.kind();
-    assert_eq!(status, ItemStatus::InProgress, "for `done` to finish");
-    let (refused, text) = w.start();
-    assert!(refused && text.contains("released"), "{text}");
+fn the_ask_releases_the_loop_even_when_the_stop_was_cleared_meanwhile() {
+    for cleared in [false, true] {
+        let mut w = world("max_failed = 1", Some(spec()));
+        w.fail(1);
+        let question = w.stop();
+        if cleared {
+            w.unblock_as(Actor::User);
+            let told = w.answer("Loop", &question, "Go on (Recommended)");
+            assert!(told.contains("cleared already"), "{told}");
+        }
+        let told = w.answer("Loop", &question, "Release the loop");
+        assert!(told.contains("released"), "{told}");
+        assert!(!w.store.task(w.task).unwrap().keep, "released");
+        let status = w.store.backlog_item(w.item).unwrap().draft.status.kind();
+        assert_eq!(status, ItemStatus::InProgress, "for `done` to finish");
+        let (refused, text) = w.start();
+        assert!(refused && text.contains("released"), "{text}");
+    }
 }
 
 #[test]
-fn the_users_unblock_lets_the_loop_go_on() {
+fn the_users_unblock_of_the_stop_lets_the_loop_go_on() {
     let mut w = world("max_failed = 1", Some(spec()));
     w.fail(1);
-    w.start();
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new(EXE),
-        actor: Actor::User,
-    };
-    headwork::ops::backlog::unblock(&mut w.store, &env, w.item).unwrap();
+    w.stop();
+    w.unblock_as(Actor::User);
     let (refused, text) = w.start();
     assert!(!refused, "{text}");
+}
+
+#[test]
+fn an_unblock_by_headwork_or_of_another_block_leaves_the_stop() {
+    let mut w = world("max_failed = 1", Some(spec()));
+    w.fail(1);
+    w.stop();
+    w.unblock_as(Actor::Tick);
+    assert_eq!(w.block_reason(), None, "unblocked");
+    assert!(w.start().0, "the tick clears no stop");
+
+    w.rpc(
+        "tools/call",
+        &json!({ "name": "item_unblock", "arguments": {} }),
+    );
+    for reason in ["decision", "event"] {
+        w.rpc(
+            "tools/call",
+            &json!({ "name": "item_block", "arguments": { "reason": reason, "note": "which colour?" } }),
+        );
+        let (_, text) = w.start();
+        assert!(text.contains("already blocked"), "{text}");
+        w.unblock_as(Actor::User);
+        assert_eq!(w.block_reason(), None, "{reason} unblocked");
+        let stop = w.store.standing_loop_stop(w.task).unwrap();
+        assert!(stop.is_some(), "the user answered another question");
+    }
 }

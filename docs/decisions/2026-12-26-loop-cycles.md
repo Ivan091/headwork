@@ -5,19 +5,29 @@
 - **A lower metric is better.** `loop_metric` names a command and no direction. The numbers a code loop works on (time,
   size, count of spawns or warnings) mostly should fall; a command for one that should rise prints it negated. Nothing sets
   a `loop_metric` yet, so this can still change before #872 without breaking a loop.
+- **Only a merged cycle improves the metric**, since only its change is in the product. The first one sets the value to
+  beat; after it a cycle without a lower value than every merged one before counts towards the plateau, measured or not.
 - **Every outcome but `merged` counts as a failed cycle.** With `abandoned` left out, a loop could go on for ever by giving
   its picks up.
-- **`merged` is checked.** The git host has to call the pull request merged, it may not have ended an earlier cycle as merged,
-  and a loop with a metric has to give it. The streaks rest on the outcome, so a claimed merge would switch the stop off.
+- **`merged` is checked.** The git host has to call the pull request merged, a task of the loop has to have reported it, it may
+  not have ended an earlier cycle as merged, and a loop with a metric has to give it. The streaks rest on the outcome, so a
+  claimed merge would switch the stop off. The metric itself is the worker's word: headwork does not run the command.
 - **Cycles count per item, not per task.** A session that is lost and started again keeps its streaks, its day's cap and its
   open cycle, which the new session ends. `loop_max_cycles` therefore spans restarts of the item too.
 - **A day is the last 24 hours**, not the calendar day, so a loop cannot run two days' cycles around midnight. A limit of 0
   turns its stop off, as `[standing] max` does.
-- **Only the user clears a stop.** The refused start blocks the item and gives the ask; the worker asks it with
-  `AskUserQuestion` headed `Loop` and the `PostToolUse` hook acts on the answer, only when the question is the one the stop
-  gave. A worker's `item_unblock` leaves the stop standing. The user's own unblock (terminal, console, desk) means go on.
-- **Another goal takes a second ask**, headed `Loop goal`, after the user picked `Change the goal`. Typed words in the first ask
-  change nothing, since "not tonight" is no goal.
-- **The refusals that need the user come first**, so a loop with three failures asks at once and not after the day's cap. The
-  brief names two of them (failures, plateau); a used-up `loop_max_cycles` only refuses, with no ask.
+- **A stop is recorded, not worked out again.** The refused start writes it on the last cycle in the transaction that blocks
+  the item, so a changed `[loop]` limit neither lifts it nor leaves the item blocked with nobody waiting for the answer. The
+  block is the loop's own when it holds the stop's note; any other block is somebody else's question and stays.
+- **Only the user clears a stop.** The worker asks with `AskUserQuestion` headed `Loop` and the `PostToolUse` hook acts on the
+  answer, only when question and options are those of the stop. A worker's `item_unblock` leaves the stop standing. The
+  user's own unblock (terminal, console, desk) of the stop's block means go on. A release counts even when the stop was
+  cleared meanwhile: it is about the session, not the stop.
+- **Another goal takes a second ask**, headed `Loop goal`, after the user picked `Change the goal` at that stop. Typed words in
+  the first ask change nothing, since "not tonight" is no goal.
+- **Another goal drops the metric.** The old command measures the old goal, and kept it would stop the new work at once. The
+  loop then has no plateau stop until #872 can set a metric.
+- **A stop comes before the open pull request and the day's cap**, so a loop with three failures asks at once. The git host is
+  asked only when nothing the store holds refuses already, so an outage never hides a stop. When it cannot be asked, the
+  start is refused. A used-up `loop_max_cycles` only refuses, with no ask, as the brief names two stops.
 - **An open cycle refuses the next start.** Not in the brief, but without it a failure that is never ended never counts.

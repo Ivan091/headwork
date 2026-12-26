@@ -2,7 +2,9 @@
 //! user released it, then, for `headwork close` and `task_close`, closes it.
 //!
 //! Only the user releases one: from a plain terminal (`headwork close <name>`), through the console or the desk after
-//! the user's go (`task_close`), or by typing `release` in the task's tab. A worker, the Stop hook and the tick never
+//! the user's go (`task_close`), by typing `release` in the task's tab, or by picking `Release the loop` in the ask of a
+//! stopped improvement loop ([`release_loop`]); the last two clear `keep` and start no close. A worker, the Stop hook and
+//! the tick never
 //! do; a worker's close of its own standing session is refused. A task with a running session takes the ordinary
 //! checked close: when the checks refuse (an open pull request, an ask, a job, a live part), `keep` stays cleared, the
 //! session's rules give it `Closing yourself` back and it finishes with `done`. A task with no session to finish it
@@ -156,7 +158,7 @@ pub fn keep(store: &mut Store, actor: Actor, id: TaskId, via: KeepVia, max: u32)
 }
 
 /// Whether `actor` may release a standing session: the user, or the console or desk acting on the user's go.
-const fn may_release(actor: Actor) -> bool {
+pub(super) const fn may_release(actor: Actor) -> bool {
     matches!(actor, Actor::User | Actor::Console | Actor::Desk)
 }
 
@@ -174,6 +176,19 @@ pub fn release(store: &mut Store, actor: Actor, id: TaskId, via: ReleaseVia) -> 
         return Err(refused());
     }
     Ok(store.clear_task_keep(id, via.as_str(), actor)?)
+}
+
+/// The user's `Release the loop` in the ask of a stopped loop: clears the `keep` of task `id` and takes the block of its stop off
+/// the item. Returns whether `keep` was set.
+///
+/// # Errors
+///
+/// Fails with a guard refusal when `actor` is not the user, the console or the desk, or when the store fails.
+pub fn release_loop(store: &mut Store, actor: Actor, id: TaskId) -> Result<bool> {
+    if !may_release(actor) {
+        return Err(refused());
+    }
+    Ok(store.release_loop(id, ReleaseVia::Ask.as_str(), actor)?)
 }
 
 /// The user's close of a standing session, by `env.actor`: [`release`], then the close.

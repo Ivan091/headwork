@@ -1,7 +1,8 @@
 //! The cycles of an improvement loop: how one ends, and whether the next may start. Pure; the store feeds it the facts.
 //!
 //! A cycle is one change of the loop, one pull request at most. Two of the refusals stop the loop until the user answers
-//! ([`LoopStop`]): too many cycles in a row without a merge, and a metric that no longer improves. A lower metric is better.
+//! ([`LoopStop`]): too many cycles in a row without a merge, and a metric that no longer improves. A stop is recorded on the
+//! cycle it follows and stands until the user answered it, whatever the limits say later. A lower metric is better.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -10,9 +11,10 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::UnknownWord;
+use crate::backlog::one_line_text;
 use crate::config::LoopConfig;
-use crate::guard::ask::plain_label;
-use crate::vocabulary::{MachineMode, text_enum};
+use crate::guard::ask::{RECOMMENDED, plain_label};
+use crate::vocabulary::{MachineMode, PullState, text_enum};
 
 text_enum!(
     /// How a cycle of an improvement loop ended.
@@ -46,9 +48,6 @@ pub const RELEASE: &str = "Release the loop";
 /// The options of the ask headed [`LOOP_HEADER`], in order.
 pub const LOOP_OPTIONS: [&str; 3] = [GO_ON, CHANGE_GOAL, RELEASE];
 
-/// The longest pick shown in a title or a question, in characters.
-const PICK_CHARS: usize = 100;
-
 /// A cycle that already started.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PastCycle {
@@ -60,8 +59,12 @@ pub struct PastCycle {
     pub outcome: Option<CycleOutcome>,
     /// The metric measured at its end.
     pub metric: Option<f64>,
+    /// The stop recorded after it.
+    pub stopped: Option<LoopStop>,
     /// Whether the user let the loop go on after it, which clears both streaks.
     pub continued: bool,
+    /// Whether the user gave another goal with that, which starts the best metric anew.
+    pub new_goal: bool,
 }
 
 /// How many cycles in a row brought no merge and no better metric, counted since the user last let the loop go on.
@@ -69,9 +72,9 @@ pub struct PastCycle {
 pub struct Streaks {
     /// Cycles without a merge.
     pub failed: u32,
-    /// Cycles without a better metric than every cycle before them; one with no metric counts.
+    /// Cycles without a better metric than every merged cycle before them; one that did not merge or has no metric counts.
     pub stale: u32,
-    /// The best metric of all.
+    /// The best metric of the merged cycles towards the goal.
     pub best: Option<f64>,
 }
 
@@ -91,6 +94,7 @@ impl Streaks {
             };
             let better = cycle
                 .metric
+                .filter(|_| outcome == CycleOutcome::Merged)
                 .filter(|value| streaks.best.is_none_or(|best| *value < best));
             if better.is_some() {
                 streaks.best = better;
@@ -102,88 +106,102 @@ impl Streaks {
                 streaks.failed = 0;
                 streaks.stale = 0;
             }
+            if cycle.new_goal {
+                streaks.best = None;
+            }
         }
         streaks
     }
 }
 
 /// Why a loop stands still until the user answers.
-#[derive(Debug, Clone, PartialEq)]
-pub enum LoopStop {
-    /// The last cycles all ended without a merge.
-    Failed {
-        /// Those cycles, each as `cycle 3 failed: <pick>`.
-        cycles: Vec<String>,
-    },
-    /// The last cycles left the metric as it was or made it worse.
-    Plateau {
-        /// How many.
-        cycles: u32,
-        /// The best metric so far.
-        best: Option<f64>,
-    },
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopStop {
+    /// The cycle it followed.
+    pub n: u32,
+    /// Why, in a few words.
+    pub reason: String,
+    /// The note of the item's block, with the cycles that led to it; the block is the loop's own when it holds this note.
+    pub note: String,
 }
 
 impl LoopStop {
-    /// The stop a loop with these `cycles`, oldest first, stands in; `measured` says whether its goal names a metric.
+    /// The stop a loop with these `cycles`, oldest first, stands in: the recorded one the user did not answer yet, else the
+    /// one its streaks reach under `limits`. `measured` says whether its goal names a metric.
     #[must_use]
     pub fn of(cycles: &[PastCycle], measured: bool, limits: LoopConfig) -> Option<Self> {
+        let last = cycles.last()?;
+        if let Some(stop) = last.stopped.as_ref().filter(|_| !last.continued) {
+            return Some(stop.clone());
+        }
         let streaks = Streaks::of(cycles);
         if limits.max_failed > 0 && streaks.failed >= limits.max_failed {
-            let count = usize::try_from(streaks.failed).unwrap_or(usize::MAX);
-            let ended: Vec<String> = cycles
-                .iter()
-                .filter_map(|cycle| {
-                    let outcome = cycle.outcome?;
-                    Some(format!(
-                        "cycle {} {outcome}: {}",
-                        cycle.n,
-                        short(&cycle.pick)
-                    ))
-                })
-                .collect();
-            let from = ended.len().saturating_sub(count);
-            return Some(Self::Failed {
-                cycles: ended.into_iter().skip(from).collect(),
-            });
+            let reason = format!("{} cycle(s) in a row ended without a merge", streaks.failed);
+            return Some(Self::after(
+                last.n,
+                reason,
+                &failed_picks(cycles, streaks.failed),
+            ));
         }
-        (measured && limits.plateau > 0 && streaks.stale >= limits.plateau).then_some(
-            Self::Plateau {
-                cycles: streaks.stale,
-                best: streaks.best,
-            },
-        )
+        if measured && limits.plateau > 0 && streaks.stale >= limits.plateau {
+            let best = streaks.best.map_or_else(
+                || "no cycle measured it".to_owned(),
+                |best| format!("best {best}, lower is better"),
+            );
+            let reason = format!(
+                "{} cycle(s) in a row did not improve the metric ({best})",
+                streaks.stale
+            );
+            return Some(Self::after(last.n, reason, ""));
+        }
+        None
     }
 
-    /// The question of the ask headed [`LOOP_HEADER`].
+    fn after(n: u32, reason: String, detail: &str) -> Self {
+        let note = format!("the loop stopped after cycle {n}: {reason}{detail}")
+            .replace('[', "(")
+            .replace(']', ")");
+        Self { n, reason, note }
+    }
+
+    /// The question of the ask headed [`LOOP_HEADER`] about the loop of item `item`: short, and another one for each stop.
     #[must_use]
-    pub fn question(&self) -> String {
-        format!("The loop stopped: {self}. Go on, change the goal, or release it?")
+    pub fn question(&self, item: i64) -> String {
+        format!(
+            "The loop of #{item} stopped after cycle {}: {}. Go on, change the goal, or release it?",
+            self.n, self.reason
+        )
     }
 }
 
 impl fmt::Display for LoopStop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Failed { cycles } => write!(
-                f,
-                "the last {} cycle(s) ended without a merge ({})",
-                cycles.len(),
-                cycles.join("; ")
-            ),
-            Self::Plateau { cycles, best } => {
-                write!(f, "the last {cycles} cycle(s) did not improve the metric")?;
-                match best {
-                    Some(best) => write!(f, " (best {best}, lower is better)"),
-                    None => f.write_str(" (no cycle measured it)"),
-                }
-            }
-        }
+        f.write_str(&self.note)
     }
 }
 
+/// The last `count` ended cycles as `: cycle 3 failed: <pick>; ...`.
+fn failed_picks(cycles: &[PastCycle], count: u32) -> String {
+    let ended: Vec<String> = cycles
+        .iter()
+        .filter_map(|cycle| {
+            let outcome = cycle.outcome?;
+            Some(format!(
+                "cycle {} {outcome}: {}",
+                cycle.n,
+                one_line_text(&cycle.pick)
+            ))
+        })
+        .collect();
+    let from = ended
+        .len()
+        .saturating_sub(usize::try_from(count).unwrap_or(usize::MAX));
+    let last: Vec<String> = ended.into_iter().skip(from).collect();
+    format!(": {}", last.join("; "))
+}
+
 /// Why the next cycle may not start.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartRefusal {
     /// The user released the standing session.
     #[error(
@@ -242,8 +260,7 @@ pub struct StartFacts<'a> {
 
 /// The number of the cycle that may start now.
 ///
-/// The refusals that need the user come before those that pass by themselves, so a stopped loop asks at once instead of
-/// after the day's cap.
+/// A stop comes before the open pull request and the day's cap, so a stopped loop asks at once instead of after them.
 ///
 /// # Errors
 ///
@@ -283,9 +300,23 @@ pub enum EndRefusal {
     /// No cycle runs.
     #[error("no cycle is open: `loop_cycle` `start` begins one")]
     NoneOpen,
+    /// The metric is no number to compare.
+    #[error("`metric_value` is not a finite number")]
+    BadMetric,
+    /// The pull request is not one the loop's tasks reported.
+    #[error("{0} is no pull request of this loop: `report` it as `pr` first")]
+    NotOfLoop(String),
     /// A merged cycle names no pull request.
     #[error("a `merged` cycle needs `pr`, the URL of its merged pull request")]
     NoPr,
+    /// The git host does not call the pull request merged.
+    #[error("{url} is {}, not merged: end the cycle as `merged` only after the merge", where_it_is(*.state))]
+    NotMerged {
+        /// The pull request.
+        url: String,
+        /// Where the host says it is.
+        state: Option<PullState>,
+    },
     /// The pull request already ended an earlier cycle as merged.
     #[error("{url} already ended cycle {n} as merged: name this cycle's own pull request")]
     PrUsed {
@@ -299,6 +330,82 @@ pub enum EndRefusal {
         "a `merged` cycle of a loop with a metric needs `metric_value`, the number `{0}` prints now"
     )]
     NoMetric(String),
+}
+
+fn where_it_is(state: Option<PullState>) -> &'static str {
+    state.map_or("unknown to the git host", PullState::as_str)
+}
+
+/// The pull request a cycle ends with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndPr<'a> {
+    /// Its URL.
+    pub url: &'a str,
+    /// Where the git host says it is.
+    pub state: Option<PullState>,
+    /// Whether a task of the loop recorded it.
+    pub of_loop: bool,
+    /// The earlier cycle it ended as merged.
+    pub used_by: Option<u32>,
+}
+
+/// What [`check_end`] decides on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndFacts<'a> {
+    /// Whether a cycle is open.
+    pub open: bool,
+    /// The outcome asked for.
+    pub outcome: CycleOutcome,
+    /// The pull request named.
+    pub pr: Option<EndPr<'a>>,
+    /// The metric given.
+    pub metric: Option<f64>,
+    /// The loop's metric command.
+    pub measured_by: Option<&'a str>,
+}
+
+/// Whether the open cycle may end as asked. The streaks rest on the outcome, so a `merged` one is checked.
+///
+/// # Errors
+///
+/// Returns the first [`EndRefusal`] that holds.
+pub fn check_end(facts: &EndFacts<'_>) -> Result<(), EndRefusal> {
+    if !facts.open {
+        return Err(EndRefusal::NoneOpen);
+    }
+    if facts.metric.is_some_and(|value| !value.is_finite()) {
+        return Err(EndRefusal::BadMetric);
+    }
+    if let Some(pr) = facts.pr.filter(|pr| !pr.of_loop) {
+        return Err(EndRefusal::NotOfLoop(pr.url.to_owned()));
+    }
+    if facts.outcome != CycleOutcome::Merged {
+        return Ok(());
+    }
+    let pr = facts.pr.ok_or(EndRefusal::NoPr)?;
+    if pr.state != Some(PullState::Merged) {
+        return Err(EndRefusal::NotMerged {
+            url: pr.url.to_owned(),
+            state: pr.state,
+        });
+    }
+    if let Some(n) = pr.used_by {
+        return Err(EndRefusal::PrUsed {
+            url: pr.url.to_owned(),
+            n,
+        });
+    }
+    match (facts.measured_by, facts.metric) {
+        (Some(command), None) => Err(EndRefusal::NoMetric(command.to_owned())),
+        _ => Ok(()),
+    }
+}
+
+/// Whether two URLs name the same pull request: the host, owner and name match in any case, a slash at the end is ignored.
+#[must_use]
+pub fn same_pr(one: &str, other: &str) -> bool {
+    let bare = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
+    bare(one) == bare(other)
 }
 
 /// What the user answered to the ask headed [`LOOP_HEADER`].
@@ -330,23 +437,37 @@ impl LoopAnswer {
     }
 }
 
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+/// The goal an answer to the ask headed [`LOOP_GOAL_HEADER`] gives; `None` when it names none.
+///
+/// It loses the recommended mark and a list number such as `2.` or `2)`, and is otherwise as the user wrote it, a number at
+/// its start included.
+#[must_use]
+pub fn goal_of(answer: &str) -> Option<String> {
+    let text = answer.trim();
+    let marked = text
+        .len()
+        .checked_sub(RECOMMENDED.len())
+        .and_then(|at| text.split_at_checked(at))
+        .filter(|(_, end)| end.eq_ignore_ascii_case(RECOMMENDED));
+    let text = marked.map_or(text, |(goal, _)| goal).trim();
+    let unnumbered = text
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix(['.', ')'])
+        .filter(|rest| {
+            rest.starts_with(char::is_whitespace) && text.starts_with(|c: char| c.is_ascii_digit())
+        });
+    let goal = unnumbered.unwrap_or(text).trim();
+    (!goal.is_empty()).then(|| goal.to_owned())
 }
 
-fn short(pick: &str) -> String {
-    let line = one_line(pick);
-    if line.chars().count() <= PICK_CHARS {
-        return line;
-    }
-    let cut: String = line.chars().take(PICK_CHARS).collect();
-    format!("{}...", cut.trim_end())
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The title of a cycle's ticket output: the same at its start and its end, so the end replaces the start.
 #[must_use]
 pub fn cycle_title(n: u32, pick: &str) -> String {
-    format!("Cycle {n}: {}", short(pick))
+    format!("Cycle {n}: {}", one_line_text(pick))
 }
 
 /// How a cycle ended, for [`cycle_line`].
@@ -404,7 +525,17 @@ mod tests {
             pick: format!("pick {n}"),
             outcome: Some(outcome),
             metric,
+            stopped: None,
             continued: false,
+            new_goal: false,
+        }
+    }
+
+    fn stop(n: u32, reason: &str, detail: &str) -> LoopStop {
+        LoopStop {
+            n,
+            reason: reason.to_owned(),
+            note: format!("the loop stopped after cycle {n}: {reason}{detail}"),
         }
     }
 
@@ -458,17 +589,16 @@ mod tests {
         });
         let open = &open;
         let stopped = |stop: LoopStop| Err(StartRefusal::Stopped(stop));
-        let streak = LoopStop::Failed {
-            cycles: vec![
-                "cycle 2 failed: pick 2".to_owned(),
-                "cycle 3 reverted: pick 3".to_owned(),
-                "cycle 4 abandoned: pick 4".to_owned(),
-            ],
-        };
-        let plateau = LoopStop::Plateau {
-            cycles: 5,
-            best: Some(9.0),
-        };
+        let streak = stop(
+            4,
+            "3 cycle(s) in a row ended without a merge",
+            ": cycle 2 failed: pick 2; cycle 3 reverted: pick 3; cycle 4 abandoned: pick 4",
+        );
+        let plateau = stop(
+            6,
+            "5 cycle(s) in a row did not improve the metric (best 9, lower is better)",
+            "",
+        );
         let url = "https://x/pull/1";
         let cases: Vec<(&str, StartFacts<'_>, Result<u32, StartRefusal>)> = vec![
             ("the first cycle", facts(none), Ok(1)),
@@ -543,6 +673,37 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_stop_stands_whatever_the_limits_say() {
+        let mut recorded = all(&[CycleOutcome::Merged]);
+        if let Some(last) = recorded.last_mut() {
+            last.stopped = Some(stop(1, "an older limit", ""));
+        }
+        let recorded = &recorded;
+        let stopped = Err(StartRefusal::Stopped(stop(1, "an older limit", "")));
+        let cases = [
+            ("alone", facts(recorded), stopped.clone()),
+            (
+                "before an open pull request",
+                with(recorded, |f| f.open_pr = Some("https://x/pull/1")),
+                stopped,
+            ),
+            (
+                "after the cycle limit",
+                with(recorded, |f| f.max_cycles = NonZeroU32::new(1)),
+                Err(StartRefusal::MaxCycles(1)),
+            ),
+        ];
+        for (name, facts, expected) in cases {
+            assert_eq!(check_start(&facts, LIMITS), expected, "{name}");
+        }
+        let mut answered = recorded.clone();
+        if let Some(last) = answered.last_mut() {
+            last.continued = true;
+        }
+        assert_eq!(check_start(&facts(&answered), LIMITS), Ok(2), "answered");
+    }
+
+    #[test]
     fn a_limit_of_zero_turns_its_stop_off() {
         let off = LoopConfig {
             max_cycles_per_day: 0,
@@ -565,6 +726,13 @@ mod tests {
         if let Some(third) = continued.get_mut(2) {
             third.continued = true;
         }
+        let mut other_goal = measured(&[Some(9.0), Some(9.0), Some(40.0), Some(41.0)]);
+        if let Some(second) = other_goal.get_mut(1) {
+            second.continued = true;
+            second.new_goal = true;
+        }
+        let mut unmerged = measured(&[Some(9.0)]);
+        unmerged.push(ended(2, Failed, Some(1.0)));
         let cases = [
             ("none", vec![], (0, 0, None)),
             (
@@ -573,6 +741,16 @@ mod tests {
                 (0, 3, None),
             ),
             ("a go-on clears both", continued, (1, 1, None)),
+            (
+                "another goal has another best",
+                other_goal,
+                (0, 1, Some(40.0)),
+            ),
+            (
+                "only a merged cycle improves the metric",
+                unmerged,
+                (1, 1, Some(9.0)),
+            ),
             (
                 "a lower metric clears",
                 measured(&[Some(9.0), Some(9.0), Some(8.5)]),
@@ -631,18 +809,146 @@ mod tests {
     }
 
     #[test]
-    fn the_question_names_the_cycles_and_every_option_is_an_answer() {
-        let failed = all(&[CycleOutcome::Failed; 3]);
-        let question = LoopStop::of(&failed, false, LIMITS).map(|stop| stop.question());
+    fn the_question_is_short_and_the_note_fits_a_block() {
+        let mut failed = all(&[CycleOutcome::Failed; 3]);
+        if let Some(first) = failed.first_mut() {
+            first.pick = "add #[inline]\nto hot paths".to_owned();
+        }
+        let stop = LoopStop::of(&failed, false, LIMITS);
         assert_eq!(
-            question.as_deref(),
+            stop.as_ref().map(|stop| stop.question(7)).as_deref(),
             Some(
-                "The loop stopped: the last 3 cycle(s) ended without a merge (cycle 1 failed: pick 1; cycle 2 failed: pick 2; \
-                 cycle 3 failed: pick 3). Go on, change the goal, or release it?"
+                "The loop of #7 stopped after cycle 3: 3 cycle(s) in a row ended without a merge. Go on, change the goal, or \
+                 release it?"
             )
         );
+        let note = stop.map(|stop| stop.note).unwrap_or_default();
+        assert!(note.contains("add #(inline) to hot paths"), "{note}");
+        assert!(!note.contains(['[', ']', '\n']), "{note}");
         for option in LOOP_OPTIONS {
             assert!(LoopAnswer::of(option).is_some(), "{option}");
+        }
+    }
+
+    const PR: EndPr<'static> = EndPr {
+        url: "https://x/pull/1",
+        state: Some(PullState::Merged),
+        of_loop: true,
+        used_by: None,
+    };
+
+    const MERGED: EndFacts<'static> = EndFacts {
+        open: true,
+        outcome: CycleOutcome::Merged,
+        pr: Some(PR),
+        metric: Some(1.0),
+        measured_by: Some("count.sh"),
+    };
+
+    #[test]
+    fn table_of_the_end_refusals_of_every_outcome() {
+        let failed = EndFacts {
+            outcome: CycleOutcome::Failed,
+            pr: None,
+            metric: None,
+            ..MERGED
+        };
+        let closed = EndFacts {
+            open: false,
+            ..failed
+        };
+        let nan = EndFacts {
+            metric: Some(f64::NAN),
+            ..failed
+        };
+        let foreign = EndFacts {
+            pr: Some(EndPr {
+                of_loop: false,
+                ..PR
+            }),
+            ..failed
+        };
+        let not_of_loop = EndRefusal::NotOfLoop(PR.url.to_owned());
+        let cases = [
+            ("failed with nothing else", failed, Ok(())),
+            ("no open cycle", closed, Err(EndRefusal::NoneOpen)),
+            (
+                "a metric that is no number",
+                nan,
+                Err(EndRefusal::BadMetric),
+            ),
+            ("a foreign pull request", foreign, Err(not_of_loop)),
+        ];
+        for (name, facts, expected) in cases {
+            assert_eq!(check_end(&facts), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn table_of_what_a_merged_end_needs() {
+        let with_pr = |pr| EndFacts { pr, ..MERGED };
+        let in_state = |state| with_pr(Some(EndPr { state, ..PR }));
+        let not_merged = |state| {
+            Err(EndRefusal::NotMerged {
+                url: PR.url.to_owned(),
+                state,
+            })
+        };
+        let used = with_pr(Some(EndPr {
+            used_by: Some(1),
+            ..PR
+        }));
+        let was_used = EndRefusal::PrUsed {
+            url: PR.url.to_owned(),
+            n: 1,
+        };
+        let unmeasured = EndFacts {
+            metric: None,
+            ..MERGED
+        };
+        let no_metric = EndRefusal::NoMetric("count.sh".to_owned());
+        let open = Some(PullState::Open);
+        let cases = [
+            ("all of it", MERGED, Ok(())),
+            ("no pull request", with_pr(None), Err(EndRefusal::NoPr)),
+            ("an open one", in_state(open), not_merged(open)),
+            (
+                "one the host does not know",
+                in_state(None),
+                not_merged(None),
+            ),
+            ("one used before", used, Err(was_used)),
+            ("no metric", unmeasured, Err(no_metric)),
+        ];
+        for (name, facts, expected) in cases {
+            assert_eq!(check_end(&facts), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_is_the_same_in_any_spelling() {
+        let url = "https://github.com/acme/demo/pull/1";
+        for same in [url, "https://github.com/Acme/Demo/pull/1/"] {
+            assert!(same_pr(url, same), "{same}");
+        }
+        assert!(!same_pr(url, "https://github.com/acme/demo/pull/11"), "11");
+    }
+
+    #[test]
+    fn a_goal_keeps_the_number_it_starts_with() {
+        let cases = [
+            ("50% fewer spawns", Some("50% fewer spawns")),
+            ("2x faster build (Recommended)", Some("2x faster build")),
+            ("2. Smaller binary (recommended)", Some("Smaller binary")),
+            ("3) Fewer spawns", Some("Fewer spawns")),
+            ("1.5x faster", Some("1.5x faster")),
+            (". dots", Some(". dots")),
+            ("100", Some("100")),
+            ("  ", None),
+            ("(Recommended)", None),
+        ];
+        for (answer, expected) in cases {
+            assert_eq!(goal_of(answer).as_deref(), expected, "{answer:?}");
         }
     }
 }

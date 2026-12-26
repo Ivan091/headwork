@@ -5,18 +5,20 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogOwner, LoopSpec, MoveVia, Target, TaskHolds,
+    BacklogActor, BacklogDraft, BacklogOwner, BlockReason, LoopSpec, MoveVia, Target, TaskHolds,
 };
 use headwork_core::loop_cycle::{CycleOutcome, EndRefusal, LoopStop, StartRefusal};
 use headwork_core::{
     Actor, CloseMode, Config, LoopConfig, MachineMode, MergeMode, PermissionMode, ProjectName,
-    Slug, TaskRequest, TaskShape,
+    PullState, Slug, TaskRequest, TaskShape,
 };
 use headwork_store::{
-    BacklogMove, CycleEnd, CycleStart, EVENT_LOOP_CONTINUED, EVENT_LOOP_CYCLE,
-    EVENT_LOOP_CYCLE_REFUSED, EventFilter, ItemPlan, ItemShape, LoopCycle, NewTask, PrSeen, Store,
-    StoreError, TaskId,
+    BacklogMove, Continued, CycleEnd, CycleStart, EVENT_LOOP_CONTINUED, EVENT_LOOP_CYCLE,
+    EVENT_LOOP_CYCLE_REFUSED, EventFilter, ItemPlan, ItemShape, LoopCycle, NewTask, PrSeen,
+    StandingStop, StartOutcome, StopBlock, Store, StoreError, TaskId,
 };
 
 const LIMITS: LoopConfig = LoopConfig {
@@ -33,13 +35,16 @@ struct World {
 }
 
 fn world(max_cycles: Option<u32>, metric: Option<&str>) -> World {
+    world_in(Store::open_in_memory().unwrap(), max_cycles, metric)
+}
+
+fn world_in(mut store: Store, max_cycles: Option<u32>, metric: Option<&str>) -> World {
     let config = Config::parse_tuned(
         "[machine]\n\n[project.me-sim]\nmain = \"S:/demo\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n",
         "test",
     )
     .unwrap();
-    let mut store = Store::open_in_memory().unwrap();
     store.sync_projects(&config).unwrap();
     let spec = LoopSpec::new("fewer spawns", max_cycles, metric.map(str::to_owned)).unwrap();
     let shape = ItemShape {
@@ -58,18 +63,22 @@ fn world(max_cycles: Option<u32>, metric: Option<&str>) -> World {
         .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
         .unwrap()
         .id;
-    let start = BacklogMove {
-        link: Some(task),
-        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
-            .with_via(MoveVia::Spawn)
-    };
-    store.move_backlog_item(item, &start).unwrap();
+    link(&mut store, item, task);
     World {
         config,
         store,
         task,
         item,
     }
+}
+
+fn link(store: &mut Store, item: i64, task: TaskId) {
+    let request = BacklogMove {
+        link: Some(task),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    store.move_backlog_item(item, &request).unwrap();
 }
 
 fn new_task(
@@ -104,7 +113,7 @@ fn new_task(
 }
 
 impl World {
-    fn start_with(&mut self, limits: LoopConfig) -> Result<LoopCycle, StoreError> {
+    fn start_with(&mut self, limits: LoopConfig) -> StartOutcome {
         let start = CycleStart {
             task: self.task,
             session: None,
@@ -112,17 +121,35 @@ impl World {
             why: "it is slow",
             skipped: Some("rewrite it"),
         };
-        self.store.start_loop_cycle(&start, limits, Actor::Worker)
+        self.store
+            .start_loop_cycle(&start, limits, Actor::Worker)
+            .unwrap()
     }
 
-    fn start(&mut self) -> Result<LoopCycle, StoreError> {
-        self.start_with(LIMITS)
+    fn start(&mut self) -> LoopCycle {
+        match self.start_with(LIMITS) {
+            StartOutcome::Started(cycle) => *cycle,
+            other @ (StartOutcome::Refused(_) | StartOutcome::Stopped { .. }) => {
+                unreachable!("not started: {other:?}")
+            }
+        }
     }
 
     fn refusal(&mut self) -> StartRefusal {
-        match self.start() {
-            Err(StoreError::LoopStart(refusal)) => refusal,
-            other => unreachable!("not a refused start: {other:?}"),
+        match self.start_with(LIMITS) {
+            StartOutcome::Refused(refusal) => refusal,
+            other @ (StartOutcome::Started(_) | StartOutcome::Stopped { .. }) => {
+                unreachable!("not refused: {other:?}")
+            }
+        }
+    }
+
+    fn stopped(&mut self) -> (LoopStop, StopBlock) {
+        match self.start_with(LIMITS) {
+            StartOutcome::Stopped { stop, block, .. } => (stop, block),
+            other @ (StartOutcome::Started(_) | StartOutcome::Refused(_)) => {
+                unreachable!("not stopped: {other:?}")
+            }
         }
     }
 
@@ -137,6 +164,7 @@ impl World {
             session: None,
             outcome,
             pr,
+            pr_state: pr.map(|_| PullState::Merged),
             metric,
         };
         self.store.end_loop_cycle(&end, Actor::Worker)
@@ -144,19 +172,43 @@ impl World {
 
     fn fail(&mut self, times: u32) {
         for _ in 0..times {
-            self.start().unwrap();
+            self.start();
             self.end(CycleOutcome::Failed, None, None).unwrap();
         }
     }
 
-    fn see_pr(&mut self, task: TaskId, state: &str) {
+    fn see(&mut self, task: TaskId, number: i64, state: &str) -> String {
+        let url = format!("https://github.com/acme/demo/pull/{number}");
         let pr = PrSeen {
             repo: "acme/demo",
-            number: 7,
-            url: "https://github.com/acme/demo/pull/7",
+            number,
+            url: &url,
             state,
         };
         self.store.record_pr(task, &pr, Actor::Tick).unwrap();
+        url
+    }
+
+    fn block(&self) -> Option<(BlockReason, String)> {
+        let status = self.store.backlog_item(self.item).unwrap().draft.status;
+        status
+            .block()
+            .map(|block| (block.reason, block.note.clone().unwrap_or_default()))
+    }
+
+    fn respawn(&mut self) -> TaskId {
+        let first = self.task;
+        self.store.drop_task(first, Actor::User).unwrap();
+        let spec = LoopSpec::new("fewer spawns", None, None).unwrap();
+        self.task = new_task(
+            &mut self.store,
+            &self.config,
+            "loop-again",
+            TaskShape::Lead,
+            Some(spec),
+        );
+        link(&mut self.store, self.item, self.task);
+        first
     }
 
     fn events(&self, kind: &str) -> Vec<serde_json::Value> {
@@ -176,7 +228,7 @@ impl World {
 #[test]
 fn a_cycle_is_a_row_two_events_and_one_ticket_output() {
     let mut w = world(None, None);
-    let started = w.start().unwrap();
+    let started = w.start();
     assert_eq!(
         (started.n, started.item_id, started.outcome),
         (1, w.item, None)
@@ -191,8 +243,8 @@ fn a_cycle_is_a_row_two_events_and_one_ticket_output() {
         output.body,
         "Cycle 1: cache the build because it is slow, skipped rewrite it; outcome open"
     );
-    let url = "https://github.com/acme/demo/pull/7";
-    w.end(CycleOutcome::Merged, Some(url), None).unwrap();
+    let url = w.see(w.task, 7, "merged");
+    w.end(CycleOutcome::Merged, Some(&url), None).unwrap();
     let outputs = w.store.item_outputs(w.item).unwrap();
     assert_eq!(outputs.current.len(), 1, "the end replaces the start");
     let body = outputs.current.first().unwrap().body.clone();
@@ -202,7 +254,7 @@ fn a_cycle_is_a_row_two_events_and_one_ticket_output() {
         unreachable!("one row: {stored:?}");
     };
     assert_eq!(cycle.outcome, Some(CycleOutcome::Merged));
-    assert_eq!(cycle.pr_url.as_deref(), Some(url));
+    assert_eq!(cycle.pr_url.as_deref(), Some(url.as_str()));
     assert!(cycle.ended_at.is_some(), "ended");
     let mut steps: Vec<String> = w
         .events(EVENT_LOOP_CYCLE)
@@ -211,20 +263,19 @@ fn a_cycle_is_a_row_two_events_and_one_ticket_output() {
         .collect();
     steps.sort();
     assert_eq!(steps, ["end", "start"]);
-    assert_eq!(w.start().unwrap().n, 2, "the next cycle");
+    assert_eq!(w.start().n, 2, "the next cycle");
 }
 
 #[test]
 fn a_start_is_refused_on_what_the_store_holds_and_writes_only_the_refusal() {
     let mut w = world(Some(4), None);
-    w.start().unwrap();
+    w.start();
     assert_eq!(w.refusal(), StartRefusal::CycleOpen(1));
     w.end(CycleOutcome::Failed, None, None).unwrap();
 
-    w.see_pr(w.task, "open");
-    let url = "https://github.com/acme/demo/pull/7".to_owned();
+    let url = w.see(w.task, 7, "open");
     assert_eq!(w.refusal(), StartRefusal::OpenPr(url));
-    w.see_pr(w.task, "closed");
+    w.see(w.task, 7, "closed");
 
     w.store.pause_dispatch(None, Actor::User).unwrap();
     assert_eq!(w.refusal(), StartRefusal::DispatchPaused);
@@ -246,18 +297,15 @@ fn a_start_is_refused_on_what_the_store_holds_and_writes_only_the_refusal() {
         max_cycles_per_day: 1,
         ..LIMITS
     };
-    let refused = w.start_with(daily);
-    assert!(
-        matches!(
-            refused,
-            Err(StoreError::LoopStart(StartRefusal::DailyCap(1)))
-        ),
-        "{refused:?}"
+    assert_eq!(
+        w.start_with(daily),
+        StartOutcome::Refused(StartRefusal::DailyCap(1))
     );
 
     w.store.clear_task_keep(w.task, "tab", Actor::User).unwrap();
     assert_eq!(w.refusal(), StartRefusal::Released);
     assert_eq!(w.store.loop_cycles(w.item).unwrap().len(), 1, "no new row");
+    assert_eq!(w.block(), None, "none of these blocks the item");
     assert_eq!(w.events(EVENT_LOOP_CYCLE_REFUSED).len(), 8, "each logged");
 }
 
@@ -269,76 +317,208 @@ fn a_loop_ends_at_its_cycle_limit() {
 }
 
 #[test]
+fn only_the_cycles_of_the_last_day_count_against_the_cap() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut w = world_in(Store::open(&path).unwrap(), None, None);
+    let daily = LoopConfig {
+        max_cycles_per_day: 2,
+        max_failed: 0,
+        ..LIMITS
+    };
+    let capped = StartOutcome::Refused(StartRefusal::DailyCap(2));
+    let backdate = |hours: &str| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE loop_cycles SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1) WHERE n = 1",
+                [hours],
+            )
+            .unwrap()
+    };
+    w.fail(2);
+    assert_eq!(w.start_with(daily), capped);
+    assert_eq!(backdate("-23 hours"), 1);
+    assert_eq!(w.start_with(daily), capped, "23 hours ago counts");
+    assert_eq!(backdate("-25 hours"), 1);
+    assert!(
+        matches!(w.start_with(daily), StartOutcome::Started(_)),
+        "25 hours ago does not"
+    );
+    drop(w);
+}
+
+#[test]
 fn a_part_with_an_open_pull_request_holds_the_loop() {
     let mut w = world(None, None);
-    let config = w.config.clone();
     let part = new_task(
         &mut w.store,
-        &config,
+        &w.config,
         "loop-part",
         TaskShape::Part { parent: w.task },
         None,
     );
-    w.see_pr(part, "open");
+    w.see(part, 7, "open");
     assert!(matches!(w.refusal(), StartRefusal::OpenPr(_)), "the part's");
     assert_eq!(w.store.loop_tasks_with_prs(w.task).unwrap(), [part]);
-    w.see_pr(part, "merged");
-    assert_eq!(w.start().unwrap().n, 1, "merged");
+    w.see(part, 7, "merged");
+    assert_eq!(w.start().n, 1, "merged");
 }
 
 #[test]
-fn a_fail_streak_stands_until_the_loop_goes_on() {
+fn a_loop_started_again_on_the_item_keeps_its_cycles() {
     let mut w = world(None, None);
+    w.fail(2);
+    w.start();
+    let first = w.respawn();
+    assert_eq!(w.refusal(), StartRefusal::CycleOpen(3), "the lost task's");
+    w.end(CycleOutcome::Abandoned, None, None).unwrap();
+    let daily = LoopConfig {
+        max_cycles_per_day: 3,
+        max_failed: 0,
+        ..LIMITS
+    };
+    assert_eq!(
+        w.start_with(daily),
+        StartOutcome::Refused(StartRefusal::DailyCap(3)),
+        "the day's cap"
+    );
+    assert_eq!(w.stopped().0.n, 3, "the streak");
+    w.store.continue_loop(w.item, Actor::User).unwrap();
     assert!(
-        !w.store
-            .continue_loop(w.task, Some("other"), LIMITS, Actor::User)
-            .unwrap(),
+        w.store.loop_tasks_with_prs(w.task).unwrap().is_empty(),
+        "a dropped task with no open pull request is not asked about"
+    );
+    w.see(first, 7, "open");
+    assert_eq!(w.store.loop_tasks_with_prs(w.task).unwrap(), [first]);
+    assert!(
+        matches!(w.refusal(), StartRefusal::OpenPr(_)),
+        "the first's"
+    );
+    w.see(first, 7, "merged");
+    assert_eq!(w.start().n, 4, "numbered on");
+}
+
+#[test]
+fn a_stop_is_recorded_blocks_the_item_and_stands_whatever_the_limits_become() {
+    let mut w = world(None, None);
+    assert_eq!(
+        w.store.continue_loop(w.item, Actor::User).unwrap(),
+        Continued::default(),
         "nothing to clear"
     );
     w.fail(3);
-    let StartRefusal::Stopped(stop) = w.refusal() else {
-        unreachable!("not stopped");
+    assert_eq!(w.store.standing_loop_stop(w.task).unwrap(), None);
+    let (stop, block) = w.stopped();
+    assert_eq!(block, StopBlock::Blocked);
+    assert_eq!(w.block(), Some((BlockReason::Decision, stop.note.clone())));
+    let standing = StandingStop {
+        item: w.item,
+        stop: stop.clone(),
+        goal_wanted: false,
     };
-    assert!(matches!(&stop, LoopStop::Failed { cycles } if cycles.len() == 3));
-    assert_eq!(w.store.loop_stop(w.task, LIMITS).unwrap(), Some(stop));
+    assert_eq!(w.store.standing_loop_stop(w.task).unwrap(), Some(standing));
+    let raised = LoopConfig {
+        max_failed: 9,
+        ..LIMITS
+    };
     assert!(
-        w.store
-            .continue_loop(w.task, Some("smaller binary"), LIMITS, Actor::User)
-            .unwrap(),
-        "cleared"
+        matches!(w.start_with(raised), StartOutcome::Stopped { stop: now, .. } if now == stop),
+        "still stopped"
     );
-    assert_eq!(w.store.loop_stop(w.task, LIMITS).unwrap(), None);
+    let done = w.store.continue_loop(w.item, Actor::User).unwrap();
+    assert!(done.cleared && done.unblocked, "{done:?}");
+    assert_eq!(w.block(), None);
     assert_eq!(w.events(EVENT_LOOP_CONTINUED).len(), 1, "logged");
+    let question = stop.question(w.item);
+    assert!(
+        w.store.asks_a_loop_stop(w.task, &question).unwrap(),
+        "an answered stop is still known"
+    );
+    assert_eq!(w.start().n, 4, "goes on");
+}
+
+#[test]
+fn a_block_of_something_else_stays_and_is_not_the_stops() {
+    let mut w = world(None, None);
+    w.fail(3);
+    let target = Target::Blocked {
+        reason: BlockReason::Decision,
+        note: Some("which colour?".to_owned()),
+    };
+    let request = BacklogMove::new(target, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(w.item, &request).unwrap();
+    let (_, block) = w.stopped();
+    assert_eq!(block, StopBlock::Other(BlockReason::Decision));
+    assert!(!w.store.loop_stop_blocks(w.item).unwrap(), "not the loop's");
+    let done = w.store.continue_loop(w.item, Actor::User).unwrap();
+    assert!(done.cleared && !done.unblocked, "{done:?}");
+    assert!(
+        matches!(w.block(), Some((_, note)) if note == "which colour?"),
+        "kept"
+    );
+}
+
+#[test]
+fn another_goal_takes_the_old_metric_with_it() {
+    let mut w = world(Some(9), Some("bash count.sh"));
+    w.fail(2);
+    w.stopped();
+    assert!(
+        w.store.want_loop_goal(w.task, Actor::User).unwrap(),
+        "wanted"
+    );
+    let blank = w.store.continue_loop_with_goal(w.task, " ", Actor::User);
+    assert!(
+        matches!(blank, Err(StoreError::BadLoopSpec(_))),
+        "{blank:?}"
+    );
+    assert!(w.block().is_some(), "a refused goal changes nothing");
+    let done = w
+        .store
+        .continue_loop_with_goal(w.task, "smaller binary", Actor::User)
+        .unwrap();
+    assert!(done.cleared && done.unblocked, "{done:?}");
+    let expected = LoopSpec::new("smaller binary", Some(9), None).unwrap();
     let task = w.store.task(w.task).unwrap();
     let item = w.store.backlog_item(w.item).unwrap();
-    for spec in [task.loop_spec, item.loop_spec] {
-        assert_eq!(spec.unwrap().goal(), "smaller binary");
-    }
-    assert_eq!(w.start().unwrap().n, 4, "goes on");
+    assert_eq!(task.loop_spec.as_ref(), Some(&expected), "the task");
+    assert_eq!(item.loop_spec.as_ref(), Some(&expected), "the item");
+    let last = w.store.loop_cycles(w.item).unwrap().pop().unwrap();
+    assert_eq!(last.new_goal.as_deref(), Some("smaller binary"));
+}
+
+#[test]
+fn a_release_takes_the_stops_block_off_the_item() {
+    let mut w = world(None, None);
+    w.fail(3);
+    w.stopped();
+    assert!(
+        w.store.release_loop(w.task, "ask", Actor::User).unwrap(),
+        "was kept"
+    );
+    assert!(!w.store.task(w.task).unwrap().keep, "released");
+    assert_eq!(w.block(), None, "for `done` to finish");
+    assert_eq!(w.refusal(), StartRefusal::Released);
 }
 
 #[test]
 fn a_metric_that_does_not_fall_stops_a_measured_loop() {
     let mut w = world(None, Some("bash count.sh"));
     for (number, value) in [(1, 9.0), (2, 8.0), (3, 8.0), (4, 11.0)] {
-        w.start().unwrap();
-        let url = format!("https://github.com/acme/demo/pull/{number}");
+        w.start();
+        let url = w.see(w.task, number, "merged");
         w.end(CycleOutcome::Merged, Some(&url), Some(value))
             .unwrap();
     }
-    assert_eq!(
-        w.refusal(),
-        StartRefusal::Stopped(LoopStop::Plateau {
-            cycles: 2,
-            best: Some(8.0)
-        })
-    );
+    let (stop, block) = w.stopped();
+    assert_eq!(block, StopBlock::Blocked);
+    assert!(stop.reason.contains("best 8,"), "{stop:?}");
 }
 
 #[test]
-fn an_end_is_refused_without_an_open_cycle_or_what_a_merge_needs() {
-    let mut w = world(None, Some("bash count.sh"));
-    let url = "https://github.com/acme/demo/pull/7";
+fn an_end_reads_the_open_cycle_the_loops_pull_requests_and_the_used_ones() {
+    let mut w = world(None, None);
     let refused = |result: Result<LoopCycle, StoreError>| match result {
         Err(StoreError::LoopEnd(refusal)) => refusal,
         other => unreachable!("not a refused end: {other:?}"),
@@ -347,39 +527,41 @@ fn an_end_is_refused_without_an_open_cycle_or_what_a_merge_needs() {
         refused(w.end(CycleOutcome::Failed, None, None)),
         EndRefusal::NoneOpen
     );
-    w.start().unwrap();
-    assert_eq!(
-        refused(w.end(CycleOutcome::Merged, None, Some(1.0))),
-        EndRefusal::NoPr
-    );
+    w.start();
+    let url = "https://github.com/acme/demo/pull/7";
     assert_eq!(
         refused(w.end(CycleOutcome::Merged, Some(url), None)),
-        EndRefusal::NoMetric("bash count.sh".to_owned())
+        EndRefusal::NotOfLoop(url.to_owned())
     );
-    w.end(CycleOutcome::Merged, Some(url), Some(1.0)).unwrap();
-    w.start().unwrap();
-    assert_eq!(
-        refused(w.end(CycleOutcome::Merged, Some(url), Some(0.5))),
-        EndRefusal::PrUsed {
-            url: url.to_owned(),
-            n: 1
-        }
-    );
+    w.see(w.task, 7, "merged");
+    w.end(CycleOutcome::Merged, Some(url), None).unwrap();
+    w.start();
+    for spelling in [url, "https://github.com/Acme/demo/pull/7/"] {
+        assert_eq!(
+            refused(w.end(CycleOutcome::Merged, Some(spelling), None)),
+            EndRefusal::PrUsed {
+                url: spelling.to_owned(),
+                n: 1
+            }
+        );
+    }
     w.end(CycleOutcome::Abandoned, None, None).unwrap();
 }
 
 #[test]
 fn a_task_without_a_loop_or_an_item_has_no_cycles() {
     let mut w = world(None, None);
-    let config = w.config.clone();
-    let plain = new_task(&mut w.store, &config, "plain", TaskShape::Lead, None);
+    let plain = new_task(&mut w.store, &w.config, "plain", TaskShape::Lead, None);
     let spec = LoopSpec::new("alone", None, None).unwrap();
-    let alone = new_task(&mut w.store, &config, "alone", TaskShape::Lead, Some(spec));
+    let alone = new_task(
+        &mut w.store,
+        &w.config,
+        "alone",
+        TaskShape::Lead,
+        Some(spec),
+    );
     for task in [plain, alone] {
-        w.task = task;
-        assert!(
-            matches!(w.start(), Err(StoreError::NotALoop(_))),
-            "{task:?}"
-        );
+        let item = w.store.loop_item(task);
+        assert!(matches!(item, Err(StoreError::NotALoop(_))), "{item:?}");
     }
 }

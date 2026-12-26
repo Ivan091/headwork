@@ -22,7 +22,8 @@ use headwork_core::{
     RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{
-    Board, EVENT_ITEM_TOOL_CALL, JobRow, NewPr, NewRecap, Store, StoreError, Task, TaskId,
+    Board, CycleEnd, CycleStart, EVENT_ITEM_TOOL_CALL, JobRow, NewPr, NewRecap, Store, StoreError,
+    Task, TaskId,
 };
 use serde_json::{Value, json};
 
@@ -1970,18 +1971,23 @@ impl<'a> Server<'a> {
 
     fn loop_cycle(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
         let done = match text(args, "action")?.as_str() {
-            "start" => loop_cycle::start(
-                self.store,
-                &self.env,
-                self.git,
-                session,
-                task,
-                loop_cycle::Pick {
-                    pick: &text(args, "pick")?,
-                    why: &text(args, "why")?,
-                    skipped: &strings(args, "skipped")?,
-                },
-            )?,
+            "start" => {
+                let (pick, why) = (text(args, "pick")?, text(args, "why")?);
+                let skipped = strings(args, "skipped")?.join("; ");
+                loop_cycle::start(
+                    self.store,
+                    &self.env,
+                    self.git,
+                    task,
+                    &CycleStart {
+                        task: task.id,
+                        session: Some(session),
+                        pick: pick.trim(),
+                        why: why.trim(),
+                        skipped: Some(skipped.trim()).filter(|text| !text.is_empty()),
+                    },
+                )?
+            }
             "end" => {
                 let pr = args
                     .get("pr")
@@ -2001,11 +2007,12 @@ impl<'a> Server<'a> {
                     self.store,
                     &self.env,
                     self.git,
-                    session,
-                    task,
-                    loop_cycle::Ending {
+                    &CycleEnd {
+                        task: task.id,
+                        session: Some(session),
                         outcome: text(args, "outcome")?.parse()?,
                         pr: pr.as_ref().map(|pr| pr.url.as_str()),
+                        pr_state: None,
                         metric,
                     },
                 )?

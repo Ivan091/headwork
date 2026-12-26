@@ -363,7 +363,7 @@ pub struct Config {
     pub standing: StandingConfig,
     /// When an improvement loop may start its next cycle (`docs/internals.md`, "Improvement loops").
     #[serde(default, rename = "loop")]
-    pub improvement: LoopConfig,
+    pub loop_limits: LoopConfig,
     /// The console session's model and effort (`docs/operations.md`, "The console").
     #[serde(default)]
     pub console: ConsoleConfig,
