@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
@@ -75,12 +76,43 @@ impl Typed {
         })
     }
 
+    /// The next line typed or, failing that, the one in the file `answer`, which is read and deleted; `None` when the
+    /// input ended.
+    pub(crate) fn line_or_file(&mut self, answer: &Path) -> std::io::Result<Option<Line>> {
+        loop {
+            if let Some(line) = self.held.pop_front() {
+                return Ok(Some(line));
+            }
+            match self.lines.recv_timeout(POLL) {
+                Ok(line) => return Ok(Some(line)),
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if let Some(text) = take_file(answer)?
+                && let Some(line) = typed(&text)
+            {
+                return Ok(Some(line));
+            }
+        }
+    }
+
     /// Whether `/exit` has been typed, which ends a session in the middle of a call too. Every other line stays for
     /// [`Typed::line`].
     pub(crate) fn asked_to_exit(&mut self) -> bool {
         self.held.extend(self.lines.try_iter());
         self.held.contains(&Line::Exit)
     }
+}
+
+/// Reads and deletes `path`; `None` when there is none.
+pub(crate) fn take_file(path: &Path) -> std::io::Result<Option<String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    std::fs::remove_file(path)?;
+    Ok(Some(text))
 }
 
 /// What a line says once its control characters, such as the keys of the exit ladder, are stripped.
@@ -94,6 +126,7 @@ fn typed(line: &str) -> Option<Line> {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed fixture fails the test")]
 mod tests {
     use std::collections::VecDeque;
     use std::io::Read;
@@ -139,6 +172,27 @@ mod tests {
             typed.line(Some(Duration::from_millis(50))),
             None,
             "nothing more"
+        );
+    }
+
+    #[test]
+    fn an_answer_file_is_read_once_and_deleted_and_a_typed_line_still_wins() {
+        let dir = crate::test_tmp::tempdir();
+        let answer = dir.path().join("app-thing");
+        std::fs::write(&answer, "  Yes\n").unwrap();
+        let mut typed = Typed::read(Growing([].into()));
+        assert_eq!(
+            typed.line_or_file(&answer).unwrap(),
+            Some(Line::Text("Yes".to_owned())),
+            "trimmed"
+        );
+        assert!(!answer.exists(), "deleted");
+        std::fs::write(&answer, "No").unwrap();
+        let mut typed = Typed::read(Growing(["/exit\n"].into()));
+        assert_eq!(
+            typed.line_or_file(&answer).unwrap(),
+            Some(Line::Exit),
+            "typed"
         );
     }
 
