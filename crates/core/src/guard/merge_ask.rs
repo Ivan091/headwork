@@ -89,6 +89,12 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
     }
     match &scope.merge_ask {
         MergeAsk::Clear => None,
+        MergeAsk::LoopUnchecked if is_wait_merge(command) => None,
+        MergeAsk::LoopUnchecked => Some(Decision::deny(
+            RuleId::MergeAskUnanswered,
+            "an improvement loop merges with `headwork wait --checks <url> --merge`, which holds a pull request that changes \
+             a path of `[loop] ask_paths`; any other merge needs the user's answer to a `Merge` question that names the pull request's URL",
+        )),
         MergeAsk::Unanswered => Some(Decision::deny(
             RuleId::MergeAskUnanswered,
             "this task's merge mode is `ask`: ask the user with a `Merge` question and merge only after they answer",
@@ -161,6 +167,28 @@ mod tests {
             MergeAsk::Unanswered,
             "ask stays the ask rule's"
         );
+    }
+
+    #[test]
+    fn an_unchecked_loop_merges_only_through_the_wait() {
+        let scope = Scope {
+            merge_ask: MergeAsk::LoopUnchecked,
+            deliver_command: Some("scripts/ship.sh".to_owned()),
+            ..Scope::default()
+        };
+        let table = [
+            ("headwork wait --checks 5 --merge", false),
+            ("gh pr merge 5 --merge", true),
+            ("bash scripts/ship.sh msg", true),
+            ("bash scripts/ship.sh --no-merge msg", false),
+        ];
+        for (line, denied) in table {
+            assert_eq!(
+                check_merge_ask(&scope, &command(line)).is_some(),
+                denied,
+                "{line}"
+            );
+        }
     }
 
     #[test]

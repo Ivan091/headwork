@@ -3,6 +3,7 @@
 //! Nothing here performs I/O; the store and the binary feed it data and act on its decisions.
 
 pub mod admission;
+pub mod ask_paths;
 pub mod backlog;
 pub mod claude_overlap;
 pub mod clean;

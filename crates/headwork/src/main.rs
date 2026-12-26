@@ -1759,6 +1759,13 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
     let options = Options {
         poll: args.poll_ms.map(std::time::Duration::from_millis),
         merge,
+        ask_paths: Home::locate()
+            .and_then(|home| home.load_config())
+            .map_or_else(
+                |_| headwork_core::config::LoopConfig::default(),
+                |config| config.loop_limits,
+            )
+            .ask_paths,
         ..Options::new(target, args.timeout)
     };
     let registration = Registration::from_env(&store, &mut err)?;

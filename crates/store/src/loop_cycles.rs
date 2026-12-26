@@ -395,6 +395,16 @@ const LOOP_TASKS: &str =
     "WITH own(id) AS (SELECT ?1 UNION SELECT task_id FROM item_tasks WHERE item_id = ?2)
      SELECT id FROM own UNION SELECT id FROM tasks WHERE parent_id IN (SELECT id FROM own)";
 
+/// Whether `text` holds `url` as a whole: `.../pull/5` is not named by `.../pull/50`.
+fn names_pr(text: &str, url: &str) -> bool {
+    !url.is_empty()
+        && text.match_indices(url).any(|(at, _)| {
+            text.get(at + url.len()..)
+                .and_then(|rest| rest.chars().next())
+                .is_none_or(|next| !next.is_ascii_digit())
+        })
+}
+
 /// A pull request recorded for the loop, with what is known of its loss.
 struct PrRow {
     id: i64,
@@ -478,7 +488,7 @@ fn write_off(
 fn decide(
     conn: &Connection,
     loaded: &LoadedLoop,
-    limits: LoopConfig,
+    limits: &LoopConfig,
 ) -> Result<Result<u32, StartRefusal>, StoreError> {
     let last_day: u32 = conn.query_row(
         "SELECT count(*) FROM loop_cycles
@@ -583,6 +593,44 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The task whose loop `task` works in: itself, or the loop's session when `task` is a part of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn loop_of(&self, task: TaskId) -> Result<Option<TaskId>, StoreError> {
+        let own = self.task(task)?;
+        if own.loop_spec.is_some() {
+            return Ok(Some(task));
+        }
+        match own.shape.parent() {
+            Some(lead) if self.task(lead)?.loop_spec.is_some() => Ok(Some(lead)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether the user answered a `Merge` ask of `task` or of its loop `owner` whose question names the pull request at
+    /// `url`. A loop opens many pull requests, so an answer releases only the one it was asked about.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn loop_merge_answered(
+        &self,
+        owner: TaskId,
+        task: TaskId,
+        url: &str,
+    ) -> Result<bool, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT question FROM asks
+             WHERE task_id IN (?1, ?2) AND kind = 'review' AND answer IS NOT NULL AND answer NOT LIKE 'headwork:%'",
+        )?;
+        let questions = statement
+            .query_map(params![owner.0, task.0], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(questions.iter().any(|question| names_pr(question, url)))
+    }
+
     /// Why the loop of `task` may not start its next cycle by what the store holds now, without writing anything; the pull
     /// requests are as last recorded.
     ///
@@ -592,7 +640,7 @@ impl Store {
     pub fn loop_start_refusal(
         &self,
         task: TaskId,
-        limits: LoopConfig,
+        limits: &LoopConfig,
     ) -> Result<Option<StartRefusal>, StoreError> {
         let loaded = load_loop(&self.conn, task)?;
         Ok(decide(&self.conn, &loaded, limits)?.err())
@@ -732,7 +780,7 @@ impl Store {
     pub fn start_loop_cycle(
         &mut self,
         start: &CycleStart<'_>,
-        limits: LoopConfig,
+        limits: &LoopConfig,
         actor: Actor,
     ) -> Result<StartOutcome, StoreError> {
         let tx = self.conn.transaction()?;

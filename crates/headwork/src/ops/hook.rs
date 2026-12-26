@@ -1390,17 +1390,45 @@ fn names_delivery(command: &str, deliver: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && command.contains(name))
 }
 
+/// Whether a `Merge` answer names every open pull request the loop's task recorded, and it recorded one.
+fn open_prs_answered(
+    store: &Store,
+    owner: headwork_store::TaskId,
+    task: headwork_store::TaskId,
+) -> Result<bool, StoreError> {
+    let mut open = 0_usize;
+    for pr in store.recorded_prs(task)? {
+        if pr.state == "open" {
+            if !store.loop_merge_answered(owner, task, &pr.url)? {
+                return Ok(false);
+            }
+            open += 1;
+        }
+    }
+    Ok(open > 0)
+}
+
 /// The facts of the rules `merge-ask-unanswered` and `merge-auto-comment`, decided by `guard::merge_ask`: whether a
 /// `Merge` ask of the task is answered and how many comments of the user's wait for a `pr_reply`.
 fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
-    let answered = store
-        .review_answered(task.id)
-        .map_err(|error| error.to_string());
+    let owner = store.loop_of(task.id);
+    let answered = match &owner {
+        Ok(Some(owner)) => open_prs_answered(store, *owner, task.id),
+        Ok(None) => store.review_answered(task.id),
+        Err(_) => Ok(false),
+    }
+    .map_err(|error| error.to_string());
+    let unchecked_loop = !matches!(owner, Ok(None)) && !matches!(answered, Ok(true));
     let comments = store
         .unanswered_pr_comments(task.id)
         .map(|rows| rows.len())
         .map_err(|error| error.to_string());
-    headwork_core::guard::merge_ask(task.merge, answered, comments)
+    let verdict = headwork_core::guard::merge_ask(task.merge, answered, comments);
+    if verdict == MergeAsk::Clear && unchecked_loop {
+        MergeAsk::LoopUnchecked
+    } else {
+        verdict
+    }
 }
 
 /// The paths outside its folder a task may write: its project's `extra_writable` for its kind, and the files its brief

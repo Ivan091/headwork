@@ -922,3 +922,53 @@ fn an_unblock_by_headwork_or_of_another_block_leaves_the_stop() {
         assert!(stop.is_some(), "the user answered another question");
     }
 }
+
+impl World {
+    /// What the `PreToolUse` hook answers a Bash command of the loop's session: its exit code and its reason.
+    fn bash(&mut self, command: &str) -> (u8, String) {
+        let temp = self.dir.path().join("temp");
+        let env = HookEnv {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            git: &NoGit,
+            prs: &self.prs,
+            exe: Path::new(EXE),
+            temp: &temp,
+            slots: &self.slots,
+        };
+        let input = json!({ "tool_name": "Bash", "tool_input": { "command": command } });
+        let reply = run_hook(
+            &mut self.store,
+            &env,
+            HookEvent::PreToolUse,
+            SESSION,
+            &input,
+        )
+        .unwrap();
+        (reply.exit, reply.stderr.unwrap_or_default())
+    }
+}
+
+#[test]
+fn a_loop_merges_with_gh_only_after_a_merge_answer_naming_the_pull_request() {
+    let mut w = world("", Some(spec()));
+    w.config.hooks.also_enforced = headwork_core::RuleId::ALL.to_vec();
+    let url = w.open_pr(w.task, 4);
+    let refused = w.bash("gh pr merge 4 --merge");
+    assert_eq!(refused.0, 2, "{refused:?}");
+    assert!(refused.1.contains("headwork wait --checks"), "{refused:?}");
+
+    let ask = headwork_store::NewAsk {
+        task_id: Some(w.task),
+        session_id: None,
+        kind: headwork_core::AskKind::Review,
+        question: format!("Merge {url}?"),
+        options: vec!["Good, merge".to_owned()],
+        header: Some("Merge".to_owned()),
+    };
+    let id = w.store.open_ask(&ask, Actor::Hook).unwrap();
+    w.store.answer_ask(id, "Good, merge", Actor::Hook).unwrap();
+    let allowed = w.bash("gh pr merge 4 --merge");
+    assert_eq!(allowed.0, 0, "{allowed:?}");
+}

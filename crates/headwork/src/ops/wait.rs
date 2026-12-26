@@ -13,7 +13,8 @@ use headwork_adapters::git::{GitHost, MergeAnswer, PrInfo};
 use headwork_adapters::proc;
 use headwork_adapters::runtime::{ENV_SESSION, ENV_TASK};
 use headwork_adapters::spawn::Logged as _;
-use headwork_core::config::{Config, Delivery};
+use headwork_core::ask_paths::ask_path;
+use headwork_core::config::{Config, Delivery, LoopConfig};
 use headwork_core::guard::{MergeAsk, merge_ask, repo_from_url};
 use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::wait::{
@@ -169,6 +170,8 @@ pub struct Options {
     pub failure_window: Duration,
     /// Merge the pull request of [`Target::Checks`] once its checks pass, for this caller.
     pub merge: Option<Caller>,
+    /// `[loop] ask_paths`: a loop's `merge` of a pull request that changes one waits for the user's `Merge` answer.
+    pub ask_paths: Vec<String>,
     /// How long a `merge` waits for a first check; [`NO_CHECK_WINDOW`] unless a test shortens it.
     pub no_check_window: Duration,
     /// How long a `merge` wants the checks to stay passed; [`SETTLE`] unless a test shortens it.
@@ -180,13 +183,14 @@ pub struct Options {
 impl Options {
     /// Options for a target and a timeout, with the usual backoff and failure window.
     #[must_use]
-    pub const fn new(target: Target, timeout: Duration) -> Self {
+    pub fn new(target: Target, timeout: Duration) -> Self {
         Self {
             target,
             timeout,
             poll: None,
             failure_window: FAILURE_WINDOW,
             merge: None,
+            ask_paths: LoopConfig::default().ask_paths,
             no_check_window: NO_CHECK_WINDOW,
             settle: SETTLE,
             refusal_window: REFUSAL_WINDOW,
@@ -494,7 +498,23 @@ fn held(
     let facts = store.task(task).and_then(|own| {
         Ok((
             own.merge,
-            store.review_answered(task)?,
+            match store.loop_of(task)? {
+                Some(owner) => {
+                    let url = match pr {
+                        PrRef::Url(url) => Some(url.clone()),
+                        PrRef::Number(number) => store
+                            .recorded_prs(task)?
+                            .into_iter()
+                            .find(|own| own.number == *number)
+                            .map(|own| own.url),
+                    };
+                    match url {
+                        Some(url) => store.loop_merge_answered(owner, task, &url)?,
+                        None => false,
+                    }
+                }
+                None => store.review_answered(task)?,
+            },
             store.unanswered_pr_comments(task)?,
         ))
     });
@@ -510,15 +530,53 @@ fn held(
         MergeAsk::Unanswered
         | MergeAsk::Unread(_)
         | MergeAsk::Comments(_)
-        | MergeAsk::CommentsUnread(_) => refuse(
+        | MergeAsk::CommentsUnread(_)
+        | MergeAsk::LoopUnchecked => refuse(
             err,
             &format!(
                 "this task's merge mode is `ask`: wait with `headwork wait --checks {}`, then ask the user with a `Merge` \
-                 question and merge only after they answer",
+                 question (a loop's names the pull request's URL) and merge only after they answer",
                 pr.text()
             ),
         ),
     }
+}
+
+/// Holds a loop's merge of a pull request that changes a path of `[loop] ask_paths` until the user's `Merge` answer for
+/// it. A file list the host cannot give is a failed look, never "no risky path".
+fn held_by_paths(
+    store: &Store,
+    git: &dyn GitHost,
+    task: Option<TaskId>,
+    ask_paths: &[String],
+    seen: &PrInfo,
+    err: &mut impl Write,
+) -> Result<Ended> {
+    let Some(task) = task else {
+        return Ok(None);
+    };
+    let answered = store.loop_of(task).and_then(|owner| {
+        owner
+            .map(|owner| store.loop_merge_answered(owner, task, &seen.url))
+            .transpose()
+    });
+    match answered {
+        Ok(None | Some(true)) => return Ok(None),
+        Ok(Some(false)) => {}
+        Err(error) => return refuse(err, &format!("could not read the merge rules: {error}")),
+    }
+    let files = git.pr_files(&seen.url)?;
+    let Some(path) = ask_path(&files, ask_paths) else {
+        return Ok(None);
+    };
+    refuse(
+        err,
+        &format!(
+            "this loop's pull request changes `{path}`, a path of `[loop] ask_paths`, so it is `merge: ask`: ask the user \
+             with a `Merge` question that names {}, then run this wait again",
+            seen.url
+        ),
+    )
 }
 
 /// What one `git` run in the folder said; `Err` when it did not start or exited with a failure.
@@ -633,6 +691,9 @@ fn merge_look(
             let Some(start) = head.clone() else {
                 return refuse(err, "the host names no head commit to pin the merge to");
             };
+            if let Some(code) = held_by_paths(store, git, task, &options.ask_paths, &seen, err)? {
+                return Ok(Some(code));
+            }
             merging.pinned = Some(start.clone());
             start
         }
@@ -665,6 +726,9 @@ fn merge_look(
         }
         MergeStep::Merge => {
             if let Some(code) = held(store, caller, pr, out, err)? {
+                return Ok(Some(code));
+            }
+            if let Some(code) = held_by_paths(store, git, task, &options.ask_paths, &seen, err)? {
                 return Ok(Some(code));
             }
             match merge_now(store, git, task, seen, &start, out, err)? {

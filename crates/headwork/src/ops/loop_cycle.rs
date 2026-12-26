@@ -72,7 +72,7 @@ pub fn start(
             bail!("`{name}` is empty");
         }
     }
-    let limits = env.config.loop_limits;
+    let limits = &env.config.loop_limits;
     let host_decides = matches!(
         store.loop_start_refusal(task.id, limits)?,
         None | Some(StartRefusal::OpenPr(_))

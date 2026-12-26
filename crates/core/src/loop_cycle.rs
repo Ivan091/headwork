@@ -196,7 +196,7 @@ impl LoopStop {
     /// The stop a loop with these `cycles`, oldest first, stands in: the recorded one the user did not answer yet, else the
     /// one its streaks reach under `limits`. `measured` says whether its goal names a metric.
     #[must_use]
-    pub fn of(cycles: &[PastCycle], measured: bool, limits: LoopConfig) -> Option<Self> {
+    pub fn of(cycles: &[PastCycle], measured: bool, limits: &LoopConfig) -> Option<Self> {
         let last = cycles.last()?;
         if let Some(stop) = last.stopped.as_ref().filter(|_| !last.continued) {
             return Some(stop.clone());
@@ -332,7 +332,7 @@ pub struct StartFacts<'a> {
 /// # Errors
 ///
 /// Returns the first [`StartRefusal`] that holds.
-pub fn check_start(facts: &StartFacts<'_>, limits: LoopConfig) -> Result<u32, StartRefusal> {
+pub fn check_start(facts: &StartFacts<'_>, limits: &LoopConfig) -> Result<u32, StartRefusal> {
     if facts.released {
         return Err(StartRefusal::Released);
     }
@@ -583,6 +583,7 @@ mod tests {
         max_cycles_per_day: 12,
         max_failed: 3,
         plateau: 5,
+        ask_paths: Vec::new(),
     };
 
     fn ended(n: u32, outcome: CycleOutcome, metric: Option<f64>) -> PastCycle {
@@ -734,7 +735,7 @@ mod tests {
             ("no metric, no plateau", facts(flat), Ok(7)),
         ];
         for (name, facts, expected) in cases {
-            assert_eq!(check_start(&facts, LIMITS), expected, "{name}");
+            assert_eq!(check_start(&facts, &LIMITS), expected, "{name}");
         }
     }
 
@@ -760,13 +761,13 @@ mod tests {
             ),
         ];
         for (name, facts, expected) in cases {
-            assert_eq!(check_start(&facts, LIMITS), expected, "{name}");
+            assert_eq!(check_start(&facts, &LIMITS), expected, "{name}");
         }
         let mut answered = recorded.clone();
         if let Some(last) = answered.last_mut() {
             last.continued = true;
         }
-        assert_eq!(check_start(&facts(&answered), LIMITS), Ok(2), "answered");
+        assert_eq!(check_start(&facts(&answered), &LIMITS), Ok(2), "answered");
     }
 
     #[test]
@@ -775,6 +776,7 @@ mod tests {
             max_cycles_per_day: 0,
             max_failed: 0,
             plateau: 0,
+            ask_paths: Vec::new(),
         };
         let failed = all(&[CycleOutcome::Failed; 9]);
         let facts = StartFacts {
@@ -782,7 +784,7 @@ mod tests {
             measured: true,
             ..facts(&failed)
         };
-        assert_eq!(check_start(&facts, off), Ok(10), "nothing stops it");
+        assert_eq!(check_start(&facts, &off), Ok(10), "nothing stops it");
     }
 
     #[test]
@@ -880,7 +882,7 @@ mod tests {
         if let Some(first) = failed.first_mut() {
             first.pick = "add #[inline]\nto hot paths".to_owned();
         }
-        let stop = LoopStop::of(&failed, false, LIMITS);
+        let stop = LoopStop::of(&failed, false, &LIMITS);
         assert_eq!(
             stop.as_ref().map(|stop| stop.question(7)).as_deref(),
             Some(

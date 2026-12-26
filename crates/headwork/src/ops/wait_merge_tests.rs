@@ -643,3 +643,115 @@ fn the_session_s_task_holds_when_the_variable_is_gone_and_a_mismatch_refuses() {
     };
     assert!(why.contains("is not the task of this session"), "{why}");
 }
+
+/// A loop's session: a lead task with a loop, linked to its item.
+fn loop_world() -> (World, TaskId) {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, LoopSpec, MoveVia, Target as Column,
+    };
+    use headwork_store::{BacklogMove, ItemPlan, ItemShape};
+
+    let (world, _) = World::new(headwork_core::MergeMode::Auto);
+    let mut store = world.store();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    let config = Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap();
+    let spec = LoopSpec::new("fewer spawns", None, None).unwrap();
+    let mut new = request(headwork_core::MergeMode::Auto);
+    new.loop_spec = Some(spec.clone());
+    new.request.slug = headwork_core::Slug::new("loop").unwrap();
+    new.request.kind = "code".to_owned();
+    new.shape = headwork_core::TaskShape::Lead;
+    let task = store.create_task(&config, &new, Actor::User).unwrap().id;
+    let shape = ItemShape {
+        plan: ItemPlan {
+            loop_spec: Some(Box::new(spec)),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let draft = BacklogDraft {
+        owner: BacklogOwner::Agent,
+        ..BacklogDraft::from_line("me-sim", "Improve")
+    };
+    let item = store
+        .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+        .unwrap()
+        .id;
+    let link = BacklogMove {
+        link: Some(task),
+        ..BacklogMove::new(Column::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    store.move_backlog_item(item, &link).unwrap();
+    (world, task)
+}
+
+fn merge_loop_pr(store: &mut Store, task: TaskId, files: &[&str]) -> (Ran, FakeGit) {
+    let git = green();
+    git.set_files(URL, files);
+    let ran = drive(
+        &mut Steps::new(|_| {}),
+        store,
+        &git,
+        Path::new("."),
+        &options(of(task)),
+    );
+    (ran, git)
+}
+
+fn answer_merge(store: &mut Store, task: TaskId, question: &str) {
+    let ask = headwork_store::NewAsk {
+        task_id: Some(task),
+        session_id: None,
+        kind: headwork_core::AskKind::Review,
+        question: question.to_owned(),
+        options: vec!["Good, merge".to_owned()],
+        header: Some("Merge".to_owned()),
+    };
+    let id = store.open_ask(&ask, Actor::Hook).unwrap();
+    store.answer_ask(id, "Good, merge", Actor::Hook).unwrap();
+}
+
+#[test]
+fn a_loop_pull_request_touching_a_migration_waits_and_one_touching_only_src_merges() {
+    let (world, task) = loop_world();
+    let mut store = world.store();
+    let (ran, git) = merge_loop_pr(
+        &mut store,
+        task,
+        &[
+            "crates/store/src/queries.rs",
+            "crates/store/migrations/20261227t0000_x.sql",
+        ],
+    );
+    assert_eq!(ran.code, EXIT_CANNOT_TELL, "{}", ran.out);
+    assert!(
+        ran.err
+            .contains("crates/store/migrations/20261227t0000_x.sql")
+            && ran.err.contains("`Merge`"),
+        "{}",
+        ran.err
+    );
+    assert!(git.merges().is_empty(), "no merge");
+
+    let (ran, git) = merge_loop_pr(&mut store, task, &["crates/store/src/queries.rs"]);
+    assert_eq!(ran.code, EXIT_HOLDS, "{}", ran.err);
+    assert_eq!(git.merges().len(), 1, "src alone merges");
+}
+
+#[test]
+fn a_merge_answer_releases_only_the_loop_pull_request_its_question_names() {
+    let (world, task) = loop_world();
+    let mut store = world.store();
+    answer_merge(&mut store, task, &format!("Merge {URL}0?"));
+    answer_merge(&mut store, task, "Merge?");
+    let (ran, git) = merge_loop_pr(&mut store, task, &["plugin/hooks.json"]);
+    assert_eq!(ran.code, EXIT_CANNOT_TELL, "{}", ran.out);
+    assert!(ran.err.contains(URL), "{}", ran.err);
+    assert!(git.merges().is_empty(), "other answers do not count");
+
+    answer_merge(&mut store, task, &format!("Merge {URL}?"));
+    let (ran, git) = merge_loop_pr(&mut store, task, &["plugin/hooks.json"]);
+    assert_eq!(ran.code, EXIT_HOLDS, "{}", ran.err);
+    assert_eq!(git.merges().len(), 1, "answered");
+}

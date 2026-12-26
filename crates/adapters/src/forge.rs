@@ -791,6 +791,34 @@ impl Repo {
             .collect())
     }
 
+    /// The paths `view` changes since it left its base, a renamed file under both its names.
+    ///
+    /// # Errors
+    ///
+    /// Fails when git cannot list them or a branch is gone.
+    pub fn files(&self, view: &View) -> Result<Vec<String>> {
+        let base = match &view.record.merged {
+            Some(merged) => Some(merged.base.clone()),
+            None => self.tip(&view.record.base)?,
+        };
+        let (Some(base), Some(head)) = (base, &view.head) else {
+            return Err(ForgeError::Git {
+                command: "diff".to_owned(),
+                message: "the head or base branch is gone".to_owned(),
+            });
+        };
+        let range = format!("{base}...{head}");
+        let names = git(
+            &self.origin(),
+            &["diff", "--name-only", "--no-renames", "-z", &range],
+        )?;
+        Ok(names
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// Merges the pull request `number`, only while its head is `expected` when one is given, and returns the commit
     /// the base branch ends on. A pull request merged already stays as it is.
     ///
@@ -1175,6 +1203,11 @@ impl GitHost for LocalGit {
             Ok(parts.join("\n\n"))
         };
         text().map_err(failed("pr view"))
+    }
+
+    fn pr_files(&self, url: &str) -> std::result::Result<Vec<String>, GitHostError> {
+        let (repo, view) = self.at(url).map_err(failed("pr view"))?;
+        repo.files(&view).map_err(failed("pr view"))
     }
 
     fn pr_merge_commit(&self, url: &str) -> std::result::Result<Option<String>, GitHostError> {

@@ -397,6 +397,14 @@ hook acts on the answer (`loop_cycle::record_answers`) when question and options
 The user's own words, another question or other options change nothing. The reasons are in
 `docs/decisions/2026-12-26-loop-cycles.md`.
 
+**Risky paths.** A loop's pull request (its session's or a part's) that changes a path of `[loop] ask_paths`
+(`core::ask_paths`; default: store migrations, `plugin/`, the guard rules, `.github/`, `scripts/release*`) is `merge: ask` for
+that pull request only. `headwork wait --checks <url> --merge` reads its file list from the git host, a renamed file under
+both names, and refuses; a list the host cannot give, or one cut off at 3000 files, is a failed look. A loop's `Merge`
+answer counts only for a pull request whose URL its question names, so one answer never releases the next cycle's. Neither
+`gh pr merge` nor a delivery script reads the files, so the hook holds a loop's run of either without such an answer, under
+`merge-ask-unanswered` (logged, refused when enforced, as for every `merge: ask` task).
+
 ## Numbers
 
 `headwork numbers` (`ops/numbers.rs`, counting in `store/src/numbers.rs`, weeks and shares in `core/src/numbers.rs`) prints
