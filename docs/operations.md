@@ -884,7 +884,7 @@ export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
 | Projects | main checkout with a repository of its own, worktrees, remotes and `extra_writable` inside the home; built-in or `scripts/worktree.sh` worktree commands; no `done_check`. Checked each time the config loads (`confine.rs`); a refusal names the way out |
 | Recorded worktrees | inside the home, checked each time the store opens. One a worker makes outside is logged (`worktree-outside-home`) and never recorded |
 | Hooks | a tool call that cannot be judged, also because the home is refused, is blocked (exit 2) |
-| Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` with no `host_bin` gets the fake host |
+| Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` with no `host_bin` gets the fake host. With `[machine] host = "process"` it gets the process host instead |
 | Ending processes | only a pid the store recorded with its start time; `reap` also what such a process started. The rest it lists as left running and logs (`reap-out-of-reach`) |
 | Git host | none yet (#901): no pull request is known and GitHub is never asked |
 | Tick | leaves out `tick::MACHINE_STAGES`: gate slots, updates, desks, migration notes, installed builds (a sandbox too) |

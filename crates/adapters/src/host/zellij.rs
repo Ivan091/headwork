@@ -338,11 +338,7 @@ enum Grouping {
 /// How long one Zellij call may take before it is ended and reported as a failure.
 const ZELLIJ_TIMEOUT: Duration = Duration::from_secs(60);
 
-const PREFIXES_TO_DROP: [&str; 3] = ["CLAUDE", "ZELLIJ", "CMUX_"];
-
-const HEADWORK_PREFIX: &str = "HEADWORK_";
-
-const KEPT_HEADWORK_VARIABLE: &str = "HEADWORK_HOME";
+pub use super::variables_to_drop;
 
 const PANE_VAR: &str = "ZELLIJ_PANE_ID";
 
@@ -446,28 +442,6 @@ pub struct ListedTab {
 /// Returns the parser's error.
 pub fn parse_tabs(text: &str) -> Result<Vec<ListedTab>, serde_json::Error> {
     serde_json::from_str(text)
-}
-
-/// The variables of the creating process that must not reach a session's server.
-///
-/// Task and tool variables of whichever process happened to create it would otherwise sit in every pane started later.
-/// Names that start with `CLAUDE`, `ZELLIJ`, `CMUX_` or `HEADWORK_` go, except `HEADWORK_HOME`.
-#[must_use]
-pub fn variables_to_drop<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    names
-        .into_iter()
-        .filter(|name| {
-            let upper = name.to_ascii_uppercase();
-            if upper == KEPT_HEADWORK_VARIABLE {
-                return false;
-            }
-            upper.starts_with(HEADWORK_PREFIX)
-                || PREFIXES_TO_DROP
-                    .iter()
-                    .any(|prefix| upper.starts_with(prefix))
-        })
-        .map(str::to_owned)
-        .collect()
 }
 
 fn inherited_variables_to_drop() -> Vec<String> {

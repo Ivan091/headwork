@@ -119,10 +119,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::git::{FakeGit, Gh, GitHost};
 use headwork_adapters::host::fake::FakeHost;
+use headwork_adapters::host::process::ProcessHost;
 use headwork_adapters::host::zellij::{Cli as ZellijCli, OnlySession, Runner, Zellij};
 use headwork_adapters::host::{HostError, TerminalHost};
 use headwork_adapters::worktree::Worktrees;
-use headwork_core::config::{ProjectConfig, TaskVars, ZellijSessions};
+use headwork_core::config::{HostChoice, ProjectConfig, TaskVars, ZellijSessions};
 use headwork_core::names::ProjectName;
 use headwork_core::{Actor, Config};
 use headwork_store::{Store, Task};
@@ -226,6 +227,9 @@ impl Env<'_> {
 
 /// The terminal host: Zellij; the fake one over a sandbox home or a test scratch home.
 ///
+/// A test scratch or eval home whose config says `[machine] host = "process"` gets the [`ProcessHost`], whose programs are
+/// ended only through the home's process table.
+///
 /// An eval home's Zellij is kept to the one session `hw-eval-<name>` ([`OnlySession`]), whatever its config and its store name.
 ///
 /// A test scratch home is one in `target/tmp` whose config names no `host_bin`: no pane is touched and no Claude session starts.
@@ -234,6 +238,9 @@ impl Env<'_> {
 ///
 /// Never fails today; a host this build cannot drive would.
 pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
+    if config.machine.host == Some(HostChoice::Process) {
+        return Ok(Box::new(process_host(home)));
+    }
     if home.is_sandbox() || (home.is_test_scratch() && config.machine.host_bin.is_none()) {
         return Ok(Box::new(FakeHost::new()));
     }
@@ -244,6 +251,19 @@ pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
     Ok(Box::new(
         dressed(runner, config, home.root()).with_own_session(session),
     ))
+}
+
+fn process_host(home: &Home) -> ProcessHost {
+    let owner = home.clone();
+    ProcessHost::new(
+        home.root().join("host/process"),
+        Box::new(move |record| {
+            session_procs::table(&owner)
+                .end_tree(record)
+                .map(drop)
+                .map_err(|error| format!("{error:#}"))
+        }),
+    )
 }
 
 /// The terminal host, Zellij, whatever the home: for `doctor`, which never runs over a sandbox home.

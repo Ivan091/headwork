@@ -24,7 +24,7 @@ Cargo.toml              workspace: shared package settings, dependencies, lints,
 crates/
   core/                 headwork-core: lifecycle state machine, guards, config model; pure, no I/O
   store/                headwork-store: SQLite (rusqlite, bundled), migrations by name, queries
-  adapters/             headwork-adapters: process trees (Job Objects), the terminal host (zellij, fake), the git host (gh,
+  adapters/             headwork-adapters: process trees (Job Objects), the terminal host (zellij, fake, process), the git host (gh,
                         fake), disks, the claude
                         runtime, worktrees, releases (curl, fake), release and gate workflows (gh, fake), timed runs
   headwork/             the binary: CLI (board, log, spawn, queue, close, launch, hook, mcp, tick, install) over a small

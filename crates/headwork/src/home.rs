@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use headwork_core::config::HostChoice;
 use headwork_core::config::RetiredHit;
 use headwork_core::config::expand_home;
 use headwork_core::sandbox::{eval_session, is_eval_home, is_misnamed_eval_home, is_sandbox_home};
@@ -410,6 +411,14 @@ impl Home {
     /// paths do ([`crate::confine`]); an eval home's config names no shell and no terminal program either. Any other
     /// home's config is left as it is.
     fn confine(&self, mut config: Config) -> Result<Config> {
+        if config.machine.host == Some(HostChoice::Process)
+            && !(self.is_eval() || (self.is_test_scratch() && !self.is_sandbox()))
+        {
+            bail!(
+                "`[machine] host = \"process\"` is a test double for test scratch and eval homes, and {} is neither: remove it",
+                self.root.display()
+            );
+        }
         if !self.is_confined() {
             return Ok(config);
         }
@@ -847,6 +856,27 @@ mod tests {
     )]
 
     use super::*;
+
+    #[test]
+    fn an_ordinary_home_may_not_name_the_process_host() {
+        let dir = crate::test_tmp::tempdir();
+        let config = Config::parse("[machine]\nhost = \"process\"\n", "test").unwrap();
+        let home = |path: &str| Home::at(Some(dir.path().join(path))).unwrap();
+        assert!(
+            home("scratch").confine(config.clone()).is_ok(),
+            "test scratch"
+        );
+        let mut eval = home("target/headwork-eval/demo");
+        eval.root = PathBuf::from("S:/no-such-folder/target/headwork-eval/demo");
+        assert!(
+            eval.confine(config.clone()).is_ok(),
+            "eval outside target/tmp"
+        );
+        let mut plain = home("plain");
+        plain.root = PathBuf::from("S:/no-such-folder/home");
+        let error = plain.confine(config).unwrap_err().to_string();
+        assert!(error.contains("test double"), "{error}");
+    }
 
     #[test]
     fn the_policy_refuses_only_the_default_home_run_by_a_program_that_is_not_installed() {
