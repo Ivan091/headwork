@@ -105,6 +105,37 @@ test_env() {
   export HOME="$tests_tmp/home" USERPROFILE="$tests_tmp/home" HEADWORK_HOME="$tests_tmp/home/.headwork"
 }
 
+script_tests_needed() {
+  local ref base changed inputs=(scripts .github .githooks)
+  ref=$(git rev-parse --verify -q origin/master || git rev-parse --verify -q master) || return 0
+  base=$(git merge-base HEAD "$ref") || return 0
+  changed=$(git diff --name-only --no-renames "$base" -- "${inputs[@]}" &&
+    git diff --name-only --no-renames --cached "$base" -- "${inputs[@]}" &&
+    git ls-files --others --exclude-standard -- "${inputs[@]}") || return 0
+  [[ -n "$changed" ]]
+}
+
+run_script_tests() {
+  local logs i failed=0 pids=() tests=(scripts/test-*.sh)
+  logs=$(mktemp -d "$tests_tmp/script-tests.XXXXXX")
+  for i in "${!tests[@]}"; do
+    bash "${tests[$i]}" > "$logs/$i.log" 2>&1 < /dev/null &
+    pids+=("$!")
+  done
+  for i in "${!tests[@]}"; do
+    if ! wait "${pids[$i]}"; then
+      printf '\n%s failed:\n' "${tests[$i]}"
+      cat "$logs/$i.log"
+      failed=1
+    fi
+  done
+  rm -rf "$logs"
+  if (( failed )); then
+    exit 1
+  fi
+  printf '%s script tests passed\n' "${#tests[@]}"
+}
+
 run_doc_tests() {
   step "cargo test --doc"
   cargo test --workspace --locked --doc
@@ -173,21 +204,17 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 step "dated tests"
 bash scripts/dated-tests.sh
 
+step "script tests"
+if [[ -n "${CI:-}" ]] || script_tests_needed; then
+  run_script_tests
+else
+  printf 'skipped: nothing under scripts/, .github/ or .githooks/ differs from the merge base with master; CI always runs them\n'
+fi
+
 step "store migration names"
-bash scripts/test-migration-numbers.sh
 bash scripts/migration-numbers.sh
 
 step "migration notes"
-bash scripts/test-migration-line.sh
-bash scripts/test-release-migration-notes.sh
-bash scripts/test-release-ancestry.sh
-bash scripts/test-pr-body.sh
-bash scripts/test-unacquired-jobs.sh
-bash scripts/test-master-red.sh
-bash scripts/test-rerun-unacquired.sh
-bash scripts/test-require-green-full.sh
-bash scripts/test-release-wiring.sh
-bash scripts/test-gate-results.sh
 cargo run -q --locked -p headwork -- migrate check .
 if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && -f "${GITHUB_EVENT_PATH:-}" ]]; then
   body_file=$(mktemp)
@@ -210,8 +237,6 @@ else
 fi
 
 step "rollback check"
-bash scripts/test-rollback-check.sh
-bash scripts/test-sign-macos.sh
 rollback_base=$(git rev-parse --verify -q origin/master || git rev-parse --verify -q master || true)
 if [[ -z "$rollback_base" ]]; then
   printf 'no master ref to compare against\n'
@@ -262,7 +287,6 @@ if [[ -n "$long" ]]; then
 fi
 
 step "ai attribution"
-bash scripts/test-attribution.sh
 base=$(git rev-parse --verify -q origin/master || git rev-parse --verify -q master || true)
 if [[ -n "$base" ]]; then
   git log --format=%B "$base..HEAD" | scripts/no-ai-attribution.sh "a commit message on this branch"
