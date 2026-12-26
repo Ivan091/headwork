@@ -11810,6 +11810,96 @@ fn resend(w: &World) {
     headwork::ops::sidebar::resend(&w.store, &w.config, &w.host, w.home.root()).unwrap();
 }
 
+fn training_job(w: &mut World) -> i64 {
+    let argv = vec!["train".to_owned()];
+    w.store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: Some(w.task.id),
+                session_id: None,
+                project: "demo",
+                label: "training",
+                park_policy: headwork_core::config::ParkPolicy::Finish,
+                argv: &argv,
+                cwd: ".",
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap()
+}
+
+fn end_job(w: &mut World, job: i64) {
+    w.store
+        .set_job_state(job, headwork_core::JobMove::Done, None, Actor::Tick)
+        .unwrap();
+}
+
+#[test]
+fn an_open_turn_and_a_waiting_ask_come_before_waiting_work() {
+    let mut w = sidebar_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    training_job(&mut w);
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "on" }));
+    assert_eq!(statuses(&w).last(), Some(&SidebarStatus::Running));
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(identity, "await_input", &json!({ "prompt": "Dictate" }));
+    assert!(!is_error, "{text}");
+    end_turn(&mut w);
+    assert_eq!(
+        shown(&w).last(),
+        Some(&(SidebarStatus::Pending, "Dictate".to_owned()))
+    );
+}
+
+#[test]
+fn work_that_ends_while_other_work_runs_is_dropped_with_an_idle_state_first() {
+    let mut w = sidebar_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    started_bash(&mut w, "b1");
+    let job = training_job(&mut w);
+    end_turn(&mut w);
+    let sent = statuses(&w).len();
+    end_job(&mut w, job);
+    resend(&w);
+    assert_eq!(
+        statuses(&w).split_off(sent),
+        [
+            SidebarStatus::Idle,
+            waiting(&[("b1", "background command")])
+        ]
+    );
+}
+
+#[test]
+fn a_failed_pipe_leaves_the_ended_work_for_the_next_tick() {
+    for failing in ["idle", "done"] {
+        let mut w = sidebar_world();
+        w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+        let job = training_job(&mut w);
+        end_turn(&mut w);
+        end_job(&mut w, job);
+        w.host.fail_show_state_of(failing);
+        let sent = statuses(&w).len();
+        resend(&w);
+        let tried = if failing == "idle" { 1 } else { 2 };
+        assert_eq!(statuses(&w).len(), sent + tried, "{failing}");
+        w.host.heal_show_state();
+        resend(&w);
+        assert_eq!(
+            statuses(&w).split_off(sent + tried),
+            [SidebarStatus::Idle, SidebarStatus::Done],
+            "{failing}"
+        );
+    }
+}
+
 #[test]
 fn a_finished_turn_with_a_background_shell_shows_waiting_until_it_ends() {
     let mut w = sidebar_world();
@@ -11866,28 +11956,7 @@ fn a_finished_turn_with_a_monitor_shows_waiting_until_its_final_notice() {
 fn a_running_job_shows_waiting_and_the_tick_shows_done_when_it_ends() {
     let mut w = sidebar_world();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
-    let argv = vec!["train".to_owned()];
-    let job = w
-        .store
-        .register_job(
-            &headwork_store::NewJob {
-                task_id: Some(w.task.id),
-                session_id: None,
-                project: "demo",
-                label: "training",
-                park_policy: headwork_core::config::ParkPolicy::Finish,
-                argv: &argv,
-                cwd: ".",
-                pid: None,
-                identity: None,
-                checkpoint_path: None,
-                gate: None,
-                restart: false,
-                log_path: "train.log",
-            },
-            Actor::Worker,
-        )
-        .unwrap();
+    let job = training_job(&mut w);
     end_turn(&mut w);
     let id = format!("job-{job}");
     assert_eq!(statuses(&w).last(), Some(&waiting(&[(&id, "training")])));

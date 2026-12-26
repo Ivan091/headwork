@@ -3223,6 +3223,52 @@ fn an_unkeyed_background_start_lasts_for_the_turn() {
 }
 
 #[test]
+fn an_unkeyed_start_past_the_age_still_takes_its_own_final_notice() {
+    let dir = common::tempdir();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    let config = config();
+    store.sync_projects(&config).unwrap();
+    let task = create(&mut store, &config, "me-sim", "sand");
+    let id = "0b6c1d2e-0000-4000-8000-0000000000cc";
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(id), kind, &data)
+            .unwrap();
+    };
+    let start =
+        |label: &str| serde_json::json!({ "tool": "Bash", "background": true, "label": label });
+    event("prompt", serde_json::json!({ "notification": false }));
+    event("tool-used", start("old"));
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-120 seconds') WHERE type = 'tool-used'",
+            [],
+        )
+        .unwrap();
+    event("tool-used", start("new"));
+    let labels = || -> Vec<Option<String>> {
+        store
+            .background_open(id, 60)
+            .unwrap()
+            .into_iter()
+            .map(|work| work.label)
+            .collect()
+    };
+    assert_eq!(labels(), [Some("new".to_owned())], "the old one is too old");
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "final": true }),
+    );
+    assert_eq!(
+        labels(),
+        [Some("new".to_owned())],
+        "the notice was the old one's"
+    );
+}
+
+#[test]
 fn a_final_notice_closes_the_keyed_start_and_then_the_unkeyed_one() {
     let (store, task, id) = hook_world();
     let event = |kind: &str, data: serde_json::Value| {

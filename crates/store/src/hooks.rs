@@ -780,13 +780,16 @@ impl Store {
             |row| row.get(0),
         )?;
         let mut unkeyed = self.conn.prepare(
-            "SELECT id, NULL, json_extract(data, '$.tool'), json_extract(data, '$.label') FROM events
+            "SELECT id, NULL, json_extract(data, '$.tool'), json_extract(data, '$.label'),
+                 at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?4) FROM events
                  WHERE session_id = ?1 AND id > ?2 AND type = ?3 AND json_extract(data, '$.background') = 1
-                 AND json_extract(data, '$.key') IS NULL AND at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?4)
+                 AND json_extract(data, '$.key') IS NULL
              ORDER BY id",
         )?;
-        let started: Vec<BackgroundWork> = unkeyed
-            .query_map(params![session, since, EVENT_TOOL, age], read_background)?
+        let started: Vec<(BackgroundWork, bool)> = unkeyed
+            .query_map(params![session, since, EVENT_TOOL, age], |row| {
+                Ok((read_background(row)?, row.get(4)?))
+            })?
             .collect::<Result<_, _>>()?;
         if !started.is_empty() {
             let finished: i64 = self.conn.query_row(
@@ -801,7 +804,12 @@ impl Store {
                 |row| row.get(0),
             )?;
             let ended = usize::try_from(finished).map_err(|_| StoreError::OutOfRange(finished))?;
-            open.extend(started.into_iter().skip(ended));
+            open.extend(
+                started
+                    .into_iter()
+                    .skip(ended)
+                    .filter_map(|(work, young)| young.then_some(work)),
+            );
             open.sort_by_key(|work| work.event);
         }
         Ok(open)
