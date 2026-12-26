@@ -19,3 +19,10 @@ scores them. Use: `docs/operations.md`, "Eval runner".
   is no mark by itself.
 - **Restarts are counted from the sessions** of the item's tasks in `headwork log`: the item's `respawns` counts only the
   respawns of a resume, not the tick's resume of a lost session.
+- **Results are in `target/headwork-eval-results/`,** not in `target/headwork-eval/results/` as the item's brief said:
+  `results` is a valid eval home name, so a case's home or an `eval init results` would share the folder.
+- **The hygiene check asks `reap` without its settle window** (`--just-ended`, hidden, dry run only), since what a run
+  left is at most seconds old, and waiting 60 s would slow every run. Of what `reap` spares it counts only the
+  out-of-reach leftovers of the home's sessions: protected processes are headwork's own, `claude` and jobs (the recorded
+  ones are checked apart), and busy or out-of-reach orphaned shells belong to the machine.
+- **The default case timeout is 1200 s,** twice the ask timeout, so an ignored ask is marked before the run gives up.

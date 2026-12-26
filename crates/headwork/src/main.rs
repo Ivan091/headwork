@@ -639,6 +639,9 @@ enum Command {
         /// Print what would be ended and end nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Also judge the sessions that ended within the settle window; the eval runner's hygiene check.
+        #[arg(long, hide = true, requires = "dry_run")]
+        just_ended: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2392,8 +2395,16 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Clean { dry_run, gc, json } => {
             clean_command(&mut store, &ctx, CleanOptions { dry_run, gc }, json, out)
         }
-        Command::Reap { dry_run, json } => {
-            reap_command(&mut store, &ctx, ReapOptions { dry_run }, json, out)
+        Command::Reap {
+            dry_run,
+            just_ended,
+            json,
+        } => {
+            let options = ReapOptions {
+                dry_run,
+                just_ended,
+            };
+            reap_command(&mut store, &ctx, options, json, out)
         }
         Command::Launch { .. }
         | Command::Park { .. }

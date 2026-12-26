@@ -29,7 +29,7 @@ pub(super) struct Spec {
     #[serde(default = "default_timeout")]
     pub(super) timeout_s: u64,
     /// How long an ask may wait before it is a mark.
-    #[serde(default = "default_timeout")]
+    #[serde(default = "default_ask_timeout")]
     pub(super) ask_timeout_s: u64,
     /// The review level of the item, 0 (the default) for none: the fake claude cannot play a review.
     #[serde(default)]
@@ -41,6 +41,10 @@ fn default_ci() -> Vec<String> {
 }
 
 const fn default_timeout() -> u64 {
+    1200
+}
+
+const fn default_ask_timeout() -> u64 {
     600
 }
 
@@ -185,7 +189,8 @@ mod tests {
         let cases = load(dir.path(), &[]).unwrap();
         let names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
         assert_eq!(names, ["alpha", "beta"], "sorted");
-        assert_eq!(cases[0].spec.timeout_s, 600, "default");
+        assert_eq!(cases[0].spec.timeout_s, 1200, "default");
+        assert_eq!(cases[0].spec.ask_timeout_s, 600, "the mark comes first");
         assert_eq!(cases[0].spec.ci, ["git", "--version"], "default CI");
         assert_eq!(cases[0].spec.review, 0, "no review");
         assert_eq!(cases[1].spec.timeout_s, 5, "given");

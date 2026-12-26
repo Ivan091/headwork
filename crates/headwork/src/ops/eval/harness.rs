@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use headwork_adapters::forge::strip_git_variables;
 use headwork_adapters::runtime::{ENV_HOME, ENV_ROLE, ENV_SESSION};
 use headwork_adapters::timed::{self, Ran};
 use serde_json::Value;
@@ -47,6 +48,7 @@ impl Harness {
             .env_remove(ENV_SESSION)
             .env_remove(ENV_ROLE)
             .env_remove(ENV_HOME);
+        strip_git_variables(&mut command);
         if let Some(home) = &self.home {
             command.env(ENV_HOME, home);
         }

@@ -98,6 +98,26 @@ impl<'a> ScriptedUser<'a> {
         }
     }
 
+    /// Adds `mark`, once.
+    pub(super) fn mark(&mut self, mark: String) {
+        if !self.marks.contains(&mark) {
+            self.marks.push(mark);
+        }
+    }
+
+    /// Marks every ask that still waits on `board` when the run ends and is not marked as unanswered yet.
+    pub(super) fn finish(&mut self, board: &Value) {
+        for (ask, _) in waiting(board) {
+            let Some(id) = ask["id"].as_i64() else {
+                continue;
+            };
+            if self.seen.get(&id).is_none_or(|seen| !seen.overdue) {
+                let question = ask["question"].as_str().unwrap_or_default();
+                self.mark(format!("unanswered at the end: {question}"));
+            }
+        }
+    }
+
     /// The marks so far.
     pub(super) fn marks(self) -> Vec<String> {
         self.marks
@@ -242,5 +262,31 @@ mod tests {
             5,
             "unexpected, input and three overdue: {marks:?}"
         );
+    }
+
+    #[test]
+    fn an_ask_that_waits_at_the_end_is_marked_unanswered_once() {
+        let sheet = Sheet::default();
+        let board = |id: i64| json!({ "tasks": [], "other_asks": [{ "id": id, "question": "Go?", "options": ["A"] }] });
+        let mut user = ScriptedUser::new(&sheet, Duration::from_secs(600));
+        user.turn(&board(1), Instant::now());
+        user.finish(&board(1));
+        user.finish(&board(1));
+        assert_eq!(user.marks(), ["unanswered at the end: Go?"], "seen");
+
+        let mut user = ScriptedUser::new(&sheet, Duration::ZERO);
+        user.turn(&board(1), Instant::now());
+        user.turn(&board(1), Instant::now());
+        user.finish(&board(1));
+        assert_eq!(user.marks().len(), 1, "already marked");
+    }
+
+    #[test]
+    fn a_repeated_mark_is_kept_once() {
+        let sheet = Sheet::default();
+        let mut user = ScriptedUser::new(&sheet, Duration::ZERO);
+        user.mark("tick failed".to_owned());
+        user.mark("tick failed".to_owned());
+        assert_eq!(user.marks(), ["tick failed"], "once");
     }
 }

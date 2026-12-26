@@ -984,7 +984,7 @@ A case is `evals/cases/<case>/` (kebab-case):
 
 | File | Holds |
 |---|---|
-| `case.toml` | `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` and `ask_timeout_s` (default 600), `review` (the item's review level, default 0); no other field |
+| `case.toml` | `check` (the hidden test's argv, required), `ci` (default `["git", "--version"]`), `timeout_s` (default 1200), `ask_timeout_s` (default 600), `review` (the item's review level, default 0); no other field |
 | `seed/` | the repository's files |
 | `ticket.md` | the brief; its first non-empty line, without `#`, is the item's text and title |
 | `answers.toml` | optional `[[answer]]` entries: `question` (a substring, any case), `answer` (an option), `unexpected` |
@@ -992,22 +992,27 @@ A case is `evals/cases/<case>/` (kebab-case):
 | `hidden/` | copied over a fresh clone of the origin before `check` |
 
 Each run makes the home `eval-<case>-<n>`, seeds and pushes the project `app` into the home's forge, adds the ticket and
-starts it (`backlog start --now`), then ticks about every second until the item is done, cancelled, blocked with no ask
-and no running pane, or `timeout_s` passes, and up to 30 s more for the panes to end and the tasks to close. The home is
-kept afterwards; the processes its store recorded are ended.
+starts it (`backlog start --now`), then ticks and answers about every second until the item is done, cancelled, blocked
+with no ask and no running pane, or `timeout_s` passes. It goes on until every task is closed and no pane runs: after done
+or cancelled up to `timeout_s`, and at least 30 s after any end. The home is kept afterwards; the processes its store
+recorded are ended, and a store that cannot be read is the run's error. The runner's git calls and the hidden test run
+without the `GIT_DIR` family of variables.
 
 **The scripted user** answers every waiting ask: the sheet's `answer`, else the option marked `(Recommended)`, else the
 first. It uses `headwork answer`; a session's own dialog refuses that, so the answer goes to `<home>/answers/<session
 name>`, which the fake claude reads. Nothing is typed into a pane. It marks an ask the sheet calls unexpected, an ask for
-free text, and an ask still waiting after `ask_timeout_s`.
+free text, an ask still waiting after `ask_timeout_s` or when the run ends, a failed `headwork tick` (once per exit status
+and message) and an answer that could not be handed over.
 
 **Figures**: `hidden_passed`, `marks`, the sums of `headwork numbers` over the home (`merged`, `untouched`, `touches`,
 `asks`, `quiet_gaps`, `quiet_hours`, `lost_tasks`, `lost_sessions`, `cost_micros`), `restarts` (sessions of the item's tasks
-after the first), `hygiene_failures`, `wall_s`. **Hygiene**: `worktree` (only the main checkout), `processes` (`reap
---dry-run` lists nothing and nothing recorded runs), `host` (no pane runs), `recap` and `report` on the item.
+after the first), `hygiene_failures`, `wall_s`. A week or a project of `numbers` without one of those figures is an
+error. **Hygiene**: `worktree` (only the main checkout), `processes` (`reap --dry-run --just-ended` would end nothing
+and spares nothing of the home's sessions as out of reach, and nothing recorded runs; `--just-ended` drops the 60 s settle
+window and exists only for a dry run), `host` (no pane runs), `recap` and `report` on the item.
 
-**Report.** `target/headwork-eval/results/<UTC stamp>/` holds `<case>-<n>.json` and `summary.md`; `--json` prints the whole
-report. A baseline holds the smallest and largest value of each figure per case, with the headwork and claude versions, the
+**Report.** `target/headwork-eval-results/<UTC stamp>/` holds `<case>-<n>.json` (with the headwork and claude versions, the
+models and the config hash) and `summary.md`; `--json` prints the whole report. A baseline holds the smallest and largest value of each figure per case, with the headwork and claude versions, the
 models and a hash of the Claude configuration (`AGENTS.md`, `CLAUDE.md`, `machine.md`, `settings.json`, `skills/`,
 `agents/` in `$CLAUDE_CONFIG_DIR`, else `~/.claude`). A regression is a figure outside its range on the worse side: more
 marks, touches, asks, quiet gaps, lost tasks or sessions, restarts or hygiene failures, or less passed, hidden passed,

@@ -1,4 +1,4 @@
-//! What `eval run` leaves under `target/headwork-eval/results/<stamp>/`: one JSON file per run and `summary.md`.
+//! What `eval run` leaves under `target/headwork-eval-results/<stamp>/`: one JSON file per run and `summary.md`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -79,6 +79,16 @@ impl RunResult {
         result
     }
 
+    /// Adds why the run went wrong after it was scored, and judges it again.
+    pub(super) fn add_error(&mut self, why: &str) {
+        self.error = Some(
+            self.error
+                .take()
+                .map_or_else(|| why.to_owned(), |first| format!("{first}; {why}")),
+        );
+        self.settle_passed();
+    }
+
     /// Judges whether the run passed, from what it holds.
     pub(super) fn settle_passed(&mut self) {
         self.passed = self.ended == "done"
@@ -89,6 +99,16 @@ impl RunResult {
         self.figures
             .insert(Figure::Passed, if self.passed { 1.0 } else { 0.0 });
     }
+}
+
+/// A run's JSON file: the run and what it was made with; its `models` are the run's own.
+#[derive(Debug, Serialize)]
+struct RunFile<'a> {
+    #[serde(flatten)]
+    run: &'a RunResult,
+    headwork: &'a str,
+    claude: &'a str,
+    config_hash: &'a str,
 }
 
 /// Everything `eval run` found.
@@ -228,7 +248,16 @@ impl Report {
     pub(super) fn write(&self) -> Result<()> {
         let folder = Path::new(&self.folder);
         for run in &self.runs {
-            write_json(&folder.join(format!("{}-{}.json", run.case, run.run)), run)?;
+            let file = RunFile {
+                run,
+                headwork: &self.versions.headwork,
+                claude: &self.versions.claude,
+                config_hash: &self.versions.config_hash,
+            };
+            write_json(
+                &folder.join(format!("{}-{}.json", run.case, run.run)),
+                &file,
+            )?;
         }
         let summary = folder.join("summary.md");
         std::fs::write(&summary, self.markdown())
@@ -259,12 +288,12 @@ pub(super) fn read_baseline(path: &Path) -> Result<Baseline> {
     serde_json::from_str(&text).with_context(|| format!("parsing the baseline {}", path.display()))
 }
 
-/// Makes `<checkout>/target/headwork-eval/results/<UTC stamp>/`, with a number after the stamp when it is taken.
+/// The folder of a checkout's `target` the results go to, apart from the eval homes, whose names it could be.
+const RESULTS_DIR: &str = "headwork-eval-results";
+
+/// Makes `<checkout>/target/headwork-eval-results/<UTC stamp>/`, with a number after the stamp when it is taken.
 pub(super) fn results_folder(checkout: &Path) -> Result<PathBuf> {
-    let root = checkout
-        .join("target")
-        .join(headwork_core::sandbox::EVAL_DIR)
-        .join("results");
+    let root = checkout.join("target").join(RESULTS_DIR);
     std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -283,5 +312,87 @@ pub(super) fn results_folder(checkout: &Path) -> Result<PathBuf> {
                 return Err(error).with_context(|| format!("creating {}", folder.display()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use headwork_core::eval::{Comparison, Range, Regression};
+
+    use super::*;
+
+    type Fault = (&'static str, fn(&mut RunResult));
+
+    fn passing() -> RunResult {
+        let mut run = RunResult::failed("a", 1, "none", Duration::ZERO);
+        run.error = None;
+        run.ended = "done".to_owned();
+        run.hidden_passed = true;
+        run.hygiene = vec![Hygiene {
+            name: "host".to_owned(),
+            ok: true,
+            detail: String::new(),
+        }];
+        run.settle_passed();
+        run
+    }
+
+    fn report(runs: Vec<RunResult>, comparison: Option<Comparison>) -> Report {
+        Report {
+            folder: String::new(),
+            versions: Versions::default(),
+            runs,
+            comparison,
+        }
+    }
+
+    #[test]
+    fn a_run_passes_only_when_nothing_is_wrong() {
+        assert!(passing().passed, "all fine");
+        let faults: [Fault; 5] = [
+            ("mark", |run| run.marks.push("x".to_owned())),
+            ("hygiene", |run| run.hygiene[0].ok = false),
+            ("hidden", |run| run.hidden_passed = false),
+            ("ended", |run| run.ended = "timeout".to_owned()),
+            ("error", |run| run.error = Some("x".to_owned())),
+        ];
+        for (what, fault) in faults {
+            let mut run = passing();
+            fault(&mut run);
+            run.settle_passed();
+            assert!(!run.passed, "{what}");
+            assert_eq!(run.figures[&Figure::Passed], 0.0, "{what}");
+            assert!(!report(vec![passing(), run], None).ok(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_failed_run_is_an_error_and_a_later_error_is_added() {
+        let mut run = RunResult::failed("a", 1, "first", Duration::ZERO);
+        assert_eq!(run.ended, "error", "ended");
+        assert!(!run.passed, "failed");
+        run.add_error("second");
+        assert_eq!(run.error.as_deref(), Some("first; second"), "both");
+        let mut run = passing();
+        run.add_error("unread store");
+        assert!(!run.passed, "judged again");
+    }
+
+    #[test]
+    fn a_regression_makes_the_report_not_ok() {
+        assert!(
+            report(vec![passing()], Some(Comparison::default())).ok(),
+            "none"
+        );
+        let comparison = Comparison {
+            regressions: vec![Regression {
+                case: "a".to_owned(),
+                figure: Figure::Asks,
+                value: 1.0,
+                baseline: Range { min: 0.0, max: 0.0 },
+            }],
+            ..Comparison::default()
+        };
+        assert!(!report(vec![passing()], Some(comparison)).ok(), "regressed");
     }
 }

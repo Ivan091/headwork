@@ -133,12 +133,19 @@ fn now() -> String {
     )
 }
 
-fn git_command(dir: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.current_dir(dir);
+/// Removes from `command` the variables that would point its git at another repository than the one it runs in.
+pub fn strip_git_variables(command: &mut Command) {
     for name in GIT_VARIABLES {
         command.env_remove(name);
     }
+}
+
+/// A `git` run in `dir` that the caller's own git variables cannot point elsewhere.
+#[must_use]
+pub fn git_command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.current_dir(dir);
+    strip_git_variables(&mut command);
     command
 }
 

@@ -22,6 +22,7 @@ const HEADWORK: &str = env!("CARGO_BIN_EXE_headwork");
 
 const PASSES: &str = "a_trivial_case_passes_and_saves_a_baseline";
 const REGRESSES: &str = "a_lost_session_is_a_regression_against_the_baseline";
+const FAILS: &str = "a_case_that_cannot_be_played_and_a_failing_hidden_test_fail_the_suite";
 
 /// What a session does to finish the case's ticket.
 const WORK: &str = r#"
@@ -50,6 +51,10 @@ fn script(crash_first: bool) -> String {
     )
 }
 
+/// The case's hidden test: `expected.txt` comes from `hidden/` alone.
+const CASE: &str = "check = [\"git\", \"diff\", \"--no-index\", \"--exit-code\", \"--ignore-cr-at-eol\", \"--\", \
+                    \"expected.txt\", \"greeting.txt\"]\ntimeout_s = 300\n";
+
 /// A checkout with the case `greet` and an empty Claude configuration.
 fn checkout(crash_first: bool) -> common::TestDir {
     let dir = common::tempdir();
@@ -59,10 +64,7 @@ fn checkout(crash_first: bool) -> common::TestDir {
         std::fs::create_dir_all(case.join(folder)).unwrap();
     }
     for (file, text) in [
-        (
-            "case.toml",
-            "check = [\"git\", \"grep\", \"-q\", \"hello\", \"--\", \"greeting.txt\"]\ntimeout_s = 300\n",
-        ),
+        ("case.toml", CASE),
         ("seed/README.md", "# app\n"),
         ("hidden/expected.txt", "hello\n"),
         ("ticket.md", "# Add a greeting\n\nWrite greeting.txt.\n"),
@@ -145,8 +147,71 @@ fn a_trivial_case_passes() {
         "{baseline}"
     );
     let folder = Path::new(found["folder"].as_str().unwrap());
-    assert!(folder.join("greet-1.json").is_file(), "{said}");
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(folder.join("greet-1.json")).unwrap())
+            .unwrap();
+    for key in ["headwork", "claude", "config_hash"] {
+        assert_eq!(file[key], baseline[key], "{key}: {file}");
+    }
+    assert!(file["models"].is_array(), "{file}");
+    assert_eq!(
+        answered(dir.path()),
+        [json!({ "Which greeting should ship?": "hi" }).to_string()],
+        "the sheet's, not the recommended"
+    );
     assert!(folder.join("summary.md").is_file(), "{said}");
+}
+
+/// The answers the asks of the first run's home were given.
+fn answered(checkout: &Path) -> Vec<String> {
+    let output = Command::new(HEADWORK)
+        .args(["log", "--json", "--limit", "100000"])
+        .current_dir(checkout)
+        .env_remove(ENV_SESSION)
+        .env_remove(ENV_ROLE)
+        .env(
+            "HEADWORK_HOME",
+            checkout.join("target/headwork-eval/eval-greet-1"),
+        )
+        .output_logged()
+        .unwrap();
+    let events: Value = serde_json::from_slice(&output.stdout).unwrap();
+    events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["type"] == "ask-answered")
+        .filter_map(|event| event["data"]["answer"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn a_broken_case_and_a_failing_hidden_test_fail() {
+    let dir = checkout(false);
+    let cases = dir.path().join("evals/cases");
+    std::fs::write(cases.join("greet/hidden/expected.txt"), "goodbye\n").unwrap();
+    std::fs::create_dir_all(cases.join("broken/hidden")).unwrap();
+    std::fs::write(
+        cases.join("broken/case.toml"),
+        format!("{CASE}review = 9\n"),
+    )
+    .unwrap();
+    for file in ["ticket.md", "script.toml"] {
+        std::fs::copy(
+            cases.join("greet").join(file),
+            cases.join("broken").join(file),
+        )
+        .unwrap();
+    }
+    let output = eval_run(dir.path(), &["--json"]);
+    let (found, said) = report(dir.path(), &output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let broken = &found["runs"][0];
+    assert_eq!(broken["ended"], "error", "{said}");
+    assert!(broken["error"].is_string(), "{said}");
+    let run = &found["runs"][1];
+    assert_eq!(run["ended"], "done", "the suite goes on: {said}");
+    assert_eq!(run["hidden_passed"], false, "{said}");
+    assert_eq!(run["passed"], false, "{said}");
 }
 
 fn a_lost_session_is_a_regression() {
@@ -162,6 +227,7 @@ fn a_lost_session_is_a_regression() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     let run = &found["runs"][0];
     assert_eq!(run["ended"], "done", "{said}");
+    assert_eq!(run["passed"], true, "only the comparison fails: {said}");
     assert_eq!(run["figures"]["restarts"].as_f64(), Some(1.0), "{said}");
     let regressed: Vec<&str> = found["comparison"]["regressions"]
         .as_array()
@@ -193,7 +259,8 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = args.collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    let tests: [(&str, fn()); 2] = [
+    let tests: [(&str, fn()); 3] = [
+        (FAILS, a_broken_case_and_a_failing_hidden_test_fail),
         (PASSES, a_trivial_case_passes),
         (REGRESSES, a_lost_session_is_a_regression),
     ];

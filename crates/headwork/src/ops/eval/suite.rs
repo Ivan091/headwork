@@ -49,7 +49,7 @@ fn fake_claude(given: Option<&Path>, own: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Runs the cases of `checkout`, writes the report under its `target/headwork-eval/results/` and returns it.
+/// Runs the cases of `checkout`, writes the report under its `target/headwork-eval-results/` and returns it.
 ///
 /// # Errors
 ///

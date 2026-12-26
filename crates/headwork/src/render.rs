@@ -1285,8 +1285,15 @@ pub(crate) fn reaped(report: &ReapReport) -> String {
             }
             Spare::RunsOthers => "orphaned shell running other programs".to_owned(),
             Spare::Busy => "orphaned shell, not idle for 10 minutes".to_owned(),
-            Spare::OutOfReach => {
+            Spare::OutOfReach { session: None } => {
                 "not recorded by this eval home, nor started by what it recorded".to_owned()
+            }
+            Spare::OutOfReach {
+                session: Some(name),
+            } => {
+                format!(
+                    "left by {name}, but not recorded by this eval home, nor started by what it recorded"
+                )
             }
         };
         let _ = writeln!(text, "  {:>6} {:<16} {why}", spared.pid, spared.image);
