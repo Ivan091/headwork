@@ -21,6 +21,9 @@ use crate::{ANSWERS_DIR, Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step}
 /// The exit code a hook refuses with.
 const REFUSED: i32 = 2;
 
+/// What `headwork hook` says when its own time limit ran out.
+const HOOK_TIMED_OUT: &str = "timed out: no answer within";
+
 /// The empty input line of Claude Code, drawn while the fake waits to be typed to.
 const INPUT_LINE: &str = "❯ ";
 
@@ -337,10 +340,12 @@ impl Session<'_> {
         }
         let said = String::from_utf8_lossy(&output.stdout);
         note(said.trim());
-        note(String::from_utf8_lossy(&output.stderr).trim());
+        let complained = String::from_utf8_lossy(&output.stderr);
+        note(complained.trim());
         match output.status.code() {
             Some(0) => Ok(verdict(&said)),
             Some(REFUSED) => Ok(Verdict::Refused),
+            code if goes_on(code, &complained) => Ok(Verdict::Allowed),
             _ => Err(self.failed(format!("the hook `{name}` ended with {}", output.status))),
         }
     }
@@ -531,6 +536,12 @@ fn verdict(stdout: &str) -> Verdict {
     }
 }
 
+/// Whether a session goes on after a hook that ended this way: Claude Code does after headwork's time limit, which a
+/// loaded machine reaches. Any other failure stays a failed step.
+fn goes_on(code: Option<i32>, stderr: &str) -> bool {
+    code == Some(1) && stderr.contains(HOOK_TIMED_OUT)
+}
+
 /// The argv as the one command line a `Bash` call holds.
 fn command_line(argv: &[String]) -> String {
     argv.iter()
@@ -554,6 +565,18 @@ fn command_line(argv: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::test_tmp::tempdir;
+
+    #[test]
+    fn only_headworks_own_hook_time_limit_is_passed_over() {
+        let late = "headwork hook SessionEnd: timed out: no answer within 4000 ms";
+        assert!(goes_on(Some(1), late), "too slow");
+        assert!(
+            !goes_on(Some(1), "headwork hook Stop: no such table"),
+            "broken"
+        );
+        assert!(!goes_on(Some(101), late), "a panic");
+        assert!(!goes_on(None, late), "ended from outside");
+    }
 
     fn vars(home: &str, without: &str) -> Result<Env, Error> {
         Env::from_vars(|name| {

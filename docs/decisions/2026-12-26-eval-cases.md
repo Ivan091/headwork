@@ -20,3 +20,6 @@ Item #905, the last child of the evaluation suite (#899) before the live tier. U
 - **Each case test has its own checkout**, so their homes and results folders never meet.
 - **A close the tick overtakes is checked again** (`ops/close.rs`). The cases showed `done` refused with "`merged` does
   not apply to a task in state `merged`" when the tick saw the merge while `done` was still asking the git host.
+- **A hook that hits headwork's time limit does not fail a step.** Cases run in parallel, and `session-end` during `done`
+  once took over 4 s (`overlap`, run 3 of a repeat loop). Claude Code carries on after such an exit, so the fake does too;
+  any other hook failure still ends the run.
