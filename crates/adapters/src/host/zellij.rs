@@ -211,11 +211,63 @@ const TOUCH_DEBOUNCE: Duration = Duration::from_secs(1);
 /// left alone before the tick looks at it again.
 const TOUCH_RETRY: Duration = Duration::from_secs(3600);
 
-/// How many times the pane of a `zellij run` that printed no pane id is looked for.
-const RUN_LOOKUPS: u32 = 10;
+/// How long the pane of a `zellij run` that printed no pane id is looked for.
+const RUN_LOOKUP: Duration = Duration::from_secs(2);
 
-/// The pause between two looks for the pane of a `zellij run` that printed no pane id.
-const RUN_LOOKUP_PAUSE: Duration = Duration::from_millis(200);
+/// How long a question Zellij answers late is asked again in all.
+///
+/// The pane or tab of a command it answered late is looked for as long. Zellij waits one second for an action, says
+/// its outcome is unknown and still carries it out later.
+pub const LATE_WAIT: Duration = Duration::from_secs(15);
+
+/// The first pause before a late question is asked again; every further one is twice as long, up to [`LATE_PAUSE_MOST`].
+const LATE_PAUSE: Duration = Duration::from_millis(200);
+
+/// The longest pause between two askings of a late question.
+const LATE_PAUSE_MOST: Duration = Duration::from_secs(2);
+
+/// What Zellij prints when it did not wait for the end of what it was asked.
+const LATE_ANSWERS: [&str; 3] = [
+    "outcome is unknown",
+    "Timeout listing panes",
+    "Timeout listing tabs",
+];
+
+/// The time a [`Zellij`] waits by, so a test need not sleep.
+pub trait Clock: std::fmt::Debug + Send + Sync {
+    /// The time since some fixed moment.
+    fn now(&self) -> Duration;
+
+    /// Waits for `pause`.
+    fn sleep(&self, pause: Duration);
+}
+
+/// The machine's own time.
+#[derive(Debug)]
+struct MachineClock(std::time::Instant);
+
+impl Clock for MachineClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn sleep(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+}
+
+/// `error` as [`HostError::TimedOut`] when it is one of Zellij's [`LATE_ANSWERS`].
+fn late(error: HostError) -> HostError {
+    if let HostError::Failed { command, message } = &error
+        && LATE_ANSWERS.iter().any(|late| message.contains(late))
+    {
+        return HostError::TimedOut {
+            command: command.clone(),
+            message: message.clone(),
+        };
+    }
+    error
+}
 
 /// The event kind of a session that got its keypress.
 const EVENT_TOUCHED: &str = "host-session-touched";
@@ -1083,6 +1135,16 @@ impl ListedPane {
         tab.is_none() || self.tab_id == tab
     }
 
+    /// Whether it may run `argv`: its command line holds every argument, or is not known. The program is left out, since
+    /// Zellij may show it under its full path.
+    fn runs(&self, argv: &[String]) -> bool {
+        self.terminal_command.as_deref().is_none_or(|command| {
+            argv.iter()
+                .skip(1)
+                .all(|argument| command.contains(argument.as_str()))
+        })
+    }
+
     const fn is_program(&self) -> bool {
         self.terminal_command.is_some()
     }
@@ -1591,6 +1653,20 @@ fn ctrl_key_letter(c: char) -> Option<char> {
     c.is_ascii_alphabetic().then(|| c.to_ascii_lowercase())
 }
 
+/// The answer of a session that is no longer listed after it printed nothing usable.
+fn ended_meanwhile(args: &[&str], session: &str) -> HostError {
+    HostError::Failed {
+        command: args.join(" "),
+        message: format!("session `{session}` not found: it ended while it was asked"),
+    }
+}
+
+fn titled(tabs: &[ListedTab], title: &str) -> Option<u32> {
+    tabs.iter()
+        .find(|tab| tab_title(&tab.name) == title)
+        .map(|tab| tab.tab_id)
+}
+
 fn pane_number(printed: &str) -> Option<u32> {
     printed.trim().strip_prefix("terminal_")?.parse().ok()
 }
@@ -1726,6 +1802,8 @@ pub struct Zellij<R> {
     touched_at: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     touch_deferred: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     touch_wait: Duration,
+    late_wait: Duration,
+    clock: Box<dyn Clock>,
     pass: std::sync::Mutex<Option<PassSnapshot>>,
 }
 
@@ -1737,6 +1815,16 @@ struct PassSnapshot {
     sessions: Option<SessionList>,
     panes: std::collections::HashMap<String, Vec<ListedPane>>,
     unread: std::collections::HashMap<String, Unread>,
+}
+
+/// Whether a Zellij command only asks, so it may be sent again after a late answer.
+fn only_asks(args: &[&str]) -> bool {
+    reads_only(args) && !args.contains(&"send-keys")
+}
+
+/// Whether a Zellij command always prints JSON, so that no output is no answer.
+fn prints_json(args: &[&str]) -> bool {
+    matches!(args, ["-s", _, "action", "list-panes" | "list-tabs", ..])
 }
 
 /// Whether a Zellij command only reads: it leaves the pass snapshot as it is.
@@ -1774,6 +1862,8 @@ impl<R: Runner> Zellij<R> {
             touched_at: std::sync::Mutex::new(std::collections::HashMap::new()),
             touch_deferred: std::sync::Mutex::new(std::collections::HashMap::new()),
             touch_wait: TOUCH_WAIT,
+            late_wait: LATE_WAIT,
+            clock: Box::new(MachineClock(std::time::Instant::now())),
             pass: std::sync::Mutex::new(None),
         }
     }
@@ -1790,16 +1880,71 @@ impl<R: Runner> Zellij<R> {
         });
     }
 
+    /// Runs a command. One that only asks is sent again while the answer is late, for at most [`LATE_WAIT`] in all.
     fn exec(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
+        self.exec_until(pane, args, self.late_until())
+    }
+
+    /// When a question asked now is given up.
+    fn late_until(&self) -> Duration {
+        self.clock.now() + self.late_wait
+    }
+
+    /// Waits for `pause`, at most to `until`, and doubles it for the next time.
+    fn pause(&self, pause: &mut Duration, until: Duration) {
+        self.clock
+            .sleep((*pause).min(until.saturating_sub(self.clock.now())));
+        *pause = (*pause * 2).min(LATE_PAUSE_MOST);
+    }
+
+    /// [`Zellij::exec`] that sends no question again once it is `until`.
+    fn exec_until(
+        &self,
+        pane: Option<&str>,
+        args: &[&str],
+        until: Duration,
+    ) -> Result<String, HostError> {
         if !reads_only(args) {
             self.forget_snapshot();
         }
         if let ["kill-session" | "delete-session", .., session] = args {
             self.with_pass(|snapshot| snapshot.unread.remove(*session));
         }
-        self.runner
-            .run(pane, args)
-            .map_err(|error| self.access_denied(args, error))
+        let mut pause = LATE_PAUSE;
+        loop {
+            let answer = self
+                .runner
+                .run(pane, args)
+                .map_err(late)
+                .and_then(|text| self.not_blank(args, text));
+            match answer {
+                Err(error) if error.is_timeout() && only_asks(args) && self.clock.now() < until => {
+                    self.pause(&mut pause, until);
+                }
+                other => return other.map_err(|error| self.access_denied(args, error)),
+            }
+        }
+    }
+
+    /// The answer `text` of a command. No output where JSON is expected is a late answer when the session is still listed,
+    /// and says that the session is gone when it is not.
+    fn not_blank(&self, args: &[&str], text: String) -> Result<String, HostError> {
+        let ["-s", session, ..] = args else {
+            return Ok(text);
+        };
+        if !prints_json(args) || !text.trim().is_empty() {
+            return Ok(text);
+        }
+        if self
+            .session_list_until(self.clock.now())
+            .is_ok_and(|list| !list.is_live(session))
+        {
+            return Err(ended_meanwhile(args, session));
+        }
+        Err(HostError::TimedOut {
+            command: args.join(" "),
+            message: "it printed nothing".to_owned(),
+        })
     }
 
     /// [`HostError::Unreachable`] for `session`, listed under the socket id `id` when that is known.
@@ -1949,6 +2094,18 @@ impl<R: Runner> Zellij<R> {
         Self { touch_wait, ..self }
     }
 
+    /// The same host asking a late question again for at most `late_wait` ([`LATE_WAIT`] by default).
+    #[must_use]
+    pub fn with_late_wait(self, late_wait: Duration) -> Self {
+        Self { late_wait, ..self }
+    }
+
+    /// The same host waiting by `clock`.
+    #[must_use]
+    pub fn with_clock(self, clock: Box<dyn Clock>) -> Self {
+        Self { clock, ..self }
+    }
+
     /// The same host waiting at most `client_wait` for its hidden client (`CLIENT_WAIT` by default).
     #[must_use]
     pub fn with_client_wait(self, client_wait: Duration) -> Self {
@@ -2047,13 +2204,16 @@ impl<R: Runner> Zellij<R> {
 
     /// Whether a bare session holds more than one task's tabs: [`ALL_SESSION`] under every setting; with shared
     /// sessions, [`CONTROL_SESSION`], a configured project's session, or any session that lists more than one tab (so a
-    /// project missing from the config, or a host built without [`Zellij::with_shared_sessions`], still keeps it).
+    /// project missing from the config, or a host built without [`Zellij::with_shared_sessions`], still keeps it) or
+    /// answers late, so that its tabs are not known.
     fn is_shared(&self, session: &str) -> bool {
         session == self.one_session()
             || self.tabbed()
                 && (session == CONTROL_SESSION
                     || self.shared.contains(session)
-                    || self.tabs_afresh(session).is_ok_and(|tabs| tabs.len() > 1))
+                    || self
+                        .tabs_afresh(session)
+                        .map_or_else(|error| error.is_timeout(), |tabs| tabs.len() > 1))
     }
 
     /// The same host opening `shell` in the panes [`TerminalHost::split`] makes.
@@ -2121,7 +2281,11 @@ impl<R: Runner> Zellij<R> {
 
     /// The session list asked of Zellij, never taken from the pass snapshot, which keeps the answer.
     fn session_list_afresh(&self) -> Result<SessionList, HostError> {
-        let mut list = match self.exec(None, &["list-sessions", "-n"]) {
+        self.session_list_until(self.late_until())
+    }
+
+    fn session_list_until(&self, until: Duration) -> Result<SessionList, HostError> {
+        let mut list = match self.exec_until(None, &["list-sessions", "-n"], until) {
             Ok(text) => parse_session_list(&text),
             Err(HostError::Failed { message, .. }) if message.contains("No active") => {
                 SessionList::default()
@@ -2311,19 +2475,22 @@ impl<R: Runner> Zellij<R> {
     /// The panes of `session` asked of Zellij, never taken from the pass snapshot, which keeps the answer. A wait for a
     /// change lists through this: a listing the pass already holds cannot change.
     fn list_panes_afresh(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
+        self.list_panes_until(session, self.late_until())
+    }
+
+    fn list_panes_until(
+        &self,
+        session: &str,
+        until: Duration,
+    ) -> Result<Vec<ListedPane>, HostError> {
         let args = ["-s", session, "action", "list-panes", "--json", "--all"];
-        let text = self.exec(None, &args)?;
+        let text = self.exec_until(None, &args, until)?;
         let listed = parse_panes(&text).map_err(|source| {
             if self
                 .session_list_afresh()
                 .is_ok_and(|list| !list.is_live(session))
             {
-                return HostError::Failed {
-                    command: args.join(" "),
-                    message: format!(
-                        "session `{session}` not found: it ended while its panes were listed"
-                    ),
-                };
+                return ended_meanwhile(&args, session);
             }
             HostError::Parse {
                 command: args.join(" "),
@@ -2339,10 +2506,6 @@ impl<R: Runner> Zellij<R> {
 
     fn list_terminal_panes(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
         self.list_panes(session).map(terminal_only)
-    }
-
-    fn list_terminal_panes_afresh(&self, session: &str) -> Result<Vec<ListedPane>, HostError> {
-        self.list_panes_afresh(session).map(terminal_only)
     }
 
     #[track_caller]
@@ -2404,12 +2567,20 @@ impl<R: Runner> Zellij<R> {
         words.extend_from_slice(flags);
         words.push("--");
         words.extend(argv.iter().map(String::as_str));
-        let printed = self.run_in_session(session, pane, &words)?;
+        let printed = match self.run_in_session(session, pane, &words) {
+            Err(error) if error.is_timeout() => {
+                return self
+                    .new_pane(session, label, argv, self.late_until())?
+                    .ok_or(error);
+            }
+            other => other?,
+        };
         if let Some(number) = pane_number(&printed) {
             return Ok(number);
         }
         if printed.trim().is_empty()
-            && let Some(number) = self.newest_pane_titled(session, label)?
+            && let Some(number) =
+                self.new_pane(session, label, argv, self.clock.now() + RUN_LOOKUP)?
         {
             return Ok(number);
         }
@@ -2419,24 +2590,34 @@ impl<R: Runner> Zellij<R> {
         )))
     }
 
-    /// The newest terminal pane of `session` titled `label`: where a `zellij run` that printed no pane id (right after a
-    /// client attached or left) put its pane. Looks a few times, since the pane may not be listed at once.
-    fn newest_pane_titled(&self, session: &str, label: &str) -> Result<Option<u32>, HostError> {
-        for attempt in 0..RUN_LOOKUPS {
-            if attempt > 0 {
-                std::thread::sleep(RUN_LOOKUP_PAUSE);
-            }
+    /// The newest terminal pane of `session` titled `label` that runs `argv` and was not known before: where a `zellij run`
+    /// that printed no pane id, right after a client attached or left, or was answered late put its pane. Looks until
+    /// `until`, since the pane may come up later.
+    ///
+    /// A pane this host made before has a label file, so an older one of the same title is never taken for the new one.
+    fn new_pane(
+        &self,
+        session: &str,
+        label: &str,
+        argv: &[String],
+        until: Duration,
+    ) -> Result<Option<u32>, HostError> {
+        let mut pause = LATE_PAUSE;
+        loop {
             let found = self
-                .list_terminal_panes_afresh(session)?
+                .list_panes_until(session, until)?
                 .into_iter()
-                .filter(|pane| !pane.exited && pane.title == label)
+                .filter(|pane| {
+                    pane.is_terminal() && !pane.exited && pane.title == label && pane.runs(argv)
+                })
                 .map(|pane| pane.id)
+                .filter(|&number| self.read_label(session, number).is_none())
                 .max();
-            if found.is_some() {
+            if found.is_some() || self.clock.now() >= until {
                 return Ok(found);
             }
+            self.pause(&mut pause, until);
         }
-        Ok(None)
     }
 
     fn split_pane_number(
@@ -2483,8 +2664,12 @@ impl<R: Runner> Zellij<R> {
 
     /// The tabs of `session` asked of Zellij, even when the pass could not read the session.
     fn tabs_afresh(&self, session: &str) -> Result<Vec<ListedTab>, HostError> {
+        self.tabs_until(session, self.late_until())
+    }
+
+    fn tabs_until(&self, session: &str, until: Duration) -> Result<Vec<ListedTab>, HostError> {
         let args = ["-s", session, "action", "list-tabs", "-j"];
-        let text = self.exec(None, &args)?;
+        let text = self.exec_until(None, &args, until)?;
         parse_tabs(&text).map_err(|source| HostError::Parse {
             command: args.join(" "),
             source,
@@ -2492,32 +2677,66 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn has_client(&self, session: &str) -> Result<bool, HostError> {
-        match self.clients(session) {
-            Ok(clients) => Ok(!clients.is_empty()),
+        self.has_client_until(session, self.late_until())
+    }
+
+    fn has_client_until(&self, session: &str, until: Duration) -> Result<bool, HostError> {
+        match self.exec_until(None, &["-s", session, "action", "list-clients"], until) {
+            Ok(text) => Ok(!parse_clients(&text).is_empty()),
             Err(error) if is_no_client(&error) => Ok(false),
             Err(error) => Err(error),
         }
     }
 
+    /// Waits until the hidden client is listed. A late answer says nothing about it, so the wait goes on for as long as a
+    /// late question is asked again, and ends with the late answer when that was the last one.
     fn wait_for_client(&self, session: &str) -> Result<(), HostError> {
         let step = Duration::from_millis(100);
-        let mut waited = Duration::ZERO;
+        let start = self.clock.now();
         loop {
-            if self.has_client(session)? {
-                return Ok(());
+            let (wait, error) = match self.has_client_until(session, self.clock.now()) {
+                Ok(true) => return Ok(()),
+                Ok(false) => (
+                    self.client_wait,
+                    HostError::Missing(format!(
+                        "the hidden client of session `{session}` did not attach within {} ms",
+                        self.client_wait.as_millis()
+                    )),
+                ),
+                Err(error) if error.is_timeout() => (self.client_wait.max(self.late_wait), error),
+                Err(error) => return Err(error),
+            };
+            if self.clock.now().saturating_sub(start) >= wait {
+                return Err(error);
             }
-            if waited >= self.client_wait {
-                return Err(HostError::Missing(format!(
-                    "the hidden client of session `{session}` did not attach within {} ms",
-                    self.client_wait.as_millis()
-                )));
-            }
-            std::thread::sleep(step);
-            waited += step;
+            self.clock.sleep(step);
         }
     }
 
+    /// Asks for a tab and returns it, or `None` when none came of it. The hidden client a session without one needs stays
+    /// until the tab is found, since a late `new-tab` makes its tab only while a client is attached.
     fn try_new_tab(
+        &self,
+        session: &str,
+        title: &str,
+        cwd: &Path,
+    ) -> Result<Option<u32>, HostError> {
+        let client = if self.has_client(session)? {
+            None
+        } else {
+            self.forget_snapshot();
+            let client = self.runner.hidden_client(session)?;
+            self.wait_for_client(session)?;
+            Some(client)
+        };
+        let made = self.send_new_tab(session, title, cwd);
+        drop(client);
+        made
+    }
+
+    /// Sends one `new-tab`. When the answer is late the tab is looked for by its title, and the late answer is returned when
+    /// it does not come up, so the caller never sends another.
+    fn send_new_tab(
         &self,
         session: &str,
         title: &str,
@@ -2533,15 +2752,11 @@ impl<R: Runner> Zellij<R> {
             &cwd,
             "--no-focus",
         ];
-        let printed = if self.has_client(session)? {
-            self.run_in_session(session, None, &words)?
-        } else {
-            self.forget_snapshot();
-            let client = self.runner.hidden_client(session)?;
-            self.wait_for_client(session)?;
-            let printed = self.run_in_session(session, None, &words);
-            drop(client);
-            printed?
+        let printed = match self.run_in_session(session, None, &words) {
+            Err(error) if error.is_timeout() => {
+                return self.late_tab(session, title)?.ok_or(error).map(Some);
+            }
+            other => other?,
         };
         let Ok(tab) = printed.trim().parse::<u32>() else {
             return Ok(None);
@@ -2553,12 +2768,21 @@ impl<R: Runner> Zellij<R> {
             .then_some(tab))
     }
 
+    /// The tab titled `title` that a late answer left open whether it is made, looked for until a late question is given up.
+    fn late_tab(&self, session: &str, title: &str) -> Result<Option<u32>, HostError> {
+        let until = self.late_until();
+        let mut pause = LATE_PAUSE;
+        loop {
+            let found = titled(&self.tabs_until(session, until)?, title);
+            if found.is_some() || self.clock.now() >= until {
+                return Ok(found);
+            }
+            self.pause(&mut pause, until);
+        }
+    }
+
     fn tab_id_by_title(&self, session: &str, title: &str) -> Result<Option<u32>, HostError> {
-        Ok(self
-            .tabs(session)?
-            .iter()
-            .find(|tab| tab_title(&tab.name) == title)
-            .map(|tab| tab.tab_id))
+        Ok(titled(&self.tabs(session)?, title))
     }
 
     fn new_tab(&self, session: &str, title: &str, cwd: &Path) -> Result<u32, HostError> {
@@ -2589,9 +2813,17 @@ impl<R: Runner> Zellij<R> {
                 HostError::Missing(format!("the new session `{session}` has no tab"))
             })?;
             let id = first.tab_id.to_string();
-            if let Err(error) =
-                self.run_in_session(session, None, &["action", "rename-tab-by-id", &id, title])
-            {
+            let renamed = match self.run_in_session(
+                session,
+                None,
+                &["action", "rename-tab-by-id", &id, title],
+            ) {
+                Err(error) if error.is_timeout() => self
+                    .late_tab(session, title)
+                    .and_then(|tab| tab.map(drop).ok_or(error)),
+                other => other.map(drop),
+            };
+            if let Err(error) = renamed {
                 drop(self.close_workspace(&tab_workspace(session, first.tab_id)));
                 return Err(error);
             }
@@ -2690,15 +2922,22 @@ impl<R: Runner> Zellij<R> {
     }
 
     fn wait_for_session(&self, session: &str) -> Result<(), HostError> {
+        let until = self.late_until();
         let mut last = None;
         for attempt in 0..25 {
-            match self.list_terminal_panes_afresh(session) {
+            match self
+                .list_panes_until(session, self.clock.now())
+                .map(terminal_only)
+            {
                 Ok(panes) if !panes.is_empty() => return Ok(()),
                 Ok(_) => {}
                 Err(error) => last = Some(error),
             }
+            if self.clock.now() >= until {
+                break;
+            }
             if attempt < 24 {
-                std::thread::sleep(Duration::from_millis(200));
+                self.clock.sleep(Duration::from_millis(200));
             }
         }
         Err(last
