@@ -1,5 +1,8 @@
 //! The events of Claude Code's hooks that headwork handles.
 
+/// What `headwork hook` says when its own time limit ran out, before the limit in milliseconds.
+pub const TIMED_OUT: &str = "timed out: no answer within";
+
 use std::str::FromStr;
 
 /// The hook events headwork handles.

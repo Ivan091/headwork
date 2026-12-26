@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use headwork_adapters::runtime::{ENV_EXE, ENV_HOME, ENV_PLUGIN_DIR, ENV_SESSION};
 use headwork_adapters::spawn::Logged as _;
 use headwork_core::hook_event::HookEvent;
+use headwork_core::hook_event::TIMED_OUT;
 use headwork_core::sandbox::is_eval_home;
 use serde_json::{Map, Value, json};
 
@@ -21,8 +22,8 @@ use crate::{ANSWERS_DIR, Args, DEFAULT_SCRIPT, Error, SCRIPTS_DIR, Script, Step}
 /// The exit code a hook refuses with.
 const REFUSED: i32 = 2;
 
-/// What `headwork hook` says when its own time limit ran out.
-const HOOK_TIMED_OUT: &str = "timed out: no answer within";
+/// How often a tool call is asked again after its `PreToolUse` hook ran out of time, as a session retries a blocked call.
+const HOOK_ATTEMPTS: u32 = 3;
 
 /// The empty input line of Claude Code, drawn while the fake waits to be typed to. A submitted line is drawn after it, so the
 /// pane no longer reads as idle until the fake waits again.
@@ -324,22 +325,17 @@ impl Session<'_> {
         input.extend(extra);
         let name = event.command_name();
         let what = format!("running the hook `{name}`");
-        let child = Command::new(&self.env.exe)
-            .args(["hook", name])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn_logged()
-            .map_err(Error::io(what.clone()))?;
         let input = Value::Object(input).to_string();
-        let (output, fed) = feed(child, input.as_bytes()).map_err(Error::io(what))?;
-        if let Err(error) = fed {
-            return Err(self.failed(format!(
-                "the hook `{name}` did not read its input ({error}); it ended with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
+        let mut attempt = 1;
+        let output = loop {
+            let output = self.run_hook(name, &what, &input)?;
+            let complained = String::from_utf8_lossy(&output.stderr);
+            if !asks_again(output.status.code(), &complained, attempt) {
+                break output;
+            }
+            note(complained.trim());
+            attempt += 1;
+        };
         let said = String::from_utf8_lossy(&output.stdout);
         note(said.trim());
         let complained = String::from_utf8_lossy(&output.stderr);
@@ -350,6 +346,26 @@ impl Session<'_> {
             code if goes_on(code, &complained) => Ok(Verdict::Allowed),
             _ => Err(self.failed(format!("the hook `{name}` ended with {}", output.status))),
         }
+    }
+
+    /// Runs one hook program over `input`.
+    fn run_hook(&self, name: &str, what: &str, input: &str) -> Result<Output, Error> {
+        let child = Command::new(&self.env.exe)
+            .args(["hook", name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn_logged()
+            .map_err(Error::io(what.to_owned()))?;
+        let (output, fed) = feed(child, input.as_bytes()).map_err(Error::io(what.to_owned()))?;
+        if let Err(error) = fed {
+            return Err(self.failed(format!(
+                "the hook `{name}` did not read its input ({error}); it ended with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(output)
     }
 
     /// Calls a tool. `/exit` typed while it runs ends the session, as it does Claude's: after `done`, headwork types it
@@ -554,7 +570,12 @@ fn verdict(stdout: &str) -> Verdict {
 /// Whether a session goes on after a hook that ended this way: Claude Code does after headwork's time limit, which a
 /// loaded machine reaches. Any other failure stays a failed step.
 fn goes_on(code: Option<i32>, stderr: &str) -> bool {
-    code == Some(1) && stderr.contains(HOOK_TIMED_OUT)
+    code == Some(1) && stderr.contains(TIMED_OUT)
+}
+
+/// Whether a hook is run again: its time limit, not a rule, refused the call, and attempts are left.
+fn asks_again(code: Option<i32>, stderr: &str, attempt: u32) -> bool {
+    code == Some(REFUSED) && stderr.contains(TIMED_OUT) && attempt < HOOK_ATTEMPTS
 }
 
 /// The argv as the one command line a `Bash` call holds.
@@ -605,6 +626,18 @@ mod tests {
         );
         assert!(!goes_on(Some(101), late), "a panic");
         assert!(!goes_on(None, late), "ended from outside");
+    }
+
+    #[test]
+    fn only_a_call_the_time_limit_refused_is_asked_again() {
+        let late = format!("headwork hook PreToolUse: {TIMED_OUT} 4000 ms");
+        assert!(asks_again(Some(REFUSED), &late, 1), "no rule judged it");
+        assert!(
+            !asks_again(Some(REFUSED), "a rule says no", 1),
+            "a rule did"
+        );
+        assert!(!asks_again(Some(1), &late, 1), "not a refusal");
+        assert!(!asks_again(Some(REFUSED), &late, HOOK_ATTEMPTS), "given up");
     }
 
     fn vars(home: &str, without: &str) -> Result<Env, Error> {

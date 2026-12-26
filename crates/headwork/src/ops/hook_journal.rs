@@ -281,9 +281,9 @@ where
             Err(anyhow!("panicked: {text}"))
         }
         Err(RecvTimeoutError::Timeout) => {
-            let text = format!("no answer within {} ms", limits.deadline.as_millis());
-            call.journal(FailureKind::Timeout, &text);
-            Err(anyhow!("timed out: {text}"))
+            let ms = limits.deadline.as_millis();
+            call.journal(FailureKind::Timeout, &format!("no answer within {ms} ms"));
+            Err(anyhow!("{} {ms} ms", headwork_core::hook_event::TIMED_OUT))
         }
         Err(RecvTimeoutError::Disconnected) => {
             let text = "the worker ended without an answer";

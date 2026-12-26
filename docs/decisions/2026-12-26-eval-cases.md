@@ -28,4 +28,5 @@ Item #905, the last child of the evaluation suite (#899) before the live tier. U
   not apply to a task in state `merged`" when the tick saw the merge while `done` was still asking the git host.
 - **A hook that hits headwork's time limit does not fail a step.** Cases run in parallel, and `session-end` during `done`
   once took over 4 s (`overlap`, run 3 of a repeat loop). Claude Code carries on after such an exit, so the fake does too;
-  any other hook failure still ends the run.
+  over an eval home a late `pre-tool-use` blocks the call instead (exit 2), so the fake asks again, three times in all.
+  Any other hook failure still ends the run.

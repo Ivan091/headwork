@@ -111,7 +111,14 @@ fn an_answer_past_the_deadline_journals_a_timeout() {
         std::thread::sleep(Duration::from_millis(600));
         Ok(HookReply::default())
     });
-    assert!(result.is_err(), "the hook gives up");
+    let said = result
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    assert!(
+        said.starts_with(headwork_core::hook_event::TIMED_OUT),
+        "{said}"
+    );
     let journal = lines(dir.path());
     assert_eq!(journal.len(), 1, "{journal:?}");
     assert_eq!(journal[0]["kind"], "timeout");
