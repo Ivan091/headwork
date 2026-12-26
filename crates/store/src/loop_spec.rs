@@ -35,6 +35,12 @@ mod tests {
             matches!(from_columns(text("g"), Some(2), None), Ok(Some(_))),
             "a loop"
         );
+        for off in ["off", "Off"] {
+            assert!(
+                matches!(from_columns(text(off), None, None), Ok(Some(_))),
+                "a stored {off} still loads"
+            );
+        }
         for (goal, max_cycles, metric) in [
             (None, Some(2), None),
             (None, None, text("m")),

@@ -1385,6 +1385,24 @@ fn a_loop_is_replaced_or_ended_by_an_edit_and_loop_off_takes_keep_back() {
 }
 
 #[test]
+fn a_stored_goal_off_of_an_older_build_is_ended_by_loop_off() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "demo", "Loop work"]);
+    m.ok(&["backlog", "edit", "1", "--loop", "faster"]);
+    let changed = rusqlite::Connection::open(m.home().join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE backlog_items SET loop_goal = 'Off' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the goal an older build could write");
+    m.ok(&["backlog", "edit", "1", "--loop", "off"]);
+    let store = Store::open(&m.home().join("state.db")).unwrap();
+    assert_eq!(store.backlog_plan(1).unwrap().loop_spec, None, "ended");
+}
+
+#[test]
 fn a_loop_shows_on_the_ticket_and_takes_no_keep_off_in_the_same_edit() {
     let m = Machine::new();
     m.ok(&["backlog", "add", "demo", "Loop work"]);

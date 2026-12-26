@@ -4,9 +4,9 @@ use crate::vocabulary::MergeMode;
 
 /// The default of `[loop] ask_paths`.
 ///
-/// Store migrations, the plugin, the guard rules, the code and rules that hold a loop (the merge hold, the stops, the
-/// limits' defaults and the worker rules), workflows and release scripts.
-pub const DEFAULT_ASK_PATHS: [&str; 14] = [
+/// Store migrations, the plugin, the guard rules, the code and rules that hold a loop (the merge hold and the file lists
+/// it reads, the stops, the release, the limits' defaults and the worker rules), workflows and release scripts.
+pub const DEFAULT_ASK_PATHS: [&str; 17] = [
     "crates/store/migrations/**",
     "plugin/**",
     "crates/core/src/guard/**",
@@ -19,6 +19,9 @@ pub const DEFAULT_ASK_PATHS: [&str; 14] = [
     "crates/core/src/loop_config.rs",
     "crates/store/src/loop_cycles.rs",
     "rules/worker.md",
+    "crates/headwork/src/ops/standing.rs",
+    "crates/adapters/src/pr_files.rs",
+    "crates/adapters/src/forge.rs",
     ".github/**",
     "scripts/release*",
 ];
@@ -148,6 +151,10 @@ mod tests {
             ("crates/core/src/loop_config.rs", MergeMode::Ask),
             ("crates/store/src/loop_cycles.rs", MergeMode::Ask),
             ("rules/worker.md", MergeMode::Ask),
+            ("crates/headwork/src/ops/standing.rs", MergeMode::Ask),
+            ("crates/adapters/src/pr_files.rs", MergeMode::Ask),
+            ("crates/adapters/src/forge.rs", MergeMode::Ask),
+            ("crates/adapters/src/git.rs", MergeMode::Auto),
             ("crates/core/src/config.rs", MergeMode::Auto),
             ("crates/headwork/src/ops/ticket.rs", MergeMode::Auto),
             ("rules/reviewer.md", MergeMode::Auto),

@@ -421,8 +421,8 @@ The user's own words, another question or other options change nothing. The reas
 `docs/decisions/2026-12-26-loop-cycles.md`.
 
 **Risky paths.** A loop's pull request (its session's or a part's) that changes a path of `[loop] ask_paths`
-(`core::ask_paths`; default: store migrations, `plugin/`, the guard rules and hook, the merge hold, stops, stop defaults
-(`core/src/loop_config.rs`) and `rules/worker.md`, `.github/`, `scripts/release*`) is
+(`core::ask_paths`; default: store migrations, `plugin/`, the guard rules and hook, the merge hold and the file lists it reads
+(`adapters/src/pr_files.rs`, `forge.rs`), stops, release, stop defaults (`core/src/loop_config.rs`) and `rules/worker.md`, `.github/`, `scripts/release*`) is
 `merge: ask` for that pull request only. `headwork wait --checks <url> --merge` reads its file list from the git host, a renamed
 file under both names, and refuses; a list the host cannot give, or one cut off at 3000 files, is a failed look. A loop's
 `Merge` answer counts only when it starts with `Good` and its question names the pull request's URL, so neither a refusal nor

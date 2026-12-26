@@ -30,3 +30,17 @@ impl Default for LoopConfig {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+    use crate::Config;
+
+    #[test]
+    fn a_config_with_no_loop_table_takes_these_defaults() {
+        let config = Config::parse("[machine]\n", "test").unwrap();
+        assert_eq!(config.loop_limits, LoopConfig::default());
+    }
+}
