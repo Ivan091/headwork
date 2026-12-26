@@ -1,6 +1,7 @@
 //! Sessions as the launcher sees them, and task worktrees.
 
 use headwork_core::process::ProcessIdentity;
+use headwork_core::test_guard::Spawned;
 use headwork_core::{Actor, PermissionMode, PlaceKind, Role, SessionState};
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -349,6 +350,33 @@ impl Store {
         rows.into_iter()
             .map(|(id, claude, launcher)| Ok((id, pid(claude)?, pid(launcher)?)))
             .collect()
+    }
+
+    /// Every process this store recorded with its start time: each session's launcher and `claude`, and each job's.
+    ///
+    /// A pid recorded without a start time is left out, since nothing tells its process from a later one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn recorded_processes(&self) -> Result<Vec<Spawned>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT launcher_pid, launcher_started FROM sessions
+             UNION SELECT claude_pid, claude_started FROM sessions
+             UNION SELECT pid, pid_started FROM jobs",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut found = Vec::new();
+        for (id, started) in rows {
+            if let (Some(pid), Some(started)) = (pid(id)?, seconds(started)?) {
+                found.push(Spawned { pid, started });
+            }
+        }
+        Ok(found)
     }
 
     /// Every session that ended or was found gone, oldest first, with its processes and times, for `reap`.

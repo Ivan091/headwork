@@ -33,6 +33,7 @@ The words headwork uses, as the code and the live docs use them today; `docs/dec
 
 | Term | Meaning |
 |---|---|
+| sandbox home, eval home | Homes told by their path. `target/headwork-dev/<name>` runs only store commands on fakes; `target/headwork-eval/<name>` runs the real lifecycle over its own projects (`docs/operations.md`). |
 | session | One Claude process. States: `starting`, `live`, `ended`, `gone`. |
 | stored role | Only three values: `worker`, `console`, `desk`. |
 | worker | Any task session, whether the task's own or a part. |

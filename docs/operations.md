@@ -865,6 +865,34 @@ can point it at the machine's slots), the `usage` ingest of transcripts, the `co
 repository and the migration repositories), `queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.
 
+## Eval homes
+
+An eval home is where the evaluation suite (#899) runs the real lifecycle without reaching the user's store, panes or
+repositories (`docs/decisions/2026-12-26-eval-homes.md`). Like a sandbox home it is told by its path alone,
+`<checkout>/target/headwork-eval/<name>` with a kebab-case name, and nothing in its config or store widens it.
+
+```bash
+headwork eval init case-1            # an empty home, its store and projects/; prints the home and its terminal session
+headwork eval init case-1 --force    # replace it; refused while a process its store recorded still runs
+export HEADWORK_HOME=<checkout>/target/headwork-eval/case-1
+```
+
+| What | Over an eval home |
+|---|---|
+| Commands | what a sandbox runs, and `spawn`, `launch`, `hook`, `mcp`, `mcp-missing`, `close`, `answer`, `reap`, `backlog start`, `finish`, `self-exit`, `exited`; the rest is refused (`sandboxed::runs_over_eval`) |
+| Path arguments, `--home` | only paths inside the home; `--home` may not name another one |
+| Projects | main checkout with a repository of its own, worktrees, remotes and `extra_writable` inside the home; built-in or `scripts/worktree.sh` worktree commands; no `done_check`. Checked each time the config loads (`confine.rs`) |
+| Recorded worktrees | inside the home, checked each time the store opens |
+| Terminal host | Zellij in the one session `hw-eval-<name>`, whatever `zellij_sessions` says; a command naming another session is refused (`OnlySession`). A home under `target/tmp` gets the fake host |
+| Ending processes | only a pid the store recorded with its start time; `reap` also what such a process started |
+| Git host | none yet (#901): no pull request is known and GitHub is never asked |
+| Tick | leaves out installed builds, migration notes, gate slots and desks, and starts no update |
+| MCP tools | `migrate_list`, `job_*` and `release` are refused, and the console's `queue`, `update` and desk and console tools |
+| Claude's files | `<home>/.claude.json` and `<home>/claude` |
+
+The caller's role is read from the home's store, as in an ordinary home. A worker session may not point `HEADWORK_HOME` at an
+eval home from Bash: the guard opens only sandbox homes.
+
 ## PR comments with no live session
 
 Start a PR comment with `agent:` to send it to the task's agent; any other comment is stored and skipped as `unaddressed`. An edit that adds `agent:` is seen when the pull request is next read: at once when GitHub moves its `updatedAt` on a comment edit, else on the daily pass over the whole window (up to a day).

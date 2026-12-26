@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::common;
 use crate::support::{Recorder, host, json_pane, listing, live, plugin, ready, ws};
-use headwork_adapters::host::zellij::Zellij;
+use headwork_adapters::host::zellij::{OnlySession, Zellij};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost, WorkspaceId};
 
 #[test]
@@ -414,5 +414,42 @@ fn a_session_whose_touch_failed_is_not_touched_again_on_the_next_pass() {
         client_lookups(&recorder),
         1,
         "one client lookup over two passes"
+    );
+}
+
+#[test]
+fn a_host_kept_to_one_session_sees_and_reaches_no_other() {
+    let labels = common::tempdir();
+    let own = "hw-eval-demo";
+    let recorder = Recorder::answering(&[
+        &live(&["headwork-all", own]).text(),
+        "[]",
+        "",
+        &live(&["headwork-all", own]).text(),
+    ]);
+    let host = Zellij::new(
+        OnlySession::new(&recorder, own.to_owned()),
+        labels.path().to_path_buf(),
+    )
+    .with_own_session(own.to_owned());
+    let seen: Vec<String> = host
+        .workspaces()
+        .unwrap()
+        .into_iter()
+        .map(|workspace| workspace.id.as_str().to_owned())
+        .collect();
+    assert_eq!(seen, [own], "the user's session is not listed");
+    let before = recorder.calls().len();
+    let theirs = SurfaceId("headwork-all:3".to_owned());
+    assert!(host.read_screen(&theirs, 5).is_err(), "not read");
+    assert!(host.close_surface(&theirs).is_err(), "not closed");
+    assert!(
+        recorder
+            .calls()
+            .iter()
+            .skip(before)
+            .all(|call| !call.contains("headwork-all")),
+        "no command named it: {:?}",
+        recorder.calls()
     );
 }

@@ -484,15 +484,6 @@ const CONTROL_SESSION: &str = "headwork-control";
 /// shared under every setting: no bare close ends it.
 pub const ALL_SESSION: &str = "headwork-all";
 
-/// A tab of [`ALL_SESSION`] without the `<project>/` prefix its name carries.
-fn without_group<'a>(session: &str, title: &'a str) -> &'a str {
-    if session == ALL_SESSION {
-        title.split_once('/').map_or(title, |(_, rest)| rest)
-    } else {
-        title
-    }
-}
-
 /// The payload's `source`. The plugin draws a running `server` with a steady `▸` on the tab row, so a waiting session
 /// does not look like a working one there.
 const fn sidebar_source(status: &SidebarStatus) -> &'static str {
@@ -1658,6 +1649,90 @@ fn terminal_only(mut listed: Vec<ListedPane>) -> Vec<ListedPane> {
     listed
 }
 
+/// A [`Runner`] kept to one session: a command that names another session, or none it could be held to, is refused before
+/// it runs ([`headwork_core::test_guard::zellij_stays_in`]), and the only listing it lets through is the session list.
+///
+/// An eval home's host runs behind it, so a store that names a pane of the user's session reaches nothing there.
+#[derive(Debug)]
+pub struct OnlySession<R> {
+    runner: R,
+    session: String,
+}
+
+impl<R: Runner> OnlySession<R> {
+    /// `runner` kept to `session`.
+    pub const fn new(runner: R, session: String) -> Self {
+        Self { runner, session }
+    }
+
+    fn check(&self, args: &[&str]) -> Result<(), HostError> {
+        if headwork_core::test_guard::zellij_stays_in(args, &self.session) {
+            return Ok(());
+        }
+        Err(HostError::Failed {
+            command: args.join(" "),
+            message: format!(
+                "refused: this home's terminal host is kept to the session `{}`",
+                self.session
+            ),
+        })
+    }
+}
+
+impl<R: Runner> Runner for OnlySession<R> {
+    fn run(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
+        self.check(args)?;
+        self.runner.run(pane, args)
+    }
+
+    fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError> {
+        self.check(&["attach", session])?;
+        self.runner.attach(session, cwd)
+    }
+
+    fn attach_foreground(&self, session: &str) -> Result<(), HostError> {
+        self.check(&["attach", session])?;
+        self.runner.attach_foreground(session)
+    }
+
+    fn hidden_client(&self, session: &str) -> Result<Client, HostError> {
+        self.check(&["attach", session])?;
+        self.runner.hidden_client(session)
+    }
+
+    fn touch_client(&self, session: &str, wait: Duration) -> Result<(), HostError> {
+        self.check(&["attach", session])?;
+        self.runner.touch_client(session, wait)
+    }
+
+    fn attach_with_layout(
+        &self,
+        session: &str,
+        cwd: &Path,
+        layout: &Path,
+    ) -> Result<Client, HostError> {
+        self.check(&["attach", session])?;
+        self.runner.attach_with_layout(session, cwd, layout)
+    }
+
+    fn send(&self, args: &[&str], deadline: Duration) -> Result<(), HostError> {
+        self.check(args)?;
+        self.runner.send(args, deadline)
+    }
+
+    fn would_hide_sessions(&self) -> bool {
+        self.runner.would_hide_sessions()
+    }
+
+    fn program_name(&self) -> String {
+        self.runner.program_name()
+    }
+
+    fn cached_session_name(&self, id: &str) -> Option<String> {
+        self.runner.cached_session_name(id)
+    }
+}
+
 /// Zellij behind a [`Runner`].
 #[derive(Debug)]
 pub struct Zellij<R> {
@@ -1667,6 +1742,7 @@ pub struct Zellij<R> {
     notes: std::sync::Mutex<Vec<String>>,
     resets: std::sync::Mutex<Vec<String>>,
     grouping: Grouping,
+    own_session: Option<String>,
     sidebar: Option<Sidebar>,
     shared: BTreeSet<String>,
     client_wait: Duration,
@@ -1714,6 +1790,7 @@ impl<R: Runner> Zellij<R> {
             notes: std::sync::Mutex::new(Vec::new()),
             resets: std::sync::Mutex::new(Vec::new()),
             grouping: Grouping::PerTask,
+            own_session: None,
             sidebar: None,
             shared: BTreeSet::new(),
             client_wait: CLIENT_WAIT,
@@ -1927,6 +2004,31 @@ impl<R: Runner> Zellij<R> {
         }
     }
 
+    /// The same host keeping every workspace as a tab of `session`, as [`Zellij::with_one_session`] does in
+    /// [`ALL_SESSION`], and seeing no other session: the others are left out of every listing.
+    #[must_use]
+    pub fn with_own_session(self, session: String) -> Self {
+        Self {
+            grouping: Grouping::One,
+            own_session: Some(session),
+            ..self
+        }
+    }
+
+    /// The one session that holds every workspace: its own ([`Zellij::with_own_session`]), else [`ALL_SESSION`].
+    fn one_session(&self) -> &str {
+        self.own_session.as_deref().unwrap_or(ALL_SESSION)
+    }
+
+    /// A tab of [`Zellij::one_session`] without the `<project>/` prefix its name carries.
+    fn without_group<'a>(&self, session: &str, title: &'a str) -> &'a str {
+        if session == self.one_session() {
+            title.split_once('/').map_or(title, |(_, rest)| rest)
+        } else {
+            title
+        }
+    }
+
     /// The same host creating its sessions with `sidebar` and sending it states; `None` for neither.
     #[must_use]
     pub fn with_sidebar(self, sidebar: Option<Sidebar>) -> Self {
@@ -1939,9 +2041,9 @@ impl<R: Runner> Zellij<R> {
             Grouping::PerTask => None,
             Grouping::PerProject => Some((session_name(group), title.to_owned())),
             Grouping::One if title != group => {
-                Some((ALL_SESSION.to_owned(), format!("{group}/{title}")))
+                Some((self.one_session().to_owned(), format!("{group}/{title}")))
             }
-            Grouping::One => Some((ALL_SESSION.to_owned(), title.to_owned())),
+            Grouping::One => Some((self.one_session().to_owned(), title.to_owned())),
         }
     }
 
@@ -1971,7 +2073,7 @@ impl<R: Runner> Zellij<R> {
     /// sessions, [`CONTROL_SESSION`], a configured project's session, or any session that lists more than one tab (so a
     /// project missing from the config, or a host built without [`Zellij::with_shared_sessions`], still keeps it).
     fn is_shared(&self, session: &str) -> bool {
-        session == ALL_SESSION
+        session == self.one_session()
             || self.tabbed()
                 && (session == CONTROL_SESSION
                     || self.shared.contains(session)
@@ -2043,13 +2145,17 @@ impl<R: Runner> Zellij<R> {
 
     /// The session list asked of Zellij, never taken from the pass snapshot, which keeps the answer.
     fn session_list_afresh(&self) -> Result<SessionList, HostError> {
-        let list = match self.exec(None, &["list-sessions", "-n"]) {
+        let mut list = match self.exec(None, &["list-sessions", "-n"]) {
             Ok(text) => parse_session_list(&text),
             Err(HostError::Failed { message, .. }) if message.contains("No active") => {
                 SessionList::default()
             }
             Err(error) => return Err(error),
         };
+        if let Some(own) = &self.own_session {
+            list.live.retain(|name| name == own);
+            list.exited.retain(|name| name == own);
+        }
         self.with_pass(|snapshot| snapshot.sessions = Some(list.clone()));
         Ok(list)
     }
@@ -2784,7 +2890,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
             });
             found.extend(tabs.iter().map(|tab| Workspace {
                 id: tab_workspace(&name, tab.tab_id),
-                title: without_group(&name, tab_title(&tab.name)).to_owned(),
+                title: self.without_group(&name, tab_title(&tab.name)).to_owned(),
             }));
         }
         Ok(found)
@@ -2823,7 +2929,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         match self.grouping {
             Grouping::PerTask => None,
             Grouping::PerProject => Some(CONTROL_SESSION.to_owned()),
-            Grouping::One => Some(ALL_SESSION.to_owned()),
+            Grouping::One => Some(self.one_session().to_owned()),
         }
     }
 
@@ -2842,7 +2948,7 @@ impl<R: Runner> TerminalHost for Zellij<R> {
         let names = std::iter::once(CONTROL_SESSION.to_owned())
             .filter(|_| self.tabbed())
             .chain(workspaces.iter().map(|workspace| session_name(workspace)))
-            .filter(|name| name != ALL_SESSION);
+            .filter(|name| name != self.one_session());
         let mut ended = Vec::new();
         let mut failure = None;
         for name in names {

@@ -30,7 +30,7 @@ pub(super) fn may_release(config: &Config, task: &Task) -> bool {
 impl Server<'_> {
     /// Checks whose word the call runs on and starts the release.
     pub(super) fn release(&self, session: &str, role: Role, args: &Value) -> Result<String> {
-        super::sandbox::refuse_outside(self.env.home, "the `release` tool")?;
+        super::sandbox::refuse_machine(self.env.home, "the `release` tool")?;
         let update = match args.get("update") {
             None | Some(Value::Null) => true,
             Some(Value::Bool(update)) => *update,

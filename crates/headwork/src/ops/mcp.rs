@@ -136,6 +136,17 @@ const SANDBOX_REFUSED_TOOLS: &[&str] = &[
     RELEASE_TOOL,
 ];
 
+/// The tools refused over an eval home ([`Home::is_eval`]) as well: they act on this machine's own headwork, or start a
+/// program that no session of the home owns.
+const EVAL_REFUSED_TOOLS: &[&str] = &[
+    "migrate_list",
+    "job_register",
+    "job_start",
+    "job_stop",
+    "job_forget",
+    RELEASE_TOOL,
+];
+
 /// The tools that open a pane through the terminal host, which over a sandbox home is a fake one that runs nothing.
 #[cfg(test)]
 const SANDBOX_HOST_TOOLS: &[&str] = &["helper_tab", "await_input"];
@@ -1207,8 +1218,11 @@ impl<'a> Server<'a> {
         }
     }
 
-    /// Refuses a worker's call that would act outside a sandbox home.
+    /// Refuses a worker's call that would act outside a sandbox or an eval home.
     fn check_home(&self, name: &str) -> Result<()> {
+        if EVAL_REFUSED_TOOLS.contains(&name) {
+            super::sandbox::refuse_machine(self.env.home, &format!("the `{name}` tool"))?;
+        }
         if SANDBOX_REFUSED_TOOLS.contains(&name) {
             super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
         }

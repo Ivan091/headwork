@@ -39,7 +39,7 @@ use headwork::ops::release::{ReleaseEnv, ReleaseOptions, release, tell_error};
 use headwork::ops::reload;
 use headwork::ops::restart::RestartOptions;
 use headwork::ops::resume::{self, ResumeOptions, TaskOutcome, resume};
-use headwork::ops::sandbox::OfflineGit;
+use headwork::ops::sandbox::{EvalGit, OfflineGit};
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
@@ -726,6 +726,12 @@ enum Command {
         #[command(subcommand)]
         action: DevAction,
     },
+    /// Eval homes, where the evaluation suite runs the real lifecycle over projects of its own, under the checkout's
+    /// `target/headwork-eval/` (`docs/operations.md`, "Eval homes").
+    Eval {
+        #[command(subcommand)]
+        action: EvalAction,
+    },
     /// Run a task's session: the program each pane runs.
     Launch {
         /// The task's id.
@@ -758,6 +764,23 @@ enum DevAction {
         #[arg(long)]
         empty: bool,
         /// Replace a home of that name that holds anything.
+        #[arg(long)]
+        force: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// What `eval` does.
+#[derive(Debug, Subcommand)]
+enum EvalAction {
+    /// Make the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects and an empty store; print the
+    /// home and its terminal session.
+    Init {
+        /// The home's name, kebab-case.
+        name: String,
+        /// Replace a home of that name that holds anything; refused while a process of it runs.
         #[arg(long)]
         force: bool,
         /// Print JSON instead of text.
@@ -1816,11 +1839,12 @@ fn forward_if_launcher() -> Option<ExitCode> {
 )]
 fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     let despite_pause = cli.despite_pause;
-    if !matches!(cli.command, Command::Dev { .. }) {
+    if !matches!(cli.command, Command::Dev { .. } | Command::Eval { .. }) {
         sandboxed::refuse_over_sandbox(&cli.command)?;
     }
     let command = match cli.command {
         Command::Dev { action } => return dev_command(action, out),
+        Command::Eval { action } => return eval_command(action, out),
         Command::Hook { event } => return Ok(hook_command(event, out)),
         Command::McpMissing => return mcp_missing_command(out),
         Command::Mcp { serve: true } => return mcp_command(),
@@ -2351,7 +2375,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Release { .. }
         | Command::Rule { .. }
         | Command::Job { .. }
-        | Command::Dev { .. } => Ok(ExitCode::SUCCESS),
+        | Command::Dev { .. }
+        | Command::Eval { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -2372,6 +2397,18 @@ fn dev_command(action: DevAction, out: &mut impl Write) -> Result<ExitCode> {
             force,
         },
     )?;
+    if json {
+        json_out(out, &made)?;
+    } else {
+        out.write_all(made.text().as_bytes())?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
+    let EvalAction::Init { name, force, json } = action;
+    let here = std::env::current_dir().context("reading the current directory")?;
+    let made = headwork::ops::eval::init(&headwork::ops::dev::checkout_root(&here)?, &name, force)?;
     if json {
         json_out(out, &made)?;
     } else {
@@ -4119,12 +4156,13 @@ fn answer_hook(
         home: &home,
         exe: &exe,
     };
+    let prs = git_host(&home);
     let env = HookEnv {
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: &Git,
-        prs: &Gh::default(),
+        git: if home.is_eval() { &EvalGit } else { &Git },
+        prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,
         slots: &slots,
@@ -4162,12 +4200,19 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         home: &home,
         exe: &exe,
     };
+    let prs = git_host(&home);
     let env = HookEnv {
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: if home.is_sandbox() { &OfflineGit } else { &Git },
-        prs: &Gh::default(),
+        git: if home.is_sandbox() {
+            &OfflineGit
+        } else if home.is_eval() {
+            &EvalGit
+        } else {
+            &Git
+        },
+        prs: prs.as_ref(),
         exe: &exe,
         temp: &temp,
         slots: &slots,
@@ -4355,6 +4400,30 @@ fn tick_run(
                     env,
                     git: git.as_ref(),
                     disks: &headwork_adapters::disk::RoomyDisks,
+                    temp: &temp,
+                    limits: Limits::from_config(&ctx.config.watch),
+                    updates: &headwork::ops::update::NoUpdates,
+                    watch: &headwork::ops::update::NoWatch,
+                    slots: &slots,
+                    also_acting: &[],
+                },
+                pass,
+                cache,
+            )
+        })?
+    } else if ctx.home.is_eval() {
+        let git = git_host(ctx.home);
+        let slots = LiveSlots {
+            home: ctx.home,
+            exe: ctx.exe,
+        };
+        ctx.with_actor(Actor::Tick, |env| {
+            tick_pass(
+                store,
+                &TickEnv {
+                    env,
+                    git: git.as_ref(),
+                    disks: &SystemDisks,
                     temp: &temp,
                     limits: Limits::from_config(&ctx.config.watch),
                     updates: &headwork::ops::update::NoUpdates,

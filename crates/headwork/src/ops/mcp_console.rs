@@ -879,6 +879,22 @@ fn route(name: &str, args: &Value) -> Result<Option<(WritePath, Value)>> {
     }))
 }
 
+/// The console's tools refused over an eval home: they act on this machine's own headwork, or open, restart or close a
+/// desk or console, which an eval home has none of.
+const EVAL_REFUSED_CONSOLE_TOOLS: &[&str] = &[
+    "migrate_list",
+    "queue",
+    "desk_open",
+    "console_open",
+    "desk_restart",
+    "console_restart",
+    "desk_close",
+    "console_close",
+    "control_restart",
+    "update",
+    RELEASE_TOOL,
+];
+
 impl Server<'_> {
     pub(super) fn console_dispatch(
         &mut self,
@@ -892,6 +908,9 @@ impl Server<'_> {
         }
         if name == "migrate_list" {
             super::sandbox::refuse_outside(self.env.home, "the `migrate_list` tool")?;
+        }
+        if self.env.home.is_eval() && EVAL_REFUSED_CONSOLE_TOOLS.contains(&name) {
+            super::sandbox::refuse_machine(self.env.home, &format!("the `{name}` tool"))?;
         }
         if name == "backlog_add" {
             return self.console_add(session, args);

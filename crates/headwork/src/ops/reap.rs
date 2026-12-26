@@ -8,7 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use headwork_adapters::proc::{self, ProcessIdentity};
-use headwork_core::reap::{EndedSession, Facts, Reason, Root, Spare, Verdict, plan};
+use headwork_core::reap::{EndedSession, Facts, Proc, Reason, Root, Spare, Verdict, plan};
+use headwork_core::test_guard::{Process, descends_from};
 use headwork_store::{Store, TaskId};
 use serde::Serialize;
 
@@ -92,7 +93,8 @@ pub fn reap(store: &mut Store, env: &Env<'_>, options: ReapOptions) -> Result<Re
         shells_known,
         parents_kept: cfg!(windows),
     });
-    let ended = end(store, env, None, decided.end, options.dry_run)?;
+    let chosen = within_reach(store, env, &procs, decided.end)?;
+    let ended = end(store, env, None, chosen, options.dry_run)?;
     Ok(ReapReport {
         dry_run: options.dry_run,
         ended,
@@ -135,7 +137,36 @@ pub fn end_task_leftovers(store: &mut Store, env: &Env<'_>, task: TaskId) -> Res
         .into_iter()
         .filter(|verdict| matches!(verdict.why, Reason::Session { .. }))
         .collect();
+    let leftovers = within_reach(store, env, &procs, leftovers)?;
     end(store, env, Some(task), leftovers, false)
+}
+
+/// The verdicts this home may carry out: all of them, or over an eval home only those on a process its store recorded or
+/// one such a process started. A leftover known only by its folder, and an orphan of the machine, are left alone there.
+fn within_reach(
+    store: &Store,
+    env: &Env<'_>,
+    procs: &[Proc],
+    chosen: Vec<Verdict<Reason>>,
+) -> Result<Vec<Verdict<Reason>>> {
+    if !env.home.is_eval() {
+        return Ok(chosen);
+    }
+    let recorded = store.recorded_processes()?;
+    let table: Vec<Process> = procs
+        .iter()
+        .map(|process| Process {
+            pid: process.pid,
+            parent: process.parent,
+            image: process.image.clone(),
+            started: process.started,
+            argv: Vec::new(),
+        })
+        .collect();
+    Ok(chosen
+        .into_iter()
+        .filter(|verdict| descends_from(&table, verdict.pid, &recorded))
+        .collect())
 }
 
 fn now() -> u64 {

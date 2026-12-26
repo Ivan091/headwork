@@ -5,7 +5,7 @@
 //! session's only while [`headwork_core::process::RecordedPid::judge`] says it still names the recorded process, and
 //! a pid another program took over counts as gone and is never signalled.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use headwork_adapters::proc::{self, Liveness, RecordedPid};
 use headwork_core::Actor;
 use headwork_store::{SessionRow, Store, TaskId};
@@ -54,13 +54,51 @@ impl ProcessTable for NoProcesses {
     }
 }
 
-/// The process table of a home: the real one, or over a sandbox home [`NoProcesses`], decided by the home's path alone.
+/// The machine's real process table, where only a process the eval home's own store recorded, with its start time, may be
+/// ended.
+#[derive(Debug, Clone)]
+pub struct RecordedProcesses {
+    home: Home,
+}
+
+impl ProcessTable for RecordedProcesses {
+    fn liveness(&self, record: &RecordedPid) -> Liveness {
+        proc::recorded_liveness(record)
+    }
+
+    fn end_tree(&self, record: &RecordedPid) -> Result<Liveness> {
+        let before = proc::recorded_liveness(record);
+        if !before.is_alive() {
+            return Ok(before);
+        }
+        let store = Store::open_read_only(&self.home.store_path())?;
+        let recorded = record.identity.as_ref().is_some_and(|identity| {
+            store.recorded_processes().is_ok_and(|all| {
+                all.iter()
+                    .any(|own| own.pid == record.pid && own.started == identity.started)
+            })
+        });
+        if !recorded {
+            bail!(
+                "refused to end process {}: the store of the eval home {} did not record it",
+                record.pid,
+                self.home.root().display()
+            );
+        }
+        Ok(proc::end_recorded_tree(record)?)
+    }
+}
+
+/// The process table of a home, decided by its path alone: the real one, over an eval home [`RecordedProcesses`], over a
+/// sandbox home [`NoProcesses`].
 #[must_use]
-pub fn table(home: &Home) -> &'static dyn ProcessTable {
+pub fn table(home: &Home) -> Box<dyn ProcessTable> {
     if home.is_sandbox() {
-        &NoProcesses
+        Box::new(NoProcesses)
+    } else if home.is_eval() {
+        Box::new(RecordedProcesses { home: home.clone() })
     } else {
-        &SystemProcesses
+        Box::new(SystemProcesses)
     }
 }
 
@@ -161,6 +199,34 @@ mod tests {
             identity: proc::identify(pid),
             recorded_at: None,
         }
+    }
+
+    #[test]
+    fn an_eval_home_ends_no_process_its_store_did_not_record() {
+        let dir = crate::test_tmp::tempdir();
+        let eval = Home::at(Some(dir.path().join("target/headwork-eval/demo"))).unwrap();
+        drop(eval.open_store().unwrap());
+        let own = record_of_own_process();
+        assert!(eval.is_eval(), "the home");
+        assert!(runs(&eval, &own), "the real table is read");
+        let refused = end(&eval, std::slice::from_ref(&own)).unwrap_err();
+        assert!(
+            refused.to_string().contains("did not record it"),
+            "{refused:#}"
+        );
+        let nameless = proc::RecordedPid {
+            identity: None,
+            recorded_at: Some(u64::MAX - 10),
+            ..own.clone()
+        };
+        assert!(
+            end(&eval, &[nameless]).is_err(),
+            "a pid with no recorded start is not known to be the store's"
+        );
+        assert!(
+            proc::recorded_liveness(&own).is_alive(),
+            "this process still runs"
+        );
     }
 
     #[test]

@@ -990,6 +990,21 @@ Make the sandbox home `<checkout>/target/headwork-dev/<name>`: a config with two
 - `--json`: Print JSON instead of text
 - `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
 
+### `headwork eval`
+
+Eval homes, where the evaluation suite runs the real lifecycle over projects of its own, under the checkout's `target/headwork-eval/` (`docs/operations.md`, "Eval homes")
+
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
+### `headwork eval init`
+
+Make the eval home `<checkout>/target/headwork-eval/<name>`: a config with no projects and an empty store; print the home and its terminal session
+
+- `<name>`: The home's name, kebab-case
+- `--force`: Replace a home of that name that holds anything; refused while a process of it runs
+- `--json`: Print JSON instead of text
+- `--despite-pause`: Start despite a dispatch pause: this one command may create and start tasks while `headwork dispatch` is paused
+
 ### `headwork launch`
 
 Run a task's session: the program each pane runs
