@@ -119,7 +119,7 @@ fn a_second_host_over_the_folder_sees_the_pane_and_ends_it() {
 }
 
 #[test]
-fn a_refused_kill_fails_and_a_close_leaves_the_program_running_with_a_note() {
+fn a_refused_kill_fails_and_a_close_keeps_and_reports_the_program_it_left() {
     let dir = tempdir();
     let folder = dir.path().join("host");
     let refusing = ProcessHost::new(&folder, Box::new(|_| Err("not yours".to_owned())));
@@ -133,14 +133,22 @@ fn a_refused_kill_fails_and_a_close_leaves_the_program_running_with_a_note() {
     let workspace = pane.workspace.unwrap();
     refusing.close_workspace(&workspace).unwrap();
     assert!(!refusing.workspace_exists(&workspace).unwrap(), "closed");
-    let notes = refusing.take_notes();
+    let later = ProcessHost::new(&folder, guarded());
+    let events = later.take_events();
     assert!(
-        notes.len() == 1 && notes[0].contains("left running"),
-        "{notes:?}"
+        events.len() == 1 && events[0].text.contains("left running"),
+        "{events:?}"
     );
+    assert!(later.take_events().is_empty(), "reported once");
     let pid = pane.pid.unwrap();
+    let left = later.left_running().unwrap();
+    assert_eq!(left.len(), 1, "still tracked after the report");
+    assert_eq!(left[0].pid, Some(pid));
     assert!(proc::is_alive(pid).unwrap(), "the program was left alone");
     proc::kill_tree(pid).unwrap();
+    wait_for("the ended program to drop out", || {
+        later.left_running().unwrap().is_empty()
+    });
 }
 
 fn surfaces_by_pane(host: &ProcessHost, pane: &Pane) -> Vec<(PaneId, Vec<SurfaceId>)> {

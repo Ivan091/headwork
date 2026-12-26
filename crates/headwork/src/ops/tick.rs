@@ -1568,6 +1568,12 @@ impl<'b> Run<'_, 'b> {
             && surface_present(self.env().host, workspace, surface)?
         {
             super::close::close_surface_or_workspace(self.env(), shape, workspace, surface)?;
+            super::place::record_host_events(
+                self.store,
+                self.env().host,
+                self.actor(),
+                Some(task.id),
+            )?;
         }
         Ok(())
     }

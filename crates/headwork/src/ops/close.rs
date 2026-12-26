@@ -1228,6 +1228,7 @@ pub(super) fn close_pane(
         .map(|w| WorkspaceId(w.to_owned()));
     if surface_present(host, workspace.as_ref(), &surface)? {
         close_surface_or_workspace(env, task.shape, workspace.as_ref(), &surface)?;
+        super::place::record_host_events(store, host, env.actor, Some(task.id))?;
     }
     for pane in host.panes()? {
         if pane.surface == surface && pane.running {
@@ -1706,6 +1707,7 @@ pub fn hand_off(
             workspace.as_ref(),
             &SurfaceId(surface.to_owned()),
         )?;
+        super::place::record_host_events(store, env.host, env.actor, Some(id))?;
     }
     started?;
     Ok(())

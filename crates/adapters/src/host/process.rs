@@ -4,14 +4,14 @@
 //! says `[machine] host = "process"`. There is no server, so what is open lives in `state.json` under the folder
 //! [`ProcessHost::new`] is given, and every headwork process that shares the home reads and writes it under a lock file.
 //!
-//! Closing a pane, a surface or a workspace always forgets it. A program `end` refuses to end is left running and named
-//! by [`TerminalHost::take_notes`]. A program whose tree holds the caller is not ended at all: it is on its way out, and
+//! Closing a pane, a surface or a workspace always takes it away. A program `end` refuses to end is left running: it stays
+//! in `state.json` while it runs ([`ProcessHost::left_running`]) and [`TerminalHost::take_events`] reports it once, in
+//! whichever process asks first. A program whose tree holds the caller is not ended at all: it is on its way out, and
 //! ending it would end the process doing the closing.
 //!
 //! A program's standard input is a file that [`TerminalHost::send_text`] appends to. A read at its end returns end of
 //! file, so a program that waits for input has to read again.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
@@ -23,8 +23,8 @@ use headwork_core::process::{ProcessIdentity, RecordedPid};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AgentId, Choice, HostError, Key, Pane, PaneId, PaneTree, Screen, SurfaceId, SurfaceState,
-    Target, TerminalHost, Workspace, WorkspaceId, command_line, variables_to_drop,
+    AgentId, Choice, HostError, HostEvent, Key, Pane, PaneId, PaneTree, Screen, SurfaceId,
+    SurfaceState, Target, TerminalHost, Workspace, WorkspaceId, command_line, variables_to_drop,
 };
 use crate::proc;
 
@@ -45,7 +45,6 @@ pub type EndProcess = Box<dyn Fn(&RecordedPid) -> Result<(), String>>;
 pub struct ProcessHost {
     dir: PathBuf,
     end: EndProcess,
-    notes: RefCell<Vec<String>>,
 }
 
 impl fmt::Debug for ProcessHost {
@@ -61,6 +60,16 @@ struct State {
     next: u64,
     workspaces: Vec<Space>,
     programs: Vec<Program>,
+    #[serde(default)]
+    left: Vec<Left>,
+}
+
+/// A program whose pane is gone and which still runs.
+#[derive(Debug, Serialize, Deserialize)]
+struct Left {
+    program: Program,
+    why: String,
+    reported: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -201,7 +210,6 @@ impl ProcessHost {
         Self {
             dir: dir.into(),
             end,
-            notes: RefCell::new(Vec::new()),
         }
     }
 
@@ -248,6 +256,9 @@ impl ProcessHost {
         let _held = self.lock()?;
         let mut state = self.load()?;
         let out = edit(&mut state)?;
+        state
+            .left
+            .retain(|left| !left.reported || left.program.running());
         let text = serde_json::to_string_pretty(&state).map_err(|source| HostError::Parse {
             command: "write state.json".to_owned(),
             source,
@@ -266,16 +277,17 @@ impl ProcessHost {
         (self.end)(&program.record()).map_err(|why| failed("kill", why))
     }
 
-    /// Ends what may be ended of the programs in the surfaces and notes the rest.
-    fn end_in(&self, state: &State, surfaces: &[String]) {
+    /// Ends what may be ended of the programs in the surfaces and keeps the rest as left running.
+    fn end_in(&self, state: &mut State, surfaces: &[String]) {
         for program in &state.programs {
             if surfaces.contains(&program.surface)
                 && let Err(error) = self.end_program(program)
             {
-                self.notes.borrow_mut().push(format!(
-                    "{} (process {}) was left running: {error}",
-                    program.label, program.pid
-                ));
+                state.left.push(Left {
+                    program: program.clone(),
+                    why: error.to_string(),
+                    reported: false,
+                });
             }
         }
     }
@@ -283,6 +295,22 @@ impl ProcessHost {
     fn close(&self, state: &mut State, surfaces: &[String]) {
         self.end_in(state, surfaces);
         state.forget(surfaces);
+    }
+
+    /// The programs that were left running when their panes closed and still run.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the state cannot be read.
+    pub fn left_running(&self) -> Result<Vec<Pane>, HostError> {
+        self.read(|state| {
+            state
+                .left
+                .iter()
+                .map(|left| left.program.pane())
+                .filter(|pane| pane.running)
+                .collect()
+        })
     }
 
     fn start(
@@ -383,8 +411,29 @@ impl TerminalHost for ProcessHost {
         Ok(())
     }
 
-    fn take_notes(&self) -> Vec<String> {
-        std::mem::take(&mut self.notes.borrow_mut())
+    fn take_events(&self) -> Vec<HostEvent> {
+        let pending = self.read(|state| state.left.iter().any(|left| !left.reported));
+        if !pending.unwrap_or(false) {
+            return Vec::new();
+        }
+        self.change(|state| {
+            Ok(state
+                .left
+                .iter_mut()
+                .filter(|left| !left.reported)
+                .map(|left| {
+                    left.reported = true;
+                    HostEvent {
+                        kind: "host-program-left",
+                        text: format!(
+                            "{} (process {}) was left running: {}",
+                            left.program.label, left.program.pid, left.why
+                        ),
+                    }
+                })
+                .collect())
+        })
+        .unwrap_or_default()
     }
 
     fn workspaces(&self) -> Result<Vec<Workspace>, HostError> {
